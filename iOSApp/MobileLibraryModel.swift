@@ -452,6 +452,15 @@ final class MobileLibraryModel {
         backgroundHost: AppleSmartSearchBackgroundCoordinator.shared
     )
     var smartSearch: MLSmartSearchController? { smartSearchSession.controller }
+
+    /// Finds the similar photos for the Info of a library viewer.
+    var similarPhotoSearch: (any SimilarPhotoSearching)? {
+        #if DEBUG
+            if MobileUITestLaunch.usesSimilarPhotosFixture { return SimilarPhotosFixture() }
+        #endif
+        return smartSearch
+    }
+
     let searchSuggestions = SmartSearchDiscoveryScheduler { latitude, longitude in
         await NativePlaceNameResolver.shared.cityName(latitude: latitude, longitude: longitude)
     }

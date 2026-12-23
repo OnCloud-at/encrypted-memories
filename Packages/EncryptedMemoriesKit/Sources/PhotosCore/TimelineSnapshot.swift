@@ -150,3 +150,18 @@ extension TimelineSnapshot: Equatable {
         lhs.items == rhs.items
     }
 }
+
+/// What an open viewer follows: earlier photo -> the photo that shows in its place in `timeline`, and the complete
+/// library. `library` is nil while it is unknown, because a photo that it misses then did not leave it.
+public typealias ViewerLibraryChange = (
+    replacements: [PhotoUID: PhotoUID], timeline: TimelineSnapshot, library: TimelineSnapshot?
+)
+
+/// Finds the photos of a library that look like a photo.
+@MainActor
+public protocol SimilarPhotoSearching {
+    /// The session that answers now. Nil while none can; another number after a restart or a new model.
+    var visualSession: UInt64? { get }
+    var isVisualIndexComplete: Bool { get }
+    func similarPhotos(to uid: PhotoUID, in library: TimelineSnapshot) async -> [PhotoItem]
+}

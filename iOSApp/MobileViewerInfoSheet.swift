@@ -9,7 +9,7 @@ import SwiftUI
 ///
 /// Metadata and album membership are supplied by the viewer so this view only owns presentation. The
 /// shared `PhotoMetadataLoadState` remains the single source of truth for the metadata request lifecycle.
-struct MobileViewerInfoSheet: View {
+struct MobileViewerInfoSheet<SimilarPhotos: View>: View {
     @AppStorage(AppSettingsKey.mapAndPlacesEnabled) private var mapAndPlacesEnabled =
         AppSettingsDefault.mapAndPlacesEnabled
     let item: PhotoItem
@@ -21,6 +21,7 @@ struct MobileViewerInfoSheet: View {
     let placeName: String?
     let onRetry: () -> Void
     let onClose: () -> Void
+    @ViewBuilder let similarPhotos: SimilarPhotos
 
     private var metadata: PhotoMetadata? {
         metadataLoadState.metadata
@@ -29,11 +30,12 @@ struct MobileViewerInfoSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 24) {
                     captureSection
                     fileSection
                     locationSection
                     albumsSection
+                    similarPhotos
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 24)

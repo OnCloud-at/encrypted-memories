@@ -64,6 +64,10 @@ public final class InMemoryMLIndexStore: MLIndexStore, @unchecked Sendable {
         return Set(uids.filter { bucket[$0] != nil })
     }
 
+    public func vector(for uid: PhotoUID, descriptor: MLModelDescriptor) -> ContiguousArray<Float32>? {
+        lock.withLock { recordsByDescriptor[descriptor]?[uid]?.vector }
+    }
+
     @discardableResult
     public func reconcileTrackedUIDs(
         currentAuthoritativeUIDs: [PhotoUID],

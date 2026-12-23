@@ -4,17 +4,6 @@ import XCTest
 @testable import PhotoViewerCore
 
 final class ViewerReplacementFollowTests: XCTestCase {
-    /// A kept page finds its photo after a follow; two pages that became one keep the open page.
-    func testKeptPageFindsItsPhotoAfterTheCollectionShrank() {
-        let after = ["t"].map(uid)
-        XCTAssertEqual(ViewerReplacementFollow.newIndex(of: uid("t"), near: 1, count: 1, uidAt: { after[$0] }), 0)
-        let shifted = ["a", "b", "t", "c"].map(uid)
-        XCTAssertEqual(ViewerReplacementFollow.newIndex(of: uid("t"), near: 3, count: 4, uidAt: { shifted[$0] }), 2)
-        XCTAssertEqual(ViewerReplacementFollow.newIndex(of: uid("c"), near: 0, count: 4, uidAt: { shifted[$0] }), 3)
-        XCTAssertNil(ViewerReplacementFollow.newIndex(of: uid("gone"), near: 2, count: 4, uidAt: { shifted[$0] }))
-        XCTAssertNil(ViewerReplacementFollow.newIndex(of: uid("t"), near: 0, count: 0, uidAt: { _ in uid("x") }))
-    }
-
     func testOpenPhotoFollowsItsEditAtTheSamePage() throws {
         let items = [item("a"), item("u0"), item("b")]
         let followed = try XCTUnwrap(
@@ -86,6 +75,25 @@ final class ViewerReplacementFollowTests: XCTestCase {
         XCTAssertEqual(followed.items.map(\.uid.nodeID), ["a", "t"])
         XCTAssertEqual(followed.current, 1)
         XCTAssertEqual(followed.arrived, [uid("t")])
+    }
+
+    /// The tile shows a second edit after the person left. Back must name it, also when another photo changed last.
+    @MainActor
+    func testBackNamesEveryPhotoThatArrivedSinceThePersonLeft() async throws {
+        let left = [item("u1"), item("x")]
+        let similar = [item("s")]
+        var trail = ViewerReturnTrail()
+        _ = trail.open(
+            similar[0], in: similar, leaving: left, pages: ViewerPageIndex(orderedUIDs: left.map(\.uid)), current: 1)
+        for (earlier, replacing, shown) in [("u1", "t", ["t", "x"]), ("x", "y", ["t", "y"])] {
+            let change: ViewerLibraryChange = (
+                [uid(earlier): uid(replacing)], TimelineSnapshot(trustingOrderOf: shown.map { item($0) }), nil
+            )
+            let pages = ViewerPageIndex(orderedUIDs: similar.map(\.uid))
+            let followed = await ViewerReturnTrail.follow(change, viewer: { (similar, pages, 0, trail, 0) })
+            trail = try XCTUnwrap(followed).trail
+        }
+        XCTAssertEqual(trail.goBack()?.pages.arrived, [uid("t"), uid("y")])
     }
 
     private func follow(

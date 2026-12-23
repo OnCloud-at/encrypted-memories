@@ -277,6 +277,36 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(firstPhoto.waitForHostedExistence(), "the library did not return")
     }
 
+    /// A similar photo from the Info opens among the similar photos, and Back returns to the photo that the person left.
+    func testASimilarPhotoOpensFromTheInfoAndBackReturns() throws {
+        launch("-EncryptedMemoriesSimilarPhotosFixture")
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        try app.visiblePhoto(beside: app.verticalTabColumn()).tap()
+        let close = app.buttons["Close"]
+        XCTAssertTrue(close.waitForHostedExistence(), "the viewer did not open")
+        func openPage(_ position: String) -> XCUIElement {
+            app.cells.matching(NSPredicate(format: "value == %@ AND selected == true", position)).firstMatch
+        }
+        let opened = app.cells.matching(NSPredicate(format: "selected == true")).firstMatch
+        XCTAssertTrue(opened.waitForHostedExistence(), "the filmstrip marks no photo")
+        let first = try XCTUnwrap(opened.value as? String)
+
+        app.buttons["Info"].firstMatch.tap()
+        let similar = app.buttons.matching(identifier: "info.similarPhoto").element(boundBy: 1)
+        XCTAssertTrue(similar.waitForHostedExistence(), "the Info shows no similar photos")
+        similar.tap()
+
+        let back = app.buttons["Back"]
+        XCTAssertTrue(back.waitForHostedExistence(), "the similar photo offers no way back")
+        XCTAssertTrue(openPage("2 of 3").waitForHostedExistence(), "another photo than the chosen one opened")
+        app.swipeLeft()
+        XCTAssertTrue(openPage("3 of 3").waitForHostedExistence(), "swiping did not show the next similar photo")
+        back.tap()
+        XCTAssertTrue(openPage(first).waitForHostedExistence(), "Back did not return to the photo \(first)")
+        close.tap()
+        XCTAssertTrue(firstPhoto.waitForHostedExistence(), "the library did not return")
+    }
+
     func testViewerKeepsTheVerticalBarBackgroundBlack() throws {
         launch()
         XCTAssertTrue(firstPhoto.waitForHostedExistence())

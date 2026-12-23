@@ -27,6 +27,9 @@ public protocol MLIndexStore: Sendable {
         descriptor: MLModelDescriptor
     ) -> Bool
 
+    /// The stored vector of one asset in one model epoch. Nil when the asset has none or its row is not readable.
+    func vector(for uid: PhotoUID, descriptor: MLModelDescriptor) throws -> ContiguousArray<Float32>?
+
     /// Visit deterministic, bounded query blocks for one model epoch.
     ///
     /// Stores must keep each block bounded independently of epoch size.

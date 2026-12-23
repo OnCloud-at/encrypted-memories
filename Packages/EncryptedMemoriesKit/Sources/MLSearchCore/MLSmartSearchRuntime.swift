@@ -172,6 +172,11 @@ public protocol MLSmartSearchSession: Sendable {
     func searchBatch(
         _ texts: [String], limit: Int, shouldContinue: @escaping @Sendable () -> Bool
     ) async throws -> MLSearchBatchResults
+    /// The photos most similar to `uid` that `isEligible` accepts, best first.
+    func similarPhotoUIDs(
+        to uid: PhotoUID, limit: Int, isEligible: @escaping @Sendable (PhotoUID) -> Bool,
+        shouldContinue: @escaping @Sendable () -> Bool
+    ) async throws -> [PhotoUID]
     func releaseMemory() async
     func shutdown() async
 }
@@ -200,6 +205,11 @@ public extension MLSmartSearchSession {
     }
 
     func permanentlyUnavailableAssetUIDs(_ assets: [PhotoUID]) async -> Set<PhotoUID> { [] }
+
+    func similarPhotoUIDs(
+        to uid: PhotoUID, limit: Int, isEligible: @escaping @Sendable (PhotoUID) -> Bool,
+        shouldContinue: @escaping @Sendable () -> Bool
+    ) async throws -> [PhotoUID] { throw MLSmartSearchQueryError.unavailable }
 }
 
 /// Builds a runtime session for a verified installation. The Apple adapter compiles/loads the

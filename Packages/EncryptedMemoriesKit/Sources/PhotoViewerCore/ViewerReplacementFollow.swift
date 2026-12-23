@@ -12,7 +12,7 @@ public enum ViewerReplacementFollow {
     /// The longest replacement chain that one photo follows; a cycle also stops the walk.
     static let maxChainLength = 8
 
-    public struct Followed {
+    public struct Followed: Sendable {
         public let items: [PhotoItem]
         public let pages: ViewerPageIndex
         /// The page of the photo that the open page showed, or of its replacement.
@@ -38,6 +38,8 @@ public enum ViewerReplacementFollow {
             else { return nil }
             return position
         }.sorted { ($0 == current ? -1 : $0) < ($1 == current ? -1 : $1) }
+        // Most library changes replace none of these photos, and the list can hold the whole library.
+        guard !positions.isEmpty else { return nil }
         var followed: [PhotoItem?] = items
         var currentUID = items.indices.contains(current) ? items[current].uid : nil
         var placed = Set<PhotoUID>()
@@ -77,22 +79,5 @@ public enum ViewerReplacementFollow {
             if let item = timeline.item(for: next) { newest = item }
         }
         return newest
-    }
-}
-
-extension ViewerReplacementFollow {
-    /// The new index of a kept page's photo after a follow, or nil when the photo left. A follow moves a photo by at
-    /// most the few pages that left before it, so the search starts near the old index, inside the new range.
-    public static func newIndex(of uid: PhotoUID, near old: Int, count: Int, uidAt: (Int) -> PhotoUID) -> Int? {
-        guard count > 0 else { return nil }
-        let origin = min(max(old, 0), count - 1)
-        for distance in 0..<count {
-            let below = origin - distance
-            let above = origin + distance
-            if below >= 0, uidAt(below) == uid { return below }
-            if distance > 0, above < count, uidAt(above) == uid { return above }
-            if below < 0 && above >= count { break }
-        }
-        return nil
     }
 }

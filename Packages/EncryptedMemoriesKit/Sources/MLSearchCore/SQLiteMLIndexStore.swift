@@ -420,6 +420,32 @@ public final class SQLiteMLIndexStore: MLIndexStore, @unchecked Sendable {
 
     // MARK: - Reads
 
+    public func vector(for uid: PhotoUID, descriptor: MLModelDescriptor) throws -> ContiguousArray<Float32>? {
+        try lock.withLock {
+            var stmt: OpaquePointer?
+            let sql = """
+                SELECT vector FROM ml_embeddings
+                WHERE model_identifier=? AND model_version=? AND embedding_dimension=? AND embedding_precision=?
+                  AND volume_id=? AND node_id=?;
+                """
+            guard db != nil, sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+                throw MLIndexStoreReadError.storageUnavailable
+            }
+            defer { sqlite3_finalize(stmt) }
+            guard bindEpochRead(stmt, descriptor), bindUID(stmt, 5, uid) else {
+                throw MLIndexStoreReadError.storageUnavailable
+            }
+            switch sqlite3_step(stmt) {
+            case SQLITE_ROW: break
+            case SQLITE_DONE: return nil
+            default: throw MLIndexStoreReadError.storageUnavailable
+            }
+            var block = MLVectorBlock(descriptor: descriptor)
+            guard appendVector(stmt, column: 0, uid: uid, to: &block) else { return nil }
+            return block.withUnsafeStorage { ContiguousArray($0) }
+        }
+    }
+
     /// Streams a deterministic keyset page into a bounded Float32 block.
     ///
     /// The cursor uses the persisted UID order instead of OFFSET, so corrupt-row deletion cannot
@@ -472,8 +498,6 @@ public final class SQLiteMLIndexStore: MLIndexStore, @unchecked Sendable {
                 var invalidUIDs: Set<PhotoUID> = []
                 var rowCount = 0
                 var pageLastUID: PhotoUID?
-                let expectedBytes = descriptor.embeddingDimension * MLFloat16Codec.bytesPerElement
-                let expectedSealedBytes = cipher.sealedByteCount(forPlaintextByteCount: expectedBytes)
 
                 readRows: while true {
                     switch sqlite3_step(stmt) {
@@ -484,26 +508,7 @@ public final class SQLiteMLIndexStore: MLIndexStore, @unchecked Sendable {
                     rowCount += 1
                     let uid = PhotoUID(volumeID: columnText(stmt, 0), nodeID: columnText(stmt, 1))
                     pageLastUID = uid
-                    let encryptedBytes = Int(sqlite3_column_bytes(stmt, 2))
-                    guard encryptedBytes > 0, let blob = sqlite3_column_blob(stmt, 2) else {
-                        invalidUIDs.insert(uid)
-                        continue
-                    }
-                    if let expectedSealedBytes, encryptedBytes != expectedSealedBytes {
-                        invalidUIDs.insert(uid)
-                        continue
-                    }
-                    let ciphertext = Data(bytes: blob, count: encryptedBytes)
-                    let context = MLVectorCipherContext(uid: uid, descriptor: descriptor)
-                    guard let plaintext = try? cipher.open(ciphertext, context: context),
-                        plaintext.count == expectedBytes
-                    else {
-                        invalidUIDs.insert(uid)
-                        continue
-                    }
-                    _ = plaintext.withUnsafeBytes { raw in
-                        block.append(uid: uid, rawLittleEndianFloat16: raw)
-                    }
+                    if !appendVector(stmt, column: 2, uid: uid, to: &block) { invalidUIDs.insert(uid) }
                 }
                 sqlite3_finalize(stmt)
                 stmt = nil
@@ -765,6 +770,21 @@ public final class SQLiteMLIndexStore: MLIndexStore, @unchecked Sendable {
     private func bindDescriptor(_ stmt: OpaquePointer?, _ descriptor: MLModelDescriptor) -> Bool {
         sqlite3_bind_int64(stmt, 2, Int64(descriptor.version))
         return SQLiteBinding.bindText(stmt, 1, descriptor.identifier)
+    }
+
+    /// Opens the sealed vector in `column` and appends it to `block`. False when the row holds no valid vector.
+    private func appendVector(
+        _ stmt: OpaquePointer?, column: Int32, uid: PhotoUID, to block: inout MLVectorBlock
+    ) -> Bool {
+        let expectedBytes = block.dimension * MLFloat16Codec.bytesPerElement
+        let sealedBytes = Int(sqlite3_column_bytes(stmt, column))
+        guard sealedBytes > 0, let blob = sqlite3_column_blob(stmt, column),
+            sealedBytes == cipher.sealedByteCount(forPlaintextByteCount: expectedBytes) ?? sealedBytes,
+            let plaintext = try? cipher.open(
+                Data(bytes: blob, count: sealedBytes),
+                context: MLVectorCipherContext(uid: uid, descriptor: block.descriptor))
+        else { return false }
+        return plaintext.withUnsafeBytes { block.append(uid: uid, rawLittleEndianFloat16: $0) }
     }
 
     private func bindEpochRead(_ stmt: OpaquePointer?, _ descriptor: MLModelDescriptor) -> Bool {

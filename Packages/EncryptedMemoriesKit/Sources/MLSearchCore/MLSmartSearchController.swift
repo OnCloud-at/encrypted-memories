@@ -137,6 +137,18 @@ public final class MLSmartSearchController {
     public nonisolated var lifecycleActor: MLSmartSearchLifecycle { lifecycle }
 }
 
+extension MLSmartSearchController: SimilarPhotoSearching {
+    public var visualSession: UInt64? { snapshot.visualSession }
+    public var isVisualIndexComplete: Bool { snapshot.isVisualIndexComplete }
+
+    /// The photos of `library` that look like `uid`, most similar first. Empty while Smart Search is off or its index
+    /// cannot answer.
+    public func similarPhotos(to uid: PhotoUID, in library: TimelineSnapshot) async -> [PhotoItem] {
+        let uids = try? await lifecycle.similarPhotoUIDs(to: uid, isEligible: { library.index(of: $0) != nil })
+        return (uids ?? []).compactMap(library.item(for:))
+    }
+}
+
 /// Debounced, epoch-safe query pipeline for the shared timeline search field.
 ///
 /// Feed it the raw search text; it publishes ranked UIDs (or `nil` when search should

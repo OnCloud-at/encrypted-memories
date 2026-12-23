@@ -64,6 +64,11 @@ import TimelineCore
             ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesDuplicatesLargeFixture")
         }
 
+        /// The fixture account has no Smart Search index. With this argument every photo has three similar photos.
+        nonisolated static var usesSimilarPhotosFixture: Bool {
+            isRequested && ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesSimilarPhotosFixture")
+        }
+
         nonisolated static func appLockFixtureResult(
             arguments: [String] = ProcessInfo.processInfo.arguments
         ) -> DeviceOwnerAuthResult? {
@@ -166,6 +171,15 @@ import TimelineCore
             }
             fixture = installed
             installed.install()
+        }
+    }
+
+    /// Every photo looks like the first three others.
+    struct SimilarPhotosFixture: SimilarPhotoSearching {
+        let visualSession: UInt64? = 0
+        let isVisualIndexComplete = true
+        func similarPhotos(to uid: PhotoUID, in library: TimelineSnapshot) async -> [PhotoItem] {
+            Array(library.items.lazy.filter { $0.uid != uid }.prefix(3))
         }
     }
 #endif

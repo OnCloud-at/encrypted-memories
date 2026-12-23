@@ -1058,6 +1058,7 @@ import Testing
         #expect(await lease.isCurrent())
         try await lease.save(original)
         #expect(await harness.lifecycle.suggestionCacheAccess()?.data == original)
+        let session = try #require(await harness.lifecycle.currentSnapshot().visualSession)
         switch retirement {
         case "shutdown": await harness.lifecycle.shutdown()
         case "purge": await harness.lifecycle.disableAndPurge()
@@ -1072,6 +1073,8 @@ import Testing
             try await lease.save(Data("stale".utf8))
             Issue.record("retired cache lease wrote after \(retirement)")
         } catch MLSmartSearchQueryError.staleEpoch {}
+        let current = await harness.lifecycle.currentSnapshot().visualSession
+        #expect((current == session) == (retirement == "indexChange"), "an ended search session keeps no answer")
         if ["purge", "modelSwitch"].contains(retirement) {
             #expect(
                 !FileManager.default.fileExists(
@@ -3382,6 +3385,7 @@ import Testing
         #expect(semantic.first != nativeOnly)
         #expect(combined.first == semantic.first)
         #expect(combined.dropFirst().first == nativeOnly)
+        #expect(try await harness.lifecycle.similarPhotoUIDs(to: assets[0], isEligible: { _ in true }) == [assets[1]])
 
         await harness.lifecycle.shutdown()
         #expect(nativeSearch.shutdownCount == 1)

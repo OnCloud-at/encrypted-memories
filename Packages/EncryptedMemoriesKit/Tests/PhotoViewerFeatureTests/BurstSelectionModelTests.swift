@@ -236,12 +236,31 @@ final class BurstSelectionModelTests: XCTestCase {
         var selection = BurstSelectionModel()
         selection.seedKnownGroup(for: page, knownItems: partialSeed)
         XCTAssertTrue(selection.beginLoadingIfCandidate(page))
+        XCTAssertEqual(selection.selectIndex(1), answer[1])
         selection.applyLoadedGroup(answer, containing: page)
 
+        XCTAssertEqual(selection.current(fallback: page), answer[1], "the answer keeps the frame that the person chose")
         // The group read is the source of truth: two photos from the provider are the whole series.
         XCTAssertEqual(
             selection.viewerExportDecision(current: page, page: page, belongsToPage: true),
             .success(items: answer, expandedSingleSeries: true))
+    }
+
+    /// The series lost the chosen frame while it loaded. Another frame never takes its place on its own.
+    func testAnAnswerWithoutTheChosenFrameKeepsItAndBlocksItsActions() {
+        let frames = ["a", "b", "c"].map { item($0, members: ["a", "b", "c"]) }
+        var selection = BurstSelectionModel()
+        selection.seedKnownGroup(for: frames[0], knownItems: [frames[0], frames[1]])
+        XCTAssertTrue(selection.beginLoadingIfCandidate(frames[0]))
+        XCTAssertEqual(selection.selectIndex(1), frames[1])
+
+        selection.applyLoadedGroup([frames[0], frames[2]], containing: frames[0])
+        XCTAssertEqual(selection.current(fallback: frames[0]), frames[1])
+        XCTAssertEqual(selection.missingFrame, frames[1].uid)
+
+        selection.applyLoadedGroup(frames, containing: frames[0])
+        XCTAssertEqual(selection.current(fallback: frames[0]), frames[1])
+        XCTAssertNil(selection.missingFrame)
     }
 
     func testPartialSeedWithoutAGroupReadIsNeverAPartialExport() {

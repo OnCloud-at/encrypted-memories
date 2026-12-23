@@ -118,6 +118,14 @@ public actor MLSearchService {
         )
     }
 
+    public func similarPhotoUIDs(
+        to uid: PhotoUID, limit: Int, isEligible: @escaping @Sendable (PhotoUID) -> Bool,
+        shouldContinue: @escaping @Sendable () -> Bool
+    ) async throws -> [PhotoUID] {
+        try await searchEngine.similarPhotoUIDs(
+            to: uid, descriptor: descriptor, limit: limit, isEligible: isEligible, shouldContinue: shouldContinue)
+    }
+
     public func coverage(for assets: [PhotoUID]) async throws -> MLIndexCoverage {
         try await searchEngine.coverage(for: descriptor, allAssets: assets)
     }

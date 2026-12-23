@@ -119,6 +119,8 @@ public final class PhotoViewerModel {
     private var requestedSharpPixelSize = 0
     private var originalLoadGeneration: UInt64 = 0
     private var burstSelection = BurstSelectionModel()
+    private var returnTrail = ViewerReturnTrail()
+    private var pagesRevision = 0
     private let editedOriginalProvider: (any EditedPhotoOriginalProviding)?
     /// The waits before the silent retries of a video failure; the failure shows only after the last retry fails too.
     private let silentRetryDelays: (VideoPlaybackError) -> [Duration]
@@ -449,18 +451,62 @@ public final class PhotoViewerModel {
         return true
     }
 
-    /// Swaps photos that the backup replaced in `timeline` for their replacement. The open page reloads only when
-    /// its own photo was replaced; see `ViewerReplacementFollow`.
-    public func followReplacements(_ replacements: [PhotoUID: PhotoUID], in timeline: TimelineSnapshot) {
+    /// True while Back returns to a photo that the person left for a similar one.
+    public var canGoBack: Bool { !returnTrail.isEmpty }
+    /// True while the pages are similar photos.
+    public var showsSimilarPhotos: Bool { returnTrail.showsSimilar }
+    /// False while the series no longer holds the shown frame, so nothing acts on it.
+    /// Only a confirmed series can make another frame an action target.
+    public var canActOnCurrent: Bool {
+        current.uid == baseCurrent.uid || (!isLoadingBurst && !burstSelection.loadFailed)
+    }
+
+    /// The photo that a search for similar ones starts from: the shown frame when `library` holds it, or the page.
+    /// Nil while the original of an edited photo shows, because the index holds only the edit.
+    public func searchedPhoto(in library: TimelineSnapshot) -> PhotoUID? {
+        if isShowingOriginal { return nil }
+        return library.index(of: current.uid) == nil ? baseCurrent.uid : current.uid
+    }
+
+    /// Shows `match` with all similar photos as pages, and keeps the way back to the shown photo.
+    public func openSimilarPhoto(_ match: PhotoItem, in matches: [PhotoItem]) {
         guard
-            let followed = ViewerReplacementFollow.follow(
-                items, pages: pageIndex, current: index, replacements: replacements, timeline: timeline)
+            let opened = returnTrail.open(
+                match, in: matches, leaving: items, pages: pageIndex, current: index, series: burstSelection)
         else { return }
-        let replacesCurrent = items.indices.contains(index) && followed.items[followed.current].uid != items[index].uid
-        items = followed.items
-        pageIndex = followed.pages
-        index = followed.current
-        if replacesCurrent { loadCurrent() }
+        show(opened)
+        loadCurrent()
+    }
+
+    /// Returns to the photo that the person left for a similar one. False when there is none.
+    public func goBack() -> Bool {
+        guard let left = returnTrail.goBack() else { return false }
+        show(left.pages)
+        loadCurrent(series: left.series)
+        return true
+    }
+
+    private func show(_ pages: ViewerReplacementFollow.Followed) {
+        pagesRevision &+= 1
+        items = pages.items
+        pageIndex = pages.pages
+        index = pages.current
+    }
+
+    /// Follows a library change; see `ViewerReturnTrail.follow`. The open page reloads only when it shows another photo.
+    /// False when no photo is left to show.
+    public func followLibrary(_ change: ViewerLibraryChange) async -> Bool {
+        guard
+            let followed = await ViewerReturnTrail.follow(
+                change, viewer: { (items, pageIndex, index, returnTrail, pagesRevision) })
+        else { return true }
+        returnTrail = followed.trail
+        guard let open = followed.open else { return true }
+        guard !open.pages.items.isEmpty else { return false }
+        let shown = baseCurrent.uid
+        show(open.pages)
+        if baseCurrent.uid != shown { loadCurrent(series: open.series) }
+        return true
     }
 
     /// Contextual keyboard/button navigation. A visible burst/series filmstrip is a nested selection, so
@@ -606,21 +652,24 @@ public final class PhotoViewerModel {
         if analysis == nil { liveTextHighlighted = false }
     }
 
-    private func loadCurrent() {
+    /// Loads the open page. `series` holds the frame that the page showed when the person left it.
+    private func loadCurrent(series: BurstSelectionModel = BurstSelectionModel()) {
         burstTask?.cancel()
-        burstSelection.reset()
+        burstSelection = series
         let item = baseCurrent
         editedOriginal.pageChanged(to: item.uid)
         revert.pageChanged()
         editedOriginalLookup.settled(on: item, provider: editedOriginalProvider) { [weak self] base, original in
             self?.editedOriginal.record(original, of: base.uid)
         }
-        burstSelection.seedKnownGroup(
-            for: item,
-            knownItems: pageIndex.items(withUIDs: item.burstMemberUIDs, from: items)
-        )
+        if !burstSelection.hasFilmstrip {
+            burstSelection.seedKnownGroup(
+                for: item,
+                knownItems: pageIndex.items(withUIDs: item.burstMemberUIDs, from: items)
+            )
+        }
         // A reload of the same page keeps its original on screen.
-        loadDisplayedItem(editedOriginal.displayed(item))
+        loadDisplayedItem(current)
         loadBurstGroupIfNeeded(for: item)
     }
 

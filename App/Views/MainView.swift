@@ -739,6 +739,7 @@ struct MainView: View {
 
         // Keep the viewer mounted during interactive dismissal so its pinch gesture remains active.
         if let viewerModel, zoom == nil || zoom?.interactive == true {
+            let isGroup = viewerGroup(of: viewerModel) != nil
             PhotoViewerView(
                 model: viewerModel,
                 onClose: { closePhoto() },
@@ -747,7 +748,9 @@ struct MainView: View {
                 onPinchDismissEnded: { endInteractiveDismiss(shouldClose: $0) },
                 isDismissing: zoom?.interactive == true,
                 // A group of duplicates shows its photos in the filmstrip of the viewer.
-                itemFilmstripLabel: viewerGroup(of: viewerModel)?.filmstripLabel
+                itemFilmstripLabel: viewerGroup(of: viewerModel)?.filmstripLabel,
+                similarPhotos: isGroup || ViewerCollectionContext(filter: selection) != .library
+                    ? nil : model.smartSearch.map { (timelineModel.wholeLibraryGridTimeline, $0) }
             )
             // Do not hide the view with opacity while dismissing. Keep it hit-testable so the gesture cannot
             // reach the grid behind it.
@@ -1203,7 +1206,11 @@ struct MainView: View {
 
     /// Fingers up: commit the close (fly the rest of the way into the cell) or spring back to fullscreen.
     private func endInteractiveDismiss(shouldClose: Bool) {
-        guard zoom?.interactive == true else { return }
+        guard zoom?.interactive == true else {
+            // A photo without a visible cell has no zoom to finish.
+            if shouldClose, zoom == nil { closePhoto() }
+            return
+        }
         zoom?.interactive = false  // Allows the viewer to hide after the gesture ends.
         DispatchQueue.main.async {
             withAnimation(.spring(response: zoomCloseSpring.response, dampingFraction: zoomCloseSpring.damping)) {
@@ -2336,12 +2343,15 @@ struct MainView: View {
 
     /// An open library viewer follows a photo that the backup replaced, such as an edit in Apple Photos. Other
     /// routes keep their collection: the trash must never turn a deleted photo into its live edit, and a
-    /// replacement need not match a search or a filter.
+    /// replacement need not match a search or a filter. Similar photos come from the library, so they follow it on
+    /// every route. A photo that moves to the trash here keeps its page until the viewer closes.
     private func viewerFollowLifecycle<Content: View>(_ view: Content) -> some View {
-        view.onChange(of: timelineModel.pendingPresentation.revision) { _, _ in
-            guard viewerFollowsReplacements, selection == .all else { return }
-            let presentation = timelineModel.pendingPresentation
-            viewerModel?.followReplacements(presentation.replacements, in: presentation.snapshot)
+        view.task(id: timelineModel.viewerLibraryRevision + [isTrashMutating ? 1 : 0]) {
+            guard let viewer = viewerModel, !isTrashMutating,
+                viewer.showsSimilarPhotos || (viewerFollowsReplacements && selection == .all)
+            else { return }
+            let hasPhoto = await viewer.followLibrary(timelineModel.viewerLibraryChange)
+            if !hasPhoto, viewer === viewerModel { closePhoto() }
         }
         // Every path that closes or replaces the viewer of a group ends its group.
         .onChange(of: viewerModel.map(ObjectIdentifier.init)) { _, _ in
@@ -2558,15 +2568,17 @@ struct MainView: View {
 
         ToolbarItem(placement: .navigation) {
             Button {
-                if viewerModel != nil {
-                    closePhoto()
+                if let viewerModel {
+                    if !viewerModel.goBack() { closePhoto() }
                 } else {
                     closeMapCluster()
                 }
             } label: {
-                Label("toolbar.back", systemImage: "chevron.left")
+                Label(L10n.string("toolbar.back"), systemImage: "chevron.left")
             }
-            .help("toolbar.back_to_library")
+            .help(
+                viewerModel?.canGoBack == true
+                    ? L10n.string("toolbar.back") : String(localized: "toolbar.back_to_library"))
         }
         .hidden(viewerModel == nil && !(selection == .map && mapClusterPresentation != nil))
         .sharedBackgroundVisibility(.visible)
@@ -2635,6 +2647,7 @@ struct MainView: View {
                     }
                     .help(title)
                     .accessibilityLabel(title)
+                    .disabled(!viewerModel.canActOnCurrent)
                 }
 
                 if viewerMutationAction == .moveToTrash {
@@ -2648,7 +2661,7 @@ struct MainView: View {
                     )
                     .labelStyle(.iconOnly)
                     // A photo that is moving to the Trash cannot join an album.
-                    .disabled(isTrashMutating)
+                    .disabled(isTrashMutating || !viewerModel.canActOnCurrent)
                 }
 
                 Menu {
@@ -2695,7 +2708,7 @@ struct MainView: View {
                 }
                 .help(L10n.string("albums.more_actions"))
                 .accessibilityLabel(L10n.string("albums.more_actions"))
-                .disabled(isTrashMutating)
+                .disabled(isTrashMutating || !viewerModel.canActOnCurrent)
             }
         } else {
             // Click / ⌘-click / ⇧-click / drag-marquee select directly, while an album's native menu can
