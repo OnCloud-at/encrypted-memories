@@ -13,10 +13,19 @@ Open the **Collections** tab. It shows these sections in this order:
 1. **Favorites**
 2. **Albums**, with **Create Album** while the account has no album
 3. **Shared with Me**, while albums are shared with you
-4. **Media Types**, such as Videos, Live Photos, and Selfies
-5. **Utilities**, with [[Duplicates|Duplicates]] and Recently Deleted
+4. **Smart Collections**, with **Cats & Dogs** and **Documents & Receipts**
+5. **Media Types**, such as Videos, Live Photos, and Selfies
+6. **Utilities**, with [[Duplicates|Duplicates]] and Recently Deleted
 
 Each collection opens the same shared timeline, filtered to its photos. Use the add menu to create an album when the account supports album creation.
+
+## Smart Collections
+
+[[Smart Search|Smart-Search]] fills these collections on this device. The photos stay in your library, and nothing about their content leaves the device. Photos appear while the library is indexed. An open collection updates about every 10 seconds until the index is complete.
+
+While Smart Search is off, the section shows one row that opens the Smart Search settings. If you turn Smart Search off while a smart collection is open, the collection closes.
+
+The app can miss a photo or show a wrong one.
 
 ## Mac
 

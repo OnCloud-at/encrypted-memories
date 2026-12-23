@@ -141,6 +141,7 @@ public actor MLSmartSearchLifecycle {
     private var indexingState: MLSmartSearchIndexingState = .idle
     private var session: (any MLSmartSearchSession)?
     private var nativeSearch: (any MLNativeSearchServing)?
+    private var smartCollections: [SmartCollectionID] = []
     private var nativeParallelismRamp: MLNativeParallelismRamp
     private var activeModel: MLInstalledModel?
     /// Bumped on every activation/deactivation; in-flight queries from an older generation
@@ -398,6 +399,8 @@ public actor MLSmartSearchLifecycle {
         MLSmartSearchSnapshot(
             isSupported: deps.featureAvailability == .available,
             isEnabled: persistent.isEnabled,
+            hasRestoredState: started && !stateLoadFailed,
+            smartCollections: persistent.isEnabled ? smartCollections : [],
             selectedModelID: persistent.selectedModelID,
             phase: phase,
             installedModelBytes: activeModel?.record.installedByteCount ?? 0,
@@ -1109,11 +1112,6 @@ public actor MLSmartSearchLifecycle {
         return lastCoverage.indexed
     }
 
-    /// The collections whose analysis runs now; none while Smart Search is off or still starting.
-    public func smartCollections() async -> [SmartCollectionID] {
-        await nativeSearch?.smartCollections() ?? []
-    }
-
     /// The photos of a collection so far. Throws when the answer is unknown.
     public func smartCollectionContent(for id: SmartCollectionID) async throws -> SmartCollectionContent {
         guard let nativeSearch else { return .loading }
@@ -1277,11 +1275,13 @@ public actor MLSmartSearchLifecycle {
         }
         let createdProgress = await created?.progress()
         let createdCeiling = await created?.maximumConcurrentAssets() ?? 1
+        let createdCollections = await created?.smartCollections() ?? []
         guard !isShutDown, !Task.isCancelled, persistent.isEnabled, activationGeneration == generation else {
             await created?.shutdown()
             return
         }
         nativeSearch = created
+        smartCollections = createdCollections
         lastNativeProgress = createdProgress
         if nativeSearch != nil {
             nativeParallelismRamp = MLNativeParallelismRamp(
@@ -2396,6 +2396,7 @@ public actor MLSmartSearchLifecycle {
         await nativeSearch?.shutdown()
         await deps.releaseDerivedResources()
         nativeSearch = nil
+        smartCollections = []
         nativeParallelismRamp = MLNativeParallelismRamp(
             ceiling: 1,
             profile: deps.indexingCapacityProfile

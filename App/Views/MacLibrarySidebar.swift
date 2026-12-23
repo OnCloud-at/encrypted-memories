@@ -3,6 +3,8 @@ import AlbumsFeature
 import AppKit
 import DesignSystem
 import DesignSystemCore
+import MLSearchCore
+import MLSearchFeature
 import MediaCache
 import PhotosCore
 import SwiftUI
@@ -18,11 +20,13 @@ struct SidebarView: View {
     let coordinator: AlbumActionCoordinator
     /// Nil while the account cannot merge duplicates.
     let duplicates: ExactDuplicatesModel?
+    let smartSearch: MLSmartSearchSnapshot?
     let thumbnailFeed: ThumbnailFeed
     let sourceAnalysisRevision: UInt64
     @Binding var selection: PhotoFilter
     let onRetryAlbums: () -> Void
     let onCreateAlbum: () -> Void
+    let onOpenSmartSearchSettings: () -> Void
     /// Photos dragged from the grid onto an album.
     let onDropPhotos: (AlbumSummary, [PhotoUID]) -> Void
     @State private var pendingSharedAlbumLeave: SharedAlbumSummary?
@@ -31,6 +35,8 @@ struct SidebarView: View {
         CollectionsCatalog(
             showsAlbums: coordinator.showsAlbumsSection,
             showsSharedAlbums: coordinator.showsSharedAlbumsSection,
+            smartCollections: smartSearch?.smartCollections ?? [],
+            offersSmartSearch: smartSearch?.canBeTurnedOn == true,
             duplicateCount: duplicates.map { $0.knownDuplicateCount ?? 0 },
             showsLibrary: true,
             showsMap: mapAndPlacesEnabled)
@@ -43,7 +49,19 @@ struct SidebarView: View {
                     switch section {
                     case .albums: albumRows
                     case .sharedWithMe: sharedAlbumRows
-                    case .top, .mediaTypes, .utilities:
+                    case .top, .smartCollections, .mediaTypes, .utilities:
+                        if section == .smartCollections, catalog.offersSmartSearch {
+                            Button(action: onOpenSmartSearchSettings) {
+                                Label(
+                                    L10n.string("smartcollections.smart_search_off"),
+                                    systemImage: "sparkle.magnifyingglass"
+                                )
+                                // The sentence wraps; a sidebar row otherwise cuts it off.
+                                .lineLimit(nil)
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .buttonStyle(.plain)
+                        }
                         ForEach(catalog.routes(in: section), id: \.self, content: routeRow)
                     }
                 } header: {
@@ -87,7 +105,7 @@ struct SidebarView: View {
         Label(route.title, systemImage: route.systemImage)
             .badge(catalog.badge(for: route))
             .tag(route)
-            .accessibilityIdentifier(route == .duplicates ? "duplicates.entry" : "")
+            .accessibilityIdentifier(route.entryIdentifier)
     }
 
     /// The Albums header holds the button that creates an album, next to the albums.

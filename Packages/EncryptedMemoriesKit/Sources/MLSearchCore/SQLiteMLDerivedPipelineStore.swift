@@ -634,9 +634,9 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
                     FROM ml_derived_progress p JOIN ml_derived_artifacts f ON f.artifact_id=p.artifact_id
                     WHERE p.account_key=? AND f.artifact_namespace=?;
                     """, &progress),
+                sqlite3_bind_int64(progress, 1, accountKey) == SQLITE_OK,
                 SQLiteBinding.bindText(progress, 2, artifact.stableNamespace)
             else { throw MLDerivedPipelineStoreError.storageUnavailable }
-            sqlite3_bind_int64(progress, 1, accountKey)
             switch sqlite3_step(progress) {
             case SQLITE_ROW: break
             case SQLITE_DONE: return nil
@@ -649,10 +649,10 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
                     SELECT a.volume_id, a.node_id
                     FROM ml_derived_work w JOIN ml_derived_assets a ON a.asset_id=w.asset_id
                     WHERE w.account_key=? AND w.artifact_id=? AND w.payload IS NOT NULL;
-                    """, &select)
+                    """, &select),
+                sqlite3_bind_int64(select, 1, accountKey) == SQLITE_OK,
+                sqlite3_bind_int64(select, 2, sqlite3_column_int64(progress, 0)) == SQLITE_OK
             else { throw MLDerivedPipelineStoreError.storageUnavailable }
-            sqlite3_bind_int64(select, 1, accountKey)
-            sqlite3_bind_int64(select, 2, sqlite3_column_int64(progress, 0))
             var uids: Set<PhotoUID> = []
             var step = sqlite3_step(select)
             while step == SQLITE_ROW {

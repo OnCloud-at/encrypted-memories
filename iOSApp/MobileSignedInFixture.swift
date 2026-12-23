@@ -2,6 +2,7 @@ import AVFoundation
 import AlbumCore
 import AlbumSyncCore
 import Foundation
+import MLSearchCore
 import MediaByteCache
 import MediaCacheUIKitAdapter
 import MediaFeedCore
@@ -189,6 +190,10 @@ import os
                 installPausedBackupFixture()
             } else if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesContinuedBackupPromptFixture") {
                 installContinuedBackupPromptFixture()
+            }
+            if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesSmartCollectionsFixture") {
+                runtime.libraryModel.installIsolatedSmartSearchForTesting(
+                    MobileFixtureSmartSearch.makeController(directory: cacheDirectory, pets: Array(items.prefix(3))))
             }
             if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesAlbumSyncReasonsFixture") {
                 installAlbumSyncReasonsFixture()

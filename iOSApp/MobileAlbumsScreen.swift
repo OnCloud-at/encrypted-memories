@@ -2,6 +2,7 @@ import AlbumCore
 import AlbumsFeature
 import DesignSystemCore
 import GridCore
+import MLSearchFeature
 import MediaCacheUIKitAdapter
 import PhotoViewerCore
 import PhotosCore
@@ -16,6 +17,7 @@ struct MobileCollectionsScreen: View {
     /// `@Environment` over the `@Observable` model: Collections reads only `backend`/`thumbnailFeed`, so a
     /// timeline snapshot change no longer re-renders this list.
     @Environment(MobileLibraryModel.self) private var model
+    @Environment(MobileSceneContext.self) private var sceneContext
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -34,6 +36,8 @@ struct MobileCollectionsScreen: View {
         CollectionsCatalog(
             showsAlbums: model.albumActions?.showsAlbumsSection == true,
             showsSharedAlbums: model.albumActions?.showsSharedAlbumsSection == true,
+            smartCollections: model.smartSearch?.snapshot.smartCollections ?? [],
+            offersSmartSearch: model.smartSearch?.snapshot.canBeTurnedOn == true,
             duplicateCount: model.duplicates.map { $0.knownDuplicateCount ?? 0 })
     }
 
@@ -45,7 +49,8 @@ struct MobileCollectionsScreen: View {
                         switch section {
                         case .albums: albumsSection
                         case .sharedWithMe: sharedAlbumsSection
-                        case .top, .mediaTypes, .utilities:
+                        case .top, .smartCollections, .mediaTypes, .utilities:
+                            if section == .smartCollections, catalog.offersSmartSearch { smartSearchRow }
                             ForEach(catalog.routes(in: section), id: \.self, content: routeRow)
                         }
                     } header: {
@@ -81,6 +86,9 @@ struct MobileCollectionsScreen: View {
             // Without an album, this list offers what is left to do; the page with all albums has nothing.
             .onChange(of: model.albumActions?.albums.isEmpty == true) { _, isEmpty in
                 if isEmpty { path.removeAll { $0 == .albums } }
+            }
+            .onChange(of: model.smartSearch?.snapshot.isOff == true) { _, isOff in
+                if isOff { path.removeAll { $0.smartCollection != nil } }
             }
             .confirmationDialog(
                 L10n.string("albums.leave_shared_title"),
@@ -130,12 +138,23 @@ struct MobileCollectionsScreen: View {
         }
     }
 
+    private var smartSearchRow: some View {
+        Button {
+            sceneContext.settingsPath = [.smartSearch]
+            sceneContext.settingsPresented = true
+        } label: {
+            MobileCollectionRow(
+                systemImage: "sparkle.magnifyingglass", title: L10n.string("smartcollections.smart_search_off"))
+        }
+        .accessibilityIdentifier("smartcollections.turnOn")
+    }
+
     private func routeRow(_ route: PhotoFilter) -> some View {
         NavigationLink(value: route) {
             MobileCollectionRow(systemImage: route.systemImage, title: route.title)
         }
-        .badge(catalog.badge(for: route))
-        .accessibilityIdentifier(route == .duplicates ? "duplicates.entry" : "")
+        .badge(route == .duplicates ? model.duplicates?.knownDuplicateCount ?? 0 : 0)
+        .accessibilityIdentifier(route.entryIdentifier)
     }
 
     @ViewBuilder private func destination(_ route: PhotoFilter) -> some View {

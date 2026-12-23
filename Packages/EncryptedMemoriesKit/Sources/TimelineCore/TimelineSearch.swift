@@ -59,16 +59,20 @@ public enum TimelineSearch {
     /// order is preserved (results stay date-organized, not score-ordered).
     ///
     /// `requiredUIDs` is the resolved result set of a structured suggestion. It narrows with AND semantics:
-    /// an item must be in the set and, when a query exists, also match the query.
+    /// an item must be in the set and, when a query exists, also match the query. `collectionUIDs`, the photos of the open
+    /// smart collection, narrows every search in the same way.
     public static func filter(
         _ sections: [TimelineSection], query rawQuery: String,
         context: TimelineSearchContext = TimelineSearchContext(),
         semanticMatches: Set<PhotoUID>? = nil,
         refinement: TimelineRefinement = .all,
-        requiredUIDs: Set<PhotoUID>? = nil
+        requiredUIDs: Set<PhotoUID>? = nil,
+        collectionUIDs: Set<PhotoUID>? = nil
     ) -> [TimelineSection] {
         let query = TimelineSearchQuery(rawQuery)
-        guard !query.isEmpty || refinement.isActive || requiredUIDs != nil else { return sections }
+        guard !query.isEmpty || refinement.isActive || requiredUIDs != nil || collectionUIDs != nil else {
+            return sections
+        }
 
         var filteredSections: [TimelineSection] = []
         filteredSections.reserveCapacity(sections.count)
@@ -79,6 +83,7 @@ public enum TimelineSearch {
             for item in section.items {
                 guard !Task.isCancelled else { return [] }
                 if let requiredUIDs, !requiredUIDs.contains(item.uid) { continue }
+                if let collectionUIDs, !collectionUIDs.contains(item.uid) { continue }
                 let matchesQuery =
                     query.isEmpty
                     || query.matches(item: item, in: section, context: context)

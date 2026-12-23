@@ -20,4 +20,21 @@ final class MobileCollectionsUITests: XCTestCase {
         app.openCollectionsRow(lastAlbum, in: "Albums")
         XCTAssertTrue(app.navigationBars["Trip 8"].waitForHostedExistence(), "a cover opens only its own album")
     }
+
+    func testASmartCollectionShowsItsPhotosAndSaysWhenThereAreNone() {
+        continueAfterFailure = false
+        let app = UITestApplication.launchEnglishFixture(["-EncryptedMemoriesSmartCollectionsFixture"])
+        defer { app.terminate() }
+        let collections = app.tab(titled: "Collections")
+        XCTAssertTrue(collections.waitForHostedExistence())
+        collections.tap()
+        app.openCollectionsRow(app.buttons["smartcollections.pets"], in: "Collections")
+        XCTAssertTrue(app.navigationBars["Cats & Dogs"].waitForHostedExistence())
+        XCTAssertTrue(app.firstPhoto.waitForHostedExistence())
+        XCTAssertEqual(app.photos.count, 3, "only the photos of the collection")
+
+        app.navigationBars["Cats & Dogs"].buttons.firstMatch.tap()
+        app.openCollectionsRow(app.buttons["smartcollections.documents"], in: "Collections")
+        XCTAssertTrue(app.staticTexts["library.empty.title"].waitForHostedExistence())
+    }
 }

@@ -36,6 +36,14 @@ import Testing
         commit(beach, .completedEmpty)
         #expect(try results(documents) == MLDerivedStageResults(uids: [receipt.uid], isComplete: true))
         #expect(try results(animals) == MLDerivedStageResults(uids: [], isComplete: false))
+        // Another account and a newer analysis revision start without these results.
+        #expect(store.enqueue([beach], for: try makeKey(account: "other", artifacts: [documents])))
+        #expect(
+            try store.stageResults(for: documents, accountIdentifier: "other")
+                == MLDerivedStageResults(uids: [], isComplete: false))
+        #expect(
+            try results(makeArtifact(stage: SmartCollectionID.documents.stageID.rawValue, revision: "revision2")) == nil
+        )
 
         store.close()
         #expect(throws: MLDerivedPipelineStoreError.storageUnavailable) { try results(documents) }

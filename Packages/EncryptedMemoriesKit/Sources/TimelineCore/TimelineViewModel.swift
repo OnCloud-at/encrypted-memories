@@ -475,8 +475,10 @@ public final class TimelineViewModel {
     }
 
     /// Switches what the grid shows. `.all` reuses the cached/SDK timeline; tag & album views load
-    /// from the direct endpoints. No-op if already showing that filter.
-    public func select(_ newFilter: PhotoFilter) async {
+    /// from the direct endpoints. A smart collection is a part of the library, which the grid narrows. No-op if already
+    /// showing that filter.
+    public func select(_ route: PhotoFilter) async {
+        let newFilter = route.smartCollection == nil ? route : .all
         guard newFilter != filter else { return }
         filter = newFilter
         if newFilter == .all {
@@ -1571,6 +1573,7 @@ public final class TimelineViewModel {
         case .albums: return "albums"
         case .album(let id, let title): return "album:\(title):\(id)"
         case .sharedAlbum(let volumeID, let nodeID, let title): return "shared-album:\(title):\(volumeID)~\(nodeID)"
+        case .smartCollection(let id): return "smart-collection:\(id.rawValue)"
         case .trash: return "trash"
         case .map: return "map"
         case .duplicates: return "duplicates"

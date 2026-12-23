@@ -125,6 +125,7 @@ import Testing
         }
 
         func availableBackends() -> Set<MLSearchBackend> { [.recognizedText] }
+        func smartCollections() -> [SmartCollectionID] { [.documents] }
 
         /// The double simulates a restored library whose OCR index already holds one entry.
         func hasIndexedTextEntries() -> Bool { true }
@@ -225,11 +226,27 @@ import Testing
         #expect(await waitUntil { await catalogProvider.started })
         #expect(await waitUntilMainActor { controller.snapshot.isSearchAvailable })
         #expect(controller.snapshot.isEnabled)
+        #expect(controller.snapshot.smartCollections == [.documents])
         #expect(await waitUntilMainActor { controller.availableSearchScopes == [.all, .text] })
         #expect(try await lifecycle.searchUIDs("invoice", scope: .text) == [expected])
 
         await catalogProvider.release()
         await lifecycle.shutdown()
+    }
+
+    @Test func smartSearchCanBeTurnedOnOnlyOnceItIsKnownToBeOff() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ml-restored-state-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for isEnabled in [false, true] {
+            let lifecycle = try makeColdStartLifecycle(
+                root: root, state: MLSmartSearchPersistentState(isEnabled: isEnabled), nativeSearchFactory: { nil })
+            var snapshots = await lifecycle.snapshots().makeAsyncIterator()
+            #expect(await snapshots.next()?.canBeTurnedOn == false, "the saved state is not read yet")
+            await lifecycle.start()
+            #expect(await snapshots.next()?.canBeTurnedOn == !isEnabled)
+            await lifecycle.shutdown()
+        }
     }
 
     @Test @MainActor func theQueryCoordinatorAnswersOnlyForTheQueryThatOwnsTheResult() async throws {

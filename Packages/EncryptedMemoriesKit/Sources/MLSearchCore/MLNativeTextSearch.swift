@@ -79,7 +79,7 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
             else { continue }
             let artifact = try MLDerivedArtifactIdentity(
                 pipelineID: Self.pipelineID,
-                stageID: MLStageID(rawValue: stage.stageID),
+                stageID: stage.stageID,
                 producer: .native(
                     providerIdentifier: capabilitySnapshot.providerIdentifier,
                     kind: kind,
@@ -105,6 +105,15 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
     }
 
     public var availableBackends: Set<MLSearchBackend> { Set(backendsByArtifact.values) }
+
+    /// The collections whose analysis this device offers. The others show nowhere, because no retry can fill them.
+    public var smartCollections: [SmartCollectionID] {
+        SmartCollectionID.allCases.filter { artifact(for: $0) != nil }
+    }
+
+    func artifact(for id: SmartCollectionID) -> MLDerivedArtifactIdentity? {
+        executionKey.artifacts.first { $0.stageID == id.stageID }
+    }
 
     /// Vision can expand the effective languages, identifiers, animals or symbologies of an
     /// existing request revision. Those options affect executor output and therefore belong to the
@@ -151,15 +160,16 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
     private struct AnalysisStage: Sendable {
         let kind: MLNativeAnalysisKind
         let output: MLAnalysisOutputDescriptor
-        let backend: MLSearchBackend
-        let stageID: String
+        /// Nil for a stage that only fills a smart collection; text search never asks it.
+        let backend: MLSearchBackend?
+        let stageID: MLStageID
         let schemaEpoch: Int
 
         init(
             kind: MLNativeAnalysisKind,
             output: MLAnalysisOutputDescriptor,
-            backend: MLSearchBackend,
-            stageID: String,
+            backend: MLSearchBackend?,
+            stageID: MLStageID,
             schemaEpoch: Int = 1
         ) {
             self.kind = kind
@@ -170,18 +180,22 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
         }
     }
 
-    /// Search scheduling contains only stages with a serving backend. The capability inventory
+    /// The schedule contains only stages that search or a smart collection uses. The capability inventory
     /// is broader so on-demand and qualification evidence can still name every Vision stage.
     private static let analysisStages: [AnalysisStage] = [
-        .init(kind: .textRecognition, output: .recognizedText, backend: .recognizedText, stageID: "recognized-text"),
+        .init(
+            kind: .textRecognition, output: .recognizedText, backend: .recognizedText,
+            stageID: .init(rawValue: "recognized-text")),
         .init(
             kind: .documentRecognition, output: .structuredDocument, backend: .documentText,
-            stageID: "structured-document"),
-        .init(kind: .barcodeDetection, output: .barcodePayload, backend: .barcodePayload, stageID: "barcode-payload"),
+            stageID: SmartCollectionID.documents.stageID),
+        .init(
+            kind: .barcodeDetection, output: .barcodePayload, backend: .barcodePayload,
+            stageID: .init(rawValue: "barcode-payload")),
         .init(
             kind: .animalRecognition,
             output: .regions(labels: ["cat", "dog"], species: [.cat, .dog], landmarkSchema: nil),
-            backend: .animals, stageID: "animal-recognition"),
+            backend: nil, stageID: SmartCollectionID.pets.stageID),
     ]
 }
 
@@ -206,7 +220,7 @@ public protocol MLNativeSearchServing: Sendable {
     func search(_ text: String, scope: MLSearchScope, limit: Int) async -> [PhotoUID]
     func progress() async -> MLDerivedPipelineProgress
     func unavailableAssetUIDs() async throws -> Set<PhotoUID>
-    /// The collections whose analysis this device runs.
+    /// The collections whose analysis this device offers.
     func smartCollections() async -> [SmartCollectionID]
     /// The photos of a collection so far; nil while its analysis has not started. Throws when the answer is unknown.
     func smartCollectionResults(for id: SmartCollectionID) async throws -> MLDerivedStageResults?
@@ -372,16 +386,12 @@ public actor MLNativeSearchRuntime: MLNativeSearchServing {
         try store.unavailableAssetUIDs(for: configuration.executionKey)
     }
 
-    private func artifact(for id: SmartCollectionID) -> MLDerivedArtifactIdentity? {
-        configuration.executionKey.artifacts.first { $0.stageID == id.stageID }
-    }
-
-    public func smartCollections() -> [SmartCollectionID] {
-        SmartCollectionID.allCases.filter { artifact(for: $0) != nil }
-    }
+    public func smartCollections() -> [SmartCollectionID] { configuration.smartCollections }
 
     public func smartCollectionResults(for id: SmartCollectionID) throws -> MLDerivedStageResults? {
-        guard let artifact = artifact(for: id) else { throw MLDerivedPipelineStoreError.storageUnavailable }
+        guard let artifact = configuration.artifact(for: id) else {
+            throw MLDerivedPipelineStoreError.storageUnavailable
+        }
         return try store.stageResults(for: artifact, accountIdentifier: configuration.executionKey.accountIdentifier)
     }
 

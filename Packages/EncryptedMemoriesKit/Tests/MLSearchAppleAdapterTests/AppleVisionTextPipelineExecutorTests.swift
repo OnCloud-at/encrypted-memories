@@ -515,6 +515,7 @@ import Vision
                 label: label, labelConfidence: labelConfidence, objectConfidence: objectConfidence, bounds: bounds)
         }
         #expect(region("Dog", 0.9, 0.9)?.species == .dog)
+        #expect(region("catHead", 0.9, 0.9)?.species == .cat)
         #expect(region("Cat", 0.9, 0.5) == nil, "a sure label on an unsure object is a weak detection")
         #expect(region("Bird", 1, 1) == nil)
     }

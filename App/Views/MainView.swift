@@ -69,6 +69,7 @@ struct MainView: View {
     @State private var showCreateAlbum = false
     @State private var showAlbumDestination = false
     @State private var selection: PhotoFilter = .all
+    @State private var smartCollections = SmartCollectionModel()
     /// Identifies this window for the shared route inbox.
     @State private var routeWindow = UUID()
     /// On This Day of the signed-in account in this window.
@@ -277,11 +278,16 @@ struct MainView: View {
                     SidebarView(
                         coordinator: albumActions,
                         duplicates: duplicates,
+                        smartSearch: model.smartSearch?.snapshot,
                         thumbnailFeed: feed,
                         sourceAnalysisRevision: model.sourceAnalysisRevision,
                         selection: $selection,
                         onRetryAlbums: { Task { await loadAlbums() } },
                         onCreateAlbum: { presentCreateAlbum() },
+                        onOpenSmartSearchSettings: {
+                            model.selectedSettingsTab = .smartSearch
+                            openSettings()
+                        },
                         onDropPhotos: { album, uids in
                             Task { await addDroppedPhotos(uids, to: album) }
                         }
@@ -316,6 +322,7 @@ struct MainView: View {
             .applying { mapAndPlacesLifecycle($0) }
             .applying { viewerFollowLifecycle($0) }
             .applying { favoriteFailureAlert($0) }
+            .applying { smartCollectionLifecycle($0) }
             .task(id: temporalProjectionRequestID) {
                 await rebuildTemporalProjection()
             }
@@ -780,6 +787,11 @@ struct MainView: View {
                     isSearchPending: isCommittedSemanticSearchPending,
                     semanticMatches: committedSemanticMatches,
                     requiredUIDs: committedSuggestionMatches,
+                    collection: shownSmartCollection,
+                    onRetryCollection: {
+                        guard let id = selection.smartCollection else { return }
+                        Task { await smartCollections.refresh(id, in: model.smartSearch) }
+                    },
                     refinement: activeRefinement,
                     onClearRefinement: { applyRefinement(.all) },
                     selectionMode: selectionMode,
@@ -819,6 +831,7 @@ struct MainView: View {
             }
         }
         .navigationTitle(viewerModel == nil ? title : "")
+        .navigationSubtitle(viewerModel == nil ? shownSmartCollection?.hint ?? "" : "")
         .smartSearchToolbar(
             text: $searchText,
             scope: $searchScope,
@@ -2326,6 +2339,21 @@ struct MainView: View {
                 Task { await NativePlaceNameResolver.shared.cancelPending() }
             }
         }
+    }
+
+    private var shownSmartCollection: ShownSmartCollection? {
+        selection.smartCollection.map(smartCollections.collection)
+    }
+
+    /// Follows the open smart collection, and leaves it when Smart Search is turned off.
+    private func smartCollectionLifecycle<Content: View>(_ view: Content) -> some View {
+        view
+            .task(id: selection.smartCollection) {
+                await smartCollections.follow(selection.smartCollection, in: model.smartSearch)
+            }
+            .onChange(of: model.smartSearch?.snapshot.isOff == true) { _, isOff in
+                if isOff, selection.smartCollection != nil { selection = .all }
+            }
     }
 
     /// An open library viewer follows a photo that the backup replaced, such as an edit in Apple Photos. Other

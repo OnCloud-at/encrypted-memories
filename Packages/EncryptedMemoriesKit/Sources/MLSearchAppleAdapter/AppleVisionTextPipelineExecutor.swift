@@ -988,15 +988,15 @@ private extension AppleVisionPipelineExecutor {
         _ observations: [RecognizedObjectObservation],
         context: MLNativeResultContext
     ) throws -> MLDerivedPipelineOutput? {
-        let regions = observations.prefix(MLNativeArtifactLimits.libraryIndexing.maximumRegions).compactMap {
-            observation -> MLDetectedRegion? in
-            guard let label = observation.labels.first, let bounds = normalizedRect(observation.boundingBox) else {
-                return nil
-            }
-            return AppleVisionPetRule.region(
-                label: label.identifier, labelConfidence: label.confidence, objectConfidence: observation.confidence,
-                bounds: bounds)
+        let pets = observations.lazy.compactMap { observation -> MLDetectedRegion? in
+            guard let bounds = normalizedRect(observation.boundingBox) else { return nil }
+            return observation.labels.lazy.compactMap {
+                AppleVisionPetRule.region(
+                    label: $0.identifier, labelConfidence: $0.confidence, objectConfidence: observation.confidence,
+                    bounds: bounds)
+            }.first
         }
+        let regions = Array(pets.prefix(MLNativeArtifactLimits.libraryIndexing.maximumRegions))
         guard !regions.isEmpty else { return nil }
         return try encodedOutput(
             MLRegionDetectionArtifact(context: context, regions: regions),

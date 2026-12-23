@@ -28,6 +28,8 @@ public struct TimelineView: View {
     private let semanticMatches: Set<PhotoUID>?
     /// Resolved result set of a selected structured suggestion. `searchText` is then its display title only.
     private let requiredUIDs: Set<PhotoUID>?
+    private let collection: ShownSmartCollection?
+    private let onRetryCollection: () -> Void
     /// Library filters (favorites, photos, videos). They narrow the same projection as a search query.
     private let refinement: TimelineRefinement
     private let onClearRefinement: (() -> Void)?
@@ -65,6 +67,8 @@ public struct TimelineView: View {
         isSearchPending: Bool = false,
         semanticMatches: Set<PhotoUID>? = nil,
         requiredUIDs: Set<PhotoUID>? = nil,
+        collection: ShownSmartCollection? = nil,
+        onRetryCollection: @escaping () -> Void = {},
         refinement: TimelineRefinement = .all,
         onClearRefinement: (() -> Void)? = nil,
         selectionMode: Bool = false,
@@ -93,6 +97,8 @@ public struct TimelineView: View {
         self.isSearchPending = isSearchPending
         self.semanticMatches = semanticMatches
         self.requiredUIDs = requiredUIDs
+        self.collection = collection
+        self.onRetryCollection = onRetryCollection
         self.refinement = refinement
         self.onClearRefinement = onClearRefinement
         self.selectionMode = selectionMode
@@ -139,7 +145,11 @@ public struct TimelineView: View {
                 let showsScrubber =
                     showsMonthLabels && monthMarkerRevision == gridDataRevision && monthMarkers.count > 1
                 ZStack(alignment: .trailing) {
-                    if isEmptySearchResult {
+                    if collection?.content == .failed {
+                        LibraryLoadErrorView(retryCollection: onRetryCollection)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .padding(.leading, leadingInset)
+                    } else if isEmptySearchResult {
                         searchEmptyState
                             .padding(.leading, leadingInset)
                     } else if !displayedItems.isEmpty {
@@ -235,7 +245,10 @@ public struct TimelineView: View {
 
     @ViewBuilder
     private var searchEmptyState: some View {
-        if requiredUIDs == nil, TimelineSearchQuery(normalizedSearchText).isEmpty, refinement.isActive {
+        if let collection, requiredUIDs == nil, TimelineSearchQuery(normalizedSearchText).isEmpty {
+            LibraryEmptyView(copy: collection.emptyStateCopy)
+                .background(timelineSurfaceBackground)
+        } else if requiredUIDs == nil, TimelineSearchQuery(normalizedSearchText).isEmpty, refinement.isActive {
             ContentUnavailableView {
                 Label(L10n.string("library.filter_empty_title"), systemImage: "line.3.horizontal.decrease")
             } description: {
@@ -258,9 +271,14 @@ public struct TimelineView: View {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Whether the grid shows a projection instead of the library: a search query, a suggestion, or a filter.
+    /// The photos of the open smart collection are not known, so no result of another list may stand in for them.
+    private var awaitsCollection: Bool { collection != nil && collection?.photos == nil }
+
+    /// Whether the grid shows a projection instead of the library: a search query, a suggestion, a smart collection, or
+    /// a filter.
     private var hasSearchQuery: Bool {
-        requiredUIDs != nil || !TimelineSearchQuery(normalizedSearchText).isEmpty || refinement.isActive
+        requiredUIDs != nil || collection != nil || !TimelineSearchQuery(normalizedSearchText).isEmpty
+            || refinement.isActive
     }
 
     /// A structured suggestion replaces the text query: its title is display text, not search terms.
@@ -276,17 +294,18 @@ public struct TimelineView: View {
                 activeFilter: model.filter, favoriteUIDs: favoriteUIDs, photoNames: photoNames),
             semanticMatches: requiredUIDs == nil ? semanticMatches : nil,
             refinement: refinement,
-            requiredUIDs: requiredUIDs
+            requiredUIDs: requiredUIDs,
+            collectionUIDs: collection?.photos
         )
     }
 
     private var searchProjectionRequest: TimelineSearchProjectionKey? {
-        guard hasSearchQuery, !isSearchPending else { return nil }
+        guard hasSearchQuery, !isSearchPending, !awaitsCollection else { return nil }
         return searchKey
     }
 
     private var resolvedSearchProjection: TimelineSearchProjection? {
-        guard hasSearchQuery, searchProjection?.key == searchKey else { return nil }
+        guard hasSearchQuery, !awaitsCollection, searchProjection?.key == searchKey else { return nil }
         return searchProjection
     }
 
@@ -307,7 +326,7 @@ public struct TimelineView: View {
     }
 
     private var isSearchResultPending: Bool {
-        hasSearchQuery && (isSearchPending || resolvedSearchProjection == nil)
+        hasSearchQuery && collection?.content != .failed && (isSearchPending || resolvedSearchProjection == nil)
     }
 
     private var isEmptySearchResult: Bool {
@@ -326,7 +345,8 @@ public struct TimelineView: View {
         guard hasSearchQuery else { return AnyHashable(model.filter) }
         return AnyHashable(
             TimelineScrollDateLabelList(
-                query: projectionQuery, filter: model.filter, refinement: refinement, requiredUIDs: requiredUIDs))
+                query: projectionQuery, filter: model.filter, refinement: refinement, requiredUIDs: requiredUIDs,
+                collection: collection?.id))
     }
 
     private var markerRequest: TimelineMarkerRequest {
@@ -380,6 +400,7 @@ private struct TimelineScrollDateLabelList: Hashable {
     let filter: PhotoFilter
     let refinement: TimelineRefinement
     let requiredUIDs: Set<PhotoUID>?
+    let collection: SmartCollectionID?
 }
 
 struct TimelineDateScrubber: View {

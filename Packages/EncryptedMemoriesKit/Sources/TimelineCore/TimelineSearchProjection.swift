@@ -8,6 +8,8 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
     public let refinement: TimelineRefinement
     /// Resolved result set of a selected structured suggestion; `nil` for ordinary text search.
     public let requiredUIDs: Set<PhotoUID>?
+    /// The photos of the open smart collection; `nil` outside one.
+    public let collectionUIDs: Set<PhotoUID>?
 
     public init(
         sourceRevision: UInt64,
@@ -15,7 +17,8 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
         context: TimelineSearchContext,
         semanticMatches: Set<PhotoUID>?,
         refinement: TimelineRefinement = .all,
-        requiredUIDs: Set<PhotoUID>? = nil
+        requiredUIDs: Set<PhotoUID>? = nil,
+        collectionUIDs: Set<PhotoUID>? = nil
     ) {
         self.sourceRevision = sourceRevision
         self.query = query
@@ -23,6 +26,7 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
         self.semanticMatches = semanticMatches
         self.refinement = refinement
         self.requiredUIDs = requiredUIDs
+        self.collectionUIDs = collectionUIDs
     }
 }
 
@@ -48,12 +52,14 @@ public struct TimelineSearchProjection: Sendable {
             context: key.context,
             semanticMatches: key.semanticMatches,
             refinement: key.refinement,
-            requiredUIDs: key.requiredUIDs
+            requiredUIDs: key.requiredUIDs,
+            collectionUIDs: key.collectionUIDs
         )
         let projection = TimelineContentProjection(sections: filtered)
         self.sections = projection.sections
         snapshot = projection.snapshot
         if key.refinement.isActive || !TimelineSearchQuery(key.query).isEmpty || key.requiredUIDs != nil
+            || key.collectionUIDs != nil
             || (key.context.activeFilter != nil && key.context.activeFilter != .all)
         {
             (presentationItems, isDateOrdered) = Self.namesFirst(Array(projection.snapshot.items.reversed()), key: key)

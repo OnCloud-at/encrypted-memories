@@ -2,6 +2,7 @@ import AlbumCore
 import AlbumsFeature
 import DesignSystemCore
 import GridCore
+import MLSearchFeature
 import PhotoViewerCore
 import PhotosCore
 import SwiftUI
@@ -27,6 +28,7 @@ struct MobileFilterGridScreen: View {
     }
     private var isRouteEmpty: Bool { snapshot.isEmpty && pendingTrash.isEmpty }
     @State private var phase: Phase = .loading
+    @State private var smartCollections = SmartCollectionModel()
     @State private var selection = MobileGridSelectionController()
     @State private var contextMenu = MobileGridContextMenuController()
     @State private var confirmEmptyTrash = false
@@ -52,12 +54,37 @@ struct MobileFilterGridScreen: View {
         }
     }
 
+    /// The open smart collection; nil on every other route.
+    private var collection: ShownSmartCollection? { filter.smartCollection.map(smartCollections.collection) }
+
+    /// What a smart collection shows depends on its photos and on the library that holds them.
+    private struct CollectionSource: Equatable {
+        let collection: ShownSmartCollection?
+        let libraryRevision: UInt64
+        let isLibraryLoading: Bool
+    }
+
+    private var collectionSource: CollectionSource? {
+        collection.map {
+            CollectionSource(
+                collection: $0, libraryRevision: model.timelineRevision, isLibraryLoading: model.loadState.isLoading)
+        }
+    }
+
     var body: some View {
         alertContent
             .mobileGridContextMenu(contextMenu, model: model, onRemoved: removeContextItems)
             .task(id: filter) {
-                snapshotReconciler.reset()
+                guard let id = filter.smartCollection else {
+                    snapshotReconciler.reset()
+                    return await load()
+                }
+                // A return to this screen keeps what it showed; only a dropped publication is missing.
                 await load()
+                await smartCollections.follow(id, in: model.smartSearch)
+            }
+            .onChange(of: collectionSource) { _, source in
+                if source != nil { Task { await load() } }
             }
             .onChange(of: viewerRouter.completedMutation) { _, mutation in
                 guard let mutation, snapshot.index(of: mutation.uid) != nil else { return }
@@ -81,15 +108,37 @@ struct MobileFilterGridScreen: View {
             gridContent
         }
         .mobileNavigationTitle(selection.barTitle(default: filter.title))
+        .navigationSubtitle(selection.isSelecting ? "" : collection?.hint ?? "")
         .mobileSelectionBars(isSelecting: selection.isSelecting)
         .toolbar(content: routeToolbarContent)
         .mobileAlbumPicker(isPresented: $showAlbumPicker, picker: albumPicker)
     }
 
     @ViewBuilder private var gridContent: some View {
+        if collection != nil, model.snapshot.isEmpty, let failure = model.loadState.failure {
+            // Without the library, nobody knows which photos the collection holds.
+            LibraryLoadErrorView(message: failure.message, retryable: failure.retryable) {
+                Task { await model.retry() }
+            }
+        } else {
+            routeContent
+        }
+    }
+
+    private var emptyCopy: PhotoFilterEmptyStateCopy {
+        guard let collection else { return filter.emptyStateCopy }
+        return model.isCompletelyEmpty ? PhotoFilter.all.emptyStateCopy : collection.emptyStateCopy
+    }
+
+    @ViewBuilder private var routeContent: some View {
         switch phase {
         case .loading:
             GridLoadingMark()
+        case .failed where collection != nil:
+            LibraryLoadErrorView {
+                guard let id = filter.smartCollection else { return }
+                Task { await smartCollections.refresh(id, in: model.smartSearch) }
+            }
         case .failed(let message):
             ContentUnavailableView {
                 Label(String(localized: "albums.detail_load_failed"), systemImage: "exclamationmark.icloud")
@@ -100,7 +149,7 @@ struct MobileFilterGridScreen: View {
             }
         case .loaded:
             if isRouteEmpty {
-                LibraryEmptyView(filter: filter)
+                LibraryEmptyView(copy: emptyCopy)
             } else if let feed = model.thumbnailFeed {
                 UIKitTimelineGrid(
                     items: displayedItems,
@@ -353,6 +402,7 @@ struct MobileFilterGridScreen: View {
     /// `showsLoading` false keeps the shown grid until the new content replaces it, as after adding photos.
     private func load(showsLoading: Bool = true) async {
         guard let backend = model.backend, filter.hasTimeline else { return }
+        if let collection { return await show(collection) }
         let token = snapshotReconciler.beginLoad()
         if showsLoading { phase = .loading }
         do {
@@ -367,6 +417,25 @@ struct MobileFilterGridScreen: View {
             guard !Task.isCancelled, snapshotReconciler.isCurrent(token) else { return }
             phase = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
         }
+    }
+
+    /// Shows the photos of the collection that the library holds. Without the library nothing is known yet.
+    private func show(_ collection: ShownSmartCollection) async {
+        guard collection.content != .failed else {
+            phase = .failed("")
+            return
+        }
+        guard let photos = collection.photos, !model.loadState.isLoading else {
+            if phase.isFailure { phase = .loading }
+            return
+        }
+        let token = snapshotReconciler.beginLoad()
+        let library = model.snapshot
+        let shown = await Task.detached(priority: .userInitiated) {
+            TimelineSnapshot(trustingOrderOf: library.items(withUIDs: photos))
+        }.value
+        guard snapshotReconciler.publishLoaded(shown, token: token) else { return }
+        phase = .loaded
     }
 
     private func open(_ item: PhotoItem) {

@@ -40,8 +40,8 @@ import Testing
                 .recognizedText,
                 .documentText,
                 .barcodePayload,
-                .animals,
             ])
+        #expect(configuration.smartCollections == SmartCollectionID.allCases)
     }
 
     @Test func structuredDocumentsActivateOnlyWhenTheRuntimeSupportsThem() throws {
@@ -62,6 +62,7 @@ import Testing
         #expect(configuration.key(for: .text)?.artifacts.count == 2)
         #expect(configuration.key(for: .documents)?.artifacts.count == 1)
         #expect(configuration.executionKey.artifacts.count == 3)
+        #expect(configuration.smartCollections == [.documents], "no collection without an animal analysis")
     }
 
     @Test func activeConfigurationExcludesAvailableNonIndexedCapabilities() throws {

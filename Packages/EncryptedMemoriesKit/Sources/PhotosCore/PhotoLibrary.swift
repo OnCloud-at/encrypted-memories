@@ -54,6 +54,8 @@ public enum PhotoFilter: Equatable, Hashable, Sendable {
     /// A read-only album shared with the account. Lossless volume + node identity because the album lives on
     /// another user's volume; contents come from the SDK, never from the owned-volume HTTP album route.
     case sharedAlbum(volumeID: String, nodeID: String, title: String)
+    /// The library photos that the on-device analysis found for one collection.
+    case smartCollection(SmartCollectionID)
     case trash
     /// The whole-library Map view - no timeline load; the detail shows the map instead.
     case map
@@ -65,6 +67,11 @@ public enum PhotoFilter: Equatable, Hashable, Sendable {
     public var isReadOnly: Bool {
         if case .sharedAlbum = self { return true }
         return false
+    }
+
+    public var smartCollection: SmartCollectionID? {
+        if case .smartCollection(let id) = self { return id }
+        return nil
     }
 
     /// Whether selecting this route should load timeline sections into the Metal grid.
@@ -98,6 +105,7 @@ public extension PhotoFilter {
         case .tag(let tag): tag.title
         case .albums: L10n.string("collections.section_albums")
         case .album(_, let title), .sharedAlbum(_, _, let title): title
+        case .smartCollection(let id): id.title
         case .trash: L10n.string("collections.trash")
         case .map: L10n.string("collections.map")
         case .duplicates: L10n.string("duplicates.title")
@@ -109,9 +117,19 @@ public extension PhotoFilter {
         case .all: "photo.on.rectangle.angled"
         case .tag(let tag): tag.systemImage
         case .albums, .album, .sharedAlbum: "rectangle.stack"
+        case .smartCollection(let id): id.systemImage
         case .trash: "trash"
         case .map: "map"
         case .duplicates: "square.on.square"
+        }
+    }
+
+    /// Names the row of the route in Collections for UI tests; empty for a route that none opens.
+    var entryIdentifier: String {
+        switch self {
+        case .duplicates: "duplicates.entry"
+        case .smartCollection(let id): "smartcollections.\(id.rawValue)"
+        default: ""
         }
     }
 
@@ -133,6 +151,12 @@ public extension PhotoFilter {
             PhotoFilterEmptyStateCopy(
                 title: L10n.string("empty.album_title"),
                 description: L10n.string("empty.album_description"),
+                systemImage: systemImage
+            )
+        case .smartCollection(let id):
+            PhotoFilterEmptyStateCopy(
+                title: L10n.string("empty.filter_title \(id.title)"),
+                description: L10n.string("smartcollections.empty_description"),
                 systemImage: systemImage
             )
         case .trash:

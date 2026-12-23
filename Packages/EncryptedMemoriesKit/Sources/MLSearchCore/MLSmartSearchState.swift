@@ -1,4 +1,5 @@
 import Foundation
+import PhotosCore
 
 /// A user-recoverable Smart Search failure. `isRetryable` gates the UI retry action.
 public struct MLSmartSearchFailure: Sendable, Equatable {
@@ -110,6 +111,10 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public let isSupported: Bool
     /// Smart Search runs native Apple Vision analysis and the selected semantic model together.
     public let isEnabled: Bool
+    /// The saved state was read. Before that, `isEnabled` false means unknown, not off.
+    public let hasRestoredState: Bool
+    /// The collections that Smart Search fills on this device; empty while it is off or still starts.
+    public let smartCollections: [SmartCollectionID]
     /// The semantic model. `nil` while enabled only when the selection must be made again, for
     /// example after the catalog dropped the selected model.
     public let selectedModelID: MLModelID?
@@ -138,6 +143,8 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public init(
         isSupported: Bool = true,
         isEnabled: Bool,
+        hasRestoredState: Bool = false,
+        smartCollections: [SmartCollectionID] = [],
         selectedModelID: MLModelID?,
         phase: MLSmartSearchPhase,
         installedModelBytes: Int64,
@@ -152,6 +159,8 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     ) {
         self.isSupported = isSupported
         self.isEnabled = isEnabled
+        self.hasRestoredState = hasRestoredState
+        self.smartCollections = smartCollections
         self.selectedModelID = selectedModelID
         self.phase = phase
         self.installedModelBytes = installedModelBytes
@@ -174,6 +183,19 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         isSearchAvailable: false,
         indexingState: .idle
     )
+
+    /// Smart Search is off. False while the saved state is not read.
+    public var isOff: Bool { hasRestoredState && !isEnabled }
+
+    /// Smart Search is off, and the person can turn it on in its settings. A removal must finish first.
+    public var canBeTurnedOn: Bool {
+        guard isSupported, isOff, !isStartPending, mlFeature == .available else { return false }
+        switch phase {
+        case .deleting: return false
+        case .failed(let failure): return failure.kind != .storage
+        default: return true
+        }
+    }
 
     /// The person may choose a model now: whenever no model work runs, and while the first model downloads,
     /// which the choice stops. A pause of the signed catalog allows no choice.

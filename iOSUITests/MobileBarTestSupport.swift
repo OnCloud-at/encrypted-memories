@@ -43,10 +43,12 @@ extension XCUIApplication {
         return more
     }
 
-    /// The first photo of the visible grid; every grid photo reports a label that starts with "Photo, ".
-    var firstPhoto: XCUIElement {
-        descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Photo, '")).firstMatch
+    /// The photos of the visible grid; every grid photo reports a label that starts with "Photo, ".
+    var photos: XCUIElementQuery {
+        descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Photo, '"))
     }
+
+    var firstPhoto: XCUIElement { photos.firstMatch }
 
     /// Opens Recently Deleted from the visible Collections list, which may need scrolling first.
     func openRecentlyDeleted() {

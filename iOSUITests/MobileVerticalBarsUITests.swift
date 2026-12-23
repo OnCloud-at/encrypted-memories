@@ -89,9 +89,7 @@ final class MobileVerticalBarsUITests: XCTestCase {
         XCTAssertLessThanOrEqual(pixel.prefix(3).max() ?? 255, 20, "The vertical bar shows the photo instead of black")
     }
 
-    private var photos: XCUIElementQuery {
-        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Photo, '"))
-    }
+    private var photos: XCUIElementQuery { app.photos }
 
     private func waitForPhotos() {
         XCTAssertTrue(photos.firstMatch.waitForHostedExistence(), "The library shows no photo")
