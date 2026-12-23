@@ -89,43 +89,66 @@ public struct PhotoFilterEmptyStateCopy: Equatable, Sendable {
 }
 
 public extension PhotoFilter {
+    /// The name of the route in lists and in its navigation bar.
+    var title: String {
+        switch self {
+        case .all: L10n.string("collections.all_photos")
+        case .tag(let tag): tag.title
+        case .album(_, let title), .sharedAlbum(_, _, let title): title
+        case .trash: L10n.string("collections.trash")
+        case .map: L10n.string("collections.map")
+        case .duplicates: L10n.string("duplicates.title")
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .all: "photo.on.rectangle.angled"
+        case .tag(let tag): tag.systemImage
+        case .album, .sharedAlbum: "rectangle.stack"
+        case .trash: "trash"
+        case .map: "map"
+        case .duplicates: "square.on.square"
+        }
+    }
+
     var emptyStateCopy: PhotoFilterEmptyStateCopy {
         switch self {
         case .all:
             PhotoFilterEmptyStateCopy(
                 title: L10n.string("empty.no_photos_title"),
                 description: L10n.string("empty.no_photos_description"),
-                systemImage: "photo.on.rectangle.angled"
+                systemImage: systemImage
             )
         case .tag(let tag):
             PhotoFilterEmptyStateCopy(
                 title: L10n.string("empty.filter_title \(tag.title)"),
                 description: L10n.string("empty.filter_description"),
-                systemImage: tag.systemImage
+                systemImage: systemImage
             )
         case .album, .sharedAlbum:
             PhotoFilterEmptyStateCopy(
                 title: L10n.string("empty.album_title"),
                 description: L10n.string("empty.album_description"),
-                systemImage: "rectangle.stack"
+                systemImage: systemImage
             )
         case .trash:
             PhotoFilterEmptyStateCopy(
                 title: L10n.string("empty.trash_title"),
                 description: L10n.string("empty.trash_description"),
-                systemImage: "trash"
+                systemImage: systemImage
             )
         case .map:
             PhotoFilterEmptyStateCopy(
                 title: L10n.string("empty.filter_title \(L10n.string("map.cluster_title"))"),
                 description: L10n.string("empty.filter_description"),
-                systemImage: "map"
+                systemImage: systemImage
             )
         case .duplicates:
             PhotoFilterEmptyStateCopy(
                 title: L10n.string("duplicates.none_title"),
                 description: L10n.string("duplicates.none_message"),
-                systemImage: "square.on.square"
+                systemImage: systemImage
             )
         }
     }

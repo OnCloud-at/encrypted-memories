@@ -6977,21 +6977,12 @@
         }
       }
     },
-    "collections.section_library": {
+    "collections.section_media_types": {
       "extractionState": "manual",
+      "comment": "Header of the built-in collections by kind of media, such as Videos, Live Photos and Selfies.",
       "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mediathek"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Library"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Media Types" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Medienarten" } }
       }
     },
     "collections.section_shared_with_me": {

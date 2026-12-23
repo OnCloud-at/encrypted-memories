@@ -54,7 +54,7 @@ final class MobileVerticalBarsUITests: XCTestCase {
         create.tap()
         XCTAssertEqual(name.waitUntilGone(timeout: 10), .completed)
         let createdAlbum = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Toolbar Album'")).firstMatch
-        // Collections creates album rows lazily, below the smart categories on a short display.
+        // Collections creates album rows lazily, below the first rows on a short display.
         for _ in 0..<4 where !createdAlbum.exists { app.collectionViews.firstMatch.swipeUp() }
         XCTAssertTrue(createdAlbum.waitForHostedExistence(), "Create did not add the album")
     }

@@ -14,7 +14,6 @@ import UploadCore
 struct MobileFilterGridScreen: View {
     @Environment(MobileLibraryModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    let title: String
     let filter: PhotoFilter
 
     @Environment(MobileViewerRouter.self) private var viewerRouter
@@ -81,7 +80,7 @@ struct MobileFilterGridScreen: View {
             ProtonColor.backgroundNorm.ignoresSafeArea()
             gridContent
         }
-        .mobileNavigationTitle(selection.barTitle(default: title))
+        .mobileNavigationTitle(selection.barTitle(default: filter.title))
         .mobileSelectionBars(isSelecting: selection.isSelecting)
         .toolbar(content: routeToolbarContent)
         .mobileAlbumPicker(isPresented: $showAlbumPicker, picker: albumPicker)

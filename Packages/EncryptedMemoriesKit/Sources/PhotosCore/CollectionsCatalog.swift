@@ -1,0 +1,51 @@
+import Foundation
+
+/// One section of Collections. The case order is the order that every platform shows.
+public enum CollectionsSection: CaseIterable, Hashable, Sendable {
+    case top, albums, sharedWithMe, mediaTypes, utilities
+
+    /// The header; nil for the first section, which needs none.
+    public var title: String? {
+        switch self {
+        case .top: nil
+        case .albums: L10n.string("collections.section_albums")
+        case .sharedWithMe: L10n.string("collections.section_shared_with_me")
+        case .mediaTypes: L10n.string("collections.section_media_types")
+        case .utilities: L10n.string("collections.section_utilities")
+        }
+    }
+}
+
+/// What Collections shows, decided once for every platform. A host renders the sections in order: the fixed routes from
+/// `routes(in:)`, and in `albums` and `sharedWithMe` the albums of the account.
+public struct CollectionsCatalog: Equatable, Sendable {
+    private let showsAlbums: Bool
+    private let showsSharedAlbums: Bool
+    private let canMergeDuplicates: Bool
+
+    public init(showsAlbums: Bool, showsSharedAlbums: Bool, canMergeDuplicates: Bool) {
+        self.showsAlbums = showsAlbums
+        self.showsSharedAlbums = showsSharedAlbums
+        self.canMergeDuplicates = canMergeDuplicates
+    }
+
+    /// The sections that hold something to open or use. The fixed routes always exist, so the list is never empty.
+    public var sections: [CollectionsSection] {
+        CollectionsSection.allCases.filter { section in
+            switch section {
+            case .albums: showsAlbums
+            case .sharedWithMe: showsSharedAlbums
+            case .top, .mediaTypes, .utilities: true
+            }
+        }
+    }
+
+    public func routes(in section: CollectionsSection) -> [PhotoFilter] {
+        switch section {
+        case .top: [.tag(.favorites)]
+        case .albums, .sharedWithMe: []
+        case .mediaTypes: PhotoTag.allCases.filter { $0 != .favorites }.map(PhotoFilter.tag)
+        case .utilities: canMergeDuplicates ? [.duplicates, .trash] : [.trash]
+        }
+    }
+}

@@ -4,11 +4,19 @@ Collections groups shared library filters and album routes without creating sepa
 
 ## Built-in collections
 
-Every device offers Favorites, Screenshots, Videos, Live Photos, Motion Photos, Selfies, Portraits, Bursts, Panoramas, RAW, Recently Deleted, your albums, and shared-album listings.
+Every device offers Favorites, Screenshots, Videos, Live Photos, Motion Photos, Selfies, Portraits, Bursts, Panoramas, RAW, Recently Deleted, your albums, and the albums shared with you.
 
 ## iPhone and iPad
 
-Open the **Collections** tab. Each row opens the same shared timeline filtered to that collection. Use the add menu to create an album when the account supports album creation. The **Utilities** section contains [[Duplicates|Duplicates]].
+Open the **Collections** tab. It shows these sections in this order:
+
+1. **Favorites**
+2. **Albums**, with **Create Album** while the account has no album
+3. **Shared with Me**, while albums are shared with you
+4. **Media Types**, such as Videos, Live Photos, and Selfies
+5. **Utilities**, with [[Duplicates|Duplicates]] and Recently Deleted
+
+Each collection opens the same shared timeline, filtered to its photos. Use the add menu to create an album when the account supports album creation.
 
 ## Mac
 

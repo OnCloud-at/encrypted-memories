@@ -10,8 +10,7 @@ import TimelineCore
 import UIKit
 import UploadCore
 
-/// Hosts smart filters, albums, and Trash through the shared `PhotoFilter` routes. Each route opens the
-/// shared timeline grid; a new smart filter adds a row instead of another screen.
+/// Renders the shared `CollectionsCatalog`. Each row opens its `PhotoFilter` route.
 ///
 /// Album actions route through the shared AlbumCore facade; this screen owns only native navigation and chrome.
 struct MobileCollectionsScreen: View {
@@ -20,8 +19,8 @@ struct MobileCollectionsScreen: View {
     @Environment(MobileLibraryModel.self) private var model
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
-    /// The pushed smart collections; a link or Shortcuts action can set it.
-    @Binding var path: [PhotoTag]
+    /// The pushed routes; a link or Shortcuts action can set it.
+    @Binding var path: [PhotoFilter]
     @State private var showCreateAlbum = false
     @State private var pendingSharedAlbumLeave: SharedAlbumSummary?
 
@@ -30,68 +29,48 @@ struct MobileCollectionsScreen: View {
         var revision: Int
     }
 
-    /// Server-backed smart filters in the same set and order as the Mac sidebar. Titles and icons come from the
-    /// localized `PhotoTag` values.
-    static let smartCategories: [PhotoTag] = PhotoTag.allCases
-    private var smartCategories: [PhotoTag] { Self.smartCategories }
+    private var catalog: CollectionsCatalog {
+        CollectionsCatalog(
+            showsAlbums: model.albumActions?.showsAlbumsSection == true,
+            showsSharedAlbums: model.albumActions?.showsSharedAlbumsSection == true,
+            canMergeDuplicates: model.duplicates != nil)
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                Section(L10n.string("collections.section_library")) {
-                    ForEach(smartCategories, id: \.rawValue) { tag in
-                        NavigationLink(value: tag) {
-                            MobileCollectionRow(systemImage: tag.systemImage, title: tag.title)
+                ForEach(catalog.sections, id: \.self) { section in
+                    Section {
+                        switch section {
+                        case .albums: albumsSection
+                        case .sharedWithMe: sharedAlbumsSection
+                        case .top, .mediaTypes, .utilities:
+                            ForEach(catalog.routes(in: section), id: \.self, content: routeRow)
                         }
-                    }
-                    NavigationLink {
-                        MobileFilterGridScreen(title: L10n.string("collections.trash"), filter: .trash)
-                    } label: {
-                        MobileCollectionRow(systemImage: "trash", title: L10n.string("collections.trash"))
-                    }
-                }
-
-                if let duplicates = model.duplicates {
-                    Section(L10n.string("collections.section_utilities")) {
-                        NavigationLink {
-                            MobileDuplicatesScreen(model: duplicates, feed: model.thumbnailFeed)
-                        } label: {
-                            MobileCollectionRow(systemImage: "square.on.square", title: L10n.string("duplicates.title"))
-                        }
-                        .badge(duplicates.knownDuplicateCount ?? 0)
-                        .accessibilityIdentifier("duplicates.entry")
-                    }
-                }
-
-                Section(L10n.string("collections.section_albums")) {
-                    albumsSection
-                }
-                if model.albumActions?.canListSharedWithMe == true {
-                    Section(L10n.string("collections.section_shared_with_me")) {
-                        sharedAlbumsSection
+                    } header: {
+                        if let title = section.title { Text(title) }
                     }
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationDestination(for: PhotoTag.self) { tag in
-                MobileFilterGridScreen(title: tag.title, filter: .tag(tag))
-            }
+            .navigationDestination(for: PhotoFilter.self, destination: destination)
             .mobileNavigationTitle(String(localized: "tab.collections"))
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            showCreateAlbum = true
+                if model.albumActions?.canCreate == true {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Button {
+                                showCreateAlbum = true
+                            } label: {
+                                Label(L10n.string("albums.create_title"), systemImage: "rectangle.stack.badge.plus")
+                            }
                         } label: {
-                            Label(L10n.string("albums.create_title"), systemImage: "rectangle.stack.badge.plus")
+                            Label(L10n.string("albums.create_title"), systemImage: "plus")
                         }
-                        .disabled(model.albumActions?.canCreate != true)
-                    } label: {
-                        Label(L10n.string("albums.create_title"), systemImage: "plus")
+                        .accessibilityLabel(L10n.string("albums.create_title"))
                     }
-                    .accessibilityLabel(L10n.string("albums.create_title"))
+                    .mobileVisibilityPriority(.high)
                 }
-                .mobileVisibilityPriority(.high)
             }
             .task(id: AlbumsReloadKey(backendReady: model.backend != nil, revision: model.albumCatalogRevision)) {
                 await loadAlbums()
@@ -145,6 +124,22 @@ struct MobileCollectionsScreen: View {
         }
     }
 
+    private func routeRow(_ route: PhotoFilter) -> some View {
+        NavigationLink(value: route) {
+            MobileCollectionRow(systemImage: route.systemImage, title: route.title)
+        }
+        .badge(route == .duplicates ? model.duplicates?.knownDuplicateCount ?? 0 : 0)
+        .accessibilityIdentifier(route == .duplicates ? "duplicates.entry" : "")
+    }
+
+    @ViewBuilder private func destination(_ route: PhotoFilter) -> some View {
+        if route != .duplicates {
+            MobileFilterGridScreen(filter: route)
+        } else if let duplicates = model.duplicates {
+            MobileDuplicatesScreen(model: duplicates, feed: model.thumbnailFeed)
+        }
+    }
+
     @ViewBuilder private var albumsSection: some View {
         if let coordinator = model.albumActions {
             if coordinator.showsAlbumLoadingPlaceholder {
@@ -160,12 +155,15 @@ struct MobileCollectionsScreen: View {
                     }
                 }
             } else if coordinator.albums.isEmpty {
-                Text("collections.empty_albums").foregroundStyle(ProtonColor.textWeak)
+                Button {
+                    showCreateAlbum = true
+                } label: {
+                    MobileCollectionRow(
+                        systemImage: "plus", title: L10n.string("albums.create_title"), titleColor: ProtonColor.primary)
+                }
             } else {
                 ForEach(coordinator.albums) { album in
-                    NavigationLink {
-                        MobileFilterGridScreen(title: album.title, filter: .album(id: album.id, title: album.title))
-                    } label: {
+                    NavigationLink(value: PhotoFilter.album(id: album.id, title: album.title)) {
                         MobileAlbumRow(album: album)
                     }
                 }
@@ -188,17 +186,12 @@ struct MobileCollectionsScreen: View {
                         RetryButton(.compact) { Task { await coordinator.refreshSharedAlbums() } }
                     }
                 }
-            } else if coordinator.sharedAlbums.isEmpty {
-                Text(L10n.string("collections.empty_shared_albums"))
-                    .foregroundStyle(ProtonColor.textWeak)
             } else {
                 ForEach(coordinator.sharedAlbums) { album in
-                    NavigationLink {
-                        MobileFilterGridScreen(
-                            title: album.title,
-                            filter: .sharedAlbum(
-                                volumeID: album.node.volumeID, nodeID: album.node.nodeID, title: album.title))
-                    } label: {
+                    NavigationLink(
+                        value: PhotoFilter.sharedAlbum(
+                            volumeID: album.node.volumeID, nodeID: album.node.nodeID, title: album.title)
+                    ) {
                         MobileSharedAlbumRow(album: album, presentation: coordinator.presentation(for: album))
                     }
                     .swipeActions {
@@ -308,6 +301,7 @@ private struct MobileSharedAlbumRow: View {
 private struct MobileCollectionRow: View {
     let systemImage: String
     let title: String
+    var titleColor = ProtonColor.textNorm
 
     var body: some View {
         HStack(spacing: 12) {
@@ -318,7 +312,7 @@ private struct MobileCollectionRow: View {
                 .background(ProtonColor.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
             Text(title)
                 .font(.body.weight(.medium))
-                .foregroundStyle(ProtonColor.textNorm)
+                .foregroundStyle(titleColor)
         }
         .padding(.vertical, 4)
     }

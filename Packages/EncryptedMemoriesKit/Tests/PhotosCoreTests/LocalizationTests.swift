@@ -515,17 +515,6 @@ final class LocalizationTests: XCTestCase {
         )
     }
 
-    func testAlbumEmptyStateExplainsCreatedAndSyncedAlbums() throws {
-        XCTAssertEqual(
-            try localizedValue("collections.empty_albums", language: "en", in: mobileCatalog),
-            "Albums you create or sync appear here."
-        )
-        XCTAssertEqual(
-            try localizedValue("collections.empty_albums", language: "de", in: mobileCatalog),
-            "Deine erstellten oder synchronisierten Alben erscheinen hier."
-        )
-    }
-
     func testVisibleCatalogValuesDoNotUseOldProductName() throws {
         let formerProductName = "Proton" + " Photos"
         let formerDescriptiveName = "Photos for " + "Proton Drive"
@@ -606,7 +595,7 @@ final class LocalizationTests: XCTestCase {
                 "Package", packageCatalog,
                 [
                     "tag.favorites", "collections.all_photos", "collections.map", "collections.section_albums",
-                    "collections.section_library", "collections.section_utilities", "collections.trash",
+                    "collections.section_media_types", "collections.section_utilities", "collections.trash",
                     "error.video.not_a_video", "upload.state_queued",
                     "upload.queue_stats %lld %lld %lld", "action.retry", "infopanel.dimensions",
                     "empty.no_photos_title", "empty.trash_title", "library.title", "action.cancel",

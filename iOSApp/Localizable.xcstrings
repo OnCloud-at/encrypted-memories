@@ -319,23 +319,6 @@
         }
       }
     },
-    "collections.empty_albums": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Deine erstellten oder synchronisierten Alben erscheinen hier."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Albums you create or sync appear here."
-          }
-        }
-      }
-    },
     "collections.loading_albums": {
       "extractionState": "manual",
       "localizations": {

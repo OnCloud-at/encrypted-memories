@@ -8,7 +8,7 @@ public enum AppRoute: Hashable, Sendable {
     case onThisDay
     /// A photo that a widget showed, by the opaque token of its link; an unknown token opens the On This Day area.
     case onThisDayPhoto(token: String)
-    /// A smart collection, identified by its stable slug, never by its localized title.
+    /// A built-in collection, identified by its stable slug, never by its localized title.
     case collection(PhotoTag)
     /// The privacy settings page that holds the Widgets switch. The link carries no photo identity.
     case privacySettings
@@ -78,7 +78,7 @@ public enum AppRouteURL {
         return URL(string: "\(scheme)\(schemeSeparator)\(path)")!
     }
 
-    /// The stable link name of a smart collection. It never changes with a rename or a translation.
+    /// The stable link name of a built-in collection. It never changes with a rename or a translation.
     public static func slug(for tag: PhotoTag) -> String {
         switch tag {
         case .favorites: "favorites"
