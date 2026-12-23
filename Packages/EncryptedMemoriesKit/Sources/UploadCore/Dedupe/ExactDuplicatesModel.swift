@@ -1294,7 +1294,9 @@ public final class ExactDuplicatesModel {
                         keeper == suggestion.keep
                         ? others(suggestion) : suggestion.members.filter { keptDuplicates[$0] != nil }
                     tally.count(moved: trashed, keptDuplicates: keptDuplicates, others: remaining)
-                    if keeper != suggestion.keep { staleGroups.append(requests[index].group) }
+                    if keeper != suggestion.keep || keptDuplicates.values.contains(.differentDetails) {
+                        staleGroups.append(requests[index].group)
+                    }
                     batchMoved += trashed
                     if let reason = Self.firstReason(in: keptDuplicates.values), !reason.isUnfinishedCopy {
                         refuse(suggestion, because: reason, item: item)

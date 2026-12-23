@@ -2796,41 +2796,46 @@ final class ExactDuplicatesModelTests: XCTestCase {
     /// Another device changed copies after the lists showed them, and the saved details of an earlier launch are
     /// outdated. The merge skips the groups, the marks go, and a choice from the fresh details merges.
     func testAChoiceThatMissedAChangeCanBeMadeAgainFromTheFreshDetails() async throws {
-        let pair = ExactDuplicateGroup(contentHash: "A", hashKeyEpoch: "e", members: [a1, a2])
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [pair, groupB], coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        finder.stored = [a1: other, a2: described, b1: described, b2: described]
-        finder.fingerprints = finder.stored
-        await model.load(checkAllGroups: true)
-        let item = libraryItem()
-        let choose = { [a1, b2] () throws -> (KeepSuggestion, KeepSuggestion) in
+        // The first check refuses the group, or the last check before the trash does.
+        for refusal: ExactDuplicateMergeOutcome in [
+            .skipped(.groupChanged), .merged(kept: a1, trashed: [], keptDuplicates: [a2: .differentDetails]),
+        ] {
+            let pair = ExactDuplicateGroup(contentHash: "A", hashKeyEpoch: "e", members: [a1, a2])
+            let finder = FakeDuplicateFinder(scans: [.init(groups: [pair, groupB], coverage: .complete)])
+            let (model, _) = makeModel(finder)
+            finder.stored = [a1: other, a2: described, b1: described, b2: described]
+            finder.fingerprints = finder.stored
+            await model.load(checkAllGroups: true)
+            let item = libraryItem()
+            let choose = { [a1, b2] () throws -> (KeepSuggestion, KeepSuggestion) in
+                let group = try XCTUnwrap(model.reviewGroup(.differing, id: "A"))
+                model.choose(a1, in: group)
+                model.keep(b2, inGroup: "B")
+                return (
+                    try XCTUnwrap(model.chosenKeep(of: group, in: .differing, item: item)),
+                    try XCTUnwrap(ExactDuplicatesModel.chosenKeep(of: try XCTUnwrap(model.group(withID: "B"))))
+                )
+            }
+            let missed = try choose()
+            let changed = ExactDuplicateFingerprint(latitude: 1, longitude: 2)
+            finder.fingerprints = [a1: other, a2: changed, b1: changed, b2: changed]
+            finder.outcomes = ["A": refusal, "B": .skipped(.groupChanged)]
+
+            _ = await model.confirm([missed.0], in: .differing, item: item)
+            await model.merge(confirming: missed.1)
+
             let group = try XCTUnwrap(model.reviewGroup(.differing, id: "A"))
-            model.choose(a1, in: group)
-            model.keep(b2, inGroup: "B")
-            return (
-                try XCTUnwrap(model.chosenKeep(of: group, in: .differing, item: item)),
-                try XCTUnwrap(ExactDuplicatesModel.chosenKeep(of: try XCTUnwrap(model.group(withID: "B"))))
-            )
+            XCTAssertNil(model.chosenKeep(of: group, in: .differing, item: item))
+            XCTAssertEqual(model.group(withID: "B")?.isKeptChosen, false)
+            finder.outcomes = [:]
+            let fresh = try choose()
+            _ = await model.confirm([fresh.0], in: .differing, item: item)
+            await model.merge(confirming: fresh.1)
+            XCTAssertEqual(finder.requests["A"]?.details, .chosen(shown: [a1: other, a2: changed]))
+            XCTAssertEqual(finder.requests["B"]?.details, .chosen(shown: [b1: changed, b2: changed]))
+            XCTAssertEqual(model.groups, [])
+            XCTAssertEqual(model.reviewGroups(.differing), [])
         }
-        let missed = try choose()
-        let changed = ExactDuplicateFingerprint(latitude: 1, longitude: 2)
-        finder.fingerprints = [a1: other, a2: changed, b1: changed, b2: changed]
-        finder.outcomes = ["A": .skipped(.groupChanged), "B": .skipped(.groupChanged)]
-
-        _ = await model.confirm([missed.0], in: .differing, item: item)
-        await model.merge(confirming: missed.1)
-
-        let group = try XCTUnwrap(model.reviewGroup(.differing, id: "A"))
-        XCTAssertNil(model.chosenKeep(of: group, in: .differing, item: item))
-        XCTAssertEqual(model.group(withID: "B")?.isKeptChosen, false)
-        finder.outcomes = [:]
-        let fresh = try choose()
-        _ = await model.confirm([fresh.0], in: .differing, item: item)
-        await model.merge(confirming: fresh.1)
-        XCTAssertEqual(finder.requests["A"]?.details, .chosen(shown: [a1: other, a2: changed]))
-        XCTAssertEqual(finder.requests["B"]?.details, .chosen(shown: [b1: changed, b2: changed]))
-        XCTAssertEqual(model.groups, [])
-        XCTAssertEqual(model.reviewGroups(.differing), [])
     }
 
     /// A later launch shows two copies with different dates from saved details and does not read them again.
