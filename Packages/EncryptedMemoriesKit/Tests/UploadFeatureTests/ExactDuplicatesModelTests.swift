@@ -2734,6 +2734,19 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertTrue(model.keepSuggestions(in: .differing, item: libraryItem()).isEmpty)
     }
 
+    /// A later launch shows two copies with different dates from saved details and does not read them again.
+    func testCachedCopiesWithConflictingDetailsSayThatNoCopyHasEveryDetail() async throws {
+        let pair = ExactDuplicateGroup(contentHash: "A", hashKeyEpoch: "e", members: [a1, a2])
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [pair], coverage: .complete)])
+        let model = makeSuggestionModel(finder)
+        finder.fingerprints = [a1: other, a2: described]
+        finder.stored = finder.fingerprints
+        await model.load(checkAllGroups: true)
+        let group = try XCTUnwrap(model.reviewGroup(.differing, id: "A"))
+
+        XCTAssertEqual(model.keepAbsence(of: group, in: .differing, item: libraryItem()), .noCopyHasEveryDetail)
+    }
+
     func testCachedDifferingPairCanSuggestAfterACompleteFreshRead() async {
         let pair = ExactDuplicateGroup(contentHash: "A", hashKeyEpoch: "e", members: [a1, a2])
         let finder = FakeDuplicateFinder(scans: [.init(groups: [pair], coverage: .complete)])
