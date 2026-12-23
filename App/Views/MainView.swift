@@ -1981,7 +1981,7 @@ struct MainView: View {
 
     /// Builds the Duplicates route for this account, or leaves it when the account cannot merge duplicates.
     private func installDuplicates() async {
-        duplicates = model.makeDuplicatesModel(for: facade) { trashed, token in
+        duplicates = model.makeDuplicatesModel(for: facade, thumbnails: feed.feedCore) { trashed, token in
             await commitDuplicateTrash(trashed, account: token)
         }
         if duplicates == nil, selection == .duplicates { selection = .all }
@@ -2726,9 +2726,11 @@ struct MainView: View {
             }
             if selection == .duplicates, let duplicates, duplicatesRoute.offersMergeAll(of: duplicates) {
                 ToolbarItem(placement: .primaryAction) {
-                    Button(L10n.string("duplicates.merge_all")) { confirmsDuplicateMergeAll = true }
-                        .disabled(!duplicates.canMerge)
-                        .accessibilityIdentifier("duplicates.mergeAll")
+                    ExactDuplicatesMergeAllButton(
+                        model: duplicates, list: shownReviewList,
+                        item: { timelineModel.allLibraryItem(matching: $0) },
+                        libraryRevision: timelineModel.wholeLibraryContentRevision,
+                        confirms: $confirmsDuplicateMergeAll)
                 }
                 ToolbarSpacer(.fixed, placement: .primaryAction)
             }

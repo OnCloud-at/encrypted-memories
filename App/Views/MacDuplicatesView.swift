@@ -7,7 +7,7 @@ import UploadFeature
 
 /// The Duplicates route on macOS: the shared `ExactDuplicatesView` under the window toolbar, or with `shownReview`
 /// the shared `ExactDuplicatesReviewView` of that list. The toolbar owns the Merge All and Back buttons and sets
-/// `confirmsMergeAll`; a click on a photo opens it in the viewer with its group or with the copies of its review group.
+/// `confirmsMergeAll` for the list that shows; a click on a photo opens it in the viewer with its group or with the copies of its review group.
 struct MacDuplicatesView: View {
     let model: ExactDuplicatesModel
     let thumbnailFeed: ThumbnailFeed
@@ -45,7 +45,7 @@ struct MacDuplicatesView: View {
         let covered = shownReview != nil
         ZStack {
             ExactDuplicatesView(
-                model: model, confirmsMergeAll: $confirmsMergeAll, accent: .accentColor,
+                model: model, confirmsMergeAll: covered ? .constant(false) : $confirmsMergeAll, accent: .accentColor,
                 cornerRadius: Self.cornerRadius, canOpen: { item($0) != nil }, libraryRevision: libraryRevision,
                 onOpen: onOpen, onShowReview: onShowReview, isCoveredByReview: covered, cover: cover
             )
@@ -56,7 +56,8 @@ struct MacDuplicatesView: View {
             .accessibilityHidden(covered)
             if let list = shownReview {
                 ExactDuplicatesReviewView(
-                    model: model, list: list, item: item, libraryRevision: libraryRevision,
+                    model: model, list: list, confirmsMergeAll: $confirmsMergeAll, item: item,
+                    libraryRevision: libraryRevision,
                     accent: .accentColor, cornerRadius: Self.cornerRadius,
                     onOpen: { onOpenReview(list, $0, $1) }, cover: cover)
             }

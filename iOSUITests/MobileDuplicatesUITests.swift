@@ -56,7 +56,7 @@ final class MobileDuplicatesUITests: XCTestCase {
     /// so the refresh control also engages on the tall iPad window, where a faster drag from the window centre
     /// reached no refresh.
     private func pullToRefresh() {
-        let summary = app.staticTexts["duplicates.copyCount"].firstMatch
+        let summary = app.staticTexts["duplicates.count"].firstMatch
         XCTAssertTrue(summary.waitForHostedExistence(), "the summary row lists the copies")
         let start = summary.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         let distance = max(400, app.windows.firstMatch.frame.height / 2)
@@ -189,7 +189,7 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Checking duplicates"].waitForHostedExistence())
         XCTAssertFalse(group(0).exists, "unchecked candidates have no rows or per-group merge")
         XCTAssertFalse(app.staticTexts["No Duplicates"].exists)
-        XCTAssertFalse(app.staticTexts["duplicates.copyCount"].exists)
+        XCTAssertFalse(app.staticTexts["duplicates.count"].exists)
         XCTAssertFalse(app.staticTexts["duplicates.metadataCheck"].exists)
         XCTAssertFalse(
             app.staticTexts.matching(
@@ -352,12 +352,12 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertFalse(group(1).exists, "copies with other details are no duplicates")
         let row = app.buttons["duplicates.differing"]
         XCTAssertTrue(row.waitForHostedExistence())
-        XCTAssertEqual(row.label, "Same Photo, Different Details · 1")
+        XCTAssertEqual(row.label, "Same Photo, Different Details, 1 group")
         keepScreenshot("duplicates-ios-differing-row")
 
         app.tapOnScreen(row)
 
-        let message = app.staticTexts["duplicates.differing.message"]
+        let message = app.staticTexts["duplicates.differing.count"]
         XCTAssertTrue(message.waitForHostedExistence())
         XCTAssertEqual(app.staticTexts["duplicates.differing.line.0"].label, "Differs in dimensions")
         let copy = app.buttons["duplicates.differing.member.0.1"]
@@ -395,17 +395,23 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertTrue(row.waitForHostedExistence())
         app.tapOnScreen(row)
 
-        let message = app.staticTexts["duplicates.differing.message"]
+        let message = app.staticTexts["duplicates.differing.count"]
         XCTAssertTrue(message.waitForHostedExistence())
         // The fixture's second copy carries the dimensions that the first lacks.
         let suggested = app.buttons["duplicates.differing.member.0.1"]
         XCTAssertTrue(suggested.waitForHostedExistence())
         waitUntil(suggested, "isSelected == true", "the copy with the most details is marked")
         XCTAssertFalse(app.buttons["duplicates.differing.member.0.0"].isSelected)
-        XCTAssertTrue(app.buttons["duplicates.differing.keepSuggestedAll"].exists, "one action keeps every suggestion")
         keepScreenshot("duplicates-ios-keep-suggested")
         let keep = app.buttons["duplicates.differing.keepSuggested.0"]
         XCTAssertTrue(keep.waitForHostedExistence())
+        let all = app.buttons["duplicates.differing.keepSuggestedAll"]
+        app.tapOnScreen(app.buttons["duplicates.differing.choose.0.0"])
+        waitUntil(all, "isEnabled == false", "Merge All leaves a group in which the person chose another copy")
+        XCTAssertFalse(suggested.isSelected)
+        keepScreenshot("duplicates-ios-differing-choice")
+        app.tapOnScreen(app.buttons["duplicates.differing.choose.0.1"])
+        waitUntil(all, "isEnabled == true", "the suggested copy is chosen again")
 
         app.tapOnScreen(keep)
         let cancel = app.alerts.buttons["duplicates.differing.keepSuggested.cancel"].firstMatch
@@ -416,9 +422,9 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertTrue(message.exists, "Cancel moves nothing, so the list stays")
         XCTAssertTrue(suggested.isSelected, "the mark stays")
 
-        app.tapOnScreen(keep)
-        let confirm = app.alerts.buttons["duplicates.differing.keepSuggested.dialog"].firstMatch
-        XCTAssertTrue(confirm.waitForHostedExistence(), "the confirmation asks again")
+        all.tap()
+        let confirm = app.alerts.buttons["duplicates.differing.keepSuggestedAll.dialog"].firstMatch
+        XCTAssertTrue(confirm.waitForHostedExistence(), "Merge All in the toolbar asks, too")
         waitUntil(confirm, "isHittable == true", "the confirm action is ready for a tap")
         confirm.tap()
 
@@ -455,6 +461,9 @@ final class MobileDuplicatesUITests: XCTestCase {
             app.staticTexts["duplicates.differing.noSuggestion.0"].waitForHostedExistence(),
             "the group says why it has no suggestion")
         XCTAssertFalse(keep.exists, "the refused suggestion does not come back")
+        XCTAssertTrue(app.buttons["duplicates.differing.compare.0"].exists, "the person can compare the copies")
+        XCTAssertFalse(
+            app.buttons["duplicates.differing.keepSuggestedAll"].isEnabled, "Merge All stays and has nothing to do")
 
         app.backButton(to: "Duplicates").tap()
         XCTAssertEqual(
@@ -468,7 +477,7 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertTrue(group(0).waitForHostedExistence(), "the identical copies stay a group")
         let row = app.buttons["duplicates.possible"]
         XCTAssertTrue(row.waitForHostedExistence(), "the check lists the possibly identical photos")
-        XCTAssertEqual(row.label, "Possibly the Same Photo · 1")
+        XCTAssertEqual(row.label, "Possibly the Same Photo, 1 group")
         keepScreenshot("duplicates-ios-possible-row")
 
         app.tapOnScreen(row)
@@ -480,7 +489,8 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertTrue(copy.waitForHostedExistence())
         XCTAssertEqual(copy.label, "Copy 2 of 2, 1.2 MB", "each copy says its size")
         keepScreenshot("duplicates-ios-possible-list")
-        copy.tap()
+        // The action below the group opens its first copy, as a tap on that copy does.
+        app.tapOnScreen(app.buttons["duplicates.possible.compare.0"])
 
         let trash = app.buttons["Move to Trash"].firstMatch
         XCTAssertTrue(trash.waitForHostedExistence(), "the library viewer offers Move to Trash")
@@ -525,7 +535,7 @@ final class MobileDuplicatesUITests: XCTestCase {
         let row = app.buttons["duplicates.differing"]
         XCTAssertTrue(row.waitForHostedExistence())
         app.tapOnScreen(row)
-        let message = app.staticTexts["duplicates.differing.message"]
+        let message = app.staticTexts["duplicates.differing.count"]
         XCTAssertTrue(message.waitForHostedExistence())
 
         // A tap on the shown tab goes back to Collections at once, past the Duplicates screen.
@@ -551,7 +561,7 @@ final class MobileDuplicatesUITests: XCTestCase {
         let row = app.buttons["duplicates.differing"]
         XCTAssertTrue(row.waitForHostedExistence())
         app.tapOnScreen(row)
-        let message = app.staticTexts["duplicates.differing.message"]
+        let message = app.staticTexts["duplicates.differing.count"]
         XCTAssertTrue(message.waitForHostedExistence())
 
         app.backButton(to: "Duplicates").tap()
@@ -620,18 +630,34 @@ final class MobileDuplicatesUITests: XCTestCase {
         waitUntilGone(group(1), "a refresh scans again and the fixture drops the last group")
     }
 
-    func testTheContextMenuKeepsAnotherPhoto() {
+    /// The circle of a copy chooses it. The button that appears below the group asks before the merge.
+    func testTheCircleChoosesAnotherCopyAndItsButtonAsksBeforeTheMerge() {
         openDuplicates()
         let other = member(0, 1)
         XCTAssertTrue(other.waitForHostedExistence())
+        let keep = app.buttons["duplicates.keepChosen.0"]
+        XCTAssertFalse(keep.exists, "the preselected copy asks for no choice")
 
-        other.press(forDuration: 1.2)
-        let byIdentifier = app.buttons["duplicates.keepMenu"].firstMatch
-        let keep = byIdentifier.waitForExistence(timeout: 5) ? byIdentifier : app.buttons["Keep This Copy"].firstMatch
-        XCTAssertTrue(keep.waitForHostedExistence(), "the context menu offers Keep This Copy")
-        keep.tap()
-
-        waitUntil(other, "isSelected == true", "the photo from the context menu is kept")
+        app.tapOnScreen(app.buttons["duplicates.choose.0.1"])
+        waitUntil(other, "isSelected == true", "the circle chooses its copy and does not open it")
         XCTAssertFalse(member(0, 0).isSelected)
+        XCTAssertTrue(keep.waitForHostedExistence())
+        keepScreenshot("duplicates-ios-choice")
+        app.tapOnScreen(keep)
+        let cancel = app.alerts.buttons["duplicates.keepSuggested.cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForHostedExistence(), "the button asks first")
+        waitUntil(cancel, "isHittable == true", "the cancel action is ready for a tap")
+        cancel.tap()
+        waitUntilGone(cancel, "Cancel closes the confirmation")
+        XCTAssertTrue(group(1).exists, "Cancel moves nothing")
+
+        app.tapOnScreen(keep)
+        let confirm = app.alerts.buttons["duplicates.keepSuggested.dialog"].firstMatch
+        XCTAssertTrue(confirm.waitForHostedExistence())
+        waitUntil(confirm, "isHittable == true", "the confirm action is ready for a tap")
+        confirm.tap()
+
+        waitUntilGone(group(1), "the merged group leaves the list")
+        XCTAssertTrue(group(0).waitForHostedExistence(), "the other group stays")
     }
 }

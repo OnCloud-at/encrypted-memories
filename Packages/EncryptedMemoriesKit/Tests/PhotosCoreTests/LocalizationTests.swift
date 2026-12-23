@@ -346,7 +346,9 @@ final class LocalizationTests: XCTestCase {
     func testMergeAllProgressTextsAreEnglishAndGerman() throws {
         let texts: [(String, String, String)] = [
             ("duplicates.merging_title", "Merging Duplicates", "Duplikate werden zusammengeführt"),
-            ("duplicates.ranking_progress %@ %@", "%1$@ of %2$@ groups", "%1$@ von %2$@ Gruppen"),
+            ("duplicates.merge_progress_group %@ %@", "Group %1$@ of %2$@", "Gruppe %1$@ von %2$@"),
+            ("duplicates.merge_progress_size %@ %@", "%1$@ of %2$@", "%1$@ von %2$@"),
+            ("duplicates.stopping", "Stopping…", "Wird gestoppt …"),
             ("duplicates.stop", "Stop", "Stop"),
             (
                 "duplicates.merge_stopped %@ %@", "Merging stopped. %1$@ of %2$@ groups were merged.",

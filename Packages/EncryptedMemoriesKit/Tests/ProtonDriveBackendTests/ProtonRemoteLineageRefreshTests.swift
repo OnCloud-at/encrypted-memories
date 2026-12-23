@@ -1523,6 +1523,105 @@ extension DriveSessionStubSuite {
             #expect(try metadataRequestLinkIDs().sorted() == ["photo", "trashed"])
         }
 
+        /// A content row whose request failed is read again by a later refresh: a bounded batch, the oldest attempt
+        /// first, at most once per interval, and never on a hot device or at memory pressure.
+        @Test func aRefreshReadsFailedContentRowsAgain() async throws {
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, keys) = (stores.content, try LineageKeys())
+            let now = Date().timeIntervalSince1970.rounded(.down)
+            func issue(
+                _ link: String, attempted: TimeInterval?,
+                _ reason: UploadRemoteContentIndexIssue.Reason = .endpointFailure
+            ) -> UploadRemoteContentIndexIssue {
+                let date = Date(timeIntervalSince1970: attempted ?? 0)
+                return .init(
+                    remoteLinkID: link, reason: reason, firstObservedAt: date, lastObservedAt: date,
+                    lastRepairAttemptAt: attempted.map { _ in date }, indexGeneration: "zero")
+            }
+            let week = now - 7 * 86_400
+            let failing = (0..<148).map { "failing\($0)" }
+            let identity = UploadBackupExternalIdentity(identifier: "cloud", revision: .init(rawValue: 1))
+            let proof = UploadRemoteAssetIndexRecord(
+                externalIdentity: identity, resourceCount: 1, remoteLinkIDs: ["photo"], hashKeyEpoch: "epoch")
+            let checked = UploadRemoteContentIndexRecord(
+                contentHash: "checked", hashKeyEpoch: "epoch", remoteLinkID: "checked")
+            #expect(
+                content.seedRemoteContentIndex(
+                    [checked, .init(contentHash: "trashed", hashKeyEpoch: "epoch", remoteLinkID: "trashed")],
+                    remoteAssetRecords: [proof],
+                    unresolvedIssues: (["photo"] + failing).map { issue($0, attempted: week) } + [
+                        issue("trashed", attempted: nil),
+                        issue("a-newer", attempted: week + 1), issue("recent", attempted: now - 1_800),
+                        issue("unreadable", attempted: week, .decryptFailure),
+                    ],
+                    hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            #expect(
+                content.seedRemoteContentIndex(
+                    [], unresolvedIssues: [issue("photo", attempted: week)], hashKeyEpoch: "other",
+                    checkpoint: checkpoint("one")))
+            let before = try unresolvedRows(in: stores.directory)
+            StubURLProtocol.reset()
+            routeEmptyEvents(from: "one", to: "one")
+            try routeMetadata([
+                try keys.activePhoto("photo", attributes: #"{"Common":{"Digests":{"SHA1":"ABCD"}}}"#),
+                ["LinkID": "trashed", "Type": 2, "State": 2],
+            ])
+            func refresh(_ runtime: LibraryRuntimeSnapshot = .init()) async throws {
+                try await ProtonUploadDedupeService.refreshRemoteContentIndex(
+                    material: Self.material(rootKey: keys.root), session: makeSession(), crypto: keys.crypto,
+                    store: content, lineageStore: nil, progress: { _ in }, runtime: runtime)
+            }
+
+            try await refresh(.init(thermalLevel: .serious))
+            try await refresh(.init(memoryPressure: .warning))
+            #expect(try metadataRequestLinkIDs().isEmpty)
+            #expect(try unresolvedRows(in: stores.directory) == before)
+
+            try await refresh()
+            #expect(Set(try metadataRequestLinkIDs()) == Set(failing + ["photo", "trashed"]))
+            let hash = ProtonPhotoHMAC.hex(message: "abcd", key: Self.material(rootKey: keys.root).hashKey)
+            #expect(
+                content.remoteContentRecords(contentHash: hash, hashKeyEpoch: "epoch", limit: 2)?.map(\.remoteLinkID)
+                    == ["photo"])
+            #expect(
+                content.remoteContentRecords(contentHash: "checked", hashKeyEpoch: "epoch", limit: 2) == [checked])
+            #expect(content.remoteContentRecords(contentHash: "trashed", hashKeyEpoch: "epoch", limit: 2) == [])
+            #expect(content.remoteAssetRecords(for: [identity], hashKeyEpoch: "epoch") == [identity: proof])
+            // A failed attempt changes only its time. Every row that was not read stays as it was.
+            let after = try unresolvedRows(in: stores.directory)
+            #expect(Set(before.keys).subtracting(after.keys) == ["epoch/photo", "epoch/trashed"])
+            for (key, row) in after {
+                #expect(row.content == before[key]?.content)
+                let wasRead = failing.contains { key == "epoch/\($0)" }
+                #expect(wasRead ? row.attempted >= now : row.attempted == before[key]?.attempted, "\(key)")
+            }
+
+            StubURLProtocol.reset()
+            routeEmptyEvents(from: "one", to: "one")
+            StubURLProtocol.route(
+                "POST /drive/shares/share1/links/fetch_metadata", status: 422, json: #"{"Code":2000,"Error":"failed"}"#)
+            try await refresh()
+            #expect(Set(try metadataRequestLinkIDs()) == ["a-newer"])
+            #expect(
+                try unresolvedRows(in: stores.directory)["epoch/a-newer"]?.content == before["epoch/a-newer"]?.content)
+        }
+
+        /// The rows of the unresolved content table by key epoch and link.
+        private func unresolvedRows(in directory: URL) throws -> [String: UnresolvedRow] {
+            let rows = try contentRows(
+                in: directory,
+                "SELECT key_epoch||'/'||remote_link, reason||first_observed||last_observed||generation, "
+                    + "COALESCE(last_repair,0) FROM remote_content_unresolved;")
+            return Dictionary(
+                uniqueKeysWithValues: rows.map { ($0[0], .init(content: $0[1], attempted: Double($0[2]) ?? -1)) })
+        }
+
+        private struct UnresolvedRow: Equatable {
+            let content: String
+            let attempted: TimeInterval
+        }
+
         /// The four lineage reads answer from the lineage store, and each reports whether the index is complete.
         @Test func theLineageReadsAnswerFromTheStoreAndReportItsCompleteness() async throws {
             let stores = try IndexStores()
@@ -1650,22 +1749,27 @@ extension DriveSessionStubSuite {
                 try assetCheckpointEventID(in: stores.directory) == "two", "the asset checkpoint moves with the event")
         }
 
-        /// The event of the asset checkpoint, read with a second connection.
         private func assetCheckpointEventID(in directory: URL) throws -> String? {
+            try contentRows(
+                in: directory, "SELECT event_id FROM remote_asset_index_checkpoint WHERE key_epoch='epoch';"
+            ).first?.first
+        }
+
+        /// The text columns of every row that `sql` reads from the content store with a second connection.
+        private func contentRows(in directory: URL, _ sql: String) throws -> [[String]] {
             var database: OpaquePointer?
             let path = directory.appendingPathComponent("content.sqlite").path
             try #require(sqlite3_open_v2(path, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK)
             defer { sqlite3_close(database) }
             var statement: OpaquePointer?
-            try #require(
-                sqlite3_prepare_v2(
-                    database, "SELECT event_id FROM remote_asset_index_checkpoint WHERE key_epoch='epoch';", -1,
-                    &statement, nil) == SQLITE_OK)
+            try #require(sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK)
             defer { sqlite3_finalize(statement) }
-            guard sqlite3_step(statement) == SQLITE_ROW, let text = sqlite3_column_text(statement, 0) else {
-                return nil
+            var rows: [[String]] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                rows.append(
+                    (0..<sqlite3_column_count(statement)).map { String(cString: sqlite3_column_text(statement, $0)) })
             }
-            return String(cString: text)
+            return rows
         }
 
         /// A link that fails again stays unresolved, and a later sweep reads it again.

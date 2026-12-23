@@ -89,6 +89,11 @@ import os
                             brightness: 0.45 + 0.5 * CGFloat(index % 6) / 6, alpha: 1
                         ).setFill()
                         context.fill(CGRect(x: 0, y: 0, width: 160, height: 160))
+                        // Photos of one color have no picture to compare.
+                        if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesDuplicatesPossibleDetails") {
+                            UIColor.black.setFill()
+                            context.fill(CGRect(x: 20, y: 40, width: 60, height: 90))
+                        }
                     }
                     guard let data = bitmap.jpegData(compressionQuality: 0.8) else { throw MobileFixtureError.bitmap }
                     thumbnails[uid] = data

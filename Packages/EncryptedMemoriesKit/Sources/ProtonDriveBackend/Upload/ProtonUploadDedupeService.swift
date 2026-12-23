@@ -111,6 +111,9 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
     /// interval, and a link that two reads this far apart do not find leaves the index as gone.
     private static let lineageRepairLimit = remoteMetadataWindow
     static let lineageRepairSweepInterval: TimeInterval = 5 * 60
+    /// One refresh reads at most one request batch of failed content rows again, each row at most once per interval.
+    static let contentRetryLimit = UploadDedupePipeline.protonDuplicateBatchSize
+    static let contentRetryInterval: TimeInterval = 60 * 60
 
     init(
         session: DriveSession,
@@ -810,7 +813,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         fingerprintCache: ExactDuplicateFingerprintCache? = nil,
         rebuildsMissingLineage: Bool = false,
         progress: @escaping @Sendable (UploadRemoteIndexPreparationProgress) async -> Void,
-        workMeasurements: SupportWorkMeasurements? = nil
+        workMeasurements: SupportWorkMeasurements? = nil,
+        runtime: LibraryRuntimeSnapshot = LibraryRuntimeState.shared.snapshot()
     ) async throws {
         if let checkpoint = store.remoteContentIndexCheckpoint(hashKeyEpoch: material.epoch),
             store.hasRemoteAssetIndexCheckpoint(hashKeyEpoch: material.epoch),
@@ -823,7 +827,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
                 try await applyRemoteEvents(
                     from: checkpoint, material: material, session: session, crypto: crypto,
                     store: store, lineageStore: lineageStore, progress: progress,
-                    measurement: measurement, workMeasurements: workMeasurements, fingerprintCache: fingerprintCache)
+                    measurement: measurement, workMeasurements: workMeasurements, fingerprintCache: fingerprintCache,
+                    runtime: runtime)
             }
         } else {
             try await WorkMeasurementOperation.run(.indexRebuild, collector: workMeasurements) { measurement in
@@ -1009,7 +1014,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         progress: @escaping @Sendable (UploadRemoteIndexPreparationProgress) async -> Void = { _ in },
         measurement: SupportWorkMeasurementPass?,
         workMeasurements: SupportWorkMeasurements?,
-        fingerprintCache: ExactDuplicateFingerprintCache? = nil
+        fingerprintCache: ExactDuplicateFingerprintCache? = nil,
+        runtime: LibraryRuntimeSnapshot
     ) async throws {
         await progress(.init(phase: .applyingChanges))
         var eventID = checkpoint.eventID
@@ -1118,6 +1124,11 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         // Only a completed batch leaves the loop here: pages after a failed lineage save still counted, and a
         // later failure or cancellation still ended the pass through the loop's own error paths.
         if lineageSaveFailed { measurement?.finish(.partial) }
+        if runtime.thermalLevel < .serious, runtime.memoryPressure == .normal {
+            try await retryFailedContentRows(
+                store: store, eventID: eventID, material: material, session: session, crypto: crypto,
+                measurement: measurement)
+        }
         // After the events: a repair backlog never delays them, and it writes only at the checkpoint they reached.
         if let eventLineageStore, eventLineageStore.hasCheckpoint(hashKeyEpoch: material.epoch, eventID: eventID) {
             try await WorkMeasurementOperation.run(.lineageRepair, collector: workMeasurements) { measurement in
@@ -1156,6 +1167,36 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             }
             page = VolumeEventPage(events: events, eventID: eventID, hasMore: more == 1, requiresRefresh: refresh == 1)
         }
+    }
+
+    /// Reads a bounded share of the content rows whose request failed again. A photo that reads now gets its record,
+    /// and a photo that is no longer active leaves the index. A photo that fails again keeps its row.
+    private static func retryFailedContentRows(
+        store: any UploadRemoteContentIndexStore,
+        eventID: String,
+        material: Material,
+        session: DriveSession,
+        crypto: DriveCrypto,
+        measurement: SupportWorkMeasurementPass?
+    ) async throws {
+        try Task.checkCancellation()
+        let now = Date()
+        let ids = store.claimFailedRemoteContentLinks(
+            hashKeyEpoch: material.epoch, limit: contentRetryLimit,
+            attemptedBefore: now.addingTimeInterval(-contentRetryInterval), now: now)
+        guard !ids.isEmpty else { return }
+        let fetched = try await fetchLinks(ids: ids, shareID: material.context.shareID, session: session)
+        var rows = try makeIndexRows(
+            links: fetched.links, expectedActiveFileIDs: Set(ids), endpointFailureIDs: fetched.endpointFailureIDs,
+            material: material, crypto: crypto, generation: eventID, measurement: measurement)
+        try await repairUnresolvedRows(
+            &rows, links: fetched.links, material: material, session: session, crypto: crypto)
+        let active = Set(rows.records.map(\.remoteLinkID) + rows.unresolvedIssues.map(\.remoteLinkID))
+        let saved = store.applyRemoteContentIndexChanges(
+            upserting: rows.records, unresolvedIssues: [], removingRemoteLinkIDs: ids.filter { !active.contains($0) },
+            hashKeyEpoch: material.epoch, expectedEventID: eventID,
+            checkpoint: .init(eventID: eventID, refreshedAt: Date()))
+        DebugLog.log("[Dedupe] content retry links=\(ids.count) read=\(rows.records.count) saved=\(saved)")
     }
 
     /// Reads a bounded share of the unresolved lineage links again, so one failed read does not keep the index

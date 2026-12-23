@@ -15,14 +15,16 @@ public struct ExactDuplicatesRoute {
         opened == list && model.reviewGroupCount(list) > 0
     }
 
-    /// Merge All belongs to the duplicates, not to a review list.
+    /// Merge All belongs to the duplicates and to the list with suggested copies.
     public func offersMergeAll(of model: ExactDuplicatesModel) -> Bool {
-        !ExactDuplicateReviewList.allCases.contains { shows($0, of: model) }
+        !ExactDuplicateReviewList.allCases.contains {
+            $0 != ExactDuplicatesModel.keepSuggestionList && shows($0, of: model)
+        }
     }
 
     /// The person opens `list` from its row. Nothing opens while the screen shows no row for it.
     public mutating func show(_ list: ExactDuplicateReviewList, of model: ExactDuplicatesModel) {
-        opened = model.reviewRowTitle(list) == nil ? nil : list
+        opened = model.reviewRowCount(list) == nil ? nil : list
     }
 
     /// The person goes back to the duplicates.

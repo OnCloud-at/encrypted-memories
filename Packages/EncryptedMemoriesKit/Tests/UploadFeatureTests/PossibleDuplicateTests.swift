@@ -1,6 +1,10 @@
+import ImageIO
 import PhotosCore
-import UploadCore
+import UniformTypeIdentifiers
 import XCTest
+import os
+
+@testable import UploadCore
 
 final class PossibleDuplicateTests: XCTestCase {
     private let second = Date(timeIntervalSince1970: 1_700_000_000)
@@ -209,5 +213,98 @@ final class PossibleDuplicateTests: XCTestCase {
                 PossibleDuplicateGroup(members: [uid("a"), uid("b")], differences: [.fileType]),
                 PossibleDuplicateGroup(members: [uid("x"), uid("y")], differences: [.fileType]),
             ])
+    }
+
+    // MARK: - The same picture
+
+    /// The thumbnail of a photo as the check reads it: saved as JPEG at `width` and `quality`, then decoded small.
+    private func picture(
+        dark: [CGRect], width: Int = 512, quality: Double = 0.8, light: CGFloat = 0.7
+    ) throws -> PictureSignature {
+        let scale = CGFloat(width) / 512
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil, width: width, height: width * 3 / 4, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(CGColor(red: light, green: light, blue: light * 0.8, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: width))
+        context.setFillColor(CGColor(red: light * 0.3, green: light * 0.2, blue: light * 0.1, alpha: 1))
+        for rect in dark { context.fill(rect.applying(CGAffineTransform(scaleX: scale, y: scale))) }
+        let data = NSMutableData()
+        let file = try XCTUnwrap(
+            CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(
+            file, try XCTUnwrap(context.makeImage()),
+            [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(file))
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(data, nil))
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: PictureSignature.decodePixels,
+        ]
+        return try XCTUnwrap(
+            PictureSignature(try XCTUnwrap(CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary))))
+    }
+
+    private let house = [CGRect(x: 60, y: 40, width: 150, height: 200), CGRect(x: 330, y: 20, width: 60, height: 90)]
+    private let tree = [CGRect(x: 300, y: 60, width: 170, height: 260)]
+
+    func testASmallerPoorerOrLighterCopyShowsTheSamePictureAndAnotherSceneDoesNot() throws {
+        let original = try picture(dark: house)
+        XCTAssertTrue(original.isSamePicture(as: try picture(dark: house, width: 240, quality: 0.3)))
+        XCTAssertTrue(original.isSamePicture(as: try picture(dark: house, light: 0.85)))
+        XCTAssertFalse(original.isSamePicture(as: try picture(dark: tree)))
+    }
+
+    /// A stopped clock gives photos of several scenes one second. Each scene keeps its own copies, a single scene and a
+    /// photo without a picture leave the list, and videos stay as they are.
+    func testPhotosOfOneSecondSplitByTheirPictures() async throws {
+        let pictures = [
+            uid("house"): try picture(dark: house), uid("tree"): try picture(dark: tree),
+            uid("small house"): try picture(dark: house, width: 240, quality: 0.3),
+            uid("small tree"): try picture(dark: tree, width: 240, quality: 0.3),
+            uid("field"): try picture(dark: [CGRect(x: 0, y: 0, width: 512, height: 120)]),
+        ]
+        let photos = ["house", "tree", "small house", "field", "no thumbnail", "small tree"].map(uid)
+        let videos = ["video 1", "video 2"].map(uid)
+        var fingerprints = Dictionary(uniqueKeysWithValues: photos.map { ($0, details()) })
+        for video in videos { fingerprints[video] = details(type: "video/mp4", duration: 3) }
+        let policy = PossibleDuplicatePolicy.standard
+        let listed = policy.groups(of: [photos, videos], fingerprints: fingerprints)
+        XCTAssertEqual(listed.map(\.members), [photos, videos], "the details alone list every photo of the second")
+
+        let groups = await policy.groupsOfSamePictures(
+            in: PossibleDuplicateScan(groups: listed, fingerprints: fingerprints)
+        ) { pictures[$0] }
+
+        XCTAssertEqual(
+            groups.map(\.members), [[uid("house"), uid("small house")], [uid("tree"), uid("small tree")], videos])
+    }
+
+    /// The device gets hot with the first picture. The check reads the second one after the device cooled down.
+    func testThePictureCheckWaitsWhileTheDeviceIsHot() async throws {
+        let runtime = LibraryRuntimeState.makeProcessState()
+        let same = try picture(dark: house)
+        let photos = [uid("a"), uid("b")]
+        let fingerprints = Dictionary(uniqueKeysWithValues: photos.map { ($0, details()) })
+        let scan = PossibleDuplicateScan(
+            groups: [PossibleDuplicateGroup(members: photos, differences: [])], fingerprints: fingerprints)
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let check = Task {
+            await PossibleDuplicatePolicy.standard.groupsOfSamePictures(in: scan, runtime: runtime) { _ in
+                runtime.update { $0.thermalLevel = .serious }
+                reads.withLock { $0 += 1 }
+                return same
+            }
+        }
+        let started = await pollUntil { reads.withLock { $0 } > 0 }
+        XCTAssertTrue(started)
+        let readsOnHotDevice = await pollUntil(timeout: .milliseconds(100)) { reads.withLock { $0 } > 1 }
+        XCTAssertFalse(readsOnHotDevice, "the second picture waits")
+
+        runtime.update { $0.thermalLevel = .nominal }
+
+        let groups = await check.value
+        XCTAssertEqual(groups.map(\.members), [photos])
     }
 }

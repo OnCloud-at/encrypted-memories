@@ -7361,6 +7361,42 @@
         "de": { "stringUnit": { "state": "translated", "value": "Diese Fotos wurden in derselben Sekunde mit derselben Kamera aufgenommen, sind aber verschiedene Dateien, zum Beispiel eine kleinere Kopie oder ein anderes Format. Vergleiche sie, bevor du eines in den Papierkorb legst. Aus „Zuletzt gelöscht“ kannst du sie wiederherstellen." } }
       }
     },
+    "duplicates.group_count %lld": {
+      "comment": "The number of groups of a review list, in its row and above its groups.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld group" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld groups" } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Gruppe" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Gruppen" } }
+            }
+          }
+        }
+      }
+    },
+    "duplicates.suggestion_summary %lld %lld": {
+      "comment": "Below the group count: the groups with a suggested copy, and the groups that the person compares.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%1$lld with a suggestion · %2$lld to compare" } },
+        "de": { "stringUnit": { "state": "translated", "value": "%1$lld mit Vorschlag · %2$lld zum Vergleichen" } }
+      }
+    },
+    "duplicates.compare": {
+      "comment": "Button below a group without a suggested copy. It opens the first copy in the viewer.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Compare Copies" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Kopien vergleichen" } }
+      }
+    },
     "duplicates.differing_line %@": {
       "comment": "Above one group of copies whose details differ. %@ is a list of details, for example date and place.",
       "extractionState": "manual",
@@ -7610,14 +7646,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Duplikate werden geprüft" } }
       }
     },
-    "duplicates.ranking_progress %@ %@": {
-      "comment": "Progress of choosing the photos to keep. First %@: groups done, second: all groups, both formatted numbers.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%1$@ of %2$@ groups" } },
-        "de": { "stringUnit": { "state": "translated", "value": "%1$@ von %2$@ Gruppen" } }
-      }
-    },
     "duplicates.kept_reason_shared": {
       "comment": "Why a merge left a duplicate in the library: the person shares it.",
       "localizations": {
@@ -7737,13 +7765,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Vorgeschlagene Kopie behalten" } }
       }
     },
-    "duplicates.keep_suggested_all": {
-      "comment": "Button above the groups of the different-details review list that offers keeping every suggested copy.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Keep all suggested copies" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Alle vorgeschlagenen Kopien behalten" } }
-      }
-    },
     "duplicates.keep_suggested_confirm": {
       "comment": "Destructive confirmation button that moves the other copies of a group to Recently Deleted.",
       "localizations": {
@@ -7780,11 +7801,33 @@
         }
       }
     },
-    "duplicates.keep_suggested_all_title": {
-      "comment": "Title of the confirmation that keeps every suggested copy of the different-details review list.",
+    "duplicates.keep_chosen_message": {
+      "comment": "Message of the confirmation to keep the copy that the person chose. The title is Keep this copy?",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Keep the suggested copies?" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Die vorgeschlagenen Kopien behalten?" } }
+        "en": { "stringUnit": { "state": "translated", "value": "The other copies move to Recently Deleted. Differing details such as date or place go with them." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die anderen Kopien kommen in „Zuletzt gelöscht“. Abweichende Angaben wie Datum oder Ort gehen mit ihnen." } }
+      }
+    },
+    "duplicates.keep_suggested_all_title %lld": {
+      "comment": "Title of the confirm-all dialog. The number is the groups with a suggested copy.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "Merge %lld Group?" } },
+              "other": { "stringUnit": { "state": "translated", "value": "Merge %lld Groups?" } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Gruppe zusammenführen?" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Gruppen zusammenführen?" } }
+            }
+          }
+        }
       }
     },
     "duplicates.keep_suggested_all_stay %lld": {
@@ -7918,10 +7961,10 @@
       }
     },
     "duplicates.keep_none_refused": {
-      "comment": "One short sentence below a group of the different-details review list has no suggested copy because a confirmation could not carry it out, without a more specific reason.",
+      "comment": "Below a group, or after a merge: its copies stayed and no other sentence names the cause.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "This suggestion could not be carried out." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Dieser Vorschlag konnte nicht ausgeführt werden." } }
+        "en": { "stringUnit": { "state": "translated", "value": "These copies could not be merged." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Diese Kopien konnten nicht zusammengeführt werden." } }
       }
     },
     "duplicates.kept_reason_with_group": {
@@ -8019,22 +8062,22 @@
       }
     },
     "duplicates.kept_title %lld": {
-      "comment": "Alert title after a merge that left duplicates in the library.",
+      "comment": "Title after a merge that left copies in the library. The number is those copies.",
       "extractionState": "manual",
       "localizations": {
         "en": {
           "variations": {
             "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld Duplicate Kept" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld Duplicates Kept" } }
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Copy Not Moved" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Copies Not Moved" } }
             }
           }
         },
         "de": {
           "variations": {
             "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld Duplikat behalten" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld Duplikate behalten" } }
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Kopie nicht verschoben" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Kopien nicht verschoben" } }
             }
           }
         }
@@ -8174,6 +8217,27 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Merging Duplicates" } },
         "de": { "stringUnit": { "state": "translated", "value": "Duplikate werden zusammengeführt" } }
+      }
+    },
+    "duplicates.merge_progress_group %@ %@": {
+      "comment": "Progress of Merge All: the group that merges now, of all groups.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Group %1$@ of %2$@" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Gruppe %1$@ von %2$@" } }
+      }
+    },
+    "duplicates.merge_progress_size %@ %@": {
+      "comment": "Progress of Merge All: the copied size of the file that is copied now, of its size.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%1$@ of %2$@" } },
+        "de": { "stringUnit": { "state": "translated", "value": "%1$@ von %2$@" } }
+      }
+    },
+    "duplicates.stopping": {
+      "comment": "Progress of Merge All after Stop, until the merge ends.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Stopping…" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Wird gestoppt …" } }
       }
     },
     "duplicates.stop": {

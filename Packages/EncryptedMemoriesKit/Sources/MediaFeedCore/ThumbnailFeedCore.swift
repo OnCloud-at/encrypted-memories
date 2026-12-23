@@ -849,12 +849,14 @@ public actor ThumbnailFeedCore {
     }
 
     /// Detailed cache-only result for background consumers that must distinguish a thumbnail
-    /// that may still arrive from bytes that are present but cannot be decoded.
-    public nonisolated func backgroundThumbnailDecodeResult(for uid: PhotoUID) async -> BackgroundThumbnailDecodeResult
-    {
+    /// that may still arrive from bytes that are present but cannot be decoded. With `pixels`, the thumbnail always
+    /// decodes at that size and skips the decoded tier.
+    public nonisolated func backgroundThumbnailDecodeResult(
+        for uid: PhotoUID, pixels: CGFloat? = nil
+    ) async -> BackgroundThumbnailDecodeResult {
         let cache = self.cache
-        let maxPixels = configuration.targetPixels
-        return await backgroundThumbnailDecodeResult(for: uid) { uid in
+        let maxPixels = pixels ?? configuration.targetPixels
+        return await backgroundThumbnailDecodeResult(for: uid, readsDecodedTier: pixels == nil) { uid in
             guard let data = cache.diskData(for: uid) else { return (false, nil) }
             // The read and decrypt are done; a cancelled reader skips the downsample.
             guard !Task.isCancelled else { return nil }
@@ -865,7 +867,7 @@ public actor ThumbnailFeedCore {
     /// `readDisk` reads, decrypts and downsamples the stored thumbnail off the caller's task. It answers nil when its
     /// task was cancelled before it finished: a cancelled reader gets `.missing` and records nothing about the disk.
     package nonisolated func backgroundThumbnailDecodeResult(
-        for uid: PhotoUID,
+        for uid: PhotoUID, readsDecodedTier: Bool = true,
         readDisk: @escaping @Sendable (PhotoUID) -> (dataPresent: Bool, image: DecodedThumbnail?)?
     ) async -> BackgroundThumbnailDecodeResult {
         guard readAllowed(uid) else { return .missing }
@@ -876,7 +878,7 @@ public actor ThumbnailFeedCore {
             return .missing
         }
         guard readAllowed(uid) else { return .missing }
-        if let image = decoded.image(for: uid) {
+        if readsDecodedTier, let image = decoded.image(for: uid) {
             guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation) else {
                 decoded.removeAll()
                 return .missing

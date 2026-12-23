@@ -27,7 +27,9 @@ One copy of each group stays. The group tells you which one and why, for example
 
 The app picks the copy that stays from facts on the Proton server only: shared, in one of your albums, favorite, then the oldest capture date. What this device backed up does not count. Every device therefore keeps the same copy.
 
-Select **Merge** in the group header to merge one group. Each copy also has a menu with **Keep This Copy**; on iPhone and iPad, press and hold the copy.
+Select **Merge** in the group header to merge one group.
+
+To keep another copy, select the circle on that copy. **Keep This Copy** then appears below the group. The app asks you before it moves anything. The other copies move to Recently Deleted.
 
 Tap or click a copy to open it in the viewer. The viewer shows the other copies of the group in a filmstrip. Use **Keep This Copy** to choose the copy that stays, and **Merge** to merge the group.
 
@@ -37,9 +39,29 @@ Tap or click a copy to open it in the viewer. The viewer shows the other copies 
 
 Select **Merge All**. An alert asks you to confirm. If every group was checked, the title shows the number of copies. If a group could not be checked, the title says **Merge Duplicates?** and shows no number. Select **Merge** to continue or **Cancel** to stop. After you select **Merge**, Merge All checks that group first and shows **Checking duplicates** with **Stop**.
 
-The app merges the groups in batches. The screen shows **Merging Duplicates** and a count, for example **320 of 1,404 groups**. Select **Stop** to stop after the batch that runs. The app then shows **Merging stopped. X of Y groups were merged.** The groups that were not merged stay in the list. Start Merge All again to merge them.
+The app merges one group after the other. A bar at the bottom of the list shows **Merging Duplicates** and the running group, for example **Group 3 of 40**. While a file is copied, the bar also shows its size, for example **20 MB of 50 MB**. The bar stays in place when you scroll.
+
+Select **Stop** to stop after the groups that are already in work. Until then, the bar shows **Stopping…**. The app then shows **Merging stopped. X of Y groups were merged.** The groups that were not merged stay in the list. Start Merge All again to merge them.
 
 On iPhone and iPad, Merge All pauses when the app goes to the background and continues when you return to the app. It does not continue after the app is quit.
+
+## Same photo, different details
+
+This list holds copies of the same photo whose date, place, or other details differ. The top of the list shows the number of groups and how many have a suggestion, for example **12 with a suggestion · 3 to compare**. Select the info button to read what the list contains.
+
+If one copy has every detail of the others, the app suggests that copy. Select **Keep the suggested copy** below a group, or **Merge All** for every group with a suggestion. **Merge All** is dimmed if no group has a suggestion.
+
+If another copy has an attached file that the suggested copy lacks, for example the original of an edited photo, the app copies the file to the suggested copy first. This follows your mobile data setting. If the file cannot be copied, every copy of the group stays.
+
+You can also choose the copy yourself. Select the circle on the copy, then **Keep This Copy** below the group. The app asks you before it moves anything. The other copies move to Recently Deleted, and their differing details, such as date or place, go with them. Favorites, albums, and attached files still reach the copy that stays. **Merge All** leaves a group in which you chose another copy than the suggested one.
+
+If no copy has every detail, you can also select **Compare Copies** below the group. The first copy opens in the viewer, and you can move the copies that you do not need to the Trash.
+
+## Possibly the same photo
+
+This list holds different files that show the same picture in another size or quality, for example a smaller copy or another format. The app compares the capture time, the camera, the shape, and the picture itself. It uses the thumbnail on this device and downloads nothing.
+
+A photo appears here after its thumbnail is on this device. A second shot from a camera that hardly moved can still appear. The app never merges or deletes these files. Compare them, and move the ones that you do not need to the Trash.
 
 ## What happens to the merged copies
 
@@ -49,7 +71,7 @@ Merging alone does not free storage in Proton Drive. Storage is freed only when 
 
 ## Copies that stay
 
-Some copies stay in the library after a merge. The app then tells you how many duplicates it kept, and why, for example:
+Some copies stay in the library after a merge. The app then tells you how many copies it did not move, and why. The reason also shows below the group, after **Not Merged:**. For example:
 
 - It is shared with others.
 - The backup of this device still needs it.

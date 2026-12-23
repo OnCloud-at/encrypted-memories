@@ -185,6 +185,13 @@ final class ExactDuplicateFinderTests: XCTestCase {
         copyRemotes.append((remote, 1, 1))
         let keptRelated = try remote.seed(Data("kept original".utf8), under: kept, in: directory)
         let sourceRelated = try remote.seed(Data("source original".utf8), under: source, in: directory)
+        let details: Set = [StoredDetail(section: "Camera", field: "Test", value: Data("[1]".utf8))]
+        // A copied file has no source asset, so it leaves this section behind.
+        server.setStoredDetails(
+            details.union([StoredDetail(section: "iOS.photos", field: "ICloudID", value: Data(#"["id"]"#.utf8))]),
+            of: sourceRelated)
+        let server = try XCTUnwrap(server)
+        remote.afterUpload = { server.setStoredDetails(details, of: $0) }
         let sourceHash = try XCTUnwrap(server.links.first { $0.linkID == sourceRelated.nodeID }?.contentHash)
         let sourceRow = row("copied-original", names: sourceRelated.nodeID, contentHash: sourceHash)
         indexServer()
@@ -230,6 +237,47 @@ final class ExactDuplicateFinderTests: XCTestCase {
         result.copyNetwork = network
         if let stagingParent { result.relatedFileStagingParent = stagingParent }
         return result
+    }
+
+    @MainActor
+    func testMergeAllShowsEachCopiedFileAndEachFinishedGroup() async throws {
+        let remote = CopyingDuplicateRemote(base: server)
+        copyRemotes.append((remote, 2, 2))
+        for name in ["group1", "group2"] {
+            // Each copy has a file that the other lacks, so the kept photo gets one file.
+            for index in 0..<2 {
+                let copy = server.seedLink(digest: digest(name))
+                _ = try remote.seed(Data("\(name) \(index)".utf8), under: copy, in: directory)
+            }
+        }
+        indexServer()
+        let model = ExactDuplicatesModel(finder: copyingFinder(remote))
+        let lines = ShownLines()
+        let note: @Sendable () async -> Void = { await MainActor.run { lines.append(model.mergeAllLine) } }
+        remote.afterDownload = { _ in
+            let report = RelatedFileTransferProgress.report
+            await MainActor.run {
+                // A late report of the first file moves no later group.
+                lines.firstReport?(8, 8)
+                lines.firstReport = lines.firstReport ?? report
+            }
+            await note()
+        }
+        remote.beforeTrash = note
+        await model.load(checkAllGroups: true)
+
+        await model.mergeAll()
+
+        // The transfer of one file is half of a group: its download, its upload, and then the checks and the trash.
+        XCTAssertEqual(lines.values.compactMap(\.fraction), [0.125, 0.25, 0.625, 0.75])
+        // The line names the running group, and while a file is copied its size: the download is one half of it.
+        let bytes = { (count: Int64) in ExactDuplicatesModel.byteText(count) }
+        let size = " · " + L10n.string("duplicates.merge_progress_size \(bytes(4)) \(bytes(8))")
+        let details = [(1, size), (1, ""), (2, size), (2, "")].map { group, size in
+            L10n.string("duplicates.merge_progress_group \(group.formatted()) \(2.formatted())") + size
+        }
+        XCTAssertEqual(lines.values.map(\.detail), details)
+        XCTAssertEqual(violations, [])
     }
 
     private func copyingScenario(
@@ -378,21 +426,6 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(state(of: setup.source), .active)
         XCTAssertEqual(store.record(for: identity)?.remoteLinkID, original.linkID)
         XCTAssertTrue(setup.remote.trashes.isEmpty)
-    }
-
-    func testFailedRelatedUploadKeepsTheSourceAndEveryOriginalFile() async throws {
-        let setup = try copyingScenario()
-        setup.remote.beforeUpload = { _ in throw ExactDuplicateRelatedFileTransferError.copyFailed(.transfer) }
-
-        let outcome = try await copyingFinder(setup.remote).merge(try await onlyGroup(), keeping: setup.kept)
-
-        XCTAssertEqual(outcome, .merged(kept: setup.kept, trashed: [], keptDuplicates: [setup.source: .copyFailed]))
-        XCTAssertEqual(state(of: setup.source), .active)
-        XCTAssertEqual(state(of: setup.related), .active)
-        XCTAssertEqual(setup.remote.trashes, [])
-        XCTAssertEqual(mergeJournal.pendingMerges(), [])
-        XCTAssertEqual(server.uploadRequestCount, 0)
-        XCTAssertTrue(setup.remote.downloads.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
     }
 
     func testRestartAfterRelatedUploadReusesTheTwinBeforeTrash() async throws {
@@ -1321,22 +1354,6 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(state(of: setup.source), .active)
     }
 
-    func testAnOfflineCopyPolicyKeepsTheSourceBeforeAnyDownload() async throws {
-        let setup = try copyingScenario(downloads: 0, uploads: 0)
-        let outcome = try await copyingFinder(
-            setup.remote,
-            network: {
-                BackupThrottleInputs(
-                    runtime: LibraryRuntimeSnapshot(network: LibraryNetworkState(isReachable: false)),
-                    usesMobileData: true)
-            }
-        ).merge(try await onlyGroup(), keeping: setup.kept)
-        XCTAssertEqual(outcome, .merged(kept: setup.kept, trashed: [], keptDuplicates: [setup.source: .copyFailed]))
-        XCTAssertEqual(setup.remote.trashes, [])
-        XCTAssertEqual(state(of: setup.source), .active)
-        XCTAssertEqual(setup.remote.streamCount, 0)
-    }
-
     func testAFileCopiedForAnEarlierSourceSkipsTheNextDownload() async throws {
         let setup = try copyingScenario()
         let otherSource = server.seedLink(digest: digest("main"))
@@ -1371,61 +1388,6 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let read = try await server.compound(ofMainLink: setup.kept.nodeID)
         XCTAssertEqual(read?.related.count, 2)
         XCTAssertEqual(violations, [])
-    }
-
-    func testAnAttachmentToAnEarlierGroupDuringALaterGroupsCopyKeepsThatSource() async throws {
-        let (earlier, later, results) = try await twoGroupCopyWithHeldLaterUpload { earlier in
-            _ = try earlier.remote.seed(Data("attached meanwhile".utf8), under: earlier.source, in: self.directory)
-        }
-
-        XCTAssertEqual(
-            try results[0].get(),
-            .merged(kept: earlier.kept, trashed: [], keptDuplicates: [earlier.source: .copyFailed]))
-        XCTAssertEqual(state(of: earlier.source), .active)
-        XCTAssertEqual(state(of: earlier.related), .active)
-        XCTAssertEqual(try results[1].get(), .merged(kept: later.kept, trashed: [later.source], keptDuplicates: [:]))
-        XCTAssertEqual(violations, [])
-    }
-
-    func testTwoGroupsThatStayUnchangedDuringALaterGroupsCopyAreBothTrashed() async throws {
-        let (earlier, later, results) = try await twoGroupCopyWithHeldLaterUpload { _ in }
-
-        XCTAssertEqual(
-            try results[0].get(), .merged(kept: earlier.kept, trashed: [earlier.source], keptDuplicates: [:]))
-        XCTAssertEqual(try results[1].get(), .merged(kept: later.kept, trashed: [later.source], keptDuplicates: [:]))
-        XCTAssertEqual(violations, [])
-    }
-
-    /// Two groups in one batch, each with a source whose related file the kept photo lacks. The upload of the later
-    /// group waits until `meanwhile` ran.
-    private func twoGroupCopyWithHeldLaterUpload(
-        meanwhile: (CopySetup) throws -> Void
-    ) async throws -> (
-        earlier: CopySetup, later: CopySetup, results: [Result<ExactDuplicateMergeOutcome, any Error>]
-    ) {
-        let earlier = try copyingScenario(downloads: 2, uploads: 2)
-        let laterKept = server.seedLink(digest: digest("other main"))
-        let laterSource = server.seedLink(digest: digest("other main"))
-        let laterBytes = Data("later original".utf8)
-        let laterRelated = try earlier.remote.seed(laterBytes, under: laterSource, in: directory)
-        let later: CopySetup = (laterKept, laterSource, laterRelated, earlier.remote)
-        indexServer()
-        let laterDigest = try earlier.remote.digest(of: laterBytes, in: directory)
-        let gate = FinderGate()
-        defer { gate.open() }
-        earlier.remote.beforeUpload = { request in
-            if request.expectedSHA1 == laterDigest { await gate.pass() }
-        }
-        let groups = try await finder.duplicateGroups().groups
-        let earlierGroup = try XCTUnwrap(groups.first { $0.members.contains(earlier.kept) })
-        let laterGroup = try XCTUnwrap(groups.first { $0.members.contains(laterKept) })
-        let requests = chosen([(earlierGroup, earlier.kept), (laterGroup, laterKept)])
-        let copying = copyingFinder(earlier.remote)
-        let merging = Task { await copying.merge(requests) }
-        await gate.waitForArrival()
-        try meanwhile(earlier)
-        gate.open()
-        return (earlier, later, await merging.value)
     }
 
     private typealias CopySetup = (kept: PhotoUID, source: PhotoUID, related: PhotoUID, remote: CopyingDuplicateRemote)
@@ -2092,17 +2054,25 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(state(of: unreadable), .active)
     }
 
-    func testEqualMergeCannotTrashAnOrientationThatTheChosenKeeperLacks() async throws {
-        let kept = server.seedLink(digest: digest("a"))
-        let duplicate = server.seedLink(digest: digest("a"))
-        let orientation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
-        server.setStoredDetails([orientation], of: duplicate)
-        indexServer()
+    func testEqualMergeCannotTrashAStoredDetailThatTheChosenKeeperLacks() async throws {
+        let otherSecond = StoredDetail(
+            section: "Camera", field: "CaptureTime", value: Data(#"["2024-07-03T09:46:41.000Z"]"#.utf8))
+        // In the last case only the photo list knows the dates, and they differ.
+        for detail in [orientation, otherSecond, nil] {
+            server = EditScenarioServer()
+            let kept = server.seedLink(digest: digest("a"))
+            let captureTime = detail == nil ? date(5) : date(20_000_000)
+            let duplicate = server.seedLink(digest: digest("a"), captureTime: captureTime)
+            let shown = detail == nil ? ExactDuplicateFingerprint(mimeType: "image/heic") : bare
+            for copy in [kept, duplicate] { server.setFingerprint(shown, of: copy) }
+            if let detail { server.setStoredDetails([detail], of: duplicate) }
+            indexServer()
 
-        let outcome = try await finder.merge(try await onlyGroup(), keeping: kept)
+            let outcome = try await finder.merge(try await onlyGroup(), keeping: kept)
 
-        XCTAssertEqual(outcome, .merged(kept: kept, trashed: [], keptDuplicates: [duplicate: .differentDetails]))
-        XCTAssertEqual(state(of: duplicate), .active)
+            XCTAssertEqual(outcome, .merged(kept: kept, trashed: [], keptDuplicates: [duplicate: .differentDetails]))
+            XCTAssertEqual(state(of: duplicate), .active)
+        }
     }
 
     func testEqualMergeCannotTrashACopyWhenTheKeeperDetailsAreUnreadable() async throws {
@@ -2476,6 +2446,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             XCTAssertEqual(state(of: source), .active)
             let pending = try XCTUnwrap(mergeJournal.pendingMerges())
             XCTAssertEqual(pending.count, 1)
+            XCTAssertNil(pending.first?.waivedDetails, "only a confirmed choice gives up details")
             XCTAssertTrue(mergeJournal.clear(pending))
         }
     }
@@ -2924,7 +2895,6 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let source = base.seedLink(digest: digest("still"))
         let keptChild = base.seedLink(digest: digest("child"), main: kept)
         let sourceChild = base.seedLink(digest: digest("child"), main: source)
-        let orientation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
         base.setStoredDetails([orientation], of: sourceChild)
         indexServer()
         XCTAssertTrue(
@@ -3055,19 +3025,21 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
     }
 
-    func testMergeRefusesATwinWithDifferentStoredOrientation() async throws {
-        let kept = server.seedLink(digest: digest("still"))
-        let source = server.seedLink(digest: digest("still"))
-        _ = server.seedLink(digest: digest("video"), main: kept)
-        let sourceVideo = server.seedLink(digest: digest("video"), main: source)
-        server.setStoredDetails(
-            [.init(section: "Camera", field: "Orientation", value: Data("6".utf8))], of: sourceVideo)
-        indexServer()
+    func testMergeRefusesATwinWithOtherStoredDetails() async throws {
+        for field in ["Orientation", "SubjectCoordinates"] {
+            server = EditScenarioServer()
+            let kept = server.seedLink(digest: digest("still"))
+            let source = server.seedLink(digest: digest("still"))
+            _ = server.seedLink(digest: digest("video"), main: kept)
+            let sourceVideo = server.seedLink(digest: digest("video"), main: source)
+            server.setStoredDetails([.init(section: "Camera", field: field, value: Data("6".utf8))], of: sourceVideo)
+            indexServer()
 
-        _ = try? await finder.merge(try await onlyGroup(), keeping: kept)
+            _ = try? await finder.merge(try await onlyGroup(), keeping: kept)
 
-        XCTAssertTrue(trashCalls.isEmpty)
-        XCTAssertEqual(state(of: source), .active)
+            XCTAssertTrue(trashCalls.isEmpty, field)
+            XCTAssertEqual(state(of: source), .active, field)
+        }
     }
 
     private func plainRecoveryIntent(kept: PhotoUID, source: PhotoUID) -> ExactDuplicateMergeIntent {
@@ -3478,44 +3450,35 @@ final class ExactDuplicateFinderTests: XCTestCase {
     }
 
     func testAPendingMergeRestoresAKeptPhotoTrashedAtTheMergeAndLeavesOneTrashedLongAfter() async throws {
-        let keptA = server.seedLink(digest: digest("a"))
-        let duplicateA = server.seedLink(digest: digest("a"))
-        let keptB = server.seedLink(digest: digest("b"))
-        _ = server.seedLink(digest: digest("b"))
-        let source = row("asset-1", names: duplicateA.nodeID, contentHash: hash("a"))
-        indexServer()
-        let groups = try await finder.duplicateGroups().groups
-        XCTAssertEqual(groups.count, 2)
-        let last = try XCTUnwrap(groups.last)
-        let lastKept = last.members.contains(keptA) ? keptA : keptB
-        let lastSource = try XCTUnwrap(last.members.first { $0 != lastKept })
-        let base = try XCTUnwrap(server)
-        let remote = BeforeTrashRemote(base: base) { uids in
-            if uids.contains(lastSource) {
-                base.failingVisibilityReadsAfterDuplicateTrash = 2 * ExactDuplicateFinder.keptReadAttempts
+        for deletedLongAfter in [false, true] {
+            let base = EditScenarioServer()
+            server = base
+            let kept = base.seedLink(digest: digest("a"))
+            let duplicate = base.seedLink(digest: digest("a"))
+            let source = row("asset-1", names: duplicate.nodeID, contentHash: hash("a"))
+            indexServer()
+            let remote = BeforeTrashRemote(base: base) { _ in
+                base.failingVisibilityReadsAfterDuplicateTrash = ExactDuplicateFinder.keptReadAttempts
             }
+            var merging = finder(remote: remote)
+            merging.keptReadRetryDelay = .zero
+            let result = await merging.merge(chosen([(try await onlyGroup(), kept)]))[0]
+            XCTAssertThrowsError(try result.get(), "the merge cannot tell whether the kept photo stayed")
+            // The person empties the trash, so the server no longer knows the trashed duplicate. Another device
+            // trashes the kept photo at the time of the merge, or the person deletes it long after.
+            base.personEmptyTrash()
+            if deletedLongAfter { base.serverTime += 2 * ExactDuplicateFinder.deviceClockTrashWindow }
+            base.personTrash(kept)
+
+            _ = try await finder.duplicateGroups()
+
+            XCTAssertEqual(state(of: kept), deletedLongAfter ? .trashed : .active, "only a later deletion stays")
+            XCTAssertEqual(store.record(for: source)?.remoteLinkID, kept.nodeID, "the row names the kept photo")
+            XCTAssertEqual(restores, deletedLongAfter ? [] : ["person restore \(kept.nodeID)"])
+            XCTAssertEqual(
+                mergeJournal.pendingMerges()?.map(\.kept), deletedLongAfter ? [kept.nodeID] : [],
+                "only a merge without a verified holder remains")
         }
-        var finder = finder(remote: remote)
-        finder.keptReadRetryDelay = .zero
-        let results = await finder.merge(chosen(groups.map { ($0, $0.members.contains(keptA) ? keptA : keptB) }))
-        XCTAssertTrue(
-            results.allSatisfy { (try? $0.get()) == nil }, "the merge cannot tell whether the kept photos stayed")
-        // The person empties the trash, so the server no longer knows the trashed duplicates. Another device trashes
-        // the first kept photo at the time of the merge; the person deletes the second one long after it.
-        server.personEmptyTrash()
-        server.personTrash(keptA)
-        server.serverTime += 2 * ExactDuplicateFinder.deviceClockTrashWindow
-        server.personTrash(keptB)
-
-        _ = try await finder.duplicateGroups()
-
-        XCTAssertEqual(state(of: keptA), .active, "the last copy comes back")
-        XCTAssertEqual(store.record(for: source)?.remoteLinkID, keptA.nodeID, "the row names the active copy")
-        XCTAssertEqual(state(of: keptB), .trashed, "the person's later deletion stays")
-        XCTAssertEqual(restores, ["person restore \(keptA.nodeID)"])
-        XCTAssertEqual(
-            mergeJournal.pendingMerges()?.map(\.kept), [keptB.nodeID],
-            "only the group without a verified holder remains")
     }
 
     func testAPendingMergeWhosePhotosAllLeftTheServerCannotConfirmRecovery() async throws {
@@ -4209,7 +4172,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(
             results.map { try? $0.get() },
             groups.map { .merged(kept: $0.members[0], trashed: [$0.members[1]], keptDuplicates: [:]) })
-        XCTAssertEqual(identities.reads, CountingIdentityStore.Reads(single: 0, batch: 2))
+        XCTAssertEqual(identities.reads, CountingIdentityStore.Reads(single: 0, batch: 2 * groups.count))
         let reads = server.readCounts
         XCTAssertEqual(reads.favorites - readsBefore.favorites, 1)
         XCTAssertEqual(
@@ -4386,9 +4349,10 @@ final class ExactDuplicateFinderTests: XCTestCase {
         merge.cancel()
         stopping.gate.open()
         let results = await merge.value
-        XCTAssertTrue(results.allSatisfy { (try? $0.get()) == nil }, "no group knows its outcome")
+        XCTAssertEqual(
+            results.map { (try? $0.get()) != nil }, [true, false, false], "only the group before the cancel is done")
         XCTAssertEqual(restores, [], "no check ran")
-        XCTAssertEqual(mergeJournal.pendingMerges()?.count, 2, "each dispatched group waits for its check")
+        XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1, "the dispatched group waits for its check")
 
         _ = try await finder().duplicateGroups()
 
@@ -4854,17 +4818,16 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(mergeJournal.pendingMerges(), [newer], "the late check must not clear the newer merge")
     }
 
-    func testMergeAllWritesNothingWhenTheSharedFavoritesReadFails() async throws {
+    func testAFailedFavoritesReadWritesNothingForItsGroupAndTheNextGroupReadsAgain() async throws {
         let (groups, sources) = try await threeGroups()
         server.failNextFavoritesRead()
 
         let results = await finder.merge(chosen(groups.map { ($0, $0.members[0]) }))
 
-        for (index, group) in groups.enumerated() {
-            XCTAssertThrowsError(try results[index].get())
-            XCTAssertEqual(state(of: group.members[1]), .active)
-            XCTAssertEqual(store.record(for: sources[index])?.remoteLinkID, group.members[1].nodeID, "no row moved")
-        }
+        XCTAssertEqual(results.map { (try? $0.get()) != nil }, [false, true, true])
+        XCTAssertEqual(state(of: groups[0].members[1]), .active)
+        XCTAssertEqual(
+            store.record(for: sources[0])?.remoteLinkID, groups[0].members[1].nodeID, "no row moved")
         XCTAssertEqual(count("mark favorite"), 0)
         XCTAssertEqual(violations, [])
     }
@@ -5040,7 +5003,6 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let kept = server.seedLink(digest: digest("a"))
         let covering = server.seedLink(digest: digest("a"))
         _ = server.seedLink(digest: digest("video"), main: covering)
-        let orientation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
         server.setStoredDetails([orientation], of: kept)
         indexServer()
         unavailableBudgets[ObjectIdentifier(server!)] = .init(downloads: 1, uploads: 0)
@@ -5049,6 +5011,32 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
         XCTAssertEqual(try results[0].get(), .merged(kept: kept, trashed: [], keptDuplicates: [covering: .copyFailed]))
         XCTAssertEqual(state(of: kept), .active)
+    }
+
+    /// Two uploads of one photo: each has its own time of the last change and its own fraction of the capture second.
+    func testTheCopyWithEveryStoredDetailStaysAndGetsTheFilesOfTheOtherCopy() async throws {
+        let setup = try copyingScenario()
+        let uploadTimes = { (fraction: Int) -> Set<StoredDetail> in
+            let time = Data("[\"2024-07-03T09:46:40.\(fraction)Z\"]".utf8)
+            return [
+                .init(section: "Camera", field: "CaptureTime", value: time),
+                .init(section: "iOS.photos", field: "ModificationTime", value: time),
+            ]
+        }
+        for copy in [setup.kept, setup.source] { server.setFingerprint(bare, of: copy) }
+        server.setStoredDetails(uploadTimes(100).union([orientation]), of: setup.kept)
+        server.setStoredDetails(uploadTimes(900), of: setup.source)
+        // The album ranks the copy with the file first.
+        server.fileIntoOwnAlbum(setup.source)
+        let group = try await onlyGroup()
+
+        let results = await copyingFinder(setup.remote).merge(preselected(group, setup.source))
+
+        XCTAssertEqual(
+            try results[0].get(), .merged(kept: setup.kept, trashed: [setup.source], keptDuplicates: [:]))
+        let kept = try await server.compound(ofMainLink: setup.kept.nodeID)
+        XCTAssertEqual(kept?.related.count, 1)
+        XCTAssertEqual(violations, [])
     }
 
     func testACoveringCopyCannotSwapInWhenItsStoredDetailsAreUnreadable() async throws {
@@ -5776,6 +5764,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         // The file name and the file's modification time are no details: the copies differ in both.
         server.setModificationDate(date(1), of: kept)
         server.setModificationDate(date(2), of: poorer)
+        server.setStoredDetails([orientation], of: kept)
         let poorerName = try XCTUnwrap(server.links.first { $0.linkID == poorer.nodeID }?.nameHash)
         XCTAssertNotEqual(server.links.first { $0.linkID == kept.nodeID }?.nameHash, poorerName)
         try await server.markFavorite([poorer])
@@ -5805,6 +5794,209 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertTrue(keptLink.albums.contains(.init(volumeID: "vol", albumID: "own-album")))
         XCTAssertEqual(server.links.first { $0.linkID == poorer.nodeID }?.state, .trashed)
         XCTAssertEqual(violations, [])
+    }
+
+    /// A kept photo with `described`, and a copy with another date, another camera, and a stored field of its own.
+    private func seedConflictingPair(_ seed: String) -> (kept: PhotoUID, source: PhotoUID) {
+        let pair = (
+            kept: server.seedLink(digest: digest(seed)),
+            source: server.seedLink(digest: digest(seed), captureTime: date(5))
+        )
+        server.setFingerprint(described, of: pair.kept)
+        server.setFingerprint(
+            ExactDuplicateFingerprint(captureTime: date(5), device: "Other Camera", mimeType: "image/heic"),
+            of: pair.source)
+        server.setStoredDetails([orientation], of: pair.source)
+        return pair
+    }
+
+    /// The confirmed choice of `kept` with the details that the server has now, without those of `unseen`.
+    private func confirmedChoice(
+        of kept: PhotoUID, in groups: [ExactDuplicateGroup], unseen: PhotoUID? = nil
+    ) async throws -> ExactDuplicateMergeRequest {
+        let group = try XCTUnwrap(groups.first { $0.members.contains(kept) })
+        var shown = try await server.nodeFacts(of: group.members).mapValues(\.fingerprint)
+        if let unseen { shown[unseen] = nil }
+        return ExactDuplicateMergeRequest(
+            group: ExactDuplicateGroup(
+                contentHash: group.contentHash, hashKeyEpoch: group.hashKeyEpoch, members: group.members,
+                fingerprint: described),
+            confirmedChoice: kept, shown: shown)
+    }
+
+    /// A confirmed choice lifts only the comparison of the main photos' details. The favorite, albums, and tags still
+    /// reach the kept photo, and every other reason still keeps the whole group.
+    func testAConfirmedChoiceMovesCopiesWithOtherDetailsAndKeepsEveryOtherGuard() async throws {
+        let movable = seedConflictingPair("movable")
+        try await server.markFavorite([movable.source])
+        server.fileIntoOwnAlbum(movable.source)
+        server.setTags([PhotoTag.screenshots.rawValue], of: movable.source)
+        let shared = seedConflictingPair("shared")
+        server.share(shared.source)
+        // This copy alone could move.
+        let besideShared = server.seedLink(digest: digest("shared"))
+        server.setFingerprint(described, of: besideShared)
+        let unreadable = seedConflictingPair("unreadable")
+        server.makeDetailsUnreadable(of: unreadable.source)
+        let unreadableKept = seedConflictingPair("kept unreadable")
+        server.makeDetailsUnreadable(of: unreadableKept.kept)
+        let related = seedConflictingPair("related details")
+        _ = server.seedLink(digest: digest("video"), main: related.kept)
+        server.setStoredDetails([orientation], of: server.seedLink(digest: digest("video"), main: related.source))
+        let changed = seedConflictingPair("changed")
+        let unseen = seedConflictingPair("unseen")
+        let needed = seedConflictingPair("needed")
+        _ = row("needed", names: needed.source.nodeID, contentHash: hash("needed"), epoch: "earlier")
+        indexServer()
+        let groups = try await finder.duplicateGroups().groups
+
+        let merged = try await finder.merge([try await confirmedChoice(of: movable.kept, in: groups)])[0].get()
+
+        XCTAssertEqual(merged, .merged(kept: movable.kept, trashed: [movable.source], keptDuplicates: [:]))
+        let kept = try XCTUnwrap(server.links.first { $0.linkID == movable.kept.nodeID })
+        XCTAssertTrue(kept.favorite)
+        XCTAssertTrue(kept.albums.contains(.init(volumeID: "vol", albumID: "own-album")))
+        XCTAssertTrue(kept.tags.contains(PhotoTag.screenshots.rawValue))
+        XCTAssertEqual(mergeJournal.pendingMerges(), [])
+        let guarded = [shared, unreadable, unreadableKept, related, needed, changed, unseen]
+        var requests: [ExactDuplicateMergeRequest] = []
+        for pair in guarded {
+            let isUnseen = pair.source == unseen.source
+            requests.append(try await confirmedChoice(of: pair.kept, in: groups, unseen: isUnseen ? pair.source : nil))
+        }
+        // Another device adds a place after the list showed the copy.
+        server.setFingerprint(
+            ExactDuplicateFingerprint(
+                captureTime: date(5), latitude: 1, longitude: 2, device: "Other Camera", mimeType: "image/heic"),
+            of: changed.source)
+        let results = await finder.merge(requests)
+        for result in results.suffix(2) { XCTAssertEqual(try result.get(), .skipped(.groupChanged)) }
+        XCTAssertEqual(guarded.map { state(of: $0.source) }, guarded.map { _ in .active })
+        XCTAssertEqual(state(of: besideShared), .active, "the group merges only as a whole")
+        XCTAssertEqual(trashCalls.count, 1)
+        XCTAssertEqual(violations, [])
+    }
+
+    /// The check after the trash accepts only the details that the person gave up. A detail that another device adds
+    /// later brings the copy back, and so does a record that names no such details.
+    func testTheCheckAfterAConfirmedChoiceIgnoresOnlyTheDetailsThatItsRecordNames() async throws {
+        let base = try XCTUnwrap(server)
+        let journal = mergeJournal
+        let later = StoredDetail(section: "Camera", field: "Later", value: Data("[1]".utf8))
+        for (name, survives) in [("named", false), ("added later", true), ("no names", true)] {
+            let pair = seedConflictingPair(name)
+            indexServer()
+            let groups = try await finder.duplicateGroups().groups
+            let request = try await confirmedChoice(of: pair.kept, in: groups)
+            let remote = AfterTrashRemote(base: base) { [orientation] in
+                if name == "added later" { base.setStoredDetails([orientation, later], of: pair.source) }
+                if name == "no names", let saved = journal.pendingMerges()?.first {
+                    var strict = saved
+                    strict.waivedDetails = nil
+                    XCTAssertNotNil(saved.waivedDetails)
+                    XCTAssertTrue(journal.clear([saved]) && journal.record([strict]))
+                }
+            }
+
+            let trashes = trashCalls.count
+            _ = await finder(remote: remote).merge([request])
+            // A check that restores a copy leaves the record for the next check.
+            for _ in 0..<2 { _ = await finder.confirmNoPendingMerges() }
+
+            XCTAssertEqual(trashCalls.count, trashes + 1, name)
+            XCTAssertEqual(state(of: pair.source), survives ? .active : .trashed, name)
+            XCTAssertEqual(state(of: pair.kept), .active, name)
+            XCTAssertEqual(journal.pendingMerges(), [], name)
+        }
+    }
+
+    /// The files of the other copies are on the kept photo before the trash. A copy that fails keeps every photo of
+    /// the group and copies nothing more.
+    func testASuggestionCopiesEveryFileBeforeTheTrashAndAFailedCopyKeepsTheWholeGroup() async throws {
+        typealias Failure = ExactDuplicateRelatedFileTransferError
+        let offline = LibraryNetworkState(isReachable: false)
+        let mobile = LibraryNetworkState(isReachable: true, isExpensive: true)
+        let cases:
+            [(
+                name: String, reason: ExactDuplicateKeepReason?, downloads: Int, uploads: Int,
+                network: LibraryNetworkState, prepare: (CopyingDuplicateRemote) -> Void
+            )] = [
+                ("offline", .copyFailed, 0, 0, offline, { _ in }),
+                ("mobile data off", .waitingForWiFi, 0, 0, mobile, { _ in }),
+                (
+                    "device full", .deviceStorageFull, 1, 0, .init(),
+                    { $0.beforeDownload = { _ in throw Failure.copyFailed(.capacity) } }
+                ),
+                (
+                    "account full", .protonStorageFull, 1, 1, .init(),
+                    { $0.beforeUpload = { _ in throw Failure.copyFailed(.accountStorage) } }
+                ),
+                (
+                    "file never arrived", .copyFailed, 1, 1, .init(),
+                    { $0.uploadOverride = { _ in PhotoUID(volumeID: "vol", nodeID: "nowhere") } }
+                ),
+                ("cancelled", nil, 1, 1, .init(), { $0.afterUpload = { _ in throw CancellationError() } }),
+                ("copied", nil, 2, 2, .init(), { _ in }),
+                // The last case, because its manifest row stays: another epoch does not prove the row's upload.
+                ("needed by the local backup", .neededByLocalSource, 0, 0, .init(), { _ in }),
+            ]
+        for (name, reason, downloads, uploads, network, prepare) in cases {
+            let base = EditScenarioServer()
+            server = base
+            let copies = (0..<3).map { _ in base.seedLink(digest: digest(name)) }
+            for copy in copies { base.setFingerprint(copy == copies[0] ? described : bare, of: copy) }
+            let remote = CopyingDuplicateRemote(base: base)
+            copyRemotes.append((remote, downloads, uploads))
+            for copy in copies.dropFirst() {
+                _ = try remote.seed(Data("\(name) \(copy.nodeID)".utf8), under: copy, in: directory)
+            }
+            prepare(remote)
+            let isNeeded = reason == .neededByLocalSource
+            if isNeeded { _ = row("needed", names: copies[2].nodeID, contentHash: hash(name), epoch: "earlier") }
+            remote.beforeTrash = {
+                let kept = try await base.compound(ofMainLink: copies[0].nodeID)
+                XCTAssertEqual(kept?.related.count, 2, "both files are on the kept photo before the trash")
+            }
+            indexServer()
+            let groups = try await finder.duplicateGroups().groups
+            let group = try XCTUnwrap(groups.first { $0.members.contains(copies[0]) })
+            let request = ExactDuplicateMergeRequest(
+                group: ExactDuplicateGroup(
+                    contentHash: group.contentHash, hashKeyEpoch: group.hashKeyEpoch, members: group.members,
+                    fingerprint: described),
+                suggestedKept: copies[0], livePhotos: [])
+
+            let result = await copyingFinder(
+                remote,
+                network: {
+                    BackupThrottleInputs(runtime: LibraryRuntimeSnapshot(network: network), usesMobileData: false)
+                }
+            ).merge([request])[0]
+
+            if name == "copied" {
+                XCTAssertEqual(
+                    try result.get(), .merged(kept: copies[0], trashed: Array(copies.dropFirst()), keptDuplicates: [:]))
+                XCTAssertEqual(violations, [])
+                continue
+            }
+            if let reason {
+                XCTAssertEqual(
+                    try result.get(),
+                    .merged(
+                        kept: copies[0], trashed: [],
+                        keptDuplicates: [
+                            copies[isNeeded ? 2 : 1]: reason, copies[isNeeded ? 1 : 2]: .keptWithItsGroup,
+                        ]), name)
+            } else {
+                XCTAssertThrowsError(try result.get(), name) { XCTAssertTrue($0 is CancellationError) }
+            }
+            XCTAssertEqual(remote.trashes, [], name)
+            XCTAssertTrue(base.links.allSatisfy { $0.state == .active }, name)
+            XCTAssertEqual(mergeJournal.pendingMerges(), [], name)
+            XCTAssertTrue(remote.downloads.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) }, name)
+            let canRetry = await finder.canRetryKeepSuggestion(request)
+            XCTAssertEqual(canRetry, !isNeeded, name)
+        }
     }
 
     @MainActor
@@ -5922,7 +6114,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let batch = try [suggestion(sharedAlbum[0])] + movable.map { try suggestion($0[0]) } + [dropped]
         let stopped = await confirming.confirm(batch, in: .differing, item: item)
 
-        XCTAssertEqual(progress?.fraction, 0, "keeping every suggestion shows its progress")
+        XCTAssertGreaterThan(progress?.fraction ?? 0, 0, "keeping every suggestion shows its progress")
         XCTAssertEqual(canStop, true)
         XCTAssertEqual(
             stopped.stop, KeepStop(merged: ExactDuplicatesModel.mergeBatchSize - 1, total: 27),
@@ -5959,8 +6151,11 @@ final class ExactDuplicateFinderTests: XCTestCase {
         server.decorate(copies[2].blocking)
         server.makeDetailsUnreadable(of: copies[3].blocking)
         server.makeDetailsUnreadable(of: copies[6].kept)
-        // A Live Photo video that the kept copy lacks; no copy of it is uploaded.
-        _ = server.seedLink(digest: digest("video"), main: copies[4].blocking)
+        // A file that the kept copy lacks. Only the group in which every copy can move tries to copy it.
+        for copy in [copies[1].poorer, copies[4].blocking] {
+            _ = server.seedLink(digest: digest("video"), main: copy)
+        }
+        unavailableBudgets[ObjectIdentifier(server!)] = .init(downloads: 1, uploads: 0)
         indexServer()
         let groups = try await finder.duplicateGroups().groups
         server.personTrash(copies[5].blocking)
@@ -6005,7 +6200,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let results = await finder.merge(Array(requests.prefix(10)))
 
         let reasons: [Int: ExactDuplicateKeepReason] = [
-            1: .shared, 2: .shared, 3: .unreadable, 4: .relatedFileWithoutTwin,
+            1: .shared, 2: .shared, 3: .unreadable, 4: .copyFailed,
         ]
         for (index, reason) in reasons {
             XCTAssertEqual(
@@ -6428,6 +6623,9 @@ final class ExactDuplicateFinderTests: XCTestCase {
         return (first, second, groups, ExactDuplicateMergeRun(members: groups.flatMap(\.members)))
     }
 
+    /// A stored field that no screen shows.
+    private let orientation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
+
     private func preselected(_ group: ExactDuplicateGroup, _ kept: PhotoUID) -> [ExactDuplicateMergeRequest] {
         [ExactDuplicateMergeRequest(group: group, kept: kept, isKeptChosen: false)]
     }
@@ -6707,7 +6905,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         PhotoItem(uid: PhotoUID(volumeID: "vol", nodeID: node), captureTime: date(offset), mediaType: type)
     }
 
-    func testPossibleDuplicatesReadOnlyTheCandidatesAndGroupThemByThePolicy() async {
+    func testPossibleDuplicatesReadOnlyTheCandidatesAndGroupThemByThePolicy() async throws {
         let (a, b, c) = (libraryPhoto("a"), libraryPhoto("b"), libraryPhoto("c"))
         server.setLibraryItems([a, b, c, libraryPhoto("other-second", second: 1), libraryPhoto("v", type: "video/mp4")])
         server.setFingerprint(ExactDuplicateFingerprint.possiblePhoto(), of: a.uid)
@@ -6716,8 +6914,20 @@ final class ExactDuplicateFinderTests: XCTestCase {
         server.setNodeSize(1_500_000, of: b.uid)
         let sameBytes = ExactDuplicateGroup(contentHash: "h", hashKeyEpoch: epoch, members: [b.uid, c.uid])
 
-        let scan = await finder.possibleDuplicates(
-            excluding: [sameBytes], policy: PossibleDuplicatePolicy(rule: .strict, includesVideos: true))
+        let finder = finder
+        let started = AsyncStream<Task<PossibleDuplicateScan?, Never>>.makeStream()
+        try await finder.excludingMerges {
+            started.continuation.yield(
+                Task {
+                    await finder.possibleDuplicates(
+                        excluding: [sameBytes], policy: PossibleDuplicatePolicy(rule: .strict, includesVideos: true))
+                })
+            let waits = await pollUntil { finder.mergeTurns.waiting == 1 }
+            XCTAssertTrue(waits, "the check waits while a merge holds the turn")
+            XCTAssertEqual(server.readCounts.sharingMembers, 0)
+        }
+        var checks = started.stream.makeAsyncIterator()
+        let scan = await checks.next()?.value
 
         XCTAssertEqual(scan?.groups, [PossibleDuplicateGroup(members: [a.uid, b.uid], differences: [.fileType])])
         XCTAssertEqual(scan?.byteSizes, [a.uid: 4_000_000, b.uid: 1_500_000])
@@ -7170,6 +7380,13 @@ private final class CountingAlbums: SeriesAlbumCarryOver, @unchecked Sendable {
     func addPhotos(_ uids: [PhotoUID], toOwnAlbum albumID: String) async throws {
         try await base.addPhotos(uids, toOwnAlbum: albumID)
     }
+}
+
+@MainActor
+private final class ShownLines {
+    private(set) var values: [ExactDuplicatesModel.ProgressLine] = []
+    var firstReport: (@Sendable (Int64, Int64) -> Void)?
+    func append(_ line: ExactDuplicatesModel.ProgressLine?) { if let line { values.append(line) } }
 }
 
 /// Uses the production staging/hash route and the same server for the uploaded related link and the trash.

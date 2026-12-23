@@ -75,30 +75,30 @@ public enum ExactDuplicateKeepSuggestion {
     /// The stored fields that the fingerprint does not compare, such as the orientation or the iCloud identifier, never
     /// decide a suggestion: the visible details decide, as the review list shows them. The stored fields only
     /// veto. When the unique copy lacks a stored field of another copy, the merge would keep that copy.
-    /// A missing stored read leaves the details unknown.
+    /// A missing stored read leaves the details of a unique copy unknown. Without a unique copy, no read can add one.
     public static func decide(
         in members: [PhotoUID], detailsOf: (PhotoUID) -> Set<CopyDetail>?,
         storedDetailsOf: (PhotoUID) -> Set<StoredDetail>?
     ) -> KeepSuggestionDecision? {
         var unique: [PhotoUID] = []
-        var facts: [PhotoUID: (details: Set<CopyDetail>, stored: Set<StoredDetail>)] = [:]
-        for member in members where facts[member] == nil {
-            guard let details = detailsOf(member), let stored = storedDetailsOf(member) else {
-                return .noSuggestion(.detailsUnknown)
-            }
+        var details: [PhotoUID: Set<CopyDetail>] = [:]
+        for member in members where details[member] == nil {
+            guard let known = detailsOf(member) else { return .noSuggestion(.detailsUnknown) }
             unique.append(member)
-            facts[member] = (details, stored)
+            details[member] = known
         }
         guard unique.count > 1 else { return nil }
         let winners = unique.filter { member in
-            unique.allSatisfy { carries(facts[member]?.details ?? [], everyDetailOf: facts[$0]?.details ?? []) }
+            details.values.allSatisfy { carries(details[member] ?? [], everyDetailOf: $0) }
         }
         switch winners.count {
         case 1:
-            let keep = winners[0]
-            let keptStored = facts[keep]?.stored ?? []
-            let lacksAStoredField = facts.values.contains { !$0.stored.isSubset(of: keptStored) }
-            return lacksAStoredField ? .noSuggestion(.noCopyHasEveryDetail) : .keep(keep)
+            let stored = unique.compactMap(storedDetailsOf)
+            guard stored.count == unique.count, let keptStored = storedDetailsOf(winners[0]) else {
+                return .noSuggestion(.detailsUnknown)
+            }
+            let lacksAStoredField = stored.contains { !$0.isSubset(of: keptStored) }
+            return lacksAStoredField ? .noSuggestion(.noCopyHasEveryDetail) : .keep(winners[0])
         case 0: return .noSuggestion(.noCopyHasEveryDetail)
         default: return .noSuggestion(.copiesHaveTheSameDetails)
         }
@@ -156,15 +156,23 @@ public struct KeepSuggestion: Hashable, Sendable, Identifiable {
     public let groupID: String
     /// The copies of the group that the confirmation showed.
     public let members: [PhotoUID]
-    /// The copy that carries every detail of the other copies.
+    /// The copy that carries every detail of the other copies, or the copy that the person chose.
     public let keep: PhotoUID
+    /// The details of every copy that the list showed when the person chose `keep`: the choice gives up exactly these.
+    /// Nil for a suggestion.
+    public let shown: [PhotoUID: ExactDuplicateFingerprint]?
+
+    public var isChosen: Bool { shown != nil }
 
     public var id: String { groupID }
 
-    public init(groupID: String, members: [PhotoUID], keep: PhotoUID) {
+    public init(
+        groupID: String, members: [PhotoUID], keep: PhotoUID, shown: [PhotoUID: ExactDuplicateFingerprint]? = nil
+    ) {
         self.groupID = groupID
         self.members = members
         self.keep = keep
+        self.shown = shown
     }
 }
 

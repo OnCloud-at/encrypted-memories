@@ -26,6 +26,13 @@ public struct SeriesMemberSource: Sendable, Equatable {
         self.modificationDate = modificationDate
         self.additionalMetadata = additionalMetadata
     }
+
+    /// `iOS.photos` identifies the source asset of the compound. The copy is a new photo without a source asset, so
+    /// that section stays behind. The `EncryptedMemories.` sections describe the earlier photo, for example the
+    /// uploads that it replaced, so they stay behind as well. Every other section travels unchanged.
+    package static func leavesBehind(_ section: String) -> Bool {
+        section == "iOS.photos" || section.hasPrefix("EncryptedMemories.")
+    }
 }
 
 /// One album that contains a photo. `volumeID` tells an album of the own library from a shared album.

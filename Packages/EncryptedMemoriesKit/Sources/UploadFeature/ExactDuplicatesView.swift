@@ -144,8 +144,8 @@ public struct ExactDuplicatesView<Cover: View>: View {
     /// Without identical copies, each review list with groups opens from a button under the empty state.
     @ViewBuilder private var reviewButtons: some View {
         ForEach(ExactDuplicateReviewList.allCases) { list in
-            if let title = model.reviewRowTitle(list) {
-                Button(title) { onShowReview(list) }
+            if let count = model.reviewRowCount(list) {
+                Button("\(list.title) · \(count)") { onShowReview(list) }
                     .buttonStyle(.bordered)
                     .monospacedDigit()
                     .accessibilityIdentifier(list.identifier)
@@ -169,6 +169,39 @@ public struct ExactDuplicatesView<Cover: View>: View {
         ActivityProgressStateLayout {
             ExactDuplicatesProgressRow(line: line, showsTitle: showsTitle, alignment: .center)
         }
+    }
+}
+
+/// Merge All in the toolbar of every platform. It opens the confirmation of the screen that shows: of the duplicates, or
+/// with `list` of every suggested copy of that list. `item` and `libraryRevision` are those of the list's view.
+public struct ExactDuplicatesMergeAllButton: View {
+    private let model: ExactDuplicatesModel
+    private let list: ExactDuplicateReviewList?
+    private let item: (PhotoUID) -> PhotoItem?
+    private let libraryRevision: UInt64
+    @Binding private var confirms: Bool
+
+    public init(
+        model: ExactDuplicatesModel, list: ExactDuplicateReviewList? = nil,
+        item: @escaping (PhotoUID) -> PhotoItem? = { _ in nil }, libraryRevision: UInt64 = 0, confirms: Binding<Bool>
+    ) {
+        self.model = model
+        self.list = list
+        self.item = item
+        self.libraryRevision = libraryRevision
+        _confirms = confirms
+    }
+
+    private var isEnabled: Bool {
+        guard let list else { return model.canMerge }
+        return model.canConfirmKeepSuggestions
+            && !model.presentedKeepSuggestions(in: list, libraryRevision: libraryRevision, item: item).isEmpty
+    }
+
+    public var body: some View {
+        Button(L10n.string("duplicates.merge_all")) { confirms = true }
+            .disabled(!isEnabled)
+            .accessibilityIdentifier(list.map { "\($0.identifier).keepSuggestedAll" } ?? "duplicates.mergeAll")
     }
 }
 
@@ -205,6 +238,27 @@ private struct ExactDuplicatesProgressRow: View {
     }
 }
 
+/// The progress of Merge All with its Stop, at the bottom of the list that started it: of the duplicates, or of `list`.
+/// The bar observes the model on its own, so a step of the progress redraws only this bar.
+private struct ExactDuplicatesMergeBar: View {
+    let model: ExactDuplicatesModel
+    var list: ExactDuplicateReviewList?
+
+    var body: some View {
+        if let line = model.mergeProgressLine(in: list) {
+            ExactDuplicatesProgressRow(
+                line: line, identifier: "\(list?.identifier ?? "duplicates").mergeProgress",
+                stop: { [model] in model.stopMergeAll() }, canStop: model.canStopMergeAll
+            )
+            .frame(maxWidth: DuplicatesLayout.maxWidth)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+            .background(.bar)
+        }
+    }
+}
+
 /// The groups in one lazy column on every platform: rounded cards on the grouped background on iPhone and iPad, as an
 /// inset grouped list draws them, and a calm column with dividers on the Mac. A `List` with one section per group
 /// compared every row on the main thread for each change of the model; on the Mac 1,500 groups stopped scrolling for
@@ -222,6 +276,8 @@ private struct ExactDuplicatesGroupList<Cover: View>: View, Equatable {
     let onOpen: (PhotoUID, String) -> Void
     let onShowReview: (ExactDuplicateReviewList) -> Void
     let cover: (PhotoUID) -> Cover
+    /// The choice that the person confirms.
+    @State private var confirming: KeepSuggestion?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.model === rhs.model && lhs.accent == rhs.accent && lhs.cornerRadius == rhs.cornerRadius
@@ -244,6 +300,10 @@ private struct ExactDuplicatesGroupList<Cover: View>: View, Equatable {
             ForEach(groups, id: \.element.id) { index, group in
                 section(group, at: index, canMerge: canMerge, margin: margin)
             }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { ExactDuplicatesMergeBar(model: model) }
+        .keepConfirmation($confirming, model: model, identifier: "duplicates") { choice in
+            Task { await model.merge(confirming: choice) }
         }
     }
 
@@ -292,6 +352,7 @@ private struct ExactDuplicatesGroupList<Cover: View>: View, Equatable {
                 open: onOpen,
                 keep: { model.keep($0, inGroup: $1) },
                 merge: { groupID in Task { await model.merge(groupID: groupID) } },
+                confirm: { confirming = $0 },
                 appeared: { model.groupAppeared($0) }),
             cover: cover
         )
@@ -303,17 +364,21 @@ private struct ExactDuplicatesGroupList<Cover: View>: View, Equatable {
 private enum DuplicatesLayout {
     #if os(iOS)
         static let cards = true
-        static let maxWidth: CGFloat = .infinity
+        /// The width of a readable line. An iPad and the open iPhone Duo add margins instead of wide, empty cards.
+        static let maxWidth: CGFloat = 672
         /// The titles of the summary and of each group, as the headers of an inset grouped list show them.
         static let titleFont = Font.headline
         static let titleStyle = HierarchicalShapeStyle.secondary
         static let cardRadius: CGFloat = 26
+        /// A large bordered button keeps a touch target of at least 44 points.
+        static let actionSize = ControlSize.large
     #else
         static let cards = false
         static let maxWidth: CGFloat = 880
         static let titleFont = Font.headline
         static let titleStyle = HierarchicalShapeStyle.primary
         static let cardRadius: CGFloat = 0
+        static let actionSize = ControlSize.regular
     #endif
 }
 
@@ -366,7 +431,6 @@ private struct DuplicatesColumn<Content: View>: View {
             }
             .padding(.horizontal, DuplicatesLayout.cards ? margin : 24)
             .padding(.vertical, 12)
-            // A wide window or iPad adds margins instead of long rows.
             .frame(maxWidth: DuplicatesLayout.maxWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
@@ -389,13 +453,15 @@ private struct ExactDuplicatesReviewRow: View {
     let action: () -> Void
 
     var body: some View {
-        if let title = model.reviewRowTitle(list) {
+        if let count = model.reviewRowCount(list) {
             Button(action: action) {
                 HStack(spacing: 8) {
-                    Text(title)
-                        .monospacedDigit()
+                    Text(list.title)
                         .multilineTextAlignment(.leading)
                     Spacer(minLength: 8)
+                    Text(count)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
                     Image(systemName: "chevron.forward")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.tertiary)
@@ -418,11 +484,13 @@ private struct ExactDuplicatesReviewRow: View {
 /// can move it to the trash. Nothing here merges a copy.
 ///
 /// In the "Same Photo, Different Details" list the rule also marks, per group, the copy that carries the most
-/// details, and offers to keep it: a button per group and one for every suggestion at once, each with a confirmation.
+/// details, and offers to keep it: a button per group and Merge All in the toolbar, each with a confirmation.
 /// The confirmation merges on the path of the Duplicates merge, which moves the other copies to Recently Deleted.
 public struct ExactDuplicatesReviewView<Cover: View>: View {
     private let model: ExactDuplicatesModel
     private let list: ExactDuplicateReviewList
+    /// Set by Merge All in the toolbar; the view opens the confirmation and resets it.
+    @Binding private var confirmsMergeAll: Bool
     private let item: (PhotoUID) -> PhotoItem?
     /// Changes with the photos that the library shows, so a copy that was not ready redraws.
     private let libraryRevision: UInt64
@@ -440,12 +508,13 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
     /// the border of the suggested copy. `onOpen` receives a copy and the ID of its group, for
     /// `ExactDuplicatesModel.viewerItems(opening:in:groupID:item:)`.
     public init(
-        model: ExactDuplicatesModel, list: ExactDuplicateReviewList, item: @escaping (PhotoUID) -> PhotoItem?,
-        libraryRevision: UInt64 = 0, accent: Color, cornerRadius: CGFloat,
+        model: ExactDuplicatesModel, list: ExactDuplicateReviewList, confirmsMergeAll: Binding<Bool>,
+        item: @escaping (PhotoUID) -> PhotoItem?, libraryRevision: UInt64 = 0, accent: Color, cornerRadius: CGFloat,
         onOpen: @escaping (PhotoUID, String) -> Void, @ViewBuilder cover: @escaping (PhotoUID) -> Cover
     ) {
         self.model = model
         self.list = list
+        _confirmsMergeAll = confirmsMergeAll
         self.item = item
         self.libraryRevision = libraryRevision
         self.accent = accent
@@ -461,59 +530,37 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
         let suggestionByGroup = model.presentedKeepSuggestions(
             in: list, libraryRevision: libraryRevision, item: item)
         DuplicatesColumn(refreshing: nil) { margin in
-            Text(list.message)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, DuplicatesLayout.cards ? margin : 0)
-                .accessibilityIdentifier("\(list.identifier).message")
-            if let line = model.mergeProgressLine(in: list) {
-                // Keeping every suggestion runs like Merge All: in batches, with progress and Stop, in its own list.
-                ExactDuplicatesProgressRow(
-                    line: line, identifier: "\(list.identifier).keepProgress",
-                    stop: { [model] in model.stopMergeAll() }, canStop: model.canStopMergeAll
-                )
-                .padding(.horizontal, DuplicatesLayout.cards ? margin : 0)
-            }
-            if !suggestionByGroup.isEmpty {
-                Button {
-                    let suggestions = reviewGroups.compactMap { suggestionByGroup[$0.id] }
-                    confirmingAll = (suggestions, model.keepAllSummary(of: suggestions, in: list))
-                } label: {
-                    // A long label at a large text size wraps instead of being cut.
-                    Text(L10n.string("duplicates.keep_suggested_all"))
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
+            Group {
+                if let summary = model.suggestionSummary(of: list, suggested: suggestionByGroup.count) {
+                    DuplicatesHeader(
+                        count: model.reviewCountText(list), info: (list.title, list.message), detail: summary,
+                        identifier: list.identifier)
+                } else {
+                    Text(list.message)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("\(list.identifier).message")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(Self.keepControlSize)
-                .disabled(!model.canConfirmKeepSuggestions)
-                .padding(.horizontal, DuplicatesLayout.cards ? margin : 0)
-                .padding(.top, 4)
-                .accessibilityIdentifier("\(list.identifier).keepSuggestedAll")
             }
+            .padding(.horizontal, DuplicatesLayout.cards ? margin : 0)
+            .padding(.bottom, DuplicatesLayout.cards ? 0 : 10)
             ForEach(groups, id: \.element.id) { index, group in
                 section(group, at: index, margin: margin, suggestion: suggestionByGroup[group.id])
             }
         }
-        .alert(
-            L10n.string("duplicates.keep_suggested_title"),
-            isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })
-        ) {
-            Button(L10n.string("duplicates.keep_suggested_confirm"), role: .destructive) {
-                guard let suggestion = confirming else { return }
-                confirm([suggestion])
-            }
-            .accessibilityIdentifier("\(list.identifier).keepSuggested.dialog")
-            Button(L10n.string("action.cancel"), role: .cancel) {}
-                .accessibilityIdentifier("\(list.identifier).keepSuggested.cancel")
-        } message: {
-            if let suggestion = confirming { Text(model.keepConfirmationMessage(for: suggestion)) }
+        .safeAreaInset(edge: .bottom, spacing: 0) { ExactDuplicatesMergeBar(model: model, list: list) }
+        .onChange(of: confirmsMergeAll) {
+            guard confirmsMergeAll else { return }
+            confirmsMergeAll = false
+            let suggestions = reviewGroups.compactMap { suggestionByGroup[$0.id] }
+            confirmingAll = (suggestions, model.keepAllSummary(of: suggestions, in: list))
         }
+        .keepConfirmation($confirming, model: model, identifier: list.identifier) { confirm([$0]) }
         .alert(
-            L10n.string("duplicates.keep_suggested_all_title"),
+            L10n.string("duplicates.keep_suggested_all_title \(confirmingAll?.suggestions.count ?? 0)"),
             isPresented: Binding(get: { confirmingAll != nil }, set: { if !$0 { confirmingAll = nil } })
         ) {
-            Button(L10n.string("duplicates.keep_suggested_confirm"), role: .destructive) {
+            Button(model.mergeAllConfirmTitle, role: .destructive) {
                 guard let suggestions = confirmingAll?.suggestions else { return }
                 confirm(suggestions)
             }
@@ -533,16 +580,6 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
         } message: {
             if let message = model.keepResult(for: list)?.message, !message.isEmpty { Text(message) }
         }
-    }
-
-    /// The size of the keep buttons. On iOS and iPadOS a large bordered button keeps a touch target of at least
-    /// 44 points.
-    private static var keepControlSize: ControlSize {
-        #if os(iOS)
-            .large
-        #else
-            .regular
-        #endif
     }
 
     /// Runs the confirmation. It ends on its own when the person leaves the list: a stop halfway would leave groups
@@ -566,13 +603,15 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
                 .accessibilityIdentifier("\(list.identifier).line.\(index)")
         }
         let model = model
+        let confirmable = suggestion ?? model.chosenKeep(of: group, in: list, item: item)
         let members = ExactDuplicateReviewMembers(
             group: group, groupIndex: index, identifier: list.identifier, item: item,
             size: { [list] in model.byteSize(of: $0, in: list) },
             label: { [list] in
                 model.accessibilityLabel(of: $0, in: group, of: list, suggested: $0 == suggestion?.keep)
             }, open: onOpen,
-            suggested: suggestion?.keep, accent: accent, cornerRadius: cornerRadius, cover: cover)
+            choose: model.canChoose(in: group, of: list, item: item) ? { model.choose($0, in: group) } : nil,
+            marked: confirmable?.keep, accent: accent, cornerRadius: cornerRadius, cover: cover)
         if DuplicatesLayout.cards {
             VStack(alignment: .leading, spacing: 8) {
                 if let line { line.padding(.horizontal, margin) }
@@ -580,11 +619,7 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
                     .padding(.horizontal, margin)
                     .padding(.vertical, 15)
                     .duplicatesCard()
-                if let suggestion {
-                    keepButton(suggestion, at: index).padding(.horizontal, margin)
-                } else if let reason = absenceLine(of: group, at: index) {
-                    reason.padding(.horizontal, margin)
-                }
+                action(of: group, at: index, suggestion: confirmable).padding(.horizontal, margin)
             }
             .padding(.top, 16)
         } else {
@@ -592,41 +627,45 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
                 Divider()
                 if let line { line.padding(.top, 8) }
                 members
-                if let suggestion {
-                    keepButton(suggestion, at: index)
-                } else if let reason = absenceLine(of: group, at: index) {
-                    reason
-                }
+                action(of: group, at: index, suggestion: confirmable)
             }
             .padding(.bottom, 14)
         }
     }
 
-    /// The one short sentence below a group that has no suggested copy, which says why. It follows the copies of its
-    /// group, so VoiceOver reads it with the group.
-    private func absenceLine(of group: ExactDuplicateReviewGroup, at index: Int) -> (some View)? {
-        model.keepAbsenceLine(of: group, in: list, item: item).map {
-            Text($0)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("\(list.identifier).noSuggestion.\(index)")
+    /// The one action below a group: keep its chosen or suggested copy, or compare its copies in the viewer, after the short
+    /// sentence that says why it has no suggestion. The sentence follows the copies, so VoiceOver reads it with them.
+    @ViewBuilder
+    private func action(
+        of group: ExactDuplicateReviewGroup, at index: Int, suggestion: KeepSuggestion?
+    ) -> some View {
+        if let suggestion {
+            KeepCopyButton(suggestion: suggestion) { confirming = suggestion }
+                .disabled(!model.canConfirmKeepSuggestions)
+                .accessibilityIdentifier("\(list.identifier).keepSuggested.\(index)")
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                if let reason = model.keepAbsenceLine(of: group, in: list, item: item) {
+                    Text(reason)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("\(list.identifier).noSuggestion.\(index)")
+                }
+                if let first = group.members.first {
+                    Button(L10n.string("duplicates.compare")) { onOpen(first, group.id) }
+                        .buttonStyle(.bordered)
+                        .controlSize(DuplicatesLayout.actionSize)
+                        .disabled(item(first) == nil)
+                        .accessibilityIdentifier("\(list.identifier).compare.\(index)")
+                }
+            }
         }
-    }
-
-    /// The button below a group that opens the confirmation of its suggested copy.
-    private func keepButton(_ suggestion: KeepSuggestion, at index: Int) -> some View {
-        Button(L10n.string("duplicates.keep_suggested")) { confirming = suggestion }
-            .buttonStyle(.bordered)
-            .controlSize(Self.keepControlSize)
-            .disabled(!model.canConfirmKeepSuggestions)
-            .accessibilityLabel(model.keepButtonAccessibilityLabel(for: suggestion))
-            .accessibilityIdentifier("\(list.identifier).keepSuggested.\(index)")
     }
 }
 
 /// The copies of one group of a review list, side by side. A tap or click opens a copy that the library shows. The
-/// suggested copy to keep carries a checkmark and a thin accent border.
+/// copy to keep carries a checkmark and a thin accent border, and the circle of another copy chooses that one.
 private struct ExactDuplicateReviewMembers<Cover: View>: View {
     let group: ExactDuplicateReviewGroup
     let groupIndex: Int
@@ -638,8 +677,10 @@ private struct ExactDuplicateReviewMembers<Cover: View>: View {
     /// The spoken label of a copy.
     let label: (PhotoUID) -> String
     let open: (PhotoUID, String) -> Void
-    /// The copy that the rule suggests keeping, marked on its tile. Nil when the group has no suggestion.
-    let suggested: PhotoUID?
+    /// Marks a copy as the one to keep. Nil when the group allows no choice.
+    let choose: ((PhotoUID) -> Void)?
+    /// The chosen or suggested copy, marked on its tile. Nil when the group has neither.
+    let marked: PhotoUID?
     let accent: Color
     let cornerRadius: CGFloat
     let cover: (PhotoUID) -> Cover
@@ -648,7 +689,7 @@ private struct ExactDuplicateReviewMembers<Cover: View>: View {
         ExactDuplicateTileRow {
             ForEach(Array(group.members.enumerated()), id: \.element) { index, uid in
                 let found = item(uid)
-                let isSuggested = uid == suggested
+                let isMarked = uid == marked
                 Button {
                     if found != nil { open(uid, group.id) }
                 } label: {
@@ -659,12 +700,21 @@ private struct ExactDuplicateReviewMembers<Cover: View>: View {
                         .overlay(alignment: .bottomTrailing) {
                             if let size = size(uid) { ExactDuplicateSizeBadge(size: size) }
                         }
-                        .modifier(KeptCopyMark(isMarked: isSuggested, accent: accent, cornerRadius: cornerRadius))
+                        .modifier(KeptCopyBorder(isMarked: isMarked, accent: accent, cornerRadius: cornerRadius))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(label(uid))
-                .accessibilityAddTraits(isSuggested ? .isSelected : [])
+                .accessibilityAddTraits(isMarked ? .isSelected : [])
                 .accessibilityIdentifier("\(identifier).member.\(groupIndex).\(index)")
+                .overlay(alignment: .topTrailing) {
+                    if let choose {
+                        CopyCircle(
+                            isMarked: isMarked, accent: accent,
+                            label: ExactDuplicatesModel.keepLabel(of: uid, in: group.members)
+                        ) { choose(uid) }
+                        .accessibilityIdentifier("\(identifier).choose.\(groupIndex).\(index)")
+                    }
+                }
             }
         }
         .accessibilityIdentifier("\(identifier).group.\(groupIndex)")
@@ -685,25 +735,38 @@ private struct ExactDuplicatesSummary: View {
 
     var body: some View {
         if let count = model.copyCountText {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(count)
-                        .font(DuplicatesLayout.titleFont)
-                        .foregroundStyle(DuplicatesLayout.titleStyle)
-                        .monospacedDigit()
-                        .accessibilityIdentifier("duplicates.copyCount")
-                    InfoButton(title: model.infoTitle, message: model.infoMessage)
-                        .accessibilityIdentifier("duplicates.info")
-                }
-                if let freed = model.totalFreedText {
-                    Text(freed)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .accessibilityIdentifier("duplicates.totalFreed")
-                }
+            DuplicatesHeader(
+                count: count, info: (model.infoTitle, model.infoMessage), detail: model.totalFreedText,
+                identifier: "duplicates")
+        }
+    }
+}
+
+/// The header of the lists that merge copies: the count with the explanation, and one line below it.
+private struct DuplicatesHeader: View {
+    let count: String
+    let info: (title: String, message: String)
+    let detail: String?
+    let identifier: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(count)
+                    .font(DuplicatesLayout.titleFont)
+                    .foregroundStyle(DuplicatesLayout.titleStyle)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("\(identifier).count")
+                InfoButton(title: info.title, message: info.message)
+                    .accessibilityIdentifier("\(identifier).info")
             }
-            .textCase(nil)
+            if let detail {
+                Text(detail)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("\(identifier).summary")
+            }
         }
     }
 }
@@ -715,8 +778,7 @@ private struct ExactDuplicatesStatusRows: View {
     let margin: CGFloat
 
     private var hasRows: Bool {
-        model.mergeAllLine != nil || model.checkLine != nil || model.stillCheckingNote != nil
-            || model.rankingLine != nil || model.metadataCheckNote != nil
+        model.checkLine != nil || model.stillCheckingNote != nil || rankingLine != nil || model.metadataCheckNote != nil
             || model.uncheckedNote != nil || model.checkFailedNote != nil
     }
 
@@ -734,20 +796,12 @@ private struct ExactDuplicatesStatusRows: View {
         }
     }
 
-    /// Stops Merge All after its running batch. Nil outside Merge All, also while a review list keeps its suggestions:
-    /// that list shows its own Stop.
-    private var stop: (() -> Void)? {
-        guard model.isMergingAll, model.keepRunList == nil else { return nil }
-        let model = model
-        return { model.stopMergeAll() }
+    /// The bar at the bottom shows the ranking of a Merge All that started here.
+    private var rankingLine: ExactDuplicatesModel.ProgressLine? {
+        model.isMergingAll && model.keepRunList == nil ? nil : model.rankingLine
     }
 
     @ViewBuilder private var rows: some View {
-        if let line = model.mergeProgressLine(in: nil) {
-            ExactDuplicatesProgressRow(
-                line: line, identifier: "duplicates.mergeProgress", stop: stop,
-                canStop: model.canStopMergeAll)
-        }
         if let line = model.checkLine {
             ExactDuplicatesProgressRow(line: line).accessibilityIdentifier("duplicates.checkProgress")
         }
@@ -756,11 +810,8 @@ private struct ExactDuplicatesStatusRows: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
-        if let line = model.rankingLine {
-            // Merge All ranks the groups that nobody scrolled to first; Stop already applies.
-            ExactDuplicatesProgressRow(
-                line: line, identifier: "duplicates.rankingProgress", stop: stop,
-                canStop: model.canStopMergeAll)
+        if let line = rankingLine {
+            ExactDuplicatesProgressRow(line: line, identifier: "duplicates.rankingProgress")
         }
         if let note = model.metadataCheckNote {
             Text(note)
@@ -791,6 +842,8 @@ private struct ExactDuplicateGroupActions {
     let open: (PhotoUID, String) -> Void
     let keep: (PhotoUID, String) -> Void
     let merge: (String) -> Void
+    /// Asks before the merge keeps the chosen copy.
+    let confirm: (KeepSuggestion) -> Void
     let appeared: (String) -> Void
 }
 
@@ -861,25 +914,25 @@ private struct ExactDuplicateGroupPart<Cover: View>: View, Equatable {
     }
 
     /// Why the checked copy stays and what the merge frees, and after a merge why duplicates stayed.
-    @ViewBuilder private var footer: some View {
-        if group.footerText != nil || group.keptReasonMessage != nil {
-            VStack(alignment: .leading, spacing: 2) {
-                if let footer = group.footerText {
-                    Text(footer)
-                        .monospacedDigit()
-                        .accessibilityIdentifier("duplicates.footer.\(index)")
-                }
-                if let reason = group.keptReasonMessage {
-                    Text(reason)
-                        .accessibilityIdentifier("duplicates.keptReason.\(index)")
-                }
+    /// A choice of the person adds its button.
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let footer = group.footerText {
+                Text(footer)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("duplicates.footer.\(index)")
             }
-            .foregroundStyle(.secondary)
+            if let choice = ExactDuplicatesModel.chosenKeep(of: group) {
+                KeepCopyButton(suggestion: choice) { actions.confirm(choice) }
+                    .disabled(!canMerge)
+                    .accessibilityIdentifier("duplicates.keepChosen.\(index)")
+            }
         }
     }
 }
 
-/// The copies of one group, side by side. A tap or click opens the photo; the context menu keeps it.
+/// The copies of one group, side by side. A tap or click opens the photo; its circle or the context menu keeps it.
 private struct ExactDuplicateMembers<Cover: View>: View {
     let group: ExactDuplicatesModel.Group
     let groupIndex: Int
@@ -898,8 +951,14 @@ private struct ExactDuplicateMembers<Cover: View>: View {
                 member(uid, isKept: isKept, keepTitle: keepTitle)
                     .accessibilityLabel(group.accessibilityLabel(of: uid))
                     .accessibilityAddTraits(isKept ? .isSelected : [])
-                    .accessibilityAction(named: Text(keepTitle)) { actions.keep(uid, group.id) }
                     .accessibilityIdentifier("duplicates.member.\(groupIndex).\(index)")
+                    .overlay(alignment: .topTrailing) {
+                        CopyCircle(
+                            isMarked: isKept, accent: accent,
+                            label: ExactDuplicatesModel.keepLabel(of: uid, in: group.members)
+                        ) { actions.keep(uid, group.id) }
+                        .accessibilityIdentifier("duplicates.choose.\(groupIndex).\(index)")
+                    }
             }
         }
     }
@@ -941,31 +1000,89 @@ private struct ExactDuplicateMembers<Cover: View>: View {
     }
 }
 
-/// The mark of the copy that stays: a checkmark and a thin accent border. The merge groups mark the kept copy with
-/// it, and the review list marks the suggested copy.
-private struct KeptCopyMark: ViewModifier {
+/// The border of the copy that stays, in both lists.
+private struct KeptCopyBorder: ViewModifier {
     let isMarked: Bool
     let accent: Color
     let cornerRadius: CGFloat
 
     func body(content: Content) -> some View {
-        content
-            .overlay(alignment: .topTrailing) {
-                if isMarked {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.title3)
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, accent)
-                        .shadow(color: .black.opacity(0.3), radius: 1.5)
-                        .padding(5)
-                }
+        content.overlay {
+            if isMarked {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(accent, lineWidth: 2)
             }
-            .overlay {
-                if isMarked {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(accent, lineWidth: 2)
-                }
-            }
+        }
+    }
+}
+
+/// The selection circle at the top right of a copy, in both lists. A tap or click chooses the copy; the rest of the
+/// picture opens it.
+private struct CopyCircle: View {
+    let isMarked: Bool
+    let accent: Color
+    let label: String
+    let choose: () -> Void
+
+    /// The part of the picture that belongs to the circle: a touch target on iOS and iPadOS.
+    private static var target: CGFloat {
+        #if os(iOS)
+            44
+        #else
+            28
+        #endif
+    }
+
+    var body: some View {
+        Button(action: choose) {
+            Image(systemName: isMarked ? "checkmark.circle.fill" : "circle")
+                .font(.title3)
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, accent)
+                .shadow(color: .black.opacity(isMarked ? 0.3 : 0.55), radius: 1.5)
+                .padding(5)
+                .frame(width: Self.target, height: Self.target, alignment: .topTrailing)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(isMarked ? .isSelected : [])
+    }
+}
+
+/// The button below a group that asks before it keeps the suggested or chosen copy, in both lists.
+private struct KeepCopyButton: View {
+    let suggestion: KeepSuggestion
+    let action: () -> Void
+
+    var body: some View {
+        Button(ExactDuplicatesModel.keepButtonTitle(for: suggestion), action: action)
+            .buttonStyle(.bordered)
+            .controlSize(DuplicatesLayout.actionSize)
+            .font(.body)
+            .accessibilityLabel(ExactDuplicatesModel.keepButtonAccessibilityLabel(for: suggestion))
+    }
+}
+
+extension View {
+    /// The confirmation of one group, in both lists. Nothing moves before it.
+    fileprivate func keepConfirmation(
+        _ confirming: Binding<KeepSuggestion?>, model: ExactDuplicatesModel, identifier: String,
+        confirm: @escaping (KeepSuggestion) -> Void
+    ) -> some View {
+        alert(
+            L10n.string("duplicates.keep_suggested_title"),
+            isPresented: Binding(
+                get: { confirming.wrappedValue != nil }, set: { if !$0 { confirming.wrappedValue = nil } }),
+            presenting: confirming.wrappedValue
+        ) { suggestion in
+            Button(L10n.string("duplicates.keep_suggested_confirm"), role: .destructive) { confirm(suggestion) }
+                .accessibilityIdentifier("\(identifier).keepSuggested.dialog")
+            Button(L10n.string("action.cancel"), role: .cancel) {}
+                .accessibilityIdentifier("\(identifier).keepSuggested.cancel")
+        } message: {
+            Text(model.keepConfirmationMessage(for: $0))
+        }
     }
 }
 
@@ -1026,7 +1143,7 @@ private struct ExactDuplicateTile<Cover: View>: View {
             .overlay(alignment: .bottomTrailing) {
                 if let size = group.byteSize(of: member) { ExactDuplicateSizeBadge(size: size) }
             }
-            .modifier(KeptCopyMark(isMarked: isKept, accent: accent, cornerRadius: cornerRadius))
+            .modifier(KeptCopyBorder(isMarked: isKept, accent: accent, cornerRadius: cornerRadius))
     }
 
     @ViewBuilder private var badges: some View {
