@@ -55,11 +55,12 @@ public enum ExactDuplicateKeepSuggestion {
     /// The best copy of `members`, and whether anything leaves with the others:
     /// 1. A copy that Proton lets the merge keep: a shared one, because a trash ends the sharing, and one that has every
     ///    attached file or can still take it.
-    /// 2. The copy without which the fewest kinds of detail are lost, then the date, the place, and the camera.
-    /// 3. The copy with the most stored fields, such as the orientation, and the most details on the attached files.
-    /// 4. A copy that has the attached files already.
+    /// 2. A copy with which nothing is lost.
+    /// 3. The copy with which the fewest kinds of detail are lost, then the date, the place, and the camera.
+    /// 4. The copy with the most details on the attached files, then one that has the files already.
     /// 5. The earliest capture date: a later one is usually the time of an export or import.
-    /// 6. `ExactDuplicateFinder.keepOrder`.
+    /// 6. The copy with the most stored fields that the list does not show, such as the orientation.
+    /// 7. `ExactDuplicateFinder.keepOrder`.
     ///
     /// Every device reads the same facts from the server, so every device preselects the same copy. Nil for fewer than
     /// two members.
@@ -87,26 +88,27 @@ public enum ExactDuplicateKeepSuggestion {
         }
         let allDetails = details.values.reduce(into: Set<CopyDetail>()) { $0.formUnion($1) }
         let allStored = stored.values.reduce(into: Set<StoredDetail>()) { $0.formUnion($1) }
-        let losses = able.map { member -> (member: PhotoUID, order: [Int]) in
+        let losses = able.map { member -> (member: PhotoUID, order: [Int], fields: Int) in
             let kinds = Set(allDetails.subtracting(details[member] ?? []).map(\.kind))
-            return (
-                member,
-                [
-                    kinds.count, kinds.contains(.date) ? 1 : 0, kinds.contains(.place) ? 1 : 0,
-                    kinds.contains(.camera) ? 1 : 0, allStored.subtracting(stored[member] ?? []).count,
-                    files[member]?.lesser ?? 0, files[member]?.missing == 0 ? 0 : 1,
-                ]
-            )
+            let fields = allStored.subtracting(stored[member] ?? []).count
+            let lesser = files[member]?.lesser ?? 0
+            let order = [
+                kinds.isEmpty && fields == 0 && lesser == 0 ? 0 : 1, kinds.count, kinds.contains(.date) ? 1 : 0,
+                kinds.contains(.place) ? 1 : 0, kinds.contains(.camera) ? 1 : 0, lesser,
+                files[member]?.missing == 0 ? 0 : 1,
+            ]
+            return (member, order, fields)
         }
         guard let least = losses.map(\.order).min(by: { $0.lexicographicallyPrecedes($1) }) else {
             return .noSuggestion(.refused(shared.isEmpty ? .albumRefusesFile : .relatedFileWithoutTwin))
         }
-        let tied = losses.filter { $0.order == least }.map(\.member)
-        let earliest = tied.compactMap { fingerprintOf($0)?.captureTime }.min()
-        let first = tied.filter { fingerprintOf($0)?.captureTime == earliest }
-        guard let keep = ExactDuplicateFinder.keepOrder(first, facts: facts).first else { return nil }
-        // The last value counts a transfer, not a loss.
-        return .keep(keep, losesNothing: !least.dropLast().contains { $0 > 0 })
+        var tied = losses.filter { $0.order == least }
+        let earliest = tied.compactMap { fingerprintOf($0.member)?.captureTime }.min()
+        tied.removeAll { fingerprintOf($0.member)?.captureTime != earliest }
+        let fewest = tied.map(\.fields).min()
+        let best = tied.filter { $0.fields == fewest }.map(\.member)
+        guard let keep = ExactDuplicateFinder.keepOrder(best, facts: facts).first else { return nil }
+        return .keep(keep, losesNothing: least.first == 0)
     }
 }
 

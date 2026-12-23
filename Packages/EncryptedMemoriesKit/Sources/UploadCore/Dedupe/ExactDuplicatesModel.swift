@@ -1578,18 +1578,12 @@ public final class ExactDuplicatesModel {
         return L10n.string("duplicates.keep_suggested_message \(suggestion.members.count - 1)")
     }
 
-    /// The summary of the confirmation of every suggestion of `list`: how many copies stay, how many move to
-    /// Recently Deleted, and how many groups have no suggestion and stay as they are. The screen reads it once when
-    /// it opens the confirmation, so the numbers stay as the person read them.
-    public func keepAllSummary(of suggestions: [KeepSuggestion], in list: ExactDuplicateReviewList) -> String {
+    /// The summary of the confirmation of `suggestions`: how many copies stay, and how many move to Recently Deleted. The
+    /// screen reads it once when it opens the confirmation, so the numbers stay as the person read them.
+    public static func keepAllSummary(of suggestions: [KeepSuggestion]) -> String {
         let moved = suggestions.reduce(0) { $0 + $1.members.count - 1 }
-        let without = reviewGroupCount(list) - suggestions.count
-        var parts = [
-            L10n.string("duplicates.keep_suggested_all_stay \(suggestions.count)"),
-            L10n.string("duplicates.keep_suggested_all_move \(moved)"),
-        ]
-        if without > 0 { parts.append(L10n.string("duplicates.keep_suggested_all_without \(without)")) }
-        return parts.joined(separator: " ")
+        return L10n.string("duplicates.keep_suggested_all_stay \(suggestions.count)") + " "
+            + L10n.string("duplicates.keep_suggested_all_move \(moved)")
     }
 
     /// The title and the text of the explanation beside `copyCountText`.

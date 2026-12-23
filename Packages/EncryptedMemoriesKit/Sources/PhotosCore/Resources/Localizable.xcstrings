@@ -7874,28 +7874,6 @@
         }
       }
     },
-    "duplicates.keep_suggested_all_without %lld": {
-      "comment": "Last sentence of the confirm-all summary, only when a group has no suggestion. The number is those groups.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld group has no suggested copy and stays as it is." } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld groups have no suggested copy and stay as they are." } }
-            }
-          }
-        },
-        "de": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld Gruppe hat keine vorgeschlagene Kopie und bleibt, wie sie ist." } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld Gruppen haben keine vorgeschlagene Kopie und bleiben, wie sie sind." } }
-            }
-          }
-        }
-      }
-    },
     "duplicates.keep_suggested_failed_title": {
       "comment": "Title of the notice when not every copy of a keep suggestion moved to the Trash. Some copies can have moved.",
       "localizations": {

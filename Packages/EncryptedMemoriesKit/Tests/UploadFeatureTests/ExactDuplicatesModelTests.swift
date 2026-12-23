@@ -3399,7 +3399,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         await model.load(checkAllGroups: true)
         let suggestions = model.keepSuggestions(in: .differing, item: libraryItem())
         XCTAssertEqual(suggestions.map(\.keep), [a2, b2])
-        let summary = model.keepAllSummary(of: suggestions, in: .differing)
+        let summary = ExactDuplicatesModel.keepAllSummary(of: suggestions)
         finder.mergeErrors["A"] = URLError(.timedOut)
 
         finder.activeAfterFailedMerge = [a3]
@@ -3415,7 +3415,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
             summary,
             L10n.string("duplicates.keep_suggested_all_stay \(2)") + " "
                 + L10n.string("duplicates.keep_suggested_all_move \(3)"),
-            "two copies stay, three move, and no group is left without a suggestion")
+            "two copies stay, and three move")
     }
 
     /// Confirms the suggestions that `shown` picks for groups A and B, after `configure` set their outcomes. b2

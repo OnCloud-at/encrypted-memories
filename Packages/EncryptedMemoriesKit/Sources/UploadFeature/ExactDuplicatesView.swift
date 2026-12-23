@@ -553,7 +553,7 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
         .onChange(of: confirmsMergeAll) {
             guard confirmsMergeAll else { return }
             confirmsMergeAll = false
-            confirmingAll = (mergeAll, model.keepAllSummary(of: mergeAll, in: list))
+            confirmingAll = (mergeAll, ExactDuplicatesModel.keepAllSummary(of: mergeAll))
         }
         .keepConfirmation($confirming, model: model, identifier: list.identifier) { confirm([$0]) }
         .alert(

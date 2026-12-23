@@ -37,6 +37,8 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
     /// Each row: the second copy wins by exactly one rule, against every later rule. The first copy has the smaller ID.
     func testEachRuleOfTheRankingDecidesBeforeTheNextOne() {
         let camera = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
+        let turned = StoredDetail(section: "Camera", field: "Orientation", value: Data("[1]".utf8))
+        let other = StoredDetail(section: "iOS.photos", field: "ICloudID", value: Data(#"["id"]"#.utf8))
         let bare = Copy(details: .init(captureTime: early))
         let full = ExactDuplicateFingerprint(captureTime: early, latitude: 47, longitude: 15, device: "Camera")
         let rows: [(rule: String, first: Copy, second: Copy, losesNothing: Bool)] = [
@@ -62,15 +64,19 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
                 "the camera before the rest", Copy(details: .init(captureTime: early, mimeType: "image/heic")),
                 Copy(details: .init(captureTime: early, device: "Camera")), false
             ),
-            ("the stored fields", bare, Copy(details: bare.details, stored: [camera], files: .init(lesser: 1)), false),
             (
                 "the details of the attached files", Copy(details: bare.details, files: .init(lesser: 1)),
                 Copy(details: bare.details, files: .init(missing: 1)), true
             ),
             ("the files are there", Copy(details: full, files: .init(missing: 1)), Copy(details: full), true),
             (
-                "the earliest date before the album and the favorite",
-                Copy(details: .init(captureTime: late), isInOwnAlbum: true, isFavorite: true), bare, false
+                "the earliest date before a hidden field, the album, and the favorite",
+                Copy(details: .init(captureTime: late), stored: [camera], isInOwnAlbum: true, isFavorite: true), bare, false
+            ),
+            (
+                "the fields that the list does not show",
+                Copy(details: bare.details, stored: [turned], isInOwnAlbum: true),
+                Copy(details: bare.details, stored: [camera, other]), false
             ),
             ("the album", bare, Copy(details: bare.details, isInOwnAlbum: true), true),
         ]
