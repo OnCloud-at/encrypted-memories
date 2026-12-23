@@ -37,7 +37,8 @@ import PhotosCore
                         catalog: .init(entries: []), layout: layout, stateStore: State(),
                         installer: MLModelInstaller(layout: layout, transport: URLSessionMLModelArtifactTransport()),
                         storeProvider: NoSemanticSearch(), runtimeProvider: NoSemanticSearch(),
-                        assetsProvider: { .authoritative([]) }, nativeSearchFactory: { search },
+                        assetsProvider: { .authoritative([]) },
+                        nativeSearchFactory: { search },
                         governor: MLAlwaysPermitsIndexing(), allowsDeveloperModels: false)))
         }
 
@@ -51,7 +52,9 @@ import PhotosCore
             destructiveReconciliationIsAuthorized: @escaping @Sendable () async -> Bool, maximumAssets: Int,
             maximumConcurrentAssets: Int, shouldContinue: @escaping @Sendable () -> Bool,
             observer: MLDerivedPipelineObserver
-        ) -> MLDerivedPipelinePassOutcome { MLDerivedPipelinePassOutcome(reason: .drained, progress: finished) }
+        ) -> MLDerivedPipelinePassOutcome {
+            MLDerivedPipelinePassOutcome(reason: .drained, progress: finished)
+        }
         func search(_ text: String, scope: MLSearchScope, limit: Int) -> [PhotoUID] { [] }
         func progress() -> MLDerivedPipelineProgress { finished }
         func purge() {}

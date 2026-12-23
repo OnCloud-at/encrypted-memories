@@ -21,7 +21,7 @@ Each collection opens the same shared timeline, filtered to its photos. Use the 
 
 ## Smart Collections
 
-[[Smart Search|Smart-Search]] fills these collections on this device. The photos stay in your library, and nothing about their content leaves the device. Photos appear while the library is indexed. An open collection updates about every 10 seconds until the index is complete.
+[[Smart Search|Smart-Search]] fills these collections on this device. The photos stay in your library, and nothing about their content leaves the device. Photos appear while the library is indexed. An open collection updates about every 10 seconds until the index is complete. A device that cannot analyze the photos for a collection does not show that collection.
 
 While Smart Search is off, the section shows one row that opens the Smart Search settings. If you turn Smart Search off while a smart collection is open, the collection closes.
 

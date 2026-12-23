@@ -46,6 +46,8 @@ public struct TimelineView: View {
     private let gridFillOrder: GridFillOrder
     private let initialViewportPlacement: TimelineInitialViewportPlacement
     @State private var searchProjection: TimelineSearchProjection?
+    /// The list that `searchProjection` belongs to.
+    @State private var projectedListID: AnyHashable?
     @State private var searchCoordinator: TimelineSearchProjectionCoordinator
     @State private var photoNames: PhotoNameIndex?
     @State private var monthMarkers: [TimelineDateMarker] = []
@@ -129,6 +131,10 @@ public struct TimelineView: View {
                     GridLoadingMark()
                         .padding(.leading, leadingInset)
                 }
+            case .empty where collection?.content == .failed, .loaded where collection?.content == .failed:
+                LibraryLoadErrorView(retryCollection: onRetryCollection)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.leading, leadingInset)
             case .empty:
                 emptyState
                     .padding(.leading, leadingInset)
@@ -145,11 +151,7 @@ public struct TimelineView: View {
                 let showsScrubber =
                     showsMonthLabels && monthMarkerRevision == gridDataRevision && monthMarkers.count > 1
                 ZStack(alignment: .trailing) {
-                    if collection?.content == .failed {
-                        LibraryLoadErrorView(retryCollection: onRetryCollection)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .padding(.leading, leadingInset)
-                    } else if isEmptySearchResult {
+                    if isEmptySearchResult {
                         searchEmptyState
                             .padding(.leading, leadingInset)
                     } else if !displayedItems.isEmpty {
@@ -229,7 +231,7 @@ public struct TimelineView: View {
 
     private var emptyState: some View {
         LibraryEmptyView(filter: model.filter, backupAction: emptyLibraryBackupAction)
-            .background(timelineSurfaceBackground)
+            .librarySurfaceBackground()
     }
 
     /// The library-load error screen. The Retry affordance appears only when a retry can help
@@ -240,14 +242,14 @@ public struct TimelineView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding()
-        .background(timelineSurfaceBackground)
+        .librarySurfaceBackground()
     }
 
     @ViewBuilder
     private var searchEmptyState: some View {
         if let collection, requiredUIDs == nil, TimelineSearchQuery(normalizedSearchText).isEmpty {
             LibraryEmptyView(copy: collection.emptyStateCopy)
-                .background(timelineSurfaceBackground)
+                .librarySurfaceBackground()
         } else if requiredUIDs == nil, TimelineSearchQuery(normalizedSearchText).isEmpty, refinement.isActive {
             ContentUnavailableView {
                 Label(L10n.string("library.filter_empty_title"), systemImage: "line.3.horizontal.decrease")
@@ -259,11 +261,11 @@ public struct TimelineView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(timelineSurfaceBackground)
+            .librarySurfaceBackground()
         } else {
             ContentUnavailableView.search(text: searchText)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(timelineSurfaceBackground)
+                .librarySurfaceBackground()
         }
     }
 
@@ -325,12 +327,19 @@ public struct TimelineView: View {
         return (resolvedSearchProjection ?? searchProjection)?.presentationItems ?? model.presentationItems
     }
 
+    /// The result on screen. While an open smart collection grows, its last result stays until the next one is ready.
+    private var usableProjection: TimelineSearchProjection? {
+        if let resolvedSearchProjection { return resolvedSearchProjection }
+        guard collection != nil, !awaitsCollection, projectedListID == scrollDateLabelListID else { return nil }
+        return searchProjection
+    }
+
     private var isSearchResultPending: Bool {
-        hasSearchQuery && collection?.content != .failed && (isSearchPending || resolvedSearchProjection == nil)
+        hasSearchQuery && collection?.content != .failed && (isSearchPending || usableProjection == nil)
     }
 
     private var isEmptySearchResult: Bool {
-        hasSearchQuery && !isSearchResultPending && resolvedSearchProjection?.snapshot.isEmpty == true
+        hasSearchQuery && !isSearchResultPending && usableProjection?.snapshot.isEmpty == true
     }
 
     private var gridDataRevision: Int {
@@ -358,6 +367,7 @@ public struct TimelineView: View {
 
     private func resolveSearchProjection() async {
         guard let key = searchProjectionRequest else { return }
+        let listID = scrollDateLabelListID
         let sections = model.currentSections
         guard let projection = await searchCoordinator.resolve(sections: sections, key: key),
             !Task.isCancelled,
@@ -365,6 +375,7 @@ public struct TimelineView: View {
         else { return }
         withAnimation(.easeInOut(duration: 0.18)) {
             searchProjection = projection
+            projectedListID = listID
         }
     }
 

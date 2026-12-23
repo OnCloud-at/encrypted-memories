@@ -76,7 +76,8 @@ import Testing
         #expect(try words() == 0, "no attempt follows, so nothing waits for this text")
         commit(.completed(.init(payload: Data([1]), normalizedSearchTokens: ["dear", "sir"])))
         #expect(try words() == 2)
-        #expect(try words(account: "other") == nil)
+        #expect(store.enqueue([photo], for: try makeKey(account: "other", artifacts: [text])))
+        #expect(try words(account: "other") == nil, "the words of another account say nothing")
         store.close()
         #expect(throws: MLDerivedPipelineStoreError.storageUnavailable) { try words() }
     }

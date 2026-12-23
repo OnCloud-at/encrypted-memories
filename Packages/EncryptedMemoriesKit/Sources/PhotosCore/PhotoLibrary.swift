@@ -153,9 +153,9 @@ public extension PhotoFilter {
                 description: L10n.string("empty.album_description"),
                 systemImage: systemImage
             )
-        case .smartCollection(let id):
+        case .smartCollection:
             PhotoFilterEmptyStateCopy(
-                title: L10n.string("empty.filter_title \(id.title)"),
+                title: title,
                 description: L10n.string("smartcollections.empty_description"),
                 systemImage: systemImage
             )

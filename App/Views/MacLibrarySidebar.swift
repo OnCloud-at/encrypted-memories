@@ -59,6 +59,7 @@ struct SidebarView: View {
                                 // The sentence wraps; a sidebar row otherwise cuts it off.
                                 .lineLimit(nil)
                                 .fixedSize(horizontal: false, vertical: true)
+                                .foregroundStyle(.tint)
                             }
                             .buttonStyle(.plain)
                         }

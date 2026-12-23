@@ -33,10 +33,13 @@ public enum SmartCollectionContent: Equatable, Sendable {
 public struct ShownSmartCollection: Equatable, Sendable {
     public let id: SmartCollectionID
     public let content: SmartCollectionContent
+    /// The analysis waits, for example for power or a cooler device.
+    public let isPaused: Bool
 
-    public init(id: SmartCollectionID, content: SmartCollectionContent) {
+    public init(id: SmartCollectionID, content: SmartCollectionContent, isPaused: Bool = false) {
         self.id = id
         self.content = content
+        self.isPaused = isPaused
     }
 
     /// The photos to show; nil while none are known.
@@ -45,19 +48,19 @@ public struct ShownSmartCollection: Equatable, Sendable {
         return nil
     }
 
-    /// The line below the title while the analysis can still add photos.
+    /// The line below the title while the analysis adds photos.
     public var hint: String? {
-        guard case .photos(let uids, isComplete: false) = content, !uids.isEmpty else { return nil }
+        guard !isPaused, case .photos(let uids, isComplete: false) = content, !uids.isEmpty else { return nil }
         return L10n.string("mlsearch.status_indexing")
     }
 
-    /// The text without a photo to show. A running analysis says that it still looks.
+    /// The text without a photo to show. An unfinished analysis says that more can come.
     public var emptyStateCopy: PhotoFilterEmptyStateCopy {
         guard case .photos(_, isComplete: false) = content else {
             return PhotoFilter.smartCollection(id).emptyStateCopy
         }
         return PhotoFilterEmptyStateCopy(
-            title: L10n.string("mlsearch.status_indexing"),
+            title: isPaused ? L10n.string("mlsearch.status_waiting") : L10n.string("mlsearch.status_indexing"),
             description: L10n.string("smartcollections.indexing_description"), systemImage: id.systemImage)
     }
 }

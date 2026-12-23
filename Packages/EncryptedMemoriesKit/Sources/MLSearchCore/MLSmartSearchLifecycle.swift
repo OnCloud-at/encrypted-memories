@@ -141,7 +141,8 @@ public actor MLSmartSearchLifecycle {
     private var indexingState: MLSmartSearchIndexingState = .idle
     private var session: (any MLSmartSearchSession)?
     private var nativeSearch: (any MLNativeSearchServing)?
-    private var smartCollections: [SmartCollectionID] = []
+    /// The collections that this device offers; nil until the analysis runtime tells.
+    private var smartCollections: [SmartCollectionID]?
     private var nativeParallelismRamp: MLNativeParallelismRamp
     private var activeModel: MLInstalledModel?
     /// Bumped on every activation/deactivation; in-flight queries from an older generation
@@ -400,7 +401,7 @@ public actor MLSmartSearchLifecycle {
             isSupported: deps.featureAvailability == .available,
             isEnabled: persistent.isEnabled,
             hasRestoredState: started && !stateLoadFailed,
-            smartCollections: persistent.isEnabled ? smartCollections : [],
+            smartCollections: persistent.isEnabled ? smartCollections ?? SmartCollectionID.allCases : [],
             selectedModelID: persistent.selectedModelID,
             phase: phase,
             installedModelBytes: activeModel?.record.installedByteCount ?? 0,
@@ -1257,7 +1258,10 @@ public actor MLSmartSearchLifecycle {
         guard !isShutDown, !Task.isCancelled, persistent.isEnabled, nativeSearch == nil,
             indexingExecutionIsAllowed || intent == .userInitiated
         else { return }
-        guard let nativeSearchFactory = deps.nativeSearchFactory else { return }
+        guard let nativeSearchFactory = deps.nativeSearchFactory else {
+            smartCollections = []
+            return
+        }
         let generation = activationGeneration
         let created: (any MLNativeSearchServing)?
         do {
@@ -1267,6 +1271,9 @@ public actor MLSmartSearchLifecycle {
                 await nativeSearchFactory()
             }
         } catch {
+            // No row without a runtime behind it; the next activation brings them back.
+            smartCollections = []
+            emit()
             return
         }
         guard !isShutDown, !Task.isCancelled, persistent.isEnabled, activationGeneration == generation else {
@@ -2396,7 +2403,7 @@ public actor MLSmartSearchLifecycle {
         await nativeSearch?.shutdown()
         await deps.releaseDerivedResources()
         nativeSearch = nil
-        smartCollections = []
+        smartCollections = nil
         nativeParallelismRamp = MLNativeParallelismRamp(
             ceiling: 1,
             profile: deps.indexingCapacityProfile

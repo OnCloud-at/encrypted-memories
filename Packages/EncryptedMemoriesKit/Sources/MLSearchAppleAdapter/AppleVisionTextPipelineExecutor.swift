@@ -19,6 +19,8 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         case suspended
         /// Another stage of the photo is still open.
         case waiting
+        /// The photo has no picture to read, or not anymore.
+        case sourceUnavailable
         case retryableFailure(MLPipelineFailureReason)
         case permanentFailure(MLPipelineFailureReason)
     }
@@ -118,10 +120,7 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
 
         switch await imageSource.image(for: plan.asset.uid) {
         case .permanentFailure(let reason):
-            let outcome: MLPipelineStageOutcome =
-                reason == CachedThumbnailMLImageSourceFailureReason.unavailable.rawValue
-                ? .skipped(.sourceUnavailable)
-                : .permanentInputFailure(reason: .sourceCorrupt)
+            let outcome = Self.outcome(Self.sourceFailure(reason))
             return plan.workItems.map { .init(workItem: $0, outcome: outcome) }
         case .transientFailure:
             return plan.workItems.map {
@@ -146,19 +145,29 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
                 guard case .native(_, let kind, _) = item.artifact.producer else {
                     return .init(workItem: item, outcome: .permanentInputFailure(reason: .invalidArtifactContract))
                 }
-                let outcome: MLPipelineStageOutcome =
-                    switch outputs[kind] ?? .completedEmpty {
-                    case .completed(let output): .completed(output)
-                    case .completedEmpty: .completedEmpty
-                    case .unsupported: .skipped(.unsupportedCapability)
-                    case .suspended: .suspended(.resourcePolicy)
-                    case .waiting: .deferred(reason: .dependencyNotSettled, retryAfter: nil)
-                    case .retryableFailure(let reason): .retryableFailure(reason: reason, retryAfter: nil)
-                    case .permanentFailure(let reason): .permanentInputFailure(reason: reason)
-                    }
+                let outcome = Self.outcome(outputs[kind] ?? .completedEmpty)
                 return .init(workItem: item, outcome: outcome)
             }
         }
+    }
+
+    private static func outcome(_ result: ArtifactAnalysisResult) -> MLPipelineStageOutcome {
+        switch result {
+        case .completed(let output): .completed(output)
+        case .completedEmpty: .completedEmpty
+        case .unsupported: .skipped(.unsupportedCapability)
+        case .suspended: .suspended(.resourcePolicy)
+        case .waiting: .deferred(reason: .dependencyNotSettled, retryAfter: nil)
+        case .sourceUnavailable: .skipped(.sourceUnavailable)
+        case .retryableFailure(let reason): .retryableFailure(reason: reason, retryAfter: nil)
+        case .permanentFailure(let reason): .permanentInputFailure(reason: reason)
+        }
+    }
+
+    /// Both reads of a photo's picture report a final failure in the same way.
+    private static func sourceFailure(_ reason: String) -> ArtifactAnalysisResult {
+        reason == CachedThumbnailMLImageSourceFailureReason.unavailable.rawValue
+            ? .sourceUnavailable : .permanentFailure(.sourceCorrupt)
     }
 
     static func analyzeWithVision(
@@ -1511,7 +1520,7 @@ extension AppleVisionPipelineExecutor {
             let words: Int
             switch text {
             case .completed(let output): words = output.normalizedSearchTokens.count
-            case .completedEmpty, .unsupported, .permanentFailure: words = 0
+            case .completedEmpty, .unsupported, .sourceUnavailable, .permanentFailure: words = 0
             case .suspended: return .suspended
             case .waiting, .retryableFailure: return .waiting
             case nil:
@@ -1524,7 +1533,7 @@ extension AppleVisionPipelineExecutor {
             else { return .completedEmpty }
             switch await imageSource.storedImage(for: uid, pixels: CGFloat(MLDocumentPageRule.readingPixels)) {
             case .transientFailure: return .waiting
-            case .permanentFailure: return .completedEmpty
+            case .permanentFailure(let reason): return Self.sourceFailure(reason)
             case .image(let sharp):
                 let read = try await documentPageVision.countWords(sharp)
                 return read >= MLDocumentPageRule.minimumWords

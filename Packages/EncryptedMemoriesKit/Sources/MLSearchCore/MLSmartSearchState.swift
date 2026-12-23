@@ -113,7 +113,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public let isEnabled: Bool
     /// The saved state was read. Before that, `isEnabled` false means unknown, not off.
     public let hasRestoredState: Bool
-    /// The collections that Smart Search fills on this device; empty while it is off or still starts.
+    /// The collections that Smart Search fills; empty while it is off. All of them until the device tells which it offers.
     public let smartCollections: [SmartCollectionID]
     /// The semantic model. `nil` while enabled only when the selection must be made again, for
     /// example after the catalog dropped the selected model.
@@ -187,15 +187,8 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     /// Smart Search is off. False while the saved state is not read.
     public var isOff: Bool { hasRestoredState && !isEnabled }
 
-    /// Smart Search is off, and the person can turn it on in its settings. A removal must finish first.
-    public var canBeTurnedOn: Bool {
-        guard isSupported, isOff, !isStartPending, mlFeature == .available else { return false }
-        switch phase {
-        case .deleting: return false
-        case .failed(let failure): return failure.kind != .storage
-        default: return true
-        }
-    }
+    /// Smart Search is off, and its settings can turn it on or show what it still waits for.
+    public var canBeTurnedOn: Bool { isSupported && isOff && mlFeature == .available }
 
     /// The person may choose a model now: whenever no model work runs, and while the first model downloads,
     /// which the choice stops. A pause of the signed catalog allows no choice.

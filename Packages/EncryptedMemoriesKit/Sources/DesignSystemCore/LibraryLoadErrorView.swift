@@ -6,15 +6,18 @@ import SwiftUI
 /// people select and copy the message.
 public struct LibraryLoadErrorView: View {
     private let title: String
+    private let symbol: String
     private let message: String
     private let retryable: Bool
     private let onRetry: () -> Void
 
     public init(
-        title: String = L10n.string("error.load_library_title"), message: String, retryable: Bool,
+        title: String = L10n.string("error.load_library_title"), systemImage: String = Self.systemImage,
+        message: String, retryable: Bool,
         onRetry: @escaping () -> Void
     ) {
         self.title = title
+        symbol = systemImage
         self.message = message
         self.retryable = retryable
         self.onRetry = onRetry
@@ -22,7 +25,7 @@ public struct LibraryLoadErrorView: View {
 
     public var body: some View {
         ContentUnavailableView {
-            Label(title, systemImage: Self.systemImage)
+            Label(title, systemImage: symbol)
         } description: {
             if !message.isEmpty {
                 #if os(macOS)
@@ -39,9 +42,9 @@ public struct LibraryLoadErrorView: View {
     }
 
     #if os(macOS)
-        static let systemImage = "exclamationmark.triangle"
+        public static let systemImage = "exclamationmark.triangle"
     #else
-        static let systemImage = "exclamationmark.icloud"
+        public static let systemImage = "exclamationmark.icloud"
     #endif
 }
 
@@ -49,7 +52,7 @@ public extension LibraryLoadErrorView {
     /// A smart collection that could not be read, while the library itself is fine.
     init(retryCollection: @escaping () -> Void) {
         self.init(
-            title: L10n.string("backup.failed_sheet_unavailable"), message: "", retryable: true,
-            onRetry: retryCollection)
+            title: L10n.string("backup.failed_sheet_unavailable"), systemImage: "exclamationmark.triangle", message: "",
+            retryable: true, onRetry: retryCollection)
     }
 }

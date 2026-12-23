@@ -234,6 +234,24 @@ import Testing
         await lifecycle.shutdown()
     }
 
+    @Test @MainActor func aReaderSeesEveryUpdateAndAnotherController() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ml-controller-revision-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lifecycle = try makeColdStartLifecycle(
+            root: root, state: MLSmartSearchPersistentState(isEnabled: false), nativeSearchFactory: { nil })
+        var revisions: [UInt64] = []
+        for _ in 1...2 {
+            let controller = MLSmartSearchController(lifecycle: lifecycle)
+            for _ in 1...2 {
+                controller.apply(controller.snapshot)
+                revisions.append(controller.snapshotRevision)
+            }
+        }
+        #expect(Set(revisions).count == 4, "no update looks like an earlier one, not even an equal snapshot")
+        await lifecycle.shutdown()
+    }
+
     @Test func smartSearchCanBeTurnedOnOnlyOnceItIsKnownToBeOff() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ml-restored-state-\(UUID().uuidString)", isDirectory: true)

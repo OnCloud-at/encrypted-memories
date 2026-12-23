@@ -144,7 +144,8 @@ struct MobileCollectionsScreen: View {
             sceneContext.settingsPresented = true
         } label: {
             MobileCollectionRow(
-                systemImage: "sparkle.magnifyingglass", title: L10n.string("smartcollections.smart_search_off"))
+                systemImage: "sparkle.magnifyingglass", title: L10n.string("smartcollections.smart_search_off"),
+                titleColor: ProtonColor.primary)
         }
         .accessibilityIdentifier("smartcollections.turnOn")
     }

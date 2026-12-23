@@ -12,14 +12,15 @@ public final class SmartCollectionModel {
 
     /// What the model needs from Smart Search.
     struct Source {
-        /// Changes with every step of the analysis.
-        var state: @MainActor () -> MLSmartSearchIndexingState?
+        /// Grows with every step of the analysis.
+        var revision: @MainActor () -> UInt64?
+        var isPaused: @MainActor () -> Bool
         var read: @MainActor (SmartCollectionID) async throws -> SmartCollectionContent
     }
 
     private var shown: ShownSmartCollection?
-    /// The state of the analysis before the last answer; nil after a read without one, so the next read tries again.
-    @ObservationIgnored private var answeredState: MLSmartSearchIndexingState?
+    /// The step before the last answer; nil after a read without one, so the next read tries again.
+    @ObservationIgnored private var answeredRevision: UInt64?
     @ObservationIgnored private let sleep: @MainActor (Duration) async -> Void
 
     public convenience init() {
@@ -36,8 +37,8 @@ public final class SmartCollectionModel {
         return ShownSmartCollection(id: id, content: .loading)
     }
 
-    /// Keeps the collection current until the task is cancelled. It reads again only after the analysis moved, so a
-    /// finished or paused analysis costs nothing. Without a collection it forgets the last one.
+    /// Keeps the collection current until the task is cancelled. It reads again only after Smart Search reported, so a
+    /// finished analysis costs nothing. Without a collection it forgets the last one.
     public func follow(
         _ id: SmartCollectionID?, in search: @autoclosure @escaping @MainActor () -> MLSmartSearchController?
     ) async {
@@ -48,12 +49,16 @@ public final class SmartCollectionModel {
     public func refresh(
         _ id: SmartCollectionID, in search: @autoclosure @escaping @MainActor () -> MLSmartSearchController?
     ) async {
+        if shown?.id == id, shown?.content == .failed { shown = ShownSmartCollection(id: id, content: .loading) }
         await refresh(id, in: Self.source(search))
     }
 
     private static func source(_ search: @escaping @MainActor () -> MLSmartSearchController?) -> Source {
         Source(
-            state: { search()?.snapshot.indexingState },
+            revision: { search()?.snapshotRevision },
+            isPaused: {
+                if case .waiting = search()?.snapshot.indexingState { true } else { false }
+            },
             read: { try await search()?.lifecycleActor.smartCollectionContent(for: $0) ?? .loading })
     }
 
@@ -62,24 +67,32 @@ public final class SmartCollectionModel {
         guard let id else { return }
         while !Task.isCancelled {
             await refresh(id, in: source)
-            repeat { await sleep(Self.refreshInterval) } while !Task.isCancelled && source.state() == answeredState
+            repeat {
+                await sleep(Self.refreshInterval)
+            } while !Task.isCancelled && source.revision() == answeredRevision
         }
     }
 
     func refresh(_ id: SmartCollectionID, in source: Source) async {
-        let state = source.state()
-        let next: SmartCollectionContent
+        let revision = source.revision()
+        let isPaused = source.isPaused()
+        let answer: SmartCollectionContent
         do {
-            let answer = try await source.read(id)
-            // A session that starts again knows nothing yet; what is on screen stays.
-            next = answer == .loading ? collection(id).content : answer
-            answeredState = answer == .loading ? nil : state
+            answer = try await source.read(id)
         } catch {
-            answeredState = nil
-            // Photos on screen stay, too.
-            next = collection(id).photos?.isEmpty == false ? collection(id).content : .failed
+            answer = .failed
         }
-        guard !Task.isCancelled, shown?.id == id, shown?.content != next else { return }
-        shown = ShownSmartCollection(id: id, content: next)
+        // A read that a switch or a close overtook says nothing about the collection on screen.
+        guard !Task.isCancelled, shown?.id == id else { return }
+        let current = collection(id)
+        let next: SmartCollectionContent
+        switch answer {
+        case .photos: next = answer
+        case .loading: next = current.content  // A session that starts again knows nothing yet.
+        case .failed: next = current.photos?.isEmpty == false ? current.content : .failed
+        }
+        if case .photos = answer { answeredRevision = revision } else { answeredRevision = nil }
+        let result = ShownSmartCollection(id: id, content: next, isPaused: isPaused)
+        if shown != result { shown = result }
     }
 }
