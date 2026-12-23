@@ -486,17 +486,21 @@ final class ExactDuplicateFinderTests: XCTestCase {
         }
     }
 
-    func testSharedSourceAndSharedCopyTargetNeverExposeAnExtraFile() async throws {
-        for shareKept in [true, false] {
+    func testAKeptCopyThatTakesNoFilesAndASharedSourceCopyNothing() async throws {
+        for (name, reason) in [
+            ("kept shared", ExactDuplicateKeepReason.relatedFileWithoutTwin),
+            ("kept in an album", .relatedFileWithoutTwin), ("source shared", .shared),
+        ] {
             server = EditScenarioServer()
             let setup = try copyingScenario(downloads: 0, uploads: 0)
-            server.share(shareKept ? setup.kept : setup.source)
+            switch name {
+            case "kept shared": server.share(setup.kept)
+            case "kept in an album": server.fileIntoOwnAlbum(setup.kept)
+            default: server.share(setup.source)
+            }
             let outcome = try await copyingFinder(setup.remote).merge(try await onlyGroup(), keeping: setup.kept)
             XCTAssertEqual(
-                outcome,
-                .merged(
-                    kept: setup.kept, trashed: [],
-                    keptDuplicates: [setup.source: shareKept ? .relatedFileWithoutTwin : .shared]))
+                outcome, .merged(kept: setup.kept, trashed: [], keptDuplicates: [setup.source: reason]), name)
             for uid in [setup.kept, setup.source, setup.related] { XCTAssertEqual(state(of: uid), .active) }
             XCTAssertEqual(setup.remote.trashes, [])
         }
@@ -5039,6 +5043,28 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(violations, [])
     }
 
+    /// No copy has every file, and Proton adds none to the copy in the album. Another copy gets the files, and then
+    /// the album.
+    func testACopyThatTakesFilesStaysInsteadOfTheCopyInAnAlbum() async throws {
+        let setup = try copyingScenario()
+        let third = server.seedLink(digest: digest("main"))
+        _ = try setup.remote.seed(Data("other original".utf8), under: third, in: directory)
+        server.fileIntoOwnAlbum(setup.kept)
+        indexServer()
+
+        let results = await copyingFinder(setup.remote).merge(preselected(try await onlyGroup(), setup.kept))
+
+        guard case .merged(let kept, let trashed, [:]) = try results[0].get() else {
+            return XCTFail("the group merges: \(results)")
+        }
+        XCTAssertTrue([setup.source, third].contains(kept))
+        XCTAssertEqual(Set(trashed), Set([setup.kept, setup.source, third]).subtracting([kept]))
+        let compound = try await server.compound(ofMainLink: kept.nodeID)
+        XCTAssertEqual(compound?.related.count, 2)
+        XCTAssertEqual(server.links.first { $0.linkID == kept.nodeID }?.albums.map(\.albumID), ["own-album"])
+        XCTAssertEqual(violations, [])
+    }
+
     func testACoveringCopyCannotSwapInWhenItsStoredDetailsAreUnreadable() async throws {
         let kept = server.seedLink(digest: digest("a"))
         let covering = server.seedLink(digest: digest("a"))
@@ -7487,6 +7513,11 @@ private final class CopyingDuplicateRemote: EditScenarioDuplicateRemote, @unchec
         return try await transfer.upload(request) { [self] checked in
             try await beforeUpload?(checked)
             try Task.checkCancellation()
+            // Proton refuses an attached file of a photo that is in an album.
+            let main = base.links.first { $0.linkID == checked.mainPhotoUID?.nodeID }
+            if main?.albums.contains(where: { $0.volumeID == "vol" }) == true {
+                throw UploadError.serviceRejected(code: 422)
+            }
             let uid: PhotoUID
             if let uploadOverride {
                 uid = try await uploadOverride(checked)

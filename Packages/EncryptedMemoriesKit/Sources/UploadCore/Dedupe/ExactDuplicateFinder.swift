@@ -63,6 +63,12 @@ public struct ExactDuplicateNodeFacts: Sendable, Equatable {
     public let storedDetails: Set<StoredDetail>
     public let isFavorite: Bool?
     public let categoryTags: Set<Int>?
+    /// The merge can add an attached file to the photo. Proton refuses one for a photo that is in an album (code
+    /// 200303), while an album takes a photo together with its files. Only own albums count: for an album of another
+    /// person the refusal is not proven, so Proton decides. A shared photo would show the file to others.
+    func takesFiles(ownVolumeID: String) -> Bool {
+        !isShared && !albums.contains { $0.volumeID == ownVolumeID }
+    }
 
     public init(
         isShared: Bool, byteSize: Int64?, albums: [SeriesAlbumReference] = [],
@@ -619,6 +625,7 @@ public struct ExactDuplicateFinder: Sendable {
             guard !Task.isCancelled else { return }
             let page = Array(groups[pageStart..<min(pageStart + Self.rankingPageSize, groups.count)])
             guard let facts = await groupFacts(of: page) else {
+                guard !Task.isCancelled else { return }
                 log("[Duplicates] ranking stopped without a connection")
                 await ranked(ExactDuplicateRankingPage(members: [:], groupCount: groups.count - pageStart))
                 return
@@ -1319,8 +1326,9 @@ public struct ExactDuplicateFinder: Sendable {
                             facts[$0]?.storedDetails.isSubset(of: facts[candidate]?.storedDetails ?? []) == true
                         }
                     }
+                    let receiving = detailed.filter { facts[$0]?.takesFiles(ownVolumeID: volumeID) == true }
                     let choices =
-                        [detailed.filter(covers), detailed.contains(kept) ? [kept] : detailed, able.filter(covers)]
+                        [detailed.filter(covers), receiving.contains(kept) ? [kept] : receiving, able.filter(covers)]
                         .first { !$0.isEmpty } ?? []
                     if let covering = Self.keepOrder(choices, facts: serverRanking).first,
                         covering != kept, let compound = fresh[covering] ?? nil
@@ -1395,7 +1403,7 @@ public struct ExactDuplicateFinder: Sendable {
             }
             // The trash takes the related files along. Each needs a copy under the kept photo.
             guard let twins = UploadRemoteReplacementSafety.relatedTwins(of: compound, under: keptCompound) else {
-                if facts[kept]?.isShared == false {
+                if facts[kept]?.takesFiles(ownVolumeID: volumeID) == true {
                     plan.relatedCopies.append(
                         RelatedCopy(
                             member: member, source: compound,

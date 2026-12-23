@@ -43,6 +43,8 @@ The app merges one group after the other. A bar at the bottom of the list shows 
 
 Select **Stop** to stop after the groups that are already in work. Until then, the bar shows **Stopping…**. The app then shows **Merging stopped. X of Y groups were merged.** The groups that were not merged stay in the list. Start Merge All again to merge them.
 
+If the connection is interrupted for a short time, for example when you change from Wi-Fi to Ethernet, the merge waits and continues. After about 20 seconds without a connection it stops and shows **Connection interrupted.** The other groups stay as they are.
+
 On iPhone and iPad, Merge All pauses when the app goes to the background and continues when you return to the app. It does not continue after the app is quit.
 
 ## Same photo, different details
@@ -52,6 +54,8 @@ This list holds copies of the same photo whose date, place, or other details dif
 If one copy has every detail of the others, the app suggests that copy. Select **Keep the suggested copy** below a group, or **Merge All** for every group with a suggestion. **Merge All** is dimmed if no group has a suggestion.
 
 If another copy has an attached file that the suggested copy lacks, for example the original of an edited photo, the app copies the file to the suggested copy first. This follows your mobile data setting. If the file cannot be copied, every copy of the group stays.
+
+Proton does not add a file to a photo that is already in an album. If the suggested copy is in one of your albums and lacks the file, every copy of the group stays. To merge the group, choose the copy that has the file. It then gets the albums of the other copies.
 
 You can also choose the copy yourself. Select the circle on the copy, then **Keep This Copy** below the group. The app asks you before it moves anything. The other copies move to Recently Deleted, and their differing details, such as date or place, go with them. Favorites, albums, and attached files still reach the copy that stays. **Merge All** leaves a group in which you chose another copy than the suggested one.
 
