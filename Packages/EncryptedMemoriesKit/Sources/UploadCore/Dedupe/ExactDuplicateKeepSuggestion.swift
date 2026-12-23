@@ -158,16 +158,21 @@ public struct KeepSuggestion: Hashable, Sendable, Identifiable {
     public let members: [PhotoUID]
     /// The copy that carries every detail of the other copies, or the copy that the person chose.
     public let keep: PhotoUID
-    /// The person chose `keep`, so details of the other copies can leave with them.
-    public let isChosen: Bool
+    /// The details of every copy that the list showed when the person chose `keep`: the choice gives up exactly these.
+    /// Nil for a suggestion.
+    public let shown: [PhotoUID: ExactDuplicateFingerprint]?
+
+    public var isChosen: Bool { shown != nil }
 
     public var id: String { groupID }
 
-    public init(groupID: String, members: [PhotoUID], keep: PhotoUID, isChosen: Bool = false) {
+    public init(
+        groupID: String, members: [PhotoUID], keep: PhotoUID, shown: [PhotoUID: ExactDuplicateFingerprint]? = nil
+    ) {
         self.groupID = groupID
         self.members = members
         self.keep = keep
-        self.isChosen = isChosen
+        self.shown = shown
     }
 }
 

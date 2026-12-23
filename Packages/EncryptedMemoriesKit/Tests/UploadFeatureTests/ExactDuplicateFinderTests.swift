@@ -5810,15 +5810,18 @@ final class ExactDuplicateFinderTests: XCTestCase {
         return pair
     }
 
+    /// The confirmed choice of `kept` with the details that the server has now, without those of `unseen`.
     private func confirmedChoice(
-        of kept: PhotoUID, in groups: [ExactDuplicateGroup]
-    ) throws -> ExactDuplicateMergeRequest {
+        of kept: PhotoUID, in groups: [ExactDuplicateGroup], unseen: PhotoUID? = nil
+    ) async throws -> ExactDuplicateMergeRequest {
         let group = try XCTUnwrap(groups.first { $0.members.contains(kept) })
+        var shown = try await server.nodeFacts(of: group.members).mapValues(\.fingerprint)
+        if let unseen { shown[unseen] = nil }
         return ExactDuplicateMergeRequest(
             group: ExactDuplicateGroup(
                 contentHash: group.contentHash, hashKeyEpoch: group.hashKeyEpoch, members: group.members,
                 fingerprint: described),
-            confirmedChoice: kept)
+            confirmedChoice: kept, shown: shown)
     }
 
     /// A confirmed choice lifts only the comparison of the main photos' details. The favorite, albums, and tags still
@@ -5840,12 +5843,14 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let related = seedConflictingPair("related details")
         _ = server.seedLink(digest: digest("video"), main: related.kept)
         server.setStoredDetails([orientation], of: server.seedLink(digest: digest("video"), main: related.source))
+        let changed = seedConflictingPair("changed")
+        let unseen = seedConflictingPair("unseen")
         let needed = seedConflictingPair("needed")
         _ = row("needed", names: needed.source.nodeID, contentHash: hash("needed"), epoch: "earlier")
         indexServer()
         let groups = try await finder.duplicateGroups().groups
 
-        let merged = try await finder.merge([confirmedChoice(of: movable.kept, in: groups)])[0].get()
+        let merged = try await finder.merge([try await confirmedChoice(of: movable.kept, in: groups)])[0].get()
 
         XCTAssertEqual(merged, .merged(kept: movable.kept, trashed: [movable.source], keptDuplicates: [:]))
         let kept = try XCTUnwrap(server.links.first { $0.linkID == movable.kept.nodeID })
@@ -5853,8 +5858,19 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertTrue(kept.albums.contains(.init(volumeID: "vol", albumID: "own-album")))
         XCTAssertTrue(kept.tags.contains(PhotoTag.screenshots.rawValue))
         XCTAssertEqual(mergeJournal.pendingMerges(), [])
-        let guarded = [shared, unreadable, unreadableKept, related, needed]
-        _ = await finder.merge(try guarded.map { try confirmedChoice(of: $0.kept, in: groups) })
+        let guarded = [shared, unreadable, unreadableKept, related, needed, changed, unseen]
+        var requests: [ExactDuplicateMergeRequest] = []
+        for pair in guarded {
+            let isUnseen = pair.source == unseen.source
+            requests.append(try await confirmedChoice(of: pair.kept, in: groups, unseen: isUnseen ? pair.source : nil))
+        }
+        // Another device adds a place after the list showed the copy.
+        server.setFingerprint(
+            ExactDuplicateFingerprint(
+                captureTime: date(5), latitude: 1, longitude: 2, device: "Other Camera", mimeType: "image/heic"),
+            of: changed.source)
+        let results = await finder.merge(requests)
+        for result in results.suffix(2) { XCTAssertEqual(try result.get(), .skipped(.groupChanged)) }
         XCTAssertEqual(guarded.map { state(of: $0.source) }, guarded.map { _ in .active })
         XCTAssertEqual(state(of: besideShared), .active, "the group merges only as a whole")
         XCTAssertEqual(trashCalls.count, 1)
@@ -5871,7 +5887,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             let pair = seedConflictingPair(name)
             indexServer()
             let groups = try await finder.duplicateGroups().groups
-            let request = try confirmedChoice(of: pair.kept, in: groups)
+            let request = try await confirmedChoice(of: pair.kept, in: groups)
             let remote = AfterTrashRemote(base: base) { [orientation] in
                 if name == "added later" { base.setStoredDetails([orientation, later], of: pair.source) }
                 if name == "no names", let saved = journal.pendingMerges()?.first {

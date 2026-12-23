@@ -300,12 +300,15 @@ public struct ExactDuplicateMergeRequest: Sendable {
         details = .keptCarriesEvery(livePhotos: livePhotos)
     }
 
-    /// The merge that keeps the copy that the person chose and confirmed, although its details differ.
-    public init(group: ExactDuplicateGroup, confirmedChoice kept: PhotoUID) {
+    /// The merge that keeps the copy that the person chose and confirmed, although its details differ. `shown` are the
+    /// details of every copy that the list showed.
+    public init(
+        group: ExactDuplicateGroup, confirmedChoice kept: PhotoUID, shown: [PhotoUID: ExactDuplicateFingerprint]
+    ) {
         self.group = group
         self.kept = kept
         isKeptChosen = true
-        details = .chosen
+        details = .chosen(shown: shown)
     }
 }
 
@@ -322,9 +325,14 @@ public enum ExactDuplicateDetailRule: Sendable, Equatable {
     /// Live Photos that the screen showed, and writes nothing unless it still suggests the kept photo.
     case keptCarriesEvery(livePhotos: Set<PhotoUID>)
     /// The person chose the kept photo and confirmed that the differing details of the other main photos leave with
-    /// them. Every detail must be readable. Attached files, tags, and albums still have to reach the kept photo, and
-    /// the group merges only as a whole.
-    case chosen
+    /// them. The fresh details of every member must be the ones in `shown`, which the list showed. Attached files, tags,
+    /// and albums still have to reach the kept photo, and the group merges only as a whole.
+    case chosen(shown: [PhotoUID: ExactDuplicateFingerprint])
+
+    var isChosen: Bool {
+        if case .chosen = self { return true }
+        return false
+    }
 
     /// The group merges only as a whole.
     var mergesOnlyAsWhole: Bool { self != .equal }
@@ -346,7 +354,13 @@ public enum ExactDuplicateDetailRule: Sendable, Equatable {
         _ kept: PhotoUID, among members: [PhotoUID], facts: [PhotoUID: ExactDuplicateNodeFacts],
         tags: [PhotoUID: Set<Int>]
     ) -> Bool {
-        guard case .keptCarriesEvery(let livePhotos) = self else { return true }
+        let livePhotos: Set<PhotoUID>
+        switch self {
+        case .equal: return true
+        case .chosen(let shown):
+            return members.allSatisfy { shown[$0] != nil && shown[$0] == facts[$0]?.fingerprint }
+        case .keptCarriesEvery(let shown): livePhotos = shown
+        }
         let decision = ExactDuplicateKeepSuggestion.decide(
             in: members,
             detailsOf: { member in
@@ -1402,7 +1416,7 @@ public struct ExactDuplicateFinder: Sendable {
             return .shared
         }
         guard !source.hasUnreadableDetails, !kept.hasUnreadableDetails else { return .unreadable }
-        guard rule == .chosen || source.storedDetails.isSubset(of: kept.storedDetails) else { return .differentDetails }
+        guard rule.isChosen || source.storedDetails.isSubset(of: kept.storedDetails) else { return .differentDetails }
         return nil
     }
 
@@ -1769,7 +1783,7 @@ public struct ExactDuplicateFinder: Sendable {
             {
                 return .init(refused: refuseGroup(reason))
             }
-            guard plan.detailRule == .chosen || keeperValues.preserved.contains(values),
+            guard plan.detailRule.isChosen || keeperValues.preserved.contains(values),
                 Set(sourceFacts.albums).isSubset(of: keptFacts.albums),
                 compound.tags == plan.memberTags[member], compound.tags.isSubset(of: kept.tags),
                 !copyMembers.contains(member) || !keptFacts.isShared,
@@ -1782,7 +1796,7 @@ public struct ExactDuplicateFinder: Sendable {
                 for: compound, facts: sourceFacts, related: childDetails, sharedChild: false)
             proof.members.append(.init(link: member.nodeID, moves: verifiedMoves))
         }
-        if plan.detailRule == .chosen {
+        if plan.detailRule.isChosen {
             let carried = try Self.recoveryRequirements(
                 for: kept, facts: keptFacts, related: childDetails, sharedChild: false
             ).mainDetails.union(RecoveryRequirements.detailDigests(keeperValues.preserved))
