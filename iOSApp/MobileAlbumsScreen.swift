@@ -78,6 +78,10 @@ struct MobileCollectionsScreen: View {
                 await loadAlbums()
             }
             .refreshable { await loadAlbums() }
+            // Without an album, this list offers what is left to do; the page with all albums has nothing.
+            .onChange(of: model.albumActions?.albums.isEmpty == true) { _, isEmpty in
+                if isEmpty { path.removeAll { $0 == .albums } }
+            }
             .confirmationDialog(
                 L10n.string("albums.leave_shared_title"),
                 isPresented: Binding(

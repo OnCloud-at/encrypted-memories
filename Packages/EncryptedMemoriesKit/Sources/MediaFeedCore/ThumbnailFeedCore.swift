@@ -778,17 +778,6 @@ public actor ThumbnailFeedCore {
         }
     }
 
-    /// Cache-only decode for low-priority consumers such as local ML indexing.
-    ///
-    /// Disk I/O, decryption and image decode run away from the serial feed actor, so indexing
-    /// cannot delay visible-grid scheduling. One-shot ML decodes do not enter the grid's decoded
-    /// LRU or emit redraw callbacks. A miss never starts a network request; the caller can retry
-    /// after the normal thumbnail crawl has populated the encrypted disk tier.
-    public nonisolated func backgroundCachedDecoded(for uid: PhotoUID) async -> DecodedThumbnail? {
-        guard case .decoded(let image) = await backgroundThumbnailDecodeResult(for: uid) else { return nil }
-        return image
-    }
-
     /// A derived consumer retaining decoded pixels must validate the same account, cache epoch
     /// and analysis access as a fresh decode. It must not turn its own cache into an access bypass.
     package nonisolated func analysisThumbnailLease(for uid: PhotoUID) -> (@Sendable () -> Bool)? {
@@ -800,9 +789,14 @@ public actor ThumbnailFeedCore {
         return isCurrent() ? isCurrent : nil
     }
 
-    /// Detailed cache-only result for background consumers that must distinguish a thumbnail
-    /// that may still arrive from bytes that are present but cannot be decoded. With `pixels`, the thumbnail always
-    /// decodes at that size and skips the decoded tier.
+    /// Cache-only decode for low-priority consumers such as local ML indexing. The result tells a thumbnail that may
+    /// still arrive from bytes that are present but cannot be decoded. With `pixels`, the thumbnail always decodes at
+    /// that size and skips the decoded tier.
+    ///
+    /// Disk I/O, decryption and image decode run away from the serial feed actor, so indexing
+    /// cannot delay visible-grid scheduling. One-shot ML decodes do not enter the grid's decoded
+    /// LRU or emit redraw callbacks. A miss never starts a network request; the caller can retry
+    /// after the normal thumbnail crawl has populated the encrypted disk tier.
     public nonisolated func backgroundThumbnailDecodeResult(
         for uid: PhotoUID, pixels: CGFloat? = nil
     ) async -> BackgroundThumbnailDecodeResult {
@@ -1556,9 +1550,13 @@ public actor ThumbnailFeedCore {
             return nil
         }
         guard readAllowed(uid, access: access) else { return nil }
+        // Nothing arrived on disk, so nothing wakes and a caller that asks again waits first.
+        guard stored == .stored || stored == .storagePaused else { return nil }
         if stored == .stored { diskPresence.set(uid, present: true) }
         cacheArrivalWake.call()
         guard let image else {
+            // The bytes come fresh from the backend, so another download cannot help.
+            scheduleRefusalLapseWake(unfetchable.insert(uid))
             diagnostics.increment("thumb.diskDecodeFailed")
             recordError("decode failed for \(uid.cacheKey)")
             return nil
@@ -3464,6 +3462,9 @@ public actor ThumbnailFeedCore {
     }
 
     // MARK: - Local pending photos
+
+    /// False for a photo outside the library, such as a cover in Recently Deleted.
+    public nonisolated func mayRead(_ uid: PhotoUID) -> Bool { readAllowed(uid) }
 
     private nonisolated func readAllowed(_ uid: PhotoUID, access: VisibleThumbnailAccess? = nil) -> Bool {
         if let access {

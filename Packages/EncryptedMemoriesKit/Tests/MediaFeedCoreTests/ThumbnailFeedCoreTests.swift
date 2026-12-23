@@ -991,6 +991,19 @@ struct ThumbnailFeedCoreTests {
         #expect(await loader.requestCount() == 1, "one shown thumbnail is one request")
     }
 
+    @Test func aThumbnailThatHoldsNoImageLoadsOnce() async throws {
+        let uid = Self.uid("undecodable")
+        let loader = RecordingLoader(payloads: [uid: Data("no image".utf8)], delayMilliseconds: 0)
+        let feed = ThumbnailFeedCore(
+            cache: Self.cache("undecodable"), loader: loader, configuration: Self.configuration())
+        await feed.setPrefetchEnabled(false)
+
+        #expect(await feed.decoded(for: uid) == nil)
+        try #require(feed.isKnownUnfetchable(uid), "otherwise a view on screen downloads it for ever")
+        #expect(await feed.visibleDecoded(for: uid) == nil)
+        #expect(await loader.requestCount() == 1)
+    }
+
     @Test func duplicateCachedOutsideTheLibraryScopeAppears() async throws {
         let listed = Self.uid("duplicates-listed")
         let duplicate = Self.uid("duplicates-outside-scope")
@@ -4539,7 +4552,7 @@ struct ThumbnailFeedCoreTests {
         #expect(FileManager.default.fileExists(atPath: cache.diskURL(for: primaryUID).path))
         #expect(FileManager.default.fileExists(atPath: cache.diskURL(for: analysisUID).path))
         #expect(feed.memoryDecoded(for: analysisUID) == nil, "the background crawl must not decode into the grid LRU")
-        #expect(await feed.backgroundCachedDecoded(for: analysisUID) != nil)
+        #expect(await Self.backgroundDecoded(feed, analysisUID) != nil)
         #expect(feed.memoryDecoded(for: analysisUID) == nil, "background analysis must remain cache-only")
         #expect(
             await feed.cachedDecoded(for: analysisUID) != nil, "an opened shared album can display its cached tiles")
@@ -4554,7 +4567,7 @@ struct ThumbnailFeedCoreTests {
         )
         #expect(cache.diskData(for: primaryUID) != nil)
         #expect(cache.diskData(for: analysisUID) == nil)
-        #expect(await feed.backgroundCachedDecoded(for: analysisUID) == nil)
+        #expect(await Self.backgroundDecoded(feed, analysisUID) == nil)
         #expect(feed.memoryDecoded(for: analysisUID) == nil)
         #expect(await feed.cachedDecoded(for: analysisUID) == nil)
         #expect(await feed.requestPriority(analysisUID) == false)
@@ -4780,11 +4793,11 @@ struct ThumbnailFeedCoreTests {
         let loader = RecordingLoader(payloads: [missing: Self.pngData(width: 8, height: 8)])
         let feed = ThumbnailFeedCore(cache: cache, loader: loader, configuration: Self.configuration())
 
-        let decoded = await feed.backgroundCachedDecoded(for: present)
+        let decoded = await Self.backgroundDecoded(feed, present)
         #expect(decoded?.pixelWidth == 16)
         #expect(decoded?.pixelHeight == 8)
         #expect(feed.memoryDecoded(for: present) == nil)
-        #expect(await feed.backgroundCachedDecoded(for: missing) == nil)
+        #expect(await Self.backgroundDecoded(feed, missing) == nil)
         #expect(await loader.requestCount() == 0)
     }
 
@@ -6042,6 +6055,11 @@ struct ThumbnailFeedCoreTests {
             crawlBackoffSeconds: crawlBackoffSeconds,
             downloadTimeoutSeconds: downloadTimeoutSeconds
         )
+    }
+
+    private static func backgroundDecoded(_ feed: ThumbnailFeedCore, _ uid: PhotoUID) async -> DecodedThumbnail? {
+        guard case .decoded(let image) = await feed.backgroundThumbnailDecodeResult(for: uid) else { return nil }
+        return image
     }
 
     private static func cache(_ prefix: String, runtimeState: LibraryRuntimeState = .shared) -> ThumbnailCache {
