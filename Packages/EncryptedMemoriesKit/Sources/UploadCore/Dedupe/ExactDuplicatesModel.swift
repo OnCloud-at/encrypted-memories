@@ -766,13 +766,17 @@ public final class ExactDuplicatesModel {
 
     /// The rule of the check of possibly identical photos that an open screen runs. Nil: no such check runs.
     @ObservationIgnored private let possibleDuplicatePolicy: PossibleDuplicatePolicy?
+    /// The picture of a photo from its stored thumbnail, for that check. Nil: the check compares no pictures.
+    @ObservationIgnored private let picture: (@Sendable (PhotoUID) async -> PictureSignature?)?
 
     public init(
         finder: any ExactDuplicateMerging, possibleDuplicatePolicy: PossibleDuplicatePolicy? = nil,
-        didTrash: @escaping @MainActor ([PhotoUID]) async -> Void = { _ in }
+        didTrash: @escaping @MainActor ([PhotoUID]) async -> Void = { _ in },
+        picture: (@Sendable (PhotoUID) async -> PictureSignature?)? = nil
     ) {
         self.finder = finder
         self.possibleDuplicatePolicy = possibleDuplicatePolicy
+        self.picture = picture
         self.didTrash = didTrash
     }
 
@@ -1621,6 +1625,8 @@ public final class ExactDuplicatesModel {
             trashedDuringPossibleCheck = []
         }
         let scan = await finder.possibleDuplicates(excluding: scannedGroups, policy: policy)
+        var groups = scan?.groups ?? []
+        if let scan, let picture { groups = await policy.groupsOfSamePictures(in: scan, picture: picture) }
         // A cancelled check may have read only a part of the candidates.
         guard !Task.isCancelled else { return }
         guard let scan else {
@@ -1631,7 +1637,7 @@ public final class ExactDuplicatesModel {
         possiblePolicy = policy
         possibleFingerprints = scan.fingerprints
         possibleSizes = scan.byteSizes
-        possibleGroups = scan.groups
+        possibleGroups = groups
         showPossibleGroups()
         leavePossibleGroups(trashedDuringPossibleCheck)
     }

@@ -1,6 +1,7 @@
 import MediaFeedCore
 import PhotosCore
 import SwiftUI
+import UploadCore
 
 /// The thumbnails of the Duplicates screen, read through the host's shared thumbnail feed on every platform.
 ///
@@ -45,6 +46,16 @@ public struct ExactDuplicateThumbnails {
 
     func beginAccess(for uid: PhotoUID) -> VisibleThumbnailAccess? {
         feedCore?.beginVisibleThumbnailAccess(for: uid)
+    }
+}
+
+extension ThumbnailFeedCore {
+    /// The picture of `uid` for the check of possibly identical photos, from the thumbnail on this device. Nil without
+    /// one; this read starts no download.
+    public nonisolated func pictureSignature(of uid: PhotoUID) async -> PictureSignature? {
+        let read = await backgroundThumbnailDecodeResult(for: uid, pixels: PictureSignature.decodePixels)
+        guard case .decoded(let thumbnail) = read else { return nil }
+        return PictureSignature(thumbnail.image)
     }
 }
 

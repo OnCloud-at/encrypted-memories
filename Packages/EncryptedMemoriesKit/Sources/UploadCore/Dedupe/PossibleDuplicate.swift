@@ -37,19 +37,30 @@ public struct PossibleDuplicatePolicy: Sendable, Equatable {
 
     /// The groups of copies that match the first copy of their group, from candidate groups and the details that the
     /// reads found. A copy without read details, or with a detail that the rule needs unknown, is left out. The copies
-    /// that do not match the first copy form the next group in the same way.
+    /// that do not match the first copy form the next group in the same way. With `pictures`, copies also need the same
+    /// picture, and a copy without one is left out.
     public func groups(
-        of candidates: [[PhotoUID]], fingerprints: [PhotoUID: ExactDuplicateFingerprint]
+        of candidates: [[PhotoUID]], fingerprints: [PhotoUID: ExactDuplicateFingerprint],
+        pictures: [PhotoUID: PictureSignature]? = nil
     ) -> [PossibleDuplicateGroup] {
-        candidates.flatMap { candidate in
+        let matches = { (first: PhotoUID, other: PhotoUID) -> Bool in
+            guard let details = fingerprints[first], let otherDetails = fingerprints[other],
+                self.matches(details, otherDetails)
+            else { return false }
+            guard let pictures else { return true }
+            guard let picture = pictures[first], let otherPicture = pictures[other] else { return false }
+            return picture.isSamePicture(as: otherPicture)
+        }
+        return candidates.flatMap { candidate in
             var rest = candidate.compactMap { uid in
                 fingerprints[uid].flatMap { isComparable($0) ? (uid: uid, details: $0) : nil }
             }
             var groups: [PossibleDuplicateGroup] = []
             while let first = rest.first {
                 let others = rest.dropFirst()
-                let matching = others.filter { matches(first.details, $0.details) }
-                rest = others.filter { !matches(first.details, $0.details) }
+                let matching = others.filter { matches(first.uid, $0.uid) }
+                let matched = Set(matching.map(\.uid))
+                rest = others.filter { !matched.contains($0.uid) }
                 guard !matching.isEmpty else { continue }
                 let differences = ExactDuplicateDetail.allCases.filter { detail in
                     matching.contains { !first.details.equals($0.details, in: detail) }
@@ -96,7 +107,7 @@ public struct PossibleDuplicatePolicy: Sendable, Equatable {
     }
 
     /// Nil while the file type is unknown.
-    private static func isVideo(_ details: ExactDuplicateFingerprint) -> Bool? {
+    static func isVideo(_ details: ExactDuplicateFingerprint) -> Bool? {
         guard let type = details.mimeType, !type.isEmpty else { return nil }
         return type.hasPrefix("video/")
     }

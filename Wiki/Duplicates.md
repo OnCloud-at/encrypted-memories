@@ -53,6 +53,12 @@ If another copy has an attached file that the suggested copy lacks, for example 
 
 If no copy has every detail, select **Compare Copies** below the group. The first copy opens in the viewer, and you can move the copies that you do not need to the Trash.
 
+## Possibly the same photo
+
+This list holds different files that show the same picture in another size or quality, for example a smaller copy or another format. The app compares the capture time, the camera, the shape, and the picture itself. It uses the thumbnail on this device and downloads nothing.
+
+A photo appears here after its thumbnail is on this device. A second shot from a camera that hardly moved can still appear. The app never merges or deletes these files. Compare them, and move the ones that you do not need to the Trash.
+
 ## What happens to the merged copies
 
 Merging moves the other copies of each group to [[Recently Deleted|Recently-Deleted]]. You can restore them from there.

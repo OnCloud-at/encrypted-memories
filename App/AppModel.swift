@@ -16,6 +16,7 @@ import ProtonAuth
 import ProtonDriveBackend
 import TimelineCore
 import UploadCore
+import UploadFeature
 
 @MainActor private struct MacAccountOwners {
     let backend: Task<Void, Never>?
@@ -610,11 +611,12 @@ final class AppModel {
     }
 
     func makeDuplicatesModel(
-        for facade: ProtonClientFacade,
+        for facade: ProtonClientFacade, thumbnails: ThumbnailFeedCore,
         didTrash: @escaping @MainActor ([PhotoUID], ExactDuplicatesAccountLifetime.Token) async -> Void
     ) -> ExactDuplicatesModel? {
         guard self.facade === facade, case .ready = backend else { return nil }
-        return duplicatesLifetime.replace(with: facade.exactDuplicates, didTrash: didTrash)
+        return duplicatesLifetime.replace(
+            with: facade.exactDuplicates, didTrash: didTrash, picture: { await thumbnails.pictureSignature(of: $0) })
     }
 
     func isCurrentDuplicatesAccount(_ token: ExactDuplicatesAccountLifetime.Token) -> Bool {

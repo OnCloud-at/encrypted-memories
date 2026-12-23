@@ -22,6 +22,7 @@ import SwiftUI
 import TimelineCore
 import UIKit
 import UploadCore
+import UploadFeature
 
 @MainActor private struct MobileAccountOwners {
     let previousTeardown: Task<Void, Never>?
@@ -828,9 +829,14 @@ final class MobileLibraryModel {
 
     private func replaceDuplicates(using finder: (any ExactDuplicateMerging)?) {
         duplicateFinder = finder
-        duplicates = duplicatesLifetime.replace(with: finder) { [weak self] trashed, token in
-            await self?.removeMergedDuplicates(Set(trashed), account: token)
+        let picture: @Sendable (PhotoUID) async -> PictureSignature? = { [weak self] uid in
+            await self?.thumbnailFeed?.feedCore.pictureSignature(of: uid)
         }
+        duplicates = duplicatesLifetime.replace(
+            with: finder,
+            didTrash: { [weak self] trashed, token in
+                await self?.removeMergedDuplicates(Set(trashed), account: token)
+            }, picture: picture)
     }
 
     /// The finder already moved the photos to Recently Deleted; the library only stops showing them, and the kept

@@ -1981,7 +1981,7 @@ struct MainView: View {
 
     /// Builds the Duplicates route for this account, or leaves it when the account cannot merge duplicates.
     private func installDuplicates() async {
-        duplicates = model.makeDuplicatesModel(for: facade) { trashed, token in
+        duplicates = model.makeDuplicatesModel(for: facade, thumbnails: feed.feedCore) { trashed, token in
             await commitDuplicateTrash(trashed, account: token)
         }
         if duplicates == nil, selection == .duplicates { selection = .all }
