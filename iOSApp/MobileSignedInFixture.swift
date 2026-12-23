@@ -807,17 +807,19 @@ import os
     final class MobileFixtureAlbums: AlbumCatalogBackend, AlbumWriteBackend, @unchecked Sendable {
         static let albumTitle = "Fixture Album"
         static let capabilities = AlbumCapabilities(
-            canList: true, canCreate: true, canAddPhotos: true, canSetCover: false, canReadMemberships: true)
+            canList: true, canCreate: true, canAddPhotos: true, canSetCover: false, canListSharedWithMe: true,
+            canLeaveSharedAlbum: true, canReadMemberships: true)
 
         private let lock = NSLock()
         private let startsEmpty: Bool
         private let covered: [AlbumSummary]
+        private var shared: [SharedAlbumSummary]
         private var failsNextAdd: Bool
         private var createdAlbums: [(id: AlbumID, title: String)] = []
         private var members: [AlbumID: Set<PhotoUID>] = [:]
 
         /// `failsFirstAdd` adds only the first photo of the first add and reports the rest as failed.
-        /// `hasManyAlbums` adds eight albums with covers, more than Collections shows at any width.
+        /// `hasManyAlbums` adds eight albums with covers and 19 shared albums, more than Collections shows at any width.
         init(startsEmpty: Bool = false, hasManyAlbums: Bool = false, failsFirstAdd: Bool = false) {
             self.startsEmpty = startsEmpty
             covered =
@@ -828,6 +830,14 @@ import os
                         coverPhotoID: nil,
                         coverPhotoUID: PhotoUID(
                             volumeID: "fixture", nodeID: "\(MobileSignedInFixture.sectionNames[0])-\(number)"))
+                } : []
+            shared =
+                hasManyAlbums
+                ? (1...19).map { number in
+                    SharedAlbumSummary(
+                        node: AlbumNodeIdentifier(volumeID: "fixture-shared", nodeID: "\(number)"),
+                        title: "Family \(number)", photoCount: number, coverPhotoID: nil, owner: "Alex",
+                        lastActivityTime: nil, isSharedByURL: false, isMetadataDegraded: false, role: .viewer)
                 } : []
             failsNextAdd = failsFirstAdd
         }
@@ -845,8 +855,10 @@ import os
                 } + covered
             }
         }
-        func listSharedWithMeAlbums() async throws -> [SharedAlbumSummary] { [] }
-        func leaveSharedAlbum(_ album: AlbumNodeIdentifier) async throws {}
+        func listSharedWithMeAlbums() async throws -> [SharedAlbumSummary] { lock.withLock { shared } }
+        func leaveSharedAlbum(_ album: AlbumNodeIdentifier) async throws {
+            lock.withLock { shared.removeAll { $0.node == album } }
+        }
         func albumMemberships(for photoUIDs: [PhotoUID]) async throws -> [PhotoUID: Set<AlbumNodeIdentifier>] {
             let members = lock.withLock { self.members }
             return Dictionary(

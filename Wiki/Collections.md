@@ -17,13 +17,15 @@ Open the **Collections** tab. It shows these sections in this order:
 5. **Media Types**, such as Videos, Live Photos, and Selfies
 6. **Utilities**, with [[Duplicates|Duplicates]] and Recently Deleted
 
+**Shared with Me** shows up to three rows of albums, and **See All** opens the page with every one. Touch and hold a shared album to see who shares it or to leave it.
+
 Each collection opens the same shared timeline, filtered to its photos. Use the add menu to create an album when the account supports album creation.
 
 ## Smart Collections
 
 [[Smart Search|Smart-Search]] fills these collections on this device. The photos stay in your library, and nothing about their content leaves the device. Photos appear while the library is indexed. An open collection updates about every 10 seconds until the index is complete. A device that cannot analyze the photos for a collection does not show that collection.
 
-While Smart Search is off, the section shows one row that opens the Smart Search settings. If you turn Smart Search off while a smart collection is open, the collection closes.
+While Smart Search is off, the section shows one button that opens the Smart Search settings. If you turn Smart Search off while a smart collection is open, the collection closes.
 
 **Documents & Receipts** holds photos with many readable words, and photos in which the app finds a page with readable text. The app reads the small pictures on this device, so it can miss a page with small print. A photo of a poster or a menu can appear, too.
 

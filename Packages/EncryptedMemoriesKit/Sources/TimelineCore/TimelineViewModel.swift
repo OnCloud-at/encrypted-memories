@@ -1571,6 +1571,7 @@ public final class TimelineViewModel {
         case .all: return "all"
         case .tag(let tag): return "tag:\(tag.title)"
         case .albums: return "albums"
+        case .sharedAlbums: return "shared-albums"
         case .album(let id, let title): return "album:\(title):\(id)"
         case .sharedAlbum(let volumeID, let nodeID, let title): return "shared-album:\(title):\(volumeID)~\(nodeID)"
         case .smartCollection(let id): return "smart-collection:\(id.rawValue)"

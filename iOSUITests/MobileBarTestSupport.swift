@@ -50,12 +50,12 @@ extension XCUIApplication {
 
     var firstPhoto: XCUIElement { photos.firstMatch }
 
-    /// Opens Recently Deleted from the visible Collections list, which may need scrolling first.
+    /// Opens Recently Deleted from the visible Collections screen, which may need scrolling first.
     func openRecentlyDeleted() {
         openCollectionsRow(buttons["Recently Deleted"].firstMatch)
     }
 
-    /// Opens a row of the Collections list, which may need scrolling first, with `tapOnScreen(_:)`.
+    /// Opens a button of Collections, which may need scrolling first, with `tapOnScreen(_:)`.
     func openCollectionsRow(
         _ row: XCUIElement, in title: String = "Collections", file: StaticString = #filePath, line: UInt = #line
     ) {
@@ -68,9 +68,9 @@ extension XCUIApplication {
     func scrollIntoView(_ row: XCUIElement, below header: XCUIElement? = nil) {
         for attempt in 0..<6 {
             if !row.exists {
-                // Once the first cells of Collections appear, a row below the fold needs a swipe.
+                // Once the first buttons of Collections appear, one below the fold needs a swipe.
                 // Keep the wait during navigation, after a swipe and on other screens.
-                let ready = attempt == 0 && header?.exists == true && collectionViews.cells.firstMatch.exists
+                let ready = attempt == 0 && header?.exists == true && scrollViews.buttons.firstMatch.exists
                 if ready || !row.waitForExistence(timeout: 3) {
                     swipeUp()
                     continue
@@ -78,7 +78,13 @@ extension XCUIApplication {
             }
             let frame = row.frame
             if liesOnScreenClearOfBars(frame) { break }
-            if frame.midY > windows.firstMatch.frame.midY { swipeUp() } else { swipeDown() }
+            // On a short screen, fast swipes can jump over the row and back.
+            let velocity: XCUIGestureVelocity = attempt < 2 ? .default : .slow
+            if frame.midY > windows.firstMatch.frame.midY {
+                swipeUp(velocity: velocity)
+            } else {
+                swipeDown(velocity: velocity)
+            }
         }
     }
 

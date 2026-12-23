@@ -1,6 +1,6 @@
 import XCTest
 
-/// The way from Collections to an album that the section does not show.
+/// The ways from Collections to an album, a shared album and a smart collection.
 final class MobileCollectionsUITests: XCTestCase {
     func testSeeAllShowsEveryAlbumAndACoverOpensItsAlbum() {
         continueAfterFailure = false
@@ -21,6 +21,30 @@ final class MobileCollectionsUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Trip 8"].waitForHostedExistence(), "a cover opens only its own album")
     }
 
+    func testEverySharedAlbumIsReachableAndALongPressLeavesOne() throws {
+        continueAfterFailure = false
+        let app = UITestApplication.launchEnglishFixture(["-EncryptedMemoriesManyAlbumsFixture"])
+        defer { app.terminate() }
+        let collections = app.tab(titled: "Collections")
+        XCTAssertTrue(collections.waitForHostedExistence())
+        collections.tap()
+        app.openCollectionsRow(app.buttons["collections.seeAllSharedAlbums"], in: "Collections")
+        XCTAssertTrue(app.navigationBars["Shared with Me"].waitForHostedExistence())
+
+        let album = app.buttons["collections.sharedAlbum.2"]
+        XCTAssertTrue(album.waitForHostedExistence())
+        app.pressOnScreen(album, forDuration: 1)
+        let leave = app.buttons["Leave Album"].firstMatch
+        XCTAssertTrue(leave.waitForHostedExistence())
+        leave.tap()
+        XCTAssertTrue(app.staticTexts["Leave shared album?"].waitForHostedExistence())
+        try app.tapDialogButton("Leave Album")
+        XCTAssertTrue(album.waitForHostedDisappearance())
+
+        app.openCollectionsRow(app.buttons["collections.sharedAlbum.19"], in: "Shared with Me")
+        XCTAssertTrue(app.navigationBars["Family 19"].waitForHostedExistence())
+    }
+
     func testASmartCollectionShowsItsPhotosAndSaysWhenThereAreNone() {
         continueAfterFailure = false
         let app = UITestApplication.launchEnglishFixture(["-EncryptedMemoriesSmartCollectionsFixture"])
@@ -33,7 +57,7 @@ final class MobileCollectionsUITests: XCTestCase {
         XCTAssertTrue(app.firstPhoto.waitForHostedExistence())
         XCTAssertEqual(app.photos.count, 3, "only the photos of the collection")
 
-        app.navigationBars["Cats & Dogs"].buttons.firstMatch.tap()
+        app.backButton(to: "Collections").tap()
         app.openCollectionsRow(app.buttons["smartcollections.documents"], in: "Collections")
         XCTAssertTrue(app.staticTexts["library.empty.title"].waitForHostedExistence())
     }

@@ -50,6 +50,8 @@ public enum PhotoFilter: Equatable, Hashable, Sendable {
     case tag(PhotoTag)
     /// Every album of the account - no timeline load; the screen shows the covers instead.
     case albums
+    /// Every album that others share with the account - no timeline load, like `albums`.
+    case sharedAlbums
     case album(id: String, title: String)
     /// A read-only album shared with the account. Lossless volume + node identity because the album lives on
     /// another user's volume; contents come from the SDK, never from the owned-volume HTTP album route.
@@ -77,7 +79,7 @@ public enum PhotoFilter: Equatable, Hashable, Sendable {
     /// Whether selecting this route should load timeline sections into the Metal grid.
     public var hasTimeline: Bool {
         switch self {
-        case .albums, .map, .duplicates: false
+        case .albums, .sharedAlbums, .map, .duplicates: false
         default: true
         }
     }
@@ -104,6 +106,7 @@ public extension PhotoFilter {
         case .all: L10n.string("collections.all_photos")
         case .tag(let tag): tag.title
         case .albums: L10n.string("collections.section_albums")
+        case .sharedAlbums: L10n.string("collections.section_shared_with_me")
         case .album(_, let title), .sharedAlbum(_, _, let title): title
         case .smartCollection(let id): id.title
         case .trash: L10n.string("collections.trash")
@@ -116,7 +119,7 @@ public extension PhotoFilter {
         switch self {
         case .all: "photo.on.rectangle.angled"
         case .tag(let tag): tag.systemImage
-        case .albums, .album, .sharedAlbum: "rectangle.stack"
+        case .albums, .sharedAlbums, .album, .sharedAlbum: "rectangle.stack"
         case .smartCollection(let id): id.systemImage
         case .trash: "trash"
         case .map: "map"
@@ -124,9 +127,11 @@ public extension PhotoFilter {
         }
     }
 
-    /// Names the row of the route in Collections for UI tests; empty for a route that none opens.
+    /// Names the entry of the route in Collections for UI tests; empty for a route that none opens.
     var entryIdentifier: String {
         switch self {
+        case .albums: "collections.seeAllAlbums"
+        case .sharedAlbums: "collections.seeAllSharedAlbums"
         case .duplicates: "duplicates.entry"
         case .smartCollection(let id): "smartcollections.\(id.rawValue)"
         default: ""
@@ -147,7 +152,7 @@ public extension PhotoFilter {
                 description: L10n.string("empty.filter_description"),
                 systemImage: systemImage
             )
-        case .albums, .album, .sharedAlbum:
+        case .albums, .sharedAlbums, .album, .sharedAlbum:
             PhotoFilterEmptyStateCopy(
                 title: L10n.string("empty.album_title"),
                 description: L10n.string("empty.album_description"),

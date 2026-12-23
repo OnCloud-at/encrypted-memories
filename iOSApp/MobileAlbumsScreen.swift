@@ -10,7 +10,7 @@ import SwiftUI
 import TimelineCore
 import UploadCore
 
-/// Renders the shared `CollectionsCatalog`. Each row opens its `PhotoFilter` route.
+/// Renders the shared `CollectionsCatalog`. Each button opens its `PhotoFilter` route.
 ///
 /// Album actions route through the shared AlbumCore facade; this screen owns only native navigation and chrome.
 struct MobileCollectionsScreen: View {
@@ -25,7 +25,6 @@ struct MobileCollectionsScreen: View {
     @Binding var path: [PhotoFilter]
     @State private var albumGrid = AlbumCoverGrid(width: 0)
     @State private var showCreateAlbum = false
-    @State private var pendingSharedAlbumLeave: SharedAlbumSummary?
 
     private struct AlbumsReloadKey: Equatable {
         var backendReady: Bool
@@ -42,23 +41,30 @@ struct MobileCollectionsScreen: View {
     }
 
     var body: some View {
+        let catalog = catalog
         NavigationStack(path: $path) {
-            List {
-                ForEach(catalog.sections, id: \.self) { section in
-                    Section {
-                        switch section {
-                        case .albums: albumsSection
-                        case .sharedWithMe: sharedAlbumsSection
-                        case .top, .smartCollections, .mediaTypes, .utilities:
-                            if section == .smartCollections, catalog.offersSmartSearch { smartSearchRow }
-                            ForEach(catalog.routes(in: section), id: \.self, content: routeRow)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    ForEach(catalog.sections, id: \.self) { section in
+                        VStack(alignment: .leading, spacing: 10) {
+                            if let title = section.title { header(title, of: section) }
+                            switch section {
+                            case .albums: albumsSection
+                            case .sharedWithMe: sharedAlbumsSection
+                            case .top, .smartCollections, .mediaTypes, .utilities:
+                                if section == .smartCollections, catalog.offersSmartSearch {
+                                    smartSearchButton
+                                } else {
+                                    routeButtons(in: section, of: catalog)
+                                }
+                            }
                         }
-                    } header: {
-                        if let title = section.title { header(title, of: section) }
                     }
                 }
+                .scenePadding(.horizontal)
+                .padding(.vertical)
             }
-            .listStyle(.insetGrouped)
+            .background(ProtonColor.groupedBackground)
             .measuresAlbumCovers($albumGrid)
             .navigationDestination(for: PhotoFilter.self, destination: destination)
             .mobileNavigationTitle(String(localized: "tab.collections"))
@@ -83,47 +89,20 @@ struct MobileCollectionsScreen: View {
                 await loadAlbums()
             }
             .refreshable { await loadAlbums() }
-            // Without an album, this list offers what is left to do; the page with all albums has nothing.
+            // Without an album, this screen offers what is left to do; the page with all albums has nothing.
             .onChange(of: model.albumActions?.albums.isEmpty == true) { _, isEmpty in
                 if isEmpty { path.removeAll { $0 == .albums } }
+            }
+            .onChange(of: model.albumActions?.sharedAlbums.isEmpty == true) { _, isEmpty in
+                if isEmpty { path.removeAll { $0 == .sharedAlbums } }
             }
             .onChange(of: model.smartSearch?.snapshot.isOff == true) { _, isOff in
                 if isOff { path.removeAll { $0.smartCollection != nil } }
             }
-            .confirmationDialog(
-                L10n.string("albums.leave_shared_title"),
-                isPresented: Binding(
-                    get: { pendingSharedAlbumLeave != nil },
-                    set: { if !$0 { pendingSharedAlbumLeave = nil } }
-                ),
-                titleVisibility: .visible
-            ) {
-                Button(L10n.string("albums.leave_shared_action"), role: .destructive) {
-                    guard let album = pendingSharedAlbumLeave else { return }
-                    Task {
-                        _ = await model.albumActions?.leaveSharedAlbum(album)
-                        pendingSharedAlbumLeave = nil
-                    }
-                }
-                Button(L10n.string("action.cancel"), role: .cancel) {
-                    pendingSharedAlbumLeave = nil
-                }
-            } message: {
-                Text(L10n.string("albums.leave_shared_message"))
-            }
-            .alert(
-                model.albumActions?.actionFailure?.title ?? "",
-                isPresented: Binding(
-                    get: { model.albumActions?.actionFailure != nil },
-                    set: { if !$0 { model.albumActions?.clearActionFailure() } }
-                )
-            ) {
-                Button(L10n.string("action.ok"), role: .cancel) {
-                    model.albumActions?.clearActionFailure()
-                }
-            } message: {
-                Text(model.albumActions?.actionFailure?.message ?? "")
-            }
+            // A page with all albums shows the failures itself.
+            .albumActionFailureAlert(
+                path.contains(.albums) || path.contains(.sharedAlbums) ? nil : model.albumActions
+            )
             .sheet(isPresented: $showCreateAlbum) {
                 if let coordinator = model.albumActions {
                     AlbumCreationSheet(
@@ -138,30 +117,39 @@ struct MobileCollectionsScreen: View {
         }
     }
 
-    private var smartSearchRow: some View {
-        Button {
-            sceneContext.settingsPath = [.smartSearch]
-            sceneContext.settingsPresented = true
-        } label: {
-            MobileCollectionRow(
-                systemImage: "sparkle.magnifyingglass", title: L10n.string("smartcollections.smart_search_off"),
-                titleColor: ProtonColor.primary)
+    private var smartSearchButton: some View {
+        MobileCollectionsGrid(grid: albumGrid, columns: 1) {
+            MobileCollectionButton(
+                title: L10n.string("smartcollections.smart_search_off"), systemImage: "sparkle.magnifyingglass",
+                isAction: true
+            ) {
+                sceneContext.settingsPath = [.smartSearch]
+                sceneContext.settingsPresented = true
+            }
+            .accessibilityIdentifier("smartcollections.turnOn")
         }
-        .accessibilityIdentifier("smartcollections.turnOn")
     }
 
-    private func routeRow(_ route: PhotoFilter) -> some View {
-        NavigationLink(value: route) {
-            MobileCollectionRow(systemImage: route.systemImage, title: route.title)
+    private func routeButtons(in section: CollectionsSection, of catalog: CollectionsCatalog) -> some View {
+        MobileCollectionsGrid(grid: albumGrid, columns: albumGrid.buttonColumns(at: dynamicTypeSize)) {
+            ForEach(catalog.routes(in: section), id: \.self) { route in
+                MobileCollectionButton(
+                    title: route.title, systemImage: route.systemImage, count: catalog.badge(for: route)
+                ) { open(route) }
+                .accessibilityIdentifier(route.entryIdentifier)
+            }
         }
-        .badge(route == .duplicates ? model.duplicates?.knownDuplicateCount ?? 0 : 0)
-        .accessibilityIdentifier(route.entryIdentifier)
+    }
+
+    /// One tap opens one screen, also when a second tap arrives before it covers the button.
+    private func open(_ route: PhotoFilter) {
+        if path.last != route { path.append(route) }
     }
 
     @ViewBuilder private func destination(_ route: PhotoFilter) -> some View {
         switch route {
-        case .albums:
-            MobileAlbumOverviewScreen { path.append($0) }
+        case .albums, .sharedAlbums:
+            MobileAlbumOverviewScreen(route: route, open: open)
         case .duplicates:
             if let duplicates = model.duplicates {
                 MobileDuplicatesScreen(model: duplicates, feed: model.thumbnailFeed)
@@ -171,7 +159,17 @@ struct MobileCollectionsScreen: View {
         }
     }
 
-    /// The Albums header leads to every album when the section does not show all of them.
+    /// The page with every album, while the section does not show all of them.
+    private func page(behind section: CollectionsSection) -> PhotoFilter? {
+        guard let coordinator = model.albumActions else { return nil }
+        return switch section {
+        case .albums where coordinator.albums.count > albumGrid.coversInCollections: .albums
+        case .sharedWithMe where coordinator.sharedAlbums.count > albumGrid.buttonsInCollections(at: dynamicTypeSize):
+            .sharedAlbums
+        default: nil
+        }
+    }
+
     private func header(_ title: String, of section: CollectionsSection) -> some View {
         // Large text needs the whole width for each of the two.
         let layout =
@@ -179,18 +177,20 @@ struct MobileCollectionsScreen: View {
             ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
         return layout {
             Text(title)
-            if section == .albums, let albums = model.albumActions?.albums,
-                albums.count > albumGrid.coversInCollections
-            {
+                .font(.headline)
+                .foregroundStyle(ProtonColor.textWeak)
+                .accessibilityAddTraits(.isHeader)
+            if let page = page(behind: section) {
                 if !dynamicTypeSize.isAccessibilitySize { Spacer() }
-                Button(L10n.string("collections.see_all_albums")) { path.append(.albums) }
+                Button(L10n.string("collections.see_all_albums")) { open(page) }
                     .font(.subheadline)
                     // A full touch target without a taller header.
                     .padding(.vertical, 12).contentShape(.rect).padding(.vertical, -12)
                     .accessibilityLabel("\(L10n.string("collections.see_all_albums")), \(title)")
-                    .accessibilityIdentifier("collections.seeAllAlbums")
+                    .accessibilityIdentifier(page.entryIdentifier)
             }
         }
+        .padding(.horizontal, 4)
     }
 
     @ViewBuilder private var albumsSection: some View {
@@ -200,34 +200,26 @@ struct MobileCollectionsScreen: View {
                 MobileAlbumCovers(
                     albums: (0..<albumGrid.coversInCollections).map {
                         AlbumSummary(id: "loading-\($0)", title: "Album", photoCount: 0, coverPhotoID: nil)
-                    }, columns: albumGrid.columns
+                    }, grid: albumGrid
                 ) { _ in }
                 .redacted(reason: .placeholder)
                 .disabled(true)
-                .padding(.vertical, 4)
+                .collectionsCard()
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(L10n.string("albums.loading"))
             } else if let message = coordinator.loadErrorMessage, coordinator.albums.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(message).foregroundStyle(ProtonColor.textNorm)
-                    if coordinator.loadFailure?.canRetry == true {
-                        RetryButton(.compact) { Task { await loadAlbums() } }
-                    }
-                }
+                loadFailure(message, canRetry: coordinator.loadFailure?.canRetry == true, retry: loadAlbums)
             } else if coordinator.albums.isEmpty {
-                Button {
-                    showCreateAlbum = true
-                } label: {
-                    MobileCollectionRow(
-                        systemImage: "plus", title: L10n.string("albums.create_title"), titleColor: ProtonColor.primary)
+                MobileCollectionsGrid(grid: albumGrid, columns: 1) {
+                    MobileCollectionButton(
+                        title: L10n.string("albums.create_title"), systemImage: "plus", isAction: true
+                    ) { showCreateAlbum = true }
                 }
             } else {
                 MobileAlbumCovers(
-                    albums: Array(coordinator.albums.prefix(albumGrid.coversInCollections)), columns: albumGrid.columns
-                ) {
-                    path.append($0)
-                }
-                .padding(.vertical, 4)
+                    albums: Array(coordinator.albums.prefix(albumGrid.coversInCollections)), grid: albumGrid, open: open
+                )
+                .collectionsCard()
             }
         }
     }
@@ -240,35 +232,31 @@ struct MobileCollectionsScreen: View {
                     Text(L10n.string("collections.loading_shared_albums"))
                         .foregroundStyle(ProtonColor.textWeak)
                 }
+                .collectionsCard()
             } else if let message = coordinator.sharedLoadErrorMessage, coordinator.sharedAlbums.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(message).foregroundStyle(ProtonColor.textNorm)
-                    if coordinator.sharedLoadFailure?.canRetry == true {
-                        RetryButton(.compact) { Task { await coordinator.refreshSharedAlbums() } }
-                    }
-                }
+                loadFailure(
+                    message, canRetry: coordinator.sharedLoadFailure?.canRetry == true,
+                    retry: coordinator.refreshSharedAlbums)
             } else {
-                ForEach(coordinator.sharedAlbums) { album in
-                    NavigationLink(
-                        value: PhotoFilter.sharedAlbum(
-                            volumeID: album.node.volumeID, nodeID: album.node.nodeID, title: album.title)
-                    ) {
-                        MobileSharedAlbumRow(album: album, presentation: coordinator.presentation(for: album))
-                    }
-                    .swipeActions {
-                        if coordinator.canLeaveSharedAlbum {
-                            Button(role: .destructive) {
-                                pendingSharedAlbumLeave = album
-                            } label: {
-                                Label(
-                                    L10n.string("albums.leave_shared_action"),
-                                    systemImage: "rectangle.portrait.and.arrow.right"
-                                )
-                            }
-                        }
-                    }
-                }
+                MobileSharedAlbumButtons(
+                    coordinator: coordinator,
+                    albums: Array(
+                        coordinator.sharedAlbums.prefix(albumGrid.buttonsInCollections(at: dynamicTypeSize))),
+                    grid: albumGrid, open: open
+                )
             }
+        }
+    }
+
+    private func loadFailure(
+        _ message: String, canRetry: Bool, retry: @escaping () async -> Void
+    ) -> some View {
+        MobileCollectionsGrid(grid: albumGrid, columns: 1) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(message).foregroundStyle(ProtonColor.textNorm)
+                if canRetry { RetryButton(.compact) { Task { await retry() } } }
+            }
+            .collectionsCard()
         }
     }
 
@@ -280,61 +268,141 @@ struct MobileCollectionsScreen: View {
     }
 }
 
-private struct MobileSharedAlbumRow: View {
+/// One button for each album that others share with the account. A long press tells who shares it and offers to leave it.
+struct MobileSharedAlbumButtons: View {
     @Environment(MobileLibraryModel.self) private var model
-    let album: SharedAlbumSummary
-    let presentation: SharedAlbumPresentation
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let coordinator: AlbumActionCoordinator
+    let albums: [SharedAlbumSummary]
+    let grid: AlbumCoverGrid
+    let open: (PhotoFilter) -> Void
+    @State private var pendingLeave: SharedAlbumSummary?
 
     var body: some View {
-        HStack(spacing: 12) {
-            AlbumCover(
-                uid: album.coverPhotoUID, fallbackSystemImage: "person.2.crop.square.stack.fill",
-                tint: ProtonColor.primary, cornerRadius: 10, feed: model.thumbnailFeed?.feedCore,
-                revision: model.sourceAnalysisRevision
-            )
-            .frame(width: 44, height: 44)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(album.title)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(ProtonColor.textNorm)
-                Text(presentation.detailLine)
-                    .font(.caption)
-                    .foregroundStyle(ProtonColor.textWeak)
-                    .lineLimit(1)
-                if let invitation = presentation.invitationDetail {
-                    Text(invitation)
-                        .font(.caption)
-                        .foregroundStyle(ProtonColor.textWeak)
-                        .lineLimit(1)
+        MobileCollectionsGrid(grid: grid, columns: grid.buttonColumns(at: dynamicTypeSize)) {
+            ForEach(albums) { album in
+                let presentation = coordinator.presentation(for: album)
+                Button {
+                    open(.sharedAlbum(volumeID: album.node.volumeID, nodeID: album.node.nodeID, title: album.title))
+                } label: {
+                    MobileCollectionButtonLabel(
+                        title: album.title, subtitle: album.owner?.isEmpty == false ? album.owner : nil
+                    ) {
+                        AlbumCover(
+                            uid: album.coverPhotoUID, fallbackSystemImage: "person.2.crop.square.stack.fill",
+                            tint: ProtonColor.primary, cornerRadius: 7, feed: model.thumbnailFeed?.feedCore,
+                            revision: model.sourceAnalysisRevision
+                        )
+                        .frame(width: 30, height: 30)
+                    }
                 }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    // The button cuts a long title.
+                    Section(album.title) {
+                        Text(presentation.detailLine)
+                        if let invitation = presentation.invitationDetail { Text(invitation) }
+                    }
+                    if coordinator.canLeaveSharedAlbum {
+                        Button(role: .destructive) {
+                            pendingLeave = album
+                        } label: {
+                            Label(
+                                L10n.string("albums.leave_shared_action"),
+                                systemImage: "rectangle.portrait.and.arrow.right")
+                        }
+                    }
+                }
+                .accessibilityLabel(presentation.accessibilityLabel)
+                .accessibilityHint(presentation.accessibilityHint ?? "")
+                .accessibilityActions {
+                    if coordinator.canLeaveSharedAlbum {
+                        Button(L10n.string("albums.leave_shared_action")) { pendingLeave = album }
+                    }
+                }
+                .accessibilityIdentifier("collections.sharedAlbum.\(album.node.nodeID)")
             }
-            Spacer()
         }
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(presentation.accessibilityLabel)
-        .accessibilityHint(presentation.accessibilityHint ?? "")
+        .confirmationDialog(
+            L10n.string("albums.leave_shared_title"),
+            isPresented: Binding(get: { pendingLeave != nil }, set: { if !$0 { pendingLeave = nil } }),
+            titleVisibility: .visible, presenting: pendingLeave
+        ) { album in
+            Button(L10n.string("albums.leave_shared_action"), role: .destructive) {
+                Task { _ = await coordinator.leaveSharedAlbum(album) }
+            }
+            Button(L10n.string("action.cancel"), role: .cancel) {}
+        } message: { _ in
+            Text(L10n.string("albums.leave_shared_message"))
+        }
     }
 }
 
-private struct MobileCollectionRow: View {
-    let systemImage: String
+/// A place to open in Collections, or with `isAction` something to do there.
+private struct MobileCollectionButton: View {
     let title: String
-    var titleColor = ProtonColor.textNorm
+    let systemImage: String
+    var count = 0
+    var isAction = false
+    let action: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: systemImage)
-                .font(.title3)
-                // The symbol stays inside its tile; the text beside it grows on.
-                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-                .foregroundStyle(ProtonColor.primary)
-                .frame(width: 44, height: 44)
-                .background(ProtonColor.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-            Text(title)
-                .font(.body.weight(.medium))
-                .foregroundStyle(titleColor)
+        Button(action: action) {
+            MobileCollectionButtonLabel(title: title, count: count, titleColor: isAction ? ProtonColor.primary : nil) {
+                Image(systemName: systemImage)
+                    .font(.body)
+                    // The symbol keeps its place; the text beside it grows on.
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                    .foregroundStyle(ProtonColor.primary)
+                    .frame(width: 24)
+            }
         }
-        .padding(.vertical, 4)
+        .buttonStyle(.plain)
+    }
+}
+
+private struct MobileCollectionButtonLabel<Icon: View>: View {
+    let title: String
+    var subtitle: String?
+    var count = 0
+    var titleColor: Color?
+    @ViewBuilder let icon: Icon
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        HStack(spacing: 8) {
+            icon
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(titleColor ?? ProtonColor.textNorm)
+                    // One long word gets smaller before it breaks; several words use more lines. With a second line
+                    // of text, only the largest sizes do.
+                    .lineLimit((subtitle == nil ? title.contains(" ") : dynamicTypeSize.isAccessibilitySize) ? nil : 1)
+                    .minimumScaleFactor(subtitle == nil ? 0.7 : 1)
+                if let subtitle {
+                    Text(subtitle).font(.caption).foregroundStyle(ProtonColor.textWeak)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if count > 0 {
+                Text(count, format: .number).font(.callout).monospacedDigit().foregroundStyle(ProtonColor.textWeak)
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .padding(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 8))
+        .frame(minHeight: 50)
+        .background(ProtonColor.groupedCard, in: .rect(cornerRadius: 16))
+        .contentShape(.rect(cornerRadius: 16))
+    }
+}
+
+private extension View {
+    /// The card of a section whose content brings none.
+    func collectionsCard() -> some View {
+        padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(ProtonColor.groupedCard, in: .rect(cornerRadius: 26))
     }
 }
