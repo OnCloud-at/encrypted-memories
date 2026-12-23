@@ -467,7 +467,7 @@ import Testing
         case noSavedLibrary, savedItemsRepeated, pendingUploads, unmaterializedEvidence, trashWait, restoreHere
         case deleteOfFolder, deleteOfUnknownLink, deleteOfFolderAsPublished
         case continuityRecovery, refreshPage, noPage, earlyLastPage, lastPageHasMore, otherCursor, manyPages
-        case manyEvents, metadataUpdateEvent, unknownEventKind, deleteInOtherShare, updateInOtherShare
+        case manyEvents, unknownEventKind, deleteInOtherShare, updateInOtherShare
         case updateWithoutShare, folderEvent, draftOfSavedPhoto, draftAfterActiveEvent, unknownEventState
         case touchedLinkNotReturned, detailsWithoutType, detailsNotAFile, detailsWithoutState, detailsDraftOfSaved
         case detailsUnknownState, savedPhotoBecameRelated, touchedRoleUnknown, mainNotReturned, mainIsRelated
@@ -488,7 +488,7 @@ import Testing
             case .otherCursor: .cursorMismatch
             case .manyPages: .tooManyPages
             case .manyEvents: .tooManyEvents
-            case .metadataUpdateEvent, .unknownEventKind: .unhandledEventKind
+            case .unknownEventKind: .unhandledEventKind
             case .deleteInOtherShare, .updateInOtherShare, .updateWithoutShare: .foreignOrMissingShare
             case .folderEvent, .detailsNotAFile, .deleteOfFolder: .notAFile
             case .deleteOfUnknownLink, .deleteOfFolderAsPublished: .deleteOfUnknownLink
@@ -537,7 +537,7 @@ import Testing
         case .savedItemsRepeated: inputs.saved = saved + [saved[0]]
         case .pendingUploads: inputs.conditions.hasPendingLocalUploads = true
         case .unmaterializedEvidence: inputs.conditions.hasUnmaterializedLocalEvidence = true
-        case .trashWait: inputs.conditions.hasPhotosAwaitingLibrary = true
+        case .trashWait: inputs.conditions.photosAwaitingLibrary = [PhotoUID(volumeID: volume, nodeID: "a")]
         case .restoreHere: inputs.conditions.hasRestoredPhotos = true
         case .continuityRecovery: inputs.conditions.continuityRecoveryRequired = true
         case .refreshPage:
@@ -554,7 +554,6 @@ import Testing
         case .otherCursor: inputs.cursor = "event-10"
         case .manyPages: inputs.pages = pages([event(2, "a")], count: TimelineEventDelta.maximumPages + 1)
         case .manyEvents: feed(Array(repeating: event(2, "a"), count: TimelineEventDelta.maximumEvents + 1))
-        case .metadataUpdateEvent: feed([event(3, "a")])
         case .unknownEventKind: feed([event(99, "a")])
         case .deleteInOtherShare: feed([event(0, "a", share: "album", state: nil, linkType: nil)])
         case .updateInOtherShare: feed([event(2, "a", share: "album")])

@@ -129,6 +129,8 @@ public actor LibraryChangeMonitor {
     private var nextTaskID: UInt64 = 0
     private var desiredLifecycle: DesiredLifecycle = .stopped(resetBaseline: false)
     private var lastToken: String?
+    /// When the last probe started, or when the load that seeded the baseline was handed over.
+    private var lastProbeAt: ContinuousClock.Instant?
     /// The token whose refresh succeeded on a route that could not confirm it. It is not refreshed again.
     private var deferredToken: String?
     /// Counts host resumes, so a resume during a refresh keeps that refresh's token pending.
@@ -179,24 +181,27 @@ public actor LibraryChangeMonitor {
         }
         // A startup seed fills only an unknown baseline. Reappearing views must not overwrite a newer token the
         // same monitor already observed while the app was running.
-        if lastToken == nil, let initialToken = request.initialToken { lastToken = initialToken }
+        if lastToken == nil, let initialToken = request.initialToken {
+            lastToken = initialToken
+            lastProbeAt = clock.now()
+        }
         // Inactive startup still installs the published snapshot's seed. Foreground reuses it.
         guard request.isActive else {
             desiredLifecycle = .stopped(resetBaseline: false)
             return
         }
-        let delayFirstProbe = lastToken != nil
+        // A validated/full load just observed a seeded revision. Polling it again immediately adds an API call to the
+        // launch critical path without increasing correctness. A monitor that starts again later, for example when the
+        // app returns to the foreground, probes at once when the interval has passed since its last probe.
+        let firstProbeAt = lastToken == nil ? nil : lastProbeAt.map { $0 + request.policy.interval }
         nextTaskID &+= 1
         let taskID = nextTaskID
         activeTaskID = taskID
         desiredLifecycle = .active
         task = Task {
-            // A validated/full load just observed this revision. Polling it again immediately adds an API call
-            // to the launch critical path without increasing correctness; the seeded baseline still detects
-            // every later mutation on the normal foreground cadence.
-            if delayFirstProbe {
+            if let firstProbeAt {
                 do {
-                    try await clock.sleep(request.policy.interval)
+                    try await clock.sleep(max(.zero, firstProbeAt - clock.now()))
                 } catch {
                     return
                 }
@@ -214,6 +219,7 @@ public actor LibraryChangeMonitor {
             }
             while !Task.isCancelled {
                 do {
+                    lastProbeAt = clock.now()
                     let token = try await request.provider.libraryChangeToken()
                     try Task.checkCancellation()
                     if let lastToken, token != lastToken {
