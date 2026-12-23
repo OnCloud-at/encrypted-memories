@@ -61,8 +61,10 @@ public final class AlbumActionCoordinator {
     /// The album list shows its loading row while it has no albums and the first load runs, or a retry runs after a
     /// failed load. A reload of an empty list that loaded fine keeps showing the empty list instead of flickering.
     public var showsAlbumLoadingPlaceholder: Bool {
-        albums.isEmpty && (!hasCompletedInitialAlbumLoad || (isLoading && lastAlbumLoadFailed))
+        albums.isEmpty && (!hasCompletedInitialAlbumLoad || isRetryingAlbumLoad)
     }
+    /// A load runs again after a failed one, also while earlier albums stay in the list.
+    public var isRetryingAlbumLoad: Bool { isLoading && lastAlbumLoadFailed }
     public var showsSharedAlbumLoadingPlaceholder: Bool {
         canListSharedWithMe && sharedAlbums.isEmpty
             && (!hasCompletedInitialSharedAlbumLoad || (isLoadingShared && lastSharedAlbumLoadFailed))

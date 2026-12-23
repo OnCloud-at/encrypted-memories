@@ -10,7 +10,7 @@ final class MobileCollectionsUITests: XCTestCase {
         XCTAssertTrue(collections.waitForHostedExistence())
         collections.tap()
         // The fixture album and eight trips: more covers than Collections shows at any width.
-        let lastAlbum = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Trip 8'")).firstMatch
+        let lastAlbum = app.buttons["collections.album.fixture-covered-album-8"]
         let seeAll = app.buttons["collections.seeAllAlbums"]
         XCTAssertTrue(seeAll.waitForHostedExistence())
         XCTAssertFalse(lastAlbum.exists)

@@ -21,18 +21,19 @@ public enum CollectionsSection: CaseIterable, Hashable, Sendable {
 public struct CollectionsCatalog: Equatable, Sendable {
     private let showsAlbums: Bool
     private let showsSharedAlbums: Bool
-    private let canMergeDuplicates: Bool
+    /// The number of known duplicates; nil while the account cannot merge them, and then the route is absent.
+    private let duplicateCount: Int?
     private let showsLibrary: Bool
     private let showsMap: Bool
 
     /// A host without tabs passes `showsLibrary`, and `showsMap` while the map is on, so that both have a place here.
     public init(
-        showsAlbums: Bool, showsSharedAlbums: Bool, canMergeDuplicates: Bool, showsLibrary: Bool = false,
+        showsAlbums: Bool, showsSharedAlbums: Bool, duplicateCount: Int?, showsLibrary: Bool = false,
         showsMap: Bool = false
     ) {
         self.showsAlbums = showsAlbums
         self.showsSharedAlbums = showsSharedAlbums
-        self.canMergeDuplicates = canMergeDuplicates
+        self.duplicateCount = duplicateCount
         self.showsLibrary = showsLibrary
         self.showsMap = showsMap
     }
@@ -53,7 +54,12 @@ public struct CollectionsCatalog: Equatable, Sendable {
         case .top: (showsLibrary ? [.all] : []) + [.tag(.favorites)] + (showsMap ? [.map] : [])
         case .albums, .sharedWithMe: []
         case .mediaTypes: PhotoTag.allCases.filter { $0 != .favorites }.map(PhotoFilter.tag)
-        case .utilities: canMergeDuplicates ? [.duplicates, .trash] : [.trash]
+        case .utilities: duplicateCount == nil ? [.trash] : [.duplicates, .trash]
         }
+    }
+
+    /// The number next to a route; 0 shows none.
+    public func badge(for route: PhotoFilter) -> Int {
+        route == .duplicates ? duplicateCount ?? 0 : 0
     }
 }

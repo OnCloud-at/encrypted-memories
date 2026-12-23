@@ -33,7 +33,7 @@ struct MobileCollectionsScreen: View {
         CollectionsCatalog(
             showsAlbums: model.albumActions?.showsAlbumsSection == true,
             showsSharedAlbums: model.albumActions?.showsSharedAlbumsSection == true,
-            canMergeDuplicates: model.duplicates != nil)
+            duplicateCount: model.duplicates.map { $0.knownDuplicateCount ?? 0 })
     }
 
     var body: some View {
@@ -53,11 +53,7 @@ struct MobileCollectionsScreen: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .onGeometryChange(for: AlbumCoverGrid.self) {
-                AlbumCoverGrid(width: $0.size.width)
-            } action: {
-                albumGrid = $0
-            }
+            .measuresAlbumCovers($albumGrid)
             .navigationDestination(for: PhotoFilter.self, destination: destination)
             .mobileNavigationTitle(String(localized: "tab.collections"))
             .toolbar {
@@ -133,7 +129,7 @@ struct MobileCollectionsScreen: View {
         NavigationLink(value: route) {
             MobileCollectionRow(systemImage: route.systemImage, title: route.title)
         }
-        .badge(route == .duplicates ? model.duplicates?.knownDuplicateCount ?? 0 : 0)
+        .badge(catalog.badge(for: route))
         .accessibilityIdentifier(route == .duplicates ? "duplicates.entry" : "")
     }
 
@@ -170,7 +166,7 @@ struct MobileCollectionsScreen: View {
             if coordinator.showsAlbumLoadingPlaceholder {
                 HStack {
                     ProgressSpinner()
-                    Text("collections.loading_albums").foregroundStyle(ProtonColor.textWeak)
+                    Text(L10n.string("albums.loading")).foregroundStyle(ProtonColor.textWeak)
                 }
             } else if let message = coordinator.loadErrorMessage, coordinator.albums.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {

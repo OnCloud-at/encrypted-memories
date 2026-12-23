@@ -200,7 +200,7 @@ enum MobileTab: CaseIterable, Hashable, Identifiable {
         switch self {
         case .photos: L10n.string("library.title")
         case .collections: String(localized: "tab.collections")
-        case .map: String(localized: "tab.map")
+        case .map: PhotoFilter.map.title
         case .search: String(localized: "tab.search")
         }
     }

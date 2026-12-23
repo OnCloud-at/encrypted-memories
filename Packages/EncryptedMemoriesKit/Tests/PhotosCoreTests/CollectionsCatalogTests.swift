@@ -2,20 +2,18 @@ import PhotosCore
 import Testing
 
 struct CollectionsCatalogTests {
-    @Test func everyBuiltInRouteAppearsOnceInTheSharedOrder() {
-        var catalog = CollectionsCatalog(showsAlbums: true, showsSharedAlbums: true, canMergeDuplicates: true)
-        #expect(catalog.sections == [.top, .albums, .sharedWithMe, .mediaTypes, .utilities])
+    @Test func everyRouteAppearsOnceInTheSharedOrderAndASectionWithoutContentIsAbsent() {
+        var catalog = CollectionsCatalog(
+            showsAlbums: true, showsSharedAlbums: true, duplicateCount: 3, showsLibrary: true, showsMap: true)
+        #expect(catalog.sections == CollectionsSection.allCases)
         #expect(
-            catalog.sections.flatMap(catalog.routes) == PhotoTag.allCases.map(PhotoFilter.tag) + [.duplicates, .trash])
+            catalog.sections.flatMap(catalog.routes) == [.all, .tag(.favorites), .map]
+                + PhotoTag.allCases.filter { $0 != .favorites }.map(PhotoFilter.tag) + [.duplicates, .trash])
+        #expect(catalog.badge(for: .duplicates) == 3)
 
-        catalog = CollectionsCatalog(
-            showsAlbums: true, showsSharedAlbums: true, canMergeDuplicates: true, showsLibrary: true, showsMap: true)
-        #expect(catalog.routes(in: .top) == [.all, .tag(.favorites), .map])
-    }
-
-    @Test func aSectionWithoutContentIsAbsentAndTheListIsNeverEmpty() {
-        let catalog = CollectionsCatalog(showsAlbums: false, showsSharedAlbums: false, canMergeDuplicates: false)
+        catalog = CollectionsCatalog(showsAlbums: false, showsSharedAlbums: false, duplicateCount: nil)
         #expect(catalog.sections == [.top, .mediaTypes, .utilities])
+        #expect(catalog.routes(in: .top) == [.tag(.favorites)])
         #expect(catalog.routes(in: .utilities) == [.trash])
     }
 }

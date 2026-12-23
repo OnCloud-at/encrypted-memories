@@ -319,23 +319,6 @@
         }
       }
     },
-    "collections.loading_albums": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Alben werden geladen …"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Loading albums…"
-          }
-        }
-      }
-    },
     "loading.library_title": {
       "extractionState": "manual",
       "localizations": {
@@ -1048,23 +1031,6 @@
         }
       }
     },
-    "tab.albums": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Alben"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Albums"
-          }
-        }
-      }
-    },
     "tab.collections": {
       "extractionState": "manual",
       "localizations": {
@@ -1078,23 +1044,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Collections"
-          }
-        }
-      }
-    },
-    "tab.map": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karte"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Map"
           }
         }
       }

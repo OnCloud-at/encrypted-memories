@@ -15,8 +15,11 @@ public struct AlbumCover: View {
     private let revision: UInt64
     /// Counts the loads, so the view draws again after one.
     @State private var loads = 0
+    /// The longer side in pixels. A large cover asks for a sharper image than the grid keeps.
+    @State private var pixels = 0
+    @Environment(\.displayScale) private var displayScale
 
-    /// A new `revision` loads a cover again that the feed could not serve before.
+    /// A new `revision` loads a cover again that the feed refused before.
     public init(
         uid: PhotoUID?, fallbackSystemImage: String, tint: Color, cornerRadius: CGFloat, feed: ThumbnailFeedCore?,
         revision: UInt64
@@ -29,17 +32,18 @@ public struct AlbumCover: View {
         self.revision = revision
     }
 
-    /// `isMissing` starts a load again when memory pressure dropped the image. A load without a result leaves the key
-    /// as it is, so it does not repeat.
+    /// `needsLoad` starts a load again when memory pressure dropped the image.
     private struct LoadKey: Equatable {
         let uid: PhotoUID?
         let revision: UInt64
-        let isMissing: Bool
+        let needsLoad: Bool
     }
 
     public var body: some View {
         _ = loads
         let image = uid.flatMap { feed?.memoryDecoded(for: $0)?.image }
+        let needsLoad =
+            image == nil || uid.map { feed?.decodedNeedsSharperSource($0, forPixels: pixels) == true } == true
         return Rectangle()
             .fill(tint.opacity(0.12))
             .overlay {
@@ -50,8 +54,17 @@ public struct AlbumCover: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-            .task(id: LoadKey(uid: uid, revision: revision, isMissing: image == nil)) {
-                guard image == nil, let uid, await feed?.decoded(for: uid) != nil else { return }
+            .onGeometryChange(for: Int.self) { [displayScale] in
+                Int(max($0.size.width, $0.size.height) * displayScale)
+            } action: {
+                pixels = $0
+            }
+            .task(id: LoadKey(uid: uid, revision: revision, needsLoad: needsLoad)) {
+                guard needsLoad, let uid, let feed, await feed.visibleDecoded(for: uid) != nil else { return }
+                if feed.decodedNeedsSharperSource(uid, forPixels: pixels) {
+                    _ = await feed.warmDecoded(
+                        [ThumbnailRequest(uid: uid, pixelSize: pixels)], priority: .visibleNow, limit: 1)
+                }
                 loads &+= 1
             }
     }

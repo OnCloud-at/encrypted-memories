@@ -43,7 +43,7 @@ final class MobileDuplicatesUITests: XCTestCase {
             "the Collections entry lies in the window", file: #filePath, line: #line)
         collectionsEntry.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 
-        // The list creates rows lazily; Utilities follows the Library rows below the fold on a phone.
+        // The list creates rows lazily; Utilities is the last section, below the fold on a phone.
         app.openCollectionsRow(app.buttons["duplicates.entry"], in: collectionsTitle)
     }
 

@@ -7,18 +7,22 @@ import SwiftUI
 /// Every album of the account as covers. Collections opens it when it does not show all of them.
 struct MobileAlbumOverviewScreen: View {
     @Environment(MobileLibraryModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
     @State private var grid = AlbumCoverGrid(width: 0)
     let open: (PhotoFilter) -> Void
 
+    private var albums: [AlbumSummary] { model.albumActions?.albums ?? [] }
+
     var body: some View {
         ScrollView {
-            MobileAlbumCovers(albums: model.albumActions?.albums ?? [], columns: grid.columns, open: open)
-                .onGeometryChange(for: AlbumCoverGrid.self) {
-                    AlbumCoverGrid(width: $0.size.width)
-                } action: {
-                    grid = $0
-                }
+            MobileAlbumCovers(albums: albums, columns: grid.columns, open: open)
                 .padding()
+        }
+        .measuresAlbumCovers($grid)
+        .refreshable { await model.albumActions?.refresh() }
+        // Collections offers what an account without albums can do.
+        .onChange(of: albums.isEmpty) { _, isEmpty in
+            if isEmpty { dismiss() }
         }
         .background(ProtonColor.backgroundNorm)
         .mobileNavigationTitle(PhotoFilter.albums.title)
@@ -62,6 +66,7 @@ struct MobileAlbumCovers: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("collections.album.\(album.id)")
             }
         }
     }

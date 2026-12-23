@@ -31,7 +31,7 @@ struct SidebarView: View {
         CollectionsCatalog(
             showsAlbums: coordinator.showsAlbumsSection,
             showsSharedAlbums: coordinator.showsSharedAlbumsSection,
-            canMergeDuplicates: duplicates != nil,
+            duplicateCount: duplicates.map { $0.knownDuplicateCount ?? 0 },
             showsLibrary: true,
             showsMap: mapAndPlacesEnabled)
     }
@@ -85,7 +85,7 @@ struct SidebarView: View {
 
     private func routeRow(_ route: PhotoFilter) -> some View {
         Label(route.title, systemImage: route.systemImage)
-            .badge(route == .duplicates ? duplicates?.knownDuplicateCount ?? 0 : 0)
+            .badge(catalog.badge(for: route))
             .tag(route)
             .accessibilityIdentifier(route == .duplicates ? "duplicates.entry" : "")
     }
@@ -107,8 +107,8 @@ struct SidebarView: View {
     }
 
     @ViewBuilder private var albumRows: some View {
-        if coordinator.showsAlbumLoadingPlaceholder {
-            loadingRow(String(localized: "sidebar.albums_loading"))
+        if coordinator.showsAlbumLoadingPlaceholder || coordinator.isRetryingAlbumLoad {
+            loadingRow(L10n.string("albums.loading"))
         } else if let failure = coordinator.loadFailure {
             albumFailureRow(
                 failure, retryTitle: String(localized: "sidebar.albums_failed"), onRetry: onRetryAlbums)
