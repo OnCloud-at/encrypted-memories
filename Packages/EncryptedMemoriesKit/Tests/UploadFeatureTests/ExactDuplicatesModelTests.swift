@@ -199,7 +199,9 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let completed = model.rankingProgress?.completed ?? 0
         switch cancellation {
         case .screen: model.screenDisappeared()
-        case .stop: model.stopMergeAll()
+        case .stop:
+            model.stopMergeAll()
+            XCTAssertEqual(model.mergeProgressLine(in: nil)?.detail, L10n.string("duplicates.stopping"))
         case .pause: model.pauseMerging()
         case .task, .caller: merge?.cancel()
         }
@@ -1574,6 +1576,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let merge = Task { await model.mergeAll() }
         await assertEventually({ finder.mergeGate.hasWaiters }, "the batch runs")
         model.stopMergeAll()
+        XCTAssertEqual(model.mergeProgressLine(in: nil)?.detail, L10n.string("duplicates.stopping"))
         finder.mergeGate.open()
         await merge.value
         XCTAssertEqual(model.notice, .stopped(merged: 24, total: 60))

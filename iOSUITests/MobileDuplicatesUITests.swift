@@ -248,7 +248,7 @@ final class MobileDuplicatesUITests: XCTestCase {
                     ? "Die Kopien sind identisch. Ein Foto jeder Gruppe bleibt, mit Favoriten und Alben. 2 Fotos kommen in „Zuletzt gelöscht“."
                     : "The copies are identical. One photo of each group stays, with its favorites and albums. 2 photos move to Recently Deleted."
             ]
-            XCTAssertTrue(header.exists)
+            XCTAssertTrue(message.exists)
             // The system places the native alert. Beside a vertical tab bar its centre depends on the simulator
             // build: on the outer display of iPhone Duo (window 466 wide, tab column at x 394-442), iOS 27.1 build
             // 24A94401 centres it at 221, between the window edge and the outer edge of the tab column, and build
@@ -357,8 +357,8 @@ final class MobileDuplicatesUITests: XCTestCase {
 
         app.tapOnScreen(row)
 
-        let header = app.staticTexts["duplicates.differing.count"]
-        XCTAssertTrue(header.waitForHostedExistence())
+        let message = app.staticTexts["duplicates.differing.count"]
+        XCTAssertTrue(message.waitForHostedExistence())
         XCTAssertEqual(app.staticTexts["duplicates.differing.line.0"].label, "Differs in dimensions")
         let copy = app.buttons["duplicates.differing.member.0.1"]
         XCTAssertTrue(copy.waitForHostedExistence())
@@ -375,14 +375,14 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertTrue(confirm.waitForHostedExistence(), "the existing confirmation asks first")
         confirm.tap()
 
-        waitUntilGone(header, "the list closes once its last group has one copy left")
+        waitUntilGone(message, "the list closes once its last group has one copy left")
         XCTAssertTrue(group(0).waitForHostedExistence(), "the identical copies stay")
         XCTAssertFalse(row.exists, "no differing copies are left")
 
         // The fixture lists the deleted copy again on the next scan; the list stays closed until the person opens it.
         pullToRefresh()
         XCTAssertTrue(row.waitForHostedExistence(), "the rescan lists the differing copies again")
-        XCTAssertEqual(header.wait(until: "exists == true", timeout: 4), .timedOut, "the list does not open by itself")
+        XCTAssertEqual(message.wait(until: "exists == true", timeout: 4), .timedOut, "the list does not open by itself")
     }
 
     /// The review list marks the copy with the most details. Cancel on its confirmation moves nothing; the
@@ -395,8 +395,8 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertTrue(row.waitForHostedExistence())
         app.tapOnScreen(row)
 
-        let header = app.staticTexts["duplicates.differing.count"]
-        XCTAssertTrue(header.waitForHostedExistence())
+        let message = app.staticTexts["duplicates.differing.count"]
+        XCTAssertTrue(message.waitForHostedExistence())
         // The fixture's second copy carries the dimensions that the first lacks.
         let suggested = app.buttons["duplicates.differing.member.0.1"]
         XCTAssertTrue(suggested.waitForHostedExistence())
@@ -412,7 +412,7 @@ final class MobileDuplicatesUITests: XCTestCase {
         waitUntil(cancel, "isHittable == true", "the cancel action is ready for a tap")
         cancel.tap()
         waitUntilGone(cancel, "Cancel closes the confirmation")
-        XCTAssertTrue(header.exists, "Cancel moves nothing, so the list stays")
+        XCTAssertTrue(message.exists, "Cancel moves nothing, so the list stays")
         XCTAssertTrue(suggested.isSelected, "the mark stays")
 
         app.buttons["duplicates.differing.keepSuggestedAll"].tap()
@@ -421,7 +421,7 @@ final class MobileDuplicatesUITests: XCTestCase {
         waitUntil(confirm, "isHittable == true", "the confirm action is ready for a tap")
         confirm.tap()
 
-        waitUntilGone(header, "the list closes once its last group has one copy left")
+        waitUntilGone(message, "the list closes once its last group has one copy left")
         XCTAssertTrue(group(0).waitForHostedExistence(), "the identical copies stay")
         XCTAssertFalse(row.exists, "no differing copies are left")
     }
@@ -475,8 +475,8 @@ final class MobileDuplicatesUITests: XCTestCase {
 
         app.tapOnScreen(row)
 
-        let header = app.staticTexts["duplicates.possible.count"]
-        XCTAssertTrue(header.waitForHostedExistence())
+        let message = app.staticTexts["duplicates.possible.message"]
+        XCTAssertTrue(message.waitForHostedExistence())
         XCTAssertEqual(app.staticTexts["duplicates.possible.line.0"].label, "Differs in file type and file size")
         let copy = app.buttons["duplicates.possible.member.0.1"]
         XCTAssertTrue(copy.waitForHostedExistence())
@@ -494,7 +494,7 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertTrue(confirm.waitForHostedExistence(), "the existing confirmation asks first")
         confirm.tap()
 
-        waitUntilGone(header, "the list closes once its last group has one copy left")
+        waitUntilGone(message, "the list closes once its last group has one copy left")
         XCTAssertTrue(group(0).waitForHostedExistence(), "the identical copies stay")
         XCTAssertFalse(row.exists, "no possibly identical photos are left")
     }
@@ -506,19 +506,19 @@ final class MobileDuplicatesUITests: XCTestCase {
         let row = app.buttons["duplicates.possible"]
         XCTAssertTrue(row.waitForHostedExistence())
         app.tapOnScreen(row)
-        let header = app.staticTexts["duplicates.possible.count"]
-        XCTAssertTrue(header.waitForHostedExistence())
+        let message = app.staticTexts["duplicates.possible.message"]
+        XCTAssertTrue(message.waitForHostedExistence())
 
         app.backButton(to: "Duplicates").tap()
 
-        waitUntilGone(header, "Back shows the duplicates")
+        waitUntilGone(message, "Back shows the duplicates")
         XCTAssertTrue(group(0).waitForHostedExistence(), "the identical copies stay")
         XCTAssertTrue(row.waitForHostedExistence(), "the possibly identical photos stay listed")
         XCTAssertFalse(app.activityIndicators["duplicates.loading"].exists, "Back does not check the library again")
 
         // Going back closes the review list; the row opens it again, so the person can return to the list.
         app.tapOnScreen(row)
-        XCTAssertTrue(header.waitForHostedExistence(), "the row opens the review list again")
+        XCTAssertTrue(message.waitForHostedExistence(), "the row opens the review list again")
     }
 
     func testLeavingDuplicatesFromTheDifferingCopiesClosesThemAndTheNextVisitLoadsAgain() {
@@ -528,20 +528,20 @@ final class MobileDuplicatesUITests: XCTestCase {
         let row = app.buttons["duplicates.differing"]
         XCTAssertTrue(row.waitForHostedExistence())
         app.tapOnScreen(row)
-        let header = app.staticTexts["duplicates.differing.count"]
-        XCTAssertTrue(header.waitForHostedExistence())
+        let message = app.staticTexts["duplicates.differing.count"]
+        XCTAssertTrue(message.waitForHostedExistence())
 
         // A tap on the shown tab goes back to Collections at once, past the Duplicates screen.
         app.buttons["Collections"].firstMatch.tap()
 
         let entry = app.buttons["duplicates.entry"]
-        waitUntilGone(header, "Collections closes the review list")
+        waitUntilGone(message, "Collections closes the review list")
         app.scrollIntoView(entry, below: app.navigationBars["Collections"])
         XCTAssertTrue(entry.waitForHostedExistence(), "Collections shows again")
-        XCTAssertFalse(header.exists)
+        XCTAssertFalse(message.exists)
         app.tapOnScreen(entry)
         XCTAssertTrue(group(0).waitForHostedExistence())
-        XCTAssertFalse(header.exists, "the next visit starts on the duplicates")
+        XCTAssertFalse(message.exists, "the next visit starts on the duplicates")
         // The next visit loads again; this fixture's second scan leaves out the differing copies.
         XCTAssertEqual(row.waitUntilGone(timeout: 20), .completed, "the next visit scans the library again")
     }
@@ -554,12 +554,12 @@ final class MobileDuplicatesUITests: XCTestCase {
         let row = app.buttons["duplicates.differing"]
         XCTAssertTrue(row.waitForHostedExistence())
         app.tapOnScreen(row)
-        let header = app.staticTexts["duplicates.differing.count"]
-        XCTAssertTrue(header.waitForHostedExistence())
+        let message = app.staticTexts["duplicates.differing.count"]
+        XCTAssertTrue(message.waitForHostedExistence())
 
         app.backButton(to: "Duplicates").tap()
 
-        waitUntilGone(header, "Back shows the duplicates")
+        waitUntilGone(message, "Back shows the duplicates")
         XCTAssertTrue(group(0).waitForHostedExistence(), "the identical copies stay")
         XCTAssertFalse(app.activityIndicators["duplicates.loading"].exists, "Back does not check the library again")
         // A scan would drop the last group of this fixture, the differing copies, and with them the row.

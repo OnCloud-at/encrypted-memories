@@ -878,8 +878,9 @@ public final class ExactDuplicatesModel {
     /// it on the Duplicates screen, and keeping the suggestions of a review list shows it in that list only. Merge All
     /// ranks the groups that nobody scrolled to first; Stop already applies.
     public func mergeProgressLine(in list: ExactDuplicateReviewList?) -> ProgressLine? {
-        guard isMergingAll, keepRunList == list else { return nil }
-        return mergeAllLine ?? rankingLine
+        guard isMergingAll, keepRunList == list, let line = mergeAllLine ?? rankingLine else { return nil }
+        guard isStoppingMergeAll else { return line }
+        return ProgressLine(title: line.title, detail: L10n.string("duplicates.stopping"), fraction: line.fraction)
     }
 
     /// The line of Merge All: the running group, for example "Group 3 of 40", and the size of the file that it
@@ -894,8 +895,7 @@ public final class ExactDuplicatesModel {
         }
         return ProgressLine(
             title: L10n.string("duplicates.merging_title"),
-            detail: isStoppingMergeAll ? L10n.string("duplicates.stopping") : parts.joined(separator: " · "),
-            fraction: mergeAllFraction)
+            detail: parts.joined(separator: " · "), fraction: mergeAllFraction)
     }
 
     /// The person can stop Merge All: it runs and was not stopped yet.

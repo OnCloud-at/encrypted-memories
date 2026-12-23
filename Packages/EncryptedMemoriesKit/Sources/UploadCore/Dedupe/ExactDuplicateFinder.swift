@@ -868,7 +868,7 @@ public struct ExactDuplicateFinder: Sendable {
     /// stop writing and return `CancellationError` when they have no outcome.
     ///
     /// A preselected photo to keep is ranked again with the favorites of the run: the ranking of the screen can predate
-    /// a favorite set since. A failed listing fails every group. The carry-over also takes the favorite tags that the
+    /// a favorite set since. A failed listing fails its group. The carry-over also takes the favorite tags that the
     /// compound reads of the group show, so a favorite set elsewhere during the run moves to the kept photo.
     ///
     /// A merge waits while Recently Deleted is emptied (`excludingMerges(_:)`), and the emptying waits for a running

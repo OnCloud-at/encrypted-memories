@@ -7646,14 +7646,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Duplikate werden geprüft" } }
       }
     },
-    "duplicates.ranking_progress %@ %@": {
-      "comment": "Progress of choosing the photos to keep. First %@: groups done, second: all groups, both formatted numbers.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%1$@ of %2$@ groups" } },
-        "de": { "stringUnit": { "state": "translated", "value": "%1$@ von %2$@ Gruppen" } }
-      }
-    },
     "duplicates.kept_reason_shared": {
       "comment": "Why a merge left a duplicate in the library: the person shares it.",
       "localizations": {

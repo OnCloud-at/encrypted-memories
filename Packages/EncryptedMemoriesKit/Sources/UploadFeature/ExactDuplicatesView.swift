@@ -521,11 +521,18 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
         let suggestionByGroup = model.presentedKeepSuggestions(
             in: list, libraryRevision: libraryRevision, item: item)
         DuplicatesColumn(refreshing: nil) { margin in
-            DuplicatesHeader(
-                count: model.reviewCountText(list), info: (list.title, list.message),
-                detail: model.suggestionSummary(of: list, suggested: suggestionByGroup.count),
-                identifier: list.identifier
-            )
+            Group {
+                if let summary = model.suggestionSummary(of: list, suggested: suggestionByGroup.count) {
+                    DuplicatesHeader(
+                        count: model.reviewCountText(list), info: (list.title, list.message), detail: summary,
+                        identifier: list.identifier)
+                } else {
+                    Text(list.message)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("\(list.identifier).message")
+                }
+            }
             .padding(.horizontal, DuplicatesLayout.cards ? margin : 0)
             .padding(.bottom, DuplicatesLayout.cards ? 0 : 10)
             ForEach(groups, id: \.element.id) { index, group in
@@ -744,7 +751,7 @@ private struct ExactDuplicatesSummary: View {
     }
 }
 
-/// The header of every list: its count with the explanation, and one line below it.
+/// The header of the lists that merge copies: the count with the explanation, and one line below it.
 private struct DuplicatesHeader: View {
     let count: String
     let info: (title: String, message: String)
@@ -798,8 +805,10 @@ private struct ExactDuplicatesStatusRows: View {
         }
     }
 
-    /// The bar at the bottom shows the ranking of Merge All.
-    private var rankingLine: ExactDuplicatesModel.ProgressLine? { model.isMergingAll ? nil : model.rankingLine }
+    /// The bar at the bottom shows the ranking of a Merge All that started here.
+    private var rankingLine: ExactDuplicatesModel.ProgressLine? {
+        model.isMergingAll && model.keepRunList == nil ? nil : model.rankingLine
+    }
 
     @ViewBuilder private var rows: some View {
         if let line = model.checkLine {
