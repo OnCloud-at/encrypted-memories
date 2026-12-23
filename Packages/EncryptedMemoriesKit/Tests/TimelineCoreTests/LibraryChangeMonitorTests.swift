@@ -216,13 +216,17 @@ import Testing
             clock.advance(by: .seconds(60))
             #expect(await timeline.times == [.seconds(5)])
             #expect(await monitor.testingBaseline() == "b")
-            await monitor.start(provider: provider, initialToken: "a", onChange: refresh)
-            #expect(await clock.waitForSleepCount(4))
-            clock.advance(by: .seconds(5))
+            // The interval has passed since the last probe, so the restart probes before the clock moves.
+            await monitor.restart(provider: provider, initialToken: "a", onChange: refresh)
             #expect(await clock.waitForSleepCount(5))
             let observedTimes = await timeline.times
-            #expect(observedTimes == [.seconds(5), .seconds(75)])
+            #expect(observedTimes == [.seconds(5), .seconds(70)])
             #expect(await monitor.testingBaseline() == "c")
+            // A quick second restart waits only for the rest of the interval.
+            clock.advance(by: .seconds(2))
+            await monitor.restart(provider: provider, initialToken: "a", onChange: refresh)
+            #expect(await clock.waitForSleepCount(6))
+            #expect(clock.requestedSleeps.last == .seconds(3))
             await monitor.stop()
         }
     #endif
@@ -464,32 +468,6 @@ import Testing
         #expect(await counter.value == 0)
 
         await provider.set("b")
-        let deadline = ContinuousClock.now + .seconds(2)
-        while await counter.value == 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(await counter.value == 1)
-        await monitor.stop()
-    }
-
-    @Test func stopAndRestartPreservesBaselineForChangesWhileSuspended() async throws {
-        let provider = TokenProvider("a")
-        let counter = Counter()
-        let monitor = LibraryChangeMonitor()
-        let policy = LibraryChangePollingPolicy(
-            interval: .milliseconds(5), failureInterval: .milliseconds(5))
-        await monitor.start(provider: provider, policy: policy) {
-            await counter.increment()
-            return .refreshed(token: "b")
-        }
-        try await Task.sleep(for: .milliseconds(12))
-        await monitor.stop()
-
-        await provider.set("b")
-        await monitor.restart(provider: provider, policy: policy) {
-            await counter.increment()
-            return .refreshed(token: "b")
-        }
         let deadline = ContinuousClock.now + .seconds(2)
         while await counter.value == 0, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))

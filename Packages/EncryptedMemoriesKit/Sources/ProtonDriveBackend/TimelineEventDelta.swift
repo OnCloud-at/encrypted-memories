@@ -29,6 +29,7 @@ enum TimelineEventDelta {
         case savedItemsInconsistent
         case pendingUploads
         case unmaterializedEvidence
+        /// The result contains a photo that waits to leave the listing, or a photo was restored here.
         case trashWaitOrRestore
         case continuityRecovery
         case refreshRequested
@@ -38,7 +39,7 @@ enum TimelineEventDelta {
         case cursorMismatch
         case tooManyPages
         case tooManyEvents
-        /// Any event kind other than create, update and delete. The metadata update (3) is known but not handled yet.
+        /// Any event kind other than delete, create, update and metadata update.
         case unhandledEventKind
         /// A link that is not a file, in an event or in its details: a folder or an album.
         case notAFile
@@ -67,13 +68,28 @@ enum TimelineEventDelta {
         case relatedChainUnresolved
     }
 
-    /// The local facts that force a listing, as the existing source policy knows them.
+    /// The local facts that can force a listing, for this update and for `TimelineLocalRebuild`.
     struct Conditions: Equatable, Sendable {
         var hasPendingLocalUploads = false
         var hasUnmaterializedLocalEvidence = false
-        var hasPhotosAwaitingLibrary = false
+        /// Photos that left the library and that a late listing can still return.
+        var photosAwaitingLibrary: Set<PhotoUID> = []
+        /// A photo restored here keeps its thumbnail until authoritative admission.
         var hasRestoredPhotos = false
         var continuityRecoveryRequired = false
+
+        /// The reason that holds whatever the new library contains.
+        var fallback: Fallback? {
+            if continuityRecoveryRequired { return .continuityRecovery }
+            if hasPendingLocalUploads { return .pendingUploads }
+            if hasUnmaterializedLocalEvidence { return .unmaterializedEvidence }
+            return hasRestoredPhotos ? .trashWaitOrRestore : nil
+        }
+
+        /// Whether a library built without a listing shows a photo that left. Only a listing can tell whether it is back.
+        func bringsBackPhoto(in items: [PhotoItem]) -> Bool {
+            !photosAwaitingLibrary.isEmpty && items.contains { photosAwaitingLibrary.contains($0.uid) }
+        }
     }
 
     /// Whether a link is a main photo, which the listing shows, or a related file of a main photo.
@@ -153,9 +169,10 @@ enum TimelineEventDelta {
         case ignored
     }
 
-    private static let createKind = 1
-    private static let updateKind = 2
     private static let deleteKind = 0
+    /// Delete, create, update and metadata update. The last three say only that the link changed; its state and its
+    /// details decide.
+    private static let knownKinds = 0...3
     private static let fileType = 2
     private static let activeState = 1
     private static let draftState = 0
@@ -164,12 +181,13 @@ enum TimelineEventDelta {
     /// Whether Proton's public SDK documents the kind of the event and its link has a known state. Only a delete event
     /// names no state.
     static func isKnown(_ event: VolumeEventPage.Item) -> Bool {
-        guard (deleteKind...3).contains(event.eventType) else { return false }
+        guard knownKinds.contains(event.eventType) else { return false }
         return event.linkState.map { (draftState...trashedState).contains($0) } ?? (event.eventType == deleteKind)
     }
 
     static func plan(_ inputs: Inputs) -> Outcome {
-        if let reason = conditionFallback(inputs) { return .fallback(reason) }
+        if inputs.saved.isEmpty { return .fallback(.noSavedLibrary) }
+        if let reason = inputs.conditions.fallback { return .fallback(reason) }
         let saved = Dictionary(inputs.saved.map { ($0.uid.nodeID, $0) }, uniquingKeysWith: { first, _ in first })
         guard saved.count == inputs.saved.count else { return .fallback(.savedItemsInconsistent) }
         if let reason = feedFallback(inputs.pages, cursor: inputs.cursor) { return .fallback(reason) }
@@ -290,18 +308,9 @@ enum TimelineEventDelta {
             entries, volumeID: inputs.volumeID, mediaTypeOverrides: inputs.mediaTypeEvidence,
             motions: inputs.motions, sectionID: "all"
         ).flatMap(\.items)
-        return .apply(
-            TimelineLocalRebuild.sections(from: kept + rebuilt, mediaTypeEvidence: inputs.mediaTypeEvidence))
-    }
-
-    private static func conditionFallback(_ inputs: Inputs) -> Fallback? {
-        if inputs.saved.isEmpty { return .noSavedLibrary }
-        let conditions = inputs.conditions
-        if conditions.continuityRecoveryRequired { return .continuityRecovery }
-        if conditions.hasPendingLocalUploads { return .pendingUploads }
-        if conditions.hasUnmaterializedLocalEvidence { return .unmaterializedEvidence }
-        if conditions.hasPhotosAwaitingLibrary || conditions.hasRestoredPhotos { return .trashWaitOrRestore }
-        return nil
+        let library = kept + rebuilt
+        if inputs.conditions.bringsBackPhoto(in: library) { return .fallback(.trashWaitOrRestore) }
+        return .apply(TimelineLocalRebuild.sections(from: library, mediaTypeEvidence: inputs.mediaTypeEvidence))
     }
 
     /// The pages must be the complete feed from the saved cursor to `cursor`.
@@ -326,9 +335,7 @@ enum TimelineEventDelta {
         var held: Set<String>?
         for event in events {
             let id = event.linkID
-            guard event.eventType == deleteKind || event.eventType == createKind || event.eventType == updateKind else {
-                return .failure(.unhandledEventKind)
-            }
+            guard knownKinds.contains(event.eventType) else { return .failure(.unhandledEventKind) }
             switch visibility(of: event, photosShareID: photosShareID) {
             case .failure(let reason): return .failure(reason)
             case .success(let change):

@@ -402,7 +402,7 @@ import Testing
 
     @Test func aReasonToListNeedsNoProbe() async throws {
         let before = Model.server(Model.plainA)
-        let input = Self.checkInput(before: before, after: before, events: [Model.event(3, "a")])
+        let input = Self.checkInput(before: before, after: before, events: [Model.event(99, "a")])
         let probes = Calls()
         let outcome = try await input.perform(
             readFacts: { _ in [] }, readMotions: { _ in [:] },

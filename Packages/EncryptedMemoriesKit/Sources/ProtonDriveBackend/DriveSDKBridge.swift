@@ -900,11 +900,11 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 timelineStore.map { $0.unmaterializedMediaTypeEvidenceNodeIDs(volumeID: root.volumeID) } ?? []
             let evidenceMayBeUnlisted = unmaterializedEvidenceNodeIDs.map { !$0.isEmpty } ?? true
             var enrichmentComplete = true
-            // The facts at the start of this load that make the event delta list the whole library.
-            let deltaConditions = TimelineEventDelta.Conditions(
+            // The facts at the start of this load that can make it list the whole library.
+            let localConditions = TimelineEventDelta.Conditions(
                 hasPendingLocalUploads: !pendingUploadedNodeIDs.isEmpty,
                 hasUnmaterializedLocalEvidence: evidenceMayBeUnlisted,
-                hasPhotosAwaitingLibrary: recentlyDeleted.hasPhotosAwaitingLibrary,
+                photosAwaitingLibrary: recentlyDeleted.photosAwaitingLibrary,
                 hasRestoredPhotos: recentlyDeleted.hasRestoredPhotos,
                 continuityRecoveryRequired: continuityRecoveryRequired)
             // Only the local evidence changed since the last load for this server cursor: rebuild without a listing.
@@ -913,11 +913,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     basis: timelineLoadBasis,
                     currentEventToken: startEventToken,
                     currentRevisions: revisionsAtStart,
-                    hasPendingLocalUploads: !pendingUploadedNodeIDs.isEmpty,
-                    hasUnmaterializedLocalEvidence: evidenceMayBeUnlisted,
-                    hasPhotosAwaitingLibrary: recentlyDeleted.hasPhotosAwaitingLibrary,
-                    hasRestoredPhotos: recentlyDeleted.hasRestoredPhotos,
-                    continuityRecoveryRequired: continuityRecoveryRequired),
+                    local: localConditions),
                 storedValidationToken: { [timelineStore] in timelineStore?.validationToken() },
                 motionRuleIsCurrent: { [timelineStore] in
                     timelineStore?.relatedVideosChosen(by: LivePhotoMotionLinks.rule) ?? false
@@ -991,7 +987,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 if !forceFullListing, let remoteChanges, let cachedEventToken {
                     eventDeltaUpdate = try await updatedLibraryFromEvents(
                         changes: remoteChanges, cachedEventToken: cachedEventToken, startEventToken: startEventToken,
-                        root: root, conditions: deltaConditions, mediaTypeEvidence: mediaTypeEvidence,
+                        root: root, conditions: localConditions, mediaTypeEvidence: mediaTypeEvidence,
                         mayReadMotions: mediaTypeRead.canRefine)
                     if case .use(let updated) = eventDeltaUpdate {
                         eventDeltaSections = updated
@@ -1280,7 +1276,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     cachedEventToken: cachedEventToken, startEventToken: startEventToken,
                     endEventToken: endEventToken,
                     scope: .init(volumeID: root.volumeID, photosShareID: photosShareID, photosRootLinkID: root.nodeID),
-                    conditions: deltaConditions, mediaTypeEvidence: mediaTypeEvidence,
+                    conditions: localConditions, mediaTypeEvidence: mediaTypeEvidence,
                     mayReadMotions: mediaTypeRead.canRefine,
                     qualification: TimelineEventDeltaQualification(
                         read: eventDeltaQualificationRead(), appVersion: Self.eventDeltaAppVersion),

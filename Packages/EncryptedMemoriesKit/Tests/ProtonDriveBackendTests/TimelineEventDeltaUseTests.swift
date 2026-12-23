@@ -90,7 +90,7 @@ import Testing
                     let items = try await load.value
                     #expect(Set(items.map(\.uid.nodeID)) == ["p0", "p3", "p4", "p5"])
                     #expect(store.validationToken()?.hasSuffix("event-2") == true)
-                    #expect(await Self.listings(governor) >= listings + 2)
+                    #expect(await Self.listings(governor) == listings + 1)
                 }
             }
 
@@ -711,18 +711,25 @@ import Testing
                 }
             }
 
-            @Test func aRemovalIsUpdatedAndTheNextLoadListsWhileItsWaitLasts() async throws {
-                try await Self.run { bridge, _, governor in
+            @Test func aRemovedPhotoStaysOutOfTheNextUpdateAndOfALateListing() async throws {
+                try await Self.run { bridge, store, governor in
                     let before = await Self.listings(governor)
                     let trashed =
-                        #"{"EventType":2,"ContextShareID":"share1","Link":{"LinkID":"p0","Type":2,"State":2}}"#
-                    let loaded = try await Fixture.loadWithNewPhotos(
-                        bridge, events: [trashed], listing: ["p1", "p2", "p3", "p4"])
+                        #"{"EventType":3,"ContextShareID":"share1","Link":{"LinkID":"p0","Type":2,"State":2}}"#
+                    let loaded = try await Fixture.loadWithNewPhotos(bridge, events: [trashed])
                     #expect(loaded.map(\.uid.nodeID).sorted() == ["p1", "p2", "p3", "p4"])
                     #expect(await Self.listings(governor) == before, "the removal needed no listing")
-                    // The photo that left may still show in a listing for a while: the wait is kept, so the next load lists.
-                    _ = try await Fixture.loadWithNewPhotos(bridge, from: 2)
+                    let updated = try await Fixture.loadWithNewPhotos(bridge, from: 2)
+                    #expect(updated.map(\.uid.nodeID).sorted() == ["p1", "p2", "p3", "p4", "p5"])
+                    #expect(await Self.listings(governor) == before, "the wait of the removed photo needs no listing")
+                    // An unknown event kind lists the whole library, and this listing still returns the removed photo.
+                    let unknown =
+                        #"{"EventType":99,"ContextShareID":"share1","Link":{"LinkID":"p5","Type":2,"State":1}}"#
+                    let listed = try await Fixture.loadWithNewPhotos(
+                        bridge, from: 3, events: [unknown], listing: (0..<6).map { "p\($0)" })
                     #expect(await Self.listings(governor) == before + 1)
+                    #expect(listed.map(\.uid.nodeID).sorted() == ["p1", "p2", "p3", "p4", "p5"])
+                    #expect(Set(try store.load().map(\.uid.nodeID)) == ["p1", "p2", "p3", "p4", "p5"])
                 }
             }
 

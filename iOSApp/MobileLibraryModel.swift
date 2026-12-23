@@ -1153,9 +1153,7 @@ final class MobileLibraryModel {
     func setApplicationActive(_ active: Bool, returnsFromBackground: Bool = false) {
         applicationIsActive = active
         if active, initialLibraryLoadSettled {
-            // The first check comes seconds after the restart, so it meets this request.
-            if returnsFromBackground { Task { [backend] in await backend?.personAwaitsLibrary() } }
-            startLibraryChangeMonitorIfPossible()
+            startLibraryChangeMonitorIfPossible(personAwaitsLibrary: returnsFromBackground)
         } else {
             Task { await libraryChangeMonitor.stop() }
         }
@@ -1908,7 +1906,8 @@ final class MobileLibraryModel {
 
     private func startLibraryChangeMonitorIfPossible(
         resetBaseline: Bool = false,
-        initialToken: String? = nil
+        initialToken: String? = nil,
+        personAwaitsLibrary: Bool = false
     ) {
         guard initialLibraryLoadSettled,
             let provider = backend as? any LibraryChangeTokenProvider,
@@ -1919,6 +1918,8 @@ final class MobileLibraryModel {
         // start; otherwise that start would silently establish a baseline without ever loading the inventory.
         let initialToken = initialToken ?? (loadState.failure?.retryable == true ? "" : nil)
         Task { [weak self] in
+            // The first check can run at once, so it must meet this request. The guard comes after this wait.
+            if personAwaitsLibrary { await self?.backend?.personAwaitsLibrary() }
             guard let self,
                 !self.isRecoveringScope,
                 refreshLease.isCurrent(loadToken: self.loadToken, sessionUID: self.session?.uid)

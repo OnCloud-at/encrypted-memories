@@ -16,15 +16,16 @@ struct TimelineLocalRebuildTests {
         revisions: TimelineLocalRevisions = TimelineLocalRevisions(mediaType: 2, order: 1),
         pendingUploads: Bool = false,
         unmaterializedEvidence: Bool = false,
-        awaitingLibrary: Bool = false,
+        awaitingLibrary: Set<PhotoUID> = [],
         restored: Bool = false,
         continuityRecovery: Bool = false
     ) -> TimelineLocalRebuild.Conditions {
         TimelineLocalRebuild.Conditions(
             basis: basis, currentEventToken: eventToken, currentRevisions: revisions,
-            hasPendingLocalUploads: pendingUploads, hasUnmaterializedLocalEvidence: unmaterializedEvidence,
-            hasPhotosAwaitingLibrary: awaitingLibrary, hasRestoredPhotos: restored,
-            continuityRecoveryRequired: continuityRecovery)
+            local: .init(
+                hasPendingLocalUploads: pendingUploads, hasUnmaterializedLocalEvidence: unmaterializedEvidence,
+                photosAwaitingLibrary: awaitingLibrary, hasRestoredPhotos: restored,
+                continuityRecoveryRequired: continuityRecovery))
     }
 
     private static func item(
@@ -102,6 +103,9 @@ struct TimelineLocalRebuildTests {
         // The order revision alone counts as well.
         #expect(
             Self.plan(Self.conditions(revisions: TimelineLocalRevisions(mediaType: 1, order: 2))) != nil)
+        // A photo that left the library keeps the listing only when the store still holds it.
+        #expect(Self.plan(Self.conditions(awaitingLibrary: [Self.item("gone").uid])) != nil)
+        #expect(Self.plan(Self.conditions(awaitingLibrary: [Self.item("a").uid])) == nil)
     }
 
     @Test func everyOtherSituationKeepsTheListing() {
@@ -119,7 +123,6 @@ struct TimelineLocalRebuildTests {
             ),
             ("an upload waits for the listing", Self.conditions(pendingUploads: true)),
             ("evidence of an upload waits for the listing", Self.conditions(unmaterializedEvidence: true)),
-            ("a trashed photo waits for the listing", Self.conditions(awaitingLibrary: true)),
             ("a restored photo waits to be listed", Self.conditions(restored: true)),
             ("the event history was reset", Self.conditions(continuityRecovery: true)),
         ]
@@ -293,12 +296,12 @@ struct TimelineLocalRebuildTests {
 
         // Once this rebuild is the basis, the same revisions are a plain refresh again.
         let next = TimelineLoadBasis(eventToken: Self.cursor, revisions: after)
-        #expect(
-            !TimelineLocalRebuild.isEligible(
-                Self.conditions(basis: next, revisions: after), storedValidationToken: store.validationToken()))
+        #expect(!TimelineLocalRebuild.passesConditions(Self.conditions(basis: next, revisions: after)))
         // A save for another cursor makes the stored inventory unusable.
         #expect(store.save(items, validationToken: InventoryValidationEnvelope.token(for: "event-8")).succeeded)
-        #expect(!TimelineLocalRebuild.isEligible(conditions, storedValidationToken: store.validationToken()))
+        #expect(
+            !TimelineLocalRebuild.storedInventoryIsOf(
+                eventToken: Self.cursor, storedValidationToken: store.validationToken()))
         // A changed save without a new mark voids the mark, so the next load reads the types again.
         #expect(store.save(items + [Self.item("d", at: 4)], validationToken: Self.persistedToken).succeeded)
         #expect(!store.relatedVideosChosen(by: LivePhotoMotionLinks.rule))
