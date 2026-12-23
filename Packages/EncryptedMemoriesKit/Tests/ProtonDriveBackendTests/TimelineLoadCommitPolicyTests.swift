@@ -217,6 +217,18 @@ import Testing
         #expect(fullInventoryPasses == 1, "an early retry must not run another full Photos listing")
         #expect(postInventoryProbes == 1, "an early retry must not run a post-list event probe")
 
+        /// A listing that a person asked for before its time and that ends after it.
+        func earlyListing(from: Int, to: Int) async throws -> Bool {
+            recovery.listAtOnce()
+            _ = try await recovery.fetchInventory(now: start.advanced(by: .seconds(from))) { recoveredItems }
+            return try await recovery.qualify(
+                startCursor: "event-12", inventoryFingerprint: "recovered-inventory",
+                now: start.advanced(by: .seconds(to))
+            ) { true }
+        }
+        #expect(try await earlyListing(from: 11, to: 13) == false)
+        #expect(recovery.state?.qualifiedPassCount == 1, "an early listing is no second sample")
+
         let secondInventory = try await recovery.fetchInventory(now: start.advanced(by: .seconds(12))) {
             fullInventoryPasses += 1
             return recoveredItems
@@ -245,6 +257,8 @@ import Testing
         }
         #expect(fullInventoryPasses == 2, "the final full listing must wait for the complete quiet window")
         #expect(postInventoryProbes == 2)
+
+        #expect(try await earlyListing(from: 29, to: 31) == false, "an early listing completes no proof")
 
         let finalInventory = try await recovery.fetchInventory(now: start.advanced(by: .seconds(30))) {
             fullInventoryPasses += 1
@@ -321,6 +335,7 @@ import Testing
             startCursor: "event-12",
             isQuiet: true,
             inventoryFingerprint: "inventory-b",
+            listedAt: start.advanced(by: .seconds(30)),
             now: start.advanced(by: .seconds(30))
         )
         guard case .wait(let restarted) = changedInventory else {
@@ -336,6 +351,7 @@ import Testing
             startCursor: "event-13",
             isQuiet: true,
             inventoryFingerprint: "inventory-a",
+            listedAt: start.advanced(by: .seconds(30)),
             now: start.advanced(by: .seconds(30))
         )
         guard case .wait(let moved) = otherRange else {

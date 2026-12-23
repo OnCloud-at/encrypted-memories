@@ -155,6 +155,40 @@ import Testing
         await fixture.close()
     }
 
+    /// While the library waits between two unproven listings, only an automatic reload waits.
+    @Test(.timeLimit(.minutes(1)))
+    func aPersonGetsTheLibraryAtOnceWhileAutomaticReloadsWait() async throws {
+        let fixture = try await AdmissionFixture(answers: [], cached: true)
+        let timeline = fixture.timeline
+        await fixture.library.setProven(false)
+        await fixture.library.setWaitsBetweenListings()
+        func add(_ name: String) async -> PhotoUID {
+            await fixture.library.add(admissionItem(name))
+            return admissionItem(name).uid
+        }
+
+        let beforeStart = await add("before-start")
+        await timeline.load()
+        #expect(timeline.wholeLibraryUIDs.contains(beforeStart) && timeline.initialLibraryLoadState.failure == nil)
+
+        let beforeRefresh = await add("before-refresh")
+        #expect(await timeline.refreshLibraryInBackground().failureReason == .pendingInventoryVisibility)
+        await timeline.reloadAfterConnectionReturned()
+        #expect(!timeline.wholeLibraryUIDs.contains(beforeRefresh) && timeline.initialLibraryLoadState.failure == nil)
+        #expect(await timeline.refreshLibrary().failureReason == nil)
+        #expect(timeline.wholeLibraryUIDs.contains(beforeRefresh))
+
+        // The album picker over All Photos and over another route.
+        let beforePicker = await add("before-picker")
+        #expect(await timeline.loadWholeLibraryIfNeeded() == nil)
+        #expect(timeline.wholeLibraryUIDs.contains(beforePicker))
+        await timeline.select(.trash)
+        let beforeSecondPicker = await add("before-second-picker")
+        #expect(await timeline.loadWholeLibraryIfNeeded() == nil)
+        #expect(timeline.wholeLibraryUIDs.contains(beforeSecondPicker))
+        await fixture.close()
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func anUnprovenListingDoesNotLowerAConfirmedLibrary() async throws {
         let fixture = try await AdmissionFixture(answers: [.accepted, .accepted])
@@ -595,6 +629,12 @@ private actor AdmissionLibrary: PhotosRepository, PhotoLibraryProvider, LibraryC
     private var isProven = true
     func setProven(_ proven: Bool) { isProven = proven }
 
+    private struct ListingMustWait: TimelineInventoryConvergenceError {}
+    private var waitsBetweenListings = false
+    private var personAwaits = false
+    func setWaitsBetweenListings() { waitsBetweenListings = true }
+    func personAwaitsLibrary() { personAwaits = true }
+
     private var holdWaiter: CheckedContinuation<Void, Never>?
     /// Returns when a listing is held, at once when one is held already. No clock and no polling.
     func waitForHeldListing() async {
@@ -605,6 +645,8 @@ private actor AdmissionLibrary: PhotosRepository, PhotoLibraryProvider, LibraryC
     func loadTimeline() async throws -> [TimelineSection] { admissionSections(items) }
 
     func loadTimelineSnapshot() async throws -> TimelineLoadSnapshot {
+        guard !waitsBetweenListings || personAwaits else { throw ListingMustWait() }
+        personAwaits = false
         fullLoads += 1
         if failsNextListing {
             failsNextListing = false

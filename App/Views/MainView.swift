@@ -1491,7 +1491,7 @@ struct MainView: View {
 
     private func retryAfterConnectivityRestored() {
         if selection.hasTimeline {
-            Task { await timelineModel.retry() }
+            Task { await timelineModel.reloadAfterConnectionReturned() }
         }
         Task { await loadAlbums() }
         model.refreshLibrarySources()

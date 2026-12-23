@@ -28,6 +28,8 @@ final class MobileAccountRuntime {
     private(set) var sceneLedger = LibrarySceneActivityLedger()
     /// The last opportunity written to the process-wide coordinators; `nil` until the first scene reports.
     private(set) var appliedOpportunity: LibraryExecutionOpportunity?
+    /// Set until the app is active again, so a short interruption such as Control Center is no return to the app.
+    private var wasInBackground = false
     private(set) var isStarted = false
     private var sessionSubscription: AnyCancellable?
     private var sceneObservers: [NSObjectProtocol] = []
@@ -151,6 +153,7 @@ final class MobileAccountRuntime {
             isForeground: opportunity != .backgroundPermitted)
         switch opportunity {
         case .backgroundPermitted, .suspended:
+            wasInBackground = true
             PhotoBackupBackgroundCoordinator.shared.applicationDidEnterBackground(
                 controller: EncryptedMemoriesMobileApp.currentPhotoBackup()
             )
@@ -171,7 +174,9 @@ final class MobileAccountRuntime {
         case .foregroundInactive:
             break
         }
-        libraryModel.setApplicationActive(opportunity == .foregroundActive)
+        let isActive = opportunity == .foregroundActive
+        libraryModel.setApplicationActive(isActive, returnsFromBackground: wasInBackground)
+        if isActive { wasInBackground = false }
     }
 
     /// The scene observers that `start()` installed, so a test can tell that a second start installs none.
@@ -187,6 +192,7 @@ final class MobileAccountRuntime {
         } else {
             // A start without a scene, from a background window, is not foreground activity: no source refresh or
             // library polling as if the app were open. The first scene that connects applies its phase.
+            wasInBackground = true
             libraryModel.setApplicationActive(false)
             smartSearchForegroundChanged(false)
         }

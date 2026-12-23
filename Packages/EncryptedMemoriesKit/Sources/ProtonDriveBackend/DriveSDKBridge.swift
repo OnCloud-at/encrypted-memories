@@ -611,6 +611,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
 
     // MARK: - PhotosRepository
 
+    // Async like the requirement: a direct call would otherwise reach the empty default of the protocol.
+    func personAwaitsLibrary() async { continuityRecovery.listAtOnce() }
+
     func loadTimeline() async throws -> [TimelineSection] {
         try await withOpenSession(cause: .timelineFull) { bridge in
             try await bridge.loadTimelineSnapshotImpl().sections

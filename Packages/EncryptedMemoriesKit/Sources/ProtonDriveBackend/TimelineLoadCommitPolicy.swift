@@ -76,11 +76,13 @@ enum TimelineContinuityRecoveryPolicy {
     /// matching pass at 12 seconds qualifies the second sample. A later matching pass at 30 seconds qualifies
     /// the third. `isQuiet` states the proof that no event followed the cursor of the first pass; without it, all prior
     /// samples are discarded. The text of a later cursor proves nothing: the server can name another one without an event.
+    /// A pass counts from the start of its listing, so a listing that a person asked for early proves nothing.
     static func decide(
         previous: TimelineContinuityRecoveryState?,
         startCursor: String,
         isQuiet: Bool,
         inventoryFingerprint: String,
+        listedAt: ContinuousClock.Instant,
         now: ContinuousClock.Instant
     ) -> TimelineContinuityRecoveryDecision {
         guard isQuiet else { return .restartWindow }
@@ -97,7 +99,7 @@ enum TimelineContinuityRecoveryPolicy {
                 ))
         }
 
-        let elapsed = previous.firstObservedAt.duration(to: now)
+        let elapsed = previous.firstObservedAt.duration(to: listedAt)
         if previous.qualifiedPassCount >= 2, elapsed >= finalPassDelay {
             return .ready
         }
@@ -122,6 +124,7 @@ final class TimelineContinuityRecoveryCoordinator: @unchecked Sendable {
     /// The listings since the last proof. A restarted window keeps them, so its listings stay bounded, too.
     private var listings = 0
     private var lastListingAt: ContinuousClock.Instant?
+    private var personAwaitsListing = false
 
     var state: TimelineContinuityRecoveryState? {
         lock.withLock { storedState }
@@ -131,11 +134,17 @@ final class TimelineContinuityRecoveryCoordinator: @unchecked Sendable {
         lock.withLock { storedState = nil }
     }
 
+    /// Lets the next listing run without a wait. The window keeps its times.
+    func listAtOnce() {
+        lock.withLock { personAwaitsListing = true }
+    }
+
     /// Throws while the next listing must wait, so the monitor sends no request for a load that cannot list.
     func requireListingDue(now: ContinuousClock.Instant) throws {
         let isDue = lock.withLock {
-            TimelineContinuityRecoveryPolicy.isListingDue(
-                previous: storedState, listings: listings, lastListingAt: lastListingAt, now: now)
+            personAwaitsListing
+                || TimelineContinuityRecoveryPolicy.isListingDue(
+                    previous: storedState, listings: listings, lastListingAt: lastListingAt, now: now)
         }
         guard isDue else { throw TimelineContinuityRecoveryPendingError() }
     }
@@ -148,6 +157,7 @@ final class TimelineContinuityRecoveryCoordinator: @unchecked Sendable {
     ) async throws -> [Entry] {
         try requireListingDue(now: now)
         lock.withLock {
+            personAwaitsListing = false
             listings += 1
             lastListingAt = now
         }
@@ -173,6 +183,7 @@ final class TimelineContinuityRecoveryCoordinator: @unchecked Sendable {
                 startCursor: startCursor,
                 isQuiet: isQuiet,
                 inventoryFingerprint: inventoryFingerprint,
+                listedAt: lastListingAt ?? now,
                 now: now
             ) {
             case .restartWindow:

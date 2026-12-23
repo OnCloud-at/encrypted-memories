@@ -553,6 +553,11 @@ import Testing
                     }
                     #expect(Self.listingRequests() == listings, "an early retry lists nothing")
 
+                    // A person does not wait. That listing is too early to prove anything.
+                    await bridge.personAwaitsLibrary()
+                    let early = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(Self.ids(early) == Self.library(6) && !early.isProven)
+
                     clock.advance(to: 12)
                     let second = try await bridge.loadTimelineSnapshot { _ in }
                     #expect(Self.ids(second) == Self.library(6))
@@ -567,6 +572,10 @@ import Testing
                     await #expect(throws: TimelineContinuityRecoveryPendingError.self) {
                         _ = try await bridge.loadTimelineSnapshot { _ in }
                     }
+                    await bridge.personAwaitsLibrary()
+                    let stillEarly = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(!stillEarly.isProven)
+                    #expect(Self.saved(store) == Self.library(5), "a person's listing saves nothing early")
 
                     clock.advance(to: 30)
                     let third = try await bridge.loadTimelineSnapshot { _ in }
@@ -715,12 +724,17 @@ import Testing
                     }
                     #expect(Self.listingRequests() == before + Policy.promptListings)
 
-                    // The listing stays equal from here on, so the proof still completes.
-                    clock.advance(to: last + wait)
+                    // A person does not wait, and one request allows one listing.
+                    await bridge.personAwaitsLibrary()
                     _ = try await bridge.libraryChangeToken()
                     let second = try await bridge.loadTimelineSnapshot { _ in }
                     #expect(!second.isProven)
-                    clock.advance(to: last + 2 * wait)
+                    await #expect(throws: TimelineContinuityRecoveryPendingError.self) {
+                        _ = try await bridge.libraryChangeToken()
+                    }
+
+                    // The listing stays equal from here on, so the proof still completes.
+                    clock.advance(to: last + 2 * wait - 1)
                     let third = try await bridge.loadTimelineSnapshot { _ in }
                     #expect(third.isProven)
                     #expect(Self.saved(store) == Self.library(6 + Policy.promptListings))

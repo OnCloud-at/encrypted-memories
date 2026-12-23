@@ -65,9 +65,16 @@ public struct LibraryRefreshBannerState: Sendable, Equatable {
         return true
     }
 
-    public mutating func finishManualRefresh(succeeded: Bool) -> Dismissal? {
+    /// A listing that the library does not show yet is no failure: Proton is still settling, or a newer change won.
+    public mutating func finishManualRefresh(failureReason: TimelineRefreshFailureReason?) -> Dismissal? {
         isBusy = false
-        return show(succeeded ? .refreshed : .refreshFailed)
+        switch failureReason {
+        case nil, .unchanged: return show(.refreshed)
+        case .pendingInventoryVisibility, .superseded:
+            clear()
+            return nil
+        case .scopeAccessLost, .cancelled, .other: return show(.refreshFailed)
+        }
     }
 
     // MARK: - Manual upload refresh

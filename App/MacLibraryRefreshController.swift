@@ -151,7 +151,7 @@ final class MacLibraryRefreshController {
         await host.loadAlbums()
         reconcileNewAssetThumbnails(result.addedUIDs, host: host)
         logUploadRefresh(uploadedNode: "-", attempt: 0, result: result)
-        scheduleDismissal(banner.finishManualRefresh(succeeded: result.errorMessage == nil))
+        scheduleDismissal(banner.finishManualRefresh(failureReason: result.failureReason))
     }
 
     /// Clears the banner and hands a lost Drive scope to the account model. Returns `true` when recovery ran.
