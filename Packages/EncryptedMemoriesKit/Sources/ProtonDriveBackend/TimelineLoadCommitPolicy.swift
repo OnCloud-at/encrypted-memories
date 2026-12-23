@@ -37,7 +37,7 @@ enum TimelineLoadCommitPolicy {
 /// inventory snapshot marker, so one full listing can still lag the event cursor and must remain uncommitted.
 struct TimelineContinuityRecoveryState: Sendable, Equatable {
     let cursor: String
-    let inventoryFingerprint: String
+    let inventory: TimelineContinuityInventory
     let firstObservedAt: ContinuousClock.Instant
     let qualifiedPassCount: Int
 }
@@ -74,26 +74,27 @@ enum TimelineContinuityRecoveryPolicy {
 
     /// Requires three identical full listings over one quiet window. The first pass starts the window. A
     /// matching pass at 12 seconds qualifies the second sample. A later matching pass at 30 seconds qualifies
-    /// the third. `isQuiet` states the proof that no event followed the cursor of the first pass; without it, all prior
-    /// samples are discarded. The text of a later cursor proves nothing: the server can name another one without an event.
+    /// the third. Identical means that `namedFiles`, the files that an event named since the cursor of the first pass,
+    /// explain every difference. Nil means that these events are not known; then all prior samples are discarded.
+    /// The text of a later cursor proves nothing: the server can name another one without an event.
     /// A pass counts from the start of its listing, so a listing that a person asked for early proves nothing.
     static func decide(
         previous: TimelineContinuityRecoveryState?,
         startCursor: String,
-        isQuiet: Bool,
-        inventoryFingerprint: String,
+        inventory: TimelineContinuityInventory,
+        namedFiles: Set<String>?,
         listedAt: ContinuousClock.Instant,
         now: ContinuousClock.Instant
     ) -> TimelineContinuityRecoveryDecision {
-        guard isQuiet else { return .restartWindow }
+        guard let namedFiles else { return .restartWindow }
         guard let previous,
             previous.cursor == startCursor,
-            previous.inventoryFingerprint == inventoryFingerprint
+            previous.inventory.matches(inventory, namedFiles: namedFiles)
         else {
             return .wait(
                 TimelineContinuityRecoveryState(
                     cursor: startCursor,
-                    inventoryFingerprint: inventoryFingerprint,
+                    inventory: inventory,
                     firstObservedAt: now,
                     qualifiedPassCount: 1
                 ))
@@ -107,7 +108,7 @@ enum TimelineContinuityRecoveryPolicy {
             return .wait(
                 TimelineContinuityRecoveryState(
                     cursor: previous.cursor,
-                    inventoryFingerprint: previous.inventoryFingerprint,
+                    inventory: previous.inventory,
                     firstObservedAt: previous.firstObservedAt,
                     qualifiedPassCount: 2
                 ))
@@ -165,24 +166,21 @@ final class TimelineContinuityRecoveryCoordinator: @unchecked Sendable {
     }
 
     /// Records one authoritative inventory pass and returns whether it completes the proof. The caller may show the
-    /// library of an unproven pass, but must not save it. A pass without the proof that no event followed the start
-    /// cursor throws, and the caller shows nothing.
+    /// library of an unproven pass, but must not save it. `namedFiles` comes from a read of the events since the start
+    /// cursor that ran after this listing. Without it the pass throws, and the caller shows nothing.
     func qualify(
         startCursor: String,
-        inventoryFingerprint: String,
-        now: ContinuousClock.Instant,
-        provesNoEvent: () async throws -> Bool
-    ) async throws -> Bool {
-        // A failed final save must cause a fresh inventory and a fresh post-list event read on retry. Keep this
-        // read inside the same seam instead of reusing an earlier observation from the caller.
-        let isQuiet = try await provesNoEvent()
+        inventory: TimelineContinuityInventory,
+        namedFiles: Set<String>?,
+        now: ContinuousClock.Instant
+    ) throws -> Bool {
         // Nil: the window restarted, so this pass proves nothing and the caller shows nothing.
         let ready = lock.withLock { () -> Bool? in
             switch TimelineContinuityRecoveryPolicy.decide(
                 previous: storedState,
                 startCursor: startCursor,
-                isQuiet: isQuiet,
-                inventoryFingerprint: inventoryFingerprint,
+                inventory: inventory,
+                namedFiles: namedFiles,
                 listedAt: lastListingAt ?? now,
                 now: now
             ) {
@@ -234,33 +232,60 @@ enum TimelineContinuityPersistencePolicy {
     }
 }
 
-enum TimelineContinuityInventoryFingerprint {
-    /// Hash every Photos-list field used by the timeline. Canonical entry and tag order prevents harmless server
-    /// page ordering from resetting the quiet window, while related-photo order remains significant.
-    static func make(entries: [PhotosListEntry]) -> String {
-        var hasher = SHA256()
-        func feed(_ value: String) {
-            hasher.update(data: Data(value.utf8))
-            hasher.update(data: Data([0x1F]))
-        }
-        func feed(_ value: Double) {
-            withUnsafeBytes(of: value.bitPattern.littleEndian) { hasher.update(bufferPointer: $0) }
-            hasher.update(data: Data([0x1F]))
-        }
+/// One complete listing, reduced to what the comparison of a recovery window needs: 48 bytes for each photo, and one
+/// array with 16 bytes for each attached file. Measured for 200,000 photos: 9 MB without files, 18 MB with one file
+/// each, less than a fifth of the listing that the load holds anyway. It is dropped when the proof completes.
+struct TimelineContinuityInventory: Sendable, Equatable {
+    /// The first half of a SHA-256 digest.
+    private typealias Digest = SIMD2<UInt64>
 
-        for entry in entries.sorted(by: { lhs, rhs in
-            if lhs.linkID != rhs.linkID { return lhs.linkID < rhs.linkID }
-            return lhs.captureTime < rhs.captureTime
-        }) {
-            feed(entry.linkID)
-            feed(entry.captureTime)
-            feed(entry.tags.sorted().map(String.init).joined(separator: ","))
-            for related in entry.relatedPhotos {
-                feed(related.linkID)
+    private struct Photo: Equatable {
+        let id: Digest
+        let fields: Digest
+        /// In listing order, which chooses the motion of a Live Photo.
+        let files: [Digest]
+    }
+
+    private let photos: [Photo]
+
+    /// Page order and tag order prove nothing, so neither counts.
+    init(entries: [PhotosListEntry]) {
+        photos = entries.map { entry in
+            let tags = entry.tags.sorted().map(String.init).joined(separator: ",")
+            return Photo(
+                id: Self.digest(entry.linkID), fields: Self.digest("\(entry.captureTime.bitPattern) \(tags)"),
+                files: entry.relatedPhotos.map { Self.digest($0.linkID) })
+        }.sorted { $0.id == $1.id ? Self.precedes($0.fields, $1.fields) : Self.precedes($0.id, $1.id) }
+    }
+
+    /// Whether the events that named `namedFiles` explain every difference to `other`. The next load reads these events
+    /// again, so a named photo may differ. A photo that is not named must be in both listings with the same fields and
+    /// the same files; only the files that an event named may differ in its list.
+    func matches(_ other: Self, namedFiles: Set<String>) -> Bool {
+        let named = Set(namedFiles.map(Self.digest))
+        var rest = other.photos[...]
+        for photo in photos {
+            while let next = rest.first, Self.precedes(next.id, photo.id) {
+                guard named.contains(next.id) else { return false }
+                rest.removeFirst()
             }
-            hasher.update(data: Data([0x1E]))
+            guard let same = rest.first, same.id == photo.id else {
+                guard named.contains(photo.id) else { return false }
+                continue
+            }
+            rest.removeFirst()
+            if named.contains(photo.id) { continue }
+            guard photo.fields == same.fields,
+                photo.files.filter({ !named.contains($0) }) == same.files.filter({ !named.contains($0) })
+            else { return false }
         }
-        return hasher.finalize().lowercaseHexString
+        return rest.allSatisfy { named.contains($0.id) }
+    }
+
+    private static func precedes(_ lhs: Digest, _ rhs: Digest) -> Bool { (lhs.x, lhs.y) < (rhs.x, rhs.y) }
+
+    private static func digest(_ value: String) -> Digest {
+        SHA256.hash(data: Data(value.utf8)).withUnsafeBytes { $0.loadUnaligned(as: Digest.self) }
     }
 }
 
@@ -346,8 +371,13 @@ struct TimelineRemoteEventChanges: Equatable {
     /// The range in feed order when it fits the comparison limits. Visibility sets can also represent larger ranges.
     var pages: [VolumeEventPage] = []
 
-    /// True only when the complete range was read and holds no event. A range beyond the comparison limits keeps no page.
-    var provesNoEvent: Bool { !pages.isEmpty && pages.allSatisfy(\.events.isEmpty) }
+    /// The feed was read to its last page.
+    var isWholeRange = false
+    /// An event whose kind or state this app does not know: nobody can say what it changed.
+    var hasUnknownEvent = false
+
+    /// Every file that the range made active or removed, or nil when the range does not tell.
+    var namedFiles: Set<String>? { isWholeRange && !hasUnknownEvent ? active.union(removed) : nil }
 }
 
 /// Which changed files the photos listing must show before a load may commit. A related file, such as the original of
@@ -381,6 +411,7 @@ enum TimelineRemoteEventVisibilityPolicy {
         to changes: inout TimelineRemoteEventChanges
     ) {
         for event in events {
+            if !TimelineEventDelta.isKnown(event) { changes.hasUnknownEvent = true }
             switch TimelineEventDelta.visibility(of: event, photosShareID: photosShareID, allowsSharelessTrash: true) {
             case .success(.removed):
                 changes.active.remove(event.linkID)

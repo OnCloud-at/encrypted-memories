@@ -826,12 +826,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             let startEventToken: String
             if continuityRecoveryRequired {
                 try requireContinuityRecovery()
-                // An event since the last pass ends the window here, so the listing below starts the next one.
-                if let cursor = continuityRecovery.state?.cursor,
-                    try await !provesNoEvent(since: cursor, volumeID: root.volumeID)
-                {
-                    continuityRecovery.reset()
-                }
             }
             if continuityRecoveryRequired, let windowCursor = continuityRecovery.state?.cursor {
                 // Every pass of a window proves the same range, so it keeps the cursor of the first pass.
@@ -910,7 +904,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             var reconciliationItems: [PhotoItem]
             var burstMemberIDs: [String: [String]]
             var burstEntries: [PhotosListEntry]?
-            var authoritativeInventoryFingerprint: String?
+            // A recovery only: this listing and the events since the first listing of its window.
+            var continuityPass: (inventory: TimelineContinuityInventory, namedFiles: Set<String>?)?
             // Only while photos trashed here or removed by an event may still appear in a listing.
             var listingRead: LibraryListingRead?
             let listingReadAt = now()
@@ -1008,17 +1003,28 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 }
                 // The listing can return a photo for a short time after it moved to the trash, for example the
                 // earlier upload that the backup just replaced. The newer events decide.
-                if let removed = remoteChanges?.removed, !removed.isEmpty {
+                let windowChanges =
+                    continuityRecoveryRequired
+                    ? try await remoteEventChanges(
+                        since: startEventToken, currentEventToken: nil, volumeID: root.volumeID) : nil
+                let removed = (remoteChanges?.removed ?? []).union(windowChanges?.removed ?? [])
+                if !removed.isEmpty {
                     entries.removeAll { removed.contains($0.linkID) }
                     // The inventory takes the filtered array, so the unfiltered listing is not held twice.
                     pagedInventory?.entries = entries
                 }
-                authoritativeInventoryFingerprint = TimelineContinuityInventoryFingerprint.make(entries: entries)
+                if continuityRecoveryRequired {
+                    continuityPass = (TimelineContinuityInventory(entries: entries), windowChanges?.namedFiles)
+                }
                 let representedNodeIDs = Set(entries.map(\.linkID)).union(
                     entries.flatMap { $0.relatedPhotos.map(\.linkID) }
                 )
+                // Files that came during a recovery. The next load reads their events again and waits for them, so they
+                // do not stop this one, but a listing without them proves no absence.
+                let unlistedInWindow = (windowChanges?.active ?? []).subtracting(representedNodeIDs)
+                if !unlistedInWindow.isEmpty { listingStartedAt = nil }
                 if let expectedRemoteNodeIDs = remoteChanges?.active {
-                    let missing = expectedRemoteNodeIDs.subtracting(representedNodeIDs)
+                    let missing = expectedRemoteNodeIDs.subtracting(representedNodeIDs).subtracting(unlistedInWindow)
                     if !missing.isEmpty {
                         let awaited = try await filesTheListingMustShow(missing)
                         guard awaited.isEmpty else {
@@ -1059,7 +1065,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 // No listing ran: the burst catalog of the last load stays valid for the same server cursor.
                 burstMemberIDs = [:]
                 burstEntries = nil
-                authoritativeInventoryFingerprint = nil
                 DebugLog.log(
                     "timeline: rebuilt \(reconciliationItems.count) items from the local store; no listing ✓")
 
@@ -1075,7 +1080,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 // related files of the changed photos are not known, so the next read of an edit original asks again.
                 burstMemberIDs = [:]
                 burstEntries = nil
-                authoritativeInventoryFingerprint = nil
                 DebugLog.log(
                     "timeline: updated the saved library from the volume events; \(reconciliationItems.count) items; "
                         + "no listing ✓")
@@ -1178,17 +1182,13 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             var continuityRecoveryQualified = false
             let endEventToken: String
             if continuityRecoveryRequired {
-                guard let authoritativeInventoryFingerprint else {
+                guard let continuityPass else {
                     continuityRecovery.reset()
                     throw TimelineContinuityRecoveryPendingError()
                 }
-                continuityRecoveryQualified = try await continuityRecovery.qualify(
-                    startCursor: startEventToken,
-                    inventoryFingerprint: authoritativeInventoryFingerprint,
-                    now: continuityNow()
-                ) { [self] in
-                    try await provesNoEvent(since: startEventToken, volumeID: root.volumeID)
-                }
+                continuityRecoveryQualified = try continuityRecovery.qualify(
+                    startCursor: startEventToken, inventory: continuityPass.inventory,
+                    namedFiles: continuityPass.namedFiles, now: continuityNow())
                 endEventToken = startEventToken
             } else if source == .localStore {
                 // Nothing was listed, so no event can fall between a listing and a second probe.
@@ -1654,11 +1654,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         return "\(remoteToken)#media=\(revisions.mediaType)#order=\(revisions.order)"
     }
 
-    /// Whether a complete read shows that no event followed `cursor`. An incomplete or reset history proves nothing.
-    private func provesNoEvent(since cursor: String, volumeID: String) async throws -> Bool {
-        try await remoteEventChanges(since: cursor, currentEventToken: nil, volumeID: volumeID)?.provesNoEvent == true
-    }
-
     /// Returns the files that the events after the cached inventory token made active or removed. The Photos
     /// listing can lag the volume event feed: callers must not commit the new token until the active IDs are
     /// visible, and they drop the removed IDs from the listing. A server-requested full event refresh returns nil
@@ -1705,7 +1700,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 }
             }
             eventID = page.eventID
-            if !page.hasMore { return changes }
+            if !page.hasMore {
+                changes.isWholeRange = true
+                return changes
+            }
         }
     }
 

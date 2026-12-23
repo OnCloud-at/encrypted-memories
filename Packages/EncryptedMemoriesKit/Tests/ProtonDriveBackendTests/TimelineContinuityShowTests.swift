@@ -647,16 +647,15 @@ import Testing
                 }
             }
 
-            /// The answers to the event read after the third listing that do not prove a range without an event.
+            /// The answers to the event read after the third listing that do not tell what changed.
             enum UnprovenRange: CaseIterable, Sendable {
-                case event, tooManyEvents, unreadPage, refresh, partial, unreadable
+                case unknownKind, unknownState, noState, unreadPage, refresh, partial, unreadable
 
                 var json: String {
-                    let event = #"{"EventType":0,"Link":{"LinkID":"x"}}"#
-                    let many = Array(repeating: event, count: TimelineEventDelta.maximumEvents + 1)
-                    return switch self {
-                    case .event: Self.page("event-9", events: event)
-                    case .tooManyEvents: Self.page("event-9", events: many.joined(separator: ","))
+                    switch self {
+                    case .unknownKind: Self.page("event-9", events: [Self.event(4, "p9")])
+                    case .unknownState: Self.page("event-9", events: [Self.event(2, "p9", state: 3)])
+                    case .noState: Self.page("event-9", events: [Self.event(2, "p9", state: nil)])
                     case .unreadPage: Self.page("unrouted", more: 1)
                     case .refresh: Self.page("event-9", refresh: 1)
                     case .partial: #"{"Code":1000,"EventID":"event-9","Events":[]}"#
@@ -664,8 +663,16 @@ import Testing
                     }
                 }
 
-                static func page(_ cursor: String, more: Int = 0, refresh: Int = 0, events: String = "") -> String {
-                    #"{"Code":1000,"EventID":"\#(cursor)","More":\#(more),"Refresh":\#(refresh),"Events":[\#(events)]}"#
+                static func page(_ cursor: String, more: Int = 0, refresh: Int = 0, events: [String] = []) -> String {
+                    let events = events.joined(separator: ",")
+                    return
+                        #"{"Code":1000,"EventID":"\#(cursor)","More":\#(more),"Refresh":\#(refresh),"Events":[\#(events)]}"#
+                }
+
+                static func event(_ kind: Int, _ id: String, state: Int? = 1) -> String {
+                    let state = state.map { #","State":\#($0)"# } ?? ""
+                    return
+                        #"{"EventType":\#(kind),"ContextShareID":"share1","Link":{"LinkID":"\#(id)","Type":2\#(state)}}"#
                 }
             }
 
@@ -677,10 +684,7 @@ import Testing
                         let unproven = try await bridge.loadTimelineSnapshot { _ in }
                         #expect(!unproven.isProven)
                     }
-                    // The range is quiet before the third listing and not after it.
-                    StubURLProtocol.routeSequence(
-                        "GET /drive/volumes/vol1/events/event-5",
-                        responses: [(200, UnprovenRange.page("event-9")), (200, range.json)])
+                    StubURLProtocol.route("GET /drive/volumes/vol1/events/event-5", json: range.json)
                     clock.advance(to: 30)
                     await #expect(throws: (any Error).self) { _ = try await bridge.loadTimelineSnapshot { _ in } }
                     #expect(Self.saved(store) == Self.library(5))
@@ -689,12 +693,70 @@ import Testing
                     let restarted = try await bridge.loadTimelineSnapshot { _ in }
                     #expect(!restarted.isProven, "a new window starts")
                     #expect(Self.saved(store) == Self.library(5))
+                }
+            }
 
-                    // An event before the next listing ends that window, too, and the listing is still shown.
-                    StubURLProtocol.route("GET /drive/volumes/vol1/events/event-6", json: UnprovenRange.event.json)
-                    clock.advance(to: 90)
-                    let shown = try await bridge.loadTimelineSnapshot { _ in }
-                    #expect(Self.ids(shown) == Self.library(6) && !shown.isProven)
+            /// Another device changes the library during every listing. The proof completes, and the next load applies
+            /// every change since the first cursor, also those that the saved listing did not show.
+            @Test func aProofCompletesWhileAnotherDeviceChangesTheLibrary() async throws {
+                typealias Feed = UnprovenRange
+                func list(_ ids: [Int]) {
+                    let photos = ids.map {
+                        #"{"LinkID":"p\#($0)","CaptureTime":\#($0 + 10),"Tags":[],"RelatedPhotos":[]}"#
+                    }
+                    StubURLProtocol.route(
+                        "GET /drive/volumes/vol1/photos",
+                        json: #"{"Code":1000,"Photos":[\#(photos.joined(separator: ","))]}"#)
+                }
+                func feed(since cursor: Int, _ events: String...) {
+                    StubURLProtocol.route(
+                        "GET /drive/volumes/vol1/events/event-\(cursor)", json: Feed.page("event-9", events: events))
+                    StubURLProtocol.route(
+                        "GET /drive/v2/volumes/vol1/events/event-\(cursor)",
+                        json: #"{"Code":1000,"EventID":"event-9","More":false,"Refresh":false,"Events":[]}"#)
+                }
+                let new6 = Feed.event(1, "p6")
+                let new7 = Feed.event(1, "p7")
+                let new8 = Feed.event(1, "p8")
+                let trash1 = Feed.event(2, "p1", state: 2)
+                let trash2 = Feed.event(2, "p2", state: 2)
+                try await Self.run { bridge, store, clock in
+                    feed(since: 9)
+                    list(Array(0...5))
+                    feed(since: 5, new6)
+                    let first = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(Self.ids(first) == Self.library(6) && !first.isProven, "shown although the feed moved")
+
+                    // The history since the saved cursor answers again. p8 is known before the third listing, which does
+                    // not show it yet, and p1 goes to the trash during that listing.
+                    clock.advance(to: 12)
+                    list(Array(0...6))
+                    feed(since: 1, new6)
+                    feed(since: 5, new6, new7)
+                    let second = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(Self.ids(second) == Self.library(7) && !second.isProven)
+                    #expect(Self.saved(store) == Self.library(5))
+
+                    clock.advance(to: 30)
+                    list(Array(0...7))
+                    feed(since: 1, new6, new7, new8)
+                    feed(since: 5, new6, new7, new8, trash1)
+                    let third = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(third.isProven)
+                    #expect(third.listingStartedAt == nil, "a listing without p8 proves no absence")
+                    #expect(Self.saved(store) == Self.library(8).subtracting(["p1"]), "the listing still returns p1")
+                    #expect(
+                        store.validationToken()
+                            == TimelineInventoryValidationTokenPolicy.persistedToken(remoteEventToken: "event-5"),
+                        "saved with the first cursor")
+
+                    // p2 goes to the trash after the third listing, and the listing still returns it.
+                    list(Array(0...8))
+                    feed(since: 5, new6, new7, new8, trash1, trash2)
+                    let next = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(Self.ids(next) == Self.library(9).subtracting(["p1", "p2"]))
+                    #expect(Self.saved(store) == Self.library(9).subtracting(["p1", "p2"]))
+                    #expect(store.validationToken()?.hasSuffix("event-9") == true)
                 }
             }
 
