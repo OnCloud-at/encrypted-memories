@@ -18,6 +18,7 @@ struct MobileCollectionsScreen: View {
     @Environment(MobileLibraryModel.self) private var model
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The pushed routes; a link or Shortcuts action can set it.
     @Binding var path: [PhotoFilter]
     @State private var albumGrid = AlbumCoverGrid(width: 0)
@@ -148,14 +149,21 @@ struct MobileCollectionsScreen: View {
 
     /// The Albums header leads to every album when the section does not show all of them.
     private func header(_ title: String, of section: CollectionsSection) -> some View {
-        HStack {
+        // Large text needs the whole width for each of the two.
+        let layout =
+            dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+        return layout {
             Text(title)
             if section == .albums, let albums = model.albumActions?.albums,
                 albums.count > albumGrid.coversInCollections
             {
-                Spacer()
+                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
                 Button(L10n.string("collections.see_all_albums")) { path.append(.albums) }
                     .font(.subheadline)
+                    // A full touch target without a taller header.
+                    .padding(.vertical, 12).contentShape(.rect).padding(.vertical, -12)
+                    .accessibilityLabel("\(L10n.string("collections.see_all_albums")), \(title)")
                     .accessibilityIdentifier("collections.seeAllAlbums")
             }
         }
@@ -164,10 +172,17 @@ struct MobileCollectionsScreen: View {
     @ViewBuilder private var albumsSection: some View {
         if let coordinator = model.albumActions {
             if coordinator.showsAlbumLoadingPlaceholder {
-                HStack {
-                    ProgressSpinner()
-                    Text(L10n.string("albums.loading")).foregroundStyle(ProtonColor.textWeak)
-                }
+                // The covers replace these shapes in place, so the sections below do not move.
+                MobileAlbumCovers(
+                    albums: (0..<albumGrid.coversInCollections).map {
+                        AlbumSummary(id: "loading-\($0)", title: "Album", photoCount: 0, coverPhotoID: nil)
+                    }, columns: albumGrid.columns
+                ) { _ in }
+                .redacted(reason: .placeholder)
+                .disabled(true)
+                .padding(.vertical, 4)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(L10n.string("albums.loading"))
             } else if let message = coordinator.loadErrorMessage, coordinator.albums.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(message).foregroundStyle(ProtonColor.textNorm)
@@ -287,6 +302,8 @@ private struct MobileCollectionRow: View {
         HStack(spacing: 12) {
             Image(systemName: systemImage)
                 .font(.title3)
+                // The symbol stays inside its tile; the text beside it grows on.
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 .foregroundStyle(ProtonColor.primary)
                 .frame(width: 44, height: 44)
                 .background(ProtonColor.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
