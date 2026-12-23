@@ -65,8 +65,8 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
                 Copy(details: .init(captureTime: early, device: "Camera")), false
             ),
             (
-                "the details of the attached files", Copy(details: bare.details, files: .init(lesser: 1)),
-                Copy(details: bare.details, files: .init(missing: 1)), true
+                "the details of the attached files", Copy(details: bare.details, files: .init(lesser: 2)),
+                Copy(details: .init(captureTime: late), files: .init(missing: 1, lesser: 1)), false
             ),
             ("the files are there", Copy(details: full, files: .init(missing: 1)), Copy(details: full), true),
             (
