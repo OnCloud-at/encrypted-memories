@@ -24,7 +24,7 @@ public struct ExactDuplicatesRoute {
 
     /// The person opens `list` from its row. Nothing opens while the screen shows no row for it.
     public mutating func show(_ list: ExactDuplicateReviewList, of model: ExactDuplicatesModel) {
-        opened = model.reviewRowTitle(list) == nil ? nil : list
+        opened = model.reviewRowCount(list) == nil ? nil : list
     }
 
     /// The person goes back to the duplicates.

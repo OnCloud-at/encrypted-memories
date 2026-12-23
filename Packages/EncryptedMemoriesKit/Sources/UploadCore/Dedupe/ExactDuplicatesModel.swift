@@ -292,8 +292,8 @@ public final class ExactDuplicatesModel {
             freedBytes.map { L10n.string("duplicates.group_frees \(ExactDuplicatesModel.byteText($0))") }
         }
 
-        /// The short text of `keptReason`, for example below the group.
-        public var keptReasonMessage: String? {
+        /// The short text of `keptReason`.
+        var keptReasonMessage: String? {
             keptReason.map { ExactDuplicateMergeNotice.keptDuplicates(count: duplicateCount, reason: $0).message }
         }
 
@@ -320,9 +320,10 @@ public final class ExactDuplicatesModel {
             return .identical
         }
 
-        /// One line below the group: why the kept member stays and what the merge frees. Before the ranking only
-        /// the freed space; nil while neither is known.
+        /// One line below the group: why the kept member stays and what the merge frees, or why the last merge left
+        /// duplicates. Before the ranking only the freed space; nil while neither is known.
         public var footerText: String? {
+            if let reason = keptReasonMessage { return "\(L10n.string("duplicates.not_merged_title")): \(reason)" }
             let parts = [stayReason?.text, freedText].compactMap { $0 }
             return parts.isEmpty ? nil : parts.joined(separator: " · ")
         }
@@ -665,6 +666,7 @@ public final class ExactDuplicatesModel {
     public private(set) var mergeAllProgress: ExactDuplicateScanProgress?
     /// The finished part of Merge All, with the files that the running group has copied.
     private var mergeAllFraction = 0.0
+    private var mergeAllBytes: (copied: Int64, total: Int64)?
     /// Merge All runs, from its ranking to its last batch.
     public private(set) var isMergingAll = false
     /// The person stopped Merge All. Owned copies stop; the rest of the running batch finishes first.
@@ -873,19 +875,26 @@ public final class ExactDuplicatesModel {
     }
 
     /// The line of a merge run with its Stop in `list`, or on the Duplicates screen for a nil `list`: Merge All shows
-    /// it on the Duplicates screen, and keeping the suggestions of a review list shows it in that list only.
+    /// it on the Duplicates screen, and keeping the suggestions of a review list shows it in that list only. Merge All
+    /// ranks the groups that nobody scrolled to first; Stop already applies.
     public func mergeProgressLine(in list: ExactDuplicateReviewList?) -> ProgressLine? {
-        keepRunList == list ? mergeAllLine : nil
+        guard isMergingAll, keepRunList == list else { return nil }
+        return mergeAllLine ?? rankingLine
     }
 
-    /// The line of Merge All, for example "320 of 1,404 groups". Nil outside Merge All and while it still ranks.
+    /// The line of Merge All: the running group, for example "Group 3 of 40", and the size of the file that it
+    /// copies. Nil outside Merge All and while it still ranks.
     public var mergeAllLine: ProgressLine? {
         guard let mergeAllProgress, mergeAllProgress.total > 0 else { return nil }
-        let completed = mergeAllProgress.completed.formatted()
-        let total = mergeAllProgress.total.formatted()
+        let group = min(mergeAllProgress.completed + 1, mergeAllProgress.total).formatted()
+        var parts = [L10n.string("duplicates.merge_progress_group \(group) \(mergeAllProgress.total.formatted())")]
+        if let (copied, total) = mergeAllBytes {
+            parts.append(
+                L10n.string("duplicates.merge_progress_size \(Self.byteText(copied)) \(Self.byteText(total))"))
+        }
         return ProgressLine(
             title: L10n.string("duplicates.merging_title"),
-            detail: L10n.string("duplicates.ranking_progress \(completed) \(total)"),
+            detail: isStoppingMergeAll ? L10n.string("duplicates.stopping") : parts.joined(separator: " · "),
             fraction: mergeAllFraction)
     }
 
@@ -1004,11 +1013,22 @@ public final class ExactDuplicatesModel {
         return L10n.string("duplicates.member_label \(position + 1) \(members.count)")
     }
 
-    /// The row that opens `list`, with its group count. Nil while no group is listed, and while `visibleGroups` is empty
-    /// for a check, so the screen shows a count only from a finished check.
-    public func reviewRowTitle(_ list: ExactDuplicateReviewList) -> String? {
-        let count = isCheckingGroups || hasInvalidatedGroups ? 0 : reviewGroupCount(list)
-        return count == 0 ? nil : "\(list.title) · \(count.formatted())"
+    /// The group count in the row that opens `list`, for example "15 groups". Nil while no group is listed, and while
+    /// `visibleGroups` is empty for a check, so the screen shows a count only from a finished check.
+    public func reviewRowCount(_ list: ExactDuplicateReviewList) -> String? {
+        isCheckingGroups || hasInvalidatedGroups || reviewGroupCount(list) == 0 ? nil : reviewCountText(list)
+    }
+
+    /// The group count above the groups of `list`.
+    public func reviewCountText(_ list: ExactDuplicateReviewList) -> String {
+        L10n.string("duplicates.group_count \(reviewGroupCount(list))")
+    }
+
+    /// How many groups of `list` Merge All covers, `suggested` of them, and how many wait for the person. Nil in every
+    /// list but `keepSuggestionList`.
+    public func suggestionSummary(of list: ExactDuplicateReviewList, suggested: Int) -> String? {
+        guard list == Self.keepSuggestionList else { return nil }
+        return L10n.string("duplicates.suggestion_summary \(suggested) \(reviewGroupCount(list) - suggested)")
     }
 
     /// The line above a group of a review list that names the details that differ. `item` finds a copy in the
@@ -2617,6 +2637,7 @@ public final class ExactDuplicatesModel {
         if all {
             mergeAllProgress = ExactDuplicateScanProgress(completed: 0, total: requests.count)
             mergeAllFraction = 0
+            mergeAllBytes = nil
         }
         mergeRun = run
         defer { if mergeRun === run { mergeRun = nil } }
@@ -2639,7 +2660,7 @@ public final class ExactDuplicatesModel {
             }
             await handle(range, results)
             guard all else { continue }
-            advanceMergeAll(to: (handled, 0), in: run)
+            advanceMergeAll(to: (handled, 0, nil), in: run)
             // No request of the batch merged, for example without a connection: the next batch would fail, too.
             if !results.isEmpty, !results.contains(where: { (try? $0.get()) != nil }), handled < requests.count {
                 return MergeRunEnd(handled: handled, stopped: true, endedWithoutMerge: true)
@@ -2655,7 +2676,9 @@ public final class ExactDuplicatesModel {
         if progress.groups > current.completed {
             mergeAllProgress = ExactDuplicateScanProgress(completed: progress.groups, total: current.total)
         }
-        if fraction > mergeAllFraction { mergeAllFraction = fraction }
+        guard fraction >= mergeAllFraction else { return }
+        mergeAllFraction = fraction
+        mergeAllBytes = progress.bytes
     }
 
     /// Ends the state of a merge run, so the screens allow the next one.
@@ -2701,7 +2724,9 @@ public final class ExactDuplicatesModel {
         run.beginBatch { [weak self, weak run] progress in
             Task { @MainActor in
                 guard let run else { return }
-                self?.advanceMergeAll(to: (range.lowerBound + progress.groups, progress.part), in: run)
+                var progress = progress
+                progress.groups += range.lowerBound
+                self?.advanceMergeAll(to: progress, in: run)
             }
         }
         isMergeBatchRunning = true

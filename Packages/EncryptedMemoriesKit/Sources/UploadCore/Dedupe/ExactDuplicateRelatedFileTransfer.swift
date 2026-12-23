@@ -96,7 +96,7 @@ public struct ExactDuplicateRelatedFileTransfer: Sendable {
             let report = RelatedFileTransferProgress.report
             try await stream { bytes in
                 let written = try await opened.append(bytes)
-                if size > 0 { report?(Double(written) / Double(size)) }
+                report?(written, size)
             }
             try Task.checkCancellation()
             try await opened.finish()
@@ -209,9 +209,9 @@ public struct ExactDuplicateRelatedFileTransfer: Sendable {
     }
 }
 
-/// Receives the part of the running transfer that is done, from 0 to 1. The merge sets it around each transfer.
+/// Receives the transferred and the total bytes of the running transfer. The merge sets it around each transfer.
 package enum RelatedFileTransferProgress {
-    @TaskLocal package static var report: (@Sendable (Double) -> Void)?
+    @TaskLocal package static var report: (@Sendable (Int64, Int64) -> Void)?
 }
 
 /// File operations shared by shipping transfers and callers with a different filesystem implementation.

@@ -243,7 +243,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
     func testMergeAllShowsEachCopiedFileAndEachFinishedGroup() async throws {
         let remote = CopyingDuplicateRemote(base: server)
         copyRemotes.append((remote, 2, 2))
-        for name in ["first", "second"] {
+        for name in ["group1", "group2"] {
             // Each copy has a file that the other lacks, so the kept photo gets one file.
             for index in 0..<2 {
                 let copy = server.seedLink(digest: digest(name))
@@ -255,21 +255,27 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let lines = ShownLines()
         let note: @Sendable () async -> Void = { await MainActor.run { lines.append(model.mergeAllLine) } }
         remote.afterDownload = { _ in
-            await MainActor.run { lines.reports.append(RelatedFileTransferProgress.report) }
+            let report = RelatedFileTransferProgress.report
+            await MainActor.run {
+                // A late report of the first file moves no later group.
+                lines.firstReport?(8, 8)
+                lines.firstReport = lines.firstReport ?? report
+            }
             await note()
         }
-        remote.beforeTrash = {
-            // A late report of the first file moves no later group.
-            await MainActor.run { lines.reports.first??(1) }
-            await note()
-        }
+        remote.beforeTrash = note
         await model.load(checkAllGroups: true)
 
         await model.mergeAll()
 
         // The transfer of one file is half of a group: its download, its upload, and then the checks and the trash.
         XCTAssertEqual(lines.values.compactMap(\.fraction), [0.125, 0.25, 0.625, 0.75])
-        let details = [0, 0, 1, 1].map { L10n.string("duplicates.ranking_progress \($0.formatted()) \(2.formatted())") }
+        // The line names the running group, and while a file is copied its size: the download is one half of it.
+        let bytes = { (count: Int64) in ExactDuplicatesModel.byteText(count) }
+        let size = " · " + L10n.string("duplicates.merge_progress_size \(bytes(4)) \(bytes(8))")
+        let details = [(1, size), (1, ""), (2, size), (2, "")].map { group, size in
+            L10n.string("duplicates.merge_progress_group \(group.formatted()) \(2.formatted())") + size
+        }
         XCTAssertEqual(lines.values.map(\.detail), details)
         XCTAssertEqual(violations, [])
     }
@@ -7261,7 +7267,7 @@ private final class CountingAlbums: SeriesAlbumCarryOver, @unchecked Sendable {
 @MainActor
 private final class ShownLines {
     private(set) var values: [ExactDuplicatesModel.ProgressLine] = []
-    var reports: [(@Sendable (Double) -> Void)?] = []
+    var firstReport: (@Sendable (Int64, Int64) -> Void)?
     func append(_ line: ExactDuplicatesModel.ProgressLine?) { if let line { values.append(line) } }
 }
 

@@ -37,17 +37,21 @@ Tap or click a copy to open it in the viewer. The viewer shows the other copies 
 
 Select **Merge All**. An alert asks you to confirm. If every group was checked, the title shows the number of copies. If a group could not be checked, the title says **Merge Duplicates?** and shows no number. Select **Merge** to continue or **Cancel** to stop. After you select **Merge**, Merge All checks that group first and shows **Checking duplicates** with **Stop**.
 
-The app merges the groups in batches. The screen shows **Merging Duplicates** and a count, for example **320 of 1,404 groups**. Select **Stop** to stop after the batch that runs. The app then shows **Merging stopped. X of Y groups were merged.** The groups that were not merged stay in the list. Start Merge All again to merge them.
+The app merges one group after the other. A bar at the bottom of the list shows **Merging Duplicates** and the running group, for example **Group 3 of 40**. While a file is copied, the bar also shows its size, for example **20 MB of 50 MB**. The bar stays in place when you scroll.
+
+Select **Stop** to stop after the groups that are already in work. Until then, the bar shows **Stopping…**. The app then shows **Merging stopped. X of Y groups were merged.** The groups that were not merged stay in the list. Start Merge All again to merge them.
 
 On iPhone and iPad, Merge All pauses when the app goes to the background and continues when you return to the app. It does not continue after the app is quit.
 
 ## Same photo, different details
 
-This list holds copies of the same photo whose date, place, or other details differ. If one copy has every detail of the others, the app suggests that copy. Select **Keep the suggested copy** below a group, or **Merge All** for every group with a suggestion. **Merge All** is dimmed if no group has a suggestion.
+This list holds copies of the same photo whose date, place, or other details differ. The top of the list shows the number of groups and how many have a suggestion, for example **12 with a suggestion · 3 to compare**. Select the info button to read what the list contains.
+
+If one copy has every detail of the others, the app suggests that copy. Select **Keep the suggested copy** below a group, or **Merge All** for every group with a suggestion. **Merge All** is dimmed if no group has a suggestion.
 
 If another copy has an attached file that the suggested copy lacks, for example the original of an edited photo, the app copies the file to the suggested copy first. This follows your mobile data setting. If the file cannot be copied, every copy of the group stays.
 
-If no copy has every detail, open a copy to compare it, and move the copies that you do not need to the Trash.
+If no copy has every detail, select **Compare Copies** below the group. The first copy opens in the viewer, and you can move the copies that you do not need to the Trash.
 
 ## What happens to the merged copies
 
@@ -57,7 +61,7 @@ Merging alone does not free storage in Proton Drive. Storage is freed only when 
 
 ## Copies that stay
 
-Some copies stay in the library after a merge. The app then tells you how many duplicates it kept, and why, for example:
+Some copies stay in the library after a merge. The app then tells you how many copies it did not move, and why. The reason also shows below the group, after **Not Merged:**. For example:
 
 - It is shared with others.
 - The backup of this device still needs it.

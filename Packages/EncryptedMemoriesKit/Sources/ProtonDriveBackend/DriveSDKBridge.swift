@@ -296,9 +296,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             @Sendable (isolated DriveSDKBridge, PhotoUploadRequest, UploadLogging) async throws -> PhotoUID = {
                 bridge, request, logging in
                 let report = RelatedFileTransferProgress.report
+                let size = request.fileSize
                 return try await bridge.uploadImpl(
                     request, logging: logging,
-                    onProgress: { if $0.phase == .uploading { report?($0.fraction) } })
+                    onProgress: { if $0.phase == .uploading { report?(Int64(Double(size) * $0.fraction), size) } })
             }
         var log: @Sendable (String) -> Void = DebugLog.log
 

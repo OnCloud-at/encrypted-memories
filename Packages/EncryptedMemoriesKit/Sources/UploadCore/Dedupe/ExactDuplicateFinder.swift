@@ -2896,9 +2896,10 @@ public final class ExactDuplicateMergeRun: @unchecked Sendable {
     private var covers: [String: String]?
     private var unchangedFailures: Set<String> = []
 
-    /// The finished groups of the running batch, and the part of the running group that is done, from 0 to 1.
-    typealias Progress = (groups: Int, part: Double)
-    private var progress: Progress = (0, 0)
+    /// The finished groups of the running batch, the part of the running group that is done, from 0 to 1, and the
+    /// copied and the total bytes of its running file.
+    typealias Progress = (groups: Int, part: Double, bytes: (copied: Int64, total: Int64)?)
+    private var progress: Progress = (0, 0, nil)
     private var files = (expected: 0, finished: 0)
     private var onProgress: (@Sendable (Progress) -> Void)?
 
@@ -2906,14 +2907,14 @@ public final class ExactDuplicateMergeRun: @unchecked Sendable {
     func beginBatch(onProgress: (@Sendable (Progress) -> Void)? = nil) {
         lock.withLock {
             unchangedFailures.removeAll()
-            progress = (0, 0)
+            progress = (0, 0, nil)
             self.onProgress = onProgress
         }
     }
 
     func finishGroup() {
         lock.withLock { files = (0, 0) }
-        advance { ($0.groups + 1, 0) }
+        advance { ($0.groups + 1, 0, nil) }
     }
 
     /// The running group copies `count` files before its trash. The rest of its work counts like one more file.
@@ -2924,19 +2925,21 @@ public final class ExactDuplicateMergeRun: @unchecked Sendable {
             files.finished += 1
             return files
         }
-        advance { ($0.groups, Double(files.finished) / Double(files.expected + 1)) }
+        advance { ($0.groups, Double(files.finished) / Double(files.expected + 1), nil) }
     }
 
-    /// Reports a transfer that fills one half of the running file, from `offset`. A report that arrives after that
-    /// file ended changes nothing.
-    func transfer(from offset: Double) -> @Sendable (Double) -> Void {
+    /// Reports a transfer that fills one half of the running file, from `offset`: its download, then its upload. A
+    /// report that arrives after that file ended changes nothing.
+    func transfer(from offset: Double) -> @Sendable (Int64, Int64) -> Void {
         let (group, file) = lock.withLock { (progress.groups, files.finished) }
-        return { [weak self] part in
-            guard let self else { return }
+        return { [weak self] transferred, total in
+            guard let self, total > 0 else { return }
+            let part = offset + Double(transferred) / Double(total) / 2
             let files = lock.withLock { files }
             advance {
                 guard $0.groups == group, files.finished == file else { return $0 }
-                return (group, max($0.part, (Double(file) + offset + part / 2) / Double(files.expected + 1)))
+                let copied = Int64(Double(total) * part)
+                return (group, max($0.part, (Double(file) + part) / Double(files.expected + 1)), (copied, total))
             }
         }
     }

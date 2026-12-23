@@ -1803,7 +1803,10 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.notice, .keptDuplicates(count: 2, reason: .neededByLocalSource))
         XCTAssertEqual(model.groups.map(\.id), ["A", "B"])
         XCTAssertEqual(model.groups.first?.keptReason, .neededByLocalSource)
-        XCTAssertEqual(model.groups.first?.keptReasonMessage, model.notice?.message)
+        XCTAssertEqual(
+            model.groups.first?.footerText,
+            "\(L10n.string("duplicates.not_merged_title")): \(model.notice?.message ?? "")",
+            "the footer shows only why the copies stayed")
         XCTAssertTrue(log.calls.isEmpty, "nothing moved to Recently Deleted")
         model.dismissNotice()
         XCTAssertNil(model.notice)
@@ -2121,7 +2124,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertNil(model.knownDuplicateCount)
         XCTAssertNil(model.copyCountText)
         XCTAssertEqual(model.content, .noDuplicates, "the screen says that no identical copies exist")
-        XCTAssertEqual(model.reviewRowTitle(.differing), "\(L10n.string("duplicates.differing_title")) · 1")
+        XCTAssertEqual(model.reviewRowCount(.differing), L10n.string("duplicates.group_count \(1)"))
         XCTAssertEqual(
             model.differingGroups,
             [ExactDuplicateReviewGroup(id: "B", members: [b1, b2], differences: differences)])
@@ -2156,7 +2159,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         // A rescan lists both groups again, as the deleted copies came back.
         await model.load()
         route.follow(model)
-        XCTAssertNotNil(model.reviewRowTitle(.differing))
+        XCTAssertNotNil(model.reviewRowCount(.differing))
         XCTAssertFalse(route.shows(.differing, of: model), "the list opens again only when the person opens it")
     }
 
@@ -2432,11 +2435,11 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.possible = threeFiles
         let (model, _) = makeModel(finder)
         await model.load()
-        XCTAssertNil(model.reviewRowTitle(.possible), "no row before the check")
+        XCTAssertNil(model.reviewRowCount(.possible), "no row before the check")
 
         await model.checkPossibleDuplicates(policy: shape)
 
-        XCTAssertEqual(model.reviewRowTitle(.possible), "\(L10n.string("duplicates.possible_title")) · 1")
+        XCTAssertEqual(model.reviewRowCount(.possible), L10n.string("duplicates.group_count \(1)"))
         XCTAssertNotEqual(L10n.string("duplicates.possible_title"), "duplicates.possible_title")
         let group = try XCTUnwrap(model.reviewGroups(.possible).first)
         XCTAssertEqual(
@@ -2509,7 +2512,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         model.didTrashElsewhere([x2])
 
         XCTAssertEqual(model.reviewGroups(.possible), [])
-        XCTAssertNil(model.reviewRowTitle(.possible))
+        XCTAssertNil(model.reviewRowCount(.possible))
     }
 
     func testThePossibleListDoesNotOpenWithoutItsRow() async {
@@ -2543,7 +2546,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         await model.checkPossibleDuplicates(policy: shape)
         route.follow(model)
 
-        XCTAssertNotNil(model.reviewRowTitle(.possible), "the later check lists a group")
+        XCTAssertNotNil(model.reviewRowCount(.possible), "the later check lists a group")
         XCTAssertNil(route.opened, "the list waits until the person opens it again")
         XCTAssertFalse(route.shows(.possible, of: model))
     }
