@@ -186,8 +186,8 @@ public struct KeepSuggestion: Hashable, Sendable, Identifiable {
     }
 }
 
-/// The title and the message that the review list shows after a confirmation that did not move every copy.
-public struct KeepResult: Equatable, Sendable {
+/// The title and the message of the result of a merge run.
+public struct ExactDuplicateMergeResult: Equatable, Sendable {
     public let title: String
     public let message: String
 

@@ -25,9 +25,10 @@ final class MobileDuplicatesWaitingLayoutTests: XCTestCase {
                 window.frame = CGRect(x: 0, y: 0, width: width, height: 700)
                 let host = UIHostingController(
                     rootView: ExactDuplicatesView(
-                        model: model, confirmsMergeAll: .constant(false), accent: .blue, cornerRadius: 8,
-                        onOpen: { _, _ in }, onShowReview: { _ in }, isCoveredByReview: false
-                    ) { _ in Color.blue })
+                        model: model, route: .constant(ExactDuplicatesRoute()), confirmsMergeAll: .constant(false),
+                        accent: .blue, tile: ExactDuplicateTileLayout(side: 104, cornerRadius: 8), item: { _ in nil },
+                        thumbnails: ExactDuplicateThumbnails(read: { _ in nil }, load: { _ in }), libraryRevision: 0,
+                        onOpen: { _, _, _ in }))
                 window.rootViewController = host
                 window.makeKeyAndVisible()
                 _ = try await pollUntil { model.isCheckingGroups && (scan || model.rankingLine != nil) }

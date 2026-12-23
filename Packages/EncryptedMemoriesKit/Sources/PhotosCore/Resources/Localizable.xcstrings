@@ -7499,6 +7499,63 @@
         "de": { "stringUnit": { "state": "translated", "value": "Kopien vergleichen" } }
       }
     },
+    "duplicates.tab_identical": {
+      "comment": "Short name of the list of identical copies, in the switch between the lists of Duplicates.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Identical" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Identisch" } }
+      }
+    },
+    "duplicates.tab_differing": {
+      "comment": "Short name of the list of copies whose details differ, in the switch between the lists of Duplicates.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Details" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Angaben" } }
+      }
+    },
+    "duplicates.tab_possible": {
+      "comment": "Short name of the list of photos that are possibly the same, in the switch between the lists of Duplicates.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Possible" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Vielleicht" } }
+      }
+    },
+    "duplicates.tab_moments": {
+      "comment": "Short name of the list of photos taken a few seconds apart, in the switch between the lists of Duplicates.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Moments" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Momente" } }
+      }
+    },
+    "duplicates.detail_missing": {
+      "comment": "Below a copy, in place of a detail that the copy lacks, for example its place.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "missing" } },
+        "de": { "stringUnit": { "state": "translated", "value": "fehlt" } }
+      }
+    },
+    "duplicates.merged_count %lld": {
+      "comment": "Result of a merge at the bottom of Duplicates: the number of copies that moved to Recently Deleted.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld copy merged" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld copies merged" } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Kopie zusammengeführt" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Kopien zusammengeführt" } }
+            }
+          }
+        }
+      }
+    },
     "duplicates.moments_title": {
       "comment": "Title of the list of different files that were taken within a few seconds of each other.",
       "localizations": {
@@ -7511,14 +7568,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Different photos, taken within seconds of each other. Move the ones you don't need to the Trash." } },
         "de": { "stringUnit": { "state": "translated", "value": "Verschiedene Fotos, innerhalb weniger Sekunden aufgenommen. Lege die, die du nicht brauchst, in den Papierkorb." } }
-      }
-    },
-    "duplicates.differing_line %@": {
-      "comment": "Above one group of copies whose details differ. %@ is a list of details, for example date and place.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Differs in %@" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Abweichend: %@" } }
       }
     },
     "duplicates.detail_date": {
@@ -7561,13 +7610,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "file type" } },
         "de": { "stringUnit": { "state": "translated", "value": "Dateityp" } }
-      }
-    },
-    "duplicates.detail_file_size": {
-      "comment": "A detail that differs between copies: the file size.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "file size" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Dateigröße" } }
       }
     },
     "duplicates.detail_live_photo": {

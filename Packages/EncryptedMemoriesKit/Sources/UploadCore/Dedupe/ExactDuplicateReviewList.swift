@@ -13,12 +13,21 @@ public enum ExactDuplicateReviewList: String, CaseIterable, Sendable, Hashable, 
 
     public var id: String { rawValue }
 
-    /// The title of the row that opens the list, and of the list.
+    /// The title above the groups.
     public var title: String {
         switch self {
         case .differing: L10n.string("duplicates.differing_title")
         case .possible: L10n.string("duplicates.possible_title")
         case .moments: L10n.string("duplicates.moments_title")
+        }
+    }
+
+    /// The short title in the switch between the lists.
+    public var shortTitle: String {
+        switch self {
+        case .differing: L10n.string("duplicates.tab_differing")
+        case .possible: L10n.string("duplicates.tab_possible")
+        case .moments: L10n.string("duplicates.tab_moments")
         }
     }
 
@@ -40,8 +49,43 @@ public enum ExactDuplicateReviewList: String, CaseIterable, Sendable, Hashable, 
         }
     }
 
-    /// The accessibility identifier of the row; the parts of the list append to it.
+    /// The accessibility identifier of the list; its parts append to it.
     public var identifier: String { "duplicates.\(rawValue)" }
+}
+
+/// One detail of a copy that differs among the copies of its group.
+public struct ExactDuplicateCopyDetail: Equatable, Sendable {
+    public let detail: ExactDuplicateDetail
+    /// Nil when the copy lacks the detail.
+    public let value: String?
+
+    /// The value as a screen shows it.
+    public var text: String { value ?? L10n.string("duplicates.detail_missing") }
+
+    /// The name and the value. A Live Photo is its own value.
+    var spokenText: String { value == detail.title ? detail.title : "\(detail.title) \(text)" }
+}
+
+/// What differs among the copies of a group, found once for all of them.
+public struct ExactDuplicateComparison {
+    let differences: [ExactDuplicateDetail]
+    /// The copies share their capture day, which the title of the group names.
+    public let sharesDay: Bool
+}
+
+extension ExactDuplicateDetail {
+    /// The name of the detail.
+    var title: String {
+        switch self {
+        case .date: L10n.string("duplicates.detail_date")
+        case .place: L10n.string("duplicates.detail_place")
+        case .camera: L10n.string("duplicates.detail_camera")
+        case .dimensions: L10n.string("duplicates.detail_dimensions")
+        case .duration: L10n.string("duplicates.detail_duration")
+        case .fileType: L10n.string("duplicates.detail_file_type")
+        case .livePhoto: L10n.string("duplicates.detail_live_photo")
+        }
+    }
 }
 
 /// One group of a review list: its copies and the details that are not equal for all of them.
@@ -71,24 +115,19 @@ struct CheckedReviewList {
     let policy: PossibleDuplicatePolicy
     let groups: [ExactDuplicateReviewGroup]
 
-    /// Different files mostly differ in size, and the size is no detail of the fingerprint, so a size that differs joins
-    /// the details that differ.
     init(scan: PossibleDuplicateScan, policy: PossibleDuplicatePolicy) {
         self.scan = scan
         self.policy = policy
-        groups = scan.groups.map { group in
-            let sizes = Set(group.members.compactMap { scan.byteSizes[$0] })
-            let differences = group.differences + (sizes.count > 1 ? [.fileSize] : [])
-            return ExactDuplicateReviewGroup(
-                id: group.id, members: group.members,
-                differences: ExactDuplicateDetail.allCases.filter(differences.contains))
+        groups = scan.groups.map {
+            ExactDuplicateReviewGroup(id: $0.id, members: $0.members, differences: $0.differences)
         }
     }
 
-    /// The list without the copies in `trashed`, without a new check. The other copies of a group form their groups
-    /// again by the same rule, so a group whose first copy left follows its next copy.
-    func without(_ trashed: Set<PhotoUID>) -> CheckedReviewList {
-        guard groups.contains(where: { $0.members.contains(where: trashed.contains) }) else { return self }
+    /// The list without the copies in `trashed`, without a new check, or nil when it holds none of them. The other
+    /// copies of a group form their groups again by the same rule, so a group whose first copy left follows its next
+    /// copy.
+    func without(_ trashed: Set<PhotoUID>) -> CheckedReviewList? {
+        guard groups.contains(where: { $0.members.contains(where: trashed.contains) }) else { return nil }
         let left = policy.groups(
             of: groups.map { $0.members.filter { !trashed.contains($0) } }, fingerprints: scan.fingerprints)
         let members = Set(left.flatMap(\.members))

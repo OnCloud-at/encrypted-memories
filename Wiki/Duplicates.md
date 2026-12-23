@@ -7,6 +7,13 @@ Duplicates finds identical copies of a photo or video in your library and merges
 - **iPhone and iPad:** Open **Collections**, then **Duplicates** in the **Utilities** section.
 - **Mac:** Select **Duplicates** in the **Utilities** section of the sidebar.
 
+The switch at the top changes between the lists. On the Mac, it is in the toolbar. A list appears in the switch when it has groups:
+
+- **Identical:** identical copies, which you can merge.
+- **Details:** the same photo with different details.
+- **Possible:** different files that are possibly the same photo.
+- **Moments:** different photos that were taken within a few seconds.
+
 The badge shows how many copies **Merge All** would move to Recently Deleted. The badge appears after the check of this launch has finished and every group passed the check. Before that, there is no badge.
 
 ## The check
@@ -27,7 +34,7 @@ One copy of each group stays. The group tells you which one and why, for example
 
 The app picks the copy that stays from facts on the Proton server only: shared, in one of your albums, favorite, then the oldest capture date. If another copy has attached files or stored details that this one lacks, such as the video of a Live Photo, that copy can stay instead. What this device backed up does not count. Every device therefore keeps the same copy.
 
-Select **Merge** in the group header to merge one group.
+Select **Merge** below a group to merge that group.
 
 To keep another copy, select the circle on that copy, then select **Merge**. The other copies move to Recently Deleted. A copy with a detail that the chosen one lacks, also on an attached file, stays in the library.
 
@@ -43,7 +50,9 @@ Select **Merge All**. An alert asks you to confirm. If every group was checked, 
 
 The app merges one group after the other. A bar at the bottom of the list shows **Merging Duplicates** and the running group, for example **Group 3 of 40**. While a file is copied, the bar also shows its size, for example **20 MB of 50 MB**. The bar stays in place when you scroll.
 
-Select **Stop** to stop after the groups that are already in work. Until then, the bar shows **Stopping…**. The app then shows **Merging stopped. X of Y groups were merged.** The groups that were not merged stay in the list. Start Merge All again to merge them.
+Select **Stop** to stop after the groups that are already in work. Until then, the bar shows **Stopping…**. The groups that were not merged stay in the list. Start Merge All again to merge them.
+
+When the merge ends, the bar shows the number of merged copies, for example **12 copies merged**, and what could not be merged. If a merge failed for a temporary reason, the bar offers **Try Again**. Close the bar when you have read it.
 
 If the connection is interrupted for a short time, for example when you change from Wi-Fi to Ethernet, the merge waits and continues. After about 20 seconds without a connection it stops and shows **Connection interrupted.** The other groups stay as they are.
 
@@ -51,7 +60,7 @@ On iPhone and iPad, Merge All pauses when the app goes to the background and con
 
 ## Same photo, different details
 
-This list holds copies of the same photo whose date, place, or other details differ. The top of the list shows the number of groups and how many have a suggestion, for example **12 with a suggestion · 3 to compare**. Select the info button to read what the list contains.
+This list holds copies of the same photo whose date, place, or other details differ. Below each copy, the app shows the details that the copies do not share, and **missing** when a copy lacks one. The top of the list shows the number of groups and how many have a suggestion, for example **12 with a suggestion · 3 to compare**. Select the info button to read what the list contains.
 
 The app marks the best copy of each group: the copy with every detail of the others, also on attached files, or else the copy with the most details. If copies have different dates and nothing else decides, it marks the earliest one. Tags, favorites, and albums of the other copies move to the copy that stays.
 
@@ -70,6 +79,12 @@ If the app cannot mark a copy, the group says why. Select **Compare Copies** bel
 This list holds different files that show the same picture in another size or quality, for example a smaller copy or another format. The app compares the capture time, the camera, the shape, and the picture itself. It uses the thumbnail on this device and downloads nothing.
 
 A photo appears here after its thumbnail is on this device. A second shot from a camera that hardly moved can still appear. The app never merges or deletes these files. Compare them, and move the ones that you do not need to the Trash.
+
+## Taken seconds apart
+
+This list holds different photos that were taken with the same camera within 10 seconds and 200 meters. Photos without a place are not listed. The app never merges them. Compare the photos and move the ones that you do not need to the Trash.
+
+On a large library, the app reads the newest photos first and continues each time that you open Duplicates. It pauses when the device is hot or short of memory. The list holds about 10,000 photos. Older ones follow when listed photos leave your library.
 
 ## What happens to the merged copies
 

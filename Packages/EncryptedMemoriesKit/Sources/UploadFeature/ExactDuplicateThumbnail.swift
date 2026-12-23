@@ -61,11 +61,10 @@ extension ThumbnailFeedCore {
 
 /// One square thumbnail of the Duplicates screen. It draws the image that the shared tier holds now, and loads it
 /// while it is on screen; leaving the screen cancels its load.
-public struct ExactDuplicateThumbnail: View {
-    private let uid: PhotoUID
-    private let side: CGFloat
-    private let cornerRadius: CGFloat
-    private let thumbnails: ExactDuplicateThumbnails
+struct ExactDuplicateThumbnail: View {
+    let uid: PhotoUID
+    let tile: ExactDuplicateTileLayout
+    let thumbnails: ExactDuplicateThumbnails
     /// Counts the loads of this tile, so it draws again after one. It holds no image.
     @State private var loads = 0
     /// Counts the times the shared tier lost the image of this tile, so the tile loads it again.
@@ -73,19 +72,12 @@ public struct ExactDuplicateThumbnail: View {
     @State private var access: VisibleThumbnailAccess?
     @State private var unavailable = false
 
-    public init(uid: PhotoUID, side: CGFloat, cornerRadius: CGFloat, thumbnails: ExactDuplicateThumbnails) {
-        self.uid = uid
-        self.side = side
-        self.cornerRadius = cornerRadius
-        self.thumbnails = thumbnails
-    }
-
     private struct LoadKey: Equatable {
         let uid: PhotoUID
         let evictions: Int
     }
 
-    public var body: some View {
+    var body: some View {
         _ = loads
         let image = thumbnails.read(uid, access)
         let isMissing = image == nil
@@ -103,8 +95,8 @@ public struct ExactDuplicateThumbnail: View {
                         unavailable ? "duplicates.thumbnailUnavailable" : "duplicates.thumbnailLoading")
             }
         }
-        .frame(width: side, height: side)
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .frame(width: tile.side, height: tile.side)
+        .clipShape(RoundedRectangle(cornerRadius: tile.cornerRadius, style: .continuous))
         .task(id: LoadKey(uid: uid, evictions: evictions)) {
             // A task that starts after the tile left the screen opens no access.
             guard !Task.isCancelled else { return }

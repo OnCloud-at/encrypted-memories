@@ -6485,8 +6485,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
         XCTAssertEqual(alone.reason, .refused(.shared))
         XCTAssertEqual(
-            confirming.keepResult(for: .differing),
-            KeepResult(
+            confirming.keepResult,
+            ExactDuplicateMergeResult(
                 title: L10n.string("duplicates.kept_title \(2)"), message: L10n.string("duplicates.keep_none_shared")),
             "both copies that stayed count")
         XCTAssertEqual(Set(alone.stayed ?? []), [shared[1], shared[2]])
@@ -6499,12 +6499,12 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(mixed.moved, [merges[1]])
         XCTAssertEqual(mixed.stayed, [changes[1]])
         XCTAssertEqual(
-            confirming.keepResult(for: .differing),
-            KeepResult(
+            confirming.keepResult,
+            ExactDuplicateMergeResult(
                 title: L10n.string("duplicates.kept_title \(1)"),
                 message: L10n.string("duplicates.kept_reason_copy_failed")),
             "the run counts the merged group and the changed group")
-        confirming.dismissKeepResult()
+        confirming.dismissMergeResult()
         // The new read after the changed group checks the groups again; a confirmation waits for that check.
         await confirming.load(checkAllGroups: true)
 
@@ -7359,7 +7359,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
             started.continuation.yield(
                 Task {
                     await finder.possibleDuplicates(
-                        excluding: [sameBytes.members], policy: PossibleDuplicatePolicy(rule: .strict, includesVideos: true))
+                        excluding: [sameBytes.members],
+                        policy: PossibleDuplicatePolicy(rule: .strict, includesVideos: true))
                 })
             let waits = await pollUntil { finder.mergeTurns.waiting == 1 }
             XCTAssertTrue(waits, "the check waits while a merge holds the turn")

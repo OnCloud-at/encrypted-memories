@@ -201,7 +201,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         case .screen: model.screenDisappeared()
         case .stop:
             model.stopMergeAll()
-            XCTAssertEqual(model.mergeProgressLine(in: nil)?.detail, L10n.string("duplicates.stopping"))
+            XCTAssertEqual(model.mergeProgressLine?.detail, L10n.string("duplicates.stopping"))
         case .pause: model.pauseMerging()
         case .task, .caller: merge?.cancel()
         }
@@ -1332,6 +1332,9 @@ final class ExactDuplicatesModelTests: XCTestCase {
         await model.mergeAll()
         XCTAssertEqual(Set(finder.merges.map(\.group)), ["A", "B"])
         XCTAssertEqual(model.content, .noDuplicates)
+        XCTAssertEqual(
+            model.mergeResult,
+            ExactDuplicateMergeResult(title: L10n.string("duplicates.merged_count \(3)"), message: ""))
         XCTAssertEqual(log.calls.count, 1)
         XCTAssertEqual(Set(log.calls.first ?? []), [a2, a3, b2])
     }
@@ -1419,7 +1422,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertTrue(model.canRetryFailedMerges)
         finder.mergeErrors[temporary] = nil
         // SwiftUI dismisses its alert before the asynchronous button task starts.
-        model.dismissNotice()
+        model.dismissMergeResult()
 
         await model.retryFailedMerges()
 
@@ -1488,7 +1491,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.mergeErrors[model.groups[0].id] = URLError(.timedOut)
         await model.mergeAll()
         XCTAssertTrue(model.canRetryFailedMerges)
-        model.dismissNotice()
+        model.dismissMergeResult()
         XCTAssertNil(model.notice)
         XCTAssertFalse(model.canRetryFailedMerges)
     }
@@ -1609,7 +1612,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let merge = Task { await model.mergeAll() }
         await assertEventually({ finder.mergeGate.hasWaiters }, "the batch runs")
         model.stopMergeAll()
-        XCTAssertEqual(model.mergeProgressLine(in: nil)?.detail, L10n.string("duplicates.stopping"))
+        XCTAssertEqual(model.mergeProgressLine?.detail, L10n.string("duplicates.stopping"))
         finder.mergeGate.open()
         await merge.value
         XCTAssertEqual(model.notice, .stopped(merged: 24, total: 60))
@@ -1866,7 +1869,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
             "\(L10n.string("duplicates.not_merged_title")): \(model.notice?.message ?? "")",
             "the footer shows only why the copies stayed")
         XCTAssertTrue(log.calls.isEmpty, "nothing moved to Recently Deleted")
-        model.dismissNotice()
+        model.dismissMergeResult()
         XCTAssertNil(model.notice)
         XCTAssertEqual(model.groups.first?.keptReason, .neededByLocalSource, "the reason stays with its group")
 
@@ -2230,7 +2233,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertNil(model.knownDuplicateCount)
         XCTAssertNil(model.copyCountText)
         XCTAssertEqual(model.content, .noDuplicates, "the screen says that no identical copies exist")
-        XCTAssertEqual(model.reviewRowCount(.differing), L10n.string("duplicates.group_count \(1)"))
+        XCTAssertTrue(model.isListed(.differing))
         XCTAssertEqual(
             model.differingGroups,
             [ExactDuplicateReviewGroup(id: "B", members: [b1, b2], differences: differences)])
@@ -2242,31 +2245,31 @@ final class ExactDuplicatesModelTests: XCTestCase {
             [L10n.string("duplicates.member_label \(1) \(2)"), L10n.string("duplicates.member_label \(2) \(2)")])
     }
 
-    func testTheRouteShowsTheDifferingListUntilItsLastGroupLeftAndKeepsItClosedAfterARescan() async {
+    func testTheRouteShowsTheSelectedListUntilItsLastGroupLeftAndKeepsItClosedAfterARescan() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
         finder.fingerprints = [a1: described, a2: described, a3: other, b1: described, b2: other]
+        finder.possible = threeFiles
         let (model, _) = makeModel(finder)
         var route = ExactDuplicatesRoute()
-        route.show(.differing, of: model)
-        XCTAssertFalse(route.shows(.differing, of: model), "nothing opens before the check lists a group")
+        XCTAssertEqual(route.choices(of: model), [nil], "a list without groups is no choice")
         await model.load()
+        await model.check(.possible)
+        XCTAssertEqual(route.choices(of: model), [nil, .differing, .possible])
 
-        route.show(.differing, of: model)
-        XCTAssertTrue(route.shows(.differing, of: model))
+        route.selected = .possible
+        XCTAssertFalse(route.offersMergeAll(of: model), "different files never merge")
+        route.selected = .differing
+        XCTAssertEqual(route.shown(of: model), .differing)
         XCTAssertTrue(route.offersMergeAll(of: model), "Merge All keeps every suggested copy")
-        route.back()
-        XCTAssertFalse(route.shows(.differing, of: model))
-        XCTAssertTrue(route.offersMergeAll(of: model))
 
-        route.show(.differing, of: model)
         model.didTrashElsewhere([a3, b2])
         route.follow(model)
-        XCTAssertFalse(route.shows(.differing, of: model), "the list closes when its last group left")
+        XCTAssertNil(route.shown(of: model), "the identical copies show when the last group left")
         // A rescan lists both groups again, as the deleted copies came back.
         await model.load()
         route.follow(model)
-        XCTAssertNotNil(model.reviewRowCount(.differing))
-        XCTAssertFalse(route.shows(.differing, of: model), "the list opens again only when the person opens it")
+        XCTAssertEqual(route.choices(of: model), [nil, .differing, .possible])
+        XCTAssertNil(route.shown(of: model), "the list shows again only when the person selects it")
     }
 
     func testACopyWithOtherDetailsIsListedWithEveryCopyOfItsBytes() async {
@@ -2482,7 +2485,9 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         model.didTrashElsewhere([x1])
 
-        XCTAssertEqual(model.reviewGroups(.possible).map(\.members), [[x2, x3]])
+        XCTAssertEqual(
+            model.reviewGroups(.possible),
+            [ExactDuplicateReviewGroup(id: "v/x2", members: [x2, x3], differences: [.fileType])])
     }
 
     func testACopyTrashedWhileTheCheckRunsIsNotListed() async {
@@ -2496,14 +2501,25 @@ final class ExactDuplicatesModelTests: XCTestCase {
         model.didTrashElsewhere([x1])
         finder.possibleGate.open()
         await check.value
+        // The next check of the same load can still find the photo in the stored timeline.
+        finder.moments = PossibleDuplicateScan(groups: [
+            PossibleDuplicateGroup(members: [x1, b1], differences: [.date])
+        ])
+        await model.check(.moments)
 
         XCTAssertEqual(model.reviewGroups(.possible).map(\.members), [[x2, x3]])
+        XCTAssertEqual(model.reviewGroups(.moments), [])
     }
 
     /// The comparison of pictures can wait for a cool device. The load ends without it, and a newer load replaces it.
     func testALoadNeverWaitsForThePicturesAndANewerLoadReplacesTheirCheck() async throws {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)])
-        finder.possible = threeFiles
+        let newer = threeFiles
+        // The older check also finds a group that nothing but its replacement removes.
+        let details = try XCTUnwrap(newer.fingerprints[x1])
+        finder.possible = PossibleDuplicateScan(
+            groups: newer.groups + [PossibleDuplicateGroup(members: [a1, a2], differences: [.fileType])],
+            byteSizes: newer.byteSizes, fingerprints: newer.fingerprints.merging([a1: details, a2: details]) { $1 })
         let context = try XCTUnwrap(
             CGContext(
                 data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
@@ -2523,10 +2539,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         await assertEventually({ gate.hasWaiters }, "the pictures wait")
         XCTAssertEqual(model.reviewGroups(.possible), [])
 
-        let older = try XCTUnwrap(finder.possible)
-        finder.possible = PossibleDuplicateScan(
-            groups: [PossibleDuplicateGroup(members: [x2, x3], differences: [.fileType])], byteSizes: older.byteSizes,
-            fingerprints: older.fingerprints)
+        finder.possible = newer
         await model.load(checkAllGroups: true)
         model.didTrashElsewhere([x1])
         gate.open()
@@ -2552,20 +2565,24 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.possible = threeFiles
         let (model, _) = makeModel(finder)
         await model.load()
-        XCTAssertNil(model.reviewRowCount(.possible), "no row before the check")
+        XCTAssertFalse(model.isListed(.possible), "no choice before the check")
 
         await model.check(.possible)
 
-        XCTAssertEqual(model.reviewRowCount(.possible), L10n.string("duplicates.group_count \(1)"))
+        XCTAssertTrue(model.isListed(.possible))
         XCTAssertNotEqual(L10n.string("duplicates.possible_title"), "duplicates.possible_title")
         let group = try XCTUnwrap(model.reviewGroups(.possible).first)
         XCTAssertEqual(
-            group, ExactDuplicateReviewGroup(id: "v/x1", members: [x1, x2, x3], differences: [.fileType, .fileSize]))
+            group, ExactDuplicateReviewGroup(id: "v/x1", members: [x1, x2, x3], differences: [.fileType]))
         XCTAssertEqual(
-            model.differenceLine(of: group, item: { _ in nil }),
-            L10n.string(
-                "duplicates.differing_line \(ListFormatter.localizedString(byJoining: [L10n.string("duplicates.detail_file_type"), L10n.string("duplicates.detail_file_size")]))"
-            ))
+            model.details(
+                of: x3, in: .possible, comparedBy: model.comparison(of: group, in: .possible, item: { _ in nil }),
+                item: { _ in nil }),
+            [ExactDuplicateCopyDetail(detail: .fileType, value: "HEIC")], "the tile shows the size")
+        XCTAssertEqual(
+            model.title(of: group, in: .possible),
+            Date(timeIntervalSince1970: 1_700_000_000).formatted(
+                date: .numeric, time: .omitted))
         XCTAssertEqual(model.byteSize(of: x2, in: .possible), 2)
         let item = { (uid: PhotoUID) in PhotoItem(uid: uid, captureTime: Date(), mediaType: "image/jpeg") }
         let opened = model.viewerItems(opening: x2, in: .possible, groupID: "v/x1", item: item)
@@ -2585,31 +2602,26 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.reviewGroups(.possible).first?.differences, [.fileType])
     }
 
-    func testAPossibleGroupWithoutADifferenceShowsNoLine() async throws {
+    func testACopyNamesTheDetailsThatTheOthersDoNotShareAndTheOnesThatItLacks() async throws {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)])
-        let details = ExactDuplicateFingerprint.possiblePhoto()
         finder.possible = PossibleDuplicateScan(
-            groups: [
-                PossibleDuplicateGroup(members: [x1, x2], differences: []),
-                PossibleDuplicateGroup(members: [a1, b1], differences: []),
-            ],
-            byteSizes: [x1: 5, x2: 5], fingerprints: [x1: details, x2: details, a1: details, b1: details])
+            groups: [PossibleDuplicateGroup(members: [x1, x2], differences: [.place])],
+            fingerprints: [x1: .possiblePhoto(latitude: 47, longitude: 15), x2: .possiblePhoto()])
         let (model, _) = makeModel(finder)
-
         await model.check(.possible)
-
-        let groups = model.reviewGroups(.possible)
-        XCTAssertEqual(groups.map(\.differences), [[], []])
-        XCTAssertNil(model.differenceLine(of: groups[0], item: { _ in nil }), "equal sizes name nothing")
-        XCTAssertNil(model.differenceLine(of: groups[1], item: { _ in nil }), "unknown sizes name nothing")
+        let group = try XCTUnwrap(model.reviewGroups(.possible).first)
         let livePhoto = x1
         let live = { (uid: PhotoUID) in
             PhotoItem(uid: uid, captureTime: Date(), mediaType: "image/jpeg", isLivePhoto: uid == livePhoto)
         }
-        XCTAssertEqual(
-            model.differenceLine(of: groups[0], item: live),
-            L10n.string("duplicates.differing_line \(L10n.string("duplicates.detail_live_photo"))"),
-            "a Live Photo among photos that are not one still names its line")
+
+        let comparison = model.comparison(of: group, in: .possible, item: live)
+        let details = [x1, x2].map { model.details(of: $0, in: .possible, comparedBy: comparison, item: live) }
+
+        XCTAssertEqual(details.map { $0.map(\.detail) }, [[.place, .livePhoto], [.place, .livePhoto]])
+        XCTAssertEqual(details[0][0].text, PhotoCoordinateText.format(latitude: 47, longitude: 15))
+        XCTAssertEqual(details[1].map(\.value), [nil, nil])
+        XCTAssertEqual(details[1][0].text, L10n.string("duplicates.detail_missing"))
     }
 
     func testTheReviewListsFollowATrashedCopyWithTheirSizes() async {
@@ -2622,50 +2634,14 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         XCTAssertEqual(
             model.reviewGroups(.possible),
-            [ExactDuplicateReviewGroup(id: "v/x1", members: [x1, x2], differences: [.fileSize])])
+            [ExactDuplicateReviewGroup(id: "v/x1", members: [x1, x2], differences: [])])
         XCTAssertEqual(model.reviewGroup(.possible, id: "v/x1")?.members, [x1, x2])
         XCTAssertNil(model.byteSize(of: x3, in: .possible), "the trashed copy has no tile")
 
         model.didTrashElsewhere([x2])
 
         XCTAssertEqual(model.reviewGroups(.possible), [])
-        XCTAssertNil(model.reviewRowCount(.possible))
-    }
-
-    func testThePossibleListDoesNotOpenWithoutItsRow() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
-        finder.possible = threeFiles
-        let (model, _) = makeModel(finder)
-        await model.load()
-        var route = ExactDuplicatesRoute()
-
-        route.show(.possible, of: model)
-
-        XCTAssertNil(route.opened, "no check listed a group yet")
-        XCTAssertFalse(route.shows(.possible, of: model))
-        XCTAssertTrue(route.offersMergeAll(of: model))
-    }
-
-    func testThePossibleListStaysClosedWhenALaterCheckListsGroupsAgain() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)])
-        finder.possible = threeFiles
-        let (model, _) = makeModel(finder)
-        await model.check(.possible)
-        var route = ExactDuplicatesRoute()
-        route.show(.possible, of: model)
-        model.didTrashElsewhere([x1, x2])
-        route.follow(model)
-        XCTAssertNil(route.opened)
-
-        finder.possible = PossibleDuplicateScan(
-            groups: [PossibleDuplicateGroup(members: [a1, b1], differences: [.fileType])], byteSizes: [a1: 4, b1: 3],
-            fingerprints: [a1: .possiblePhoto(type: "image/jpeg"), b1: .possiblePhoto(type: "image/heic")])
-        await model.check(.possible)
-        route.follow(model)
-
-        XCTAssertNotNil(model.reviewRowCount(.possible), "the later check lists a group")
-        XCTAssertNil(route.opened, "the list waits until the person opens it again")
-        XCTAssertFalse(route.shows(.possible, of: model))
+        XCTAssertFalse(model.isListed(.possible))
     }
 
     func testTheTilesOfTheDifferingCopiesShowTheSizeOfTheirBytes() async {
@@ -2679,32 +2655,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.reviewGroups(.differing).map(\.id), ["B"])
         XCTAssertEqual(model.byteSize(of: b2, in: .differing), 500)
         XCTAssertNil(model.byteSize(of: a1, in: .differing), "a copy of no differing group has no size there")
-        XCTAssertEqual(
-            model.reviewGroups(.differing).first?.differences.contains(.fileSize), false,
-            "copies with the same bytes have the same size")
-    }
-
-    func testTheRouteOpensThePossibleListAloneAndClosesItWithItsLastGroup() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
-        finder.fingerprints = [a1: described, a2: described, a3: other]
-        finder.possible = threeFiles
-        let (model, _) = makeModel(finder)
-        await model.load()
-        await model.check(.possible)
-        var route = ExactDuplicatesRoute()
-
-        route.show(.possible, of: model)
-
-        XCTAssertTrue(route.shows(.possible, of: model))
-        XCTAssertFalse(route.shows(.differing, of: model), "one list at a time")
-        XCTAssertEqual(route.opened, .possible)
-        XCTAssertFalse(route.offersMergeAll(of: model))
-
-        model.didTrashElsewhere([x1, x2])
-        route.follow(model)
-
-        XCTAssertNil(route.opened, "the list closes when its last group left")
-        XCTAssertTrue(route.offersMergeAll(of: model))
     }
 
     func testAnOpenScreenFillsBothListsAndTheMomentsRepeatNoPossiblePair() async {
@@ -2719,7 +2669,8 @@ final class ExactDuplicatesModelTests: XCTestCase {
         await assertEventually({ !model.reviewGroups(.moments).isEmpty }, "the checks run after the load")
         XCTAssertEqual(model.reviewGroups(.possible).map(\.members), [[x1, x2, x3]])
         XCTAssertEqual(
-            model.reviewGroups(.moments), [ExactDuplicateReviewGroup(id: "v/x1", members: [x1, b1], differences: [.date])])
+            model.reviewGroups(.moments),
+            [ExactDuplicateReviewGroup(id: "v/x1", members: [x1, b1], differences: [.date])])
         XCTAssertEqual(finder.momentsKnown, [groupA.members, [x1, x2, x3]], "their later copies are no candidates")
     }
 
@@ -2782,7 +2733,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(request.group.fingerprint, described, "the merge writes nothing when the kept copy changed")
         XCTAssertEqual(log.calls, [[a1, a3]], "the host removes the trashed copies once")
         XCTAssertEqual(model.reviewGroups(.differing), [], "the group leaves the list once one copy remains")
-        XCTAssertNil(model.keepResult(for: .differing), "every copy moved, so nothing needs saying")
+        XCTAssertNil(model.keepResult, "every copy moved, so nothing needs saying")
     }
 
     /// The best copy lacks a stored field of another one, such as the orientation. The list still marks it, Merge All
@@ -3085,11 +3036,11 @@ final class ExactDuplicatesModelTests: XCTestCase {
                 message = try L10n.string(dynamicKey: XCTUnwrap(sentences[XCTUnwrap(kept[a1])]))
             }
             XCTAssertEqual(
-                model.keepResult(for: .differing),
-                KeepResult(title: L10n.string("duplicates.kept_title \(2)"), message: message), "\(refusal)")
-            XCTAssertNil(model.keepResult(for: .possible), "only the list that confirmed shows it")
-            model.dismissKeepResult()
-            XCTAssertNil(model.keepResult(for: .differing))
+                model.keepResult,
+                ExactDuplicateMergeResult(title: L10n.string("duplicates.kept_title \(2)"), message: message),
+                "\(refusal)")
+            model.dismissMergeResult()
+            XCTAssertNil(model.keepResult)
             if changesDetails {
                 XCTAssertEqual(listedDuringRead, true, "the group stays listed while its fresh metadata arrive")
                 XCTAssertEqual(
@@ -3321,8 +3272,8 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let outcomeOfOtherCopy = await model.confirm([otherCopy], in: .differing, item: libraryItem())
         XCTAssertEqual(outcomeOfOtherCopy.skipped, ["A"], "the rule no longer suggests the copy that was shown")
         XCTAssertEqual(
-            model.keepResult(for: .differing),
-            KeepResult(
+            model.keepResult,
+            ExactDuplicateMergeResult(
                 title: L10n.string("duplicates.kept_title \(2)"), message: L10n.string("duplicates.keep_none_refused")),
             "a run in which every group was skipped does not end silently")
 
@@ -3384,7 +3335,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(log.calls, [[b1]], "only the confirmed trash leaves the library at once")
         XCTAssertEqual(model.reviewGroups(.differing).map(\.members), [[a2, a3]], "the list shows the real state")
         XCTAssertEqual(
-            model.keepResult(for: .differing)?.message, L10n.string("duplicates.keep_suggested_failed_count \(1)"))
+            model.keepResult?.message, L10n.string("duplicates.keep_suggested_failed_count \(1)"))
         XCTAssertEqual(
             summary,
             L10n.string("duplicates.keep_suggested_all_stay \(2)") + " "
@@ -3393,30 +3344,25 @@ final class ExactDuplicatesModelTests: XCTestCase {
     }
 
     /// Confirms the suggestions that `shown` picks for groups A and B, after `configure` set their outcomes. b2
-    /// carries every detail of b1. Returns the model, the outcome, and where the run showed its progress: in the
-    /// confirming list and on the Duplicates screen.
+    /// carries every detail of b1. Returns the model, the outcome, and whether the run showed its progress.
     private func confirmMixed(
         configure: (FakeDuplicateFinder) -> Void, shown: (ExactDuplicatesModel) -> [KeepSuggestion]
-    ) async -> (ExactDuplicatesModel, ReviewKeepOutcome, (inList: Bool, onDuplicatesScreen: Bool)?) {
+    ) async -> (ExactDuplicatesModel, ReviewKeepOutcome, Bool?) {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
         finder.fingerprints = [b1: ExactDuplicateFingerprint(), b2: described]
         let model = makeSuggestionModel(finder)
         await model.load(checkAllGroups: true)
         configure(finder)
-        var progress: (inList: Bool, onDuplicatesScreen: Bool)?
-        finder.beforeMerge = { [weak model] in
-            guard let model else { return }
-            progress = (
-                model.mergeProgressLine(in: .differing) != nil, model.mergeProgressLine(in: nil) != nil
-            )
-        }
+        var progress: Bool?
+        finder.beforeMerge = { [weak model] in progress = model?.mergeProgressLine != nil }
         let outcome = await model.confirm(shown(model), in: .differing, item: libraryItem())
         return (model, outcome, progress)
     }
 
     func testAMixedConfirmationCountsEveryGroupByItsOutcome() async throws {
         let kept = { (count: Int, key: String) in
-            KeepResult(title: L10n.string("duplicates.kept_title \(count)"), message: L10n.string(dynamicKey: key))
+            ExactDuplicateMergeResult(
+                title: L10n.string("duplicates.kept_title \(count)"), message: L10n.string(dynamicKey: key))
         }
         let suggested = { [libraryItem] (model: ExactDuplicatesModel) in
             model.keepSuggestions(in: .differing, item: libraryItem([]))
@@ -3429,20 +3375,21 @@ final class ExactDuplicatesModelTests: XCTestCase {
                     kept: a2, trashed: [], keptDuplicates: [a1: .shared, a3: .keptWithItsGroup])
                 finder.outcomes["B"] = .skipped(.keptDetailsChanged)
             }, shown: suggested)
-        XCTAssertEqual(refusedAndSkipped.keepResult(for: .differing), kept(3, "duplicates.keep_none_shared"))
+        XCTAssertEqual(refusedAndSkipped.keepResult, kept(3, "duplicates.keep_none_shared"))
 
-        // (b) A merges, B is skipped: the run still says what stayed, in its own list only.
-        let (mergedAndSkipped, outcome, progress) = await confirmMixed(
+        // (b) A merges, B is skipped: the run still says what stayed.
+        let (mergedAndSkipped, outcome, showedProgress) = await confirmMixed(
             configure: { $0.outcomes["B"] = .skipped(.groupChanged) }, shown: suggested)
         XCTAssertEqual(outcome.moved, [a1, a3])
-        XCTAssertEqual(mergedAndSkipped.keepResult(for: .differing), kept(1, "duplicates.kept_reason_copy_failed"))
-        XCTAssertNil(mergedAndSkipped.keepResult(for: .possible), "the other list shows no result")
-        XCTAssertEqual(progress?.inList, true, "the confirming list shows the progress and Stop")
-        XCTAssertEqual(progress?.onDuplicatesScreen, false, "the Duplicates screen shows no progress of a keep run")
-        XCTAssertNil(mergedAndSkipped.keepRunList)
-        // The fake rescan brings the merged copies back, so they leave as well.
-        mergedAndSkipped.didTrashElsewhere([a1, a3, b1])
-        XCTAssertNil(mergedAndSkipped.keepResult(for: .differing), "a list without groups keeps no result")
+        XCTAssertEqual(mergedAndSkipped.keepResult, kept(1, "duplicates.kept_reason_copy_failed"))
+        XCTAssertEqual(
+            mergedAndSkipped.mergeResult,
+            ExactDuplicateMergeResult(
+                title: L10n.string("duplicates.merged_count \(2)"),
+                message: L10n.string("duplicates.kept_title \(1)") + ": "
+                    + L10n.string("duplicates.kept_reason_copy_failed")),
+            "the result names the merged copies first")
+        XCTAssertEqual(showedProgress, true)
 
         // (c) A fails, B is dropped before the merge: the failure counts the copies of both.
         let (failedAndDropped, _, _) = await confirmMixed(
@@ -3454,32 +3401,15 @@ final class ExactDuplicatesModelTests: XCTestCase {
                 [suggested(model)[0], KeepSuggestion(groupID: "B", members: [b1, b2], keep: b1)]
             })
         XCTAssertEqual(
-            failedAndDropped.keepResult(for: .differing)?.message,
+            failedAndDropped.keepResult?.message,
             L10n.string("duplicates.keep_suggested_failed_count \(3)"))
-
-        failedAndDropped.didTrashElsewhere([a1, a3, b1])
-        XCTAssertNil(failedAndDropped.keepResult(for: .differing))
-        XCTAssertEqual(failedAndDropped.notice, .keepConfirmationFailed(stayed: 3))
-        failedAndDropped.dismissNotice()
-        XCTAssertNil(failedAndDropped.notice)
+        failedAndDropped.dismissMergeResult()
+        XCTAssertNil(failedAndDropped.mergeResult)
 
         // (d) A merges, the kept copy of B cannot be read: A merged, so the title counts the copy that stayed.
         let (mergedAndUnread, _, _) = await confirmMixed(
             configure: { $0.outcomes["B"] = .skipped(.keptUnreadable) }, shown: suggested)
-        XCTAssertEqual(mergedAndUnread.keepResult(for: .differing), kept(1, "duplicates.keep_none_unreadable"))
-
-        // (e) Another device removed the other copy of the only group before the merge: the read after the skip
-        // leaves no group, the list closes, and no result waits for a later list.
-        let closing = FakeDuplicateFinder(
-            scans: [.init(groups: [groupB], coverage: .complete), .init(groups: [], coverage: .complete)])
-        closing.fingerprints = [b1: ExactDuplicateFingerprint(), b2: described]
-        let (closingModel, _) = makeModel(closing)
-        await closingModel.load(checkAllGroups: true)
-        let only = try XCTUnwrap(closingModel.keepSuggestions(in: .differing, item: libraryItem()).first)
-        closing.outcomes["B"] = .skipped(.groupChanged)
-        _ = await closingModel.confirm([only], in: .differing, item: libraryItem())
-        XCTAssertEqual(closingModel.reviewGroups(.differing), [])
-        XCTAssertNil(closingModel.keepResult(for: .differing), "a closed list keeps no result")
+        XCTAssertEqual(mergedAndUnread.keepResult, kept(1, "duplicates.keep_none_unreadable"))
     }
 
     func testAFailedTrashWhoseLibraryCannotBeReadAgainSaysTheNumberIsUnknown() async throws {
@@ -3494,7 +3424,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         XCTAssertEqual(outcome, ReviewKeepOutcome(stayed: nil, failed: true))
         XCTAssertEqual(
-            model.keepResult(for: .differing)?.message, L10n.string("duplicates.keep_suggested_failed_unknown"))
+            model.keepResult?.message, L10n.string("duplicates.keep_suggested_failed_unknown"))
         XCTAssertNil(
             ExactDuplicatesModel.keepResult(for: ReviewKeepOutcome(moved: [a1, a3], stayed: [], failed: true)),
             "a failed read after a trash that moved every copy names no failure")
@@ -3502,7 +3432,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.mergeErrors["A"] = URLError(.networkConnectionLost)
         finder.scanError = nil
         _ = await model.confirm([suggestion], in: .differing, item: libraryItem())
-        XCTAssertEqual(model.keepResult(for: .differing)?.message, L10n.string("backup.issue_network"))
+        XCTAssertEqual(model.keepResult?.message, L10n.string("backup.issue_network"))
     }
 
     func testAFailedKeepWithAnEmptyRescanReportsUnknownOnTheParentScreen() async throws {
@@ -3520,13 +3450,12 @@ final class ExactDuplicatesModelTests: XCTestCase {
             let stayed = active.flatMap { $0.isEmpty ? nil : Array($0) }
             XCTAssertEqual(outcome, ReviewKeepOutcome(stayed: stayed, failed: true))
             XCTAssertTrue(model.reviewGroups(.differing).isEmpty)
-            XCTAssertNil(model.keepResult(for: .differing))
-            XCTAssertEqual(model.notice?.title, L10n.string("duplicates.keep_suggested_failed_title"))
+            XCTAssertEqual(model.keepResult?.title, L10n.string("duplicates.keep_suggested_failed_title"))
             let expected =
                 stayed == nil
                 ? L10n.string("duplicates.keep_suggested_failed_unknown")
                 : L10n.string("duplicates.keep_suggested_failed_count \(1)")
-            XCTAssertEqual(model.notice?.message, expected)
+            XCTAssertEqual(model.keepResult?.message, expected)
         }
     }
 
@@ -3544,7 +3473,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
             let outcome = await model.confirm([suggestion], in: .differing, item: libraryItem())
 
             XCTAssertEqual(outcome, ReviewKeepOutcome(stayed: nil, failed: true))
-            XCTAssertEqual(model.notice, .keepConfirmationFailed(stayed: nil))
+            XCTAssertEqual(model.keepResult?.message, L10n.string("duplicates.keep_suggested_failed_unknown"))
         }
     }
 
@@ -3604,7 +3533,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertTrue(ended.failed)
         XCTAssertNil(ended.stop, "the failure message speaks, not a false count of merged groups")
         XCTAssertEqual(
-            offline.keepResult(for: .differing)?.title, L10n.string("duplicates.keep_suggested_failed_title"))
+            offline.keepResult?.title, L10n.string("duplicates.keep_suggested_failed_title"))
     }
 
     func testNoConfirmationStartsWhileAMergeRuns() async throws {
@@ -3632,6 +3561,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         XCTAssertEqual(finder.merges.map(\.group), ["B"], "the review list merged nothing during the merge")
         XCTAssertEqual(outcome, ReviewKeepOutcome(stayed: [a1, a3], skipped: ["A"], reason: .refused(nil)))
+        XCTAssertNil(merging.keepResult, "the result belongs to the running merge")
 
         // A load that runs while the old groups still show allows no confirmation either.
         var canConfirmDuringLoad: Bool?

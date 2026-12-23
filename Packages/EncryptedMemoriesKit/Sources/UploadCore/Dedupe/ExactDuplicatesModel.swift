@@ -191,8 +191,6 @@ public enum ExactDuplicateMergeNotice: Equatable, Sendable {
     case keptPhotoUnreadable
     /// A merge failed, for example without a connection.
     case failed
-    /// A keep confirmation failed. Nil when the number of copies that stayed is unknown.
-    case keepConfirmationFailed(stayed: Int?, connectionLost: Bool = false)
     /// Some groups failed during Merge All.
     case partialFailure(failed: Int, total: Int, canRetry: Bool)
     /// Merge All stopped, because the person stopped it or a whole batch failed. `merged` of `total` groups merged.
@@ -207,7 +205,6 @@ public enum ExactDuplicateMergeNotice: Equatable, Sendable {
         case .keptPhotoUnreadable: L10n.string("duplicates.not_merged_title")
         case .partialFailure: L10n.string("duplicates.partial_failure_title")
         case .failed, .connectionLost(nil, _): L10n.string("duplicates.merge_failed_title")
-        case .keepConfirmationFailed: L10n.string("duplicates.keep_suggested_failed_title")
         case .stopped(let merged, let total), .connectionLost(let merged?, let total):
             L10n.string("duplicates.merge_stopped \(merged.formatted()) \(total.formatted())")
         }
@@ -233,13 +230,7 @@ public enum ExactDuplicateMergeNotice: Equatable, Sendable {
             L10n.string("duplicates.partial_failure_message \(failed) \(total)")
                 + (canRetry ? "" : "\n" + L10n.string("duplicates.merge_unavailable_reason"))
         case .failed: L10n.string("duplicates.merge_failed_message")
-        case .connectionLost, .keepConfirmationFailed(_, true): L10n.string("backup.issue_network")
-        case .keepConfirmationFailed(let stayed, false):
-            if let stayed {
-                L10n.string("duplicates.keep_suggested_failed_count \(stayed)")
-            } else {
-                L10n.string("duplicates.keep_suggested_failed_unknown")
-            }
+        case .connectionLost: L10n.string("backup.issue_network")
         case .stopped: ""
         }
     }
@@ -339,14 +330,11 @@ public final class ExactDuplicatesModel {
         /// The capture day of the group in the system's numeric date format, or the first and the last day joined
         /// when the members differ. Nil while no date is known.
         public var dateText: String? {
-            let days = Set(members.compactMap { captureDates[$0] }.map { Calendar.current.startOfDay(for: $0) })
-            guard let first = days.min(), let last = days.max() else { return nil }
-            let text = { (day: Date) in day.formatted(date: .numeric, time: .omitted) }
-            return first == last ? text(first) : L10n.string("duplicates.dates \(text(first)) \(text(last))")
+            ExactDuplicatesModel.dateText(of: members.compactMap { captureDates[$0] })
         }
 
         /// The title above the group: its date, else its number of copies.
-        public var title: String { dateText ?? L10n.string("duplicates.group_title \(members.count)") }
+        public var title: String { dateText ?? ExactDuplicatesModel.countText(of: members) }
 
         /// The title of the action that keeps `member`: "Keep This Copy", or "Kept" when a merge keeps it already.
         public func keepTitle(for member: PhotoUID) -> String {
@@ -563,6 +551,9 @@ public final class ExactDuplicatesModel {
     private var checkedLists: [ExactDuplicateReviewList: CheckedReviewList] = [:]
     /// The copies that left the library since the last load started: the stored timeline can still hold them.
     @ObservationIgnored private var trashedSinceLoad: Set<PhotoUID> = []
+    /// The checks for different files. They can take long or wait for a cool device, so no load and no merge waits for
+    /// them. A newer load, leaving the screen, or the end of the account stops them.
+    @ObservationIgnored private var differentFileChecks: Task<Void, Never>?
     /// Keep suggestions that a confirmation could not carry out, with the reason. Each stays hidden while its group,
     /// its suggested copy and the metadata of its copies stay as they were.
     private var refusedKeepSuggestions: [String: RefusedKeep] = [:]
@@ -604,20 +595,32 @@ public final class ExactDuplicatesModel {
         }
     }
 
-    /// The last confirmation result for the differing list. A failure remains available on the parent screen.
-    private var keepResultOfList: (list: ExactDuplicateReviewList, result: KeepResult)?
-    private var keepFailure: ExactDuplicateMergeNotice?
+    /// What the last confirmation of keep suggestions left undone.
+    private(set) var keepResult: ExactDuplicateMergeResult?
     private var isConfirmingKeepSuggestions = false
-    /// The review list whose keep suggestions a confirmation carries out now. Only that list shows its progress.
-    public private(set) var keepRunList: ExactDuplicateReviewList?
+    /// The copies that the last merge run moved to Recently Deleted.
+    private var mergedCopies = 0
 
-    /// The result that `list` shows, if a confirmation of that list left one.
-    public func keepResult(for list: ExactDuplicateReviewList) -> KeepResult? {
-        keepResultOfList.flatMap { $0.list == list ? $0.result : nil }
+    /// The result of the last merge run: the number of merged copies, and what it left undone. Nil while a run goes on,
+    /// before the first one, and after the person closed it.
+    public var mergeResult: ExactDuplicateMergeResult? {
+        guard !isMerging else { return nil }
+        let undone = keepResult ?? notice.map { ExactDuplicateMergeResult(title: $0.title, message: $0.message) }
+        guard mergedCopies > 0 else { return undone }
+        let message = [undone?.title, undone?.message].compactMap { $0 }.filter { !$0.isEmpty }
+        let separator = undone?.title.hasSuffix(".") == true ? " " : ": "
+        return ExactDuplicateMergeResult(
+            title: L10n.string("duplicates.merged_count \(mergedCopies)"),
+            message: message.joined(separator: separator))
     }
-    /// The checks for different files. They can take long or wait for a cool device, so no load and no merge waits for
-    /// them. A newer load, leaving the screen, or the end of the account stops them.
-    @ObservationIgnored private var differentFileChecks: Task<Void, Never>?
+
+    /// The person closed the result, or the next run starts.
+    public func dismissMergeResult() {
+        notice = nil
+        keepResult = nil
+        mergedCopies = 0
+    }
+
     /// The screen waits for its scan and metadata check.
     public private(set) var isCheckingGroups = false
     /// The metadata check, else the running library check, for example while a reopened screen reads its groups.
@@ -640,12 +643,8 @@ public final class ExactDuplicatesModel {
     private var reviewProgress: ExactDuplicateScanProgress?
     /// The groups that the finished ranking of this load covered, so the progress of both checks is one.
     @ObservationIgnored private var rankedGroups = 0
-    /// The message of the last merge, until the person dismisses it.
-    public private(set) var notice: ExactDuplicateMergeNotice? {
-        get { mergeNotice ?? keepFailure }
-        set { mergeNotice = newValue }
-    }
-    private var mergeNotice: ExactDuplicateMergeNotice?
+    /// What the last merge of identical copies left undone.
+    private(set) var notice: ExactDuplicateMergeNotice?
     /// Only groups with a known temporary failure are offered again. A later merge rechecks them through the finder.
     @ObservationIgnored private var retryMergeGroupIDs: Set<String> = []
     @ObservationIgnored private var nonRetryableMergeGroupIDs: Set<String> = []
@@ -906,11 +905,10 @@ public final class ExactDuplicatesModel {
             "duplicates.groups_checked \(groups.filter(\.isRanked).count.formatted()) \(groups.count.formatted())")
     }
 
-    /// The line of a merge run with its Stop in `list`, or on the Duplicates screen for a nil `list`: Merge All shows
-    /// it on the Duplicates screen, and keeping the suggestions of a review list shows it in that list only. Merge All
-    /// ranks the groups that nobody scrolled to first; Stop already applies.
-    public func mergeProgressLine(in list: ExactDuplicateReviewList?) -> ProgressLine? {
-        guard isMergingAll, keepRunList == list, let line = mergeAllLine ?? rankingLine else { return nil }
+    /// The line of a merge run with its Stop. Merge All ranks the groups that nobody scrolled to first; Stop already
+    /// applies.
+    public var mergeProgressLine: ProgressLine? {
+        guard isMergingAll, let line = mergeAllLine ?? rankingLine else { return nil }
         guard isStoppingMergeAll else { return line }
         return ProgressLine(title: line.title, detail: L10n.string("duplicates.stopping"), fraction: line.fraction)
     }
@@ -1022,14 +1020,15 @@ public final class ExactDuplicatesModel {
         }
     }
 
-    /// The spoken label of a copy of a review list: its position among the copies of its group, its size, and
-    /// whether the rule suggests keeping it.
+    /// The spoken label of a copy of a review list: its position among the copies of its group, its size, its
+    /// `details` that differ, and whether the rule suggests keeping it.
     public func accessibilityLabel(
         of member: PhotoUID, in group: ExactDuplicateReviewGroup, of list: ExactDuplicateReviewList,
-        suggested: Bool = false
+        details: [ExactDuplicateCopyDetail] = [], suggested: Bool = false
     ) -> String {
         var parts = [Self.positionLabel(of: member, in: group.members)]
         if let size = byteSize(of: member, in: list) { parts.append(Self.byteText(size)) }
+        parts += details.map(\.spokenText)
         if suggested { parts.append(L10n.string("duplicates.member_suggested")) }
         return Self.spokenLabel(parts)
     }
@@ -1045,10 +1044,9 @@ public final class ExactDuplicatesModel {
         return L10n.string("duplicates.member_label \(position + 1) \(members.count)")
     }
 
-    /// The group count in the row that opens `list`, for example "15 groups". Nil while no group is listed, and while
-    /// `visibleGroups` is empty for a check, so the screen shows a count only from a finished check.
-    public func reviewRowCount(_ list: ExactDuplicateReviewList) -> String? {
-        isCheckingGroups || hasInvalidatedGroups || reviewGroupCount(list) == 0 ? nil : reviewCountText(list)
+    /// A finished check listed groups in `list`.
+    func isListed(_ list: ExactDuplicateReviewList) -> Bool {
+        !isCheckingGroups && !hasInvalidatedGroups && reviewGroupCount(list) > 0
     }
 
     /// The group count above the groups of `list`.
@@ -1063,24 +1061,78 @@ public final class ExactDuplicatesModel {
         return L10n.string("duplicates.suggestion_summary \(suggested) \(reviewGroupCount(list) - suggested)")
     }
 
-    /// The line above a group of a review list that names the details that differ. `item` finds a copy in the
-    /// library, so a Live Photo among copies that are not is named, too. Nil when no detail differs, for example for
-    /// possibly identical photos of the same size, or of sizes that no read stated.
-    public func differenceLine(of group: ExactDuplicateReviewGroup, item: (PhotoUID) -> PhotoItem?) -> String? {
-        let words = group.differences(with: item).map { detail in
-            switch detail {
-            case .date: L10n.string("duplicates.detail_date")
-            case .place: L10n.string("duplicates.detail_place")
-            case .camera: L10n.string("duplicates.detail_camera")
-            case .dimensions: L10n.string("duplicates.detail_dimensions")
-            case .duration: L10n.string("duplicates.detail_duration")
-            case .fileType: L10n.string("duplicates.detail_file_type")
-            case .fileSize: L10n.string("duplicates.detail_file_size")
-            case .livePhoto: L10n.string("duplicates.detail_live_photo")
-            }
+    /// The title above a group of a review list: its capture date, else its number of copies.
+    public func title(of group: ExactDuplicateReviewGroup, in list: ExactDuplicateReviewList) -> String {
+        Self.dateText(of: group.members.compactMap { fingerprint(of: $0, in: list)?.captureTime })
+            ?? Self.countText(of: group.members)
+    }
+
+    /// The capture day in the system's numeric date format, or the first and the last day joined when they differ. Nil
+    /// without a date.
+    nonisolated static func dateText(of dates: [Date]) -> String? {
+        guard let first = dates.min(), let last = dates.max() else { return nil }
+        let text = { (day: Date) in day.formatted(date: .numeric, time: .omitted) }
+        return Calendar.current.isDate(first, inSameDayAs: last)
+            ? text(first) : L10n.string("duplicates.dates \(text(first)) \(text(last))")
+    }
+
+    nonisolated static func countText(of members: [PhotoUID]) -> String {
+        L10n.string("duplicates.group_title \(members.count)")
+    }
+
+    /// What differs among the copies of `group`. `item` finds a copy in the library, so a Live Photo among copies that
+    /// are not counts, too.
+    public func comparison(
+        of group: ExactDuplicateReviewGroup, in list: ExactDuplicateReviewList, item: (PhotoUID) -> PhotoItem?
+    ) -> ExactDuplicateComparison {
+        let dates = group.members.compactMap { fingerprint(of: $0, in: list)?.captureTime }
+        let sharesDay = dates.min().flatMap { first in
+            dates.max().map { Calendar.current.isDate(first, inSameDayAs: $0) }
         }
-        guard !words.isEmpty else { return nil }
-        return L10n.string("duplicates.differing_line \(ListFormatter.localizedString(byJoining: words))")
+        return ExactDuplicateComparison(
+            differences: group.differences(with: item), sharesDay: sharesDay ?? false)
+    }
+
+    /// The details of `member` that differ among the copies of its group.
+    public func details(
+        of member: PhotoUID, in list: ExactDuplicateReviewList, comparedBy comparison: ExactDuplicateComparison,
+        item: (PhotoUID) -> PhotoItem?
+    ) -> [ExactDuplicateCopyDetail] {
+        let details = fingerprint(of: member, in: list)
+        return comparison.differences.map { detail in
+            let value: String?
+            switch detail {
+            case .date:
+                value = details?.captureTime?.formatted(
+                    date: comparison.sharesDay ? .omitted : .numeric, time: .standard)
+            case .place:
+                if let latitude = details?.latitude, let longitude = details?.longitude {
+                    value = PhotoCoordinateText.format(latitude: latitude, longitude: longitude)
+                } else {
+                    value = nil
+                }
+            case .camera: value = details?.device
+            case .dimensions:
+                if let width = details?.pixelWidth, let height = details?.pixelHeight {
+                    value = "\(width) × \(height)"
+                } else {
+                    value = nil
+                }
+            case .duration:
+                value = details?.durationSeconds.map {
+                    Duration.seconds($0).formatted(
+                        .time(pattern: .minuteSecond(padMinuteToLength: 1, fractionalSecondsLength: 1)))
+                }
+            case .fileType: value = details?.mimeType?.split(separator: "/").last.map { $0.uppercased() }
+            case .livePhoto: value = item(member)?.isLivePhoto == true ? detail.title : nil
+            }
+            return ExactDuplicateCopyDetail(detail: detail, value: value)
+        }
+    }
+
+    /// What the last check read of `member`, a copy of `list`.
+    private func fingerprint(of member: PhotoUID, in list: ExactDuplicateReviewList) -> ExactDuplicateFingerprint? {
+        list == .differing ? reviewFingerprint(of: member) : checkedLists[list]?.scan.fingerprints[member]
     }
 
     // MARK: - The keep suggestion of a review list
@@ -1259,8 +1311,9 @@ public final class ExactDuplicatesModel {
                 tally.count(skipped: nil, group: suggestion.groupID, copies: others(suggestion))
             }
             let outcome = ReviewKeepOutcome(tally: tally)
-            return isConfirmingKeepSuggestions ? outcome : finish(outcome, of: list)
+            return isConfirmingKeepSuggestions || isMerging ? outcome : finish(outcome)
         }
+        dismissMergeResult()
         isConfirmingKeepSuggestions = true
         defer { isConfirmingKeepSuggestions = false }
         var confirmed: [KeepSuggestion] = []
@@ -1273,10 +1326,9 @@ public final class ExactDuplicatesModel {
                 tally.count(skipped: nil, group: suggestion.groupID, copies: others(suggestion))
             }
         }
-        guard !requests.isEmpty else { return finish(ReviewKeepOutcome(tally: tally), of: list) }
+        guard !requests.isEmpty else { return finish(ReviewKeepOutcome(tally: tally)) }
         isMerging = true
         isMergingAll = true
-        keepRunList = list
         var moved: [PhotoUID] = []
         var unsettled: [KeepSuggestion] = []
         var staleGroups: [ExactDuplicateGroup] = []
@@ -1318,7 +1370,6 @@ public final class ExactDuplicatesModel {
         for suggestion in confirmed[end.handled...] { tally.count(unattempted: others(suggestion)) }
         let userStopped = (isStoppingMergeAll || Task.isCancelled) && end.handled < confirmed.count
         endMergeRun()
-        keepRunList = nil
         // A group whose metadata changed reads them again, and the library is read again after it or after a failed
         // group, so the list shows the real state. The groups keep their known metadata until the fresh ones replace
         // them, so no group leaves the list on the way, and the screen that confirmed stays open.
@@ -1347,41 +1398,33 @@ public final class ExactDuplicatesModel {
         return finish(
             ReviewKeepOutcome(
                 moved: moved, stayed: stayed, skipped: tally.skippedGroups, failed: failed,
-                connectionLost: end.connectionLost, stop: stop, reason: tally.reason),
-            of: list)
+                connectionLost: end.connectionLost, stop: stop, reason: tally.reason))
     }
 
-    /// Keeps the confirmation result and lets the parent screen show an unresolved failure when it is visible.
-    private func finish(_ outcome: ReviewKeepOutcome, of list: ExactDuplicateReviewList) -> ReviewKeepOutcome {
-        keepFailure = Self.keepFailure(for: outcome)
-        keepResultOfList = reviewGroupCount(list) == 0 ? nil : Self.keepResult(for: outcome).map { (list, $0) }
+    private func finish(_ outcome: ReviewKeepOutcome) -> ReviewKeepOutcome {
+        keepResult = Self.keepResult(for: outcome)
+        mergedCopies = outcome.moved.count
         return outcome
-    }
-
-    /// The review list shows its result, and the person closed it.
-    public func dismissKeepResult() {
-        keepResultOfList = nil
-        keepFailure = nil
-    }
-
-    private static func keepFailure(for outcome: ReviewKeepOutcome) -> ExactDuplicateMergeNotice? {
-        guard outcome.failed, outcome.stayed?.isEmpty != true else { return nil }
-        return .keepConfirmationFailed(stayed: outcome.stayed?.count, connectionLost: outcome.connectionLost)
     }
 
     /// The one text after a confirmation that did not move every copy, from the counts of the whole run. A failure
     /// names the copies left, or that their number is unknown. Stop says how many groups merged. Otherwise the
     /// number of copies that stayed, with the sentence of the first reason. Nil when every copy moved.
-    static func keepResult(for outcome: ReviewKeepOutcome) -> KeepResult? {
-        if let failure = keepFailure(for: outcome) {
-            return KeepResult(title: failure.title, message: failure.message)
+    static func keepResult(for outcome: ReviewKeepOutcome) -> ExactDuplicateMergeResult? {
+        if outcome.failed, outcome.stayed?.isEmpty != true {
+            return ExactDuplicateMergeResult(
+                title: L10n.string("duplicates.keep_suggested_failed_title"),
+                message: outcome.connectionLost
+                    ? L10n.string("backup.issue_network")
+                    : outcome.stayed.map { L10n.string("duplicates.keep_suggested_failed_count \($0.count)") }
+                        ?? L10n.string("duplicates.keep_suggested_failed_unknown"))
         }
         if let stop = outcome.stop {
-            return KeepResult(
+            return ExactDuplicateMergeResult(
                 title: ExactDuplicateMergeNotice.stopped(merged: stop.merged, total: stop.total).title, message: "")
         }
         guard let stayed = outcome.stayed, !stayed.isEmpty else { return nil }
-        return KeepResult(
+        return ExactDuplicateMergeResult(
             title: L10n.string("duplicates.kept_title \(stayed.count)"),
             message: sentence(for: outcome.reason ?? .refused(nil), copies: stayed.count))
     }
@@ -1699,7 +1742,8 @@ public final class ExactDuplicatesModel {
                 fingerprints: scan.fingerprints)
         }
         guard !Task.isCancelled else { return }
-        checkedLists[list] = CheckedReviewList(scan: scan, policy: policy).without(trashedSinceLoad)
+        let checked = CheckedReviewList(scan: scan, policy: policy)
+        checkedLists[list] = checked.without(trashedSinceLoad) ?? checked
     }
 
     private func stopDifferentFileChecks() {
@@ -2268,14 +2312,16 @@ public final class ExactDuplicatesModel {
                 knownStoredDetails[member] = nil
             }
         }
-        if differingByHash.isEmpty, keepResultOfList?.list == .differing { keepResultOfList = nil }
     }
 
     /// The copies in `trashed` left the library, so they leave every list that the scans and checks derived, at once.
     private func leaveDerivedLists(_ trashed: Set<PhotoUID>) {
         leaveDifferingGroups(trashed)
         trashedSinceLoad.formUnion(trashed)
-        for (list, checked) in checkedLists { checkedLists[list] = checked.without(trashed) }
+        // Only a list that changes is assigned, because each assignment draws the screen again.
+        for (list, checked) in checkedLists {
+            if let left = checked.without(trashed) { checkedLists[list] = left }
+        }
     }
 
     /// The copies in `trashed` left the library, so they leave the differing copies at once, without a new scan.
@@ -2505,14 +2551,6 @@ public final class ExactDuplicatesModel {
         }
     }
 
-    public func dismissNotice() {
-        if mergeNotice == nil, keepFailure != nil {
-            dismissKeepResult()
-        } else {
-            notice = nil
-        }
-    }
-
     /// Merges `requested`. Every group reads the metadata of its copies first, because only copies with equal
     /// metadata merge. With `all`, every part of a requested group merges; otherwise a group that split or changed
     /// its kept photo meanwhile stays, so the person sees it first. A group whose metadata could not be read stays,
@@ -2524,7 +2562,7 @@ public final class ExactDuplicatesModel {
     ) async {
         isMerging = true
         isMergingAll = all
-        notice = nil
+        dismissMergeResult()
         retryMergeGroupIDs = []
         nonRetryableMergeGroupIDs = []
         retryMergeTotal = 0
@@ -2645,6 +2683,7 @@ public final class ExactDuplicatesModel {
             }
             publishGroupChanges(replacements)
             leaveDerivedLists(Set(trashed))
+            mergedCopies += trashed.count
             if !trashed.isEmpty { await didTrash(trashed) }
         }
         var stopped = end.stopped
