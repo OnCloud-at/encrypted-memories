@@ -7801,6 +7801,13 @@
         }
       }
     },
+    "duplicates.keep_chosen_message": {
+      "comment": "Message of the confirmation to keep the copy that the person chose. The title is Keep this copy?",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The other copies move to Recently Deleted. Differing details such as date or place go with them." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die anderen Kopien kommen in „Zuletzt gelöscht“. Abweichende Angaben wie Datum oder Ort gehen mit ihnen." } }
+      }
+    },
     "duplicates.keep_suggested_all_title %lld": {
       "comment": "Title of the confirm-all dialog. The number is the groups with a suggested copy.",
       "extractionState": "manual",

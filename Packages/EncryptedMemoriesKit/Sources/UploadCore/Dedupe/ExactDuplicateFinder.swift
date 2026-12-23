@@ -299,6 +299,14 @@ public struct ExactDuplicateMergeRequest: Sendable {
         isKeptChosen = true
         details = .keptCarriesEvery(livePhotos: livePhotos)
     }
+
+    /// The merge that keeps the copy that the person chose and confirmed, although its details differ.
+    public init(group: ExactDuplicateGroup, confirmedChoice kept: PhotoUID) {
+        self.group = group
+        self.kept = kept
+        isKeptChosen = true
+        details = .chosen
+    }
 }
 
 /// Which metadata of a duplicate, as the merge reads them again, let the merge move it to the trash.
@@ -313,12 +321,13 @@ public enum ExactDuplicateDetailRule: Sendable, Equatable {
     /// runs `ExactDuplicateKeepSuggestion.decide(in:detailsOf:)` again on the fresh metadata, with `livePhotos` as the
     /// Live Photos that the screen showed, and writes nothing unless it still suggests the kept photo.
     case keptCarriesEvery(livePhotos: Set<PhotoUID>)
+    /// The person chose the kept photo and confirmed that the differing details of the other main photos leave with
+    /// them. Every detail must be readable. Attached files, tags, and albums still have to reach the kept photo, and
+    /// the group merges only as a whole.
+    case chosen
 
     /// The group merges only as a whole.
-    var mergesOnlyAsWhole: Bool {
-        if case .keptCarriesEvery = self { return true }
-        return false
-    }
+    var mergesOnlyAsWhole: Bool { self != .equal }
 
     /// A duplicate with `fingerprint` may move to the trash while `kept` stays. Under `.keptCarriesEvery` the whole
     /// group has passed `suggests(_:among:facts:tags:)`, which already proves that `kept` carries every detail of
@@ -326,7 +335,7 @@ public enum ExactDuplicateDetailRule: Sendable, Equatable {
     func admits(_ fingerprint: ExactDuplicateFingerprint, keeping kept: ExactDuplicateFingerprint) -> Bool {
         switch self {
         case .equal: fingerprint == kept
-        case .keptCarriesEvery: true
+        case .keptCarriesEvery, .chosen: true
         }
     }
 
@@ -1061,14 +1070,15 @@ public struct ExactDuplicateFinder: Sendable {
         var relatedAtPlanning: [PhotoUID: Set<String>] = [:]
 
         /// The category tags of the members that the trash takes and the kept photo lacks. The favorite tag is no
-        /// category: the carry-over of the favorite writes it. Empty for a group that merges only as a whole,
-        /// because its kept photo carries every tag already.
+        /// category: the carry-over of the favorite writes it. Empty for a suggested copy, because it carries every
+        /// tag already.
         var missingTags: [Int] {
             trashable.reduce(into: Set<Int>()) { $0.formUnion(memberTags[$1] ?? []) }
                 .subtracting(keptTags).subtracting([PhotoTag.favorites.rawValue]).sorted()
         }
         var detailRule = ExactDuplicateDetailRule.equal
         var dispatchRequirements: [String: RecoveryRequirements] = [:]
+        var waivedDetails: Set<Data>?
         var nodeFacts: [PhotoUID: ExactDuplicateNodeFacts] = [:]
         var mergesOnlyAsWhole: Bool { detailRule.mergesOnlyAsWhole }
 
@@ -1111,7 +1121,7 @@ public struct ExactDuplicateFinder: Sendable {
                 trashedAt: trashedAt, successors: successors,
                 recoveryRequirements: dispatchRequirements.filter { link, _ in
                     link == kept.nodeID || members.contains { $0.link == link }
-                })
+                }, waivedDetails: waivedDetails)
         }
     }
 
@@ -1392,7 +1402,7 @@ public struct ExactDuplicateFinder: Sendable {
             return .shared
         }
         guard !source.hasUnreadableDetails, !kept.hasUnreadableDetails else { return .unreadable }
-        guard source.storedDetails.isSubset(of: kept.storedDetails) else { return .differentDetails }
+        guard rule == .chosen || source.storedDetails.isSubset(of: kept.storedDetails) else { return .differentDetails }
         return nil
     }
 
@@ -1675,6 +1685,8 @@ public struct ExactDuplicateFinder: Sendable {
         var refused: [PhotoUID: ExactDuplicateKeepReason] = [:]
         var requirements: [String: RecoveryRequirements] = [:]
         var members: [ExactDuplicateMergeIntent.Member] = []
+        /// The details that the person gives up with the confirmed choice. Nil for every other merge.
+        var waivedDetails: Set<Data>?
     }
 
     private static func agreesWithRelatedNames(
@@ -1757,7 +1769,8 @@ public struct ExactDuplicateFinder: Sendable {
             {
                 return .init(refused: refuseGroup(reason))
             }
-            guard keeperValues.preserved.contains(values), Set(sourceFacts.albums).isSubset(of: keptFacts.albums),
+            guard plan.detailRule == .chosen || keeperValues.preserved.contains(values),
+                Set(sourceFacts.albums).isSubset(of: keptFacts.albums),
                 compound.tags == plan.memberTags[member], compound.tags.isSubset(of: kept.tags),
                 !copyMembers.contains(member) || !keptFacts.isShared,
                 Self.confirmsDispatchBindings(moves, from: compound, to: kept),
@@ -1768,6 +1781,14 @@ public struct ExactDuplicateFinder: Sendable {
             proof.requirements[member.nodeID] = try Self.recoveryRequirements(
                 for: compound, facts: sourceFacts, related: childDetails, sharedChild: false)
             proof.members.append(.init(link: member.nodeID, moves: verifiedMoves))
+        }
+        if plan.detailRule == .chosen {
+            let carried = try Self.recoveryRequirements(
+                for: kept, facts: keptFacts, related: childDetails, sharedChild: false
+            ).mainDetails.union(RecoveryRequirements.detailDigests(keeperValues.preserved))
+            proof.waivedDetails = plan.trashable.reduce(into: Set<Data>()) {
+                $0.formUnion(proof.requirements[$1.nodeID]?.mainDetails ?? [])
+            }.subtracting(carried)
         }
         return proof
     }
@@ -1899,6 +1920,7 @@ public struct ExactDuplicateFinder: Sendable {
                 let proof = try await dispatchProof(for: plan, marksFavorite: marksFavorite)
                 plan.keepMembers(proof.refused)
                 plan.dispatchRequirements = proof.requirements
+                plan.waivedDetails = proof.waivedDetails
                 if proof.refused.isEmpty {
                     plan.members = proof.members
                     plan.moves = proof.members.flatMap(\.moves)
@@ -2447,7 +2469,9 @@ public struct ExactDuplicateFinder: Sendable {
                     }
                 }
             }
-            return requirements.allSatisfy { copy.carries($0.required, from: $0.source) }
+            // The person gave up these details for the kept photo alone.
+            let waived = copy.compound.main.linkID == keeper ? snapshot.waivedDetails ?? [] : []
+            return requirements.allSatisfy { copy.carries($0.required.waiving(waived), from: $0.source) }
                 && copy.carries(planned, from: keeper)
         }
         let requirements = sourceRequirements(intent)

@@ -30,6 +30,9 @@ public struct ExactDuplicateMergeIntent: Sendable, Equatable, Codable {
     var recoveryRequiresOriginals: Bool? = nil
     /// A recovery read can find evidence that a later response omits. Keep this checkpoint if its write fails.
     var recoveryReadPending: Bool? = nil
+    /// Digests of the main-photo details that the kept photo lacked when the person confirmed it anyway. The check
+    /// after the trash ignores exactly these. Nil for every other merge, so the kept photo must carry every detail.
+    var waivedDetails: Set<Data>? = nil
 
     struct RecoveryRequirements: Codable, Equatable, Sendable {
         struct File: Codable, Hashable, Sendable {
@@ -47,6 +50,17 @@ public struct ExactDuplicateMergeIntent: Sendable, Equatable, Codable {
         var storedDetails: Set<Data> = []
         var visibleDetails: Set<Data> = []
         var isShared = false
+
+        /// The details of the main photo alone, without its files, tags, and albums.
+        var mainDetails: Set<Data> { singleValues.union(storedDetails).union(visibleDetails) }
+
+        func waiving(_ details: Set<Data>) -> Self {
+            var copy = self
+            copy.singleValues.subtract(details)
+            copy.storedDetails.subtract(details)
+            copy.visibleDetails.subtract(details)
+            return copy
+        }
 
         mutating func include(_ other: Self) {
             files.formUnion(other.files)

@@ -156,15 +156,18 @@ public struct KeepSuggestion: Hashable, Sendable, Identifiable {
     public let groupID: String
     /// The copies of the group that the confirmation showed.
     public let members: [PhotoUID]
-    /// The copy that carries every detail of the other copies.
+    /// The copy that carries every detail of the other copies, or the copy that the person chose.
     public let keep: PhotoUID
+    /// The person chose `keep`, so details of the other copies can leave with them.
+    public let isChosen: Bool
 
     public var id: String { groupID }
 
-    public init(groupID: String, members: [PhotoUID], keep: PhotoUID) {
+    public init(groupID: String, members: [PhotoUID], keep: PhotoUID, isChosen: Bool = false) {
         self.groupID = groupID
         self.members = members
         self.keep = keep
+        self.isChosen = isChosen
     }
 }
 

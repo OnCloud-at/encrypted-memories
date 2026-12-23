@@ -276,6 +276,8 @@ private struct ExactDuplicatesGroupList<Cover: View>: View, Equatable {
     let onOpen: (PhotoUID, String) -> Void
     let onShowReview: (ExactDuplicateReviewList) -> Void
     let cover: (PhotoUID) -> Cover
+    /// The choice that the person confirms.
+    @State private var confirming: KeepSuggestion?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.model === rhs.model && lhs.accent == rhs.accent && lhs.cornerRadius == rhs.cornerRadius
@@ -300,6 +302,9 @@ private struct ExactDuplicatesGroupList<Cover: View>: View, Equatable {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { ExactDuplicatesMergeBar(model: model) }
+        .keepConfirmation($confirming, model: model, identifier: "duplicates") { choice in
+            Task { await model.merge(confirming: choice) }
+        }
     }
 
     /// One group: its header, its copies, and its footer. The headers scroll with their groups, so none of them
@@ -347,6 +352,7 @@ private struct ExactDuplicatesGroupList<Cover: View>: View, Equatable {
                 open: onOpen,
                 keep: { model.keep($0, inGroup: $1) },
                 merge: { groupID in Task { await model.merge(groupID: groupID) } },
+                confirm: { confirming = $0 },
                 appeared: { model.groupAppeared($0) }),
             cover: cover
         )
@@ -364,12 +370,15 @@ private enum DuplicatesLayout {
         static let titleFont = Font.headline
         static let titleStyle = HierarchicalShapeStyle.secondary
         static let cardRadius: CGFloat = 26
+        /// A large bordered button keeps a touch target of at least 44 points.
+        static let actionSize = ControlSize.large
     #else
         static let cards = false
         static let maxWidth: CGFloat = 880
         static let titleFont = Font.headline
         static let titleStyle = HierarchicalShapeStyle.primary
         static let cardRadius: CGFloat = 0
+        static let actionSize = ControlSize.regular
     #endif
 }
 
@@ -546,20 +555,7 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
             let suggestions = reviewGroups.compactMap { suggestionByGroup[$0.id] }
             confirmingAll = (suggestions, model.keepAllSummary(of: suggestions, in: list))
         }
-        .alert(
-            L10n.string("duplicates.keep_suggested_title"),
-            isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })
-        ) {
-            Button(L10n.string("duplicates.keep_suggested_confirm"), role: .destructive) {
-                guard let suggestion = confirming else { return }
-                confirm([suggestion])
-            }
-            .accessibilityIdentifier("\(list.identifier).keepSuggested.dialog")
-            Button(L10n.string("action.cancel"), role: .cancel) {}
-                .accessibilityIdentifier("\(list.identifier).keepSuggested.cancel")
-        } message: {
-            if let suggestion = confirming { Text(model.keepConfirmationMessage(for: suggestion)) }
-        }
+        .keepConfirmation($confirming, model: model, identifier: list.identifier) { confirm([$0]) }
         .alert(
             L10n.string("duplicates.keep_suggested_all_title \(confirmingAll?.suggestions.count ?? 0)"),
             isPresented: Binding(get: { confirmingAll != nil }, set: { if !$0 { confirmingAll = nil } })
@@ -586,16 +582,6 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
         }
     }
 
-    /// The size of the keep buttons. On iOS and iPadOS a large bordered button keeps a touch target of at least
-    /// 44 points.
-    private static var keepControlSize: ControlSize {
-        #if os(iOS)
-            .large
-        #else
-            .regular
-        #endif
-    }
-
     /// Runs the confirmation. It ends on its own when the person leaves the list: a stop halfway would leave groups
     /// half confirmed, and Stop stays at hand for keeping every suggestion.
     private func confirm(_ suggestions: [KeepSuggestion]) {
@@ -617,13 +603,15 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
                 .accessibilityIdentifier("\(list.identifier).line.\(index)")
         }
         let model = model
+        let confirmable = suggestion ?? model.chosenKeep(of: group, in: list, item: item)
         let members = ExactDuplicateReviewMembers(
             group: group, groupIndex: index, identifier: list.identifier, item: item,
             size: { [list] in model.byteSize(of: $0, in: list) },
             label: { [list] in
                 model.accessibilityLabel(of: $0, in: group, of: list, suggested: $0 == suggestion?.keep)
             }, open: onOpen,
-            suggested: suggestion?.keep, accent: accent, cornerRadius: cornerRadius, cover: cover)
+            choose: model.canChoose(in: group, of: list, item: item) ? { model.choose($0, in: group) } : nil,
+            marked: confirmable?.keep, accent: accent, cornerRadius: cornerRadius, cover: cover)
         if DuplicatesLayout.cards {
             VStack(alignment: .leading, spacing: 8) {
                 if let line { line.padding(.horizontal, margin) }
@@ -631,7 +619,7 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
                     .padding(.horizontal, margin)
                     .padding(.vertical, 15)
                     .duplicatesCard()
-                action(of: group, at: index, suggestion: suggestion).padding(.horizontal, margin)
+                action(of: group, at: index, suggestion: confirmable).padding(.horizontal, margin)
             }
             .padding(.top, 16)
         } else {
@@ -639,20 +627,22 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
                 Divider()
                 if let line { line.padding(.top, 8) }
                 members
-                action(of: group, at: index, suggestion: suggestion)
+                action(of: group, at: index, suggestion: confirmable)
             }
             .padding(.bottom, 14)
         }
     }
 
-    /// The one action below a group: keep its suggested copy, or compare its copies in the viewer, after the short
+    /// The one action below a group: keep its chosen or suggested copy, or compare its copies in the viewer, after the short
     /// sentence that says why it has no suggestion. The sentence follows the copies, so VoiceOver reads it with them.
     @ViewBuilder
     private func action(
         of group: ExactDuplicateReviewGroup, at index: Int, suggestion: KeepSuggestion?
     ) -> some View {
         if let suggestion {
-            keepButton(suggestion, at: index)
+            KeepCopyButton(suggestion: suggestion) { confirming = suggestion }
+                .disabled(!model.canConfirmKeepSuggestions)
+                .accessibilityIdentifier("\(list.identifier).keepSuggested.\(index)")
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 if let reason = model.keepAbsenceLine(of: group, in: list, item: item) {
@@ -665,27 +655,17 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
                 if let first = group.members.first {
                     Button(L10n.string("duplicates.compare")) { onOpen(first, group.id) }
                         .buttonStyle(.bordered)
-                        .controlSize(Self.keepControlSize)
+                        .controlSize(DuplicatesLayout.actionSize)
                         .disabled(item(first) == nil)
                         .accessibilityIdentifier("\(list.identifier).compare.\(index)")
                 }
             }
         }
     }
-
-    /// The button below a group that opens the confirmation of its suggested copy.
-    private func keepButton(_ suggestion: KeepSuggestion, at index: Int) -> some View {
-        Button(L10n.string("duplicates.keep_suggested")) { confirming = suggestion }
-            .buttonStyle(.bordered)
-            .controlSize(Self.keepControlSize)
-            .disabled(!model.canConfirmKeepSuggestions)
-            .accessibilityLabel(model.keepButtonAccessibilityLabel(for: suggestion))
-            .accessibilityIdentifier("\(list.identifier).keepSuggested.\(index)")
-    }
 }
 
 /// The copies of one group of a review list, side by side. A tap or click opens a copy that the library shows. The
-/// suggested copy to keep carries a checkmark and a thin accent border.
+/// copy to keep carries a checkmark and a thin accent border, and the circle of another copy chooses that one.
 private struct ExactDuplicateReviewMembers<Cover: View>: View {
     let group: ExactDuplicateReviewGroup
     let groupIndex: Int
@@ -697,8 +677,10 @@ private struct ExactDuplicateReviewMembers<Cover: View>: View {
     /// The spoken label of a copy.
     let label: (PhotoUID) -> String
     let open: (PhotoUID, String) -> Void
-    /// The copy that the rule suggests keeping, marked on its tile. Nil when the group has no suggestion.
-    let suggested: PhotoUID?
+    /// Marks a copy as the one to keep. Nil when the group allows no choice.
+    let choose: ((PhotoUID) -> Void)?
+    /// The chosen or suggested copy, marked on its tile. Nil when the group has neither.
+    let marked: PhotoUID?
     let accent: Color
     let cornerRadius: CGFloat
     let cover: (PhotoUID) -> Cover
@@ -707,7 +689,7 @@ private struct ExactDuplicateReviewMembers<Cover: View>: View {
         ExactDuplicateTileRow {
             ForEach(Array(group.members.enumerated()), id: \.element) { index, uid in
                 let found = item(uid)
-                let isSuggested = uid == suggested
+                let isMarked = uid == marked
                 Button {
                     if found != nil { open(uid, group.id) }
                 } label: {
@@ -718,12 +700,21 @@ private struct ExactDuplicateReviewMembers<Cover: View>: View {
                         .overlay(alignment: .bottomTrailing) {
                             if let size = size(uid) { ExactDuplicateSizeBadge(size: size) }
                         }
-                        .modifier(KeptCopyMark(isMarked: isSuggested, accent: accent, cornerRadius: cornerRadius))
+                        .modifier(KeptCopyBorder(isMarked: isMarked, accent: accent, cornerRadius: cornerRadius))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(label(uid))
-                .accessibilityAddTraits(isSuggested ? .isSelected : [])
+                .accessibilityAddTraits(isMarked ? .isSelected : [])
                 .accessibilityIdentifier("\(identifier).member.\(groupIndex).\(index)")
+                .overlay(alignment: .topTrailing) {
+                    if let choose {
+                        CopyCircle(
+                            isMarked: isMarked, accent: accent,
+                            label: ExactDuplicatesModel.keepLabel(of: uid, in: group.members)
+                        ) { choose(uid) }
+                        .accessibilityIdentifier("\(identifier).choose.\(groupIndex).\(index)")
+                    }
+                }
             }
         }
         .accessibilityIdentifier("\(identifier).group.\(groupIndex)")
@@ -851,6 +842,8 @@ private struct ExactDuplicateGroupActions {
     let open: (PhotoUID, String) -> Void
     let keep: (PhotoUID, String) -> Void
     let merge: (String) -> Void
+    /// Asks before the merge keeps the chosen copy.
+    let confirm: (KeepSuggestion) -> Void
     let appeared: (String) -> Void
 }
 
@@ -921,17 +914,25 @@ private struct ExactDuplicateGroupPart<Cover: View>: View, Equatable {
     }
 
     /// Why the checked copy stays and what the merge frees, and after a merge why duplicates stayed.
-    @ViewBuilder private var footer: some View {
-        if let footer = group.footerText {
-            Text(footer)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("duplicates.footer.\(index)")
+    /// A choice of the person adds its button.
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let footer = group.footerText {
+                Text(footer)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("duplicates.footer.\(index)")
+            }
+            if let choice = ExactDuplicatesModel.chosenKeep(of: group) {
+                KeepCopyButton(suggestion: choice) { actions.confirm(choice) }
+                    .disabled(!canMerge)
+                    .accessibilityIdentifier("duplicates.keepChosen.\(index)")
+            }
         }
     }
 }
 
-/// The copies of one group, side by side. A tap or click opens the photo; the context menu keeps it.
+/// The copies of one group, side by side. A tap or click opens the photo; its circle or the context menu keeps it.
 private struct ExactDuplicateMembers<Cover: View>: View {
     let group: ExactDuplicatesModel.Group
     let groupIndex: Int
@@ -950,8 +951,14 @@ private struct ExactDuplicateMembers<Cover: View>: View {
                 member(uid, isKept: isKept, keepTitle: keepTitle)
                     .accessibilityLabel(group.accessibilityLabel(of: uid))
                     .accessibilityAddTraits(isKept ? .isSelected : [])
-                    .accessibilityAction(named: Text(keepTitle)) { actions.keep(uid, group.id) }
                     .accessibilityIdentifier("duplicates.member.\(groupIndex).\(index)")
+                    .overlay(alignment: .topTrailing) {
+                        CopyCircle(
+                            isMarked: isKept, accent: accent,
+                            label: ExactDuplicatesModel.keepLabel(of: uid, in: group.members)
+                        ) { actions.keep(uid, group.id) }
+                        .accessibilityIdentifier("duplicates.choose.\(groupIndex).\(index)")
+                    }
             }
         }
     }
@@ -993,31 +1000,89 @@ private struct ExactDuplicateMembers<Cover: View>: View {
     }
 }
 
-/// The mark of the copy that stays: a checkmark and a thin accent border. The merge groups mark the kept copy with
-/// it, and the review list marks the suggested copy.
-private struct KeptCopyMark: ViewModifier {
+/// The border of the copy that stays, in both lists.
+private struct KeptCopyBorder: ViewModifier {
     let isMarked: Bool
     let accent: Color
     let cornerRadius: CGFloat
 
     func body(content: Content) -> some View {
-        content
-            .overlay(alignment: .topTrailing) {
-                if isMarked {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.title3)
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, accent)
-                        .shadow(color: .black.opacity(0.3), radius: 1.5)
-                        .padding(5)
-                }
+        content.overlay {
+            if isMarked {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(accent, lineWidth: 2)
             }
-            .overlay {
-                if isMarked {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(accent, lineWidth: 2)
-                }
-            }
+        }
+    }
+}
+
+/// The selection circle at the top right of a copy, in both lists. A tap or click chooses the copy; the rest of the
+/// picture opens it.
+private struct CopyCircle: View {
+    let isMarked: Bool
+    let accent: Color
+    let label: String
+    let choose: () -> Void
+
+    /// The part of the picture that belongs to the circle: a touch target on iOS and iPadOS.
+    private static var target: CGFloat {
+        #if os(iOS)
+            44
+        #else
+            28
+        #endif
+    }
+
+    var body: some View {
+        Button(action: choose) {
+            Image(systemName: isMarked ? "checkmark.circle.fill" : "circle")
+                .font(.title3)
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, accent)
+                .shadow(color: .black.opacity(isMarked ? 0.3 : 0.55), radius: 1.5)
+                .padding(5)
+                .frame(width: Self.target, height: Self.target, alignment: .topTrailing)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(isMarked ? .isSelected : [])
+    }
+}
+
+/// The button below a group that asks before it keeps the suggested or chosen copy, in both lists.
+private struct KeepCopyButton: View {
+    let suggestion: KeepSuggestion
+    let action: () -> Void
+
+    var body: some View {
+        Button(ExactDuplicatesModel.keepButtonTitle(for: suggestion), action: action)
+            .buttonStyle(.bordered)
+            .controlSize(DuplicatesLayout.actionSize)
+            .font(.body)
+            .accessibilityLabel(ExactDuplicatesModel.keepButtonAccessibilityLabel(for: suggestion))
+    }
+}
+
+extension View {
+    /// The confirmation of one group, in both lists. Nothing moves before it.
+    fileprivate func keepConfirmation(
+        _ confirming: Binding<KeepSuggestion?>, model: ExactDuplicatesModel, identifier: String,
+        confirm: @escaping (KeepSuggestion) -> Void
+    ) -> some View {
+        alert(
+            L10n.string("duplicates.keep_suggested_title"),
+            isPresented: Binding(
+                get: { confirming.wrappedValue != nil }, set: { if !$0 { confirming.wrappedValue = nil } }),
+            presenting: confirming.wrappedValue
+        ) { suggestion in
+            Button(L10n.string("duplicates.keep_suggested_confirm"), role: .destructive) { confirm(suggestion) }
+                .accessibilityIdentifier("\(identifier).keepSuggested.dialog")
+            Button(L10n.string("action.cancel"), role: .cancel) {}
+                .accessibilityIdentifier("\(identifier).keepSuggested.cancel")
+        } message: {
+            Text(model.keepConfirmationMessage(for: $0))
+        }
     }
 }
 
@@ -1078,7 +1143,7 @@ private struct ExactDuplicateTile<Cover: View>: View {
             .overlay(alignment: .bottomTrailing) {
                 if let size = group.byteSize(of: member) { ExactDuplicateSizeBadge(size: size) }
             }
-            .modifier(KeptCopyMark(isMarked: isKept, accent: accent, cornerRadius: cornerRadius))
+            .modifier(KeptCopyBorder(isMarked: isKept, accent: accent, cornerRadius: cornerRadius))
     }
 
     @ViewBuilder private var badges: some View {

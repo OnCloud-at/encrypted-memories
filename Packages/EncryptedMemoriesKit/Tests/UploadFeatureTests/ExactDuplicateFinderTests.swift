@@ -2443,6 +2443,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             XCTAssertEqual(state(of: source), .active)
             let pending = try XCTUnwrap(mergeJournal.pendingMerges())
             XCTAssertEqual(pending.count, 1)
+            XCTAssertNil(pending.first?.waivedDetails, "only a confirmed choice gives up details")
             XCTAssertTrue(mergeJournal.clear(pending))
         }
     }
@@ -5790,6 +5791,104 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertTrue(keptLink.albums.contains(.init(volumeID: "vol", albumID: "own-album")))
         XCTAssertEqual(server.links.first { $0.linkID == poorer.nodeID }?.state, .trashed)
         XCTAssertEqual(violations, [])
+    }
+
+    /// A kept photo with `described`, and a copy with another date, another camera, and a stored field of its own.
+    private func seedConflictingPair(_ seed: String) -> (kept: PhotoUID, source: PhotoUID) {
+        let pair = (
+            kept: server.seedLink(digest: digest(seed)),
+            source: server.seedLink(digest: digest(seed), captureTime: date(5))
+        )
+        server.setFingerprint(described, of: pair.kept)
+        server.setFingerprint(
+            ExactDuplicateFingerprint(captureTime: date(5), device: "Other Camera", mimeType: "image/heic"),
+            of: pair.source)
+        server.setStoredDetails([orientation], of: pair.source)
+        return pair
+    }
+
+    private func confirmedChoice(
+        of kept: PhotoUID, in groups: [ExactDuplicateGroup]
+    ) throws -> ExactDuplicateMergeRequest {
+        let group = try XCTUnwrap(groups.first { $0.members.contains(kept) })
+        return ExactDuplicateMergeRequest(
+            group: ExactDuplicateGroup(
+                contentHash: group.contentHash, hashKeyEpoch: group.hashKeyEpoch, members: group.members,
+                fingerprint: described),
+            confirmedChoice: kept)
+    }
+
+    /// A confirmed choice lifts only the comparison of the main photos' details. The favorite, albums, and tags still
+    /// reach the kept photo, and every other reason still keeps the whole group.
+    func testAConfirmedChoiceMovesCopiesWithOtherDetailsAndKeepsEveryOtherGuard() async throws {
+        let movable = seedConflictingPair("movable")
+        try await server.markFavorite([movable.source])
+        server.fileIntoOwnAlbum(movable.source)
+        server.setTags([PhotoTag.screenshots.rawValue], of: movable.source)
+        let shared = seedConflictingPair("shared")
+        server.share(shared.source)
+        // This copy alone could move.
+        let besideShared = server.seedLink(digest: digest("shared"))
+        server.setFingerprint(described, of: besideShared)
+        let unreadable = seedConflictingPair("unreadable")
+        server.makeDetailsUnreadable(of: unreadable.source)
+        let unreadableKept = seedConflictingPair("kept unreadable")
+        server.makeDetailsUnreadable(of: unreadableKept.kept)
+        let related = seedConflictingPair("related details")
+        _ = server.seedLink(digest: digest("video"), main: related.kept)
+        server.setStoredDetails([orientation], of: server.seedLink(digest: digest("video"), main: related.source))
+        let needed = seedConflictingPair("needed")
+        _ = row("needed", names: needed.source.nodeID, contentHash: hash("needed"), epoch: "earlier")
+        indexServer()
+        let groups = try await finder.duplicateGroups().groups
+
+        let merged = try await finder.merge([confirmedChoice(of: movable.kept, in: groups)])[0].get()
+
+        XCTAssertEqual(merged, .merged(kept: movable.kept, trashed: [movable.source], keptDuplicates: [:]))
+        let kept = try XCTUnwrap(server.links.first { $0.linkID == movable.kept.nodeID })
+        XCTAssertTrue(kept.favorite)
+        XCTAssertTrue(kept.albums.contains(.init(volumeID: "vol", albumID: "own-album")))
+        XCTAssertTrue(kept.tags.contains(PhotoTag.screenshots.rawValue))
+        XCTAssertEqual(mergeJournal.pendingMerges(), [])
+        let guarded = [shared, unreadable, unreadableKept, related, needed]
+        _ = await finder.merge(try guarded.map { try confirmedChoice(of: $0.kept, in: groups) })
+        XCTAssertEqual(guarded.map { state(of: $0.source) }, guarded.map { _ in .active })
+        XCTAssertEqual(state(of: besideShared), .active, "the group merges only as a whole")
+        XCTAssertEqual(trashCalls.count, 1)
+        XCTAssertEqual(violations, [])
+    }
+
+    /// The check after the trash accepts only the details that the person gave up. A detail that another device adds
+    /// later brings the copy back, and so does a record that names no such details.
+    func testTheCheckAfterAConfirmedChoiceIgnoresOnlyTheDetailsThatItsRecordNames() async throws {
+        let base = try XCTUnwrap(server)
+        let journal = mergeJournal
+        let later = StoredDetail(section: "Camera", field: "Later", value: Data("[1]".utf8))
+        for (name, survives) in [("named", false), ("added later", true), ("no names", true)] {
+            let pair = seedConflictingPair(name)
+            indexServer()
+            let groups = try await finder.duplicateGroups().groups
+            let request = try confirmedChoice(of: pair.kept, in: groups)
+            let remote = AfterTrashRemote(base: base) { [orientation] in
+                if name == "added later" { base.setStoredDetails([orientation, later], of: pair.source) }
+                if name == "no names", let saved = journal.pendingMerges()?.first {
+                    var strict = saved
+                    strict.waivedDetails = nil
+                    XCTAssertNotNil(saved.waivedDetails)
+                    XCTAssertTrue(journal.clear([saved]) && journal.record([strict]))
+                }
+            }
+
+            let trashes = trashCalls.count
+            _ = await finder(remote: remote).merge([request])
+            // A check that restores a copy leaves the record for the next check.
+            for _ in 0..<2 { _ = await finder.confirmNoPendingMerges() }
+
+            XCTAssertEqual(trashCalls.count, trashes + 1, name)
+            XCTAssertEqual(state(of: pair.source), survives ? .active : .trashed, name)
+            XCTAssertEqual(state(of: pair.kept), .active, name)
+            XCTAssertEqual(journal.pendingMerges(), [], name)
+        }
     }
 
     /// The files of the other copies are on the kept photo before the trash. A copy that fails keeps every photo of

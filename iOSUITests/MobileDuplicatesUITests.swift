@@ -405,6 +405,13 @@ final class MobileDuplicatesUITests: XCTestCase {
         keepScreenshot("duplicates-ios-keep-suggested")
         let keep = app.buttons["duplicates.differing.keepSuggested.0"]
         XCTAssertTrue(keep.waitForHostedExistence())
+        let all = app.buttons["duplicates.differing.keepSuggestedAll"]
+        app.tapOnScreen(app.buttons["duplicates.differing.choose.0.0"])
+        waitUntil(all, "isEnabled == false", "Merge All leaves a group in which the person chose another copy")
+        XCTAssertFalse(suggested.isSelected)
+        keepScreenshot("duplicates-ios-differing-choice")
+        app.tapOnScreen(app.buttons["duplicates.differing.choose.0.1"])
+        waitUntil(all, "isEnabled == true", "the suggested copy is chosen again")
 
         app.tapOnScreen(keep)
         let cancel = app.alerts.buttons["duplicates.differing.keepSuggested.cancel"].firstMatch
@@ -415,7 +422,7 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertTrue(message.exists, "Cancel moves nothing, so the list stays")
         XCTAssertTrue(suggested.isSelected, "the mark stays")
 
-        app.buttons["duplicates.differing.keepSuggestedAll"].tap()
+        all.tap()
         let confirm = app.alerts.buttons["duplicates.differing.keepSuggestedAll.dialog"].firstMatch
         XCTAssertTrue(confirm.waitForHostedExistence(), "Merge All in the toolbar asks, too")
         waitUntil(confirm, "isHittable == true", "the confirm action is ready for a tap")
@@ -623,18 +630,34 @@ final class MobileDuplicatesUITests: XCTestCase {
         waitUntilGone(group(1), "a refresh scans again and the fixture drops the last group")
     }
 
-    func testTheContextMenuKeepsAnotherPhoto() {
+    /// The circle of a copy chooses it. The button that appears below the group asks before the merge.
+    func testTheCircleChoosesAnotherCopyAndItsButtonAsksBeforeTheMerge() {
         openDuplicates()
         let other = member(0, 1)
         XCTAssertTrue(other.waitForHostedExistence())
+        let keep = app.buttons["duplicates.keepChosen.0"]
+        XCTAssertFalse(keep.exists, "the preselected copy asks for no choice")
 
-        other.press(forDuration: 1.2)
-        let byIdentifier = app.buttons["duplicates.keepMenu"].firstMatch
-        let keep = byIdentifier.waitForExistence(timeout: 5) ? byIdentifier : app.buttons["Keep This Copy"].firstMatch
-        XCTAssertTrue(keep.waitForHostedExistence(), "the context menu offers Keep This Copy")
-        keep.tap()
-
-        waitUntil(other, "isSelected == true", "the photo from the context menu is kept")
+        app.tapOnScreen(app.buttons["duplicates.choose.0.1"])
+        waitUntil(other, "isSelected == true", "the circle chooses its copy and does not open it")
         XCTAssertFalse(member(0, 0).isSelected)
+        XCTAssertTrue(keep.waitForHostedExistence())
+        keepScreenshot("duplicates-ios-choice")
+        app.tapOnScreen(keep)
+        let cancel = app.alerts.buttons["duplicates.keepSuggested.cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForHostedExistence(), "the button asks first")
+        waitUntil(cancel, "isHittable == true", "the cancel action is ready for a tap")
+        cancel.tap()
+        waitUntilGone(cancel, "Cancel closes the confirmation")
+        XCTAssertTrue(group(1).exists, "Cancel moves nothing")
+
+        app.tapOnScreen(keep)
+        let confirm = app.alerts.buttons["duplicates.keepSuggested.dialog"].firstMatch
+        XCTAssertTrue(confirm.waitForHostedExistence())
+        waitUntil(confirm, "isHittable == true", "the confirm action is ready for a tap")
+        confirm.tap()
+
+        waitUntilGone(group(1), "the merged group leaves the list")
+        XCTAssertTrue(group(0).waitForHostedExistence(), "the other group stays")
     }
 }

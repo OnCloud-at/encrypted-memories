@@ -27,7 +27,9 @@ One copy of each group stays. The group tells you which one and why, for example
 
 The app picks the copy that stays from facts on the Proton server only: shared, in one of your albums, favorite, then the oldest capture date. What this device backed up does not count. Every device therefore keeps the same copy.
 
-Select **Merge** in the group header to merge one group. Each copy also has a menu with **Keep This Copy**; on iPhone and iPad, press and hold the copy.
+Select **Merge** in the group header to merge one group.
+
+To keep another copy, select the circle on that copy. **Keep This Copy** then appears below the group. The app asks you before it moves anything. The other copies move to Recently Deleted.
 
 Tap or click a copy to open it in the viewer. The viewer shows the other copies of the group in a filmstrip. Use **Keep This Copy** to choose the copy that stays, and **Merge** to merge the group.
 
@@ -51,7 +53,9 @@ If one copy has every detail of the others, the app suggests that copy. Select *
 
 If another copy has an attached file that the suggested copy lacks, for example the original of an edited photo, the app copies the file to the suggested copy first. This follows your mobile data setting. If the file cannot be copied, every copy of the group stays.
 
-If no copy has every detail, select **Compare Copies** below the group. The first copy opens in the viewer, and you can move the copies that you do not need to the Trash.
+You can also choose the copy yourself. Select the circle on the copy, then **Keep This Copy** below the group. The app asks you before it moves anything. The other copies move to Recently Deleted, and their differing details, such as date or place, go with them. Favorites, albums, and attached files still reach the copy that stays. **Merge All** leaves a group in which you chose another copy than the suggested one.
+
+If no copy has every detail, you can also select **Compare Copies** below the group. The first copy opens in the viewer, and you can move the copies that you do not need to the Trash.
 
 ## Possibly the same photo
 
