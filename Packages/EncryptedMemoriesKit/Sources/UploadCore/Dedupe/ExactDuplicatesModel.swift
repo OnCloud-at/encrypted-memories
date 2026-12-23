@@ -1093,16 +1093,6 @@ public final class ExactDuplicatesModel {
     /// identical photos are different files, so their metadata say nothing about which file to keep.
     public static let keepSuggestionList = ExactDuplicateReviewList.differing
 
-    /// The copy that the rule suggests keeping in `group`: the unique copy that carries every detail that any other
-    /// copy of the group carries, in the fields that `differenceLine(of:item:)` compares. Nil when no copy is a
-    /// superset of the others, when two tie, or when `item` does not find a copy: its Live Photo state is unknown.
-    public func keepSuggestion(
-        of group: ExactDuplicateReviewGroup, in list: ExactDuplicateReviewList, item: (PhotoUID) -> PhotoItem?
-    ) -> PhotoUID? {
-        if case .keep(let keep) = keepDecision(of: group, in: list, item: item) { return keep }
-        return nil
-    }
-
     #if DEBUG
         @ObservationIgnored var onScannedGroupProbeForTesting: ((String) -> Void)?
         @ObservationIgnored var onDifferingProjectionProbeForTesting: (() -> Void)?
@@ -1126,34 +1116,33 @@ public final class ExactDuplicatesModel {
             return .noSuggestion(.detailsUnknown)
         }
         let decision = group.keepDecision(
-            fingerprintOf: reviewFingerprint(of:), storedDetails: knownStoredDetails, item: item)
-        guard case .keep(let kept) = decision else { return decision }
+            fingerprintOf: reviewFingerprint(of:), storedDetails: knownStoredDetails,
+            factsOf: { [reviewFacts, sharedReviewMembers] member in
+                var facts =
+                    reviewFacts[member]
+                    ?? .init(
+                        isInOwnAlbum: false, isFavorite: false, isNamedByManifest: false, captureDate: nil,
+                        fileLoss: nil)
+                if sharedReviewMembers.contains(member) { facts.isInSharedAlbum = true }
+                return facts
+            }, item: item)
+        guard case .keep(let kept, _) = decision else { return decision }
         let sources = group.members.filter { $0 != kept }
         if list == Self.keepSuggestionList, sources.count > ExactDuplicateFinder.maximumTrashRequestSize {
             return .noSuggestion(.refused(.unreadable))
         }
-        if sources.contains(where: sharedReviewMembers.contains) { return .noSuggestion(.refused(.shared)) }
-        // More files under another copy: at least one is missing, and the album of the kept copy refuses it.
-        if let keptFacts = reviewFacts[kept], keptFacts.isInOwnAlbum,
-            sources.contains(where: { reviewFacts[$0].map { $0.relatedFileCount > keptFacts.relatedFileCount } == true }
-            )
-        {
-            return .noSuggestion(.refused(.albumRefusesFile))
-        }
-        if group.members.contains(where: checkedRawTagMembers.contains) {
-            guard let tags = rawReviewTags[kept], sources.allSatisfy({ rawReviewTags[$0] != nil }) else {
-                return .noSuggestion(.detailsUnknown)
-            }
-            let allowed = tags.union([PhotoTag.favorites.rawValue])
-            if sources.contains(where: { rawReviewTags[$0]?.isSubset(of: allowed) != true }) {
-                return .noSuggestion(.noCopyHasEveryDetail)
-            }
+        // The merge carries only a category that this app knows, so it refuses a copy with another one.
+        if sources.contains(where: { member in
+            checkedRawTagMembers.contains(member)
+                && rawReviewTags[member]?.allSatisfy { PhotoTag(rawValue: $0) != nil } != true
+        }) {
+            return .noSuggestion(.detailsUnknown)
         }
         return decision
     }
 
-    /// Every group of `list` with its suggested copy to keep, in the order of the list. Groups without a
-    /// suggestion are left out, and so is a suggestion that a confirmation could not carry out while its group stays
+    /// Every group of `list` with its preselected copy to keep, in the order of the list. Groups without one are left
+    /// out, and so is a suggestion that a confirmation could not carry out while its group stays
     /// as it was. Every list but `keepSuggestionList` has none.
     public func keepSuggestions(
         in list: ExactDuplicateReviewList, groups: [ExactDuplicateReviewGroup]? = nil, item: (PhotoUID) -> PhotoItem?
@@ -1165,11 +1154,20 @@ public final class ExactDuplicatesModel {
     private func availableKeepSuggestion(
         for group: ExactDuplicateReviewGroup, in list: ExactDuplicateReviewList, item: (PhotoUID) -> PhotoItem?
     ) -> KeepSuggestion? {
-        guard let keep = keepSuggestion(of: group, in: list, item: item),
-            (chosenKeep(of: group, in: list, item: item)?.keep ?? keep) == keep
+        guard let suggestion = preselection(of: group, in: list, item: item),
+            (chosenKeep(of: group, in: list, item: item)?.keep ?? suggestion.keep) == suggestion.keep
         else { return nil }
-        let suggestion = KeepSuggestion(groupID: group.id, members: group.members, keep: keep)
         return refusal(of: suggestion, item: item) == nil ? suggestion : nil
+    }
+
+    /// The copy that the rule preselects in `group`, also while a refusal hides it.
+    private func preselection(
+        of group: ExactDuplicateReviewGroup, in list: ExactDuplicateReviewList, item: (PhotoUID) -> PhotoItem?
+    ) -> KeepSuggestion? {
+        guard case .keep(let keep, let losesNothing) = keepDecision(of: group, in: list, item: item) else { return nil }
+        return KeepSuggestion(
+            groupID: group.id, members: group.members, keep: keep,
+            shown: losesNothing ? nil : reviewFingerprints(of: group))
     }
 
     /// The person marks `uid` as the copy to keep in `group` of the differing copies. Another copy than the suggested
@@ -1235,6 +1233,15 @@ public final class ExactDuplicatesModel {
         return presentedSuggestions
     }
 
+    /// The preselected copies that Merge All confirms, in the order of the list. A group that gives up details merges only
+    /// with its own confirmation.
+    public func mergeAllSuggestions(
+        in list: ExactDuplicateReviewList, libraryRevision: UInt64, item: (PhotoUID) -> PhotoItem?
+    ) -> [KeepSuggestion] {
+        let presented = presentedKeepSuggestions(in: list, libraryRevision: libraryRevision, item: item)
+        return reviewGroups(list).compactMap { presented[$0.id] }.filter { !$0.givesUpDetails }
+    }
+
     /// A keep suggestion can be confirmed now: no merge, load, or check runs, as for a merge.
     public var canConfirmKeepSuggestions: Bool {
         !isRetired && !isMerging && !isConfirmingKeepSuggestions && !isCheckingGroups
@@ -1249,24 +1256,26 @@ public final class ExactDuplicatesModel {
     ) -> ExactDuplicateMergeRequest? {
         guard list == Self.keepSuggestionList, let current = reviewGroup(list, id: suggestion.groupID),
             current.members == suggestion.members,
-            suggestion.isChosen
-                ? chosenKeep(of: current, in: list, item: item) == suggestion
-                : keepSuggestion(of: current, in: list, item: item) == suggestion.keep
-                    && refusal(of: suggestion, item: item) == nil,
+            availableKeepSuggestion(for: current, in: list, item: item) == suggestion
+                || chosenKeep(of: current, in: list, item: item) == suggestion,
             let scanned = scannedGroup(id: current.id),
             let shownKept = reviewFingerprint(of: suggestion.keep)
         else { return nil }
         // The merge reads every copy again. It writes nothing when the kept copy left the library or its metadata
         // differ from what the list showed, and it moves the group only as a whole.
+        return Self.request(for: suggestion, in: scanned, fingerprint: shownKept)
+    }
+
+    private static func request(
+        for suggestion: KeepSuggestion, in scanned: ExactDuplicateGroup, fingerprint: ExactDuplicateFingerprint
+    ) -> ExactDuplicateMergeRequest {
         let group = ExactDuplicateGroup(
-            contentHash: scanned.contentHash, hashKeyEpoch: scanned.hashKeyEpoch, members: current.members,
-            fingerprint: shownKept)
-        if let shown = suggestion.shown {
-            return ExactDuplicateMergeRequest(group: group, confirmedChoice: suggestion.keep, shown: shown)
+            contentHash: scanned.contentHash, hashKeyEpoch: scanned.hashKeyEpoch, members: suggestion.members,
+            fingerprint: fingerprint)
+        guard let shown = suggestion.shown else {
+            return ExactDuplicateMergeRequest(group: group, suggestedKept: suggestion.keep)
         }
-        return ExactDuplicateMergeRequest(
-            group: group, suggestedKept: suggestion.keep,
-            livePhotos: Set(current.members.filter { item($0)?.isLivePhoto == true }))
+        return ExactDuplicateMergeRequest(group: group, confirmedChoice: suggestion.keep, shown: shown)
     }
 
     /// Confirms `suggestions` of `list`. Each group is read again first; a group that changed since the person saw it
@@ -1489,8 +1498,8 @@ public final class ExactDuplicatesModel {
         _ suggestion: KeepSuggestion, because reason: ExactDuplicateKeepReason?, item: (PhotoUID) -> PhotoItem?,
         requiresFreshEligibility: Bool = false
     ) {
-        // A refused choice says nothing about the suggestion of the group.
-        guard !suggestion.isChosen else { return }
+        // A refused choice of the person says nothing about the preselected copy of the group.
+        guard !suggestion.givesUpDetails || keepChoices[suggestion.groupID] == nil else { return }
         invalidateKeepSuggestions(for: [suggestion.groupID])
         refusedKeepSuggestions[suggestion.groupID] = RefusedKeep(
             suggestion: suggestion, copies: copyStates(of: suggestion, item: item), reason: reason,
@@ -1512,12 +1521,9 @@ public final class ExactDuplicatesModel {
         of group: ExactDuplicateReviewGroup, in list: ExactDuplicateReviewList, item: (PhotoUID) -> PhotoItem?
     ) -> KeepSuggestionAbsence? {
         guard list == Self.keepSuggestionList else { return nil }
-        switch keepDecision(of: group, in: list, item: item) {
-        case .keep(let keep):
-            return refusal(of: KeepSuggestion(groupID: group.id, members: group.members, keep: keep), item: item)
-        case .noSuggestion(let absence): return absence
-        case nil: return nil
-        }
+        if let suggestion = preselection(of: group, in: list, item: item) { return refusal(of: suggestion, item: item) }
+        guard case .noSuggestion(let absence) = keepDecision(of: group, in: list, item: item) else { return nil }
+        return absence
     }
 
     /// The one short sentence below a group of `list` that has no copy to keep, which says why. Nil when the group
@@ -1532,8 +1538,6 @@ public final class ExactDuplicatesModel {
     /// of copies that it speaks about.
     static func sentence(for absence: KeepSuggestionAbsence, copies: Int) -> String {
         switch absence {
-        case .noCopyHasEveryDetail: L10n.string("duplicates.keep_none_missing_details")
-        case .copiesHaveTheSameDetails: L10n.string("duplicates.keep_none_same_details")
         case .detailsUnknown: L10n.string("duplicates.keep_none_unknown_details")
         case .refused(.shared): L10n.string("duplicates.keep_none_shared")
         case .refused(.relatedFileWithoutTwin): L10n.string("duplicates.keep_none_related_file")
@@ -1564,13 +1568,13 @@ public final class ExactDuplicatesModel {
 
     /// The title of the button that keeps the copy of `suggestion`.
     public static func keepButtonTitle(for suggestion: KeepSuggestion) -> String {
-        suggestion.isChosen
+        suggestion.givesUpDetails
             ? L10n.string("duplicates.keep_this_copy") : L10n.string("duplicates.keep_suggested")
     }
 
     /// The message of the confirmation of one group: the shown copy stays, and what moves.
     public func keepConfirmationMessage(for suggestion: KeepSuggestion) -> String {
-        guard !suggestion.isChosen else { return L10n.string("duplicates.keep_chosen_message") }
+        guard !suggestion.givesUpDetails else { return L10n.string("duplicates.keep_chosen_message") }
         return L10n.string("duplicates.keep_suggested_message \(suggestion.members.count - 1)")
     }
 
@@ -1803,13 +1807,8 @@ public final class ExactDuplicatesModel {
         let membersToRecheck = sharedReviewMembers.union(checkedRawTagMembers)
         let missingFields = Set(
             differingByHash.values.lazy.filter { group in
-                guard group.members.count - 1 <= ExactDuplicateFinder.maximumTrashRequestSize,
-                    group.members.contains(where: { self.knownStoredDetails[$0] == nil })
-                else { return false }
-                // Additional details cannot resolve conflicting values already present in the fingerprints.
-                let known = group.members.compactMap { self.reviewFingerprint(of: $0)?.copyDetails }
-                let required = known.reduce(into: Set<CopyDetail>()) { $0.formUnion($1) }
-                return known.count != group.members.count || known.contains(required)
+                group.members.count - 1 <= ExactDuplicateFinder.maximumTrashRequestSize
+                    && group.members.contains(where: { self.knownStoredDetails[$0] == nil })
             }.map(\.id))
         guard !refusedIDs.isEmpty || !membersToRecheck.isEmpty || !missingFields.isEmpty else { return }
         let groups = scannedGroups.lazy.filter {
@@ -1833,14 +1832,10 @@ public final class ExactDuplicatesModel {
                 let current = reviewGroup(.differing, id: id), current.members == refusal.suggestion.members,
                 let scanned = scannedByHash[id], Set(scanned.members) == Set(current.members),
                 freshlyRankedGroups[id] == scanned.members,
-                case .keep(let keeper) = keepDecision(of: current, in: .differing, item: { byID[$0] }),
-                let fingerprint = reviewFingerprint(of: keeper)
+                let suggestion = preselection(of: current, in: .differing, item: { byID[$0] }),
+                let fingerprint = reviewFingerprint(of: suggestion.keep)
             else { continue }
-            let group = ExactDuplicateGroup(
-                contentHash: scanned.contentHash, hashKeyEpoch: scanned.hashKeyEpoch,
-                members: current.members, fingerprint: fingerprint)
-            let livePhotos = Set(current.members.filter { byID[$0]?.isLivePhoto == true })
-            let request = ExactDuplicateMergeRequest(group: group, suggestedKept: keeper, livePhotos: livePhotos)
+            let request = Self.request(for: suggestion, in: scanned, fingerprint: fingerprint)
             let eligible = await finder.canRetryKeepSuggestion(request)
             guard !isRetired, !isMerging, generation == loadGeneration, !Task.isCancelled else { return }
             if eligible, refusedKeepSuggestions[id] == refusal, reviewGroup(.differing, id: id) == current {

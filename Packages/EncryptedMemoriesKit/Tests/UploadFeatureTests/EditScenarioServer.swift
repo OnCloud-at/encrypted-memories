@@ -1113,22 +1113,25 @@ extension EditScenarioServer: ExactDuplicateRemote {
                 throw UploadError.backend("The scenario node is missing")
             }
             return Dictionary(
-                uniqueKeysWithValues: uids.map {
+                uniqueKeysWithValues: uids.map { uid in
                     (
-                        $0,
+                        uid,
                         ExactDuplicateNodeFacts(
-                            isShared: sharedLinks.contains($0.nodeID), byteSize: nodeSizes[$0.nodeID],
-                            albums: (table[$0.nodeID]?.albums ?? []).sorted {
+                            isShared: sharedLinks.contains(uid.nodeID), byteSize: nodeSizes[uid.nodeID],
+                            albums: (table[uid.nodeID]?.albums ?? []).sorted {
                                 ($0.volumeID, $0.albumID) < ($1.volumeID, $1.albumID)
-                            }, fingerprint: nodeFingerprints[$0.nodeID] ?? ExactDuplicateFingerprint(),
-                            hasUnreadableDetails: unreadableDetailLinks.contains($0.nodeID),
-                            storedDetails: storedDetailsByLink[$0.nodeID] ?? [],
-                            isFavorite: table[$0.nodeID].map {
+                            }, fingerprint: nodeFingerprints[uid.nodeID] ?? ExactDuplicateFingerprint(),
+                            hasUnreadableDetails: unreadableDetailLinks.contains(uid.nodeID),
+                            storedDetails: storedDetailsByLink[uid.nodeID] ?? [],
+                            isFavorite: table[uid.nodeID].map {
                                 $0.favorite || $0.tags.contains(PhotoTag.favorites.rawValue)
                             },
-                            categoryTags: table[$0.nodeID].map { row in
+                            categoryTags: table[uid.nodeID].map { row in
                                 let tags = row.tags.filter { PhotoTag(rawValue: $0) != nil }
                                 return row.favorite ? tags.union([PhotoTag.favorites.rawValue]) : tags
+                            },
+                            relatedFileCount: table.values.count {
+                                $0.mainLinkID == uid.nodeID && $0.state == .active
                             })
                     )
                 })

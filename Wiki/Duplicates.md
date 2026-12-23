@@ -51,15 +51,17 @@ On iPhone and iPad, Merge All pauses when the app goes to the background and con
 
 This list holds copies of the same photo whose date, place, or other details differ. The top of the list shows the number of groups and how many have a suggestion, for example **12 with a suggestion · 3 to compare**. Select the info button to read what the list contains.
 
-If one copy has every detail of the others, the app suggests that copy. Select **Keep the suggested copy** below a group, or **Merge All** for every group with a suggestion. **Merge All** is dimmed if no group has a suggestion.
+The app marks the best copy of each group: the copy with every detail of the others, also on attached files, or else the copy with the most details. If copies have different dates and nothing else decides, it marks the earliest one. Tags, favorites, and albums of the other copies move to the copy that stays.
+
+**Merge All** merges every group whose marked copy has every detail. In the other groups, some details would go with the other copies, so you confirm each of them with **Keep This Copy**. **Merge All** is dimmed if there is no group for it.
 
 If another copy has an attached file that the suggested copy lacks, for example the original of an edited photo, the app copies the file to the suggested copy first. This follows your mobile data setting. If the file cannot be copied, every copy of the group stays.
 
-Proton does not add a file to a photo that is already in an album. If the suggested copy is in one of your albums and lacks the file, every copy of the group stays. **Merge All** leaves such a group out.
+Proton does not add a file to a photo that is already in an album. The app then marks a copy that has the file, even if another copy has more details. If you choose a copy that is in one of your albums and lacks the file, every copy of the group stays.
 
-You can also choose the copy yourself. Select the circle on the copy, then **Keep This Copy** below the group. The app asks you before it moves anything. The other copies move to Recently Deleted, and their differing details, such as date or place, go with them. Favorites, albums, and attached files still reach the copy that stays. **Merge All** leaves a group in which you chose another copy than the suggested one.
+You can also choose another copy. Select the circle on the copy, then **Keep This Copy** below the group. The app asks you before it moves anything. The other copies move to Recently Deleted, and their differing details, such as date or place, go with them. Favorites, albums, and attached files still reach the copy that stays. **Merge All** leaves a group in which you chose another copy than the marked one.
 
-If no copy has every detail, you can also select **Compare Copies** below the group. The first copy opens in the viewer, and you can move the copies that you do not need to the Trash.
+If the app cannot mark a copy, the group says why. Select **Compare Copies** below the group to look at them. The first copy opens in the viewer, and you can move the copies that you do not need to the Trash.
 
 ## Possibly the same photo
 

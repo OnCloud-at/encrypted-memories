@@ -195,7 +195,7 @@ public struct ExactDuplicatesMergeAllButton: View {
     private var isEnabled: Bool {
         guard let list else { return model.canMergeAll }
         return model.canConfirmKeepSuggestions
-            && !model.presentedKeepSuggestions(in: list, libraryRevision: libraryRevision, item: item).isEmpty
+            && !model.mergeAllSuggestions(in: list, libraryRevision: libraryRevision, item: item).isEmpty
     }
 
     public var body: some View {
@@ -483,8 +483,8 @@ private struct ExactDuplicatesReviewRow: View {
 /// the details that differ and its copies. A tap or click opens a copy in the viewer of the library, where the person
 /// can move it to the trash. Nothing here merges a copy.
 ///
-/// In the "Same Photo, Different Details" list the rule also marks, per group, the copy that carries the most
-/// details, and offers to keep it: a button per group and Merge All in the toolbar, each with a confirmation.
+/// In the "Same Photo, Different Details" list the rule also marks, per group, the best copy, and offers to keep it: a
+/// button per group, and Merge All in the toolbar for the groups that lose nothing, each with a confirmation.
 /// The confirmation merges on the path of the Duplicates merge, which moves the other copies to Recently Deleted.
 public struct ExactDuplicatesReviewView<Cover: View>: View {
     private let model: ExactDuplicatesModel
@@ -529,9 +529,10 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
         let groups = IndexedGroups(base: reviewGroups)
         let suggestionByGroup = model.presentedKeepSuggestions(
             in: list, libraryRevision: libraryRevision, item: item)
+        let mergeAll = model.mergeAllSuggestions(in: list, libraryRevision: libraryRevision, item: item)
         DuplicatesColumn(refreshing: nil) { margin in
             Group {
-                if let summary = model.suggestionSummary(of: list, suggested: suggestionByGroup.count) {
+                if let summary = model.suggestionSummary(of: list, suggested: mergeAll.count) {
                     DuplicatesHeader(
                         count: model.reviewCountText(list), info: (list.title, list.message), detail: summary,
                         identifier: list.identifier)
@@ -552,8 +553,7 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
         .onChange(of: confirmsMergeAll) {
             guard confirmsMergeAll else { return }
             confirmsMergeAll = false
-            let suggestions = reviewGroups.compactMap { suggestionByGroup[$0.id] }
-            confirmingAll = (suggestions, model.keepAllSummary(of: suggestions, in: list))
+            confirmingAll = (mergeAll, model.keepAllSummary(of: mergeAll, in: list))
         }
         .keepConfirmation($confirming, model: model, identifier: list.identifier) { confirm([$0]) }
         .alert(

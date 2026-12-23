@@ -318,7 +318,7 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
     // MARK: Relaunch
 
     @MainActor
-    func testARelaunchWithoutAChangeOnTheVolumeShowsTheFinalCountOnTheFirstPageAndReadsOnlyTheSurvivors() async throws {
+    func testARelaunchWithoutAChangeOnTheVolumeShowsTheFinalCountOnTheFirstPage() async throws {
         seedLibrary()
         let first = ExactDuplicatesModel(finder: finder(cache: try openCache()))
         await first.load(checkAllGroups: true)
@@ -339,7 +339,8 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
         await held.gate.release()
         await loading.value
         XCTAssertEqual(relaunched.groups.count, 1)
-        XCTAssertEqual(nodeReads - readsBefore, 2, "only the two members of the surviving group are read")
+        XCTAssertEqual(
+            nodeReads - readsBefore, 8, "the preselection of the other groups needs their stored fields, read once")
     }
 
     @MainActor
