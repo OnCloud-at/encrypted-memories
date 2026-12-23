@@ -3,10 +3,14 @@ import Testing
 
 struct CollectionsCatalogTests {
     @Test func everyBuiltInRouteAppearsOnceInTheSharedOrder() {
-        let catalog = CollectionsCatalog(showsAlbums: true, showsSharedAlbums: true, canMergeDuplicates: true)
+        var catalog = CollectionsCatalog(showsAlbums: true, showsSharedAlbums: true, canMergeDuplicates: true)
         #expect(catalog.sections == [.top, .albums, .sharedWithMe, .mediaTypes, .utilities])
         #expect(
             catalog.sections.flatMap(catalog.routes) == PhotoTag.allCases.map(PhotoFilter.tag) + [.duplicates, .trash])
+
+        catalog = CollectionsCatalog(
+            showsAlbums: true, showsSharedAlbums: true, canMergeDuplicates: true, showsLibrary: true, showsMap: true)
+        #expect(catalog.routes(in: .top) == [.all, .tag(.favorites), .map])
     }
 
     @Test func aSectionWithoutContentIsAbsentAndTheListIsNeverEmpty() {

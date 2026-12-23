@@ -20,6 +20,6 @@ Each collection opens the same shared timeline, filtered to its photos. Use the 
 
 ## Mac
 
-The smart filters, albums, shared-album listings, Duplicates, and Recently Deleted appear directly in the sidebar.
+The sidebar shows the same sections in the same order. **All Photos** and **Map** are in the first section. Every album is a row, so you can drag photos from the grid onto an album. The plus button next to **Albums** creates an album.
 
 Continue with [[Albums|Albums]] or [[Recently Deleted|Recently-Deleted]].

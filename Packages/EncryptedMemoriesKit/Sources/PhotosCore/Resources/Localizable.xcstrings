@@ -6938,13 +6938,6 @@
         }
       }
     },
-    "collections.empty_shared_albums": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "No albums have been shared with you." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Es wurden keine Alben mit dir geteilt." } }
-      }
-    },
     "collections.loading_shared_albums": {
       "extractionState": "manual",
       "localizations": {

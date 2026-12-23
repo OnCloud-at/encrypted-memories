@@ -8,154 +8,47 @@ import PhotosCore
 import SwiftUI
 import TimelineFeature
 import UniformTypeIdentifiers
+import UploadCore
 
 /// Collapsible left sidebar - a native macOS sidebar `List` (Liquid-Glass vibrant material, native
-/// selection): Proton smart filters (tags) on top, user albums below.
+/// selection). Renders the shared `CollectionsCatalog`; each row selects its `PhotoFilter` route.
 struct SidebarView: View {
     @AppStorage(AppSettingsKey.mapAndPlacesEnabled) private var mapAndPlacesEnabled =
         AppSettingsDefault.mapAndPlacesEnabled
-    let albums: [AlbumSummary]
-    let isLoadingAlbums: Bool
-    let albumCatalogFailed: Bool
-    let albumLoadFailure: AlbumFailurePresentation?
-    let sharedAlbums: [SharedAlbumSummary]
-    let sharedAlbumPresentation: (SharedAlbumSummary) -> SharedAlbumPresentation
-    let isLoadingSharedAlbums: Bool
-    let sharedAlbumCatalogFailed: Bool
-    let sharedAlbumLoadFailure: AlbumFailurePresentation?
-    let canLeaveSharedAlbum: Bool
-    let canCreateAlbum: Bool
-    let canAddPhotos: Bool
+    let coordinator: AlbumActionCoordinator
+    /// Nil while the account cannot merge duplicates.
+    let duplicates: ExactDuplicatesModel?
     let thumbnailFeed: ThumbnailFeed
     let sourceAnalysisRevision: UInt64
-    /// Shows the Duplicates route while the account can merge duplicates.
-    let showsDuplicates: Bool
-    let duplicateCount: Int?
     @Binding var selection: PhotoFilter
     let onRetryAlbums: () -> Void
-    let onRetrySharedAlbums: () -> Void
-    let onLeaveSharedAlbum: (SharedAlbumSummary) -> Void
     let onCreateAlbum: () -> Void
     /// Photos dragged from the grid onto an album.
     let onDropPhotos: (AlbumSummary, [PhotoUID]) -> Void
     @State private var pendingSharedAlbumLeave: SharedAlbumSummary?
 
+    private var catalog: CollectionsCatalog {
+        CollectionsCatalog(
+            showsAlbums: coordinator.showsAlbumsSection,
+            showsSharedAlbums: coordinator.showsSharedAlbumsSection,
+            canMergeDuplicates: duplicates != nil,
+            showsLibrary: true,
+            showsMap: mapAndPlacesEnabled)
+    }
+
     var body: some View {
         List(selection: Binding(get: { selection }, set: { if let v = $0 { selection = v } })) {
-            Section {
-                Label(L10n.string("collections.all_photos"), systemImage: "photo.on.rectangle.angled")
-                    .tag(PhotoFilter.all)
-                ForEach(PhotoTag.allCases, id: \.self) { tag in
-                    Label(tag.title, systemImage: tag.systemImage)
-                        .tag(PhotoFilter.tag(tag))
-                }
-                if mapAndPlacesEnabled {
-                    Label(L10n.string("collections.map"), systemImage: "map")
-                        .tag(PhotoFilter.map)
-                }
-            }
-            Section {
-                if isLoadingAlbums, albums.isEmpty {
-                    Label {
-                        Text("sidebar.albums_loading")
-                    } icon: {
-                        Image(systemName: "arrow.trianglehead.2.clockwise").spinsWhileActive(true)
+            ForEach(catalog.sections, id: \.self) { section in
+                Section {
+                    switch section {
+                    case .albums: albumRows
+                    case .sharedWithMe: sharedAlbumRows
+                    case .top, .mediaTypes, .utilities:
+                        ForEach(catalog.routes(in: section), id: \.self, content: routeRow)
                     }
-                    .foregroundStyle(.secondary)
-                    .disabled(true)
-                } else if albumCatalogFailed, albums.isEmpty {
-                    albumFailureRow(
-                        albumLoadFailure,
-                        retryTitle: String(localized: "sidebar.albums_failed"),
-                        onRetry: onRetryAlbums
-                    )
-                } else if albums.isEmpty {
-                    Label("sidebar.no_albums", systemImage: "tray")
-                        .foregroundStyle(.secondary)
-                        .disabled(true)
+                } header: {
+                    if let title = section.title { header(title, of: section) }
                 }
-                if albumCatalogFailed, !albums.isEmpty {
-                    albumFailureRow(
-                        albumLoadFailure,
-                        retryTitle: String(localized: "sidebar.albums_failed"),
-                        onRetry: onRetryAlbums
-                    )
-                }
-                ForEach(albums) { album in
-                    OwnedAlbumSidebarRow(
-                        album: album,
-                        thumbnailFeed: thumbnailFeed,
-                        sourceAnalysisRevision: sourceAnalysisRevision
-                    )
-                    .tag(PhotoFilter.album(id: album.id, title: album.title))
-                    .modifier(AlbumPhotoDropTarget(isEnabled: canAddPhotos) { onDropPhotos(album, $0) })
-                }
-            } header: {
-                // New Album sits next to the albums it creates, like the Albums heading in Apple Photos.
-                HStack {
-                    Text(L10n.string("collections.section_albums"))
-                    Spacer()
-                    Button(action: onCreateAlbum) {
-                        Image(systemName: "plus")
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(!canCreateAlbum)
-                    .help(L10n.string("albums.create_title"))
-                    .accessibilityLabel(L10n.string("albums.create_title"))
-                }
-            }
-            Section(L10n.string("collections.section_shared_with_me")) {
-                if isLoadingSharedAlbums, sharedAlbums.isEmpty {
-                    Label {
-                        Text(L10n.string("collections.loading_shared_albums"))
-                    } icon: {
-                        Image(systemName: "arrow.trianglehead.2.clockwise").spinsWhileActive(true)
-                    }
-                    .foregroundStyle(.secondary)
-                    .disabled(true)
-                } else if sharedAlbumCatalogFailed, sharedAlbums.isEmpty {
-                    albumFailureRow(
-                        sharedAlbumLoadFailure,
-                        retryTitle: L10n.string("albums.shared_load_failed"),
-                        onRetry: onRetrySharedAlbums
-                    )
-                } else if sharedAlbums.isEmpty {
-                    Label(L10n.string("collections.empty_shared_albums"), systemImage: "person.2.crop.square.stack")
-                        .foregroundStyle(.secondary)
-                        .disabled(true)
-                }
-                ForEach(sharedAlbums) { album in
-                    SharedAlbumSidebarRow(
-                        album: album,
-                        presentation: sharedAlbumPresentation(album),
-                        thumbnailFeed: thumbnailFeed,
-                        sourceAnalysisRevision: sourceAnalysisRevision
-                    )
-                    .tag(
-                        PhotoFilter.sharedAlbum(
-                            volumeID: album.node.volumeID,
-                            nodeID: album.node.nodeID,
-                            title: album.title
-                        )
-                    )
-                    .contextMenu {
-                        if canLeaveSharedAlbum {
-                            Button(L10n.string("albums.leave_shared_action"), role: .destructive) {
-                                pendingSharedAlbumLeave = album
-                            }
-                        }
-                    }
-                }
-            }
-            Section {
-                if showsDuplicates {
-                    Label(L10n.string("duplicates.title"), systemImage: "square.on.square")
-                        .badge(duplicateCount ?? 0)
-                        .tag(PhotoFilter.duplicates)
-                        .accessibilityIdentifier("duplicates.entry")
-                }
-                Label(L10n.string("collections.trash"), systemImage: "trash")
-                    .tag(PhotoFilter.trash)
             }
             Section {
                 Divider()
@@ -179,7 +72,7 @@ struct SidebarView: View {
         ) {
             Button(L10n.string("albums.leave_shared_action"), role: .destructive) {
                 guard let album = pendingSharedAlbumLeave else { return }
-                onLeaveSharedAlbum(album)
+                Task { _ = await coordinator.leaveSharedAlbum(album) }
                 pendingSharedAlbumLeave = nil
             }
             Button(L10n.string("action.cancel"), role: .cancel) {
@@ -190,18 +83,108 @@ struct SidebarView: View {
         }
     }
 
+    private func routeRow(_ route: PhotoFilter) -> some View {
+        Label(route.title, systemImage: route.systemImage)
+            .badge(route == .duplicates ? duplicates?.knownDuplicateCount ?? 0 : 0)
+            .tag(route)
+            .accessibilityIdentifier(route == .duplicates ? "duplicates.entry" : "")
+    }
+
+    /// The Albums header holds the button that creates an album, next to the albums.
+    private func header(_ title: String, of section: CollectionsSection) -> some View {
+        HStack {
+            Text(title)
+            if section == .albums, coordinator.canCreate {
+                Spacer()
+                Button(action: onCreateAlbum) {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(.borderless)
+                .help(L10n.string("albums.create_title"))
+                .accessibilityLabel(L10n.string("albums.create_title"))
+            }
+        }
+    }
+
+    @ViewBuilder private var albumRows: some View {
+        if coordinator.showsAlbumLoadingPlaceholder {
+            loadingRow(String(localized: "sidebar.albums_loading"))
+        } else if let failure = coordinator.loadFailure {
+            albumFailureRow(
+                failure, retryTitle: String(localized: "sidebar.albums_failed"), onRetry: onRetryAlbums)
+        } else if coordinator.albums.isEmpty {
+            Label("sidebar.no_albums", systemImage: "tray")
+                .foregroundStyle(.secondary)
+                .disabled(true)
+        }
+        ForEach(coordinator.albums) { album in
+            OwnedAlbumSidebarRow(
+                album: album,
+                thumbnailFeed: thumbnailFeed,
+                sourceAnalysisRevision: sourceAnalysisRevision
+            )
+            .tag(PhotoFilter.album(id: album.id, title: album.title))
+            .modifier(
+                AlbumPhotoDropTarget(isEnabled: coordinator.canAddPhotos && !coordinator.isWorking) {
+                    onDropPhotos(album, $0)
+                })
+        }
+    }
+
+    @ViewBuilder private var sharedAlbumRows: some View {
+        if coordinator.showsSharedAlbumLoadingPlaceholder {
+            loadingRow(L10n.string("collections.loading_shared_albums"))
+        } else if let failure = coordinator.sharedLoadFailure, coordinator.sharedAlbums.isEmpty {
+            albumFailureRow(failure, retryTitle: L10n.string("albums.shared_load_failed")) {
+                Task { await coordinator.refreshSharedAlbums() }
+            }
+        }
+        ForEach(coordinator.sharedAlbums) { album in
+            SharedAlbumSidebarRow(
+                album: album,
+                presentation: coordinator.presentation(for: album),
+                thumbnailFeed: thumbnailFeed,
+                sourceAnalysisRevision: sourceAnalysisRevision
+            )
+            .tag(
+                PhotoFilter.sharedAlbum(
+                    volumeID: album.node.volumeID,
+                    nodeID: album.node.nodeID,
+                    title: album.title
+                )
+            )
+            .contextMenu {
+                if coordinator.canLeaveSharedAlbum {
+                    Button(L10n.string("albums.leave_shared_action"), role: .destructive) {
+                        pendingSharedAlbumLeave = album
+                    }
+                }
+            }
+        }
+    }
+
+    private func loadingRow(_ title: String) -> some View {
+        Label {
+            Text(title)
+        } icon: {
+            Image(systemName: "arrow.trianglehead.2.clockwise").spinsWhileActive(true)
+        }
+        .foregroundStyle(.secondary)
+        .disabled(true)
+    }
+
     @ViewBuilder
     private func albumFailureRow(
-        _ failure: AlbumFailurePresentation?, retryTitle: String, onRetry: @escaping () -> Void
+        _ failure: AlbumFailurePresentation, retryTitle: String, onRetry: @escaping () -> Void
     ) -> some View {
-        if let failure, !failure.canRetry {
-            Text(failure.message)
-                .foregroundStyle(.secondary)
-        } else {
+        if failure.canRetry {
             Button(action: onRetry) {
                 Label(retryTitle, systemImage: "arrow.clockwise")
             }
             .buttonStyle(.plain)
+        } else {
+            Text(failure.message)
+                .foregroundStyle(.secondary)
         }
     }
 }

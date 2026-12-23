@@ -5,7 +5,7 @@ Duplicates finds identical copies of a photo or video in your library and merges
 ## Open Duplicates
 
 - **iPhone and iPad:** Open **Collections**, then **Duplicates** in the **Utilities** section.
-- **Mac:** Select **Duplicates** in the sidebar, above **Recently Deleted**.
+- **Mac:** Select **Duplicates** in the **Utilities** section of the sidebar.
 
 The badge shows how many copies **Merge All** would move to Recently Deleted. The badge appears after the check of this launch has finished and every group passed the check. Before that, there is no badge.
 

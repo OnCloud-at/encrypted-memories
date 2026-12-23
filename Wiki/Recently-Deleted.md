@@ -21,6 +21,6 @@ Copies that you merge in [[Duplicates|Duplicates]] also move here. Merging frees
 Removing an item from an album is not the same as moving it to Recently Deleted. Album removal keeps the item in the main library.
 
 - **iPhone and iPad:** Open **Collections**, then **Recently Deleted** in the **Utilities** section.
-- **Mac:** Select **Recently Deleted** in the sidebar.
+- **Mac:** Select **Recently Deleted** in the **Utilities** section of the sidebar.
 
 Permanent deletion cannot be undone. Verify the selected items before confirming it.

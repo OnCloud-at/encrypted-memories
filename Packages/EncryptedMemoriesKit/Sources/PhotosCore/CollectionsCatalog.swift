@@ -22,11 +22,19 @@ public struct CollectionsCatalog: Equatable, Sendable {
     private let showsAlbums: Bool
     private let showsSharedAlbums: Bool
     private let canMergeDuplicates: Bool
+    private let showsLibrary: Bool
+    private let showsMap: Bool
 
-    public init(showsAlbums: Bool, showsSharedAlbums: Bool, canMergeDuplicates: Bool) {
+    /// A host without tabs passes `showsLibrary`, and `showsMap` while the map is on, so that both have a place here.
+    public init(
+        showsAlbums: Bool, showsSharedAlbums: Bool, canMergeDuplicates: Bool, showsLibrary: Bool = false,
+        showsMap: Bool = false
+    ) {
         self.showsAlbums = showsAlbums
         self.showsSharedAlbums = showsSharedAlbums
         self.canMergeDuplicates = canMergeDuplicates
+        self.showsLibrary = showsLibrary
+        self.showsMap = showsMap
     }
 
     /// The sections that hold something to open or use. The fixed routes always exist, so the list is never empty.
@@ -42,7 +50,7 @@ public struct CollectionsCatalog: Equatable, Sendable {
 
     public func routes(in section: CollectionsSection) -> [PhotoFilter] {
         switch section {
-        case .top: [.tag(.favorites)]
+        case .top: (showsLibrary ? [.all] : []) + [.tag(.favorites)] + (showsMap ? [.map] : [])
         case .albums, .sharedWithMe: []
         case .mediaTypes: PhotoTag.allCases.filter { $0 != .favorites }.map(PhotoFilter.tag)
         case .utilities: canMergeDuplicates ? [.duplicates, .trash] : [.trash]

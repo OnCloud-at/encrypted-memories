@@ -64,8 +64,6 @@ struct MainView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility  // native sidebar show/hide
     @State private var restoredInitialSidebarVisibility = false
     private let initiallyShowsSidebar: Bool
-    @State private var albums: [AlbumSummary] = []
-    @State private var albumCatalogFailed = false
     @State private var albumLoadGeneration: UInt64 = 0
     @State private var albumActions: AlbumActionCoordinator
     @State private var showCreateAlbum = false
@@ -277,28 +275,12 @@ struct MainView: View {
             synchronizedToolbar {
                 NavigationSplitView(columnVisibility: $columnVisibility) {
                     SidebarView(
-                        albums: albums,
-                        isLoadingAlbums: albumActions.showsAlbumLoadingPlaceholder,
-                        albumCatalogFailed: albumCatalogFailed,
-                        albumLoadFailure: albumActions.loadFailure,
-                        sharedAlbums: albumActions.sharedAlbums,
-                        sharedAlbumPresentation: albumActions.presentation(for:),
-                        isLoadingSharedAlbums: albumActions.showsSharedAlbumLoadingPlaceholder,
-                        sharedAlbumCatalogFailed: albumActions.sharedLoadErrorMessage != nil,
-                        sharedAlbumLoadFailure: albumActions.sharedLoadFailure,
-                        canLeaveSharedAlbum: albumActions.canLeaveSharedAlbum,
-                        canCreateAlbum: albumActions.canCreate,
-                        canAddPhotos: albumActions.canAddPhotos && !albumActions.isWorking,
+                        coordinator: albumActions,
+                        duplicates: duplicates,
                         thumbnailFeed: feed,
                         sourceAnalysisRevision: model.sourceAnalysisRevision,
-                        showsDuplicates: duplicates != nil,
-                        duplicateCount: duplicates?.knownDuplicateCount,
                         selection: $selection,
                         onRetryAlbums: { Task { await loadAlbums() } },
-                        onRetrySharedAlbums: { Task { await albumActions.refreshSharedAlbums() } },
-                        onLeaveSharedAlbum: { album in
-                            Task { _ = await albumActions.leaveSharedAlbum(album) }
-                        },
                         onCreateAlbum: { presentCreateAlbum() },
                         onDropPhotos: { album, uids in
                             Task { await addDroppedPhotos(uids, to: album) }
@@ -1449,13 +1431,8 @@ struct MainView: View {
         }
         switch selection {
         case .all: return L10n.string("library.title")
-        case .tag(let t): return t.title
-        case .album(_, let name): return name
-        case .sharedAlbum(_, _, let name): return name
-        case .trash: return L10n.string("collections.trash")
-        case .map: return L10n.string("collections.map")
-        case .duplicates:
-            return shownReviewList?.title ?? L10n.string("duplicates.title")
+        case .duplicates: return shownReviewList?.title ?? selection.title
+        default: return selection.title
         }
     }
 
@@ -1696,17 +1673,10 @@ struct MainView: View {
         async let shared: Void = albumActions.refreshSharedAlbums()
         await reloadFavorites()
         let (_, _) = await (owned, shared)
-        guard !Task.isCancelled, loadGeneration == albumLoadGeneration else { return }
-        if albumActions.loadErrorMessage == nil {
-            albums = albumActions.albums
-            uploadCoordinator.albums = albumActions.albums.map {
-                UploadAlbumDestination(id: $0.id, title: $0.title)
-            }
-            albumCatalogFailed = false
-        } else {
-            // Preserve the last authoritative catalog during a transient/offline failure. Replacing
-            // it with [] made real albums disappear and presented a false empty state until relaunch.
-            albumCatalogFailed = true
+        // A failed load keeps the last albums.
+        guard !Task.isCancelled, loadGeneration == albumLoadGeneration, albumActions.loadFailure == nil else { return }
+        uploadCoordinator.albums = albumActions.albums.map {
+            UploadAlbumDestination(id: $0.id, title: $0.title)
         }
     }
 
