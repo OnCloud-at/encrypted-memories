@@ -83,8 +83,11 @@ public enum ExactDuplicateKeepSuggestion {
         }
         let shared = members.filter { facts[$0]?.isShared == true || facts[$0]?.isInSharedAlbum == true }
         guard shared.count < 2 else { return .noSuggestion(.refused(.shared)) }
-        let able = (shared.isEmpty ? members : shared).filter {
-            files[$0]?.missing == 0 || (facts[$0]?.isShared == false && facts[$0]?.isInOwnAlbum == false)
+        let able = (shared.isEmpty ? members : shared).filter { member in
+            files[member]?.missing == 0
+                || facts[member].map {
+                    ExactDuplicateNodeFacts.takesFiles(isShared: $0.isShared, isInOwnAlbum: $0.isInOwnAlbum)
+                } == true
         }
         let allDetails = details.values.reduce(into: Set<CopyDetail>()) { $0.formUnion($1) }
         let allStored = stored.values.reduce(into: Set<StoredDetail>()) { $0.formUnion($1) }

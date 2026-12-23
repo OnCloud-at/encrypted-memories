@@ -3097,6 +3097,24 @@ final class ExactDuplicateFinderTests: XCTestCase {
             XCTAssertEqual(copies.map(state(of:)), [.trashed, .active], name)
             XCTAssertEqual(mergeJournal.pendingMerges(), [], name)
         }
+        // The connection goes between the photos and their files: no later group is tried.
+        let base = EditScenarioServer()
+        server = base
+        let copies = (0..<2).map { _ in base.seedLink(digest: digest("still")) }
+        base.setFingerprint(described, of: copies[0])
+        for copy in copies { _ = base.seedLink(digest: digest("video"), main: copy) }
+        indexServer()
+        let groups = try await finder.duplicateGroups().groups
+        let checker = CopyBoundaryChecker(
+            base: base,
+            compoundRewrite: { _, compound in
+                base.isOffline = true
+                return compound
+            })
+        let pages = PageCollector()
+        await finder(checker: checker).rankMembers(of: groups) { await pages.add($0) }
+        let lost = await pages.pages.map(\.connectionLost)
+        XCTAssertEqual(lost, [true])
     }
 
     /// After the trash, the kept photo must still have the attached file with the recorded details, and a detail that
@@ -6167,7 +6185,9 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let item = { (uid: PhotoUID) in PhotoItem(uid: uid, captureTime: captureTime, mediaType: "image/heic") }
         let group = try XCTUnwrap(model.differingGroups.first)
 
-        XCTAssertEqual(model.keepAbsence(of: group, in: .differing, item: item), .detailsUnknown)
+        XCTAssertEqual(
+            model.keepAbsence(of: group, in: .differing, item: item), omitted ? .detailsUnknown : .refused(nil))
+        XCTAssertEqual(model.canChoose(in: group, of: .differing, item: item), !omitted, "the source can stay")
         XCTAssertTrue(model.keepSuggestions(in: .differing, item: item).isEmpty)
         if !omitted {
             server.setTags([], of: source)

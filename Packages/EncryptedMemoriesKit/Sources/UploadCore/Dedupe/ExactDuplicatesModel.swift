@@ -1131,13 +1131,12 @@ public final class ExactDuplicatesModel {
         if list == Self.keepSuggestionList, sources.count > ExactDuplicateFinder.maximumTrashRequestSize {
             return .noSuggestion(.refused(.unreadable))
         }
-        // The merge carries only a category that this app knows, so it refuses a copy with another one.
-        if sources.contains(where: { member in
-            checkedRawTagMembers.contains(member)
-                && rawReviewTags[member]?.allSatisfy { PhotoTag(rawValue: $0) != nil } != true
-        }) {
-            return .noSuggestion(.detailsUnknown)
-        }
+        // The merge carries only a category that this app knows. The person can still choose the copy with another one.
+        let rawTags = group.members.filter(checkedRawTagMembers.contains).map { ($0, rawReviewTags[$0]) }
+        if rawTags.contains(where: { $0.1 == nil }) { return .noSuggestion(.detailsUnknown) }
+        let missing = rawTags.reduce(into: Set<Int>()) { $0.formUnion($1.1 ?? []) }
+            .subtracting(rawReviewTags[kept] ?? [])
+        if missing.contains(where: { PhotoTag(rawValue: $0) == nil }) { return .noSuggestion(.refused(nil)) }
         return decision
     }
 

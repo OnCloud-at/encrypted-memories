@@ -49,8 +49,8 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
             ),
             ("nothing is lost", bare, Copy(details: full, files: .init(missing: 3)), true),
             (
-                "the fewest kinds of detail", Copy(details: .init(captureTime: early, device: "Camera")),
-                Copy(details: .init(captureTime: late, latitude: 47, longitude: 15, pixelWidth: 1)), false
+                "the fewest kinds of detail", Copy(details: .init(captureTime: early, latitude: 47, longitude: 15)),
+                Copy(details: .init(captureTime: late, device: "Camera", pixelWidth: 1, durationSeconds: 1)), false
             ),
             (
                 "the date before the place", Copy(details: .init(latitude: 47, longitude: 15)),
@@ -71,7 +71,8 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
             ("the files are there", Copy(details: full, files: .init(missing: 1)), Copy(details: full), true),
             (
                 "the earliest date before a hidden field, the album, and the favorite",
-                Copy(details: .init(captureTime: late), stored: [camera], isInOwnAlbum: true, isFavorite: true), bare, false
+                Copy(details: .init(captureTime: late), stored: [camera], isInOwnAlbum: true, isFavorite: true), bare,
+                false
             ),
             (
                 "the fields that the list does not show",

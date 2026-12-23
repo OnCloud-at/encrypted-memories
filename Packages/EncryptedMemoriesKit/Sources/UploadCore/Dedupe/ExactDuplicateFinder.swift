@@ -68,8 +68,10 @@ public struct ExactDuplicateNodeFacts: Sendable, Equatable {
     /// 200303), while an album takes a photo together with its files. Only own albums count: for an album of another
     /// person the refusal is not proven, so Proton decides. A shared photo would show the file to others.
     func takesFiles(ownVolumeID: String) -> Bool {
-        !isShared && !albums.contains { $0.volumeID == ownVolumeID }
+        Self.takesFiles(isShared: isShared, isInOwnAlbum: albums.contains { $0.volumeID == ownVolumeID })
     }
+
+    static func takesFiles(isShared: Bool, isInOwnAlbum: Bool) -> Bool { !isShared && !isInOwnAlbum }
 
     public init(
         isShared: Bool, byteSize: Int64?, albums: [SeriesAlbumReference] = [],
@@ -351,7 +353,7 @@ public enum ExactDuplicateDetailRule: Sendable, Equatable {
     var mergesOnlyAsWhole: Bool { self != .equal }
 
     /// A duplicate with `fingerprint` may move to the trash while `kept` stays. Under `.keptCarriesEvery` the whole
-    /// group has passed `suggests(_:among:facts:tags:)`, which already proves that `kept` carries every detail of
+    /// group has passed `suggests(_:among:facts:)`, which already proves that `kept` carries every detail of
     /// each duplicate, so this rule adds nothing there.
     func admits(_ fingerprint: ExactDuplicateFingerprint, keeping kept: ExactDuplicateFingerprint) -> Bool {
         switch self {
@@ -630,7 +632,9 @@ public struct ExactDuplicateFinder: Sendable {
         for pageStart in stride(from: 0, to: groups.count, by: Self.rankingPageSize) {
             guard !Task.isCancelled else { return }
             let page = Array(groups[pageStart..<min(pageStart + Self.rankingPageSize, groups.count)])
-            guard let facts = await groupFacts(of: page) else {
+            guard let facts = await groupFacts(of: page),
+                let fileLosses = await attachedFileLosses(of: page, facts: facts, volumeID: context.volumeID)
+            else {
                 guard !Task.isCancelled else { return }
                 log("[Duplicates] ranking stopped without a connection")
                 await ranked(
@@ -638,8 +642,6 @@ public struct ExactDuplicateFinder: Sendable {
                         members: [:], groupCount: groups.count - pageStart, connectionLost: true))
                 return
             }
-            let fileLosses = await attachedFileLosses(of: page, facts: facts, volumeID: context.volumeID)
-            guard !Task.isCancelled else { return }
             var order: [String: [PhotoUID]] = [:]
             var sizes: [String: Int64] = [:]
             var sharedMembers: [String: Set<PhotoUID>] = [:]
@@ -854,12 +856,14 @@ public struct ExactDuplicateFinder: Sendable {
 
     /// What keeping each copy would mean for the attached files of the others, by group ID. Only copies with different
     /// details that hold files on more than one copy need reads: the files of each copy, and one node read for each
-    /// file. A group whose read failed is missing.
+    /// file. A group whose read failed is missing. Nil after a lost connection.
     private func attachedFileLosses(
         of groups: [ExactDuplicateGroup], facts: [String: GroupFacts], volumeID: String
-    ) async -> [String: [PhotoUID: ExactDuplicateFileLoss]] {
-        let losses = await BoundedConcurrency.map(groups, limit: Self.rankingConcurrency) { group in
-            guard let facts = facts[group.id] else { return [PhotoUID: ExactDuplicateFileLoss]?.none }
+    ) async -> [String: [PhotoUID: ExactDuplicateFileLoss]]? {
+        let checker = checker
+        let losses = try? await BoundedConcurrency.throwingMap(groups, limit: Self.rankingConcurrency) {
+            group -> [PhotoUID: ExactDuplicateFileLoss]? in
+            guard let facts = facts[group.id] else { return nil }
             let holders = group.members.filter { (facts[$0]?.relatedFileCount ?? 0) > 0 }
             guard holders.count > 1, Set(facts.values.map(\.fingerprint)).count > 1 else {
                 let total = holders.reduce(0) { $0 + (facts[$1]?.relatedFileCount ?? 0) }
@@ -870,12 +874,15 @@ public struct ExactDuplicateFinder: Sendable {
             }
             var compounds: [UploadRemoteCompound] = []
             for member in group.members {
-                guard let compound = try? await checker.mergeCompound(ofMainLink: member.nodeID, trashed: false) else {
-                    return nil
+                let compound = try await Self.unlessOffline {
+                    try await checker.mergeCompound(ofMainLink: member.nodeID, trashed: false)
                 }
+                guard let compound = compound ?? nil else { return nil }
                 compounds.append(compound)
             }
-            guard let details = try? await attachedFileDetails(of: compounds, volumeID: volumeID) else { return nil }
+            let read = compounds
+            let details = try await Self.unlessOffline { try await attachedFileDetails(of: read, volumeID: volumeID) }
+            guard let details = details ?? nil else { return nil }
             return Dictionary(
                 uniqueKeysWithValues: compounds.map { kept in
                     let twins = compounds.filter { $0.main.linkID != kept.main.linkID }
@@ -888,10 +895,9 @@ public struct ExactDuplicateFinder: Sendable {
                     )
                 })
         }
+        guard let losses else { return nil }
         return Dictionary(
-            uniqueKeysWithValues: zip(groups, losses).compactMap { group, loss in
-                loss.flatMap { $0 }.map { (group.id, $0) }
-            })
+            uniqueKeysWithValues: zip(groups, losses).compactMap { group, loss in loss.map { (group.id, $0) } })
     }
 
     /// The details of every attached file of `compounds`. Nil when one cannot be read.
@@ -1179,8 +1185,7 @@ public struct ExactDuplicateFinder: Sendable {
         var relatedAtPlanning: [PhotoUID: Set<String>] = [:]
 
         /// The category tags of the members that the trash takes and the kept photo lacks. The favorite tag is no
-        /// category: the carry-over of the favorite writes it. Empty for a suggested copy, because it carries every
-        /// tag already.
+        /// category: the carry-over of the favorite writes it.
         var missingTags: [Int] {
             trashable.reduce(into: Set<Int>()) { $0.formUnion(memberTags[$1] ?? []) }
                 .subtracting(keptTags).subtracting([PhotoTag.favorites.rawValue]).sorted()
