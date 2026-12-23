@@ -279,6 +279,8 @@ public final class ExactDuplicatesModel {
         public internal(set) var captureDates: [PhotoUID: Date] = [:]
         /// The photos that a merge moves to Recently Deleted.
         public var duplicateCount: Int { members.count - 1 }
+        /// A group that an album keeps from merging stays out of Merge All until the person chooses another copy.
+        var joinsMergeAll: Bool { keptReason != .albumRefusesFile || isKeptChosen }
 
         /// The size of `member` in bytes: its own size, else the size of one copy. Nil while unknown.
         public func byteSize(of member: PhotoUID) -> Int64? { memberByteSizes[member] ?? byteSize }
@@ -479,11 +481,16 @@ public final class ExactDuplicatesModel {
         var groups = 0
         var unranked = 0
         var copies = 0
+        var mergeAllGroups = 0
+        var mergeAllCopies = 0
 
         mutating func add(_ group: Group, sign: Int) {
             groups += sign
             if !group.isRanked { unranked += sign }
             copies += sign * group.members.count
+            guard group.joinsMergeAll else { return }
+            mergeAllGroups += sign
+            mergeAllCopies += sign * group.members.count
         }
     }
 
@@ -1601,14 +1608,16 @@ public final class ExactDuplicatesModel {
             && !hasInvalidatedGroups && phase != .loading && !groups.isEmpty
     }
 
+    public var canMergeAll: Bool { canMerge && groupTotals.mergeAllGroups > 0 }
+
     public var mergeAllTitle: String {
         hasCheckedGroups
-            ? L10n.string("duplicates.merge_all_title \(copyCount)")
+            ? L10n.string("duplicates.merge_all_title \(groupTotals.mergeAllCopies)")
             : L10n.string("duplicates.merge_all_title_unchecked")
     }
     public var mergeAllMessage: String {
         hasCheckedGroups
-            ? L10n.string("duplicates.merge_all_message \(duplicateCount)")
+            ? L10n.string("duplicates.merge_all_message \(groupTotals.mergeAllCopies - groupTotals.mergeAllGroups)")
             : L10n.string("duplicates.merge_all_message_unchecked")
     }
     /// The short confirming button of the Merge All dialog; the title carries the count.
@@ -2473,10 +2482,9 @@ public final class ExactDuplicatesModel {
     /// Merges every group shown, batch by batch, with progress. The screen shows the outcome of each batch before the
     /// next one starts. Stop cancels owned copies and lets the rest of the batch finish. The run also ends after a batch in which no
     /// group merged, for example without a connection. A run does not survive the app: it never resumes after a quit.
-    /// A group that an album keeps from merging stays out until the person chooses another copy.
     public func mergeAll() async {
-        guard canMerge else { return }
-        await merge(groups.filter { $0.keptReason != .albumRefusesFile || $0.isKeptChosen }, all: true)
+        guard canMergeAll else { return }
+        await merge(groups.filter(\.joinsMergeAll), all: true)
     }
 
     /// Ends this account's ownership. Owned copies stop; other batch work joins before ownership ends.

@@ -53,7 +53,7 @@ public struct ExactDuplicatesView<Cover: View>: View {
                 Button(model.mergeAllConfirmTitle, role: .destructive) {
                     Task { await model.mergeAll() }
                 }
-                .disabled(!model.canMerge)
+                .disabled(!model.canMergeAll)
                 .accessibilityIdentifier("duplicates.mergeAll.dialog")
                 Button(L10n.string("action.cancel"), role: .cancel) {}
             } message: {
@@ -193,7 +193,7 @@ public struct ExactDuplicatesMergeAllButton: View {
     }
 
     private var isEnabled: Bool {
-        guard let list else { return model.canMerge }
+        guard let list else { return model.canMergeAll }
         return model.canConfirmKeepSuggestions
             && !model.presentedKeepSuggestions(in: list, libraryRevision: libraryRevision, item: item).isEmpty
     }
