@@ -48,6 +48,8 @@ import Testing
 
     @Test func theWaitEndsAtItsLimitAndADeviceThatStartsOfflineNeverWaits() async throws {
         let network = Network()
+        // Every wait ends at once, so a wait too many fails the test and does not hang it.
+        network.onWait = { _ in true }
         network.reach(false)
         await #expect(throws: URLError.self) {
             try await network.wait.read { throw URLError(.notConnectedToInternet) }
