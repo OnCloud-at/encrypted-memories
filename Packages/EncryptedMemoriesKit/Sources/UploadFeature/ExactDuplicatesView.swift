@@ -239,16 +239,18 @@ private struct ExactDuplicatesProgressRow: View {
 }
 
 /// The progress of Merge All with its Stop, at the bottom of the list that started it: of the duplicates, or of `list`.
+/// Before that, the check of the copies that Merge All of `list` waits for.
 /// The bar observes the model on its own, so a step of the progress redraws only this bar.
 private struct ExactDuplicatesMergeBar: View {
     let model: ExactDuplicatesModel
     var list: ExactDuplicateReviewList?
 
     var body: some View {
-        if let line = model.mergeProgressLine(in: list) {
+        let merge = model.mergeProgressLine(in: list)
+        if let line = merge ?? (list == ExactDuplicatesModel.keepSuggestionList ? model.rankingLine : nil) {
             ExactDuplicatesProgressRow(
                 line: line, identifier: "\(list?.identifier ?? "duplicates").mergeProgress",
-                stop: { [model] in model.stopMergeAll() }, canStop: model.canStopMergeAll
+                stop: merge == nil ? nil : { [model] in model.stopMergeAll() }, canStop: model.canStopMergeAll
             )
             .frame(maxWidth: DuplicatesLayout.maxWidth)
             .padding(.horizontal, 20)

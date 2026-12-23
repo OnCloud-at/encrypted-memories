@@ -2928,12 +2928,29 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
     func testCachedDifferingPairCanSuggestAfterACompleteFreshRead() async {
         let pair = ExactDuplicateGroup(contentHash: "A", hashKeyEpoch: "e", members: [a1, a2])
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [pair], coverage: .complete)])
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [pair, groupB], coverage: .complete)])
         let model = makeSuggestionModel(finder)
-        finder.stored = [a1: ExactDuplicateFingerprint(), a2: described]
+        finder.stored = [a1: ExactDuplicateFingerprint(), a2: described, b1: described, b2: described]
+        finder.fingerprints[b1] = described
+        finder.fingerprints[b2] = described
+        // The saved details show both lists at once. Merge All of the review list waits for every group of it, and one
+        // progress covers both checks.
+        let steps = PageSteps()
+        finder.beforeRankingPage = { [weak model, b2] _ in
+            guard let model else { return }
+            // The person moves a copy of another group to the trash in the viewer, which voids the page of the review list.
+            if await steps.add(model) == 2 { await model.didTrashElsewhere([b2]) }
+        }
 
         await model.load(checkAllGroups: true)
 
+        XCTAssertEqual(
+            steps.fractions, [0, 0.5, 1], "the identical copies first, then the review list, and its page again")
+        XCTAssertEqual(steps.confirmable, [false, false, false], "neither list merges before the end")
+        XCTAssertNil(model.rankingLine)
+        XCTAssertTrue(model.canConfirmKeepSuggestions)
+        XCTAssertEqual(finder.rankedGroups.flatMap { $0 }, ["B", "A", "A"])
+        finder.beforeRankingPage = nil
         let item = libraryItem()
         var reads = 0
         let counted: (PhotoUID) -> PhotoItem? = { uid in
@@ -3690,6 +3707,20 @@ final class ExactDuplicatesModelTests: XCTestCase {
 @MainActor
 private final class TrashLog {
     var calls: [[PhotoUID]] = []
+}
+
+/// What the screen shows while each ranking page arrives.
+@MainActor
+private final class PageSteps {
+    private(set) var fractions: [Double?] = []
+    private(set) var confirmable: [Bool] = []
+
+    /// Returns the number of pages so far.
+    func add(_ model: ExactDuplicatesModel) -> Int {
+        fractions.append(model.rankingLine?.fraction)
+        confirmable.append(model.canConfirmKeepSuggestions || model.canMerge)
+        return fractions.count
+    }
 }
 
 /// Answers from memory. Without a configured outcome, a merge trashes every member except the kept one.

@@ -645,6 +645,12 @@ public final class ExactDuplicatesModel {
     public private(set) var scanProgress: ExactDuplicateScanProgress?
     /// The groups that the ranking has covered, of all groups that it ranks. Nil while no ranking runs.
     public private(set) var rankingProgress: ExactDuplicateScanProgress?
+    /// The groups of `keepSuggestionList` whose copies were read for the preselection, of all that need it. Nil outside
+    /// that check. Saved details show these groups at once after a start of the app, before the check. No merge starts
+    /// during it, in neither list, because a merge would void the pages that are still to come.
+    private var reviewProgress: ExactDuplicateScanProgress?
+    /// The groups that the finished ranking of this load covered, so the progress of both checks is one.
+    @ObservationIgnored private var rankedGroups = 0
     /// The message of the last merge, until the person dismisses it.
     public private(set) var notice: ExactDuplicateMergeNotice? {
         get { mergeNotice ?? keepFailure }
@@ -883,15 +889,23 @@ public final class ExactDuplicatesModel {
         }
     }
 
-    /// The progress of an active metadata check, including the ranking that a merge waits for.
+    /// The progress of the metadata check of both lists, or of the ranking that a merge waits for.
     public var rankingLine: ProgressLine? {
-        guard isRankingForMerge || (!hasInvalidatedGroups && !hasCheckedGroups), let rankingProgress else { return nil }
-        let progress = rankingProgress
-        guard progress.total > 0 else { return nil }
-        let current = Double(progress.completed) / Double(progress.total)
+        let isRanking = isRankingForMerge || (!hasInvalidatedGroups && !hasCheckedGroups)
+        guard (isRanking && rankingProgress != nil) || reviewProgress != nil, let current = checkedFraction else {
+            return nil
+        }
         let fraction = isRankingForMerge ? current : max(rankingFraction, current)
         let detail = fraction.formatted(.percent.precision(.fractionLength(0)))
         return ProgressLine(title: L10n.string("duplicates.ranking_title"), detail: detail, fraction: fraction)
+    }
+
+    /// The part of the groups of both lists that the running check has read.
+    private var checkedFraction: Double? {
+        let review = isRankingForMerge ? nil : reviewProgress
+        let total = (rankingProgress?.total ?? rankedGroups) + (review?.total ?? 0)
+        guard total > 0 else { return nil }
+        return Double((rankingProgress?.completed ?? rankedGroups) + (review?.completed ?? 0)) / Double(total)
     }
 
     /// The checked groups while the remaining pages wait for scrolling or Merge All. Nil during active ranking.
@@ -1243,7 +1257,7 @@ public final class ExactDuplicatesModel {
 
     /// A keep suggestion can be confirmed now: no merge, load, or check runs, as for a merge.
     public var canConfirmKeepSuggestions: Bool {
-        !isRetired && !isMerging && !isConfirmingKeepSuggestions && !isCheckingGroups
+        !isRetired && !isMerging && !isConfirmingKeepSuggestions && !isCheckingGroups && reviewProgress == nil
             && !hasInvalidatedGroups && phase != .loading
     }
 
@@ -1602,7 +1616,7 @@ public final class ExactDuplicatesModel {
     }
 
     public var canMerge: Bool {
-        !isRetired && !isMerging && !isConfirmingKeepSuggestions && !isCheckingGroups
+        !isRetired && !isMerging && !isConfirmingKeepSuggestions && !isCheckingGroups && reviewProgress == nil
             && !hasInvalidatedGroups && phase != .loading && !groups.isEmpty
     }
 
@@ -1782,15 +1796,35 @@ public final class ExactDuplicatesModel {
         stopRanking()
         freshlyRankedGroups.removeAll()
         isCheckingGroups = checksAllGroups
+        reviewProgress = nil
+        rankedGroups = 0
+        rankingFraction = 0
         guard await scan(generation: generation) else { return }
+        let unread = groupsWithoutStoredFields.count
+        if unread > 0 { reviewProgress = ExactDuplicateScanProgress(completed: 0, total: unread) }
         async let ranked: Void = rank(around: 0)
         async let built: Void = buildAndRescan(generation: generation)
         _ = await (ranked, built)
-        await refreshKeepRefusals(generation: generation)
+        // A copy that leaves the library during the check voids the pages that are still to come, so the rest runs again.
+        var revision: UInt64
+        repeat {
+            revision = scanRevision
+            await refreshKeepRefusals(generation: generation)
+        } while revision != scanRevision && generation == loadGeneration && !Task.isCancelled
+        if generation == loadGeneration { reviewProgress = nil }
         // An open screen checks for possibly identical photos once the identical copies are known.
         if checksAllGroups, let possibleDuplicatePolicy, generation == loadGeneration, !Task.isCancelled {
             await checkPossibleDuplicates(policy: possibleDuplicatePolicy)
         }
+    }
+
+    /// The groups that `keepSuggestionList` shows from saved details, which do not hold what the preselection needs.
+    private var groupsWithoutStoredFields: Set<String> {
+        Set(
+            differingByHash.values.lazy.filter { group in
+                group.members.count - 1 <= ExactDuplicateFinder.maximumTrashRequestSize
+                    && group.members.contains(where: { self.knownStoredDetails[$0] == nil })
+            }.map(\.id))
     }
 
     /// Refreshes known sharing and categories when this load reused an earlier ranking.
@@ -1798,11 +1832,7 @@ public final class ExactDuplicatesModel {
         guard !isRetired, !isMerging, generation == loadGeneration, !Task.isCancelled else { return }
         let refusedIDs = Set(refusedKeepSuggestions.keys)
         let membersToRecheck = sharedReviewMembers.union(checkedRawTagMembers)
-        let missingFields = Set(
-            differingByHash.values.lazy.filter { group in
-                group.members.count - 1 <= ExactDuplicateFinder.maximumTrashRequestSize
-                    && group.members.contains(where: { self.knownStoredDetails[$0] == nil })
-            }.map(\.id))
+        let missingFields = groupsWithoutStoredFields
         guard !refusedIDs.isEmpty || !membersToRecheck.isEmpty || !missingFields.isEmpty else { return }
         let groups = scannedGroups.lazy.filter {
             self.freshlyRankedGroups[$0.id] != $0.members
@@ -1812,6 +1842,8 @@ public final class ExactDuplicatesModel {
         let requested = Array(groups.prefix(checksAllGroups ? scannedByHash.count : 2 * Self.rankingPageSize))
         let revision = scanRevision
         if !requested.isEmpty {
+            if reviewProgress == nil { rankingFraction = 0 }
+            reviewProgress = ExactDuplicateScanProgress(completed: 0, total: requested.count)
             await finder.rankMembers(of: requested) { [weak self] page in
                 await self?.takeRefreshedRefusals(page, generation: generation, revision: revision)
             }
@@ -1839,6 +1871,11 @@ public final class ExactDuplicatesModel {
     }
 
     private func takeRefreshedRefusals(_ page: ExactDuplicateRankingPage, generation: Int, revision: UInt64) {
+        if generation == loadGeneration, let progress = reviewProgress {
+            reviewProgress = ExactDuplicateScanProgress(
+                completed: min(progress.completed + page.groupCount, progress.total), total: progress.total)
+            rankingFraction = max(rankingFraction, checkedFraction ?? 0)
+        }
         guard !isRetired, !isMerging, generation == loadGeneration, revision == scanRevision, !Task.isCancelled
         else { return }
         takeFreshFingerprints(page, revision: revision)
@@ -2087,7 +2124,10 @@ public final class ExactDuplicatesModel {
             rankingToken = token
             // Freeze the workload before splitting or dropping groups. Each attempted candidate counts once,
             // including unreadable candidates; disappearing groups cannot move progress backwards.
-            let checked = checksAllGroups ? groups.filter(\.isRanked).count + checkedNonDuplicates : 0
+            // The groups that `reviewProgress` counts are still to be read.
+            let checked =
+                checksAllGroups
+                ? max(0, groups.filter(\.isRanked).count + checkedNonDuplicates - (reviewProgress?.total ?? 0)) : 0
             rankingFraction = 0
             rankingProgress = ExactDuplicateScanProgress(completed: checked, total: checked + wanted.count)
         }
@@ -2144,7 +2184,10 @@ public final class ExactDuplicatesModel {
         rankingWorkerToken = nil
         rankingTaskToken = nil
         isCheckingGroups = false
-        if rankingToken == token { rankingProgress = nil }
+        if rankingToken == token {
+            rankedGroups = rankingProgress?.total ?? 0
+            rankingProgress = nil
+        }
     }
 
     /// Stops the ranking. A group that it did not read can be requested again.
@@ -2171,12 +2214,8 @@ public final class ExactDuplicatesModel {
         if token == rankingToken || token == mergeRankingToken, let progress = rankingProgress {
             rankingProgress = ExactDuplicateScanProgress(
                 completed: min(progress.completed + page.groupCount, progress.total), total: progress.total)
-            if !isRankingForMerge, progress.total > 0 {
-                // An index rescan can add work to this worker; hold its displayed percentage until it catches up.
-                rankingFraction = max(
-                    rankingFraction,
-                    Double(min(progress.completed + page.groupCount, progress.total)) / Double(progress.total))
-            }
+            // An index rescan can add work to this worker; hold its displayed percentage until it catches up.
+            if !isRankingForMerge { rankingFraction = max(rankingFraction, checkedFraction ?? 0) }
         }
         var replacements: [GroupPosition: [Group]] = [:]
         var affectedHashes: Set<String> = []
@@ -2479,6 +2518,7 @@ public final class ExactDuplicatesModel {
     /// Ends this account's ownership. Owned copies stop; other batch work joins before ownership ends.
     func retire() {
         isRetired = true
+        reviewProgress = nil
         stopPictureCheck()
         mergeRun?.stopCopies()
         // Invalidate suspended reads without cancelling the joined index build.
