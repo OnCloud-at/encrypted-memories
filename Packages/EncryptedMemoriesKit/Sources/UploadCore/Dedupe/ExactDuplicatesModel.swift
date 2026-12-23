@@ -608,6 +608,8 @@ public final class ExactDuplicatesModel {
     @ObservationIgnored private var possibleFingerprints: [PhotoUID: ExactDuplicateFingerprint] = [:]
     /// The copies that left the library while the check of possibly identical photos ran.
     @ObservationIgnored private var trashedDuringPossibleCheck: Set<PhotoUID> = []
+    /// The comparison of pictures of that check. It can wait for a cool device, so no load and no merge waits for it.
+    @ObservationIgnored private var pictureCheck: Task<Void, Never>?
     /// The screen waits for its scan and metadata check.
     public private(set) var isCheckingGroups = false
     /// The metadata check, else the running library check, for example while a reopened screen reads its groups.
@@ -1615,18 +1617,15 @@ public final class ExactDuplicatesModel {
     /// Checks the library for different files that are possibly the same photo, by `policy`. The copies of the
     /// groups of the last scan after their first copy count as one file. A check that cannot read the library keeps
     /// the last groups and sets `possibleCheckFailed`; a cancelled check keeps them, too. A copy that leaves the library
-    /// during the check is not listed.
+    /// during the check is not listed. With `picture`, the groups show later, once their pictures are compared. A newer
+    /// check or load ends that comparison.
     public func checkPossibleDuplicates(policy: PossibleDuplicatePolicy) async {
         guard !isRetired, !isCheckingPossibleDuplicates else { return }
+        stopPictureCheck()
         isCheckingPossibleDuplicates = true
         trashedDuringPossibleCheck = []
-        defer {
-            isCheckingPossibleDuplicates = false
-            trashedDuringPossibleCheck = []
-        }
+        defer { isCheckingPossibleDuplicates = false }
         let scan = await finder.possibleDuplicates(excluding: scannedGroups, policy: policy)
-        var groups = scan?.groups ?? []
-        if let scan, let picture { groups = await policy.groupsOfSamePictures(in: scan, picture: picture) }
         // A cancelled check may have read only a part of the candidates.
         guard !Task.isCancelled else { return }
         guard let scan else {
@@ -1634,12 +1633,29 @@ public final class ExactDuplicatesModel {
             return
         }
         possibleCheckFailed = false
+        guard let picture else { return show(scan.groups, of: scan, by: policy) }
+        pictureCheck = Task(priority: .utility) { [weak self] in
+            let groups = await policy.groupsOfSamePictures(in: scan, picture: picture)
+            guard !Task.isCancelled else { return }
+            self?.show(groups, of: scan, by: policy)
+        }
+    }
+
+    private func show(
+        _ groups: [PossibleDuplicateGroup], of scan: PossibleDuplicateScan, by policy: PossibleDuplicatePolicy
+    ) {
+        pictureCheck = nil
         possiblePolicy = policy
         possibleFingerprints = scan.fingerprints
         possibleSizes = scan.byteSizes
         possibleGroups = groups
         showPossibleGroups()
         leavePossibleGroups(trashedDuringPossibleCheck)
+    }
+
+    private func stopPictureCheck() {
+        pictureCheck?.cancel()
+        pictureCheck = nil
     }
 
     /// Reads the groups, then ranks the first two pages, or every page for an open screen, and brings the content
@@ -1653,6 +1669,7 @@ public final class ExactDuplicatesModel {
         }
         guard !isMerging else { return }
         rankingFailed = false
+        stopPictureCheck()
         loadGeneration += 1
         let generation = loadGeneration
         defer { if generation == loadGeneration, ranking == nil { isCheckingGroups = false } }
@@ -1772,6 +1789,7 @@ public final class ExactDuplicatesModel {
     public func screenDisappeared() {
         checksAllGroups = false
         isCheckingGroups = false
+        stopPictureCheck()
         stopFollowingAppearances()
         rankingPublication.cancel(ranking, token: rankingWorkerToken)
     }
@@ -2204,7 +2222,7 @@ public final class ExactDuplicatesModel {
     /// The copies in `trashed` leave the possibly identical photos without a new check. The other copies of a group
     /// form their groups again by the same rule, so a group whose first copy left follows its next copy.
     private func leavePossibleGroups(_ trashed: Set<PhotoUID>) {
-        if isCheckingPossibleDuplicates { trashedDuringPossibleCheck.formUnion(trashed) }
+        if isCheckingPossibleDuplicates || pictureCheck != nil { trashedDuringPossibleCheck.formUnion(trashed) }
         guard let possiblePolicy, possibleGroups.contains(where: { $0.members.contains(where: trashed.contains) })
         else { return }
         possibleGroups = possiblePolicy.groups(
@@ -2348,6 +2366,7 @@ public final class ExactDuplicatesModel {
     /// Ends this account's ownership. Owned copies stop; other batch work joins before ownership ends.
     func retire() {
         isRetired = true
+        stopPictureCheck()
         mergeRun?.stopCopies()
         // Invalidate suspended reads without cancelling the joined index build.
         loadGeneration += 1

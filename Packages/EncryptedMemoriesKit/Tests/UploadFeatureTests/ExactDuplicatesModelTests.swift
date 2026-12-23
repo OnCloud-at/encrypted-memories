@@ -2420,6 +2420,42 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertFalse(model.isCheckingPossibleDuplicates)
     }
 
+    /// The comparison of pictures can wait for a cool device. The load ends without it, and a newer load replaces it.
+    func testALoadNeverWaitsForThePicturesAndANewerLoadReplacesTheirCheck() async throws {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)])
+        finder.possible = threeFiles
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 4, height: 8))
+        let same = try XCTUnwrap(PictureSignature(try XCTUnwrap(context.makeImage())))
+        let gate = BuildGate()
+        gate.close()
+        let model = ExactDuplicatesModel(finder: finder, possibleDuplicatePolicy: shape) { _ in
+        } picture: { _ in
+            await gate.pass()
+            return same
+        }
+
+        await model.load(checkAllGroups: true)
+        await assertEventually({ gate.hasWaiters }, "the pictures wait")
+        XCTAssertFalse(model.isCheckingPossibleDuplicates)
+        XCTAssertEqual(model.possibleGroups, [])
+
+        let older = try XCTUnwrap(finder.possible)
+        finder.possible = PossibleDuplicateScan(
+            groups: [PossibleDuplicateGroup(members: [x2, x3], differences: [.fileType])], byteSizes: older.byteSizes,
+            fingerprints: older.fingerprints)
+        await model.load(checkAllGroups: true)
+        model.didTrashElsewhere([x1])
+        gate.open()
+
+        await assertEventually({ !model.possibleGroups.isEmpty }, "the newer check shows its groups")
+        XCTAssertEqual(model.possibleGroups, [PossibleDuplicateGroup(members: [x2, x3], differences: [.fileType])])
+    }
+
     func testAnUnreadableLibraryKeepsTheLastPossibleGroupsAndSaysSo() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)])
         finder.possible = threeFiles
