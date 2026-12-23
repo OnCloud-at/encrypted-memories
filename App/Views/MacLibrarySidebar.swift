@@ -189,55 +189,6 @@ struct SidebarView: View {
     }
 }
 
-/// Sidebar cover thumbnail shared by owned and shared album rows and the Duplicates screen. Falls back to a
-/// symbol until the thumbnail feed has the cover in memory or on disk.
-struct AlbumSidebarCover: View {
-    let coverUID: PhotoUID?
-    let fallbackSystemImage: String
-    let thumbnailFeed: ThumbnailFeed
-    let sourceAnalysisRevision: UInt64
-    var size: CGFloat = 32
-    @State private var coverImage: NSImage?
-    @State private var loadedCoverUID: PhotoUID?
-
-    private struct CoverLoadKey: Equatable {
-        let uid: PhotoUID?
-        let analysisRevision: UInt64
-    }
-
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 6)
-                .fill(.quaternary)
-            if let coverImage {
-                Image(nsImage: coverImage)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Image(systemName: fallbackSystemImage)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .task(id: CoverLoadKey(uid: coverUID, analysisRevision: sourceAnalysisRevision)) {
-            if loadedCoverUID != coverUID {
-                coverImage = nil
-                loadedCoverUID = coverUID
-            }
-            guard coverImage == nil else { return }
-            guard let coverUID else { return }
-            coverImage = thumbnailFeed.memoryImage(for: coverUID)
-            if coverImage == nil {
-                let analysed = await thumbnailFeed.analysisImage(for: coverUID)
-                // A cancelled read answers nil; it must not blank a cover that the task of the new key set.
-                guard !Task.isCancelled else { return }
-                coverImage = analysed
-            }
-        }
-    }
-}
-
 private struct OwnedAlbumSidebarRow: View {
     let album: AlbumSummary
     let thumbnailFeed: ThumbnailFeed
@@ -245,12 +196,11 @@ private struct OwnedAlbumSidebarRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            AlbumSidebarCover(
-                coverUID: album.coverPhotoUID,
-                fallbackSystemImage: "rectangle.stack",
-                thumbnailFeed: thumbnailFeed,
-                sourceAnalysisRevision: sourceAnalysisRevision
+            AlbumCover(
+                uid: album.coverPhotoUID, fallbackSystemImage: "rectangle.stack", tint: .secondary, cornerRadius: 6,
+                feed: thumbnailFeed.feedCore, revision: sourceAnalysisRevision
             )
+            .frame(width: 32, height: 32)
             Text(album.title)
                 .lineLimit(1)
         }
@@ -272,12 +222,12 @@ private struct SharedAlbumSidebarRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            AlbumSidebarCover(
-                coverUID: album.coverPhotoUID,
-                fallbackSystemImage: "person.2.crop.square.stack",
-                thumbnailFeed: thumbnailFeed,
-                sourceAnalysisRevision: sourceAnalysisRevision
+            AlbumCover(
+                uid: album.coverPhotoUID, fallbackSystemImage: "person.2.crop.square.stack", tint: .secondary,
+                cornerRadius: 6,
+                feed: thumbnailFeed.feedCore, revision: sourceAnalysisRevision
             )
+            .frame(width: 32, height: 32)
             VStack(alignment: .leading, spacing: 1) {
                 Text(album.title)
                     .lineLimit(1)

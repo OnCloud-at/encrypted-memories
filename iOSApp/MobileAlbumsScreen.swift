@@ -7,7 +7,6 @@ import PhotoViewerCore
 import PhotosCore
 import SwiftUI
 import TimelineCore
-import UIKit
 import UploadCore
 
 /// Renders the shared `CollectionsCatalog`. Each row opens its `PhotoFilter` route.
@@ -21,6 +20,7 @@ struct MobileCollectionsScreen: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     /// The pushed routes; a link or Shortcuts action can set it.
     @Binding var path: [PhotoFilter]
+    @State private var albumGrid = AlbumCoverGrid(width: 0)
     @State private var showCreateAlbum = false
     @State private var pendingSharedAlbumLeave: SharedAlbumSummary?
 
@@ -48,11 +48,16 @@ struct MobileCollectionsScreen: View {
                             ForEach(catalog.routes(in: section), id: \.self, content: routeRow)
                         }
                     } header: {
-                        if let title = section.title { Text(title) }
+                        if let title = section.title { header(title, of: section) }
                     }
                 }
             }
             .listStyle(.insetGrouped)
+            .onGeometryChange(for: AlbumCoverGrid.self) {
+                AlbumCoverGrid(width: $0.size.width)
+            } action: {
+                albumGrid = $0
+            }
             .navigationDestination(for: PhotoFilter.self, destination: destination)
             .mobileNavigationTitle(String(localized: "tab.collections"))
             .toolbar {
@@ -133,10 +138,30 @@ struct MobileCollectionsScreen: View {
     }
 
     @ViewBuilder private func destination(_ route: PhotoFilter) -> some View {
-        if route != .duplicates {
+        switch route {
+        case .albums:
+            MobileAlbumOverviewScreen { path.append($0) }
+        case .duplicates:
+            if let duplicates = model.duplicates {
+                MobileDuplicatesScreen(model: duplicates, feed: model.thumbnailFeed)
+            }
+        default:
             MobileFilterGridScreen(filter: route)
-        } else if let duplicates = model.duplicates {
-            MobileDuplicatesScreen(model: duplicates, feed: model.thumbnailFeed)
+        }
+    }
+
+    /// The Albums header leads to every album when the section does not show all of them.
+    private func header(_ title: String, of section: CollectionsSection) -> some View {
+        HStack {
+            Text(title)
+            if section == .albums, let albums = model.albumActions?.albums,
+                albums.count > albumGrid.coversInCollections
+            {
+                Spacer()
+                Button(L10n.string("collections.see_all_albums")) { path.append(.albums) }
+                    .font(.subheadline)
+                    .accessibilityIdentifier("collections.seeAllAlbums")
+            }
         }
     }
 
@@ -162,11 +187,12 @@ struct MobileCollectionsScreen: View {
                         systemImage: "plus", title: L10n.string("albums.create_title"), titleColor: ProtonColor.primary)
                 }
             } else {
-                ForEach(coordinator.albums) { album in
-                    NavigationLink(value: PhotoFilter.album(id: album.id, title: album.title)) {
-                        MobileAlbumRow(album: album)
-                    }
+                MobileAlbumCovers(
+                    albums: Array(coordinator.albums.prefix(albumGrid.coversInCollections)), columns: albumGrid.columns
+                ) {
+                    path.append($0)
                 }
+                .padding(.vertical, 4)
             }
         }
     }
@@ -219,61 +245,19 @@ struct MobileCollectionsScreen: View {
     }
 }
 
-/// Row cover shared by owned and shared album rows and the Duplicates screen. Shows a symbol until the
-/// thumbnail feed has the cover in memory or on disk.
-struct MobileAlbumCover: View {
-    @Environment(MobileLibraryModel.self) private var model
-    let coverUID: PhotoUID?
-    let fallbackSystemImage: String
-    var size: CGFloat = 44
-    @State private var coverImage: UIImage?
-    @State private var loadedCoverUID: PhotoUID?
-
-    private struct CoverLoadKey: Equatable {
-        let uid: PhotoUID?
-        let analysisRevision: UInt64
-    }
-
-    var body: some View {
-        ZStack {
-            ProtonColor.primary.opacity(0.12)
-            if let coverImage {
-                Image(uiImage: coverImage)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Image(systemName: fallbackSystemImage)
-                    .font(.title3)
-                    .foregroundStyle(ProtonColor.primary)
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .task(id: CoverLoadKey(uid: coverUID, analysisRevision: model.sourceAnalysisRevision)) {
-            if loadedCoverUID != coverUID {
-                coverImage = nil
-                loadedCoverUID = coverUID
-            }
-            guard coverImage == nil else { return }
-            guard let coverUID, let feed = model.thumbnailFeed else { return }
-            coverImage = feed.memoryImage(for: coverUID)
-            if coverImage == nil {
-                let analysed = await feed.analysisImage(for: coverUID)
-                // A cancelled read answers nil; it must not blank a cover that the task of the new key set.
-                guard !Task.isCancelled else { return }
-                coverImage = analysed
-            }
-        }
-    }
-}
-
 private struct MobileSharedAlbumRow: View {
+    @Environment(MobileLibraryModel.self) private var model
     let album: SharedAlbumSummary
     let presentation: SharedAlbumPresentation
 
     var body: some View {
         HStack(spacing: 12) {
-            MobileAlbumCover(coverUID: album.coverPhotoUID, fallbackSystemImage: "person.2.crop.square.stack.fill")
+            AlbumCover(
+                uid: album.coverPhotoUID, fallbackSystemImage: "person.2.crop.square.stack.fill",
+                tint: ProtonColor.primary, cornerRadius: 10, feed: model.thumbnailFeed?.feedCore,
+                revision: model.sourceAnalysisRevision
+            )
+            .frame(width: 44, height: 44)
             VStack(alignment: .leading, spacing: 2) {
                 Text(album.title)
                     .font(.body.weight(.medium))
@@ -313,25 +297,6 @@ private struct MobileCollectionRow: View {
             Text(title)
                 .font(.body.weight(.medium))
                 .foregroundStyle(titleColor)
-        }
-        .padding(.vertical, 4)
-    }
-}
-
-private struct MobileAlbumRow: View {
-    let album: AlbumSummary
-
-    var body: some View {
-        HStack(spacing: 12) {
-            MobileAlbumCover(coverUID: album.coverPhotoUID, fallbackSystemImage: "rectangle.stack.fill")
-            VStack(alignment: .leading, spacing: 2) {
-                Text(album.title)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(ProtonColor.textNorm)
-                Text(L10n.string("albums.photo_count \(album.photoCount)"))
-                    .font(.caption)
-                    .foregroundStyle(ProtonColor.textWeak)
-            }
         }
         .padding(.vertical, 4)
     }

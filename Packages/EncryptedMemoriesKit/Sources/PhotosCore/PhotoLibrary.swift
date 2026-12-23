@@ -48,6 +48,8 @@ public enum PhotoTag: Int, Sendable, CaseIterable, Codable {
 public enum PhotoFilter: Equatable, Hashable, Sendable {
     case all
     case tag(PhotoTag)
+    /// Every album of the account - no timeline load; the screen shows the covers instead.
+    case albums
     case album(id: String, title: String)
     /// A read-only album shared with the account. Lossless volume + node identity because the album lives on
     /// another user's volume; contents come from the SDK, never from the owned-volume HTTP album route.
@@ -68,7 +70,7 @@ public enum PhotoFilter: Equatable, Hashable, Sendable {
     /// Whether selecting this route should load timeline sections into the Metal grid.
     public var hasTimeline: Bool {
         switch self {
-        case .map, .duplicates: false
+        case .albums, .map, .duplicates: false
         default: true
         }
     }
@@ -94,6 +96,7 @@ public extension PhotoFilter {
         switch self {
         case .all: L10n.string("collections.all_photos")
         case .tag(let tag): tag.title
+        case .albums: L10n.string("collections.section_albums")
         case .album(_, let title), .sharedAlbum(_, _, let title): title
         case .trash: L10n.string("collections.trash")
         case .map: L10n.string("collections.map")
@@ -105,7 +108,7 @@ public extension PhotoFilter {
         switch self {
         case .all: "photo.on.rectangle.angled"
         case .tag(let tag): tag.systemImage
-        case .album, .sharedAlbum: "rectangle.stack"
+        case .albums, .album, .sharedAlbum: "rectangle.stack"
         case .trash: "trash"
         case .map: "map"
         case .duplicates: "square.on.square"
@@ -126,7 +129,7 @@ public extension PhotoFilter {
                 description: L10n.string("empty.filter_description"),
                 systemImage: systemImage
             )
-        case .album, .sharedAlbum:
+        case .albums, .album, .sharedAlbum:
             PhotoFilterEmptyStateCopy(
                 title: L10n.string("empty.album_title"),
                 description: L10n.string("empty.album_description"),

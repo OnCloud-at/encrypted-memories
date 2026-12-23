@@ -789,54 +789,6 @@ public actor ThumbnailFeedCore {
         return image
     }
 
-    /// Source-aware direct decode for an explicitly visible analysis-only surface, such as an additional
-    /// collection cover. It never publishes into the main grid's decoded LRU.
-    public func analysisDecoded(for uid: PhotoUID) async -> DecodedThumbnail? {
-        guard ownerLeaseIsCurrent(), readAllowed(uid) else { return nil }
-        if case .decoded(let cached) = await backgroundThumbnailDecodeResult(for: uid) {
-            return cached
-        }
-        // A cancelled caller gets `.missing` from the background read whatever the disk holds; it must not start a load,
-        // and its caller does not use an image.
-        guard !Task.isCancelled else { return nil }
-        guard !unfetchable.contains(uid) else { return nil }
-
-        let cache = self.cache
-        let generation = cache.captureWriterGeneration()
-        let buffer = ByteBox()
-        let result: ThumbnailBatchLoadResult
-        if let priorityLoader = loader as? any PriorityThumbnailBatchLoader {
-            result = await priorityLoader.loadThumbnails(for: [uid], priority: .visibleNow) { loadedUID, data in
-                if loadedUID == uid { buffer.set(data) }
-            }
-        } else {
-            result = await loader.loadThumbnails(for: [uid]) { loadedUID, data in
-                if loadedUID == uid { buffer.set(data) }
-            }
-        }
-        guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation),
-            readAllowed(uid)
-        else { return nil }
-        guard let data = buffer.value else {
-            if result.itemErrors[uid] != nil {
-                scheduleRefusalLapseWake(unfetchable.insert(uid))
-            } else if result.withheldUIDs.contains(uid) {
-                recordError("thumbnail withheld for \(uid.cacheKey) after an authorization change")
-            }
-            return nil
-        }
-        let maxPixels = configuration.targetPixels
-        let decoded: DecodedThumbnail? = await decodeExecutor.perform(priority: .visibleNow) {
-            let stored = cache.storeToDisk(data, for: uid, ifCurrent: generation)
-            guard stored == .stored || stored == .storagePaused else { return nil }
-            return ThumbnailImageDecoder.downsample(data, maxPixelSize: maxPixels)
-        }
-        guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation),
-            readAllowed(uid)
-        else { return nil }
-        return decoded
-    }
-
     /// A derived consumer retaining decoded pixels must validate the same account, cache epoch
     /// and analysis access as a fresh decode. It must not turn its own cache into an access bypass.
     package nonisolated func analysisThumbnailLease(for uid: PhotoUID) -> (@Sendable () -> Bool)? {

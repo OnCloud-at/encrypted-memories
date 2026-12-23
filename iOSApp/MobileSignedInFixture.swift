@@ -21,7 +21,7 @@ import os
     /// production layer above it (scene roots, tab shell, timeline screens, grids, selection, search, viewer) renders
     /// unchanged. No real account, keychain entry, network request, or physical device is involved.
     @MainActor final class MobileSignedInFixture {
-        static let sectionNames = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
+        nonisolated static let sectionNames = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
         nonisolated static let videoNodeID = "zeta-video"
         /// With this launch argument every fixture video streams a short grey clip, so a UI test can play it.
         nonisolated static let playableVideoArgument = "-EncryptedMemoriesPlayableVideoFixture"
@@ -54,6 +54,7 @@ import os
         /// The owned albums; the backend serves an album's route from their members.
         let albums = MobileFixtureAlbums(
             startsEmpty: ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesEmptyAlbumFixture"),
+            hasManyAlbums: ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesManyAlbumsFixture"),
             failsFirstAdd: ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesAlbumAddPartialFailure"))
         let cache: ThumbnailCache
         let feed: UIKitThumbnailFeed
@@ -805,13 +806,24 @@ import os
 
         private let lock = NSLock()
         private let startsEmpty: Bool
+        private let covered: [AlbumSummary]
         private var failsNextAdd: Bool
         private var createdAlbums: [(id: AlbumID, title: String)] = []
         private var members: [AlbumID: Set<PhotoUID>] = [:]
 
         /// `failsFirstAdd` adds only the first photo of the first add and reports the rest as failed.
-        init(startsEmpty: Bool = false, failsFirstAdd: Bool = false) {
+        /// `hasManyAlbums` adds eight albums with covers, more than Collections shows at any width.
+        init(startsEmpty: Bool = false, hasManyAlbums: Bool = false, failsFirstAdd: Bool = false) {
             self.startsEmpty = startsEmpty
+            covered =
+                hasManyAlbums
+                ? (1...8).map { number in
+                    AlbumSummary(
+                        id: "fixture-covered-album-\(number)", title: "Trip \(number)", photoCount: number * 12,
+                        coverPhotoID: nil,
+                        coverPhotoUID: PhotoUID(
+                            volumeID: "fixture", nodeID: "\(MobileSignedInFixture.sectionNames[0])-\(number)"))
+                } : []
             failsNextAdd = failsFirstAdd
         }
 
@@ -825,7 +837,7 @@ import os
                 ((startsEmpty ? [] : [(id: "fixture-album", title: Self.albumTitle)]) + createdAlbums).map { album in
                     AlbumSummary(
                         id: album.id, title: album.title, photoCount: members[album.id]?.count ?? 0, coverPhotoID: nil)
-                }
+                } + covered
             }
         }
         func listSharedWithMeAlbums() async throws -> [SharedAlbumSummary] { [] }

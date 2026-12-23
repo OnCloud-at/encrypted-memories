@@ -4856,26 +4856,6 @@ struct ThumbnailFeedCoreTests {
         }
     }
 
-    @Test func aCancelledAnalysisDecodeStartsNoLoad() async {
-        let uid = Self.uid("analysis-cancelled")
-        let cache = Self.cache("analysis-cancelled")
-        cache.storeToDisk(Self.pngData(width: 24, height: 12), for: uid)
-        let loader = RecordingLoader()
-        let feed = ThumbnailFeedCore(cache: cache, loader: loader, configuration: Self.configuration())
-        let start = LocalGate()
-
-        let cancelled = Task {
-            await start.wait()
-            return await feed.analysisDecoded(for: uid)
-        }
-        cancelled.cancel()
-        await start.open()
-
-        #expect(await cancelled.value == nil)
-        #expect(await loader.requestCount() == 0)
-        #expect(await feed.analysisDecoded(for: uid) != nil)
-    }
-
     @Test func oldFeedCannotPublishThumbnailAfterAccountSwitch() async {
         let uid = Self.uid("old-feed-after-account-switch")
         let cache = Self.cache("old-feed-after-account-switch")

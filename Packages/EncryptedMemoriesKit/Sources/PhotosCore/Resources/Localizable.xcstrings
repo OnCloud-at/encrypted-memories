@@ -6952,6 +6952,14 @@
         "de": { "stringUnit": { "state": "translated", "value": "Karte" } }
       }
     },
+    "collections.see_all_albums": {
+      "extractionState": "manual",
+      "comment": "Button next to the Albums header. It opens the screen with every album.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "See All" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Alle anzeigen" } }
+      }
+    },
     "collections.section_albums": {
       "extractionState": "manual",
       "comment": "Sidebar section header for user albums.",

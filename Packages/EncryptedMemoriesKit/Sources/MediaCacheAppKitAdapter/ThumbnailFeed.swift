@@ -149,11 +149,6 @@ public actor ThumbnailFeed {
         return currentImage(for: uid, ticket: ticket)
     }
 
-    public func analysisImage(for uid: PhotoUID) async -> NSImage? {
-        guard let decoded = await core.analysisDecoded(for: uid) else { return nil }
-        return MacThumbnailImageDecoder.image(from: decoded)
-    }
-
     public func startPrefetch(_ uids: [PhotoUID]) async {
         await core.startPrefetch(uids)
     }

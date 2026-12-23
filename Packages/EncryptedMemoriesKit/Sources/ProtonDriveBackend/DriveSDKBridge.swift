@@ -2880,8 +2880,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             return [
                 TimelineSection(id: "trash", date: photos.first?.captureTime ?? .distantPast, title: "", items: photos)
             ]
-        case .map, .duplicates:
-            return []  // these routes render the map or the duplicate groups, not a timeline
+        case .albums, .map, .duplicates:
+            return []  // these routes render the album covers, the map or the duplicate groups, not a timeline
         }
     }
 

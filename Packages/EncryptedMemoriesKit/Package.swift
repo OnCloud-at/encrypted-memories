@@ -299,7 +299,8 @@ let package = Package(
         ),
         .target(name: "AlbumCore", dependencies: ["PhotosCore"], swiftSettings: disableDynamicActorIsolation),
         .target(
-            name: "AlbumsFeature", dependencies: ["AlbumCore", "DesignSystemCore", "PhotosCore", "TimelineCore"],
+            name: "AlbumsFeature",
+            dependencies: ["AlbumCore", "DesignSystemCore", "MediaFeedCore", "PhotosCore", "TimelineCore"],
             swiftSettings: disableDynamicActorIsolation),
         .target(
             name: "MemoriesFeature",
