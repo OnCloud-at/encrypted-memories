@@ -58,15 +58,7 @@ public struct MLVectorBlock: Sendable {
     public mutating func append(uid: PhotoUID, rawLittleEndianFloat16 bytes: UnsafeRawBufferPointer) -> Bool {
         guard bytes.count == dimension * MLFloat16Codec.bytesPerElement else { return false }
         uids.append(uid)
-        storage.reserveCapacity(storage.count + dimension)
-        for index in 0..<dimension {
-            let bits = UInt16(
-                littleEndian: bytes.loadUnaligned(
-                    fromByteOffset: index * MLFloat16Codec.bytesPerElement,
-                    as: UInt16.self
-                ))
-            storage.append(MLFloat16Codec.float32(fromBits: bits))
-        }
+        MLFloat16Codec.decodeLittleEndian(bytes, into: &storage)
         return true
     }
 

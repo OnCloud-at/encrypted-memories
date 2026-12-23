@@ -172,6 +172,7 @@ public final class PhotoDiagnostics: @unchecked Sendable {
         "folderScan.unreadableEntrySkips.transient",
         "metrickit.diagnosticPayloads",
         "metrickit.metricPayloads",
+        "ml.faces.unreadable",
         "ml.suggestions.cacheReadFailed",
         "ml.suggestions.evidenceBatchFailed",
         "ml.suggestions.evidenceRetryExhausted",
