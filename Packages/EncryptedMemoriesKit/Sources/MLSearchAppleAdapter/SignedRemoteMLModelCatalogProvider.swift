@@ -544,10 +544,10 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
         request.timeoutInterval = 30
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         MLModelRequestIdentity.apply(to: &request)
-        let (data, response) = try await session.data(
-            for: request,
-            delegate: RedirectRefusingTaskDelegate.shared
-        )
+        let read = request
+        let (data, response) = try await ConnectionLossWait.shared.read {
+            try await session.data(for: read, delegate: RedirectRefusingTaskDelegate.shared)
+        }
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard MLModelRequestIdentity.isExactEndpoint(http.url, expected: url) else {
             throw MLRemoteCatalogTransportError.invalidHost

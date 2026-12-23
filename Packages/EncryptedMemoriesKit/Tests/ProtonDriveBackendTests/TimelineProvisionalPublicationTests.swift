@@ -202,7 +202,7 @@ extension DriveSessionStubSuite {
                     await bridge.setTimelineLoadHooksForTesting(
                         beforeFinish: { generation in
                             guard generation == currentGeneration else { return }
-                            await waitIgnoringCancellation(finishGate)
+                            await finishGate.waitIgnoringCancellation()
                         },
                         beforeCancellation: { shutdownStarted.fire() }
                     )
@@ -706,10 +706,6 @@ extension DriveSessionStubSuite {
             HeldRequestGate.release(
                 status: 200,
                 body: #"{"Code":1000,"EventID":"event-1","More":false,"Refresh":false,"Events":[]}"#)
-        }
-
-        private func waitIgnoringCancellation(_ signal: AsyncTestSignal) async {
-            _ = await Task.detached { await signal.wait(limit: AsyncTestSignal.hangLimit) }.value
         }
 
         private func expectClosedAdmission(_ bridge: DriveSDKBridge) async {

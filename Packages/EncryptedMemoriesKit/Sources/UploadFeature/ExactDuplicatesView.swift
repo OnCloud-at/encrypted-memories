@@ -53,7 +53,7 @@ public struct ExactDuplicatesView<Cover: View>: View {
                 Button(model.mergeAllConfirmTitle, role: .destructive) {
                     Task { await model.mergeAll() }
                 }
-                .disabled(!model.canMerge)
+                .disabled(!model.canMergeAll)
                 .accessibilityIdentifier("duplicates.mergeAll.dialog")
                 Button(L10n.string("action.cancel"), role: .cancel) {}
             } message: {
@@ -193,9 +193,9 @@ public struct ExactDuplicatesMergeAllButton: View {
     }
 
     private var isEnabled: Bool {
-        guard let list else { return model.canMerge }
+        guard let list else { return model.canMergeAll }
         return model.canConfirmKeepSuggestions
-            && !model.presentedKeepSuggestions(in: list, libraryRevision: libraryRevision, item: item).isEmpty
+            && !model.mergeAllSuggestions(in: list, libraryRevision: libraryRevision, item: item).isEmpty
     }
 
     public var body: some View {
@@ -239,16 +239,18 @@ private struct ExactDuplicatesProgressRow: View {
 }
 
 /// The progress of Merge All with its Stop, at the bottom of the list that started it: of the duplicates, or of `list`.
+/// Before that, the check of the copies that Merge All of `list` waits for.
 /// The bar observes the model on its own, so a step of the progress redraws only this bar.
 private struct ExactDuplicatesMergeBar: View {
     let model: ExactDuplicatesModel
     var list: ExactDuplicateReviewList?
 
     var body: some View {
-        if let line = model.mergeProgressLine(in: list) {
+        let merge = model.mergeProgressLine(in: list)
+        if let line = merge ?? (list == ExactDuplicatesModel.keepSuggestionList ? model.rankingLine : nil) {
             ExactDuplicatesProgressRow(
                 line: line, identifier: "\(list?.identifier ?? "duplicates").mergeProgress",
-                stop: { [model] in model.stopMergeAll() }, canStop: model.canStopMergeAll
+                stop: merge == nil ? nil : { [model] in model.stopMergeAll() }, canStop: model.canStopMergeAll
             )
             .frame(maxWidth: DuplicatesLayout.maxWidth)
             .padding(.horizontal, 20)
@@ -483,8 +485,8 @@ private struct ExactDuplicatesReviewRow: View {
 /// the details that differ and its copies. A tap or click opens a copy in the viewer of the library, where the person
 /// can move it to the trash. Nothing here merges a copy.
 ///
-/// In the "Same Photo, Different Details" list the rule also marks, per group, the copy that carries the most
-/// details, and offers to keep it: a button per group and Merge All in the toolbar, each with a confirmation.
+/// In the "Same Photo, Different Details" list the rule also marks, per group, the best copy, and offers to keep it: a
+/// button per group, and Merge All in the toolbar for the groups that lose nothing, each with a confirmation.
 /// The confirmation merges on the path of the Duplicates merge, which moves the other copies to Recently Deleted.
 public struct ExactDuplicatesReviewView<Cover: View>: View {
     private let model: ExactDuplicatesModel
@@ -529,9 +531,10 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
         let groups = IndexedGroups(base: reviewGroups)
         let suggestionByGroup = model.presentedKeepSuggestions(
             in: list, libraryRevision: libraryRevision, item: item)
+        let mergeAll = model.mergeAllSuggestions(in: list, libraryRevision: libraryRevision, item: item)
         DuplicatesColumn(refreshing: nil) { margin in
             Group {
-                if let summary = model.suggestionSummary(of: list, suggested: suggestionByGroup.count) {
+                if let summary = model.suggestionSummary(of: list, suggested: mergeAll.count) {
                     DuplicatesHeader(
                         count: model.reviewCountText(list), info: (list.title, list.message), detail: summary,
                         identifier: list.identifier)
@@ -552,8 +555,7 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
         .onChange(of: confirmsMergeAll) {
             guard confirmsMergeAll else { return }
             confirmsMergeAll = false
-            let suggestions = reviewGroups.compactMap { suggestionByGroup[$0.id] }
-            confirmingAll = (suggestions, model.keepAllSummary(of: suggestions, in: list))
+            confirmingAll = (mergeAll, ExactDuplicatesModel.keepAllSummary(of: mergeAll))
         }
         .keepConfirmation($confirming, model: model, identifier: list.identifier) { confirm([$0]) }
         .alert(

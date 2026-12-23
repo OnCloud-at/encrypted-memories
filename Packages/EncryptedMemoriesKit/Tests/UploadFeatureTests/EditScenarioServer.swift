@@ -96,6 +96,7 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
     /// The photos of the device's stored timeline.
     private var storedLibrary: [PhotoItem]? = []
     private var missingNodes: Set<String> = []
+    private var offline = false
     private var covers: [String: String] = [:]
     private var failCoverWrite = false
     typealias IndexProgress = @Sendable (UploadRemoteIndexPreparationProgress) async -> Void
@@ -1107,26 +1108,30 @@ extension EditScenarioServer: ExactDuplicateRemote {
     func nodeFacts(of uids: [PhotoUID]) async throws -> [PhotoUID: ExactDuplicateNodeFacts] {
         try lock.withLock {
             counted.sharingMembers += uids.count
+            if offline { throw URLError(.notConnectedToInternet) }
             if uids.contains(where: { missingNodes.contains($0.nodeID) }) {
                 throw UploadError.backend("The scenario node is missing")
             }
             return Dictionary(
-                uniqueKeysWithValues: uids.map {
+                uniqueKeysWithValues: uids.map { uid in
                     (
-                        $0,
+                        uid,
                         ExactDuplicateNodeFacts(
-                            isShared: sharedLinks.contains($0.nodeID), byteSize: nodeSizes[$0.nodeID],
-                            albums: (table[$0.nodeID]?.albums ?? []).sorted {
+                            isShared: sharedLinks.contains(uid.nodeID), byteSize: nodeSizes[uid.nodeID],
+                            albums: (table[uid.nodeID]?.albums ?? []).sorted {
                                 ($0.volumeID, $0.albumID) < ($1.volumeID, $1.albumID)
-                            }, fingerprint: nodeFingerprints[$0.nodeID] ?? ExactDuplicateFingerprint(),
-                            hasUnreadableDetails: unreadableDetailLinks.contains($0.nodeID),
-                            storedDetails: storedDetailsByLink[$0.nodeID] ?? [],
-                            isFavorite: table[$0.nodeID].map {
+                            }, fingerprint: nodeFingerprints[uid.nodeID] ?? ExactDuplicateFingerprint(),
+                            hasUnreadableDetails: unreadableDetailLinks.contains(uid.nodeID),
+                            storedDetails: storedDetailsByLink[uid.nodeID] ?? [],
+                            isFavorite: table[uid.nodeID].map {
                                 $0.favorite || $0.tags.contains(PhotoTag.favorites.rawValue)
                             },
-                            categoryTags: table[$0.nodeID].map { row in
+                            categoryTags: table[uid.nodeID].map { row in
                                 let tags = row.tags.filter { PhotoTag(rawValue: $0) != nil }
                                 return row.favorite ? tags.union([PhotoTag.favorites.rawValue]) : tags
+                            },
+                            relatedFileCount: table.values.count {
+                                $0.mainLinkID == uid.nodeID && $0.state == .active
                             })
                     )
                 })
@@ -1156,6 +1161,12 @@ extension EditScenarioServer: ExactDuplicateRemote {
 
     /// A metadata section of the node of `uid`, such as its place, does not decode.
     func makeDetailsUnreadable(of uid: PhotoUID) { lock.withLock { _ = unreadableDetailLinks.insert(uid.nodeID) } }
+
+    /// Every node read fails, as without a connection.
+    var isOffline: Bool {
+        get { lock.withLock { offline } }
+        set { lock.withLock { offline = newValue } }
+    }
 
     /// Every node read of the photo fails, as for a node that the SDK cannot return.
     func loseNode(_ uid: PhotoUID) { lock.withLock { _ = missingNodes.insert(uid.nodeID) } }

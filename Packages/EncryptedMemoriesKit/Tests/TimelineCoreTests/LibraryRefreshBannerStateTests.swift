@@ -20,6 +20,14 @@ import Testing
         let result11 = state.beginRemoteRefresh()
         #expect(!result11)
         #expect(state.message == .refreshing)
+
+        for unsettled in [TimelineRefreshFailureReason.pendingInventoryVisibility, .superseded] {
+            #expect(state.finishManualRefresh(failureReason: unsettled) == nil)
+            #expect(state.message == nil, "nothing failed")
+            _ = state.beginManualRefresh()
+        }
+        #expect(state.finishManualRefresh(failureReason: .other) != nil)
+        #expect(state.message == .refreshFailed)
     }
 
     @Test func backupDecisionsSetMessageAndGate() {

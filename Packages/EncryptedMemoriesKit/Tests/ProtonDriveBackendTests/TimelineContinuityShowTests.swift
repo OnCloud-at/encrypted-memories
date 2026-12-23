@@ -553,6 +553,11 @@ import Testing
                     }
                     #expect(Self.listingRequests() == listings, "an early retry lists nothing")
 
+                    // A person does not wait. That listing is too early to prove anything.
+                    await bridge.personAwaitsLibrary()
+                    let early = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(Self.ids(early) == Self.library(6) && !early.isProven)
+
                     clock.advance(to: 12)
                     let second = try await bridge.loadTimelineSnapshot { _ in }
                     #expect(Self.ids(second) == Self.library(6))
@@ -567,6 +572,10 @@ import Testing
                     await #expect(throws: TimelineContinuityRecoveryPendingError.self) {
                         _ = try await bridge.loadTimelineSnapshot { _ in }
                     }
+                    await bridge.personAwaitsLibrary()
+                    let stillEarly = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(!stillEarly.isProven)
+                    #expect(Self.saved(store) == Self.library(5), "a person's listing saves nothing early")
 
                     clock.advance(to: 30)
                     let third = try await bridge.loadTimelineSnapshot { _ in }
@@ -638,17 +647,159 @@ import Testing
                 }
             }
 
-            @Test func aCursorThatMovedDuringTheListingShowsNothing() async throws {
-                try await Self.run { bridge, store, _ in
-                    StubURLProtocol.routeSequence(
-                        "GET /drive/v2/volumes/vol1/events/event-5",
-                        responses: [
-                            (200, #"{"Code":1000,"EventID":"event-6","More":false,"Refresh":false,"Events":[]}"#)
-                        ])
+            /// The answers to the event read after the third listing that do not tell what changed.
+            enum UnprovenRange: CaseIterable, Sendable {
+                case unknownKind, unknownState, noState, unreadPage, refresh, partial, unreadable
+
+                var json: String {
+                    switch self {
+                    case .unknownKind: Self.page("event-9", events: [Self.event(4, "p9")])
+                    case .unknownState: Self.page("event-9", events: [Self.event(2, "p9", state: 3)])
+                    case .noState: Self.page("event-9", events: [Self.event(2, "p9", state: nil)])
+                    case .unreadPage: Self.page("unrouted", more: 1)
+                    case .refresh: Self.page("event-9", refresh: 1)
+                    case .partial: #"{"Code":1000,"EventID":"event-9","Events":[]}"#
+                    case .unreadable: #"{"Code":1000}"#
+                    }
+                }
+
+                static func page(_ cursor: String, more: Int = 0, refresh: Int = 0, events: [String] = []) -> String {
+                    let events = events.joined(separator: ",")
+                    return
+                        #"{"Code":1000,"EventID":"\#(cursor)","More":\#(more),"Refresh":\#(refresh),"Events":[\#(events)]}"#
+                }
+
+                static func event(_ kind: Int, _ id: String, state: Int? = 1) -> String {
+                    let state = state.map { #","State":\#($0)"# } ?? ""
+                    return
+                        #"{"EventType":\#(kind),"ContextShareID":"share1","Link":{"LinkID":"\#(id)","Type":2\#(state)}}"#
+                }
+            }
+
+            @Test(arguments: UnprovenRange.allCases)
+            func aRangeWithoutProofShowsNothingAndStartsTheWindowAgain(_ range: UnprovenRange) async throws {
+                try await Self.run { bridge, store, clock in
+                    for seconds in [0, 12] {
+                        clock.advance(to: seconds)
+                        let unproven = try await bridge.loadTimelineSnapshot { _ in }
+                        #expect(!unproven.isProven)
+                    }
+                    StubURLProtocol.route("GET /drive/volumes/vol1/events/event-5", json: range.json)
+                    clock.advance(to: 30)
+                    await #expect(throws: (any Error).self) { _ = try await bridge.loadTimelineSnapshot { _ in } }
+                    #expect(Self.saved(store) == Self.library(5))
+
+                    clock.advance(to: 60)
+                    let restarted = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(!restarted.isProven, "a new window starts")
+                    #expect(Self.saved(store) == Self.library(5))
+                }
+            }
+
+            /// Another device changes the library during every listing. The proof completes, and the next load applies
+            /// every change since the first cursor, also those that the saved listing did not show.
+            @Test func aProofCompletesWhileAnotherDeviceChangesTheLibrary() async throws {
+                typealias Feed = UnprovenRange
+                func list(_ ids: [Int]) {
+                    let photos = ids.map {
+                        #"{"LinkID":"p\#($0)","CaptureTime":\#($0 + 10),"Tags":[],"RelatedPhotos":[]}"#
+                    }
+                    StubURLProtocol.route(
+                        "GET /drive/volumes/vol1/photos",
+                        json: #"{"Code":1000,"Photos":[\#(photos.joined(separator: ","))]}"#)
+                }
+                func feed(since cursor: Int, _ events: String...) {
+                    StubURLProtocol.route(
+                        "GET /drive/volumes/vol1/events/event-\(cursor)", json: Feed.page("event-9", events: events))
+                    StubURLProtocol.route(
+                        "GET /drive/v2/volumes/vol1/events/event-\(cursor)",
+                        json: #"{"Code":1000,"EventID":"event-9","More":false,"Refresh":false,"Events":[]}"#)
+                }
+                let new6 = Feed.event(1, "p6")
+                let new7 = Feed.event(1, "p7")
+                let new8 = Feed.event(1, "p8")
+                let trash1 = Feed.event(2, "p1", state: 2)
+                let trash2 = Feed.event(2, "p2", state: 2)
+                try await Self.run { bridge, store, clock in
+                    feed(since: 9)
+                    list(Array(0...5))
+                    feed(since: 5, new6)
+                    let first = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(Self.ids(first) == Self.library(6) && !first.isProven, "shown although the feed moved")
+
+                    // The history since the saved cursor answers again. p8 is known before the third listing, which does
+                    // not show it yet, and p1 goes to the trash during that listing.
+                    clock.advance(to: 12)
+                    list(Array(0...6))
+                    feed(since: 1, new6)
+                    feed(since: 5, new6, new7)
+                    let second = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(Self.ids(second) == Self.library(7) && !second.isProven)
+                    #expect(Self.saved(store) == Self.library(5))
+
+                    clock.advance(to: 30)
+                    list(Array(0...7))
+                    feed(since: 1, new6, new7, new8)
+                    feed(since: 5, new6, new7, new8, trash1)
+                    let third = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(third.isProven)
+                    #expect(third.listingStartedAt == nil, "a listing without p8 proves no absence")
+                    #expect(Self.saved(store) == Self.library(8).subtracting(["p1"]), "the listing still returns p1")
+                    #expect(
+                        store.validationToken()
+                            == TimelineInventoryValidationTokenPolicy.persistedToken(remoteEventToken: "event-5"),
+                        "saved with the first cursor")
+
+                    // p2 goes to the trash after the third listing, and the listing still returns it.
+                    list(Array(0...8))
+                    feed(since: 5, new6, new7, new8, trash1, trash2)
+                    let next = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(Self.ids(next) == Self.library(9).subtracting(["p1", "p2"]))
+                    #expect(Self.saved(store) == Self.library(9).subtracting(["p1", "p2"]))
+                    #expect(store.validationToken()?.hasSuffix("event-9") == true)
+                }
+            }
+
+            @Test func aProofThatDoesNotFinishWaitsLongerAndSendsNothingMeanwhile() async throws {
+                typealias Policy = TimelineContinuityRecoveryPolicy
+                try await Self.run { bridge, store, clock in
+                    let before = Self.listingRequests()
+                    for listing in 1...Policy.promptListings {
+                        // Each listing differs from the one before.
+                        StubURLProtocol.route(
+                            "GET /drive/volumes/vol1/photos", json: StubbedLibrary.listingBody(Self.ids(6 + listing)))
+                        clock.advance(to: listing * 30)
+                        _ = try await bridge.loadTimelineSnapshot { _ in }
+                    }
+                    #expect(Self.listingRequests() == before + Policy.promptListings)
+
+                    let last = Policy.promptListings * 30
+                    let wait = Int(Policy.repeatedListingDelay.components.seconds)
+                    clock.advance(to: last + wait - 1)
+                    let requests = StubURLProtocol.requests().count
+                    await #expect(throws: TimelineContinuityRecoveryPendingError.self) {
+                        _ = try await bridge.libraryChangeToken()
+                    }
+                    #expect(StubURLProtocol.requests().count == requests, "the monitor waits without a request")
                     await #expect(throws: TimelineContinuityRecoveryPendingError.self) {
                         _ = try await bridge.loadTimelineSnapshot { _ in }
                     }
-                    #expect(Self.saved(store) == Self.library(5))
+                    #expect(Self.listingRequests() == before + Policy.promptListings)
+
+                    // A person does not wait, and one request allows one listing.
+                    await bridge.personAwaitsLibrary()
+                    _ = try await bridge.libraryChangeToken()
+                    let second = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(!second.isProven)
+                    await #expect(throws: TimelineContinuityRecoveryPendingError.self) {
+                        _ = try await bridge.libraryChangeToken()
+                    }
+
+                    // The listing stays equal from here on, so the proof still completes.
+                    clock.advance(to: last + 2 * wait - 1)
+                    let third = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(third.isProven)
+                    #expect(Self.saved(store) == Self.library(6 + Policy.promptListings))
                 }
             }
 
@@ -724,15 +875,25 @@ import Testing
                         _ = try await bridge.loadTimelineSnapshot { _ in }
                         if initialListing == nil { #expect(saved(store) == library(5)) }
                         #expect(store.validationToken() == savedToken)
-                        // The event history behind `event-1` is lost; the feed is at `event-5`.
-                        StubURLProtocol.route(
-                            "GET /drive/volumes/vol1/events/latest", json: #"{"Code":1000,"EventID":"event-5"}"#)
+                        // The event history behind `event-1` is lost; the feed is at `event-5`. Each read of the latest
+                        // cursor names another one, although no event follows any of them.
+                        let cursors = 5...8
+                        StubURLProtocol.routeSequence(
+                            "GET /drive/volumes/vol1/events/latest",
+                            responses: cursors.map { (200, #"{"Code":1000,"EventID":"event-\#($0)"}"#) })
                         StubURLProtocol.route(
                             "GET /drive/v2/volumes/vol1/events/event-1",
                             json: #"{"Code":1000,"EventID":"event-5","More":false,"Refresh":true,"Events":[]}"#)
-                        StubURLProtocol.route(
-                            "GET /drive/v2/volumes/vol1/events/event-5",
-                            json: #"{"Code":1000,"EventID":"event-5","More":false,"Refresh":false,"Events":[]}"#)
+                        for cursor in cursors {
+                            StubURLProtocol.route(
+                                "GET /drive/v2/volumes/vol1/events/event-\(cursor)",
+                                json:
+                                    #"{"Code":1000,"EventID":"event-\#(cursor)","More":false,"Refresh":false,"Events":[]}"#
+                            )
+                            StubURLProtocol.route(
+                                "GET /drive/volumes/vol1/events/event-\(cursor)",
+                                json: UnprovenRange.page("event-9"))
+                        }
                         StubURLProtocol.route(
                             "GET /drive/volumes/vol1/photos", json: StubbedLibrary.listingBody(ids(6)))
                         try await body(bridge, store, clock)

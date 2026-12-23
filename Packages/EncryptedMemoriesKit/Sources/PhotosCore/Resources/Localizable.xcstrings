@@ -7874,28 +7874,6 @@
         }
       }
     },
-    "duplicates.keep_suggested_all_without %lld": {
-      "comment": "Last sentence of the confirm-all summary, only when a group has no suggestion. The number is those groups.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld group has no suggested copy and stays as it is." } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld groups have no suggested copy and stay as they are." } }
-            }
-          }
-        },
-        "de": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld Gruppe hat keine vorgeschlagene Kopie und bleibt, wie sie ist." } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld Gruppen haben keine vorgeschlagene Kopie und bleiben, wie sie sind." } }
-            }
-          }
-        }
-      }
-    },
     "duplicates.keep_suggested_failed_title": {
       "comment": "Title of the notice when not every copy of a keep suggestion moved to the Trash. Some copies can have moved.",
       "localizations": {
@@ -7930,20 +7908,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Some copies could not be moved to the Trash. The list shows what is left after the next check." } },
         "de": { "stringUnit": { "state": "translated", "value": "Einige Kopien konnten nicht in den Papierkorb gelegt werden. Die Liste zeigt nach der nächsten Prüfung, was übrig ist." } }
-      }
-    },
-    "duplicates.keep_none_missing_details": {
-      "comment": "One short sentence below a group of the different-details review list has no suggested copy because each copy lacks a detail that another copy has.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "No copy has every detail of the others." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Keine Kopie hat alle Angaben der anderen." } }
-      }
-    },
-    "duplicates.keep_none_same_details": {
-      "comment": "One short sentence below a group of the different-details review list has no suggested copy because two or more copies have every detail, so they have the same details.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "At least two copies have the same details." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Mindestens zwei Kopien haben dieselben Angaben." } }
       }
     },
     "duplicates.keep_none_unknown_details": {

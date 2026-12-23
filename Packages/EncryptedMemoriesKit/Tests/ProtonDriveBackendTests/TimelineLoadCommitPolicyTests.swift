@@ -170,23 +170,6 @@ import Testing
                 == TimelineLoadCommitDecision(persistedValidationToken: "event-12", monitorBaseline: "event-12"))
     }
 
-    @Test func aMovedCursorOrALostHistoryStillShowsNothing() async throws {
-        // test-rule-exception: the quiet window needs a starting instant; the test adds no time to it
-        let start = ContinuousClock.now
-        for probe in [
-            TimelineContinuityPostInventoryProbe(cursor: "event-13", requiresAuthoritativeRefresh: false),
-            TimelineContinuityPostInventoryProbe(cursor: "event-12", requiresAuthoritativeRefresh: true),
-        ] {
-            let recovery = TimelineContinuityRecoveryCoordinator()
-            await #expect(throws: TimelineContinuityRecoveryPendingError.self) {
-                _ = try await recovery.qualify(
-                    startCursor: "event-12", inventoryFingerprint: "inventory", now: start
-                ) { probe }
-            }
-            #expect(recovery.state == nil)
-        }
-    }
-
     @Test func continuityBridgeSeamRetainsOldSQLiteInventoryAndCursorUntilRetrySaveSucceeds() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("ContinuityBridgeSeam-\(UUID().uuidString)", isDirectory: true)
@@ -201,112 +184,81 @@ import Testing
         #expect(store.save(oldItems, validationToken: oldToken).succeeded)
 
         let recovery = TimelineContinuityRecoveryCoordinator()
+        let recovered = TimelineContinuityInventory(entries: [Self.photo("recovered")])
         // test-rule-exception: the quiet window needs a starting instant; the test only adds offsets to it
         let start = ContinuousClock.now
         var fullInventoryPasses = 0
-        var postInventoryProbes = 0
-        let inventory = try await recovery.fetchInventory(cursor: "event-12", now: start) {
+        let inventory = try await recovery.fetchInventory(now: start) {
             fullInventoryPasses += 1
             return recoveredItems
         }
-        let firstPass = try await recovery.qualify(
-            startCursor: "event-12",
-            inventoryFingerprint: "recovered-inventory",
-            now: start
-        ) {
-            postInventoryProbes += 1
-            #expect(inventory == recoveredItems)
-            return TimelineContinuityPostInventoryProbe(
-                cursor: "event-12",
-                requiresAuthoritativeRefresh: false
-            )
-        }
-        #expect(!firstPass.recoveryQualified, "the first listing proves nothing yet")
+        #expect(inventory == recoveredItems)
+        let firstPass = try recovery.qualify(
+            startCursor: "event-12", inventory: recovered, namedFiles: [], now: start)
+        #expect(!firstPass, "the first listing proves nothing yet")
         #expect(fullInventoryPasses == 1)
-        #expect(postInventoryProbes == 1)
         #expect(try store.load() == oldItems)
         #expect(store.validationToken() == oldToken)
 
         await #expect(throws: TimelineContinuityRecoveryPendingError.self) {
-            _ = try await recovery.fetchInventory(
-                cursor: "event-12",
-                now: start.advanced(by: .seconds(11))
-            ) {
+            _ = try await recovery.fetchInventory(now: start.advanced(by: .seconds(11))) {
                 Issue.record("an early retry invoked the complete Photos listing")
                 fullInventoryPasses += 1
                 return recoveredItems
             }
         }
         #expect(fullInventoryPasses == 1, "an early retry must not run another full Photos listing")
-        #expect(postInventoryProbes == 1, "an early retry must not run a post-list event probe")
 
-        let secondInventory = try await recovery.fetchInventory(
-            cursor: "event-12",
-            now: start.advanced(by: .seconds(12))
-        ) {
+        /// A listing that a person asked for before its time and that ends after it.
+        func earlyListing(from: Int, to: Int) async throws -> Bool {
+            recovery.listAtOnce()
+            _ = try await recovery.fetchInventory(now: start.advanced(by: .seconds(from))) { recoveredItems }
+            return try recovery.qualify(
+                startCursor: "event-12", inventory: recovered, namedFiles: [],
+                now: start.advanced(by: .seconds(to)))
+        }
+        #expect(try await earlyListing(from: 11, to: 13) == false)
+        #expect(recovery.state?.qualifiedPassCount == 1, "an early listing is no second sample")
+
+        let secondInventory = try await recovery.fetchInventory(now: start.advanced(by: .seconds(12))) {
             fullInventoryPasses += 1
             return recoveredItems
         }
-        let secondPass = try await recovery.qualify(
-            startCursor: "event-12",
-            inventoryFingerprint: "recovered-inventory",
-            now: start.advanced(by: .seconds(12))
-        ) {
-            postInventoryProbes += 1
-            #expect(secondInventory == recoveredItems)
-            return TimelineContinuityPostInventoryProbe(
-                cursor: "event-12",
-                requiresAuthoritativeRefresh: false
-            )
-        }
-        #expect(!secondPass.recoveryQualified, "the second listing proves nothing yet")
+        #expect(secondInventory == recoveredItems)
+        let secondPass = try recovery.qualify(
+            startCursor: "event-12", inventory: recovered, namedFiles: [], now: start.advanced(by: .seconds(12)))
+        #expect(!secondPass, "the second listing proves nothing yet")
         #expect(fullInventoryPasses == 2)
-        #expect(postInventoryProbes == 2)
         #expect(try store.load() == oldItems)
         #expect(store.validationToken() == oldToken)
 
         await #expect(throws: TimelineContinuityRecoveryPendingError.self) {
-            _ = try await recovery.fetchInventory(
-                cursor: "event-12",
-                now: start.advanced(by: .seconds(29))
-            ) {
+            _ = try await recovery.fetchInventory(now: start.advanced(by: .seconds(29))) {
                 Issue.record("the final full listing ran before the complete quiet window")
                 fullInventoryPasses += 1
                 return recoveredItems
             }
         }
         #expect(fullInventoryPasses == 2, "the final full listing must wait for the complete quiet window")
-        #expect(postInventoryProbes == 2)
 
-        let finalInventory = try await recovery.fetchInventory(
-            cursor: "event-12",
-            now: start.advanced(by: .seconds(30))
-        ) {
+        #expect(try await earlyListing(from: 29, to: 31) == false, "an early listing completes no proof")
+
+        let finalInventory = try await recovery.fetchInventory(now: start.advanced(by: .seconds(30))) {
             fullInventoryPasses += 1
             return recoveredItems
         }
-        let firstQualification = try await recovery.qualify(
-            startCursor: "event-12",
-            inventoryFingerprint: "recovered-inventory",
-            now: start.advanced(by: .seconds(30))
-        ) {
-            postInventoryProbes += 1
-            #expect(finalInventory == recoveredItems)
-            return TimelineContinuityPostInventoryProbe(
-                cursor: "event-12",
-                requiresAuthoritativeRefresh: false
-            )
-        }
-        #expect(firstQualification.recoveryQualified)
+        #expect(finalInventory == recoveredItems)
+        let firstQualification = try recovery.qualify(
+            startCursor: "event-12", inventory: recovered, namedFiles: [], now: start.advanced(by: .seconds(30)))
+        #expect(firstQualification)
         #expect(fullInventoryPasses == 3)
-        #expect(postInventoryProbes == 3)
 
         // Closing the real SQLite connection makes this production save return `succeeded == false`.
         // The coordinator must keep the proof and the monitor must retain its old cursor.
         store.close()
         var monitorCursor = oldToken
         #expect(throws: TimelineContinuityRecoveryPendingError.self) {
-            let cacheSaved = try recovery.persist(recoveryQualified: firstQualification.recoveryQualified) {
+            let cacheSaved = try recovery.persist(recoveryQualified: firstQualification) {
                 store.save(recoveredItems, validationToken: recoveredToken).succeeded
             }
             if cacheSaved { monitorCursor = recoveredToken }
@@ -318,32 +270,19 @@ import Testing
         #expect(try reopened.load() == oldItems)
         #expect(reopened.validationToken() == oldToken)
 
-        let retryInventory = try await recovery.fetchInventory(
-            cursor: "event-12",
-            now: start.advanced(by: .seconds(31))
-        ) {
+        let retryInventory = try await recovery.fetchInventory(now: start.advanced(by: .seconds(31))) {
             fullInventoryPasses += 1
             return recoveredItems
         }
-        let retryQualification = try await recovery.qualify(
-            startCursor: "event-12",
-            inventoryFingerprint: "recovered-inventory",
-            now: start.advanced(by: .seconds(31))
-        ) {
-            postInventoryProbes += 1
-            #expect(retryInventory == recoveredItems)
-            return TimelineContinuityPostInventoryProbe(
-                cursor: "event-12",
-                requiresAuthoritativeRefresh: false
-            )
-        }
-        let cacheSaved = try recovery.persist(recoveryQualified: retryQualification.recoveryQualified) {
+        #expect(retryInventory == recoveredItems)
+        let retryQualification = try recovery.qualify(
+            startCursor: "event-12", inventory: recovered, namedFiles: [], now: start.advanced(by: .seconds(31)))
+        let cacheSaved = try recovery.persist(recoveryQualified: retryQualification) {
             reopened.save(recoveredItems, validationToken: recoveredToken).succeeded
         }
         if cacheSaved { monitorCursor = recoveredToken }
 
         #expect(fullInventoryPasses == 4)
-        #expect(postInventoryProbes == 4, "the failed final save must require a fresh post-list probe")
         #expect(recovery.state == nil)
         #expect(monitorCursor == recoveredToken)
         #expect(try reopened.load() == recoveredItems)
@@ -353,9 +292,11 @@ import Testing
 
     @Test func continuityRecoveryRestartsOnInventoryOrCursorMovement() {
         let start = ContinuousClock.now
+        let one = TimelineContinuityInventory(entries: [Self.photo("a")])
+        let other = TimelineContinuityInventory(entries: [Self.photo("b")])
         let previous = TimelineContinuityRecoveryState(
             cursor: "event-12",
-            inventoryFingerprint: "inventory-a",
+            inventory: one,
             firstObservedAt: start,
             qualifiedPassCount: 2
         )
@@ -363,9 +304,9 @@ import Testing
         let changedInventory = TimelineContinuityRecoveryPolicy.decide(
             previous: previous,
             startCursor: "event-12",
-            endCursor: "event-12",
-            endRequiresAuthoritativeRefresh: false,
-            inventoryFingerprint: "inventory-b",
+            inventory: other,
+            namedFiles: [],
+            listedAt: start.advanced(by: .seconds(30)),
             now: start.advanced(by: .seconds(30))
         )
         guard case .wait(let restarted) = changedInventory else {
@@ -373,54 +314,83 @@ import Testing
             return
         }
         #expect(restarted.qualifiedPassCount == 1)
-        #expect(restarted.inventoryFingerprint == "inventory-b")
+        #expect(restarted.inventory == other)
 
-        #expect(
-            TimelineContinuityRecoveryPolicy.decide(
-                previous: previous,
-                startCursor: "event-12",
-                endCursor: "event-13",
-                endRequiresAuthoritativeRefresh: false,
-                inventoryFingerprint: "inventory-a",
-                now: start.advanced(by: .seconds(30))
-            ) == .restartWindow)
-        #expect(
-            TimelineContinuityRecoveryPolicy.decide(
-                previous: previous,
-                startCursor: "event-12",
-                endCursor: "event-12",
-                endRequiresAuthoritativeRefresh: true,
-                inventoryFingerprint: "inventory-a",
-                now: start.advanced(by: .seconds(30))
-            ) == .restartWindow)
+        // A pass over another range continues no window.
+        let otherRange = TimelineContinuityRecoveryPolicy.decide(
+            previous: previous,
+            startCursor: "event-13",
+            inventory: one,
+            namedFiles: [],
+            listedAt: start.advanced(by: .seconds(30)),
+            now: start.advanced(by: .seconds(30))
+        )
+        guard case .wait(let moved) = otherRange else {
+            Issue.record("Another start cursor must start a new proof window")
+            return
+        }
+        #expect(moved.qualifiedPassCount == 1)
     }
 
-    @Test func continuityInventoryFingerprintIsCanonicalAndCoversTimelineFields() {
-        let first = PhotosListEntry(
-            linkID: "one",
-            captureTime: 1,
-            tags: [3, 1],
-            relatedPhotos: [.init(linkID: "live")]
-        )
-        let second = PhotosListEntry(
-            linkID: "two",
-            captureTime: 2,
-            tags: [],
-            relatedPhotos: []
-        )
-        let changed = PhotosListEntry(
-            linkID: "two",
-            captureTime: 3,
-            tags: [],
-            relatedPhotos: []
-        )
+    static func photo(
+        _ id: String, time: Double = 1, tags: [Int] = [3, 1], files: [String] = ["file", "video"]
+    ) -> PhotosListEntry {
+        PhotosListEntry(linkID: id, captureTime: time, tags: tags, relatedPhotos: files.map { .init(linkID: $0) })
+    }
 
+    struct Difference: Sendable {
+        let label: String
+        /// The first listing holds `a` and `b`.
+        let second: [PhotosListEntry]
+        let named: Set<String>
+        let matches: Bool
+
+        init(_ label: String, _ second: [PhotosListEntry], named: Set<String> = [], matches: Bool) {
+            (self.label, self.second, self.named, self.matches) = (label, second, named, matches)
+        }
+    }
+
+    /// Only an event of the photo itself explains that it comes, goes or has other fields. An event of an attached file
+    /// explains that file in the list of the photo and nothing else.
+    @Test(arguments: [
+        Difference("another page and tag order", [photo("b"), photo("a", tags: [1, 3])], matches: true),
+        Difference("a new photo", [photo("a"), photo("b"), photo("c")], matches: false),
+        Difference("a new photo, named", [photo("a"), photo("b"), photo("c")], named: ["c"], matches: true),
+        Difference(
+            "a new photo, its file named", [photo("a"), photo("b"), photo("c")], named: ["file"], matches: false),
+        // `h` sorts before `a` and `b`, and `c` after them.
+        Difference("an earlier photo", [photo("h"), photo("a"), photo("b")], matches: false),
+        Difference("an earlier photo, named", [photo("h"), photo("a"), photo("b")], named: ["h"], matches: true),
+        Difference(
+            "an earlier photo, its file named", [photo("h"), photo("a"), photo("b")], named: ["file"], matches: false),
+        Difference("a missing photo", [photo("b")], matches: false),
+        Difference("a missing photo, named", [photo("b")], named: ["a"], matches: true),
+        Difference("a missing photo, its file named", [photo("b")], named: ["file", "video"], matches: false),
+        Difference("another time", [photo("a", time: 2), photo("b")], matches: false),
+        Difference("another time, named", [photo("a", time: 2), photo("b")], named: ["a"], matches: true),
+        Difference("another time, its file named", [photo("a", time: 2), photo("b")], named: ["file"], matches: false),
+        Difference("other tags", [photo("a", tags: [3]), photo("b")], matches: false),
+        Difference("other tags, its file named", [photo("a", tags: [3]), photo("b")], named: ["file"], matches: false),
+        Difference("a new file", [photo("a", files: ["new", "file", "video"]), photo("b")], matches: false),
+        Difference(
+            "a new file, named", [photo("a", files: ["new", "file", "video"]), photo("b")], named: ["new"],
+            matches: true),
+        Difference("a missing file", [photo("a", files: ["video"]), photo("b")], matches: false),
+        Difference(
+            "a missing file, named", [photo("a", files: ["video"]), photo("b")], named: ["file"], matches: true),
+        Difference(
+            "a missing file, the other one named", [photo("a", files: ["video"]), photo("b")], named: ["video"],
+            matches: false),
+        Difference("another file order", [photo("a", files: ["video", "file"]), photo("b")], matches: false),
+    ])
+    func anEventMustNameEveryDifferenceBetweenTwoListings(_ difference: Difference) {
+        let first = TimelineContinuityInventory(entries: [Self.photo("a"), Self.photo("b")])
+        let second = TimelineContinuityInventory(entries: difference.second)
         #expect(
-            TimelineContinuityInventoryFingerprint.make(entries: [first, second])
-                == TimelineContinuityInventoryFingerprint.make(entries: [second, first]))
+            first.matches(second, namedFiles: difference.named) == difference.matches,
+            Comment(rawValue: difference.label))
         #expect(
-            TimelineContinuityInventoryFingerprint.make(entries: [first, second])
-                != TimelineContinuityInventoryFingerprint.make(entries: [first, changed]))
+            second.matches(first, namedFiles: difference.named) == difference.matches, "the order of the listings")
     }
 
     @Test func remoteEventEvidenceTracksOnlyActiveFilesInThePhotosShare() throws {
@@ -442,6 +412,9 @@ import Testing
 
         #expect(changes.active == Set(["new-photo"]))
         #expect(changes.removed == Set(["removed"]))
+        #expect(changes.namedFiles == nil, "a range that was not read to its last page explains nothing")
+        changes.isWholeRange = true
+        #expect(changes.namedFiles == ["new-photo", "removed"])
     }
 
     @Test func aRemovalInAnotherShareDoesNotRemoveAPhotoFromTheListing() {

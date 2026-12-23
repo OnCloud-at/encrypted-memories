@@ -79,3 +79,10 @@ final class HeldRequestGate: URLProtocol {
         pending.client?.urlProtocolDidFinishLoading(pending)
     }
 }
+
+extension AsyncTestSignal {
+    /// Waits for the event also after the awaiting task was cancelled.
+    func waitIgnoringCancellation() async {
+        _ = await Task.detached { await self.wait(limit: AsyncTestSignal.hangLimit) }.value
+    }
+}

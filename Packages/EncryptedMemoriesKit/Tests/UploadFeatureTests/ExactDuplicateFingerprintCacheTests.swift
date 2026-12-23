@@ -179,6 +179,29 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
         XCTAssertEqual(nodeReads, 3, "the photo of the own volume was saved; only the other one is read again")
     }
 
+    func testALostConnectionEndsThePossibleCheckWithoutAResult() async throws {
+        setLibrary((0..<40).map { seedPossiblePair("pair \($0)") })
+        publishIndex(eventID: "event-1")
+        server.isOffline = true
+
+        let scan = await finder(cache: try openCache()).possibleDuplicates(excluding: [], policy: shape)
+
+        XCTAssertNil(scan, "a partial result would hide photos without a word")
+        XCTAssertLessThan(nodeReads, 20, "the check does not try every pair")
+
+        let groups = (0..<ExactDuplicateFinder.rankingPageSize + 1).map { index in
+            ExactDuplicateGroup(
+                contentHash: "\(index)", hashKeyEpoch: epoch, members: seedPossiblePair("group \(index)"))
+        }
+        let before = nodeReads
+        await finder(cache: try openCache()).rankMembers(of: groups) { page in
+            XCTAssertEqual(page.members, [:])
+            XCTAssertEqual(page.groupCount, groups.count, "one page ends the ranking")
+            XCTAssertTrue(page.connectionLost)
+        }
+        XCTAssertLessThan(nodeReads - before, 20)
+    }
+
     func testASavedRowWithoutASizeIsReadAgainForItsSize() async throws {
         let pair = seedPossiblePair("one")
         setLibrary([pair])
@@ -295,7 +318,7 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
     // MARK: Relaunch
 
     @MainActor
-    func testARelaunchWithoutAChangeOnTheVolumeShowsTheFinalCountOnTheFirstPageAndReadsOnlyTheSurvivors() async throws {
+    func testARelaunchWithoutAChangeOnTheVolumeShowsTheFinalCountOnTheFirstPage() async throws {
         seedLibrary()
         let first = ExactDuplicatesModel(finder: finder(cache: try openCache()))
         await first.load(checkAllGroups: true)
@@ -316,7 +339,8 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
         await held.gate.release()
         await loading.value
         XCTAssertEqual(relaunched.groups.count, 1)
-        XCTAssertEqual(nodeReads - readsBefore, 2, "only the two members of the surviving group are read")
+        XCTAssertEqual(
+            nodeReads - readsBefore, 8, "the preselection of the other groups needs their stored fields, read once")
     }
 
     @MainActor

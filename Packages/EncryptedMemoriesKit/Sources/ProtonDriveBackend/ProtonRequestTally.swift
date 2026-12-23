@@ -50,6 +50,20 @@ struct ProtonRequestLabel: Sendable, Equatable {
     let method: String
     let endpoint: String
 
+    /// The request changes nothing at Proton, so it can be sent twice. Proton reads some details with POST.
+    var isRead: Bool {
+        switch method {
+        case "GET", "HEAD": true
+        case "POST": Self.readsWithPOST.contains(ProtonRequestTrace.endpoint(self))
+        default: false
+        }
+    }
+
+    private static let readsWithPOST: Set = [
+        "/drive/shares/{id}/links/fetch_metadata", "/drive/volumes/{id}/photos/duplicates",
+        "/drive/photos/volumes/{id}/links", "/drive/v2/volumes/{id}/links",
+    ]
+
     static func api(method: String, path: String) -> ProtonRequestLabel {
         var rest = Substring(path)
         // An input with a scheme is a full URL: its host is not part of the route.

@@ -161,6 +161,13 @@ enum TimelineEventDelta {
     private static let draftState = 0
     private static let trashedState = 2
 
+    /// Whether Proton's public SDK documents the kind of the event and its link has a known state. Only a delete event
+    /// names no state.
+    static func isKnown(_ event: VolumeEventPage.Item) -> Bool {
+        guard (deleteKind...3).contains(event.eventType) else { return false }
+        return event.linkState.map { (draftState...trashedState).contains($0) } ?? (event.eventType == deleteKind)
+    }
+
     static func plan(_ inputs: Inputs) -> Outcome {
         if let reason = conditionFallback(inputs) { return .fallback(reason) }
         let saved = Dictionary(inputs.saved.map { ($0.uid.nodeID, $0) }, uniquingKeysWith: { first, _ in first })

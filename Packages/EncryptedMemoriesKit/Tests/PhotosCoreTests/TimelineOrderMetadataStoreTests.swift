@@ -108,7 +108,7 @@ final class TimelineOrderMetadataStoreTests: XCTestCase {
         let secondPasses = PhotoDiagnostics.shared.counter("timeline.order.publishSecond")
         let recordWrites = PhotoDiagnostics.shared.counter("timeline.order.recordWrite")
         for item in items {
-            XCTAssertTrue(store.recordResolvedMetadata(for: item.uid, metadata: .init(), isClassified: true))
+            XCTAssertTrue(store.recordResolvedMetadata([item.uid: .init()], classifiedUIDs: [item.uid]))
         }
         XCTAssertEqual(PhotoDiagnostics.shared.counter("timeline.order.publishPass"), fullPasses)
         XCTAssertEqual(PhotoDiagnostics.shared.counter("timeline.order.publishSecond"), secondPasses + items.count)
@@ -116,13 +116,22 @@ final class TimelineOrderMetadataStoreTests: XCTestCase {
         let revision = store.revision
         XCTAssertEqual(revision, items.count / 2, "each complete second publishes once")
         for item in items.reversed() {
-            XCTAssertTrue(store.recordResolvedMetadata(for: item.uid, metadata: .init(), isClassified: true))
+            XCTAssertTrue(store.recordResolvedMetadata([item.uid: .init()], classifiedUIDs: [item.uid]))
         }
         XCTAssertEqual(PhotoDiagnostics.shared.counter("timeline.order.publishPass"), fullPasses)
         XCTAssertEqual(PhotoDiagnostics.shared.counter("timeline.order.publishSecond"), secondPasses + items.count)
         XCTAssertEqual(PhotoDiagnostics.shared.counter("timeline.order.recordWrite"), recordWrites + items.count)
         XCTAssertEqual(store.revision, revision)
         XCTAssertTrue(try store.nextPage().isEmpty)
+
+        let more = (0..<10).map { photo("more-\($0)", time: Double(2_000 + $0 / 2)) }
+        XCTAssertTrue(store.synchronize(items + more, classifiedUIDs: Set((items + more).map(\.uid))))
+        let beforeBatch = store.revision
+        XCTAssertTrue(
+            store.recordResolvedMetadata(
+                Dictionary(uniqueKeysWithValues: more.map { ($0.uid, .init()) }), classifiedUIDs: Set(more.map(\.uid))))
+        XCTAssertEqual(store.revision, beforeBatch + 1, "photos that are saved together raise the revision once")
+        XCTAssertFalse(try store.publishCompletedSeconds(), "every one of their seconds is published")
     }
 
     func testTheStoredPhotosCarryThePublishedMomentWithinTheirSecond() throws {

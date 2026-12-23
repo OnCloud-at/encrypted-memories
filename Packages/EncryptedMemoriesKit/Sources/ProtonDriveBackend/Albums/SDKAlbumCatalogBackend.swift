@@ -539,7 +539,8 @@ struct SDKAlbumCatalogBackend: AlbumCatalogBackend {
                             hasUnreadableDetails: SDKPhotoMetadataReader.hasUnreadableDetails(
                                 photo.activeRevision, nodeErrors: photo.errors) || !photo.captureTime.isFinite,
                             storedDetails: SDKPhotoMetadataReader.storedDetails(photo.activeRevision),
-                            isFavorite: photo.tags.contains(.favorites), categoryTags: Set(photo.tags.map(\.rawValue)))
+                            isFavorite: photo.tags.contains(.favorites), categoryTags: Set(photo.tags.map(\.rawValue)),
+                            relatedFileCount: photo.relatedPhotoUids.count)
                     case .file(let file):
                         // A plain file has no capture time, so two files cannot prove the same metadata.
                         fact = .init(

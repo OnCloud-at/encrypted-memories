@@ -116,6 +116,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// differ is rebuilt from the local store instead of a listing (`TimelineLocalRebuild`).
     private var timelineLoadBasis: TimelineLoadBasis?
     private var timelineLoadGeneration: UInt64 = 0
+    /// The media type and order of photos that a detail read resolved. Saving them raises a local revision, which would
+    /// void a running library load, so they wait here until it ends. The location crawl resolves about two photos a
+    /// second, so a load of some minutes holds some hundred of them.
+    private var resolvedPhotoDetails: [PhotoUID: (order: TimelineOrderMetadata?, mimeType: String?)] = [:]
     private var timelineLocalMutationGeneration: UInt64 = 0
     private var mediaTypeCheckpointGeneration: UInt64 = 0
     private var continuityRequiredInMemory = false
@@ -574,7 +578,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         await streamSource?.shutdown()
 
         let timelineTask = timelineLoadTask?.task
-        timelineLoadTask = nil
+        endTimelineLoad()
         #if DEBUG
             beforeTimelineTaskCancellationForTesting?()
         #endif
@@ -610,6 +614,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     }
 
     // MARK: - PhotosRepository
+
+    // Async like the requirement: a direct call would otherwise reach the empty default of the protocol.
+    func personAwaitsLibrary() async { continuityRecovery.listAtOnce() }
 
     func loadTimeline() async throws -> [TimelineSection] {
         try await withOpenSession(cause: .timelineFull) { bridge in
@@ -731,9 +738,41 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             await beforeTimelineLoadFinishForTesting?(generation)
         #endif
         guard timelineLoadTask?.generation == generation else { return }
-        timelineLoadTask = nil
+        endTimelineLoad()
         timelineProvisionalSnapshot = nil
         timelineProvisionalInventory = nil
+    }
+
+    /// Ends the load, whatever its result, and saves what detail reads resolved meanwhile.
+    private func endTimelineLoad() {
+        timelineLoadTask = nil
+        saveResolvedPhotoDetails()
+    }
+
+    func photoDetailsResolved(for uid: PhotoUID, order: TimelineOrderMetadata?, mimeType: String?) {
+        // A second read of the photo during one load may lack what the first one had.
+        let earlier = resolvedPhotoDetails[uid]
+        resolvedPhotoDetails[uid] = (order ?? earlier?.order, mimeType ?? earlier?.mimeType)
+        if timelineLoadTask == nil { saveResolvedPhotoDetails() }
+    }
+
+    /// Each store saves the details and its raised revision together. An exit of the app before this saves neither, and
+    /// the media-type reconciliation reads these photos again.
+    private func saveResolvedPhotoDetails() {
+        let details = resolvedPhotoDetails
+        guard !details.isEmpty else { return }
+        resolvedPhotoDetails = [:]
+        let mimeTypes = details.compactMapValues { $0.mimeType }
+        if let timelineOrderStore,
+            !timelineOrderStore.recordResolvedMetadata(
+                details.compactMapValues { $0.order }, classifiedUIDs: Set(mimeTypes.keys))
+        {
+            timelineOrderStore.rebuildUnlessBusy()
+            DebugLog.log("timeline: could not persist order resolved by viewer")
+        }
+        if timelineStore?.recordMediaTypeEvidence(mimeTypes).succeeded == false {
+            DebugLog.log("timeline: could not persist media type resolved by viewer")
+        }
     }
 
     /// Publishes the accumulated inventory of the running listing, but only when an observer of this
@@ -820,12 +859,17 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             if historyEventProbe.scopeAccessLost { throw DriveEventScopeAccessLostError() }
             var continuityRecoveryRequired = historyEventProbe.requiresAuthoritativeRefresh || needsContinuityProof
             if continuityRecoveryRequired { supportSource = .continuity }
-            let startEventProbe: SDKEventCursorResult
+            let startEventToken: String
             if continuityRecoveryRequired {
                 try requireContinuityRecovery()
+            }
+            if continuityRecoveryRequired, let windowCursor = continuityRecovery.state?.cursor {
+                // Every pass of a window proves the same range, so it keeps the cursor of the first pass.
+                startEventToken = windowCursor
+            } else if continuityRecoveryRequired {
                 // A continuity event is not a committable cursor. Seed a fresh current cursor, then prove a
                 // complete server listing against it over the bounded quiet window below.
-                startEventProbe = try await volumeEventProbe(
+                let startEventProbe = try await volumeEventProbe(
                     volumeID: root.volumeID,
                     cursor: nil,
                     priority: .userInitiated
@@ -834,10 +878,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     continuityRecovery.reset()
                     throw TimelineContinuityRecoveryPendingError()
                 }
+                startEventToken = try eventCursor(from: startEventProbe)
             } else {
-                startEventProbe = historyEventProbe
+                startEventToken = try eventCursor(from: historyEventProbe)
             }
-            let startEventToken = try eventCursor(from: startEventProbe)
             try checkTimelineLoad(generation: generation)
             DebugLog.log("timeline: photos root \(root.volumeID.prefix(8))…/\(root.nodeID.prefix(8))… - enumerating")
             // Read before the evidence below, so a token built from them never claims newer evidence than the sections.
@@ -896,7 +940,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             var reconciliationItems: [PhotoItem]
             var burstMemberIDs: [String: [String]]
             var burstEntries: [PhotosListEntry]?
-            var authoritativeInventoryFingerprint: String?
+            // A recovery only: this listing and the events since the first listing of its window.
+            var continuityPass: (inventory: TimelineContinuityInventory, namedFiles: Set<String>?)?
             // Only while photos trashed here or removed by an event may still appear in a listing.
             var listingRead: LibraryListingRead?
             let listingReadAt = now()
@@ -963,10 +1008,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 var entries: [PhotosListEntry]
                 var pagedInventory: ProvisionalListingInventory?
                 if continuityRecoveryRequired {
-                    entries = try await continuityRecovery.fetchInventory(
-                        cursor: startEventToken,
-                        now: continuityNow()
-                    ) { [driveSession] in
+                    entries = try await continuityRecovery.fetchInventory(now: continuityNow()) { [driveSession] in
                         try await driveSession.fetchPhotosList(volumeID: root.volumeID)
                     }
                 } else {
@@ -997,17 +1039,28 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 }
                 // The listing can return a photo for a short time after it moved to the trash, for example the
                 // earlier upload that the backup just replaced. The newer events decide.
-                if let removed = remoteChanges?.removed, !removed.isEmpty {
+                let windowChanges =
+                    continuityRecoveryRequired
+                    ? try await remoteEventChanges(
+                        since: startEventToken, currentEventToken: nil, volumeID: root.volumeID) : nil
+                let removed = (remoteChanges?.removed ?? []).union(windowChanges?.removed ?? [])
+                if !removed.isEmpty {
                     entries.removeAll { removed.contains($0.linkID) }
                     // The inventory takes the filtered array, so the unfiltered listing is not held twice.
                     pagedInventory?.entries = entries
                 }
-                authoritativeInventoryFingerprint = TimelineContinuityInventoryFingerprint.make(entries: entries)
+                if continuityRecoveryRequired {
+                    continuityPass = (TimelineContinuityInventory(entries: entries), windowChanges?.namedFiles)
+                }
                 let representedNodeIDs = Set(entries.map(\.linkID)).union(
                     entries.flatMap { $0.relatedPhotos.map(\.linkID) }
                 )
+                // Files that came during a recovery. The next load reads their events again and waits for them, so they
+                // do not stop this one, but a listing without them proves no absence.
+                let unlistedInWindow = (windowChanges?.active ?? []).subtracting(representedNodeIDs)
+                if !unlistedInWindow.isEmpty { listingStartedAt = nil }
                 if let expectedRemoteNodeIDs = remoteChanges?.active {
-                    let missing = expectedRemoteNodeIDs.subtracting(representedNodeIDs)
+                    let missing = expectedRemoteNodeIDs.subtracting(representedNodeIDs).subtracting(unlistedInWindow)
                     if !missing.isEmpty {
                         let awaited = try await filesTheListingMustShow(missing)
                         guard awaited.isEmpty else {
@@ -1048,7 +1101,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 // No listing ran: the burst catalog of the last load stays valid for the same server cursor.
                 burstMemberIDs = [:]
                 burstEntries = nil
-                authoritativeInventoryFingerprint = nil
                 DebugLog.log(
                     "timeline: rebuilt \(reconciliationItems.count) items from the local store; no listing ✓")
 
@@ -1064,7 +1116,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 // related files of the changed photos are not known, so the next read of an edit original asks again.
                 burstMemberIDs = [:]
                 burstEntries = nil
-                authoritativeInventoryFingerprint = nil
                 DebugLog.log(
                     "timeline: updated the saved library from the volume events; \(reconciliationItems.count) items; "
                         + "no listing ✓")
@@ -1167,27 +1218,14 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             var continuityRecoveryQualified = false
             let endEventToken: String
             if continuityRecoveryRequired {
-                guard let authoritativeInventoryFingerprint else {
+                guard let continuityPass else {
                     continuityRecovery.reset()
                     throw TimelineContinuityRecoveryPendingError()
                 }
-                let qualification = try await continuityRecovery.qualify(
-                    startCursor: startEventToken,
-                    inventoryFingerprint: authoritativeInventoryFingerprint,
-                    now: continuityNow()
-                ) { [self] in
-                    let probe = try await volumeEventProbe(
-                        volumeID: root.volumeID,
-                        cursor: startEventToken,
-                        priority: .userInitiated
-                    )
-                    return TimelineContinuityPostInventoryProbe(
-                        cursor: try eventCursor(from: probe),
-                        requiresAuthoritativeRefresh: probe.requiresAuthoritativeRefresh
-                    )
-                }
-                endEventToken = qualification.endCursor
-                continuityRecoveryQualified = qualification.recoveryQualified
+                continuityRecoveryQualified = try continuityRecovery.qualify(
+                    startCursor: startEventToken, inventory: continuityPass.inventory,
+                    namedFiles: continuityPass.namedFiles, now: continuityNow())
+                endEventToken = startEventToken
             } else if source == .localStore {
                 // Nothing was listed, so no event can fall between a listing and a second probe.
                 endEventToken = startEventToken
@@ -1466,6 +1504,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// an authoritative timeline refresh; unchanged polls never enumerate or decrypt the library.
     func libraryChangeToken() async throws -> String {
         try await withOpenSession(cause: .timelineProbe) { bridge in
+            // A pending recovery lists the library whatever the feed answers, so an early probe has no use.
+            if bridge.needsContinuityProof {
+                try bridge.continuityRecovery.requireListingDue(now: bridge.continuityNow())
+            }
             let root = try await bridge.resolvePhotosRoot()
             let cursor = TimelineInventoryValidationTokenPolicy.remoteEventToken(
                 from: bridge.timelineStore?.validationToken()
@@ -1651,10 +1693,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// Returns the files that the events after the cached inventory token made active or removed. The Photos
     /// listing can lag the volume event feed: callers must not commit the new token until the active IDs are
     /// visible, and they drop the removed IDs from the listing. A server-requested full event refresh returns nil
-    /// because no usable event evidence remains to validate.
+    /// because no usable event evidence remains to validate. A nil `currentEventToken` reads whatever follows the cursor.
     func remoteEventChanges(
         since cachedEventToken: String?,
-        currentEventToken: String,
+        currentEventToken: String?,
         volumeID: String
     ) async throws -> TimelineRemoteEventChanges? {
         guard let cachedEventToken,
@@ -1673,7 +1715,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             try Task.checkCancellation()
             let page = try await driveSession.fetchVolumeEvents(volumeID: volumeID, since: eventID)
             guard page.isComplete, !page.requiresRefresh else { return nil }
-            guard visited.insert(page.eventID).inserted else { return nil }
+            // Without a newer cursor to reach, a last empty page may repeat the cursor that it was asked for.
+            let endsWhereItStarted =
+                currentEventToken == nil && page.eventID == eventID && page.events.isEmpty && !page.hasMore
+            guard visited.insert(page.eventID).inserted || endsWhereItStarted else { return nil }
             TimelineRemoteEventVisibilityPolicy.apply(
                 page.events,
                 photosShareID: photosShareID,
@@ -1691,7 +1736,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 }
             }
             eventID = page.eventID
-            if !page.hasMore { return changes }
+            if !page.hasMore {
+                changes.isWholeRange = true
+                return changes
+            }
         }
     }
 
@@ -3279,19 +3327,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         let read = try await SDKPhotoMetadataReader.read(
             for: uid, client: photosClient, sharing: presentationNodeReads, workMeasurements: workMeasurements)
         let metadata = read.metadata
-        if let timelineOrderStore,
-            !timelineOrderStore.recordResolvedMetadata(
-                for: uid, metadata: read.timelineOrder, isClassified: metadata.mimeType != nil)
-        {
-            timelineOrderStore.rebuildUnlessBusy()
-            DebugLog.log("timeline: could not persist order resolved by viewer")
-        }
-        if let mimeType = metadata.mimeType {
-            let result = timelineStore?.recordMediaTypeEvidence([uid: mimeType])
-            if result?.succeeded == false {
-                DebugLog.log("timeline: could not persist media type resolved by viewer")
-            }
-        }
+        photoDetailsResolved(for: uid, order: read.timelineOrder, mimeType: metadata.mimeType)
         if let duration = metadata.durationSeconds {
             let result = timelineStore?.updateDurations([uid: duration])
             if result?.succeeded == false {
@@ -3971,8 +4007,13 @@ extension DriveSDKBridge: ExactDuplicateRemote {
     /// Reads the node of each photo, so only the members of the groups that the screen ranks or merges cost a read.
     func nodeFacts(of uids: [PhotoUID]) async throws -> [PhotoUID: ExactDuplicateNodeFacts] {
         guard !uids.isEmpty else { return [:] }
-        return try await requestGovernor.causes.run(.duplicatesRead) {
-            try await makeAlbumCatalogBackend().nodeFacts(of: uids)
+        do {
+            return try await requestGovernor.causes.run(.duplicatesRead) {
+                try await makeAlbumCatalogBackend().nodeFacts(of: uids)
+            }
+        } catch {
+            // The duplicates code knows a lost connection only as a URL error.
+            throw ProtonFailureClassifier.relatedTransferSignal(error) ?? error
         }
     }
 }

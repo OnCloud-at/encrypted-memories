@@ -1150,9 +1150,11 @@ final class MobileLibraryModel {
     }
 
     /// Lifecycle-only platform seam. Detection cadence and failure backoff remain shared TimelineCore policy.
-    func setApplicationActive(_ active: Bool) {
+    func setApplicationActive(_ active: Bool, returnsFromBackground: Bool = false) {
         applicationIsActive = active
         if active, initialLibraryLoadSettled {
+            // The first check comes seconds after the restart, so it meets this request.
+            if returnsFromBackground { Task { [backend] in await backend?.personAwaitsLibrary() } }
             startLibraryChangeMonitorIfPossible()
         } else {
             Task { await libraryChangeMonitor.stop() }
@@ -1178,6 +1180,7 @@ final class MobileLibraryModel {
     func refreshAfterLocalUpload() {
         guard let work = uploadRefreshWork() else { return }
         Task { [weak self] in
+            await self?.backend?.personAwaitsLibrary()
             await self?.uploadRefreshCoordinator.request(refresh: work.refresh, observer: work.observer)
         }
     }

@@ -506,6 +506,11 @@ public final class TimelineViewModel {
         }
     }
 
+    /// Reloads the shown route after the connection returned. A person waits for it only while nothing is loaded.
+    public func reloadAfterConnectionReturned() async {
+        if case .loaded = state { await refreshLibraryInBackground() } else { await retry() }
+    }
+
     /// Loads a tag/album/trash filter, showing the `.loading` animation while it fetches (so a route switch never
     /// flashes a black/stale grid). A newer switch mid-flight wins (the `filter == f` guards).
     private func loadFiltered(_ f: PhotoFilter) async {
@@ -818,6 +823,7 @@ public final class TimelineViewModel {
     private func readWholeLibrary() async -> String? {
         let publishedBeforeLoad = wholeLibraryPublication
         do {
+            await repository.personAwaitsLibrary()
             let listing = try await repository.loadTimelineSnapshot()
             let projection = await normalizeOffMain(listing.sections, for: .all)
             guard publishedBeforeLoad == wholeLibraryPublication, !lowersConfirmedLibrary(listing) else { return nil }
@@ -1150,6 +1156,7 @@ public final class TimelineViewModel {
         thumbnailAccess: UUID?
     ) async {
         do {
+            await repository.personAwaitsLibrary()
             let refreshed: TimelineLoadSnapshot
             if hadInventoryBaseline {
                 refreshed = try await repository.loadTimelineSnapshot()
@@ -1382,6 +1389,7 @@ public final class TimelineViewModel {
             )
         }
         do {
+            if f == .all, situation == .awaitedByPerson { await repository.personAwaitsLibrary() }
             let loaded = try await freshSnapshot(for: f)
             let refresh = await prepareRefreshOffMain(
                 loaded.sections, for: f, shownItems: shownItems,

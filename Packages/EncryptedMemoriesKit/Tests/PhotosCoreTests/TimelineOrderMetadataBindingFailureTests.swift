@@ -163,8 +163,8 @@ final class TimelineOrderMetadataBindingFailureTests: XCTestCase {
         defer { fault.remove() }
         XCTAssertFalse(
             store.recordResolvedMetadata(
-                for: Self.long, metadata: TimelineOrderMetadata(exactCaptureTime: Date(timeIntervalSince1970: 501)),
-                isClassified: false),
+                [Self.long: TimelineOrderMetadata(exactCaptureTime: Date(timeIntervalSince1970: 501))],
+                classifiedUIDs: []),
             "A publication that matched no second published nothing")
         XCTAssertNil(fault.failedBeforeStepProblem)
     }
