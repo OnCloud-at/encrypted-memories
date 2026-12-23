@@ -26,9 +26,7 @@ public struct TimelineTemporalCoverImageCandidate: Sendable {
 /// display. Original bytes stay in RAM unless an existing encrypted offline-cache
 /// entry is already available.
 public actor TimelineTemporalCoverImageLoader {
-    private let media: any FullMediaProvider
-    private let previewCache: ThumbnailCache?
-    private let previewSessionLease: CacheWriterGeneration.SessionToken?
+    private let previewProvider: EncryptedOriginalProvider
     private let originalProvider: EncryptedOriginalProvider
 
     public init(
@@ -36,9 +34,7 @@ public actor TimelineTemporalCoverImageLoader {
         previewCache: ThumbnailCache? = nil,
         originalsCache: ThumbnailCache? = nil
     ) {
-        self.media = media
-        self.previewCache = previewCache
-        self.previewSessionLease = previewCache?.captureSessionLease()
+        self.previewProvider = EncryptedOriginalProvider(media: media, cache: previewCache, policy: .persisting)
         self.originalProvider = EncryptedOriginalProvider(
             media: media,
             cache: originalsCache,
@@ -51,11 +47,12 @@ public actor TimelineTemporalCoverImageLoader {
         targetPixelSize: TimelineTemporalPixelSize
     ) async -> TimelineTemporalCoverImageCandidate? {
         guard !item.isVideo, !Task.isCancelled,
-            let data = await previewData(for: item.uid),
+            let candidate = try? await previewProvider.preview(
+                for: item.uid, decode: { Self.candidate(from: $0, targetPixelSize: targetPixelSize) }),
             !Task.isCancelled
         else { return nil }
 
-        return Self.candidate(from: data, targetPixelSize: targetPixelSize)
+        return candidate
     }
 
     public func originalCandidate(
@@ -68,46 +65,6 @@ public actor TimelineTemporalCoverImageLoader {
         else { return nil }
 
         return Self.candidate(from: data, targetPixelSize: targetPixelSize)
-    }
-
-    private func previewData(for uid: PhotoUID) async -> Data? {
-        guard previewSessionIsCurrent() else { return nil }
-
-        if let previewCache {
-            let readGeneration = previewCache.captureWriterGeneration()
-            let cached = await Task.detached(priority: .userInitiated) { () -> Data? in
-                guard previewCache.isCurrentWriterGeneration(readGeneration) else { return nil }
-                return previewCache.diskData(for: uid)
-            }.value
-            if let cached,
-                previewSessionIsCurrent(),
-                previewCache.isCurrentWriterGeneration(readGeneration)
-            {
-                _ = previewCache.touch(uid, ifCurrent: readGeneration)
-                return cached
-            }
-        }
-
-        let writeGeneration = previewCache?.captureWriterGeneration()
-        guard let data = try? await media.preview(for: uid),
-            !Task.isCancelled,
-            previewSessionIsCurrent()
-        else { return nil }
-
-        if let previewCache, let writeGeneration {
-            _ = await Task.detached(priority: .utility) {
-                previewCache.storeToDisk(data, for: uid, ifCurrent: writeGeneration)
-            }.value
-            guard previewSessionIsCurrent(),
-                previewCache.isCurrentWriterGeneration(writeGeneration)
-            else { return nil }
-        }
-        return data
-    }
-
-    private func previewSessionIsCurrent() -> Bool {
-        guard let previewCache, let previewSessionLease else { return true }
-        return previewCache.isCurrentSessionLease(previewSessionLease)
     }
 
     private nonisolated static func candidate(

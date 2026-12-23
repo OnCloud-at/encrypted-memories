@@ -31,9 +31,6 @@ final class DriveCrypto: @unchecked Sendable {
     /// a signature email (album create / add-to-album). One entry per active key, address order
     /// preserved (Proton lists the primary address first).
     let signers: [DriveCryptoSigner]
-    /// Serializes block decryption - AVFoundation can issue concurrent range requests, and a single
-    /// gopenpgp session key isn't guaranteed safe to decrypt with from multiple threads at once.
-    private let blockLock = NSLock()
     let buildParentRing: (DriveCrypto, UnlockableKey) throws -> CryptoKeyRing
     let clearParentRing: (CryptoKeyRing) -> Void
 
@@ -158,9 +155,8 @@ final class DriveCrypto: @unchecked Sendable {
 
     /// Decrypts one block (an independent OpenPGP data packet) with the content session key.
     /// No signature/manifest verification - streaming never downloads all blocks, matching web.
+    /// Decrypting only reads the session key, so different blocks can decrypt at the same time.
     func decryptBlock(_ dataPacket: Data, sessionKey: CryptoSessionKey) throws -> Data {
-        blockLock.lock()
-        defer { blockLock.unlock() }
-        return try sessionKey.decrypt(dataPacket).data ?? Data()
+        try sessionKey.decrypt(dataPacket).data ?? Data()
     }
 }

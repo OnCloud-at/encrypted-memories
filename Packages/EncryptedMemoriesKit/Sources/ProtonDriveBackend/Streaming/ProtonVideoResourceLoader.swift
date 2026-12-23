@@ -20,10 +20,10 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
     /// Stable owner lease for this loader lifetime. A later lookup after clear cannot authorize an old loader.
     private let ownerGeneration: CacheWriterGeneration.Token
     private let publicationOwner = VideoCacheWriteOwner()
-    private let decryptedCache = NSCache<NSNumber, NSData>()
+    let decryptedBlocks = RecentDecryptedBlocks()
 
     // In-flight serving tasks, keyed by the loading request, so a seek can cancel obsolete prefetch.
-    private let lock = NSLock()
+    let lock = NSLock()
     private var isClosed = false
     private struct RequestTask {
         let id: UUID
@@ -34,11 +34,11 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
     /// Test seam for the `VideoStream` diagnostics. Production passes no sink; the shared
     /// singleton then receives every event exactly as before.
     private let diagnostics: (@Sendable (String, [String: String]) -> Void)?
-    private struct PrefetchTask {
+    struct PrefetchTask {
         let id: UUID
         let task: Task<Void, Never>
     }
-    private var prefetchTasks: [Int: PrefetchTask] = [:]
+    private(set) var prefetchTasks: [Int: PrefetchTask] = [:]
     private struct EncryptedFetch {
         let id: UUID
         let task: Task<(Data, Bool), Error>
@@ -47,23 +47,18 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         let startedAsPrefetch: Bool
     }
     private var encryptedFetches: [Int: EncryptedFetch] = [:]
-    /// How many ~4 MB blocks to warm ahead of the bytes AVFoundation just consumed. Deep enough that the
-    /// network-fetch+decrypt read-ahead stays in front of playback (the shallow 4-block window micro-stalled
-    /// higher-bitrate video). Paired with a roomier `decryptedCache` so warmed blocks survive until requested.
-    /// Blocks warmed as decrypted data ahead of the served bytes. This is the hot window; it stays small
-    /// because each entry holds about 4 MB of cleartext in memory.
-    private let forwardPrefetchBlockCount = 8
+    /// The block at the served position and the next one stay decrypted. AVFoundation reads several places of a
+    /// high-bitrate file in turn, and each place gets this window. The deep window below covers the network.
+    private let forwardPrefetchBlockCount = 2
+    /// Blocks that stay decrypted ahead while the disk takes no blocks. Then memory alone carries the read-ahead.
+    private static let memoryPrefetchBlockCount = 8
     /// Blocks warmed beyond the hot window as encrypted bytes on disk. Deep enough for a high-bitrate clip
     /// to survive a slow stretch, cheap in memory because nothing is decrypted before it is needed.
     /// Sized from the clip's own bitrate once the player reports its duration.
     private var deepPrefetchBlockCount = 8
     /// Bound for a very high bitrate, so one clip cannot queue unbounded fetches.
     private static let deepPrefetchBlockLimit = 48
-    /// Blocks warmed at open time, before AVFoundation asks for anything. The player decides on its own
-    /// when playback can start without stalling (`automaticallyWaitsToMinimizeStalling`), and that decision
-    /// is only as good as the bytes we can already serve: without this warm-up the first block is fetched
-    /// and decrypted while the player is already waiting for it.
-    private let openingPrefetchBlockCount = 6
+    var parallelLoads = VideoParallelLoads()
     /// Clear offset the forward read-ahead window was last scheduled from. Lets a repeated request for
     /// the same position skip re-scanning the block map; a seek (any other offset) still re-schedules.
     private var lastForwardPrefetchOffset = -1
@@ -86,8 +81,6 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         self.diagnostics = diagnostics
         self.ownerGeneration = cache.captureOwnerGeneration()
         super.init()
-        // Keep the read-ahead window and recent blocks. At about 4 MB per block, the transient limit is 80 MB.
-        decryptedCache.countLimit = 20
     }
 
     /// Sizes the deep read-ahead from the clip's average bitrate. A 4K clip needs several times the bytes of
@@ -97,6 +90,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
     /// the player alone decides when it starts. A fast connection with a small clip therefore waits no longer
     /// than before; it simply has the whole file on disk sooner.
     func useReadAhead(forPlaybackDuration seconds: Double) {
+        lock.withLock { parallelLoads.canGrow = true }
         guard
             let bounded = VideoReadAheadWindow.blockCount(
                 totalSize: prepared.totalSize,
@@ -128,16 +122,9 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
     /// at the end makes AVFoundation read the tail first; serving that from a warm block removes one
     /// network round trip from every open.
     func primePlaybackStart() {
-        let head = prepared.blockMap
-            .forwardBlocks(afterClearOffset: -1, count: openingPrefetchBlockCount)
-            .compactMap { prepared.block(at: $0.index) }
-        // The first block and the tail gate the open, so they must not wait behind other prefetch work.
-        for (position, block) in head.enumerated() {
-            schedulePrefetch(
-                block, reason: "open", priority: position == 0 ? .userInitiated : .foregroundPrefetch)
-        }
-        if let tail = prepared.blocks.last, !head.contains(where: { $0.index == tail.index }) {
-            schedulePrefetch(tail, reason: "open-tail", priority: .userInitiated)
+        // Both blocks gate the open, so nothing else shares the connection with them.
+        for block in [prepared.blocks.first, prepared.blocks.last].compactMap({ $0 }) {
+            schedulePrefetch(block, reason: "open", priority: .userInitiated)
         }
     }
 
@@ -153,7 +140,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
             tasks.removeAll()
             prefetchTasks.removeAll()
             encryptedFetches.removeAll()
-            decryptedCache.removeAllObjects()
+            decryptedBlocks.close()
             return (requests, prefetches, fetches)
         }
         active.0.forEach {
@@ -188,6 +175,11 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
             info.contentType = prepared.contentTypeUTI
             info.isByteRangeAccessSupported = true
             info.contentLength = Int64(prepared.totalSize)
+            // Without this, AVFoundation reads far ahead into a memory buffer of its own. A clip of a high rate overflows
+            // it, so the player reads the same bytes again and can stall although every block is on disk.
+            info.isEntireLengthAvailableOnDemand = prepared.blocks.allSatisfy {
+                cache.contains(prepared.revision, block: $0.index)
+            }
         }
         guard let dataRequest = loadingRequest.dataRequest else {
             loadingRequest.finishLoading()
@@ -261,6 +253,9 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
             : Int(dataRequest.requestedOffset) + dataRequest.requestedLength - offset
         let slices = prepared.blockMap.slices(offset: offset, length: max(0, length))
 
+        // After a jump the read-ahead goes on from here while the first block still loads, not from the old place.
+        lock.withLock { lastForwardPrefetchOffset = offset }
+
         var served = 0
         var cacheHits = 0
         var cacheMisses = 0
@@ -286,9 +281,6 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
             // Per block, not per request: one open-ended request can span the whole file, and the
             // read-ahead must keep moving while it is served.
             scheduleForwardPrefetch(afterClearOffset: offset + served, reason: "blockServed")
-        }
-        if served == 0 {
-            scheduleForwardPrefetch(afterClearOffset: offset, reason: "requestServed")
         }
 
         emitDiagnostics(
@@ -320,22 +312,18 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         _ block: VideoBlock, priority: ProtonRequestPriority
     ) async throws -> (Data, hit: Bool) {
         try checkOpen()
-        let key = NSNumber(value: block.index)
-        if let cached = decryptedCache.object(forKey: key) { return (cached as Data, true) }
+        if let recent = try await decryptedBlocks.recent(block.index) {
+            try checkOpen()
+            return (recent, true)
+        }
         guard block.clearSize > 0 else { return (Data(), false) }
         let (encrypted, hit) = try await sharedEncryptedBlock(block, priority: priority)
-        // One synchronous block decrypt owns publication. Concurrent range requests reuse its result.
-        return try lock.withLock {
-            guard !isClosed, !Task.isCancelled else { throw CancellationError() }
-            if let cached = decryptedCache.object(forKey: key) { return (cached as Data, true) }
-            let clear = try crypto.decryptBlock(encrypted, sessionKey: prepared.sessionKey)
-            guard clear.count >= block.clearSize else {
-                throw StreamingError.decryptedBlockLengthMismatch(
-                    blockIndex: block.index, expected: block.clearSize, actual: clear.count)
-            }
-            decryptedCache.setObject(clear as NSData, forKey: key)
-            return (clear, hit)
+        try checkOpen()
+        let clear = try await decryptedBlocks.block(block.index) { [crypto, prepared, cache] in
+            try prepared.decrypt(encrypted, of: block, crypto: crypto, readFrom: hit ? cache : nil)
         }
+        try checkOpen()
+        return (clear, hit)
     }
 
     private func sharedEncryptedBlock(
@@ -385,17 +373,21 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         _ block: VideoBlock, priority: ProtonRequestPriority,
         priorityHandle: ProtonRequestGovernor.PriorityHandle
     ) async throws -> (Data, Bool) {
-        let lookup = await cache.lookupAsync(uid: prepared.uid, block: block.index)
+        let result = try await cache.encryptedBlock(
+            prepared.revision, block: block.index, ownerGeneration: ownerGeneration,
+            publicationOwner: publicationOwner
+        ) {
+            try checkOpen()
+            let (start, together) = (ContinuousClock.now, lock.withLock { parallelLoads.count })
+            let encrypted = try await source.encryptedBlockData(
+                block, priority: priority, priorityHandle: priorityHandle)
+            let seconds = (ContinuousClock.now - start) / .seconds(1)
+            lock.withLock { parallelLoads.loaded(bytes: encrypted.count, seconds: seconds, together: together) }
+            try checkOpen()
+            return encrypted
+        }
         try checkOpen()
-        if let disk = lookup.encrypted { return (disk, true) }
-        let encrypted = try await source.encryptedBlockData(
-            block, priority: priority, priorityHandle: priorityHandle)
-        try checkOpen()
-        _ = await cache.storeAsync(
-            uid: prepared.uid, block: block.index, encrypted: encrypted, ticket: lookup.ticket,
-            ownerGeneration: ownerGeneration, publicationOwner: publicationOwner)
-        try checkOpen()
-        return (encrypted, false)
+        return result
     }
 
     /// Starts warming the blocks immediately after the bytes AVFoundation just consumed. This matters
@@ -405,46 +397,68 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
     /// Driven from a single point (after each served block) since served bytes reflect actual progress. The
     /// read-ahead set is found with a binary search instead of a linear filter over every block, and a
     /// repeat at the same `clearOffset` is skipped wholesale (a seek changes the offset and re-schedules).
-    private func scheduleForwardPrefetch(afterClearOffset clearOffset: Int, reason: String) {
-        let advanced = lock.withLock { () -> Bool in
-            guard !isClosed, clearOffset != lastForwardPrefetchOffset else { return false }
+    /// Returns the blocks whose loading or decryption it started.
+    ///
+    /// A nil `clearOffset` goes on from the last position. That happens when a load succeeds and leaves room for the next.
+    @discardableResult
+    func scheduleForwardPrefetch(afterClearOffset clearOffset: Int?, reason: String) -> [Int] {
+        let start = lock.withLock { () -> Int? in
+            guard !isClosed else { return nil }
+            guard let clearOffset else { return lastForwardPrefetchOffset < 0 ? nil : lastForwardPrefetchOffset }
+            guard clearOffset != lastForwardPrefetchOffset else { return nil }
             lastForwardPrefetchOffset = clearOffset
-            return true
+            return clearOffset
         }
-        guard advanced else {
+        guard let clearOffset = start else {
             PhotoDiagnostics.shared.increment("perf.videoPrefetchDeduped")
             emitDiagnostics(
                 [
                     "strategy": "prefetch", "reason": reason,
                     "scheduled": "false", "deduped": "true",
                 ], throttleSeconds: 0.5)
-            return
+            return []
         }
-        let deepCount = lock.withLock { deepPrefetchBlockCount }
+        let position = prepared.blockMap.forwardBlocks(afterClearOffset: clearOffset, count: 1).first
+        // Scrubbing reads a few bytes at each stop. The deep window starts only where reading goes on into a second
+        // block, or the windows of all the stops share the line with the block that the player waits for.
+        let isReadingOn =
+            position.flatMap { prepared.block(at: $0.index - 1) }.map { decryptedBlocks.contains($0.index) } ?? true
+        let storesBlocks = cache.storesBlocks
+        let decryptedCount =
+            isReadingOn && !storesBlocks
+            ? min(Self.memoryPrefetchBlockCount, decryptedBlocks.capacity / 2) : forwardPrefetchBlockCount
         let window = prepared.blockMap
-            .forwardBlocks(afterClearOffset: clearOffset, count: max(forwardPrefetchBlockCount, deepCount))
+            .forwardBlocks(
+                afterClearOffset: clearOffset,
+                count: isReadingOn && storesBlocks ? lock.withLock { deepPrefetchBlockCount } : decryptedCount
+            )
             .compactMap { prepared.block(at: $0.index) }
-        guard !window.isEmpty else { return }
+        var started: [Int] = []
         for (position, block) in window.enumerated() {
-            if position < forwardPrefetchBlockCount {
-                schedulePrefetch(block, reason: reason)
-            } else {
-                // Beyond the hot window keep the bytes encrypted on disk. Decrypting them early would cost
-                // about 4 MB of memory per block for content the player may never reach.
-                scheduleEncryptedWarm(block, reason: reason)
-            }
+            let isReady = decryptedBlocks.contains(block.index) || cache.contains(prepared.revision, block: block.index)
+            guard isReady || lock.withLock({ prefetchTasks.count < parallelLoads.count }) else { break }
+            // Beyond the hot window keep the bytes encrypted on disk. Decrypting them early would cost
+            // about 4 MB of memory per block for content the player may never reach.
+            let isStarted =
+                position < decryptedCount
+                ? schedulePrefetch(block, reason: reason) : scheduleEncryptedWarm(block, reason: reason)
+            if isStarted { started.append(block.index) }
         }
+        return started
     }
 
-    /// Fetches one block's encrypted bytes into the disk cache without decrypting them.
-    private func scheduleEncryptedWarm(_ block: VideoBlock, reason: String) {
-        let key = NSNumber(value: block.index)
-        guard decryptedCache.object(forKey: key) == nil else { return }
+    /// Fetches one block's encrypted bytes into the disk cache without decrypting them. A block that is there already
+    /// needs no work: reading it would only delay the blocks that the player waits for.
+    private func scheduleEncryptedWarm(_ block: VideoBlock, reason: String) -> Bool {
+        guard !decryptedBlocks.contains(block.index),
+            !cache.contains(prepared.revision, block: block.index)
+        else { return false }
         let scheduled = startPrefetchTask(for: block) { loader in
             do {
                 try await loader.admitted { [loader] in
                     _ = try await loader.sharedEncryptedBlock(block, priority: .foregroundPrefetch)
                 }
+                return loader.cache.contains(loader.prepared.revision, block: block.index)
             } catch is CancellationError {
             } catch {
                 loader.emitDiagnostics(
@@ -454,40 +468,46 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
                         "error": String(describing: type(of: error)),
                     ], throttleSeconds: 0.5)
             }
+            return false
         }
         if scheduled { PhotoDiagnostics.shared.increment("perf.videoDeepWarmScheduled") }
+        return scheduled
     }
 
     /// Registers one background task for `block` unless the loader is closed or already works on that block, and
     /// removes the registration when `work` ends. Returns whether the task started.
+    ///
+    /// `work` returns whether the block is ready now. Only then the read-ahead goes on by itself. Otherwise it would
+    /// load the same block again without end, so it waits for the next block that the player reads.
     private func startPrefetchTask(
-        for block: VideoBlock, work: @escaping @Sendable (ProtonVideoResourceLoader) async -> Void
+        for block: VideoBlock, work: @escaping @Sendable (ProtonVideoResourceLoader) async -> Bool
     ) -> Bool {
         lock.withLock { () -> Bool in
             guard !isClosed, prefetchTasks[block.index] == nil else { return false }
             let taskID = UUID()
             let task = Task { [weak self] in
                 guard let self else { return }
-                await work(self)
+                let isReady = await work(self)
                 self.lock.withLock {
                     guard self.prefetchTasks[block.index]?.id == taskID else { return }
                     self.prefetchTasks.removeValue(forKey: block.index)
                 }
+                if isReady { self.scheduleForwardPrefetch(afterClearOffset: nil, reason: "blockLoaded") }
             }
             prefetchTasks[block.index] = PrefetchTask(id: taskID, task: task)
             return true
         }
     }
 
+    @discardableResult
     private func schedulePrefetch(
         _ block: VideoBlock,
         reason: String,
         priority: ProtonRequestPriority = .foregroundPrefetch
-    ) {
-        let key = NSNumber(value: block.index)
-        guard decryptedCache.object(forKey: key) == nil else {
+    ) -> Bool {
+        guard !decryptedBlocks.contains(block.index) else {
             PhotoDiagnostics.shared.increment("perf.videoPrefetchDeduped")
-            return
+            return false
         }
 
         let scheduled = startPrefetchTask(for: block) { loader in
@@ -502,6 +522,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
                         "reason": reason,
                         "cacheHit": "\(hit)",
                     ], throttleSeconds: 0.5)
+                return true
             } catch is CancellationError {
             } catch {
                 loader.emitDiagnostics(
@@ -512,6 +533,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
                         "error": String(describing: type(of: error)),
                     ], throttleSeconds: 0.5)
             }
+            return false
         }
         if scheduled {
             PhotoDiagnostics.shared.increment("perf.videoPrefetchScheduled")
@@ -523,6 +545,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         } else {
             PhotoDiagnostics.shared.increment("perf.videoPrefetchDeduped")
         }
+        return scheduled
     }
 
     /// Sends one `VideoStream` event through the diagnostics seam. Production passes no sink,
@@ -533,6 +556,35 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         } else {
             PhotoDiagnostics.shared.emit("VideoStream", fields, throttleSeconds: throttleSeconds)
         }
+    }
+}
+
+/// How many blocks the read-ahead loads at the same time. The two blocks that opening needs load alone. After that the
+/// number doubles as long as this raises the total rate by a tenth, but at least four load together.
+struct VideoParallelLoads {
+    private(set) var count = 2
+    var canGrow = false
+    private var isSettled = false
+    private var bestRate = 0.0
+    private var roundRate = 0.0
+    private var roundLoads = 0
+
+    /// The fastest load of a round stands for all, so one transfer that hangs does not count. `together` is `count` at
+    /// the start of the load. A load that started with another number says nothing about this one.
+    mutating func loaded(bytes: Int, seconds: Double, together: Int) {
+        guard together == count else { return }
+        roundRate = max(roundRate, Double(count * bytes) / max(seconds, 0.001))
+        roundLoads += 1
+        guard canGrow, roundLoads >= count else { return }
+        if !isSettled {
+            let isFaster = roundRate > bestRate * 1.1
+            isSettled = !isFaster || count == 8
+            if isFaster { bestRate = roundRate }
+            count = isFaster ? min(count * 2, 8) : 4
+        } else if !(bestRate / 2...bestRate * 2).contains(roundRate) {
+            self = VideoParallelLoads(canGrow: true)  // the connection changed, so measure again
+        }
+        (roundRate, roundLoads) = (0, 0)
     }
 }
 

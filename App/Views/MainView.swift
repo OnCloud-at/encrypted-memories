@@ -47,7 +47,8 @@ struct MainView: View {
     /// The viewer opened from somewhere other than a grid tile, for example an On This Day card: it opens and
     /// closes without a zoom from or into a grid cell.
     @State private var viewerHasNoGridSource = false
-    @State private var level: Int = 3  // 0 is largest; 5 is the densest overview.
+    /// 0 is largest; 5 is the densest overview.
+    @State private var level = TimelineGridLevelPreference.level(for: TimelineGridProfiles.productionDefaultProfile)
     @State private var temporalMode: TimelineTemporalMode = .allPhotos
     /// Library filters of the Mediathek, shared with iPhone and iPad through `LibraryRefinementMenuContent`.
     @State private var refinement: TimelineRefinement = .all
@@ -1270,7 +1271,6 @@ struct MainView: View {
             previewCache: offline.previewCache,
             originalsCache: offline.originalsCache,
             cacheOriginals: offline.offlineEnabled,
-            originalsCapBytes: offline.originalsCapBytes,
             allowsVisibleDuplicateThumbnails: allowsVisibleDuplicateThumbnails,
             editedOriginalProvider: backend as? any EditedPhotoOriginalProviding,
             editedPhotoReverter: facade.editedPhotoReverter,

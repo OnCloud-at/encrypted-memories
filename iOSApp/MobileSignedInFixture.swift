@@ -491,11 +491,12 @@ import os
             backend: any PhotosBackend,
             sections: [TimelineSection],
             thumbnailFeed: UIKitThumbnailFeed,
-            thumbnailCache: ThumbnailCache
+            thumbnailCache: ThumbnailCache,
+            previewCache: ThumbnailCache? = nil
         ) {
             model.installIsolatedLibrary(
                 session: session, store: runtime.sessionModel.sessionStore, backend: backend, sections: sections,
-                thumbnailFeed: thumbnailFeed, thumbnailCache: thumbnailCache)
+                thumbnailFeed: thumbnailFeed, thumbnailCache: thumbnailCache, previewCache: previewCache)
         }
 
         /// Clears fixture state through the session observer without requesting another persistent-data purge.

@@ -5,28 +5,23 @@ import XCTest
 
 @testable import EncryptedMemoriesMobile
 
-/// The viewer arrangement keeps today's layout while the display is whole: the lower part spans the bottom of the
-/// safe area, the media ends where it starts, without the lower part the media fills the area, and the whole display
-/// never counts as the folded layout. iOS 27.1 lays both parts out with an overlay arrangement view, earlier systems
-/// with a bottom safe-area inset; on each system the same expectations hold.
+/// While the display is whole, the lower part lies over the bottom of the media and never shortens it, and the whole
+/// display never counts as the folded layout. iOS 27.1 lays both parts out with an overlay arrangement view, earlier
+/// systems with a plain overlay; on each system the same expectations hold.
 final class MobileViewerArrangementTests: XCTestCase {
-    @MainActor func testTheLowerPartShortensTheMediaWhileTheDisplayIsWhole() async throws {
-        let shown = try await layout(showsLowerPart: true)
+    @MainActor func testTheLowerPartLiesOverTheMediaWhileTheDisplayIsWhole() async throws {
+        let shown = try await layout()
         let safe = shown.window.inset(by: shown.safeArea)
         XCTAssertEqual(shown.lowerPart.minX, safe.minX, accuracy: 1)
         XCTAssertEqual(shown.lowerPart.width, safe.width, accuracy: 1)
         XCTAssertEqual(shown.lowerPart.maxY, safe.maxY, accuracy: 1, "The lower part sits on the safe-area bottom")
-        XCTAssertEqual(shown.media.maxY, shown.lowerPart.minY, accuracy: 1, "The media ends above the lower part")
+        XCTAssertEqual(shown.media.maxY, safe.maxY, accuracy: 1, "The lower part never shortens the media")
         XCTAssertFalse(shown.isSideBySide, "The whole display is not the folded layout")
-
-        let hidden = try await layout(showsLowerPart: false)
-        XCTAssertEqual(hidden.media.maxY, safe.maxY, accuracy: 1, "Without the lower part the media fills the area")
-        XCTAssertFalse(hidden.isSideBySide, "The whole display is not the folded layout")
     }
 
-    @MainActor private func layout(
-        showsLowerPart: Bool
-    ) async throws -> (window: CGRect, safeArea: UIEdgeInsets, media: CGRect, lowerPart: CGRect, isSideBySide: Bool) {
+    @MainActor private func layout() async throws -> (
+        window: CGRect, safeArea: UIEdgeInsets, media: CGRect, lowerPart: CGRect, isSideBySide: Bool
+    ) {
         let scene = try XCTUnwrap(UIApplication.shared.foregroundWindowScene)
         let frames = ArrangementFrames()
         let height = ViewerChromeLayoutProfile.regular.stackedLowerPartHeight
@@ -34,8 +29,6 @@ final class MobileViewerArrangementTests: XCTestCase {
         let window = hosted.window
         window.rootViewController = UIHostingController(
             rootView: MobileViewerArrangement(
-                showsLowerPart: showsLowerPart,
-                stackedLowerPartHeight: height,
                 isSideBySide: Binding(get: { frames.isSideBySide }, set: { frames.isSideBySide = $0 })
             ) {
                 Color.red.onGeometryChange(for: CGRect.self) {
@@ -63,8 +56,7 @@ final class MobileViewerArrangementTests: XCTestCase {
                     window.layoutIfNeeded()
                     let current = (frames.media, frames.lowerPart)
                     defer { previous = current }
-                    let hasLowerPart = !showsLowerPart || !current.1.isNull
-                    return !current.0.isNull && hasLowerPart && current == previous
+                    return !current.0.isNull && !current.1.isNull && current == previous
                 }
             }, object: nil)
         // test-rule-exception: UIKit state without an injectable clock; hostedWaitLimit only ends a hung wait (#1723)

@@ -94,12 +94,12 @@ public final class PhotoViewerModel {
     private let hasKnownLocation: @MainActor (PhotoUID) -> Bool
     private let burstProvider: BurstGroupProvider?
     private let previewCache: ThumbnailCache?
+    private let previewProvider: EncryptedOriginalProvider
     /// Encrypted disk cache for full-resolution originals (offline library). Viewer page appearance does not read
     /// this whole-file representation; explicit unbounded fallback loads may write it when enabled.
     private let originalsCache: ThumbnailCache?
     /// Whether to persist newly-downloaded originals through the whole-file path of the Offline Library.
     private let cacheOriginals: Bool
-    private let originalsCapBytes: Int64?
     /// Stable leases for every cache owned by this viewer. They fail closed when account configuration changes.
     private let previewSessionLease: CacheWriterGeneration.SessionToken?
     private let originalsSessionLease: CacheWriterGeneration.SessionToken?
@@ -149,7 +149,7 @@ public final class PhotoViewerModel {
         hasKnownLocation: @escaping @MainActor (PhotoUID) -> Bool = { _ in false },
         burstProvider: BurstGroupProvider? = nil,
         previewCache: ThumbnailCache? = nil, originalsCache: ThumbnailCache? = nil,
-        cacheOriginals: Bool = false, originalsCapBytes: Int64? = nil,
+        cacheOriginals: Bool = false,
         allowsVisibleDuplicateThumbnails: Bool = false,
         editedOriginalProvider: (any EditedPhotoOriginalProviding)? = nil,
         editedPhotoReverter: (any EditedPhotoReverting)? = nil,
@@ -187,9 +187,9 @@ public final class PhotoViewerModel {
         self.onReverted = onReverted
         self.onRevertFailedAfterClose = onRevertFailedAfterClose
         self.previewCache = previewCache
+        self.previewProvider = EncryptedOriginalProvider(media: media, cache: previewCache, policy: .persisting)
         self.originalsCache = originalsCache
         self.cacheOriginals = cacheOriginals
-        self.originalsCapBytes = originalsCapBytes
         self.previewSessionLease = previewCache?.captureSessionLease()
         self.originalsSessionLease = originalsCache?.captureSessionLease()
         self.sessionCache = originalsCache ?? previewCache
@@ -469,12 +469,13 @@ public final class PhotoViewerModel {
         loadDisplayedItem(selected)
     }
 
-    /// In-memory cache of already-loaded full-resolution images (shared across viewer instances) so
+    /// In-memory cache of already-loaded full-resolution images and previews (shared across viewer instances) so
     /// reopening / re-navigating to a photo is instant and never re-shows the spinner.
     private static let fullImageCacheCountLimit = 8
     private static let fullImageCacheByteLimit = 512 * 1024 * 1024
     private final class CachedSharpImage: NSObject {
         let image: NSImage
+        /// The largest request that the image satisfies, or 0 for a preview.
         let pixelSize: Int
 
         init(image: NSImage, pixelSize: Int) {
@@ -574,12 +575,14 @@ public final class PhotoViewerModel {
     /// Recognizes text in the displayed still once the sharp image is shown. The view restarts it whenever the
     /// displayed image changes; a result for a photo that is no longer shown is dropped.
     public func refreshLiveText() async {
-        guard isSharp, player == nil, let image else {
+        guard isSharp, player == nil, let image,
+            let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        else {
             liveTextAnalysis = nil
             return
         }
         let uid = current.uid
-        let analysis = await ViewerLiveText.analyze(image)
+        let analysis = await ViewerLiveText.analysis(of: cgImage, shownBy: image)
         guard !Task.isCancelled, current.uid == uid, self.image === image else { return }
         liveTextAnalysis = analysis
         if analysis == nil { liveTextHighlighted = false }
@@ -629,17 +632,20 @@ public final class PhotoViewerModel {
         motion.prepare(for: item, streamer: streamer) { [weak self] in self?.isDisplaying(item) ?? false }
 
         // Instant: if we already have the sharp original cached, show it - no spinner, no network.
-        if let cached = Self.fullImageCache.object(forKey: item.uid.cacheKey) {
+        let cached = Self.fullImageCache.object(forKey: item.uid.cacheKey)
+        if let cached, cached.pixelSize > 0 {
             image = cached.image
             isSharp = true
             loadedSharpPixelSize = cached.pixelSize
             requestedSharpPixelSize = cached.pixelSize
             return
         }
-        // Otherwise show the thumbnail synchronously so rapid arrow navigation always shows something
-        // immediately), and defer the heavy load so flicking past photos doesn't fire a network
+        // Otherwise show the preview of an earlier visit or the thumbnail synchronously, so rapid arrow navigation
+        // always shows something, and defer the heavy load so flicking past photos doesn't fire a network
         // storm - only the photo you actually land on loads its preview/original.
-        if let visibleThumbnail {
+        if let cached {
+            image = cached.image
+        } else if let visibleThumbnail {
             image = visibleThumbnail.memoryImage(for: item.uid)
         } else {
             image = feed.memoryImage(for: item.uid)
@@ -663,11 +669,12 @@ public final class PhotoViewerModel {
                 if let thumb, !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() { self.image = thumb }
             }
             // Larger preview for a crisper interim image (disk-cached for offline browsing).
-            var hasDisplayPreview = false
-            if let preview = await self.loadPreviewImage(item.uid), !Task.isCancelled,
+            var hasDisplayPreview = cached != nil
+            if !hasDisplayPreview, let preview = await self.loadPreviewImage(item.uid), !Task.isCancelled,
                 self.isDisplaying(item), self.sessionIsCurrent()
             {
                 self.image = preview
+                Self.cacheFullImage(preview, pixelSize: 0, for: item.uid)
                 hasDisplayPreview = true
             }
             guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else { return }
@@ -690,42 +697,12 @@ public final class PhotoViewerModel {
         }
     }
 
-    /// Preview bytes, disk-cached: serves the offline `previews` derivative if present, else fetches
-    /// and persists it. Keeps the viewer browseable offline and avoids re-downloading previews.
+    /// The preview, from disk when it is there, so the viewer stays browseable offline.
     private func loadPreviewImage(_ uid: PhotoUID) async -> NSImage? {
-        guard sessionIsCurrent() else { return nil }
-        // Photos that are not in Proton yet open from Apple Photos and stay out of the Proton caches.
-        let previewCache = uid.isLocalPending ? nil : self.previewCache
-        let previewGeneration = previewCache?.captureWriterGeneration()
-        if let cache = previewCache {
-            guard let previewGeneration else { return nil }
-            let cached: NSImage? = await Task.detached(priority: .userInitiated) { () -> NSImage? in
-                guard cache.isCurrentWriterGeneration(previewGeneration) else { return nil }
-                return cache.diskData(for: uid).flatMap { Self.decodePreviewImage($0) }
-            }.value
-            guard sessionIsCurrent(), cache.isCurrentWriterGeneration(previewGeneration) else { return nil }
-            if let cached { return cached }
-        }
-        guard sessionIsCurrent() else { return nil }
-        guard let data = try? await media.preview(for: uid) else { return nil }
         guard sessionIsCurrent(),
-            previewGeneration.map({ previewCache?.isCurrentWriterGeneration($0) ?? false }) ?? true
-        else {
-            return nil
-        }
-        let preview = await Task.detached(priority: .userInitiated) {
-            Self.decodePreviewImage(data)
-        }.value
-        guard sessionIsCurrent(),
-            previewGeneration.map({ previewCache?.isCurrentWriterGeneration($0) ?? false }) ?? true
-        else {
-            return nil
-        }
-        if let previewCache, let previewGeneration {
-            Task.detached(priority: .utility) {
-                _ = previewCache.storeToDisk(data, for: uid, ifCurrent: previewGeneration)
-            }
-        }
+            let preview = try? await previewProvider.preview(for: uid, decode: { Self.decodePreviewImage($0) }),
+            sessionIsCurrent()
+        else { return nil }
         return preview
     }
 
@@ -873,7 +850,9 @@ public final class PhotoViewerModel {
             if let full {
                 image = full
                 isSharp = true
-                loadedSharpPixelSize = max(loadedSharpPixelSize, targetPixelSize)
+                loadedSharpPixelSize = max(
+                    loadedSharpPixelSize,
+                    ViewerImageLoadPolicy.satisfiedPixelSize(decoded: full.size, maxPixelSize: targetPixelSize))
                 requestedSharpPixelSize = loadedSharpPixelSize
                 originalLoadFailed = false
                 video.reset()
@@ -882,12 +861,11 @@ public final class PhotoViewerModel {
                 // bounded streaming and never allocates this whole plaintext value.
                 if let data, cacheOriginals, let oc = originalsCache, let originalWriterGeneration {
                     let uid = item.uid
-                    let cap = originalsCapBytes
                     Task.detached {
                         guard oc.storeToDisk(data, for: uid, ifCurrent: originalWriterGeneration) == .stored else {
                             return
                         }
-                        if let cap { _ = oc.enforceByteCap(cap, ifCurrent: originalWriterGeneration) }
+                        oc.enforceOriginalsLimit(ifCurrent: originalWriterGeneration)
                     }
                 }
             } else {

@@ -11,7 +11,7 @@ import UIKit
 /// and reports the selected item's full UID back to that owner.
 struct MobileViewerFilmstrip: UIViewRepresentable {
     let items: [PhotoItem]
-    let selectedUID: PhotoUID?
+    let selectedIndex: Int
     let feed: UIKitThumbnailFeed?
     let itemSide: CGFloat
     /// The route strip separates its photos; a series strip sets them edge to edge like the Photos app.
@@ -24,7 +24,7 @@ struct MobileViewerFilmstrip: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
-            items: items, selectedUID: selectedUID, feed: feed,
+            items: items, selectedIndex: selectedIndex, feed: feed,
             allowsVisibleDuplicateThumbnails: allowsVisibleDuplicateThumbnails, onSelect: onSelect)
     }
 
@@ -73,7 +73,7 @@ struct MobileViewerFilmstrip: UIViewRepresentable {
         context.coordinator.update(
             collectionView: collectionView,
             items: items,
-            selectedUID: selectedUID,
+            selectedIndex: selectedIndex,
             feed: feed,
             onSelect: onSelect
         )
@@ -87,7 +87,7 @@ struct MobileViewerFilmstrip: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
         private var items: [PhotoItem]
-        private var selectedUID: PhotoUID?
+        private var selectedIndex: Int
         private var feed: UIKitThumbnailFeed?
         private let allowsVisibleDuplicateThumbnails: Bool
         private var onSelect: (PhotoUID) -> Void
@@ -97,13 +97,13 @@ struct MobileViewerFilmstrip: UIViewRepresentable {
 
         init(
             items: [PhotoItem],
-            selectedUID: PhotoUID?,
+            selectedIndex: Int,
             feed: UIKitThumbnailFeed?,
             allowsVisibleDuplicateThumbnails: Bool,
             onSelect: @escaping (PhotoUID) -> Void
         ) {
             self.items = items
-            self.selectedUID = selectedUID
+            self.selectedIndex = selectedIndex
             self.feed = feed
             self.allowsVisibleDuplicateThumbnails = allowsVisibleDuplicateThumbnails
             self.onSelect = onSelect
@@ -118,29 +118,24 @@ struct MobileViewerFilmstrip: UIViewRepresentable {
         func update(
             collectionView: MobileViewerFilmstripCollectionView,
             items: [PhotoItem],
-            selectedUID: PhotoUID?,
+            selectedIndex: Int,
             feed: UIKitThumbnailFeed?,
             onSelect: @escaping (PhotoUID) -> Void
         ) {
-            let oldSelectedUID = self.selectedUID
-            let feedChanged = !sameFeed(feed, self.feed)
-            let update = BurstFilmstripUpdatePolicy.resolve(
-                previousItems: self.items.map(\.uid),
-                currentItems: items.map(\.uid),
-                previousSelectedUID: oldSelectedUID,
-                currentSelectedUID: selectedUID
-            )
+            let oldIndex = self.selectedIndex
+            // The viewer passes the same array until its collection changes, so this compares no photo.
+            let needsReload = self.items != items || self.feed !== feed
 
             self.items = items
-            self.selectedUID = selectedUID
+            self.selectedIndex = selectedIndex
             self.feed = feed
             self.onSelect = onSelect
 
-            if update.reloadData || feedChanged {
+            if needsReload {
                 collectionView.reloadData()
                 scheduleCentering(in: collectionView, animated: false)
-            } else if update.selectCurrent {
-                reloadSelectionCells(in: collectionView, oldUID: oldSelectedUID, newUID: selectedUID)
+            } else if oldIndex != selectedIndex {
+                reloadVisibleCells(at: [oldIndex, selectedIndex], in: collectionView)
                 scheduleCentering(in: collectionView, animated: true)
             }
         }
@@ -182,7 +177,7 @@ struct MobileViewerFilmstrip: UIViewRepresentable {
             let item = items[indexPath.item]
             filmstripCell.configure(
                 item: item,
-                selected: item.uid == selectedUID,
+                selected: indexPath.item == selectedIndex,
                 position: indexPath.item + 1,
                 total: items.count,
                 feed: feed,
@@ -208,29 +203,17 @@ struct MobileViewerFilmstrip: UIViewRepresentable {
 
         func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
             guard items.indices.contains(indexPath.item) else { return }
-            let item = items[indexPath.item]
-            guard item.uid != selectedUID else {
+            guard indexPath.item != selectedIndex else {
                 scheduleCentering(in: collectionView, animated: true)
                 return
             }
-            onSelect(item.uid)
+            onSelect(items[indexPath.item].uid)
         }
 
-        private func reloadSelectionCells(
-            in collectionView: UICollectionView,
-            oldUID: PhotoUID?,
-            newUID: PhotoUID?
-        ) {
-            var paths = Set<IndexPath>()
-            if let oldUID, let index = items.firstIndex(where: { $0.uid == oldUID }) {
-                paths.insert(IndexPath(item: index, section: 0))
-            }
-            if let newUID, let index = items.firstIndex(where: { $0.uid == newUID }) {
-                paths.insert(IndexPath(item: index, section: 0))
-            }
-            let validPaths = paths.filter { collectionView.indexPathsForVisibleItems.contains($0) }
-            guard !validPaths.isEmpty else { return }
-            collectionView.reloadItems(at: Array(validPaths))
+        private func reloadVisibleCells(at indexes: [Int], in collectionView: UICollectionView) {
+            let paths = collectionView.indexPathsForVisibleItems.filter { indexes.contains($0.item) }
+            guard !paths.isEmpty else { return }
+            collectionView.reloadItems(at: paths)
         }
 
         private func updateEdgeInsets(in collectionView: UICollectionView) {
@@ -244,7 +227,7 @@ struct MobileViewerFilmstrip: UIViewRepresentable {
         }
 
         private func scheduleCentering(in collectionView: UICollectionView, animated: Bool) {
-            guard selectedUID != nil, !items.isEmpty, !centerScheduled else { return }
+            guard items.indices.contains(selectedIndex), !centerScheduled else { return }
             centerScheduled = true
             DispatchQueue.main.async { [weak self, weak collectionView] in
                 guard let self, let collectionView else { return }
@@ -254,26 +237,12 @@ struct MobileViewerFilmstrip: UIViewRepresentable {
         }
 
         private func centerSelected(in collectionView: UICollectionView, animated: Bool) {
-            guard let selectedUID,
-                let index = items.firstIndex(where: { $0.uid == selectedUID }),
-                items.indices.contains(index)
-            else { return }
+            guard items.indices.contains(selectedIndex) else { return }
             updateEdgeInsets(in: collectionView)
             collectionView.layoutIfNeeded()
-            let indexPath = IndexPath(item: index, section: 0)
+            let indexPath = IndexPath(item: selectedIndex, section: 0)
             collectionView.selectItem(at: indexPath, animated: false, scrollPosition: [])
             collectionView.scrollToItem(at: indexPath, at: .centeredHorizontally, animated: animated)
-        }
-
-        private func sameFeed(_ lhs: UIKitThumbnailFeed?, _ rhs: UIKitThumbnailFeed?) -> Bool {
-            switch (lhs, rhs) {
-            case (nil, nil):
-                return true
-            case (let lhs?, let rhs?):
-                return ObjectIdentifier(lhs) == ObjectIdentifier(rhs)
-            default:
-                return false
-            }
         }
     }
 }

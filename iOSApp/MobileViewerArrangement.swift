@@ -4,17 +4,10 @@ import SwiftUI
 /// The viewer's media and its lower part (the filmstrip, and the details in the folded layout) in one arrangement.
 ///
 /// On iOS 27.1 an overlay `ArrangementView` holds them. While the display is whole it lays the lower part over the
-/// media, and the media ends above the lower part the way the filmstrip has always shortened it. When the system
-/// selects the folded layout of a partly open device, it puts the media on one part of the display and the lower part
-/// on the other: below the media in tabletop, beside it in book pose. The media keeps its one pager and player; only
-/// its frame changes. Earlier systems and SDKs keep the lower part as bottom safe-area content, which lays the media
-/// out the same way.
+/// media. When the system selects the folded layout of a partly open device, it puts the media on one part of the display
+/// and the lower part on the other: below the media in tabletop, beside it in book pose. The media keeps its one pager
+/// and player; only its frame changes. Earlier systems and SDKs lay the lower part over the media with a plain overlay.
 struct MobileViewerArrangement<Media: View, LowerPart: View, Notice: View>: View {
-    /// The chrome toggle hides the lower part; the media then fills its whole part in the same animation.
-    let showsLowerPart: Bool
-    /// The height of the lower part while it lies over the media. It comes from the layout profile, so the media
-    /// refits in the same pass when the chrome returns, the window turns or the viewer opens.
-    let stackedLowerPartHeight: CGFloat
     /// Whether the system put the two parts side by side, read from the z-index it gives each part.
     @Binding var isSideBySide: Bool
     @ViewBuilder let media: Media
@@ -41,10 +34,9 @@ struct MobileViewerArrangement<Media: View, LowerPart: View, Notice: View>: View
     }
 
     private var stacked: some View {
-        media.safeAreaInset(edge: .bottom, spacing: 0) {
-            if showsLowerPart { lowerPart }
-        }
-        .overlay { notice }
+        media
+            .overlay(alignment: .bottom) { lowerPart }
+            .overlay { notice }
     }
 
     #if canImport(SwiftUI, _version: 8.0.85)
@@ -57,9 +49,7 @@ struct MobileViewerArrangement<Media: View, LowerPart: View, Notice: View>: View
                 // layout, where its details scroll.
                 Color.clear
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .overlay(alignment: .bottom) {
-                        if showsLowerPart { lowerPart }
-                    }
+                    .overlay(alignment: .bottom) { lowerPart }
                     .overlay { notice }
                     .background {
                         ArrangementZIndexReader { value, isChange in
@@ -69,7 +59,6 @@ struct MobileViewerArrangement<Media: View, LowerPart: View, Notice: View>: View
                     }
             } secondary: {
                 media
-                    .safeAreaPadding(.bottom, showsLowerPart && !isSideBySide ? stackedLowerPartHeight : 0)
                     .background {
                         ArrangementZIndexReader { value, isChange in
                             mediaZIndex = value
@@ -113,11 +102,10 @@ struct MobileViewerArrangement<Media: View, LowerPart: View, Notice: View>: View
 extension View {
     /// Lays this view out as the viewer's media with `lowerPart` in one `MobileViewerArrangement`.
     func viewerArrangement<LowerPart: View, Notice: View>(
-        showsLowerPart: Bool, stackedLowerPartHeight: CGFloat, isSideBySide: Binding<Bool>,
+        isSideBySide: Binding<Bool>,
         @ViewBuilder lowerPart: () -> LowerPart, @ViewBuilder notice: () -> Notice
     ) -> some View {
         MobileViewerArrangement(
-            showsLowerPart: showsLowerPart, stackedLowerPartHeight: stackedLowerPartHeight,
             isSideBySide: isSideBySide, media: { self }, lowerPart: lowerPart, notice: notice)
     }
 }

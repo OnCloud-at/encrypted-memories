@@ -1,6 +1,6 @@
 import CoreGraphics
 
-/// Geometry of the mobile viewer's filmstrip rows below the media. The bars themselves are native; compact
+/// Geometry of the mobile viewer's filmstrip row over the bottom of the media. The bars themselves are native; compact
 /// landscape trades filmstrip height for the shorter window. The folded layout of a partly open device gives the
 /// lower part to a slightly taller filmstrip and the photo details.
 public struct ViewerChromeLayoutProfile: Equatable, Sendable {
@@ -21,7 +21,6 @@ public struct ViewerChromeLayoutProfile: Equatable, Sendable {
         public let albumChipMaxWidth: CGFloat
     }
 
-    public let controlSide: CGFloat
     public let filmstripHeight: CGFloat
     public let filmstripItemSide: CGFloat
     public let rowSpacing: CGFloat
@@ -32,11 +31,10 @@ public struct ViewerChromeLayoutProfile: Equatable, Sendable {
     public var showsDetails: Bool { details != nil }
 
     /// The height of the filmstrip row while it lies over the media: its top spacing, the strip and its bottom
-    /// padding. The media ends this far above the bottom of its area.
+    /// padding. The controls of a video stay this far above the bottom bar.
     public var stackedLowerPartHeight: CGFloat { rowSpacing + filmstripHeight + bottomPadding }
 
     public static let regular = ViewerChromeLayoutProfile(
-        controlSide: 52,
         filmstripHeight: 54,
         filmstripItemSide: 46,
         rowSpacing: 8,
@@ -45,7 +43,6 @@ public struct ViewerChromeLayoutProfile: Equatable, Sendable {
     )
 
     public static let compactLandscape = ViewerChromeLayoutProfile(
-        controlSide: 44,
         filmstripHeight: 46,
         filmstripItemSide: 46,
         rowSpacing: 6,
@@ -54,7 +51,6 @@ public struct ViewerChromeLayoutProfile: Equatable, Sendable {
     )
 
     public static let folded = ViewerChromeLayoutProfile(
-        controlSide: 52,
         filmstripHeight: 68,
         filmstripItemSide: 60,
         rowSpacing: 8,

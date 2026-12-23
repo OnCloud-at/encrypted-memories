@@ -479,9 +479,6 @@ private struct SupportSettingsTab: View {
 
 private struct LibrarySettingsTab: View {
     @State private var offline = OfflineLibraryManager.shared
-    @AppStorage(AppSettingsKey.offlineOriginalsCapUnlimited) private var capUnlimited = AppSettingsDefault
-        .offlineOriginalsCapUnlimited
-    @AppStorage(AppSettingsKey.offlineOriginalsCapGB) private var capGB = AppSettingsDefault.offlineOriginalsCapGB
     @State private var confirmDelete = false
     @State private var confirmDisableOffline = false
     @State private var deleting = false
@@ -502,33 +499,6 @@ private struct LibrarySettingsTab: View {
             } header: {
                 Text("settings.library_offline_section")
             }
-
-            Section {
-                Picker("settings.cache_limit_section", selection: $capUnlimited) {
-                    Text("settings.cache_limit_bounded").tag(false)
-                    Text("settings.cache_limit_unlimited").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .onChange(of: capUnlimited) { _, _ in applyCap() }
-
-                if !capUnlimited {
-                    HStack {
-                        Slider(value: $capGB, in: 1...50, step: 1) { editing in if !editing { applyCap() } }
-                        Text("\(Int(capGB)) GB")
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(width: 52, alignment: .trailing)
-                    }
-                }
-                Text("settings.cache_limit_help")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } header: {
-                Text("settings.cache_limit_section")
-            }
-            .disabled(!offline.offlineEnabled)
 
             Section {
                 HStack {
@@ -569,19 +539,13 @@ private struct LibrarySettingsTab: View {
         }
         .alert("alert.delete_offline_cache_title", isPresented: $confirmDelete) {
             Button(L10n.string("action.cancel"), role: .cancel) {}
-            Button("action.delete", role: .destructive) { Task { await delete() } }
+            Button("action.delete", role: .destructive) { delete() }
         } message: {
             Text("alert.delete_offline_cache_message \(L10n.fileSize(cacheSize))")
         }
         .alert("settings.disable_offline_title", isPresented: $confirmDisableOffline) {
             Button(L10n.string("action.cancel"), role: .cancel) {}
-            Button("settings.disable_offline_confirm", role: .destructive) {
-                offline.setOfflineEnabled(false)
-                Task {
-                    await offline.purgeOriginalsCache()
-                    await refreshSize()
-                }
-            }
+            Button("settings.disable_offline_confirm", role: .destructive) { disableOffline() }
         } message: {
             Text("settings.disable_offline_message \(L10n.fileSize(originalsSize))")
         }
@@ -595,17 +559,17 @@ private struct LibrarySettingsTab: View {
         if originalsSize > 0 {
             confirmDisableOffline = true
         } else {
-            offline.setOfflineEnabled(false)
-            Task {
-                await offline.purgeOriginalsCache()
-                await refreshSize()
-            }
+            disableOffline()
         }
     }
 
-    private func applyCap() {
-        offline.setOriginalsCap(unlimited: capUnlimited, gigabytes: capGB)
-        Task { await refreshSize() }
+    private func disableOffline() {
+        offline.setOfflineEnabled(false)
+        let removal = offline.purgeOriginalsCache()
+        Task {
+            await removal.value
+            await refreshSize()
+        }
     }
 
     private func refreshSize() async {
@@ -614,11 +578,14 @@ private struct LibrarySettingsTab: View {
         originalsSize = status.originalsCacheSizeBytes
     }
 
-    private func delete() async {
+    private func delete() {
         deleting = true
-        await OfflineLibraryManager.shared.deleteOfflineCache()
-        await refreshSize()
-        deleting = false
+        let removal = offline.deleteOfflineCache()
+        Task {
+            await removal.value
+            await refreshSize()
+            deleting = false
+        }
     }
 }
 

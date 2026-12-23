@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 
 @testable import TimelineCore
@@ -20,12 +21,22 @@ final class TimelineGridProfileResolverTests: XCTestCase {
         XCTAssertEqual(profile.id, "touchCompactTimeline")
     }
 
-    func testTouchPortraitTabletStartsAtThreeColumns() {
+    func testTouchPortraitTabletStartsAtThreeColumns() throws {
         let profile = resolver.profile(
             for: TimelineGridViewport(layoutWidth: 768, inputAffinity: .touch)
         )
         XCTAssertEqual(profile.id, "touchCompactTimeline")
         XCTAssertEqual(profile.metrics(level: profile.defaultLevel).nominalColumns, 3)
+
+        let suite = "TimelineGridProfileResolverTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        TimelineGridLevelPreference.save(3, profileID: profile.id, in: defaults)
+        XCTAssertEqual(TimelineGridLevelPreference.level(for: profile, in: defaults), 3)
+        TimelineGridLevelPreference.save(profile.levels.count, profileID: profile.id, in: defaults)
+        XCTAssertEqual(
+            TimelineGridLevelPreference.level(for: profile, in: defaults), profile.defaultLevel,
+            "a stored level outside the ladder falls back to the default")
     }
 
     func testTouchWideViewportResolvesTouchRegularProfile() {

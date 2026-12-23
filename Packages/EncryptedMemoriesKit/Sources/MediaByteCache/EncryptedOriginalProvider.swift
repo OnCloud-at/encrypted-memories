@@ -7,30 +7,26 @@ import PhotosCore
 /// reuses whatever the viewer already cached but must not itself grow the cache - mirroring macOS
 /// `MainView.fetchOriginal`, which only ever READS the offline cache).
 public struct OriginalsCachePolicy: Sendable, Equatable {
-    /// Whether a network download (cache miss) is sealed into the encrypted cache afterwards.
+    /// Whether a network download (cache miss) is sealed into the encrypted cache afterwards, which then keeps
+    /// the cache under the originals limit.
     public var storeOnMiss: Bool
-    /// LRU byte cap enforced right after a store (nil = don't enforce here; the owner may cap elsewhere).
-    public var capBytes: Int64?
 
-    public init(storeOnMiss: Bool, capBytes: Int64? = nil) {
+    public init(storeOnMiss: Bool) {
         self.storeOnMiss = storeOnMiss
-        self.capBytes = capBytes
     }
 
-    /// Viewer policy: seed the cache on first decrypt, then keep it under `capBytes`.
-    public static func persisting(capBytes: Int64?) -> OriginalsCachePolicy {
-        OriginalsCachePolicy(storeOnMiss: true, capBytes: capBytes)
-    }
+    /// Viewer policy: seed the cache on first decrypt, then keep it under the originals limit.
+    public static let persisting = OriginalsCachePolicy(storeOnMiss: true)
 
     /// Export/share policy: reuse the cache if warm, but never grow it.
-    public static let readOnly = OriginalsCachePolicy(storeOnMiss: false, capBytes: nil)
+    public static let readOnly = OriginalsCachePolicy(storeOnMiss: false)
 }
 
 public enum EncryptedOriginalProviderError: Error, Equatable, Sendable {
     case sessionInvalidated
 }
 
-/// Shared cache-first access to decrypted original bytes for viewer and export flows.
+/// Shared cache-first access to decrypted original and preview bytes for viewer and export flows.
 ///
 /// Contract:
 /// - **Cache hit** returns the cached plaintext and bumps its LRU marker without touching
@@ -52,7 +48,7 @@ public struct EncryptedOriginalProvider: Sendable {
     /// - Parameters:
     ///   - media: the backend original-bytes source (never re-implement block download/decrypt).
     ///   - cache: the encrypted originals cache, or `nil` to disable caching entirely (always downloads).
-    ///   - policy: whether a miss is persisted and the LRU cap to enforce afterwards.
+    ///   - policy: whether a miss is persisted.
     public init(media: any FullMediaProvider, cache: ThumbnailCache?, policy: OriginalsCachePolicy) {
         self.media = media
         self.cache = cache
@@ -70,16 +66,39 @@ public struct EncryptedOriginalProvider: Sendable {
         for uid: PhotoUID,
         onProgress: @escaping @Sendable (Double) -> Void = { _ in }
     ) async throws -> Data {
+        try await data(
+            for: uid, onProgress: onProgress, limit: { $0.enforceOriginalsLimit(ifCurrent: $1) }, decode: { _ in () },
+            load: { try await media.originalData(for: uid, onProgress: onProgress) }
+        ).data
+    }
+
+    /// What `decode` makes of the preview, cache-first; the cache holds previews and keeps its own fixed limit. A cached
+    /// preview that does not decode loads again and is replaced. A photo that is not in Proton yet opens from its local
+    /// source and stays out of the cache.
+    public func preview<Decoded: Sendable>(
+        for uid: PhotoUID, decode: @escaping @Sendable (Data) -> Decoded?
+    ) async throws -> Decoded? {
+        let source = uid.isLocalPending ? Self(media: media, cache: nil, policy: policy) : self
+        return try await source.data(for: uid, decode: decode) { try await media.preview(for: uid) }.decoded
+    }
+
+    private func data<Decoded: Sendable>(
+        for uid: PhotoUID,
+        onProgress: @Sendable (Double) -> Void = { _ in },
+        limit: @escaping @Sendable (ThumbnailCache, CacheWriterGeneration.Token) -> Void = { _, _ in },
+        decode: @escaping @Sendable (Data) -> Decoded?,
+        load: () async throws -> Data
+    ) async throws -> (data: Data, decoded: Decoded?) {
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
         if let cache {
             let readGeneration = cache.captureWriterGeneration()
             // Encrypted read + AES-GCM decrypt off the caller's actor; bump LRU on a hit.
-            let cached = await Task.detached(priority: .userInitiated) { () -> Data? in
+            let cached = await Task.detached(priority: .userInitiated) { () -> (Data, Decoded)? in
                 guard cache.isCurrentWriterGeneration(readGeneration) else { return nil }
-                guard let data = cache.diskData(for: uid) else { return nil }
+                guard let data = cache.diskData(for: uid), let decoded = decode(data) else { return nil }
                 guard cache.isCurrentWriterGeneration(readGeneration) else { return nil }
                 _ = cache.touch(uid, ifCurrent: readGeneration)
-                return data
+                return (data, decoded)
             }.value
             if let cached {
                 guard leaseIsCurrent(), cache.isCurrentWriterGeneration(readGeneration) else {
@@ -101,24 +120,23 @@ public struct EncryptedOriginalProvider: Sendable {
         }
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
 
-        // Cache miss: fetch the original and report byte progress.
-        let data = try await media.originalData(for: uid, onProgress: onProgress)
+        let data = try await load()
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
 
         if let cache, policy.storeOnMiss, let writerGeneration {
-            let cap = policy.capBytes
             // Seal + write + LRU-cap off the caller's actor.
             _ = await Task.detached(priority: .utility) {
                 let result = cache.storeToDisk(data, for: uid, ifCurrent: writerGeneration)
                 guard result != .stale else { return result }
-                if let cap { _ = cache.enforceByteCap(cap, ifCurrent: writerGeneration) }
+                limit(cache, writerGeneration)
                 return result
             }.value
             guard leaseIsCurrent() else {
                 throw EncryptedOriginalProviderError.sessionInvalidated
             }
         }
+        let decoded = await Task.detached(priority: .userInitiated) { decode(data) }.value
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
-        return data
+        return (data, decoded)
     }
 }

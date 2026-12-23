@@ -160,6 +160,8 @@ public actor MLSmartSearchLifecycle {
     private var lastCoverage = MLIndexCoverage(total: 0, indexed: 0, permanentlyUnindexable: 0)
     private var lastNativeProgress: MLDerivedPipelineProgress?
     private var semanticUnavailableAssetUIDs: Set<PhotoUID> = []
+    /// The library generation that `semanticUnavailableAssetUIDs` covers; each pass then adds its new failures.
+    private var semanticUnavailableLibraryGeneration: UInt64?
     private var nativeUnavailableAssetUIDs: Set<PhotoUID> = []
     private var libraryGeneration: UInt64 = 0
     private var semanticIndexedLibraryGeneration: UInt64?
@@ -1744,6 +1746,8 @@ public actor MLSmartSearchLifecycle {
         var scheduledInventory = MLAssetInventorySnapshot.hydrating
         var scheduledAssets: [PhotoUID] = []
         var scheduledNativeAssets: [MLPipelineAssetRevision] = []
+        // Photos without a thumbnail wait here until the next kick or the retry delay, also while native work goes on.
+        var semanticRetry: (kickGeneration: UInt64, notBefore: ContinuousClock.Instant)?
 
         while !Task.isCancelled,
             generation == sessionGeneration,
@@ -1925,9 +1929,11 @@ public actor MLSmartSearchLifecycle {
 
             var semanticOutcome: MLIndexPassOutcome?
             var semanticReconciliationFailed = false
-            var semanticQuantumLimit: Int?
             var semanticLeaseDecision: LibraryWorkContinuationDecision?
             if semanticNeedsPass,
+                semanticRetry.map({
+                    $0.kickGeneration != observedKickGeneration || $0.notBefore <= ContinuousClock.now
+                }) ?? true,
                 let session,
                 let activeModel,
                 deps.governor.permitsIndexing(),
@@ -1998,11 +2004,10 @@ public actor MLSmartSearchLifecycle {
                             runtimeBefore: runtimeBefore,
                             runtimeAfter: lease.currentRuntimeSnapshot()
                         )
-                        return (outcome, limit, decision)
+                        return (outcome, decision)
                     }
                     outcome = permitted.0
-                    semanticQuantumLimit = permitted.1
-                    semanticLeaseDecision = permitted.2
+                    semanticLeaseDecision = permitted.1
                 } catch {
                     return
                 }
@@ -2016,9 +2021,11 @@ public actor MLSmartSearchLifecycle {
                 }
                 // The set only suppresses assets with a terminal failure, and each of them is a permanent failure
                 // that the pass counts (planned rows plus the ones it persisted). A zero count therefore means an
-                // empty set: skip the two library-wide store queries, as the native path does.
+                // empty set. The two library-wide store queries run once per library generation.
                 if outcome.progress.permanentFailure == 0 {
                     semanticUnavailableAssetUIDs = []
+                } else if semanticUnavailableLibraryGeneration == observedLibraryGeneration {
+                    semanticUnavailableAssetUIDs.formUnion(outcome.newPermanentFailures)
                 } else {
                     do {
                         let unavailableAssetUIDs = try await session.permanentlyUnavailableAssetUIDs(scheduledAssets)
@@ -2031,8 +2038,10 @@ public actor MLSmartSearchLifecycle {
                         continue
                     }
                 }
+                semanticUnavailableLibraryGeneration = observedLibraryGeneration
                 lastCoverage = outcome.coverage
                 if outcome.ranToCompletion {
+                    semanticRetry = (observedKickGeneration, .now + configuration.indexRetryDelay)
                     let currentInventory = await deps.assetsProvider()
                     guard generation == sessionGeneration, !Task.isCancelled else { return }
                     if scheduledInventory.isAuthoritative,
@@ -2076,10 +2085,8 @@ public actor MLSmartSearchLifecycle {
             } else if deps.governor.permitsIndexing(),
                 nativeOutcome?.reason == .workQuantumCompleted
                     || Self.didYield(nativeLeaseDecision)
-                    || Self.didYield(semanticLeaseDecision)
                     || semanticOutcome.map({
-                        !$0.ranToCompletion
-                            && $0.report.total >= (semanticQuantumLimit ?? configuration.semanticQuantumAssets)
+                        !$0.ranToCompletion && (Self.didYield(semanticLeaseDecision) || $0.report.total > 0)
                     }) == true
             {
                 indexingState = .indexing(aggregateProgress())
@@ -2354,6 +2361,7 @@ public actor MLSmartSearchLifecycle {
     private func resetSemanticState() {
         lastCoverage = MLIndexCoverage(total: 0, indexed: 0, permanentlyUnindexable: 0)
         semanticUnavailableAssetUIDs = []
+        semanticUnavailableLibraryGeneration = nil
         semanticIndexedLibraryGeneration = nil
         semanticReconciliationBaseline = nil
     }

@@ -792,13 +792,13 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Thumbnail-Cache-Größe"
+            "value": "Offline-Cache"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Thumbnail Cache Size"
+            "value": "Offline Cache"
           }
         }
       }
@@ -809,13 +809,13 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Thumbnail-Cache leeren"
+            "value": "Offline-Cache löschen"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Clear Thumbnail Cache"
+            "value": "Delete Offline Cache"
           }
         }
       }
@@ -826,13 +826,13 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Zwischengespeicherte Vorschaubilder werden bei Bedarf erneut geladen."
+            "value": "Fotos und Videos werden beim Öffnen erneut aus Proton Drive geladen."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cached thumbnails will be re-downloaded as needed."
+            "value": "Photos and videos load again from Proton Drive when you open them."
           }
         }
       }
@@ -843,13 +843,13 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Thumbnail-Cache leeren?"
+            "value": "Offline-Cache löschen?"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Clear Thumbnail Cache?"
+            "value": "Delete Offline Cache?"
           }
         }
       }
@@ -1367,6 +1367,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Video position"
+          }
+        }
+      }
+    },
+    "viewer.video_skip_back_a11y": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "10 Sekunden zurück"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip back 10 seconds"
+          }
+        }
+      }
+    },
+    "viewer.video_skip_forward_a11y": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "10 Sekunden vor"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip forward 10 seconds"
           }
         }
       }

@@ -215,6 +215,7 @@ An attempt of the hosted iOS test run that takes longer than 60 minutes ends wit
 (`.github/scripts/run_with_timeout_retry.py`). The wrapper runs one new iteration per case only when the
 complete log and the result bundle agree that every case finished its first iteration without a failure.
 Recorded failure, incomplete evidence, or an exit from the command itself prevents the replacement run.
+If the command exits by itself, the step keeps its exit status. A warning lists each process that outlives the command.
 The step limit of 125 minutes holds both attempts. The job summary and a warning name the retry. Before the retry,
 the wrapper renames the first result bundle to `-attempt1.xcresult`. The job does not upload that bundle.
 A test that passes only on a retry passes the queue and shows in the warnings. A race that fails in a fraction of the runs can

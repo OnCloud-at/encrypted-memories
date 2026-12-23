@@ -29,12 +29,20 @@ public final class InMemoryMLDerivedPipelineStore: MLDerivedPipelineStore, @unch
     private let lock = NSLock()
     private var records: [Key: Record] = [:]
     private var generations: [String: UInt64] = [:]
+    private var enqueued = 0
+    private var planned = 0
+
+    /// Assets that callers submitted, also the ones that the store knew already.
+    var enqueuedAssetCount: Int { lock.withLock { enqueued } }
+    /// Work items that `nextWorkBatch` returned.
+    var plannedItemCount: Int { lock.withLock { planned } }
 
     public init() {}
 
     @discardableResult
     public func enqueue(_ assets: [MLPipelineAssetRevision], for key: MLPipelineExecutionKey) -> Bool {
         lock.withLock {
+            enqueued += assets.count
             let existingArtifacts = Set(
                 records.compactMap { storedKey, record in
                     storedKey.accountIdentifier == key.accountIdentifier
@@ -92,7 +100,7 @@ public final class InMemoryMLDerivedPipelineStore: MLDerivedPipelineStore, @unch
     ) throws -> [MLDerivedPipelineWorkItem] {
         guard limit > 0 else { return [] }
         return lock.withLock {
-            records.compactMap { storedKey, record -> MLDerivedPipelineWorkItem? in
+            let batch = records.compactMap { storedKey, record -> MLDerivedPipelineWorkItem? in
                 guard storedKey.accountIdentifier == key.accountIdentifier,
                     key.artifacts.contains(record.artifact)
                 else { return nil }
@@ -109,7 +117,8 @@ public final class InMemoryMLDerivedPipelineStore: MLDerivedPipelineStore, @unch
             }
             .sorted(by: Self.workOrder)
             .prefix(limit)
-            .map { $0 }
+            planned += batch.count
+            return Array(batch)
         }
     }
 

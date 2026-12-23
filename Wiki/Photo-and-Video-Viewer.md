@@ -27,7 +27,7 @@ Text recognition runs on your device. The app requests only text and codes; Visu
 
 ## Platform controls
 
-- **iPhone and iPad:** Swipe between pages and use native touch, pinch, drag, and long-press gestures. Viewer actions use top and bottom chrome.
+- **iPhone and iPad:** Swipe between pages and use native touch, pinch, drag, and long-press gestures. Viewer actions use top and bottom chrome. A tap shows or hides the controls; while a video plays, they hide after three seconds. Drag on the time line to move through a video.
 - **Mac:** Use mouse, trackpad, keyboard, and toolbar controls. The viewer preserves the selected sidebar context.
 
 Decrypted originals are materialized only for an explicit share or export operation. Video playback reads encrypted cached ranges and decrypts requested data in memory.

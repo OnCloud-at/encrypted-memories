@@ -18,6 +18,16 @@ public struct ViewerTitle: Equatable, Sendable {
     }
 }
 
+/// How much the title says where the viewer shows it.
+public enum ViewerTitleLayout: Sendable {
+    /// Two lines: the place or the date, then the date or the position.
+    case full
+    /// The date alone, for a title that shares one row with every control.
+    case shortDate
+    /// The position alone, because the viewer's details show the date, the time and the place (the folded layout).
+    case position
+}
+
 public enum ViewerTitleFormatter {
     /// - Parameters:
     ///   - captureDate: capture date/time, if known.
@@ -26,7 +36,6 @@ public enum ViewerTitleFormatter {
     ///   - locationName: reverse-geocoded POI/location name, if already available (never blocks on it). A name of
     ///     whitespace alone counts as no name.
     ///   - filename: original filename, used only as a date-less fallback.
-    ///   - detailsShowDateAndPlace: the viewer's details show the date, the time and the place (the folded layout).
     ///   - locale: user/app locale - drives date wording ("um") and the "von"/"of" connector.
     public static func make(
         captureDate: Date?,
@@ -35,13 +44,20 @@ public enum ViewerTitleFormatter {
         locationName: String? = nil,
         locationIsResolving: Bool = false,
         filename: String? = nil,
-        detailsShowDateAndPlace: Bool = false,
+        layout: ViewerTitleLayout = .full,
         locale: Locale = .current
     ) -> ViewerTitle {
         let position = positionString(index: index, total: total, locale: locale)
-        // The folded layout's details lead with the date, the time and the place; the title then names each fact
-        // only once and keeps the position.
-        if detailsShowDateAndPlace { return ViewerTitle(line1: position, line2: "") }
+        // Localized via the same `locale` parameter the rest of this formatter honors (kept locale-driven
+        // rather than bundle-driven so the formatter stays deterministically unit-testable per locale).
+        let name = filename.flatMap { $0.isEmpty ? nil : $0 } ?? (isGerman(locale) ? "Foto" : "Photo")
+        switch layout {
+        case .full: break
+        case .shortDate:
+            let date = captureDate?.formatted(.dateTime.day().month(.abbreviated).year().locale(locale))
+            return ViewerTitle(line1: date ?? name, line2: "")
+        case .position: return ViewerTitle(line1: position, line2: "")
+        }
         let dateTime = captureDate.map { dateTimeString($0, locale: locale) }
 
         if let locationName = PlaceNameText.displayable(locationName) {
@@ -52,15 +68,7 @@ public enum ViewerTitleFormatter {
             let second = dateTime.map { "\($0) · \(position)" } ?? position
             return ViewerTitle(line1: " ", line2: second, reservesLocationLine: true)
         }
-        if let dateTime {
-            return ViewerTitle(line1: dateTime, line2: position)
-        }
-        if let filename, !filename.isEmpty {
-            return ViewerTitle(line1: filename, line2: position)
-        }
-        // Localized via the same `locale` parameter the rest of this formatter honors (kept locale-driven
-        // rather than bundle-driven so the formatter stays deterministically unit-testable per locale).
-        return ViewerTitle(line1: isGerman(locale) ? "Foto" : "Photo", line2: position)
+        return ViewerTitle(line1: dateTime ?? name, line2: position)
     }
 
     /// "17. Juni 2026 um 16:53:58" for German locales, otherwise the locale's natural date+time string.

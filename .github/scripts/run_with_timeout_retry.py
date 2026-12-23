@@ -7,7 +7,7 @@ An attempt that reached the limit ends with its whole process group: TERM, up to
 closes its result bundle then), and KILL for a member that is still alive. Only that case is
 retried once if the log and result bundle agree that every case finished its first iteration without a failure.
 The replacement runs one iteration per case. Evidence that is incomplete or unreadable blocks a retry.
-A command that ends by itself keeps its exit status.
+A command that ends by itself keeps its exit status, even if a process of its group survives KILL. A warning lists that process.
 A second attempt that reaches the limit ends the script with exit status 124. The result bundle that
 IOS_TEST_RESULT_BUNDLE_PATH names is moved aside before the retry, because xcodebuild refuses to write over a bundle.
 A lost runner cannot be retried from inside the job; this script covers a hang of the command only.
@@ -103,6 +103,15 @@ def end_group(process):
     return True
 
 
+def report_survivors(process, error):
+    print(f"::warning title=Processes outlived the test command::{error}", file=sys.stderr)
+    try:
+        # The command leads its own session, so its process ID selects the whole group.
+        subprocess.run(["ps", "-o", "pid,ppid,stat,comm", "-g", str(process.pid)], stdout=sys.stderr, timeout=KILL_GRACE_SECONDS)
+    except (OSError, subprocess.SubprocessError) as failure:
+        print(f"Cannot list the processes: {failure}", file=sys.stderr)
+
+
 def discard_stdout():
     # Prevent a second broken pipe when Python flushes standard output at exit.
     with open(os.devnull, "wb") as sink:
@@ -126,7 +135,7 @@ def copy_output(process, capture):
 def run_attempt(command, seconds, capture=None, *, env=None):
     """Return None only after a timeout with confirmed cleanup and a complete capture."""
     process, interrupted, status = None, None, None
-    capture_error = False
+    capture_error, group_ended = False, True
 
     def cancel(signum, _frame):
         nonlocal interrupted
@@ -172,19 +181,28 @@ def run_attempt(command, seconds, capture=None, *, env=None):
                         # Reap a leader that exited on the deadline, even when a descendant kept the pipe open.
                         status = process.poll()
                     if capture is not None or status is None or status < 0 or interrupted is not None:
-                        signalled = end_group(process)
-                        waited = process.wait()
-                        # A signal sent to a descendant is not evidence that the deadline ended the leader.
-                        if status is None and (not signalled or waited not in (-signal.SIGTERM, -signal.SIGKILL)):
-                            status = waited
+                        try:
+                            signalled = end_group(process)
+                            waited = process.wait()
+                            # A signal sent to a descendant is not evidence that the deadline ended the leader.
+                            if status is None and (not signalled or waited not in (-signal.SIGTERM, -signal.SIGKILL)):
+                                status = waited
+                        except (OSError, RuntimeError) as error:
+                            # Only a timeout can start another attempt, so only a timeout needs the end of the group.
+                            if status is None:
+                                raise
+                            group_ended = False
+                            report_survivors(process, error)
                     if capture is not None and not capture_error:
                         try:
                             while copy_output(process, capture):
                                 pass
                             capture.flush()
                         except OSError as error:
-                            capture_error = True
-                            print(f"Cannot finish capturing test output: {error}", file=sys.stderr)
+                            # A survivor holds the pipe open. An empty pipe is then the end of the output.
+                            if group_ended or not isinstance(error, BlockingIOError):
+                                capture_error = True
+                                print(f"Cannot finish capturing test output: {error}", file=sys.stderr)
                 except (OSError, RuntimeError) as error:
                     if interrupted is None:
                         raise

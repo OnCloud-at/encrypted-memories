@@ -379,7 +379,7 @@
             let scrollY = min(max(0, rawY), targetMaxY)
 
             committedPhase = phase
-            interactiveLevel = level
+            adoptZoomedLevel(level)
             commitBridgeTransaction = tx
             commitBridgeLevel = level
             commitBridgeScrollY = scrollY
@@ -463,7 +463,7 @@
             let params = pinchDetentParams(level: level, engine: engine, viewportSize: bounds.size)
             if level != pinchStartLevel {
                 committedPhase = params.phase
-                interactiveLevel = level
+                adoptZoomedLevel(level)
             }
             gridTransition.end()
             zoomTransaction = nil
@@ -490,7 +490,7 @@
             let scrollY: CGFloat
             if toTarget {
                 committedPhase = plan.targetColumnPhase
-                interactiveLevel = plan.targetLevel
+                adoptZoomedLevel(plan.targetLevel)
                 scrollY = plan.targetScrollY
             } else {
                 scrollY = min(max(pinchLockedOffsetY ?? scrollView.contentOffset.y, 0), maxContentOffsetY)

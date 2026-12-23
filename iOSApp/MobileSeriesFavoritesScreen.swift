@@ -189,7 +189,8 @@ struct MobileSeriesFavoritesScreen: View {
         _imageStore = State(
             initialValue: UIKitViewerImageStore(
                 thumbnailProvider: { feed?.memoryImage(for: $0) },
-                media: libraryModel.backend
+                media: libraryModel.backend,
+                previewOverride: libraryModel.viewerPreviews.preview
             ))
     }
 
@@ -317,7 +318,7 @@ struct MobileSeriesFavoritesScreen: View {
                 .accessibilityHidden(true)
             MobileViewerFilmstrip(
                 items: model.selection.items,
-                selectedUID: model.selection.focusedItem?.uid,
+                selectedIndex: model.selection.focusedIndex,
                 feed: feed,
                 itemSide: 40,
                 itemSpacing: 2,

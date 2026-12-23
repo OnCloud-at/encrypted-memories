@@ -79,6 +79,17 @@ struct ProtonRequestGovernorTests {
         #expect(await governor.snapshot().storageDownload.inFlight == 0)
     }
 
+    @Test func downloadsUseTheWholeLimitFromTheFirstRequest() async throws {
+        let governor = ProtonRequestGovernor()
+        let requests = (0..<9).map { _ in Task { try await governor.acquire(scope: .storageDownload) } }
+        defer { requests.forEach { $0.cancel() } }
+        try await Self.waitUntil {
+            let state = await governor.snapshot().storageDownload
+            return state.inFlight + state.queued == 9
+        }
+        #expect(await governor.snapshot().storageDownload.inFlight == 8)
+    }
+
     @Test func immediateWorkOvertakesQueuedBackgroundWork() async throws {
         let governor = ProtonRequestGovernor(configuration: Self.configuration(initial: 1, maximum: 1))
         let first = try await governor.acquire(scope: .api, priority: .background)

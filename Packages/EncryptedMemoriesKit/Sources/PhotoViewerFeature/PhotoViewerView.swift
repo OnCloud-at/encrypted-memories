@@ -355,9 +355,7 @@ public struct PhotoViewerView: View {
             .scaleEffect(model.isMotionPlaying ? mediaTransition.liveMotionScale : 1.0)
             .animation(mediaTransition.scaleAnimation, value: model.isMotionPlaying)
             // On-device Live Text follows the displayed image; a sharper image replaces the analysis.
-            .task(
-                id: ViewerLiveTextTaskID(uid: model.current.uid, image: ObjectIdentifier(image), isSharp: model.isSharp)
-            ) {
+            .task(id: ViewerLiveTextTaskID(uid: model.current.uid, image: image, isReady: model.isSharp)) {
                 await model.refreshLiveText()
             }
         }

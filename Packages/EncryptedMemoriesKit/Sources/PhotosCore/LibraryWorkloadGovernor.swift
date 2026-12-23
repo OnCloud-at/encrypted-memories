@@ -137,8 +137,9 @@ public struct LibraryWorkloadGovernorPolicy: Sendable, Equatable {
 extension LibraryWorkloadGovernorPolicy {
     /// The lanes of the thumbnail crawl in the foreground, from the shared runtime state. Zero means: wait until the
     /// state changes. Heat, Low Power Mode and a running upload or transfer follow the workload rule
-    /// `.backgroundThumbnailCrawl`. The network does not matter: the "Use Cellular Data" switch applies to backup
-    /// uploads only. Photos on screen are not part of this budget: they load at once.
+    /// `.backgroundThumbnailCrawl`. A video that plays or loads holds the crawl, because both share the connection.
+    /// The network does not matter: the "Use Cellular Data" switch applies to backup uploads only. Photos on screen
+    /// are not part of this budget: they load at once.
     public func thumbnailCrawlBudget(
         for snapshot: LibraryRuntimeSnapshot, hasRunningUpload: Bool, baseConcurrency: Int
     ) -> LibraryWorkloadBudget {
@@ -147,6 +148,7 @@ extension LibraryWorkloadGovernorPolicy {
             signals: LibraryWorkloadSignals(
                 thermalLevel: snapshot.thermalLevel,
                 isLowPowerMode: snapshot.isLowPowerMode,
+                hasVisibleMediaDemand: snapshot.activeVideoPlaybackCount > 0,
                 hasActiveUserInitiatedTransfer: snapshot.activeUserTransferCount > 0 || hasRunningUpload
             ),
             baseConcurrency: baseConcurrency

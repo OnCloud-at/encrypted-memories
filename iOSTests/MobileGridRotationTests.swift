@@ -3,6 +3,8 @@ import MediaCacheUIKitAdapter
 import MediaFeedCore
 import PhotosCore
 import SwiftUI
+import TimelineCore
+import TimelineUIKitAdapter
 import UIKit
 import XCTest
 
@@ -18,7 +20,16 @@ final class MobileGridRotationTests: XCTestCase {
     }
 
     @MainActor func testRotationRoundTripKeepsTheFirstRowBelowTheBarWithFiveColumns() async throws {
-        try await assertRotationRoundTripKeepsPlace(level: 2, expectedColumns: 5)
+        // The size of the last zoom, as a restart finds it; the next zoom replaces it.
+        let profile = UIKitTimelineGridProfileAdapter().profile(
+            forBounds: CGRect(x: 0, y: 0, width: 402, height: 874))
+        TimelineGridLevelPreference.save(2, profileID: profile.id)
+        defer { UserDefaults.standard.removeObject(forKey: AppSettingsKey.gridLevels) }
+        try await assertRotationRoundTripKeepsPlace(level: nil, expectedColumns: 5) { grid in
+            grid.zoomInOneStep()
+            let stored = try await pollUntil { TimelineGridLevelPreference.storedLevel(for: profile) == 1 }
+            XCTAssertTrue(stored)
+        }
     }
 
     /// In landscape the large top row can sit almost completely under the bar. The photo just below the bar is the
@@ -47,7 +58,10 @@ final class MobileGridRotationTests: XCTestCase {
         }
     }
 
-    @MainActor private func assertRotationRoundTripKeepsPlace(level: Int?, expectedColumns: Int) async throws {
+    @MainActor private func assertRotationRoundTripKeepsPlace(
+        level: Int?, expectedColumns: Int,
+        afterwards: (UIKitTimelineGridHostView) async throws -> Void = { _ in }
+    ) async throws {
         try await withRotationProbe(level: level) { grid, rotate in
             // The middle of the library, with the top row partly under the navigation bar.
             let pitch = try XCTUnwrap(grid.accessibilityFramePlan()).pitch
@@ -70,6 +84,7 @@ final class MobileGridRotationTests: XCTestCase {
             XCTAssertEqual(plan.columns, expectedColumns, "the density stays\n\(text)")
             XCTAssertEqual(after.index, before.index, "the first photo below the bar stays first\n\(text)")
             XCTAssertEqual(after.offset, before.offset, accuracy: pitch, "the first row stays in place\n\(text)")
+            try await afterwards(grid)
         }
     }
 

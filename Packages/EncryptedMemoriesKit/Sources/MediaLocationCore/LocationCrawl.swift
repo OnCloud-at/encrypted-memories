@@ -146,6 +146,7 @@ public actor LocationCrawl {
             var queued = alreadyIndexed
             var pending: [PhotoUID] = []
             var dates = captureDates
+            var walked = LocationCrawlInventory(uids: uids, captureDates: captureDates)
             func addUIDs(_ uids: [PhotoUID], scanned: Int, total: Int) async -> Bool {
                 for (offset, uid) in uids.enumerated() {
                     if offset.isMultiple(of: LocationCrawlInventory.preparationBatchSize),
@@ -163,6 +164,9 @@ public actor LocationCrawl {
                 guard await waitUntilReady(scanned: scanned, total: total) else { return false }
                 let refreshed = await inventory()
                 guard await waitUntilReady(scanned: scanned, total: total) else { return false }
+                // An unchanged inventory shares its storage with the walked one, so this comparison is immediate.
+                guard refreshed != walked else { return true }
+                walked = refreshed
                 for (offset, pair) in refreshed.captureDates.enumerated() {
                     if offset.isMultiple(of: LocationCrawlInventory.preparationBatchSize),
                         !(await waitUntilReady(scanned: scanned, total: total))

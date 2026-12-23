@@ -55,6 +55,55 @@ struct MediaByteCacheTests {
         PhotoUID(volumeID: "vol-1", nodeID: id)
     }
 
+    @Test func originalsTrimUsesItsOwnListingAndTheFreeSpaceReadAfterIt() throws {
+        let root = uniqueRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = ThumbnailCache(
+            namespace: "original", derivative: "original", rootDirectory: root, runtimeState: LibraryRuntimeState())
+        let directory = root.appendingPathComponent("original.enc")
+        for index in 0..<32 {  // 32 sparse files of 128 MiB: 4 GiB of size without the bytes, oldest first.
+            let blob = directory.appendingPathComponent("\(index).blob")
+            FileManager.default.createFile(atPath: blob.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: blob)
+            try handle.truncate(atOffset: 128 << 20)
+            try handle.close()
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: Double(index))], ofItemAtPath: blob.path)
+        }
+        func remaining() throws -> Int { try FileManager.default.contentsOfDirectory(atPath: directory.path).count }
+
+        #expect(!original.enforceOriginalsLimit(availableCapacity: { _ in nil }))  // Unknown free space: no trim.
+        #expect(try remaining() == 32)
+
+        // This pass reads 8 GiB free after its listing, but another pass trims before the reading arrives. The other
+        // pass keeps 9 files (limit 8/10 + 4/10 GiB, target 64 MiB lower). The late reading removes nothing more.
+        original.enforceOriginalsLimit(availableCapacity: { _ in
+            original.enforceOriginalsLimit(availableCapacity: { _ in 8 << 30 })
+            return 8 << 30
+        })
+        #expect(try remaining() == 9)
+
+        // A failed listing is not an empty cache: it removes nothing and leaves no total for the next pass to skip on.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: directory.path)
+        #expect(!original.enforceOriginalsLimit(availableCapacity: { _ in 0 }))
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        #expect(original.enforceOriginalsLimit(availableCapacity: { _ in 0 }))
+        #expect(try remaining() == 3)  // The 512 MiB floor, target 480 MiB.
+    }
+
+    @Test func lateCriticalStorageEventKeepsTheFilesOfTheNextAccount() async {
+        let root = uniqueRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = ThumbnailCache(
+            namespace: "original", derivative: "original", rootDirectory: root, runtimeState: LibraryRuntimeState())
+        original.configure(accountUID: "acct-B", key: byteCacheTestKey)
+        let photo = uid("next-account")
+        original.storeToDisk(png(), for: photo)
+
+        #expect(await !original.clearIfStorageIsCritical())  // The pressure ended before the event arrived.
+        #expect(original.diskData(for: photo) == png())
+    }
+
     @Test func storagePressurePausesOptionalWritesAndEvictsThemAtCritical() async throws {
         let root = uniqueRoot()
         defer { try? FileManager.default.removeItem(at: root) }

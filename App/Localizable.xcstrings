@@ -60,14 +60,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "%1$@ / %2$@" } }
       }
     },
-    "%lld GB": {
-      "comment": "Cache size in gigabytes.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%lld GB" } },
-        "de": { "stringUnit": { "state": "translated", "value": "%lld GB" } }
-      }
-    },
     "%lld/%lld": {
       "comment": "Compact current and total count.",
       "extractionState": "manual",
@@ -1426,13 +1418,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Opened photos are stored locally (encrypted) and stay available offline. Offline you only get thumbnails and photos you already opened - no videos."
+            "value": "Opened photos are stored locally (encrypted) and stay available offline while there is enough free space. Offline you only get thumbnails and photos you already opened - no videos."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Geöffnete Fotos bleiben lokal (verschlüsselt) gespeichert und sind auch offline verfügbar. Offline gibt es nur Thumbnails und bereits geöffnete Fotos – keine Videos."
+            "value": "Geöffnete Fotos werden lokal (verschlüsselt) gespeichert und sind offline verfügbar, solange genug Speicher frei ist. Offline gibt es nur Thumbnails und bereits geöffnete Fotos – keine Videos."
           }
         }
       }
@@ -1595,78 +1587,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Speicher"
-          }
-        }
-      }
-    },
-    "settings.cache_limit_section": {
-      "extractionState": "manual",
-      "comment": "Header for the originals cache-size limit control.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cache limit"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cache-Limit"
-          }
-        }
-      }
-    },
-    "settings.cache_limit_bounded": {
-      "extractionState": "manual",
-      "comment": "Segmented option: bounded originals cache.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Limited"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Begrenzt"
-          }
-        }
-      }
-    },
-    "settings.cache_limit_unlimited": {
-      "extractionState": "manual",
-      "comment": "Segmented option: unbounded originals cache.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unlimited"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unbegrenzt"
-          }
-        }
-      }
-    },
-    "settings.cache_limit_help": {
-      "extractionState": "manual",
-      "comment": "Explains the originals cache limit + LRU eviction.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Full-resolution originals you open are kept locally. When limited, the least-recently-opened are removed once the cap is reached."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Geöffnete Originale in voller Auflösung werden lokal behalten. Bei „Begrenzt“ werden die am längsten nicht geöffneten entfernt, sobald das Limit erreicht ist."
           }
         }
       }

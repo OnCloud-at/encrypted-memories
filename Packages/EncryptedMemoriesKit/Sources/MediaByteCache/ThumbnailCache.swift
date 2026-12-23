@@ -11,7 +11,7 @@ public struct ThumbnailCacheConfiguration: Sendable, Equatable {
     /// Shared Core preview default. The thumbnail feed promises complete persisted coverage, so an automatic
     /// thumbnail cap would evict older blobs while its coverage checkpoint still reports them as present.
     public static let defaultPreviewDiskBudgetBytes: Int64 = {
-        switch DiskCacheBudgetPolicy(platform: .mobile).previewBudget {
+        switch DiskCacheBudgetPolicy().previewBudget {
         case .bytes(let bytes): return bytes
         case .unlimited: return Int64.max
         }
@@ -247,11 +247,14 @@ public actor ThumbnailCache {
         }
         if storageKind.evictsOnCritical {
             storageTask = Task { [weak self, runtimeState] in
-                var wasCritical = false
+                var cleared = false
                 for await snapshot in runtimeState.updates() {
-                    let critical = snapshot.storagePressure == .critical
-                    if critical, !wasCritical { await self?.clearForStoragePressure() }
-                    wasCritical = critical
+                    if snapshot.storagePressure != .critical {
+                        cleared = false
+                    } else if !cleared {
+                        // An event that arrived too late does not count, so the next critical event still clears.
+                        cleared = await self?.clearIfStorageIsCritical() ?? true
+                    }
                 }
             }
         }
@@ -604,7 +607,27 @@ public actor ThumbnailCache {
         ifCurrent generation: CacheWriterGeneration.Token
     ) -> Bool {
         guard writerGeneration.isCurrent(generation) else { return false }
-        return enforceByteCapUnlocked(capBytes, generation: generation)
+        guard capBytes >= 0 else { return true }
+        return enforceByteCapUnlocked(skipAtOrBelow: capBytes, generation: generation) { _ in capBytes }
+    }
+
+    /// Applies the originals limit, computed from this pass's own listing and a free-space reading taken right
+    /// after it. A failed listing, an unreadable size or an unknown free space removes nothing.
+    @discardableResult
+    public nonisolated func enforceOriginalsLimit(
+        ifCurrent generation: CacheWriterGeneration.Token? = nil,
+        availableCapacity: (URL) -> Int64? = DeviceStorage.availableCapacity(at:)
+    ) -> Bool {
+        let generation = generation ?? writerGeneration.capture()
+        guard writerGeneration.isCurrent(generation) else { return false }
+        // Every limit is at least the floor, so a known total at or below the floor fits without a listing.
+        let floor = DiskCacheBudgetPolicy.openedMediaFloorBytes
+        return enforceByteCapUnlocked(skipAtOrBelow: floor, generation: generation) { listedBytes in
+            listedBytes.flatMap {
+                DiskCacheBudgetPolicy.openedMediaLimit(
+                    cacheBytes: $0, directory: directory, availableCapacity: availableCapacity)
+            }
+        }
     }
 
     /// Waits for the coalesced automatic disk-cap pass. Production writes only schedule this utility work; tests
@@ -613,12 +636,13 @@ public actor ThumbnailCache {
         await automaticDiskCapScheduler?.wait()
     }
 
+    /// `limit` gets the listed total (`nil` when a size is unreadable) and returns the cap, or `nil` to skip.
     private nonisolated func enforceByteCapUnlocked(
-        _ capBytes: Int64,
-        generation: CacheWriterGeneration.Token
+        skipAtOrBelow knownLimit: Int64,
+        generation: CacheWriterGeneration.Token,
+        limit: (Int64?) -> Int64?
     ) -> Bool {
-        guard capBytes >= 0 else { return true }
-        if let knownBytes = diskUsage.get(), knownBytes <= capBytes {
+        if let knownBytes = diskUsage.get(), knownBytes <= knownLimit {
             return writerGeneration.isCurrent(generation)
         }
         let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
@@ -638,9 +662,10 @@ public actor ThumbnailCache {
             entries.append((url, size, vals?.contentModificationDate ?? .distantPast))
             total += size
         }
-        guard total > capBytes else {
+        let cap = limit(sizesKnown ? total : nil)
+        guard let capBytes = cap, total > capBytes else {
             if sizesKnown { diskUsage.finishScan(total: total, token: scan) } else { diskUsage.invalidate() }
-            return writerGeneration.isCurrent(generation)
+            return cap != nil && writerGeneration.isCurrent(generation)
         }
         let evictionTarget = ThumbnailCacheDiskCapPolicy.evictionTarget(capBytes: capBytes)
         var evicted = false
@@ -814,25 +839,29 @@ public actor ThumbnailCache {
 
     /// Erases the on-disk cache (keeps the account key - re-crawl refills). Used by "Delete Offline Cache".
     public func clear() {
+        clear { true }
+    }
+
+    /// Empties the cache only while storage is critical. A pressure event can arrive late, also after an account
+    /// change; once the pressure is over, it removes nothing. Returns whether the cache was cleared.
+    func clearIfStorageIsCritical() -> Bool {
+        clear { runtimeState.snapshot().storagePressure == .critical }
+    }
+
+    @discardableResult
+    private func clear(ifDue isDue: () -> Bool) -> Bool {
         // Advance before removing files. A late non-cooperative loader can still invoke its callback,
         // but its captured token will fail the write fence instead of recreating stale data.
         writerGeneration.invalidateAndPerform {
+            guard isDue() else { return false }
             #if DEBUG
                 clearHookForTesting?()
             #endif
             memory.removeAllObjects()
             validated.clearAll()
             if purgeDirectoryContents() { diskUsage.reset() } else { diskUsage.invalidate() }
-        }
-    }
-
-    private func clearForStoragePressure() {
-        // Revoke in-flight optional writes before removing their encrypted blobs and RAM copies.
-        writerGeneration.invalidateAndPerform {
-            memory.removeAllObjects()
-            validated.clearAll()
-            if purgeDirectoryContents() { diskUsage.reset() } else { diskUsage.invalidate() }
-        }
+            return true
+        }.result
     }
 
     /// Sign-out purge: erases blobs and replaces the session-derived key with a fresh ephemeral key.

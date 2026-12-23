@@ -14,7 +14,7 @@ struct StreamingVideoLifetimeTests {
         injectDefaultCryptoImplementation()
         let governor = ProtonRequestGovernor()
         var permits: [ProtonRequestGovernor.Permit] = []
-        for _ in 0..<4 { permits.append(try await governor.acquire(scope: .storageDownload)) }
+        for _ in 0..<8 { permits.append(try await governor.acquire(scope: .storageDownload)) }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let session = DriveSession(
@@ -25,7 +25,7 @@ struct StreamingVideoLifetimeTests {
         let source = PhotoVideoStreamSource(session: session, crypto: crypto, shareID: "test")
         let key = try #require(CryptoGo.CryptoNewSessionKeyFromToken(Data(repeating: 4, count: 32), "aes256"))
         let prepared = PreparedVideo(
-            uid: PhotoUID(volumeID: "test", nodeID: "pending"), totalSize: 64,
+            revision: MediaRevision(uid: PhotoUID(volumeID: "test", nodeID: "pending"), id: "revision"), totalSize: 64,
             contentTypeUTI: "com.apple.quicktime-movie",
             blocks: [
                 VideoBlock(index: 1, url: "https://example.invalid/block", token: nil, clearOffset: 0, clearSize: 64)
@@ -77,7 +77,7 @@ struct StreamingVideoLifetimeTests {
         let block = VideoBlock(
             index: 1, url: "https://example.invalid/block", token: nil, clearOffset: 0, clearSize: 64)
         let prepared = PreparedVideo(
-            uid: PhotoUID(volumeID: "test", nodeID: "one"), totalSize: 64,
+            revision: MediaRevision(uid: PhotoUID(volumeID: "test", nodeID: "one"), id: "revision"), totalSize: 64,
             contentTypeUTI: "public.movie", blocks: [block], sessionKey: key)
         let loader = ProtonVideoResourceLoader(
             prepared: prepared, source: source, crypto: crypto, admission: JoinedShutdownGate(),
@@ -101,7 +101,7 @@ struct StreamingVideoLifetimeTests {
         VideoBlockURLProtocol.configure(try key.encrypt(CryptoGo.CryptoNewPlainMessage(clear)))
         let governor = ProtonRequestGovernor()
         var permits: [ProtonRequestGovernor.Permit] = []
-        for _ in 0..<4 { permits.append(try await governor.acquire(scope: .storageDownload)) }
+        for _ in 0..<8 { permits.append(try await governor.acquire(scope: .storageDownload)) }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let session = DriveSession(
@@ -114,7 +114,8 @@ struct StreamingVideoLifetimeTests {
             index: 1, url: "https://example.invalid/block", token: nil,
             clearOffset: 0, clearSize: clear.count)
         let prepared = PreparedVideo(
-            uid: PhotoUID(volumeID: "test", nodeID: "one"), totalSize: clear.count,
+            revision: MediaRevision(uid: PhotoUID(volumeID: "test", nodeID: "one"), id: "revision"),
+            totalSize: clear.count,
             contentTypeUTI: "public.movie", blocks: [block], sessionKey: key)
         let loader = ProtonVideoResourceLoader(
             prepared: prepared, source: source, crypto: crypto, admission: JoinedShutdownGate(),
@@ -146,7 +147,7 @@ struct StreamingVideoLifetimeTests {
         injectDefaultCryptoImplementation()
         let governor = ProtonRequestGovernor()
         var permits: [ProtonRequestGovernor.Permit] = []
-        for _ in 0..<4 {
+        for _ in 0..<8 {
             permits.append(try await governor.acquire(scope: .storageDownload))
         }
         let admission = JoinedShutdownGate()
@@ -161,7 +162,8 @@ struct StreamingVideoLifetimeTests {
         let key = try #require(CryptoGo.CryptoNewSessionKeyFromToken(Data(repeating: 1, count: 32), "aes256"))
         func makeLoader(_ node: String) -> ProtonVideoResourceLoader {
             let prepared = PreparedVideo(
-                uid: PhotoUID(volumeID: "test", nodeID: node), totalSize: 8, contentTypeUTI: "public.movie",
+                revision: MediaRevision(uid: PhotoUID(volumeID: "test", nodeID: node), id: "revision"), totalSize: 8,
+                contentTypeUTI: "public.movie",
                 blocks: [
                     VideoBlock(
                         index: 1, url: "https://example.invalid/block", token: nil,

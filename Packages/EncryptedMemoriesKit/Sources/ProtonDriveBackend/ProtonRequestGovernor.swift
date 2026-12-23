@@ -113,7 +113,7 @@ actor ProtonRequestGovernor {
 
         static let production = Configuration(
             api: Scope(initialConcurrency: 4, maximumConcurrency: 8),
-            storageDownload: Scope(initialConcurrency: 4, maximumConcurrency: 8),
+            storageDownload: Scope(initialConcurrency: 8, maximumConcurrency: 8),
             storageUpload: Scope(initialConcurrency: 2, maximumConcurrency: 4),
             successWindowForIncrease: 32,
             starvationPromotionInterval: 10

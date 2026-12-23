@@ -224,6 +224,8 @@ public actor MLNativeSearchRuntime: MLNativeSearchServing {
     private let executor: any MLDerivedPipelineExecutor
     private let runnerConfiguration: MLIndexRunner.Configuration
     private var preparedLibraryGeneration: UInt64?
+    /// The assets of the last successful enqueue. The store holds work for each of them.
+    private var preparedAssets: [MLPipelineAssetRevision]?
     private var lastKnownProgress = MLDerivedPipelineProgress(
         total: 0,
         completed: 0,
@@ -264,12 +266,17 @@ public actor MLNativeSearchRuntime: MLNativeSearchServing {
         observer: MLDerivedPipelineObserver
     ) async -> MLDerivedPipelinePassOutcome {
         if preparedLibraryGeneration != libraryGeneration {
-            guard store.enqueue(assets, for: configuration.executionKey) else {
-                return MLDerivedPipelinePassOutcome(
-                    reason: .storageFailure,
-                    progress: readProgressOrLast()
-                )
+            let known = Set(preparedAssets ?? [])
+            let added = assets.filter { !known.contains($0) }
+            if preparedAssets == nil || !added.isEmpty {
+                guard store.enqueue(added, for: configuration.executionKey) else {
+                    return MLDerivedPipelinePassOutcome(
+                        reason: .storageFailure,
+                        progress: readProgressOrLast()
+                    )
+                }
             }
+            preparedAssets = assets
             preparedLibraryGeneration = libraryGeneration
         }
         var passConfiguration = runnerConfiguration
@@ -342,6 +349,7 @@ public actor MLNativeSearchRuntime: MLNativeSearchServing {
     }
 
     public func purge() {
+        preparedAssets = nil
         store.purge(
             pipelineID: configuration.executionKey.pipelineID,
             accountIdentifier: configuration.executionKey.accountIdentifier

@@ -13,16 +13,20 @@ import XCTest
 final class PhotoViewerSessionLeaseTests: XCTestCase {
     private let key = SymmetricKey(size: .bits256)
 
+    private nonisolated static let onePixelPNG = Data(
+        base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==")!
+
     private final class CountingMedia: FullMediaProvider, @unchecked Sendable {
         private let lock = NSLock()
         private var reads = 0
         var originalReads: Int { lock.withLock { reads } }
 
-        func preview(for uid: PhotoUID) async throws -> Data { throw CancellationError() }
+        func preview(for uid: PhotoUID) async throws -> Data { PhotoViewerSessionLeaseTests.onePixelPNG }
 
         func originalData(for uid: PhotoUID, onProgress: @escaping @Sendable (Double) -> Void) async throws -> Data {
             lock.withLock { reads += 1 }
-            throw CancellationError()
+            return PhotoViewerSessionLeaseTests.onePixelPNG
         }
     }
 
@@ -41,11 +45,13 @@ final class PhotoViewerSessionLeaseTests: XCTestCase {
     private func makeModel(
         media: CountingMedia, previewCache: ThumbnailCache?, originalsCache: ThumbnailCache?
     ) -> PhotoViewerModel {
-        let item = PhotoItem(
-            uid: PhotoUID(volumeID: "v", nodeID: "a"), captureTime: Date(timeIntervalSince1970: 1),
-            mediaType: "image/jpeg")
+        let items = ["a", "b"].map {
+            PhotoItem(
+                uid: PhotoUID(volumeID: "v", nodeID: $0), captureTime: Date(timeIntervalSince1970: 1),
+                mediaType: "image/jpeg")
+        }
         return PhotoViewerModel(
-            items: [item], index: 0,
+            items: items, index: 0,
             feed: ThumbnailFeed(cache: makeCache(), loader: MetadataEmptyThumbnailLoader()),
             media: media, previewCache: previewCache, originalsCache: originalsCache)
     }
@@ -62,18 +68,29 @@ final class PhotoViewerSessionLeaseTests: XCTestCase {
         return media.originalReads
     }
 
-    func testAViewerWithoutCachesReadsTheOriginal() async {
+    /// The original has fewer pixels than the first request, so a larger request needs no other read.
+    func testAViewerWithoutCachesReadsASmallOriginalOnceForEveryZoom() async {
         let media = CountingMedia()
         let model = makeModel(media: media, previewCache: nil, originalsCache: nil)
+        model.requestOriginal(maxPixelSize: 512)
+        for await isSharp in Observations({ model.isSharp }) where isSharp { break }
 
         let reads = await originalReads(of: model, media: media)
 
         XCTAssertEqual(reads, 1)
     }
 
-    func testAViewerWhoseCachesKeepTheirAccountReadsTheOriginal() async {
+    /// A return to a photo shows the preview of the first visit at once and does not decode it again.
+    func testAViewerWhoseCachesKeepTheirAccountKeepsThePreviewAndReadsTheOriginal() async {
         let media = CountingMedia()
         let model = makeModel(media: media, previewCache: makeCache(), originalsCache: makeCache())
+        model.start()
+        for await loads in Observations({ model.finishedLoadCount }) where loads == 1 { break }
+        let preview = model.image
+        XCTAssertNotNil(preview)
+        model.next()
+        model.previous()
+        XCTAssertTrue(model.image === preview)
 
         let reads = await originalReads(of: model, media: media)
 

@@ -156,7 +156,9 @@ final class CoreArchitectureGateTests: XCTestCase {
         ),
         CoreTargetRule(
             name: "PhotoViewerCore",
-            allowedImports: ["AVFoundation", "CoreGraphics", "Foundation", "ImageIO", "Observation", "PhotosCore"],
+            allowedImports: [
+                "AVFoundation", "CoreGraphics", "Foundation", "ImageIO", "Observation", "PhotosCore", "VisionKit",
+            ],
             expectedDependencies: ["PhotosCore"],
             extraForbiddenTokens: ["PhotoDiagnostics"]
         ),

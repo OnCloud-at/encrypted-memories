@@ -485,7 +485,9 @@ struct DriveSDKRelatedFileTransferTests {
         #expect(requestCount == 1)
     }
 
-    @Test func streamOriginalBytesKeepsTheViewerDefaultOnTheActualBlockRequest() async throws {
+    /// The blocks of an opened original load once until they are removed or damaged. Each open asks for the revision. A
+    /// file that is only copied stays out of the cache.
+    @Test func anOpenedOriginalLoadsOnceAndACopiedFileKeepsItsNetworkRule() async throws {
         _ = relatedStreamCryptoReady
         let boot = DriveCrypto(addressKeys: [], signers: [])
         func key() throws -> UnlockableKey {
@@ -505,23 +507,30 @@ struct DriveSDKRelatedFileTransferTests {
         defer { ring.clearPrivateParams() }
         let packet = try ring.encryptSessionKey(sessionKey).base64EncodedString()
         let encrypted = try sessionKey.encrypt(CryptoGo.CryptoNewPlainMessageFromString("abc"))
+        func link(_ id: String, mimeType: String = "video/quicktime") throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "Code": 1000,
+                "Link": [
+                    "LinkID": id, "MIMEType": mimeType, "NodeKey": node.armored,
+                    "NodePassphrase": try crypto.encrypt(text: node.passphrase, to: share),
+                    "XAttr": try crypto.encrypt(text: #"{"Common":{"Size":3,"BlockSizes":[3]}}"#, to: node),
+                    "FileProperties": ["ContentKeyPacket": packet, "ActiveRevision": ["ID": "revision"]],
+                ],
+            ])
+        }
+        let blocks = try JSONSerialization.data(withJSONObject: [
+            "Code": 1000, "Revision": ["Blocks": [["Index": 1, "URL": "https://fixture.invalid/block"]]],
+        ])
         let routes: [String: Data] = [
             "/drive/shares/fixture": try JSONSerialization.data(withJSONObject: [
                 "Code": 1000, "Key": share.armored,
                 "Passphrase": try crypto.encrypt(text: share.passphrase, to: address),
             ]),
-            "/drive/shares/fixture/links/related": try JSONSerialization.data(withJSONObject: [
-                "Code": 1000,
-                "Link": [
-                    "LinkID": "related", "NodeKey": node.armored,
-                    "NodePassphrase": try crypto.encrypt(text: node.passphrase, to: share),
-                    "XAttr": try crypto.encrypt(text: #"{"Common":{"Size":3,"BlockSizes":[3]}}"#, to: node),
-                    "FileProperties": ["ContentKeyPacket": packet, "ActiveRevision": ["ID": "revision"]],
-                ],
-            ]),
-            "/drive/shares/fixture/files/related/revisions/revision": try JSONSerialization.data(withJSONObject: [
-                "Code": 1000, "Revision": ["Blocks": [["Index": 1, "URL": "https://fixture.invalid/block"]]],
-            ]),
+            "/drive/shares/fixture/links/related": try link("related"),
+            "/drive/shares/fixture/links/other": try link("other"),
+            "/drive/shares/fixture/links/photo": try link("photo", mimeType: "image/heic"),
+            "/drive/shares/fixture/files/related/revisions/revision": blocks,
+            "/drive/shares/fixture/files/other/revisions/revision": blocks,
             "/block": encrypted,
         ]
         RelatedFileBlockHTTP.reset(routes: routes)
@@ -532,18 +541,64 @@ struct DriveSDKRelatedFileTransferTests {
             store: SessionKeychainStore(
                 service: "related-file-fixture", account: "fixture", keychain: DenyingKeychainStore()),
             accountCacheDirectory: directory, urlProtocolClasses: [RelatedFileBlockHTTP.self])
-        let stream = PhotoVideoStreamSource(session: session, crypto: crypto, shareID: "fixture")
-        let bytes = RelatedFileStreamBytes()
-        try await stream.streamOriginalBytes(
-            uid: PhotoUID(volumeID: "vol", nodeID: "related"),
-            onChunk: { await bytes.append($0) }, onProgress: { _ in })
-        #expect(await bytes.data == Data("abc".utf8))
-        #expect(RelatedFileBlockHTTP.policies == [true, true, true, true])
+        let cache = VideoByteRangeCache(
+            rootDirectory: directory.appendingPathComponent("blocks"), runtimeState: LibraryRuntimeState())
+        let stream = PhotoVideoStreamSource(session: session, crypto: crypto, shareID: "fixture", cache: cache)
+        let uid = PhotoUID(volumeID: "vol", nodeID: "related")
+        let revision = MediaRevision(uid: uid, id: "revision")
+        /// Opens the original and returns the network policy of each request it sent.
+        func open() async throws -> [Bool] {
+            RelatedFileBlockHTTP.reset(routes: routes)
+            let bytes = RelatedFileStreamBytes()
+            try await stream.streamOriginalBytes(
+                uid: uid, keepsBlocks: true, onChunk: { await bytes.append($0) }, onProgress: { _ in })
+            #expect(await bytes.data == Data("abc".utf8))
+            return RelatedFileBlockHTTP.policies
+        }
+        #expect(try await open() == [true, true, true, true])
+        #expect(try await open() == [true, true], "link and block list; the block comes from disk")
+        cache.clearAll()
+        #expect(try await open() == [true, true, true], "link, block list and block")
+
+        // A damaged block on disk fails once and then loads again.
+        let owner = cache.captureOwnerGeneration()
+        cache.store(revision, block: 1, encrypted: Data([0]), ticket: owner, ownerGeneration: owner)
+        await #expect(throws: (any Error).self) { try await open() }
+        #expect(try await open() == [true, true, true])
+        // A damaged download of a copy does not touch the good block on disk.
+        RelatedFileBlockHTTP.reset(routes: routes.merging(["/block": Data([0])]) { $1 })
+        await #expect(throws: (any Error).self) {
+            try await stream.streamOriginalBytes(uid: uid, keepsBlocks: false, onChunk: { _ in }, onProgress: { _ in })
+        }
+        #expect(cache.contains(revision, block: 1))
+
+        // A failed prefetch leaves nothing on disk, and the playback after it still resolves the clip.
+        for broken in [["/drive/shares/fixture/links/related": Data("abc".utf8)], ["/block": Data()]] {
+            cache.clearAll()
+            RelatedFileBlockHTTP.reset(routes: routes.merging(broken) { $1 })
+            await #expect(throws: (any Error).self) { try await stream.prefetchEncrypted(uid: uid) }
+            #expect(!cache.contains(revision, block: 1))
+            RelatedFileBlockHTTP.reset(routes: routes)
+            #expect(try await stream.prepare(uid: uid).revision == revision)
+        }
+        try await stream.prefetchEncrypted(uid: uid)
+        #expect(cache.contains(revision, block: 1))
+        let other = PhotoUID(volumeID: "vol", nodeID: "other")
+        #expect(try await stream.prepare(uid: other).revision.uid == other)
+
+        // A photo is no video, which its link already tells, so the viewer asks for nothing else.
+        RelatedFileBlockHTTP.reset(routes: routes)
+        await #expect(throws: VideoStreamError.notAVideo) {
+            try await stream.prepare(uid: PhotoUID(volumeID: "vol", nodeID: "photo"))
+        }
+        #expect(RelatedFileBlockHTTP.policies.count == 1)
+
+        cache.clearAll()
         RelatedFileBlockHTTP.reset(routes: routes)
         try await stream.streamOriginalBytes(
-            uid: PhotoUID(volumeID: "vol", nodeID: "related"), allowsExpensiveNetwork: false,
-            onChunk: { _ in }, onProgress: { _ in })
+            uid: uid, allowsExpensiveNetwork: false, keepsBlocks: false, onChunk: { _ in }, onProgress: { _ in })
         #expect(RelatedFileBlockHTTP.policies == [true, true, false])
+        #expect(!cache.contains(revision, block: 1), "a copied file is not kept")
     }
 
     @Test func sdkSerializationDiscardsTheReasonAndBridgeDecodesOnlyURLNetworkCodes() async throws {
@@ -744,9 +799,10 @@ private final class RelatedFileBlockHTTP: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Self.lock.withLock { Self.recorded.append(request.allowsExpensiveNetworkAccess) }
-        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         let data = Self.lock.withLock { Self.responses[request.url!.path] ?? Data("abc".utf8) }
+        let response = HTTPURLResponse(
+            url: request.url!, statusCode: data.isEmpty ? 500 : 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
     }

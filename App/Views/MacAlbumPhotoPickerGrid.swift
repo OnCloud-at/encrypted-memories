@@ -15,7 +15,7 @@ struct MacAlbumPhotoPickerGrid: View {
     /// Makes the grid's model; it runs once, when the grid appears.
     let makeGridModel: () -> TimelineViewModel
     @State private var gridModel: TimelineViewModel?
-    @State private var level = TimelineGridProfiles.productionDefaultProfile.defaultLevel
+    @State private var level = TimelineGridLevelPreference.level(for: TimelineGridProfiles.productionDefaultProfile)
 
     var body: some View {
         Group {

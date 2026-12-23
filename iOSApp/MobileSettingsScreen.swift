@@ -248,7 +248,7 @@ struct MobileSettingsScreen: View {
         }
     }
 
-    /// On-disk encrypted thumbnail-cache size and clear action.
+    /// Size of the encrypted caches on disk and the clear action.
     @ViewBuilder private var cacheSection: some View {
         Section {
             LabeledContent(String(localized: "settings.cache_size")) {
@@ -324,13 +324,14 @@ struct MobileSettingsScreen: View {
     }
 
     private func refreshCacheSize() async {
-        cacheSize = await libraryModel.diskCaches.diskSizeBytes()
+        cacheSize = await libraryModel.diskCaches.diskSizeBytesWithBlocks()
     }
 
     private func clearCache() {
         isClearingCache = true
+        let clear = libraryModel.clearCache()
         Task {
-            await libraryModel.clearCache()
+            await clear.value
             await refreshCacheSize()
             isClearingCache = false
         }

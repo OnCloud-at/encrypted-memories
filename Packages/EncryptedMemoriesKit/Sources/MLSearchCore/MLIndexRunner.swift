@@ -20,9 +20,9 @@ public protocol MLAssetEmbedder: Sendable {
 public struct MLIndexPassOutcome: Sendable {
     /// Aggregated report over every processed chunk (partitions sum to processed inputs).
     public let report: MLIndexBatchReport
-    /// `true` when the pass drained the plan; `false` when it stopped early (gate closed or
-    /// task cancelled). A stopped pass is safe: every finished chunk is already persisted,
-    /// so the next pass resumes from store state with no duplicates.
+    /// `true` when the pass drained the plan, also when some photos wait for a retry; `false` when it
+    /// stopped early (quantum used up, gate closed or task cancelled). A stopped pass is safe: every
+    /// finished chunk is already persisted, so the next pass resumes from store state with no duplicates.
     public let ranToCompletion: Bool
     /// Assets newly persisted as permanently unindexable this pass.
     public let newPermanentFailures: Set<PhotoUID>
@@ -231,7 +231,7 @@ public actor MLIndexRunner {
             pendingCount,
             maximumAssets.map { max(1, $0) } ?? pendingCount
         )
-        var completed = passLimit == pendingCount && quantumPlan.deferred.isEmpty
+        var completed = passLimit == pendingCount
         var chunkStart = 0
         var processedFromPlan = 0
         var retryUIDs: [PhotoUID] = []
@@ -409,9 +409,10 @@ public actor MLIndexRunner {
             let currentTime = now()
             let work: [MLDerivedPipelineWorkItem]
             do {
+                // Reading more assets than this pass can still process would build work rows for nothing.
                 work = try store.nextWorkBatch(
                     for: key,
-                    limit: configuration.chunkSize * max(1, key.artifacts.count),
+                    limit: min(configuration.chunkSize, remainingAnalysisPlans ?? .max) * max(1, key.artifacts.count),
                     now: currentTime
                 )
             } catch {

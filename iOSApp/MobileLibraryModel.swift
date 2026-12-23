@@ -30,6 +30,7 @@ import UploadCore
     let transition: Task<Void, Never>?
     let prefetch: Task<Void, Never>?
     let favorites: Task<Void, Never>?
+    let cacheClear: Task<Void, Never>?
     let series: Task<Void, Never>?
     let retry: Task<Void, Never>?
     let scopeRecovery: Task<Void, Never>?
@@ -46,7 +47,7 @@ import UploadCore
     let crawl: LocationCrawl
     let crawlStarter: Task<Void, Never>?
     let locationIndex: PhotoLocationIndex
-    let originalsCache: ThumbnailCache?
+    let viewedMediaCaches: [ThumbnailCache]
     let smartSearch: AppleSmartSearchSession
     let sourceAnalysis: LibrarySourceAnalysisSession
     let assets: MLAssetUniverse
@@ -66,8 +67,10 @@ import UploadCore
         let caches: AccountOwnerGraphFactory.Shutdown? =
             signingOut
             ? { @MainActor @Sendable in
-                guard let originalsCache else { return }
-                await Task.detached(priority: .utility) { originalsCache.clearForSignOut() }.value
+                await Task.detached(priority: .utility) {
+                    viewedMediaCaches.forEach { $0.clearForSignOut() }
+                    VideoByteRangeCache.shared.clearAll()
+                }.value
             } : nil
         let logs: AccountOwnerGraphFactory.Shutdown? =
             signingOut ? { @MainActor @Sendable in await DebugLog.flush() } : nil
@@ -90,6 +93,7 @@ import UploadCore
                 for close in pendingCloses { await close.value }
                 await prefetch?.value
                 await favorites?.value
+                await cacheClear?.value
                 await thumbnailShutdown?.value
                 await refresh.cancel()
                 await uploadRefresh.cancel()
@@ -391,6 +395,10 @@ final class MobileLibraryModel {
     var viewerMedia: LocalPendingMediaRouter {
         LocalPendingMediaRouter(remote: backend, remoteVideo: backend, imageRequest: PhotoKitPlatformImages.request)
     }
+    /// The viewer's previews, from disk when they were opened before.
+    var viewerPreviews: EncryptedOriginalProvider {
+        EncryptedOriginalProvider(media: viewerMedia, cache: previewCache, policy: .persisting)
+    }
     /// True while the grid shows pending photos. The timeline model waits for the Proton timeline, so a slow first
     /// load never shows only local photos.
     var showsPendingPhotos: Bool { shownTimeline?.showsPendingPhotos ?? false }
@@ -447,15 +455,8 @@ final class MobileLibraryModel {
     /// Encrypted on-disk cache for decrypted originals. The viewer seeds it; fullscreen opens and share/export
     /// reuse it before the network. Plaintext originals stay inside this AES-GCM store.
     private(set) var originalsCache: ThumbnailCache?
-
-    /// LRU byte ceiling for `originalsCache`, enforced after each viewer store so a long session of large
-    /// HEIC/video originals can't grow the on-disk cache without bound.
-    let originalsCacheCapBytes: Int64 = {
-        switch DiskCacheBudgetPolicy(platform: .mobile).originalsBudget {
-        case .bytes(let bytes): return bytes
-        case .unlimited: return Int64.max
-        }
-    }()
+    private(set) var previewCache: ThumbnailCache?
+    private var viewedMediaCaches: [ThumbnailCache] { [originalsCache, previewCache].compactMap { $0 } }
 
     private var configuredUID: String?
     private var store: SessionKeychainStore?
@@ -496,6 +497,7 @@ final class MobileLibraryModel {
     /// state immediately, but monitoring is gated until this launch has one stable result or a handled failure.
     private var initialLibraryLoadSettled = false
     private var favoriteLoadTask: Task<Void, Never>?
+    private var cacheClearTask: Task<Void, Never>?
     /// Resume and abandon work of "Keep Only Favorites". Teardown cancels it, so no journal write survives
     /// the account. The orchestrator's own admission gate joins a write that is already in flight.
     private var seriesDissolutionTask: Task<Void, Never>?
@@ -962,7 +964,7 @@ final class MobileLibraryModel {
     private var gridSnapshot: TimelineSnapshot { showsPendingPhotos ? pendingPresentation.snapshot : snapshot }
 
     /// The cache whose size Settings shows. An account reload replaces it, which restarts the Settings observation.
-    var diskCaches: ThumbnailCacheGroup { ThumbnailCacheGroup(thumbnailCache.map { [$0] } ?? []) }
+    var diskCaches: ThumbnailCacheGroup { ThumbnailCacheGroup([thumbnailCache].compactMap { $0 } + viewedMediaCaches) }
 
     /// The bytes of a thumbnail from the encrypted thumbnail cache of the signed-in account; nil when it is not
     /// cached. It never starts a download.
@@ -974,18 +976,24 @@ final class MobileLibraryModel {
     /// the start of the next, the model shows no library of either.
     var shownLibrary: (timeline: TimelineViewModel?, accountID: String?) { (timeline, session?.uid) }
 
-    /// Clears the thumbnail cache and restarts prefetch. The feed keeps decoded thumbnails, and only the
-    /// cache-owned directory is removed.
-    func clearCache() async {
-        guard let cache = thumbnailCache else { return }
-        if let feed = thumbnailFeed {
+    /// Clears the thumbnails and all opened media, and restarts prefetch. The feed keeps decoded thumbnails. The next
+    /// account uses the same folders, so the caches are taken at the request and the account teardown waits for the end.
+    func clearCache() -> Task<Void, Never> {
+        let clear = Task { [thumbnailCache, thumbnailFeed, viewedMediaCaches, previous = cacheClearTask] in
+            await previous?.value
+            guard let thumbnailCache else { return }
+            for cache in viewedMediaCaches { await cache.clear() }
+            await VideoByteRangeCache.shared.clearAllAsync()
             // The timeline admits each listing before publication. The bound feed already owns that inventory
             // and the photos from additional sources; clearing it needs no second source admission.
-            guard !Task.isCancelled else { return }
-            await feed.clearCacheAndRestartPrefetch()
-        } else {
-            await cache.clear()
+            if let thumbnailFeed {
+                await thumbnailFeed.clearCacheAndRestartPrefetch()
+            } else {
+                await thumbnailCache.clear()
+            }
         }
+        cacheClearTask = clear
+        return clear
     }
 
     /// Retires account owners before starting a replacement load after failure.
@@ -1021,7 +1029,7 @@ final class MobileLibraryModel {
         )
         let activeRetry = retrySequence.current
         let activeThumbnailCache = thumbnailCache
-        let activeOriginalsCache = originalsCache
+        let activeViewedMediaCaches = viewedMediaCaches
         let locationStore = locationStore
         let locationIndex = locationIndex
         let policy = Self.backendPolicy
@@ -1048,9 +1056,10 @@ final class MobileLibraryModel {
                 self.cacheContext = nil
                 self.thumbnailCache = nil
                 self.originalsCache = nil
+                self.previewCache = nil
                 return await Task.detached(priority: .utility) {
                     activeThumbnailCache?.clearForSignOut()
-                    activeOriginalsCache?.clearForSignOut()
+                    activeViewedMediaCaches.forEach { $0.clearForSignOut() }
                     locationStore.clear()
                     return ProtonDriveBackendFactory.purgeLocalAccountDataForScopeRecovery(
                         uid: failedSession.uid, policy: policy)
@@ -1393,7 +1402,8 @@ final class MobileLibraryModel {
             {
                 MobileAccountOwners(
                     previousTeardown: teardownTask, facade: facade, load: loadTask, transition: transitionTask,
-                    prefetch: prefetchStartTask, favorites: favoriteLoadTask, series: seriesDissolutionTask,
+                    prefetch: prefetchStartTask, favorites: favoriteLoadTask, cacheClear: cacheClearTask,
+                    series: seriesDissolutionTask,
                     retry: signingOut ? retrySequence.current : nil,
                     scopeRecovery: signingOut ? scopeRecoveryCoordinator.task : nil,
                     photoBackup: photoBackup, pending: retirePendingGrid(),
@@ -1401,7 +1411,7 @@ final class MobileLibraryModel {
                     refresh: libraryRefreshCoalescer, uploadRefresh: uploadRefreshCoordinator,
                     changeMonitor: libraryChangeMonitor, locationSession: locationCrawl, crawl: locationCrawl.crawl,
                     crawlStarter: locationCrawl.startingTask, locationIndex: locationIndex,
-                    originalsCache: originalsCache,
+                    viewedMediaCaches: viewedMediaCaches,
                     smartSearch: smartSearchSession, sourceAnalysis: sourceAnalysis, assets: smartSearchAssets,
                     thumbnailUpdates: thumbnailUpdateCoordinator)
             },
@@ -1497,6 +1507,7 @@ final class MobileLibraryModel {
         active.stopSearch(stopSourceAnalysis: stopSourceAnalysis)
         thumbnailCache = nil
         originalsCache = nil
+        previewCache = nil
         hostLoadState = .initial
         active.locationSession.resetForTeardown()
         active.locationIndex.replaceAll([])
@@ -1598,16 +1609,15 @@ final class MobileLibraryModel {
         )
         thumbnailCache = cache
 
-        // Separate encrypted store for decrypted originals, keyed to the account and isolated from thumbnails.
-        // The viewer seeds it; share and export reuse it.
+        // Separate encrypted stores for the originals and previews of opened photos, keyed to the account and isolated
+        // from thumbnails. The viewer fills them.
         let originals = ThumbnailCache(namespace: "mobile-originals", derivative: "original")
-        cacheContext.configure(cache, originals)
-        let originalsCap = originalsCacheCapBytes
-        Task.detached(priority: .utility) {
-            originals.enforceByteCap(originalsCap)
-        }
+        let previews = ThumbnailCache(namespace: "mobile-previews", derivative: "preview")
+        cacheContext.configure(cache, originals, previews)
+        Task.detached(priority: .utility) { originals.enforceOriginalsLimit() }
         originalsCache = originals
-        let supportSource = ThumbnailCacheSupportGroup([cache, originals])
+        previewCache = previews
+        let supportSource = ThumbnailCacheSupportGroup([cache, previews, originals])
         thumbnailSupportSource = supportSource
         SupportDiagnosticsSources.shared.registerThumbnailCaches(supportSource)
 
@@ -1990,6 +2000,7 @@ final class MobileLibraryModel {
             sections: [TimelineSection],
             thumbnailFeed: UIKitThumbnailFeed,
             thumbnailCache: ThumbnailCache? = nil,
+            previewCache: ThumbnailCache? = nil,
             albums: AlbumsRepository? = nil
         ) {
             albumActions = albums.map(AlbumActionCoordinator.init(repository:))
@@ -1999,6 +2010,7 @@ final class MobileLibraryModel {
             self.backend = backend
             self.thumbnailFeed = thumbnailFeed
             self.thumbnailCache = thumbnailCache
+            self.previewCache = previewCache
             // Unread favorites, so the first library refresh reads them like a signed-in account.
             favoriteState.reset(keepingFavorites: false)
             let timeline = TimelineViewModel(

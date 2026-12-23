@@ -45,6 +45,12 @@ public enum ViewerImageLoadPolicy {
         candidateLongestPixelSide > 0 && candidateLongestPixelSide >= max(0, currentLongestPixelSide)
     }
 
+    /// The largest request that a decode satisfies. A decode smaller than its bound holds every pixel of its source, so
+    /// a larger request would load and decode the same picture again.
+    public static func satisfiedPixelSize(decoded size: CGSize, maxPixelSize: Int) -> Int {
+        Int(max(size.width, size.height)) < maxPixelSize ? .max : maxPixelSize
+    }
+
     /// The bounded max longest-side pixel size to decode a viewer display image at, given the viewport in points and
     /// the display scale: screen-fit × headroom, clamped to `maxDisplayPixelSize`. A zero/unknown viewport falls back
     /// to the ceiling, so the decode is always bounded.

@@ -377,8 +377,11 @@
         /// The level each grid profile last showed, so a window resize or a rotation round trip keeps the density.
         private var profileLevelMemory = GridProfileLevelMemory()
         /// The user-driven density level set by pinch. Takes precedence over the profile default so pinch survives
-        /// item refreshes; cleared when an explicit external `level` arrives. Nil uses the data-driven profile default.
+        /// item refreshes; cleared when an explicit external `level` arrives. Nil uses `startLevel`.
         var interactiveLevel: Int?
+        /// The stored level of the current profile, read once so that a zoom in another grid cannot move this one.
+        private var startLevel = 0
+        var levelDefaults = UserDefaults.standard
         /// The level captured at pinch-gesture start (the cumulative-scale reference).
         var pinchStartLevel: Int?
         /// Engine-owned live pinch transaction. This mirrors the macOS grid path at the Core boundary: the item under
@@ -1378,8 +1381,10 @@
             // Register the GPU texture cache with the shared memory governor. On pressure the cache sheds offscreen but never
             // the visible pinned set, so what is on screen stays drawable - mirroring the macOS coordinator.
             if let cache {
-                texturePressureRegistration = UIKitMemoryPressureCoordinator.shared.attach(cache) { [weak cache] tier in
+                texturePressureRegistration = UIKitMemoryPressureCoordinator.shared.attach(cache) {
+                    [weak self, weak cache] tier in
                     cache?.setResidencyPressureScale(tier.budgetScale)
+                    self?.requestRender()
                 }
             }
         }
@@ -1752,7 +1757,14 @@
         }
 
         private func activeLevel(profile: GridLevelProfile) -> Int {
-            profile.clampLevel(interactiveLevel ?? levelOverride ?? profile.defaultLevel)
+            profile.clampLevel(interactiveLevel ?? levelOverride ?? startLevel)
+        }
+
+        /// A zoom of the person. The next start shows this size again.
+        func adoptZoomedLevel(_ level: Int) {
+            interactiveLevel = level
+            guard let cachedProfile else { return }
+            TimelineGridLevelPreference.save(level, profileID: cachedProfile.id, in: levelDefaults)
         }
 
         /// True while the user is actively scrolling, decelerating, or pinching. The shared soft-to-sharp upgrade path
@@ -1802,6 +1814,9 @@
                         targetWidth: layoutSize.width
                     )
                 }
+            }
+            if previousProfile?.id != profile.id {
+                startLevel = TimelineGridLevelPreference.level(for: profile, in: levelDefaults)
             }
             cachedProfile = profile
             cachedProfileLayoutSize = layoutSize
