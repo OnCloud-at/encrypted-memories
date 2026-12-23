@@ -217,6 +217,12 @@ public final class InMemoryMLDerivedPipelineStore: MLDerivedPipelineStore, @unch
     }
 
     /// The smart collection tests use the SQLite store.
+    public func wordCount(
+        for uid: PhotoUID, artifact: MLDerivedArtifactIdentity, accountIdentifier: String
+    ) throws -> Int? {
+        throw MLDerivedPipelineStoreError.storageUnavailable
+    }
+
     public func stageResults(
         for artifact: MLDerivedArtifactIdentity, accountIdentifier: String
     ) throws -> MLDerivedStageResults? {

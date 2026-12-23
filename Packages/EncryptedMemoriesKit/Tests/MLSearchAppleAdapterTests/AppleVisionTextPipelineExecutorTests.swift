@@ -51,7 +51,6 @@ import Vision
             })
         let results = await executor.execute(try makePlan(kinds: [.textRecognition, .barcodeDetection]))
         #expect(results.allSatisfy { $0.outcome == .suspended(.resourcePolicy) })
-        #expect(AppleVisionPipelineExecutor.routingDecision(for: .suspended) == .run)
     }
 
     @Test func missingOutputCompletesOnlyThatStageAsEmpty() async throws {
@@ -72,23 +71,52 @@ import Vision
         #expect(results.contains { $0.outcome == .completedEmpty })
     }
 
-    @Test func dependentTextWorkRunsOnlyAfterPositiveRoutingEvidence() {
+    @Test(
+        arguments: [
+            // Words at the analysis size, found document, words at the full size: is it a document?
+            (15, nil, 0, true), (14, nil, 99, false), (0, (0.95, 0.5), 8, true), (0, (0.95, 0.5), 7, false),
+            (0, (0.95, 0.14), 99, false), (0, (0.89, 0.5), 99, false),
+        ] as [(Int, (Float, Double)?, Int, Bool)])
+    func aDocumentHasManyWordsOrIsFoundAndReadable(
+        words: Int, found: (Float, Double)?, sharpWords: Int, isDocument: Bool
+    ) async throws {
+        let outcome = try await documentPageOutcome(storedWords: words, found: found, sharpWords: sharpWords)
+        guard isDocument else {
+            #expect(outcome == .completedEmpty)
+            return
+        }
+        guard case .completed(let output) = outcome else {
+            Issue.record("not stored: \(outcome)")
+            return
+        }
+        #expect(output.normalizedSearchTokens.isEmpty, "these words never enter the search index")
+    }
+
+    @Test func aDocumentPageWaitsForItsTextOnlyWhileMoreAttemptsFollow() async throws {
         #expect(
-            AppleVisionPipelineExecutor.routingDecision(
-                for: .completed(.init(payload: Data("region".utf8)))
-            ) == .run)
-        #expect(
-            AppleVisionPipelineExecutor.routingDecision(
-                for: .completedEmpty
-            ) == .skip)
-        #expect(
-            AppleVisionPipelineExecutor.routingDecision(
-                for: .retryableFailure(.analysisFailed)
-            ) == .retry)
-        #expect(
-            AppleVisionPipelineExecutor.routingDecision(
-                for: nil
-            ) == .run)
+            try await documentPageOutcome(storedWords: nil, found: (0.95, 0.5), sharpWords: 99)
+                == .deferred(reason: .dependencyNotSettled, retryAfter: nil))
+        for (text, waits) in [
+            (AppleVisionPipelineExecutor.ArtifactAnalysisResult.retryableFailure(.analysisFailed), true),
+            (.permanentFailure(.analysisFailed), false), (.completedEmpty, false),
+        ] {
+            let outcome = try await documentPageOutcome(text: text, storedWords: nil, found: nil, sharpWords: 0)
+            #expect(outcome == (waits ? .deferred(reason: .dependencyNotSettled, retryAfter: nil) : .completedEmpty))
+        }
+    }
+
+    /// Runs the document page stage alone, or after `text` in the same pass.
+    private func documentPageOutcome(
+        text: AppleVisionPipelineExecutor.ArtifactAnalysisResult? = nil, storedWords: Int?, found: (Float, Double)?,
+        sharpWords: Int
+    ) async throws -> MLPipelineStageOutcome {
+        let executor = AppleVisionPipelineExecutor(
+            imageSource: CountingVisionImageSource(outcome: .image(try sourceImage())),
+            resultAnalyzer: { _, _ in text.map { [.documentRecognition: $0] } ?? [:] },
+            documentPageVision: .init(detect: { _, _ in found }, countWords: { _ in sharpWords }),
+            storedWords: { _ in storedWords })
+        let kinds: [MLNativeAnalysisKind] = (text == nil ? [] : [.documentRecognition]) + [.documentSegmentation]
+        return try #require(await executor.execute(try makePlan(kinds: kinds)).last).outcome
     }
 
     @Test func unavailableCachedImageDefersAllStagesWithoutConsumingFailureBudget() async throws {
@@ -387,7 +415,7 @@ import Vision
                 case .documentRecognition: .structuredDocument
                 case .barcodeDetection: .barcodePayload
                 case .imageFeaturePrint: .featurePrint
-                case .rectangles: .geometry
+                case .rectangles, .documentSegmentation: .geometry
                 case .imageClassification: .classifications
                 case .imageAesthetics: .qualityMetrics
                 default: .recognizedText

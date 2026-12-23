@@ -15,43 +15,55 @@ enum CachedThumbnailMLImageSourceFailureReason: String, Sendable {
 /// native and semantic indexing. Its small ML-only cache does not enter the grid decoded LRU.
 public struct CachedThumbnailMLImageSource: CoreMLImageSource {
     private let coordinator: CachedThumbnailMLImageSourceCoordinator
+    private let resolveStored: @Sendable (PhotoUID, CGFloat) async -> CoreMLImageSourceOutcome
 
     public init(feed: ThumbnailFeedCore) {
-        self.coordinator = CachedThumbnailMLImageSourceCoordinator(
+        self.init(
             lease: { feed.analysisThumbnailLease(for: $0) },
-            resolve: { uid in
-                switch await feed.backgroundThumbnailDecodeResult(for: uid) {
-                case .decoded(let thumbnail):
-                    return .image(CoreMLSourceImage(cgImage: thumbnail.image))
-                case .undecodable:
-                    return .permanentFailure(reason: "cached thumbnail cannot be decoded")
-                case .missing:
-                    if feed.isKnownUnfetchable(uid) {
-                        return .permanentFailure(
-                            reason: CachedThumbnailMLImageSourceFailureReason.unavailable.rawValue)
-                    }
-                    return .transientFailure
-                }
-            }
-        )
+            resolve: { await Self.outcome(for: $0, pixels: nil, feed: feed) },
+            resolveStored: { await Self.outcome(for: $0, pixels: $1, feed: feed) })
     }
 
-    init(load: @escaping @Sendable (PhotoUID) async -> CoreMLSourceImage?) {
-        self.coordinator = CachedThumbnailMLImageSourceCoordinator { uid in
-            if let image = await load(uid) { return .image(image) }
+    private static func outcome(
+        for uid: PhotoUID, pixels: CGFloat?, feed: ThumbnailFeedCore
+    ) async -> CoreMLImageSourceOutcome {
+        switch await feed.backgroundThumbnailDecodeResult(for: uid, pixels: pixels) {
+        case .decoded(let thumbnail):
+            return .image(CoreMLSourceImage(cgImage: thumbnail.image))
+        case .undecodable:
+            return .permanentFailure(reason: "cached thumbnail cannot be decoded")
+        case .missing:
+            if feed.isKnownUnfetchable(uid) {
+                return .permanentFailure(reason: CachedThumbnailMLImageSourceFailureReason.unavailable.rawValue)
+            }
             return .transientFailure
         }
     }
 
+    init(load: @escaping @Sendable (PhotoUID) async -> CoreMLSourceImage?) {
+        self.init(resolve: { uid in
+            if let image = await load(uid) { return .image(image) }
+            return .transientFailure
+        })
+    }
+
     init(
         lease: @escaping @Sendable (PhotoUID) -> (@Sendable () -> Bool)? = { _ in { true } },
-        resolve: @escaping @Sendable (PhotoUID) async -> CoreMLImageSourceOutcome
+        resolve: @escaping @Sendable (PhotoUID) async -> CoreMLImageSourceOutcome,
+        resolveStored: @escaping @Sendable (PhotoUID, CGFloat) async -> CoreMLImageSourceOutcome = { _, _ in
+            .transientFailure
+        }
     ) {
         self.coordinator = CachedThumbnailMLImageSourceCoordinator(lease: lease, resolve: resolve)
+        self.resolveStored = resolveStored
     }
 
     public func image(for uid: PhotoUID) async -> CoreMLImageSourceOutcome {
         await coordinator.image(for: uid)
+    }
+
+    public func storedImage(for uid: PhotoUID, pixels: CGFloat) async -> CoreMLImageSourceOutcome {
+        await resolveStored(uid, pixels)
     }
 
     public func releaseMemory() async {

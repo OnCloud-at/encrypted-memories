@@ -48,4 +48,36 @@ import Testing
         store.close()
         #expect(throws: MLDerivedPipelineStoreError.storageUnavailable) { try results(documents) }
     }
+
+    /// The document page stage reads the words of an earlier pass and must tell "no text" from "not read yet".
+    @Test func theWordCountOfAPhotoIsKnownOnceItsTextStageEnded() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("word-count-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try #require(
+            SQLiteMLDerivedPipelineStore(
+                url: root.appendingPathComponent(SQLiteMLDerivedPipelineStore.databaseFileName),
+                cipher: TestDerivedCipher(key: 7)))
+        let text = try makeArtifact(stage: "structured-document", revision: "revision1")
+        let key = try makeKey(account: "account", artifacts: [text])
+        let photo = try MLPipelineAssetRevision(uid: PhotoUID(volumeID: "v", nodeID: "letter"), sourceRevision: "1")
+        func words(account: String = "account") throws -> Int? {
+            try store.wordCount(for: photo.uid, artifact: text, accountIdentifier: account)
+        }
+        func commit(_ outcome: MLPipelineStageOutcome) {
+            #expect(
+                store.commit(
+                    [.init(workItem: .init(asset: photo, artifact: text), outcome: outcome)], for: key, now: .now))
+        }
+        #expect(store.enqueue([photo], for: key))
+        #expect(try words() == nil)
+        commit(.retryableFailure(reason: .analysisFailed, retryAfter: nil))
+        #expect(try words() == nil, "another attempt follows")
+        commit(.permanentInputFailure(reason: .analysisFailed))
+        #expect(try words() == 0, "no attempt follows, so nothing waits for this text")
+        commit(.completed(.init(payload: Data([1]), normalizedSearchTokens: ["dear", "sir"])))
+        #expect(try words() == 2)
+        #expect(try words(account: "other") == nil)
+        store.close()
+        #expect(throws: MLDerivedPipelineStoreError.storageUnavailable) { try words() }
+    }
 }

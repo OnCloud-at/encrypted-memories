@@ -118,7 +118,10 @@ public enum AppleSmartSearchBootstrap {
             return MLNativeSearchRuntime(
                 configuration: configuration,
                 store: store,
-                executor: AppleVisionPipelineExecutor(imageSource: imageSource),
+                executor: AppleVisionPipelineExecutor(imageSource: imageSource) { uid in
+                    guard let artifact = configuration.documentTextArtifact else { return 0 }
+                    return try store.wordCount(for: uid, artifact: artifact, accountIdentifier: accountUID)
+                },
                 runnerConfiguration: nativeRunnerConfiguration
             )
         }

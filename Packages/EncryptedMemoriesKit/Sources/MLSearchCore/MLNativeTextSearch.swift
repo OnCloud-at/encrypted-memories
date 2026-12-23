@@ -72,7 +72,9 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
         var artifacts: Set<MLDerivedArtifactIdentity> = []
         for stage in Self.analysisStages {
             let kind = stage.kind
-            guard let capability = capabilitySnapshot.capability(for: kind),
+            // A document page needs the text of the stage before it.
+            guard kind != .documentSegmentation || mapping.values.contains(.documentText),
+                let capability = capabilitySnapshot.capability(for: kind),
                 capability.isAvailable,
                 capability.executionMode == .indexed,
                 let revision = capability.selectedRevision
@@ -109,6 +111,13 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
     /// The collections whose analysis this device offers. The others show nowhere, because no retry can fill them.
     public var smartCollections: [SmartCollectionID] {
         SmartCollectionID.allCases.filter { artifact(for: $0) != nil }
+    }
+
+    private static let documentTextStageID = MLStageID(rawValue: "structured-document")
+
+    /// The stage whose words tell whether a photo is a document.
+    public var documentTextArtifact: MLDerivedArtifactIdentity? {
+        executionKey.artifacts.first { $0.stageID == Self.documentTextStageID }
     }
 
     func artifact(for id: SmartCollectionID) -> MLDerivedArtifactIdentity? {
@@ -188,6 +197,9 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
             stageID: .init(rawValue: "recognized-text")),
         .init(
             kind: .documentRecognition, output: .structuredDocument, backend: .documentText,
+            stageID: Self.documentTextStageID),
+        .init(
+            kind: .documentSegmentation, output: .geometry, backend: nil,
             stageID: SmartCollectionID.documents.stageID),
         .init(
             kind: .barcodeDetection, output: .barcodePayload, backend: .barcodePayload,
@@ -249,7 +261,7 @@ extension SmartCollectionID {
     var stageID: MLStageID {
         switch self {
         case .pets: MLStageID(rawValue: "animal-recognition")
-        case .documents: MLStageID(rawValue: "structured-document")
+        case .documents: MLStageID(rawValue: "document-page")
         }
     }
 }

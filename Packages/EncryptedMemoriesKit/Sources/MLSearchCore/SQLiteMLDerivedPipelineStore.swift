@@ -664,6 +664,39 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
         }
     }
 
+    public func wordCount(
+        for uid: PhotoUID, artifact: MLDerivedArtifactIdentity, accountIdentifier: String
+    ) throws -> Int? {
+        try lock.withLock {
+            guard db != nil else { throw MLDerivedPipelineStoreError.storageUnavailable }
+            guard let accountKey = try existingAccountKeyLocked(identifier: accountIdentifier) else { return nil }
+            var select: OpaquePointer?
+            defer { sqlite3_finalize(select) }
+            guard
+                prepare(
+                    """
+                    SELECT (SELECT COUNT(*) FROM ml_derived_tokens t
+                            WHERE t.asset_id=w.asset_id AND t.artifact_id=w.artifact_id)
+                    FROM ml_derived_work w
+                    JOIN ml_derived_assets a ON a.asset_id=w.asset_id
+                    JOIN ml_derived_artifacts f ON f.artifact_id=w.artifact_id
+                    WHERE a.account_key=? AND a.volume_id=? AND a.node_id=? AND f.artifact_namespace=?
+                      AND w.state NOT IN (?, ?);
+                    """, &select),
+                sqlite3_bind_int64(select, 1, accountKey) == SQLITE_OK,
+                SQLiteBinding.bindText(select, 2, uid.volumeID), SQLiteBinding.bindText(select, 3, uid.nodeID),
+                SQLiteBinding.bindText(select, 4, artifact.stableNamespace),
+                sqlite3_bind_int(select, 5, Self.pending) == SQLITE_OK,
+                sqlite3_bind_int(select, 6, Self.retry) == SQLITE_OK
+            else { throw MLDerivedPipelineStoreError.storageUnavailable }
+            switch sqlite3_step(select) {
+            case SQLITE_ROW: return Int(sqlite3_column_int64(select, 0))
+            case SQLITE_DONE: return nil
+            default: throw MLDerivedPipelineStoreError.storageUnavailable
+            }
+        }
+    }
+
     public func output(
         for uid: PhotoUID,
         artifact: MLDerivedArtifactIdentity,

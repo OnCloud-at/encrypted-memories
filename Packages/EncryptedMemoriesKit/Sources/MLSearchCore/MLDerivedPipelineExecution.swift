@@ -82,6 +82,8 @@ public enum MLPipelineFailureReason: String, Codable, CaseIterable, Equatable, H
 
 public enum MLPipelineDeferralReason: String, Codable, Equatable, Hashable, Sendable {
     case sourceNotResident
+    /// Another stage of the same photo must settle first.
+    case dependencyNotSettled
 }
 
 public enum MLPipelineSuspensionReason: String, Codable, Equatable, Hashable, Sendable {
@@ -247,6 +249,11 @@ public protocol MLDerivedPipelineStore: Sendable {
         for artifact: MLDerivedArtifactIdentity, accountIdentifier: String
     ) throws
         -> MLDerivedStageResults?
+    /// How many different words `artifact` indexed for a photo; 0 when the stage ended without text, also after a permanent
+    /// failure. Nil while its work is open.
+    func wordCount(
+        for uid: PhotoUID, artifact: MLDerivedArtifactIdentity, accountIdentifier: String
+    ) throws -> Int?
     /// Returns `true` when at least one committed token row exists for the key's artifacts under the
     /// account. An unreadable store returns `false`, so callers treat an unknown index as empty.
     func hasIndexedEntries(for key: MLPipelineExecutionKey) -> Bool

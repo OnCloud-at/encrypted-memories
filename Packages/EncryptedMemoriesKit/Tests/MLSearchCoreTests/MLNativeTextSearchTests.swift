@@ -34,7 +34,7 @@ import Testing
             capabilitySnapshot: capabilitySnapshot(kinds: Set(MLNativeAnalysisKind.allCases))
         )
 
-        #expect(configuration.executionKey.artifacts.count == 4)
+        #expect(configuration.executionKey.artifacts.count == 5)
         #expect(
             configuration.availableBackends == [
                 .recognizedText,
@@ -49,6 +49,7 @@ import Testing
             accountIdentifier: "account",
             capabilitySnapshot: capabilitySnapshot(kinds: [
                 .textRecognition,
+                .documentSegmentation,
                 .documentRecognition,
                 .barcodeDetection,
             ])
@@ -61,8 +62,12 @@ import Testing
             ])
         #expect(configuration.key(for: .text)?.artifacts.count == 2)
         #expect(configuration.key(for: .documents)?.artifacts.count == 1)
-        #expect(configuration.executionKey.artifacts.count == 3)
+        #expect(configuration.executionKey.artifacts.count == 4)
         #expect(configuration.smartCollections == [.documents], "no collection without an animal analysis")
+        let withoutDocumentText = try MLNativeSearchConfiguration(
+            accountIdentifier: "account",
+            capabilitySnapshot: capabilitySnapshot(kinds: [.textRecognition, .documentSegmentation]))
+        #expect(withoutDocumentText.smartCollections.isEmpty, "nothing would tell its words")
     }
 
     @Test func activeConfigurationExcludesAvailableNonIndexedCapabilities() throws {
