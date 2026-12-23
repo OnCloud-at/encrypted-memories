@@ -5063,6 +5063,17 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(compound?.related.count, 2)
         XCTAssertEqual(server.links.first { $0.linkID == kept.nodeID }?.albums.map(\.albumID), ["own-album"])
         XCTAssertEqual(violations, [])
+
+        server = EditScenarioServer()
+        let allInAlbums = try copyingScenario(downloads: 0, uploads: 0)
+        _ = try allInAlbums.remote.seed(Data("kept original".utf8), under: allInAlbums.kept, in: directory)
+        for uid in [allInAlbums.kept, allInAlbums.source] { server.fileIntoOwnAlbum(uid) }
+        indexServer()
+        let group = try await onlyGroup()
+        let none = await copyingFinder(allInAlbums.remote).merge(preselected(group, allInAlbums.kept))
+        XCTAssertEqual(
+            try none[0].get(),
+            .merged(kept: allInAlbums.kept, trashed: [], keptDuplicates: [allInAlbums.source: .albumRefusesFile]))
     }
 
     func testACoveringCopyCannotSwapInWhenItsStoredDetailsAreUnreadable() async throws {

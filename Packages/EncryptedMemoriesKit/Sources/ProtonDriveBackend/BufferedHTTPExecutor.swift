@@ -116,8 +116,8 @@ private final class RequestStartRecorder: NSObject, URLSessionTaskDelegate, @unc
     func urlSession(
         _ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics
     ) {
-        let hasStart = metrics.transactionMetrics.contains { $0.requestStartDate != nil }
-        lock.withLock { started = hasStart }
+        let starts = metrics.transactionMetrics.map(\.requestStartDate)
+        lock.withLock { started = starts.isEmpty ? nil : starts.contains { $0 != nil } }
     }
 
     func urlSession(

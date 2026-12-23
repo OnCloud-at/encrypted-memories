@@ -180,6 +180,8 @@ public struct ExactDuplicateRankingPage: Sendable, Equatable {
     /// A checked member without tags has an incomplete read. Offline readers can omit this field.
     public let checkedRawTagMembers: Set<PhotoUID>
     public let rawTags: [PhotoUID: Set<Int>]
+    /// The ranking ended with this page, because the connection was lost.
+    public let connectionLost: Bool
 
     public init(
         members: [String: [PhotoUID]], groupCount: Int, byteSizes: [String: Int64] = [:],
@@ -187,7 +189,7 @@ public struct ExactDuplicateRankingPage: Sendable, Equatable {
         memberByteSizes: [String: [PhotoUID: Int64]] = [:],
         fingerprints: [String: [PhotoUID: ExactDuplicateFingerprint]] = [:],
         storedDetails: [String: [PhotoUID: Set<StoredDetail>]] = [:],
-        checkedRawTagMembers: Set<PhotoUID> = [], rawTags: [PhotoUID: Set<Int>] = [:]
+        checkedRawTagMembers: Set<PhotoUID> = [], rawTags: [PhotoUID: Set<Int>] = [:], connectionLost: Bool = false
     ) {
         self.members = members
         self.groupCount = groupCount
@@ -199,6 +201,7 @@ public struct ExactDuplicateRankingPage: Sendable, Equatable {
         self.storedDetails = storedDetails
         self.checkedRawTagMembers = checkedRawTagMembers
         self.rawTags = rawTags
+        self.connectionLost = connectionLost
     }
 }
 
@@ -634,7 +637,9 @@ public struct ExactDuplicateFinder: Sendable {
             guard let facts = await groupFacts(of: page) else {
                 guard !Task.isCancelled else { return }
                 log("[Duplicates] ranking stopped without a connection")
-                await ranked(ExactDuplicateRankingPage(members: [:], groupCount: groups.count - pageStart))
+                await ranked(
+                    ExactDuplicateRankingPage(
+                        members: [:], groupCount: groups.count - pageStart, connectionLost: true))
                 return
             }
             var order: [String: [PhotoUID]] = [:]
@@ -718,7 +723,7 @@ public struct ExactDuplicateFinder: Sendable {
     /// stored timeline without a request, and only their nodes are read, one candidate group at a time and
     /// `rankingConcurrency` groups at once. The copies of `sameBytes` after their first copy are no candidates. When
     /// the read of a candidate group fails, the copies of that group that needed a read are left out of the result. Nil
-    /// while the stored timeline cannot be read, because then nothing is known about the candidates.
+    /// while the stored timeline cannot be read, and after a lost connection: the candidates are not all known then.
     public func possibleDuplicates(
         excluding sameBytes: [ExactDuplicateGroup], policy: PossibleDuplicatePolicy
     ) async -> PossibleDuplicateScan? {

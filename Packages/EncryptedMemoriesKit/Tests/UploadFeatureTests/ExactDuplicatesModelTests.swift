@@ -1634,6 +1634,13 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.notice, .connectionLost(merged: 27, total: 60))
         XCTAssertEqual(model.notice?.message, L10n.string("backup.issue_network"))
         XCTAssertFalse(model.canRetryFailedMerges, "the untouched groups did not fail")
+
+        let (unranked, unrankedFinder, _) = await loadedModel(groups: 60)
+        unrankedFinder.rankError = URLError(.notConnectedToInternet)
+        await unranked.mergeAll()
+        XCTAssertEqual(unrankedFinder.merges, [], "the loss came while the groups were read")
+        XCTAssertEqual(unranked.notice, .connectionLost(merged: 0, total: 60))
+        XCTAssertFalse(unranked.isMerging)
     }
 
     // MARK: - A request that the suspension of the app ended
@@ -3906,7 +3913,11 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
         }
         if held { await holdGate.pass() }
         let page = lock.withLock { () -> ExactDuplicateRankingPage in
-            guard rankError == nil else { return ExactDuplicateRankingPage(members: [:], groupCount: groups.count) }
+            if let rankError {
+                return ExactDuplicateRankingPage(
+                    members: [:], groupCount: groups.count,
+                    connectionLost: ConnectionLossWait.isConnectionFailure(rankError))
+            }
             var members: [String: [PhotoUID]] = [:]
             for group in groups where !unreadableGroups.contains(group.id) {
                 members[group.id] = ranked[group.id] ?? group.members

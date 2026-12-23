@@ -8,28 +8,52 @@ import Testing
 /// Which requests go out again after a connection failure.
 @Suite(.serialized) struct ConnectionLossRequestTests {
     @Test func onlyReadsAndWritesThatNeverStartedAreSentAgain() async throws {
-        let read = "/drive/shares/share/links/fetch_metadata"
         let write = "/drive/v2/volumes/volume/trash_multiple"
         for (path, code, attempts) in [
-            (read, URLError.Code.networkConnectionLost, 2),
+            ("/drive/shares/share/links/fetch_metadata", URLError.Code.networkConnectionLost, 2),
+            ("/drive/volumes/volume/photos/duplicates", .networkConnectionLost, 2),
+            ("/drive/photos/volumes/volume/links", .networkConnectionLost, 2),
+            ("/drive/v2/volumes/volume/links", .networkConnectionLost, 2),
             // Proton can have run it: the caller finds out.
             (write, .networkConnectionLost, 1),
             (write, .timedOut, 1),
             (write, .notConnectedToInternet, 2),
         ] {
             LostConnectionProtocol.start(failingFirstWith: code)
-            let session = DriveSession(
-                session: ProtonSession(uid: "uid", accessToken: "", refreshToken: "", keyPassword: ""),
-                store: SessionKeychainStore(service: "at.oncloud.encryptedmemories.tests.never-used"),
-                accountCacheDirectory: FileManager.default.temporaryDirectory,
-                requestGovernor: ProtonRequestGovernor(connectionLoss: .init(state: LibraryRuntimeState())),
-                urlProtocolClasses: [LostConnectionProtocol.self])
-
-            let answer = try? await session.send(path, method: "POST", body: [:])
+            let answer = try? await session(.init(state: LibraryRuntimeState()))
+                .send(path, method: "POST", body: [:])
 
             #expect((answer != nil) == (attempts == 2), "\(path) \(code)")
             #expect(LostConnectionProtocol.requests == attempts, "\(path) \(code)")
         }
+    }
+
+    @Test func aWriteWaitsForTheNetworkBeforeItIsSentOnce() async throws {
+        LostConnectionProtocol.start(failingFirstWith: nil)
+        let state = LibraryRuntimeState()
+        state.update { $0.network = LibraryNetworkState(isReachable: true) }
+        state.update { $0.network = LibraryNetworkState(isReachable: false) }
+
+        try await confirmation("the write waits") { waits in
+            let loss = ConnectionLossWait(state: state) { _ in
+                #expect(LostConnectionProtocol.requests == 0)
+                waits()
+                state.update { $0.network = LibraryNetworkState(isReachable: true) }
+            }
+            _ = try await session(loss).send(
+                "/drive/v2/volumes/volume/trash_multiple", method: "POST", body: [:])
+        }
+
+        #expect(LostConnectionProtocol.requests == 1)
+    }
+
+    private func session(_ connectionLoss: ConnectionLossWait) -> DriveSession {
+        DriveSession(
+            session: ProtonSession(uid: "uid", accessToken: "", refreshToken: "", keyPassword: ""),
+            store: SessionKeychainStore(service: "at.oncloud.encryptedmemories.tests.never-used"),
+            accountCacheDirectory: FileManager.default.temporaryDirectory,
+            requestGovernor: ProtonRequestGovernor(connectionLoss: connectionLoss),
+            urlProtocolClasses: [LostConnectionProtocol.self])
     }
 }
 
@@ -39,7 +63,7 @@ private final class LostConnectionProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) private static var count = 0
     static var requests: Int { lock.withLock { count } }
 
-    static func start(failingFirstWith code: URLError.Code) {
+    static func start(failingFirstWith code: URLError.Code?) {
         lock.withLock { (failure, count) = (code, 0) }
     }
 

@@ -64,7 +64,8 @@ public protocol ExactDuplicateMerging: Sendable {
         of groups: [ExactDuplicateGroup], ranked: @escaping @Sendable (ExactDuplicateRankingPage) async -> Void
     ) async
     /// Merges each group, keeping its photo. One result for each group, in order. After a cancellation, the groups
-    /// without an outcome fail with `CancellationError`.
+    /// without an outcome fail with `CancellationError`. A lost connection ends the merge: the groups after the failed
+    /// one have no result.
     func merge(_ requests: [ExactDuplicateMergeRequest]) async -> [Result<ExactDuplicateMergeOutcome, any Error>]
     /// `merge(_:)` for one batch of `run`, which shares its listings across the batches.
     func merge(
@@ -78,7 +79,7 @@ public protocol ExactDuplicateMerging: Sendable {
     /// Checks the current server and local facts of a refused suggestion without writing.
     func canRetryKeepSuggestion(_ request: ExactDuplicateMergeRequest) async -> Bool
     /// Different files of the library that are possibly the same photo, by `policy`. The copies of `sameBytes` after
-    /// their first copy count as one file. Nil while the library cannot be read.
+    /// their first copy count as one file. Nil while the library cannot be read, and after a lost connection.
     func possibleDuplicates(
         excluding sameBytes: [ExactDuplicateGroup], policy: PossibleDuplicatePolicy
     ) async -> PossibleDuplicateScan?
@@ -710,6 +711,8 @@ public final class ExactDuplicatesModel {
     }
     /// A pause cancelled the ranking of Merge All; it ranks the remaining groups after the pause.
     @ObservationIgnored private var mergeRankingInterrupted = false
+    /// The ranking of a merge lost the connection, so the merge ends before its first group.
+    @ObservationIgnored private var mergeRankingLostConnection = false
     /// The groups whose photo to keep a running merge already read. A ranking that lands meanwhile never moves their
     /// checkmark, so the screen shows the photo that the merge keeps.
     @ObservationIgnored private var mergingGroupIDs: Set<String> = []
@@ -2164,6 +2167,7 @@ public final class ExactDuplicatesModel {
     /// stay one group: a group splits in place, and leaves when no two copies match. The part with the photo shown
     /// as kept keeps the group's ID and the person's choice. Only active rankings can publish a page.
     private func apply(_ page: ExactDuplicateRankingPage, token: UUID, revision: UInt64) {
+        if page.connectionLost, token == mergeRankingToken { mergeRankingLostConnection = true }
         guard rankingPublication.owns(token), revision == scanRevision else { return }
         rememberReviewTags(page)
         if token == rankingToken || token == mergeRankingToken, let progress = rankingProgress {
@@ -2586,6 +2590,12 @@ public final class ExactDuplicatesModel {
             await rankForMerge(unranked)
             isRankingForMerge = false
             if rankingToken == token { rankingProgress = nil }
+            if mergeRankingLostConnection, !isStoppingMergeAll, !Task.isCancelled, !isRetired {
+                endMergeRun()
+                notice = .connectionLost(merged: all ? 0 : nil, total: requested.count)
+                await refreshAfterMergeRun(reload: false)
+                return
+            }
         }
         let requestedHashes = Set(requested.map(\.scanGroup.contentHash))
         let requestedByID = Dictionary(requested.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -2922,6 +2932,7 @@ public final class ExactDuplicatesModel {
             await waitWhileMergePaused()
             if isStoppingMergeAll || Task.isCancelled { return }
             mergeRankingInterrupted = false
+            mergeRankingLostConnection = false
             let page = pending
             let token = UUID()
             let revision = scanRevision
