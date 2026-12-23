@@ -1756,7 +1756,8 @@ public struct ExactDuplicateFinder: Sendable {
         var refused: [PhotoUID: ExactDuplicateKeepReason] = [:]
         var requirements: [String: RecoveryRequirements] = [:]
         var members: [ExactDuplicateMergeIntent.Member] = []
-        /// The details that the person gives up with the confirmed choice. Nil for every other merge.
+        /// The details that the check after the trash does not ask for: those that the person gives up with the confirmed
+        /// choice, and those of an attached file whose twin carries them.
         var waivedDetails: Set<Data>?
     }
 
@@ -1828,6 +1829,7 @@ public struct ExactDuplicateFinder: Sendable {
         guard related.allSatisfy({ childDetails[$0] != nil }) else { return .init(refused: refuseGroup(.unreadable)) }
         let bindings = Dictionary(uniqueKeysWithValues: plan.members.map { ($0.link, $0.moves) })
         var proof = DispatchProof()
+        var waived: Set<Data> = []
         proof.requirements[plan.kept.nodeID] = try Self.recoveryRequirements(
             for: kept, facts: nil, related: childDetails, sharedChild: false)
         for member in plan.trashable {
@@ -1849,18 +1851,29 @@ public struct ExactDuplicateFinder: Sendable {
                     facts[PhotoUID(volumeID: plan.volumeID, nodeID: $0.linkID)]?.isShared == false
                 }), let verifiedMoves = Self.dispatchMoves(from: compound, to: kept, childDetails: childDetails)
             else { return .init(refused: refuseGroup(.differentDetails)) }
+            // The check after the trash asks for the details of the file that stays, not of the one that leaves.
+            var expected = childDetails
+            for move in verifiedMoves where move.from != member.nodeID {
+                guard let left = childDetails[move.from], let twin = childDetails[move.to],
+                    left.signature != twin.signature
+                else { continue }
+                expected[move.from] = twin
+                waived.formUnion(left.signature.map { RecoveryRequirements.waiver(of: $0, on: move.from) })
+            }
             proof.requirements[member.nodeID] = try Self.recoveryRequirements(
-                for: compound, facts: sourceFacts, related: childDetails, sharedChild: false)
+                for: compound, facts: sourceFacts, related: expected, sharedChild: false)
             proof.members.append(.init(link: member.nodeID, moves: verifiedMoves))
         }
         if plan.detailRule.isChosen {
             let carried = try Self.recoveryRequirements(
                 for: kept, facts: keptFacts, related: childDetails, sharedChild: false
             ).mainDetails.union(RecoveryRequirements.detailDigests(keeperValues.preserved))
-            proof.waivedDetails = plan.trashable.reduce(into: Set<Data>()) {
-                $0.formUnion(proof.requirements[$1.nodeID]?.mainDetails ?? [])
-            }.subtracting(carried)
+            waived.formUnion(
+                plan.trashable.reduce(into: Set<Data>()) {
+                    $0.formUnion(proof.requirements[$1.nodeID]?.mainDetails ?? [])
+                }.subtracting(carried))
         }
+        if !waived.isEmpty { proof.waivedDetails = waived }
         return proof
     }
 
@@ -1884,17 +1897,19 @@ public struct ExactDuplicateFinder: Sendable {
     }
 
     private static func dispatchMoves(
-        from source: UploadRemoteCompound, to kept: UploadRemoteCompound, childDetails: [String: Set<Data>]
+        from source: UploadRemoteCompound, to kept: UploadRemoteCompound, childDetails: [String: RelatedDetails]
     ) -> [UploadRemoteLinkMove]? {
         var moves: [UploadRemoteLinkMove] = [
             .init(from: source.main.linkID, to: kept.main.linkID, contentHash: source.main.contentHash)
         ]
         var available = Dictionary(grouping: kept.related, by: \.contentHash)
         for file in source.related {
-            guard
-                let match = available[file.contentHash]?.firstIndex(where: {
-                    childDetails[$0.linkID] == childDetails[file.linkID]
-                }),
+            // A twin with the same details comes first, so a richer one stays free for the next file.
+            guard let details = childDetails[file.linkID], let twins = available[file.contentHash],
+                let match = twins.firstIndex(where: { childDetails[$0.linkID]?.signature == details.signature })
+                    ?? twins.firstIndex(where: {
+                        childDetails[$0.linkID].map { details.fields.isSubset(of: $0.fields) } == true
+                    }),
                 let twin = available[file.contentHash]?.remove(at: match)
             else { return nil }
             moves.append(.init(from: file.linkID, to: twin.linkID, contentHash: file.contentHash))
@@ -2228,10 +2243,16 @@ public struct ExactDuplicateFinder: Sendable {
         case album(SeriesAlbumReference)
     }
 
+    /// Everything that an attached file carries besides its bytes.
+    private struct RelatedDetails {
+        let fields: Set<RelatedDetail>
+        let signature: Set<Data>
+    }
+
     private static func relatedDetails(
         for files: [UploadRemoteCompound.File], facts: [PhotoUID: ExactDuplicateNodeFacts], volumeID: String
-    ) throws -> [String: Set<Data>] {
-        var details: [String: Set<Data>] = [:]
+    ) throws -> [String: RelatedDetails] {
+        var details: [String: RelatedDetails] = [:]
         for file in files {
             let link = file.linkID
             guard let node = facts[PhotoUID(volumeID: volumeID, nodeID: link)], let tags = file.tags,
@@ -2239,8 +2260,7 @@ public struct ExactDuplicateFinder: Sendable {
                 let values = singleValues(for: nil, facts: node), values.favorite != nil,
                 file.captureDate.map({ $0 == values.date }) ?? true
             else { continue }
-            var fields: Set<RelatedDetail> = [.values(values)]
-            fields.formUnion(tags.map(RelatedDetail.category))
+            var fields = Set(tags.map(RelatedDetail.category))
             let copied = node.storedDetails.filter {
                 !SeriesMemberSource.leavesBehind(String(decoding: $0.section, as: UTF8.self))
             }
@@ -2248,8 +2268,10 @@ public struct ExactDuplicateFinder: Sendable {
             fields.formUnion(node.fingerprint.copyDetails.map(RelatedDetail.visible))
             fields.formUnion(node.albums.map(RelatedDetail.album))
             // Hash the sorted field digests as one value. A later change must not let two files pool fields.
-            let signature = try RecoveryRequirements.detailDigests(fields).sorted { $0.lexicographicallyPrecedes($1) }
-            details[link] = try RecoveryRequirements.detailDigests([signature])
+            let digests = try RecoveryRequirements.detailDigests(fields.union([.values(values)]))
+                .sorted { $0.lexicographicallyPrecedes($1) }
+            details[link] = RelatedDetails(
+                fields: fields, signature: try RecoveryRequirements.detailDigests([digests]))
         }
         return details
     }
@@ -2436,7 +2458,7 @@ public struct ExactDuplicateFinder: Sendable {
     }
 
     private static func recoveryRequirements(
-        for compound: UploadRemoteCompound, facts: ExactDuplicateNodeFacts?, related: [String: Set<Data>],
+        for compound: UploadRemoteCompound, facts: ExactDuplicateNodeFacts?, related: [String: RelatedDetails],
         sharedChild: Bool
     ) throws -> RecoveryRequirements {
         let files = [compound.main] + compound.related
@@ -2450,7 +2472,7 @@ public struct ExactDuplicateFinder: Sendable {
             singleValues: try RecoveryRequirements.detailDigests(singles),
             relatedDetails: Dictionary(
                 uniqueKeysWithValues: compound.related.compactMap { file in
-                    related[file.linkID].map { (file.linkID, $0) }
+                    related[file.linkID].map { (file.linkID, $0.signature) }
                 }), tags: compound.tags,
             albums: Set(facts?.albums ?? []),
             storedDetails: try RecoveryRequirements.detailDigests(facts?.storedDetails ?? []),
@@ -2534,18 +2556,19 @@ public struct ExactDuplicateFinder: Sendable {
             _ copy: RecoveryCopy, requirements: [(source: String, required: RecoveryRequirements)],
             intent snapshot: ExactDuplicateMergeIntent
         ) -> Bool {
+            // These details are given up for the kept photo alone.
+            let waived = copy.compound.main.linkID == keeper ? snapshot.waivedDetails ?? [] : []
             var planned = keeperFiles(snapshot)
             planned.files.insert(.init(link: keeper, hash: snapshot.contentHash))
             for member in snapshot.members {
+                let required = snapshot.recoveryRequirements?[member.link]?.waiving(waived)
                 for move in member.moves {
                     planned.files.insert(.init(link: move.to, hash: move.contentHash))
-                    if let signature = snapshot.recoveryRequirements?[member.link]?.relatedDetails[move.from] {
+                    if let signature = required?.relatedDetails[move.from] {
                         planned.relatedDetails[move.to, default: []].formUnion(signature)
                     }
                 }
             }
-            // The person gave up these details for the kept photo alone.
-            let waived = copy.compound.main.linkID == keeper ? snapshot.waivedDetails ?? [] : []
             return requirements.allSatisfy { copy.carries($0.required.waiving(waived), from: $0.source) }
                 && copy.carries(planned, from: keeper)
         }

@@ -30,8 +30,9 @@ public struct ExactDuplicateMergeIntent: Sendable, Equatable, Codable {
     var recoveryRequiresOriginals: Bool? = nil
     /// A recovery read can find evidence that a later response omits. Keep this checkpoint if its write fails.
     var recoveryReadPending: Bool? = nil
-    /// Digests of the main-photo details that the kept photo lacked when the person confirmed it anyway. The check
-    /// after the trash ignores exactly these. Nil for every other merge, so the kept photo must carry every detail.
+    /// The check after the trash ignores exactly these digests: the main-photo details that the kept photo lacked when
+    /// the person confirmed it anyway, and the details of an attached file whose twin under the kept photo carries them
+    /// all (`RecoveryRequirements.waiver(of:on:)`). Nil when the merge has neither.
     var waivedDetails: Set<Data>? = nil
 
     struct RecoveryRequirements: Codable, Equatable, Sendable {
@@ -59,7 +60,15 @@ public struct ExactDuplicateMergeIntent: Sendable, Equatable, Codable {
             copy.singleValues.subtract(details)
             copy.storedDetails.subtract(details)
             copy.visibleDetails.subtract(details)
+            for (link, signatures) in relatedDetails {
+                copy.relatedDetails[link] = signatures.filter { !details.contains(Self.waiver(of: $0, on: link)) }
+            }
             return copy
+        }
+
+        /// The digest that waives the details of one attached file. The link keeps another file with equal details out.
+        static func waiver(of signature: Data, on link: String) -> Data {
+            Data(SHA256.hash(data: Data(link.utf8) + signature))
         }
 
         mutating func include(_ other: Self) {

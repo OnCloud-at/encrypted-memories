@@ -3029,20 +3029,83 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
     }
 
-    func testMergeRefusesATwinWithOtherStoredDetails() async throws {
-        for field in ["Orientation", "SubjectCoordinates"] {
-            server = EditScenarioServer()
-            let kept = server.seedLink(digest: digest("still"))
-            let source = server.seedLink(digest: digest("still"))
-            _ = server.seedLink(digest: digest("video"), main: kept)
-            let sourceVideo = server.seedLink(digest: digest("video"), main: source)
-            server.setStoredDetails([.init(section: "Camera", field: field, value: Data("6".utf8))], of: sourceVideo)
+    /// The attached files with the same bytes: the file that stays must have every detail and every tag of the other.
+    func testAMergeNeedsATwinWithEveryDetailOfTheAttachedFileThatLeaves() async throws {
+        let rotation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
+        let place = StoredDetail(section: "Camera", field: "SubjectCoordinates", value: Data("[6]".utf8))
+        let details: [(name: String, apply: (EditScenarioServer, PhotoUID) -> Void)] = [
+            ("orientation", { $0.setStoredDetails([rotation], of: $1) }),
+            ("stored field", { $0.setStoredDetails([place], of: $1) }),
+            ("shown detail", { $0.setFingerprint(.init(device: "Camera", durationSeconds: 2), of: $1) }),
+            ("tag", { $0.setTags([PhotoTag.livePhotos.rawValue], of: $1) }),
+        ]
+        for (name, apply) in details {
+            for (holder, merges) in [("kept", true), ("source", false), ("unreadable", false), ("each", true)] {
+                let base = EditScenarioServer()
+                server = base
+                let kept = base.seedLink(digest: digest("still"))
+                let source = base.seedLink(digest: digest("still"))
+                let twin = base.seedLink(digest: digest("video"), main: kept)
+                let video = base.seedLink(digest: digest("video"), main: source)
+                apply(base, holder == "source" ? video : twin)
+                if holder == "unreadable" { base.makeDetailsUnreadable(of: video) }
+                if holder == "each" {
+                    // The same video twice under each photo: the plain one must not take the twin with the detail.
+                    _ = base.seedLink(digest: digest("video"), main: kept)
+                    apply(base, base.seedLink(digest: digest("video"), main: source))
+                }
+                indexServer()
+
+                _ = try? await finder.merge(try await onlyGroup(), keeping: kept)
+
+                XCTAssertEqual(trashCalls.count, merges ? 1 : 0, "\(name) \(holder)")
+                XCTAssertEqual(state(of: source), merges ? .trashed : .active, "\(name) \(holder)")
+                XCTAssertEqual(mergeJournal.pendingMerges(), [], "\(name) \(holder)")
+            }
+        }
+    }
+
+    /// After the trash, the kept photo must still have the attached file with the recorded details, and a detail that
+    /// another device adds to the file that left brings the copy back.
+    func testTheCheckAfterAMergeAsksForTheDetailsOfTheAttachedFileThatStays() async throws {
+        let base = try XCTUnwrap(server)
+        let journal = mergeJournal
+        let rotation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
+        let later = StoredDetail(section: "Camera", field: "Later", value: Data("[1]".utf8))
+        let cases = [("unchanged", false), ("leaving file", true), ("staying file", true), ("no names", true)]
+        for (name, returns) in cases {
+            let kept = base.seedLink(digest: digest(name))
+            let source = base.seedLink(digest: digest(name))
+            let twin = base.seedLink(digest: digest("video \(name)"), main: kept)
+            let video = base.seedLink(digest: digest("video \(name)"), main: source)
+            base.setStoredDetails([rotation], of: twin)
+            // These files differ from the video and have the details that it had.
+            for main in [kept, source] { _ = base.seedLink(digest: digest("edit \(name)"), main: main) }
             indexServer()
+            let groups = try await finder.duplicateGroups().groups
+            let group = try XCTUnwrap(groups.first { $0.members.contains(kept) })
+            let remote = AfterTrashRemote(base: base) {
+                switch name {
+                case "leaving file": base.setStoredDetails([later], of: video)
+                case "staying file": base.setStoredDetails([], of: twin)
+                case "no names":
+                    guard var strict = journal.pendingMerges()?.first else { return XCTFail("no record") }
+                    XCTAssertTrue(journal.clear([strict]))
+                    strict.waivedDetails = nil
+                    XCTAssertTrue(journal.record([strict]))
+                default: break
+                }
+            }
 
-            _ = try? await finder.merge(try await onlyGroup(), keeping: kept)
+            let trashes = trashCalls.count
+            _ = try? await finder(remote: remote).merge(group, keeping: kept)
+            // A check that restores a copy leaves the record for the next check.
+            for _ in 0..<2 { _ = await finder.confirmNoPendingMerges() }
 
-            XCTAssertTrue(trashCalls.isEmpty, field)
-            XCTAssertEqual(state(of: source), .active, field)
+            XCTAssertEqual(trashCalls.count, trashes + 1, name)
+            XCTAssertEqual(state(of: source), returns ? .active : .trashed, name)
+            XCTAssertEqual(state(of: kept), .active, name)
+            XCTAssertEqual(journal.pendingMerges(), [], name)
         }
     }
 
