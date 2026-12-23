@@ -267,15 +267,27 @@ import Testing
                 }
             }
 
+            /// A change of the media types or the order during a load voids it, except the details that a photo read
+            /// resolved, as the location crawl does all the time: they are saved, with one raised revision, when the
+            /// load ends in any way.
             @Test(arguments: [false, true])
             func aChangedProjectionLeavesTheForcedListingUnproven(publishesOrder: Bool) async throws {
                 try await StubbedLibrary.withStore { directory, _ in
                     let order = try #require(
                         TimelineOrderMetadataStore(url: directory.appendingPathComponent("order.sqlite")))
                     defer { order.close() }
+                    let crawled = PhotoUID(volumeID: "vol1", nodeID: "p4")
+                    var revisions = (types: 0, order: 0)
                     try await Fixture.run(
                         details: Fixture.details(captureTime: 15),
-                        protocols: [HeldRequestGate.self, StubURLProtocol.self], orderStore: order
+                        protocols: [HeldRequestGate.self, StubURLProtocol.self], orderStore: order,
+                        afterShutdown: { directory in
+                            let store = try #require(
+                                TimelineMetadataStore(url: directory.appendingPathComponent("library.sqlite")))
+                            defer { store.close() }
+                            #expect(store.mediaTypeEvidenceRevision() == revisions.types + 1, "after a shutdown")
+                            #expect(store.items(for: [crawled]).first?.mediaType == "video/x-shutdown")
+                        }
                     ) { bridge, store, _ in
                         let savedToken = try #require(store.validationToken())
                         let saved = try store.load()
@@ -316,6 +328,74 @@ import Testing
                         #expect(store.validationToken() == savedToken)
                         let classified = PhotoUID(volumeID: "vol1", nodeID: publishesOrder ? "p2" : "p3")
                         #expect(store.items(for: [classified]).first?.isVideo == true)
+
+                        // The crawl resolves a photo at the first event probe of the next load, and again with
+                        // `mimeType` at the second one, between the start and the commit of the load.
+                        func crawl(first: String, then mimeType: String) async {
+                            revisions = (store.mediaTypeEvidenceRevision(), order.revision)
+                            let started = AsyncTestSignal()
+                            await bridge.afterSDKEventEnumeration {
+                                await bridge.photoDetailsResolved(
+                                    for: crawled, order: .init(), mimeType: started.hasFired ? mimeType : first)
+                                started.fire()
+                            }
+                        }
+                        await crawl(first: "image/x-started", then: "video/x-saved")
+                        let undisturbed = try await bridge.loadTimelineSnapshot { _ in }
+                        #expect(undisturbed.isProven)
+                        #expect(store.validationToken()?.hasSuffix("event-2") == true, "the load is saved")
+                        #expect(store.mediaTypeEvidenceRevision() == revisions.types + 1)
+                        #expect(order.revision == revisions.order + 1)
+                        #expect(store.items(for: [crawled]).first?.mediaType == "video/x-saved")
+
+                        await crawl(first: "video/x-failed", then: "video/x-failed")
+                        StubbedLibrary.routeEvents(from: 2)
+                        StubURLProtocol.route("GET /drive/volumes/vol1/events/event-2", json: #"{"Code":1000}"#)
+                        await #expect(throws: (any Error).self) { _ = try await bridge.loadTimelineSnapshot { _ in } }
+                        #expect(store.mediaTypeEvidenceRevision() == revisions.types + 1)
+                        #expect(store.items(for: [crawled]).first?.mediaType == "video/x-failed")
+
+                        StubbedLibrary.routeEvents(from: 2)
+                        await bridge.afterSDKEventEnumeration {}
+                        for mimeType in ["video/x-cancelled", "video/x-shutdown"] {
+                            revisions.types = store.mediaTypeEvidenceRevision()
+                            let ended = AsyncTestSignal()
+                            HeldRequestGate.reset()
+                            HeldRequestGate.hold { $0.url?.path.hasPrefix("/drive/v2/volumes/vol1/events/") == true }
+                            let held = Task {
+                                defer { ended.fire() }
+                                return try await bridge.loadTimelineSnapshot { _ in }
+                            }
+                            try #require(await HeldRequestGate.waitForHoldSignal(until: ended))
+                            await bridge.photoDetailsResolved(for: crawled, order: nil, mimeType: mimeType)
+                            await bridge.photoDetailsResolved(for: crawled, order: .init(), mimeType: nil)
+                            #expect(store.mediaTypeEvidenceRevision() == revisions.types, "nothing is saved yet")
+                            let answer: @Sendable () -> Void = {
+                                HeldRequestGate.hold { _ in false }
+                                HeldRequestGate.release(
+                                    body: #"{"Code":1000,"EventID":"event-3","More":false,"Refresh":false,"Events":[]}"#
+                                )
+                            }
+                            guard mimeType == "video/x-cancelled" else {
+                                // The load ends only after the shutdown has taken it over.
+                                let takenOver = AsyncTestSignal()
+                                await bridge.setTimelineLoadHooksForTesting(
+                                    beforeFinish: { _ in await takenOver.waitIgnoringCancellation() },
+                                    beforeCancellation: {
+                                        answer()
+                                        takenOver.fire()
+                                    })
+                                await bridge.shutdown()
+                                break
+                            }
+                            held.cancel()
+                            await #expect(throws: (any Error).self) { _ = try await held.value }
+                            // The caller returns before its load ends: join the load, or run one more after it.
+                            answer()
+                            _ = try? await bridge.loadTimelineSnapshot { _ in }
+                            #expect(store.mediaTypeEvidenceRevision() == revisions.types + 1)
+                            #expect(store.items(for: [crawled]).first?.mediaType == mimeType)
+                        }
                     }
                 }
             }

@@ -541,15 +541,15 @@ public final class TimelineOrderMetadataStore {
         return true
     }
 
-    /// A detail read publishes only its own second. First inspections never scan the whole cache per photo.
+    /// Detail reads publish only the seconds of their photos, and together they raise the revision once. First
+    /// inspections never scan the whole cache per photo.
     public func recordResolvedMetadata(
-        for uid: PhotoUID, metadata: TimelineOrderMetadata?, isClassified: Bool
+        _ metadata: [PhotoUID: TimelineOrderMetadata], classifiedUIDs: Set<PhotoUID>
     ) -> Bool {
-        let values: [PhotoUID: TimelineOrderMetadata] = metadata.map { [uid: $0] } ?? [:]
-        guard record(values, classifiedUIDs: isClassified ? [uid] : []) else { return false }
+        guard record(metadata, classifiedUIDs: classifiedUIDs) else { return false }
         guard lastRecordChangedOrder else { return true }
         do {
-            _ = try publishCompletedSeconds(containing: uid)
+            _ = try publishCompletedSeconds(containing: Array(metadata.keys))
             return true
         } catch {
             return false
@@ -561,15 +561,15 @@ public final class TimelineOrderMetadataStore {
         try publishCompletedSeconds(containing: nil)
     }
 
-    private func publishCompletedSeconds(containing uid: PhotoUID?) throws -> Bool {
+    private func publishCompletedSeconds(containing uids: [PhotoUID]?) throws -> Bool {
         guard db != nil else { throw TimelineOrderMetadataError.unavailable }
         beginOperation()
         guard inventoryComplete, needsPublication else { return false }
-        PhotoDiagnostics.shared.increment(uid == nil ? "timeline.order.publishPass" : "timeline.order.publishSecond")
+        PhotoDiagnostics.shared.increment(uids == nil ? "timeline.order.publishPass" : "timeline.order.publishSecond")
         guard note(sqlite3_exec(db, "BEGIN IMMEDIATE;", nil, nil, nil)) == SQLITE_OK else {
             throw TimelineOrderMetadataError.unavailable
         }
-        let scope = uid == nil ? "" : "AND second=(SELECT second FROM photo_order WHERE vol=?1 AND node=?2)"
+        let scope = uids == nil ? "" : "AND second=(SELECT second FROM photo_order WHERE vol=?1 AND node=?2)"
         let sql = """
             UPDATE photo_order AS o SET published=1 WHERE inspected=1 AND published=0
               \(scope)
@@ -581,15 +581,15 @@ public final class TimelineOrderMetadataStore {
             throw TimelineOrderMetadataError.readFailed
         }
         defer { sqlite3_finalize(statement) }
-        if let uid, !bind(uid, to: statement) {
-            _ = rollback()
-            throw TimelineOrderMetadataError.readFailed
+        var changed = false
+        for uid in uids?.map(Optional.some) ?? [nil] {
+            sqlite3_reset(statement)
+            guard uid.map({ bind($0, to: statement) }) ?? true, note(sqlite3_step(statement)) == SQLITE_DONE else {
+                _ = rollback()
+                throw TimelineOrderMetadataError.readFailed
+            }
+            changed = sqlite3_changes(db) > 0 || changed
         }
-        guard note(sqlite3_step(statement)) == SQLITE_DONE else {
-            _ = rollback()
-            throw TimelineOrderMetadataError.readFailed
-        }
-        let changed = sqlite3_changes(db) > 0
         if changed {
             let advance = """
                 INSERT INTO order_revision(value) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM order_revision);
@@ -607,7 +607,7 @@ public final class TimelineOrderMetadataStore {
             _ = rollback()
             throw TimelineOrderMetadataError.readFailed
         }
-        if uid == nil { needsPublication = false }
+        if uids == nil { needsPublication = false }
         return changed
     }
 

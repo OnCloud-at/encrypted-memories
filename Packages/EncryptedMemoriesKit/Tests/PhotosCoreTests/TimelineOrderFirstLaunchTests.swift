@@ -313,7 +313,7 @@ private actor CacheOwner {
     private func inspect(_ item: PhotoItem, action: Action, queuedAt: Date) async -> Probe {
         let revision = store.revision
         let recorded =
-            action != .measure && store.recordResolvedMetadata(for: item.uid, metadata: .init(), isClassified: true)
+            action != .measure && store.recordResolvedMetadata([item.uid: .init()], classifiedUIDs: [item.uid])
         var readerRecorded = false
         if [.readerRebuild, .readerRebuildReplace, .readerRebuildClose, .readerRebuildTwice, .readerRebuildCancel]
             .contains(action)

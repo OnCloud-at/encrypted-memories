@@ -116,6 +116,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// differ is rebuilt from the local store instead of a listing (`TimelineLocalRebuild`).
     private var timelineLoadBasis: TimelineLoadBasis?
     private var timelineLoadGeneration: UInt64 = 0
+    /// The media type and order of photos that a detail read resolved. Saving them raises a local revision, which would
+    /// void a running library load, so they wait here until it ends. The location crawl resolves about two photos a
+    /// second, so a load of some minutes holds some hundred of them.
+    private var resolvedPhotoDetails: [PhotoUID: (order: TimelineOrderMetadata?, mimeType: String?)] = [:]
     private var timelineLocalMutationGeneration: UInt64 = 0
     private var mediaTypeCheckpointGeneration: UInt64 = 0
     private var continuityRequiredInMemory = false
@@ -574,7 +578,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         await streamSource?.shutdown()
 
         let timelineTask = timelineLoadTask?.task
-        timelineLoadTask = nil
+        endTimelineLoad()
         #if DEBUG
             beforeTimelineTaskCancellationForTesting?()
         #endif
@@ -734,9 +738,41 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             await beforeTimelineLoadFinishForTesting?(generation)
         #endif
         guard timelineLoadTask?.generation == generation else { return }
-        timelineLoadTask = nil
+        endTimelineLoad()
         timelineProvisionalSnapshot = nil
         timelineProvisionalInventory = nil
+    }
+
+    /// Ends the load, whatever its result, and saves what detail reads resolved meanwhile.
+    private func endTimelineLoad() {
+        timelineLoadTask = nil
+        saveResolvedPhotoDetails()
+    }
+
+    func photoDetailsResolved(for uid: PhotoUID, order: TimelineOrderMetadata?, mimeType: String?) {
+        // A second read of the photo during one load may lack what the first one had.
+        let earlier = resolvedPhotoDetails[uid]
+        resolvedPhotoDetails[uid] = (order ?? earlier?.order, mimeType ?? earlier?.mimeType)
+        if timelineLoadTask == nil { saveResolvedPhotoDetails() }
+    }
+
+    /// Each store saves the details and its raised revision together. An exit of the app before this saves neither, and
+    /// the media-type reconciliation reads these photos again.
+    private func saveResolvedPhotoDetails() {
+        let details = resolvedPhotoDetails
+        guard !details.isEmpty else { return }
+        resolvedPhotoDetails = [:]
+        let mimeTypes = details.compactMapValues { $0.mimeType }
+        if let timelineOrderStore,
+            !timelineOrderStore.recordResolvedMetadata(
+                details.compactMapValues { $0.order }, classifiedUIDs: Set(mimeTypes.keys))
+        {
+            timelineOrderStore.rebuildUnlessBusy()
+            DebugLog.log("timeline: could not persist order resolved by viewer")
+        }
+        if timelineStore?.recordMediaTypeEvidence(mimeTypes).succeeded == false {
+            DebugLog.log("timeline: could not persist media type resolved by viewer")
+        }
     }
 
     /// Publishes the accumulated inventory of the running listing, but only when an observer of this
@@ -3291,19 +3327,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         let read = try await SDKPhotoMetadataReader.read(
             for: uid, client: photosClient, sharing: presentationNodeReads, workMeasurements: workMeasurements)
         let metadata = read.metadata
-        if let timelineOrderStore,
-            !timelineOrderStore.recordResolvedMetadata(
-                for: uid, metadata: read.timelineOrder, isClassified: metadata.mimeType != nil)
-        {
-            timelineOrderStore.rebuildUnlessBusy()
-            DebugLog.log("timeline: could not persist order resolved by viewer")
-        }
-        if let mimeType = metadata.mimeType {
-            let result = timelineStore?.recordMediaTypeEvidence([uid: mimeType])
-            if result?.succeeded == false {
-                DebugLog.log("timeline: could not persist media type resolved by viewer")
-            }
-        }
+        photoDetailsResolved(for: uid, order: read.timelineOrder, mimeType: metadata.mimeType)
         if let duration = metadata.durationSeconds {
             let result = timelineStore?.updateDurations([uid: duration])
             if result?.succeeded == false {
