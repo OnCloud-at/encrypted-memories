@@ -707,6 +707,8 @@ public struct ExactDuplicateFinder: Sendable {
         let index = index
         let reads = await BoundedConcurrency.map(candidates, limit: Self.rankingConcurrency) {
             (members: [PhotoUID]) -> [PhotoUID: ExactDuplicateNodeFacts]? in
+            // The person waits for a merge, so this check leaves the requests to it.
+            guard (try? await mergeTurns.runOrThrow {}) != nil else { return nil }
             // A saved row without size information, such as one from before sizes were saved, is read again. A row of
             // a node that states no size holds zero, and a node without photo details matches no other copy; neither
             // is read again.
@@ -850,7 +852,7 @@ public struct ExactDuplicateFinder: Sendable {
         try await merge([ExactDuplicateMergeRequest(group: group, kept: kept, isKeptChosen: isKeptChosen)])[0].get()
     }
 
-    /// Merges each group like `merge(_:keeping:)`, with one manifest scan, one favorites listing, one album listing,
+    /// Merges each group like `merge(_:keeping:)`, with one favorites listing, one album listing,
     /// and one trash request per group.
     public func merge(
         _ requests: [ExactDuplicateMergeRequest]
@@ -858,7 +860,7 @@ public struct ExactDuplicateFinder: Sendable {
         await merge(requests, in: ExactDuplicateMergeRun(members: requests.flatMap(\.group.members)))
     }
 
-    /// Merges each group like `merge(_:keeping:)`, with one manifest scan. The favorites
+    /// Merges each group like `merge(_:keeping:)`, one after the other. The favorites
     /// listing and the album listing come from `run`, which reads each once for all its batches.
     ///
     /// Each group reads its server state, checks its local rows, and carries over the required files and details.
@@ -875,7 +877,15 @@ public struct ExactDuplicateFinder: Sendable {
         _ requests: [ExactDuplicateMergeRequest], in run: ExactDuplicateMergeRun
     ) async -> [Result<ExactDuplicateMergeOutcome, any Error>] {
         do {
-            return try await mergeTurns.runOrThrow { await mergeInTurn(requests, in: run) }
+            return try await mergeTurns.runOrThrow {
+                // One group after the other, so each one is finished, and counted, before the next one starts.
+                var results: [Result<ExactDuplicateMergeOutcome, any Error>] = []
+                for request in requests {
+                    results += await mergeInTurn([request], in: run)
+                    run.finishGroup()
+                }
+                return results
+            }
         } catch {
             return requests.map { _ in .failure(error) }
         }
@@ -1427,6 +1437,7 @@ public struct ExactDuplicateFinder: Sendable {
                     links: source.links, hashes: source.hashes, epoch: plan.epoch, owners: owners)
             }
         }
+        run.expectFiles(plan.relatedCopies.reduce(0) { $0 + $1.missing.count })
         for copy in plan.relatedCopies {
             if plan.mergesOnlyAsWhole, !plan.keptDuplicates.isEmpty { break }
             try Task.checkCancellation()
@@ -1440,7 +1451,7 @@ public struct ExactDuplicateFinder: Sendable {
             }
             do {
                 let snapshot = plan
-                let twins = try await run.copying { try await self.copyRelatedFiles(copy, under: snapshot) }
+                let twins = try await run.copying { try await self.copyRelatedFiles(copy, under: snapshot, in: run) }
                 copied.append(CopiedRelatedFiles(copy: copy, twins: twins))
             } catch {
                 try keepSource(copy.member, after: error, in: &plan, run: run)
@@ -1500,10 +1511,11 @@ public struct ExactDuplicateFinder: Sendable {
     }
 
     private func copyRelatedFiles(
-        _ copy: RelatedCopy, under plan: PlannedMerge
+        _ copy: RelatedCopy, under plan: PlannedMerge, in run: ExactDuplicateMergeRun
     ) async throws -> [String: UploadRemoteCompound.File] {
         for file in copy.missing {
             try Task.checkCancellation()
+            defer { run.finishFile() }
             guard let tags = file.tags, tags.allSatisfy({ PhotoTag(rawValue: $0) != nil }) else {
                 throw ExactDuplicateRelatedFileTransferError.copyFailed(.integrity)
             }
@@ -1519,9 +1531,11 @@ public struct ExactDuplicateFinder: Sendable {
             let destination = folder.appendingPathComponent(UUID().uuidString)
             var ownsCompletedDownload = false
             do {
-                let metadata = try await remote.downloadRelatedFile(
-                    PhotoUID(volumeID: copy.member.volumeID, nodeID: file.linkID), to: destination,
-                    allowsExpensiveNetwork: allowsDownload)
+                let metadata = try await RelatedFileTransferProgress.$report.withValue(run.transfer(from: 0)) {
+                    try await remote.downloadRelatedFile(
+                        PhotoUID(volumeID: copy.member.volumeID, nodeID: file.linkID), to: destination,
+                        allowsExpensiveNetwork: allowsDownload)
+                }
                 ownsCompletedDownload = true
                 try Task.checkCancellation()
                 let staged = try ExactDuplicateStagedFile.read(at: destination)
@@ -1541,7 +1555,10 @@ public struct ExactDuplicateFinder: Sendable {
                         mainPhotoUID: plan.kept)
                     request.allowsExpensiveNetwork = try copyNetworkPolicy()
                     try Task.checkCancellation()
-                    _ = try await remote.uploadRelatedFile(request)
+                    let upload = request
+                    _ = try await RelatedFileTransferProgress.$report.withValue(run.transfer(from: 0.5)) {
+                        try await remote.uploadRelatedFile(upload)
+                    }
                     try Task.checkCancellation()
                 }
             } catch {
@@ -2879,7 +2896,61 @@ public final class ExactDuplicateMergeRun: @unchecked Sendable {
     private var covers: [String: String]?
     private var unchangedFailures: Set<String> = []
 
-    func beginBatch() { lock.withLock { unchangedFailures.removeAll() } }
+    /// The finished groups of the running batch, and the part of the running group that is done, from 0 to 1.
+    typealias Progress = (groups: Int, part: Double)
+    private var progress: Progress = (0, 0)
+    private var files = (expected: 0, finished: 0)
+    private var onProgress: (@Sendable (Progress) -> Void)?
+
+    /// `onProgress` receives each whole percent of a group once.
+    func beginBatch(onProgress: (@Sendable (Progress) -> Void)? = nil) {
+        lock.withLock {
+            unchangedFailures.removeAll()
+            progress = (0, 0)
+            self.onProgress = onProgress
+        }
+    }
+
+    func finishGroup() {
+        lock.withLock { files = (0, 0) }
+        advance { ($0.groups + 1, 0) }
+    }
+
+    /// The running group copies `count` files before its trash. The rest of its work counts like one more file.
+    func expectFiles(_ count: Int) { lock.withLock { files = (count, 0) } }
+
+    func finishFile() {
+        let files = lock.withLock {
+            files.finished += 1
+            return files
+        }
+        advance { ($0.groups, Double(files.finished) / Double(files.expected + 1)) }
+    }
+
+    /// Reports a transfer that fills one half of the running file, from `offset`. A report that arrives after that
+    /// file ended changes nothing.
+    func transfer(from offset: Double) -> @Sendable (Double) -> Void {
+        let (group, file) = lock.withLock { (progress.groups, files.finished) }
+        return { [weak self] part in
+            guard let self else { return }
+            let files = lock.withLock { files }
+            advance {
+                guard $0.groups == group, files.finished == file else { return $0 }
+                return (group, max($0.part, (Double(file) + offset + part / 2) / Double(files.expected + 1)))
+            }
+        }
+    }
+
+    private func advance(_ change: (Progress) -> Progress) {
+        let publish = lock.withLock { () -> (() -> Void)? in
+            let next = change(progress)
+            let isVisible = next.groups != progress.groups || Int(next.part * 100) != Int(progress.part * 100)
+            guard isVisible else { return nil }
+            progress = next
+            return onProgress.map { report in { report(next) } }
+        }
+        publish?()
+    }
 
     /// Record only failures that precede all writes by the failing request.
     func noteUnchangedFailures(_ groupIDs: [String]) {

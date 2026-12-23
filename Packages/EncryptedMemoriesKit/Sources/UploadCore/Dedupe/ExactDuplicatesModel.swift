@@ -660,9 +660,11 @@ public final class ExactDuplicatesModel {
         nonRetryableMergeGroupIDs.formUnion(previousFailures)
         retryMergeTotal = total
     }
-    /// The groups that Merge All handled in its batches, of all groups that it merges. Nil outside Merge All and while
+    /// The groups that Merge All finished, of all groups that it merges. Nil outside Merge All and while
     /// Merge All still ranks.
     public private(set) var mergeAllProgress: ExactDuplicateScanProgress?
+    /// The finished part of Merge All, with the files that the running group has copied.
+    private var mergeAllFraction = 0.0
     /// Merge All runs, from its ranking to its last batch.
     public private(set) var isMergingAll = false
     /// The person stopped Merge All. Owned copies stop; the rest of the running batch finishes first.
@@ -884,7 +886,7 @@ public final class ExactDuplicatesModel {
         return ProgressLine(
             title: L10n.string("duplicates.merging_title"),
             detail: L10n.string("duplicates.ranking_progress \(completed) \(total)"),
-            fraction: Double(mergeAllProgress.completed) / Double(mergeAllProgress.total))
+            fraction: mergeAllFraction)
     }
 
     /// The person can stop Merge All: it runs and was not stopped yet.
@@ -2612,7 +2614,10 @@ public final class ExactDuplicatesModel {
         _ requests: [ExactDuplicateMergeRequest], all: Bool, in run: ExactDuplicateMergeRun,
         handle: (Range<Int>, [Result<ExactDuplicateMergeOutcome, any Error>]) async -> Void
     ) async -> MergeRunEnd {
-        if all { mergeAllProgress = ExactDuplicateScanProgress(completed: 0, total: requests.count) }
+        if all {
+            mergeAllProgress = ExactDuplicateScanProgress(completed: 0, total: requests.count)
+            mergeAllFraction = 0
+        }
         mergeRun = run
         defer { if mergeRun === run { mergeRun = nil } }
         var handled = 0
@@ -2628,19 +2633,29 @@ public final class ExactDuplicatesModel {
             let range = handled..<min(handled + Self.mergeBatchSize, requests.count)
             handled = range.upperBound
             batchOverlappedPause = false
-            var results = await mergeBatch(Array(requests[range]), in: run)
+            var results = await mergeBatch(range, of: requests, in: run)
             if all, batchOverlappedPause {
                 results = await retryInterruptedGroups(of: Array(requests[range]), results: results, in: run)
             }
             await handle(range, results)
             guard all else { continue }
-            mergeAllProgress = ExactDuplicateScanProgress(completed: handled, total: requests.count)
+            advanceMergeAll(to: (handled, 0), in: run)
             // No request of the batch merged, for example without a connection: the next batch would fail, too.
             if !results.isEmpty, !results.contains(where: { (try? $0.get()) != nil }), handled < requests.count {
                 return MergeRunEnd(handled: handled, stopped: true, endedWithoutMerge: true)
             }
         }
         return MergeRunEnd(handled: handled, stopped: false, endedWithoutMerge: false)
+    }
+
+    /// The progress of `run` only grows: a late report, or a group that merges again after a pause, changes nothing.
+    private func advanceMergeAll(to progress: ExactDuplicateMergeRun.Progress, in run: ExactDuplicateMergeRun) {
+        guard mergeRun === run, let current = mergeAllProgress else { return }
+        let fraction = (Double(progress.groups) + progress.part) / Double(current.total)
+        if progress.groups > current.completed {
+            mergeAllProgress = ExactDuplicateScanProgress(completed: progress.groups, total: current.total)
+        }
+        if fraction > mergeAllFraction { mergeAllFraction = fraction }
     }
 
     /// Ends the state of a merge run, so the screens allow the next one.
@@ -2681,11 +2696,16 @@ public final class ExactDuplicatesModel {
 
     /// Runs one batch through the finder and wakes the platform that waits for its end.
     private func mergeBatch(
-        _ batch: [ExactDuplicateMergeRequest], in run: ExactDuplicateMergeRun
+        _ range: Range<Int>, of requests: [ExactDuplicateMergeRequest], in run: ExactDuplicateMergeRun
     ) async -> [Result<ExactDuplicateMergeOutcome, any Error>] {
-        run.beginBatch()
+        run.beginBatch { [weak self, weak run] progress in
+            Task { @MainActor in
+                guard let run else { return }
+                self?.advanceMergeAll(to: (range.lowerBound + progress.groups, progress.part), in: run)
+            }
+        }
         isMergeBatchRunning = true
-        let results = await finder.merge(batch, in: run)
+        let results = await finder.merge(Array(requests[range]), in: run)
         isMergeBatchRunning = false
         let waiters = batchWaiters
         batchWaiters = []
@@ -2708,7 +2728,7 @@ public final class ExactDuplicatesModel {
         await waitWhileMergePaused()
         // The end of the account stops Merge All, too.
         guard !isStoppingMergeAll, !Task.isCancelled else { return results }
-        let retried = await mergeBatch(interrupted.map { batch[$0] }, in: run)
+        let retried = await mergeBatch(interrupted.indices, of: interrupted.map { batch[$0] }, in: run)
         var updated = results
         for (index, result) in zip(interrupted, retried) { updated[index] = result }
         return updated

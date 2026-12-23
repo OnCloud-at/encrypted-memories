@@ -238,6 +238,21 @@ private struct ExactDuplicatesProgressRow: View {
     }
 }
 
+/// Keeping every suggestion runs like Merge All: in batches, with progress and Stop, in its own list. The row observes
+/// the model on its own, so a step of the progress redraws only this row.
+private struct ExactDuplicatesKeepProgress: View {
+    let model: ExactDuplicatesModel
+    let list: ExactDuplicateReviewList
+
+    var body: some View {
+        if let line = model.mergeProgressLine(in: list) {
+            ExactDuplicatesProgressRow(
+                line: line, identifier: "\(list.identifier).keepProgress",
+                stop: { [model] in model.stopMergeAll() }, canStop: model.canStopMergeAll)
+        }
+    }
+}
+
 /// The groups in one lazy column on every platform: rounded cards on the grouped background on iPhone and iPad, as an
 /// inset grouped list draws them, and a calm column with dividers on the Mac. A `List` with one section per group
 /// compared every row on the main thread for each change of the model; on the Mac 1,500 groups stopped scrolling for
@@ -502,14 +517,8 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, DuplicatesLayout.cards ? margin : 0)
                 .accessibilityIdentifier("\(list.identifier).message")
-            if let line = model.mergeProgressLine(in: list) {
-                // Keeping every suggestion runs like Merge All: in batches, with progress and Stop, in its own list.
-                ExactDuplicatesProgressRow(
-                    line: line, identifier: "\(list.identifier).keepProgress",
-                    stop: { [model] in model.stopMergeAll() }, canStop: model.canStopMergeAll
-                )
+            ExactDuplicatesKeepProgress(model: model, list: list)
                 .padding(.horizontal, DuplicatesLayout.cards ? margin : 0)
-            }
             ForEach(groups, id: \.element.id) { index, group in
                 section(group, at: index, margin: margin, suggestion: suggestionByGroup[group.id])
             }

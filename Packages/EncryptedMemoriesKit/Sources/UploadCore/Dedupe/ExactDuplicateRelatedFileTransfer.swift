@@ -93,7 +93,11 @@ public struct ExactDuplicateRelatedFileTransfer: Sendable {
             let opened = try RelatedFileWriter(destination: destination, expectedSize: size, io: stagingIO)
             created = true
             writer = opened
-            try await stream { bytes in try await opened.append(bytes) }
+            let report = RelatedFileTransferProgress.report
+            try await stream { bytes in
+                let written = try await opened.append(bytes)
+                if size > 0 { report?(Double(written) / Double(size)) }
+            }
             try Task.checkCancellation()
             try await opened.finish()
             try Task.checkCancellation()
@@ -205,6 +209,11 @@ public struct ExactDuplicateRelatedFileTransfer: Sendable {
     }
 }
 
+/// Receives the part of the running transfer that is done, from 0 to 1. The merge sets it around each transfer.
+package enum RelatedFileTransferProgress {
+    @TaskLocal package static var report: (@Sendable (Double) -> Void)?
+}
+
 /// File operations shared by shipping transfers and callers with a different filesystem implementation.
 struct RelatedFileStagingIO: Sendable {
     var write: @Sendable (FileHandle, Data) throws -> Void = { try $0.write(contentsOf: $1) }
@@ -231,7 +240,8 @@ private actor RelatedFileWriter {
         self.io = io
     }
 
-    func append(_ bytes: Data) throws {
+    /// Returns the bytes written so far.
+    func append(_ bytes: Data) throws -> Int64 {
         try Task.checkCancellation()
         guard let handle else { throw ExactDuplicateRelatedFileTransferError.copyFailed(.staging) }
         guard Int64(bytes.count) <= expectedSize - written else {
@@ -239,6 +249,7 @@ private actor RelatedFileWriter {
         }
         try performIO { try io.write(handle, bytes) }
         written += Int64(bytes.count)
+        return written
     }
 
     func finish() throws {

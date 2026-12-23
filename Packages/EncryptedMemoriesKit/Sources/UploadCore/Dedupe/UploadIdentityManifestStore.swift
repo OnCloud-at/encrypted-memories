@@ -272,6 +272,9 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
     /// One scan for all links: without an index on `remote_link`, each single lookup would scan the table again.
     public func sources(withRemoteLinkIDs linkIDs: Set<String>) -> [String: [UploadSourceIdentity]]? {
         guard !linkIDs.isEmpty else { return [:] }
+        guard let links = try? String(decoding: JSONEncoder().encode(linkIDs.sorted()), as: UTF8.self) else {
+            return nil
+        }
         return connection.withLock {
             var stmt: OpaquePointer?
             guard
@@ -279,19 +282,19 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                     db,
                     """
                     SELECT remote_link, source_kind, source_id, resource FROM upload_identity
-                    WHERE remote_link IS NOT NULL AND outcome IN ('uploaded', 'duplicateActive');
+                    WHERE remote_link IN (SELECT value FROM json_each(?)) AND outcome IN ('uploaded', 'duplicateActive');
                     """,
                     -1, &stmt, nil
                 ) == SQLITE_OK
             else { return nil }
             defer { sqlite3_finalize(stmt) }
+            do { try connection.bindText(stmt, 1, links) } catch { return nil }
             var sourcesByLink = Dictionary(uniqueKeysWithValues: linkIDs.map { ($0, [UploadSourceIdentity]()) })
             while true {
                 switch sqlite3_step(stmt) {
                 case SQLITE_ROW:
-                    guard let linkID = columnText(stmt, 0), linkIDs.contains(linkID) else { continue }
-                    guard let kindRaw = columnText(stmt, 1), let kind = UploadSourceIdentity.Kind(rawValue: kindRaw),
-                        let identifier = columnText(stmt, 2)
+                    guard let linkID = columnText(stmt, 0), let kindRaw = columnText(stmt, 1),
+                        let kind = UploadSourceIdentity.Kind(rawValue: kindRaw), let identifier = columnText(stmt, 2)
                     else { return nil }
                     sourcesByLink[linkID, default: []].append(
                         UploadSourceIdentity(
