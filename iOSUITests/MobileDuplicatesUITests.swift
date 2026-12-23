@@ -402,7 +402,6 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertTrue(suggested.waitForHostedExistence())
         waitUntil(suggested, "isSelected == true", "the copy with the most details is marked")
         XCTAssertFalse(app.buttons["duplicates.differing.member.0.0"].isSelected)
-        XCTAssertTrue(app.buttons["duplicates.differing.keepSuggestedAll"].exists, "one action keeps every suggestion")
         keepScreenshot("duplicates-ios-keep-suggested")
         let keep = app.buttons["duplicates.differing.keepSuggested.0"]
         XCTAssertTrue(keep.waitForHostedExistence())
@@ -416,9 +415,9 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertTrue(message.exists, "Cancel moves nothing, so the list stays")
         XCTAssertTrue(suggested.isSelected, "the mark stays")
 
-        app.tapOnScreen(keep)
-        let confirm = app.alerts.buttons["duplicates.differing.keepSuggested.dialog"].firstMatch
-        XCTAssertTrue(confirm.waitForHostedExistence(), "the confirmation asks again")
+        app.buttons["duplicates.differing.keepSuggestedAll"].tap()
+        let confirm = app.alerts.buttons["duplicates.differing.keepSuggestedAll.dialog"].firstMatch
+        XCTAssertTrue(confirm.waitForHostedExistence(), "Merge All in the toolbar asks, too")
         waitUntil(confirm, "isHittable == true", "the confirm action is ready for a tap")
         confirm.tap()
 
@@ -455,6 +454,8 @@ final class MobileDuplicatesUITests: XCTestCase {
             app.staticTexts["duplicates.differing.noSuggestion.0"].waitForHostedExistence(),
             "the group says why it has no suggestion")
         XCTAssertFalse(keep.exists, "the refused suggestion does not come back")
+        XCTAssertFalse(
+            app.buttons["duplicates.differing.keepSuggestedAll"].isEnabled, "Merge All stays and has nothing to do")
 
         app.backButton(to: "Duplicates").tap()
         XCTAssertEqual(

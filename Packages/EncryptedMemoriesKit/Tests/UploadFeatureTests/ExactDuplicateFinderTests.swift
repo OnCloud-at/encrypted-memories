@@ -185,6 +185,13 @@ final class ExactDuplicateFinderTests: XCTestCase {
         copyRemotes.append((remote, 1, 1))
         let keptRelated = try remote.seed(Data("kept original".utf8), under: kept, in: directory)
         let sourceRelated = try remote.seed(Data("source original".utf8), under: source, in: directory)
+        let details: Set = [StoredDetail(section: "Camera", field: "Test", value: Data("[1]".utf8))]
+        // A copied file has no source asset, so it leaves this section behind.
+        server.setStoredDetails(
+            details.union([StoredDetail(section: "iOS.photos", field: "ICloudID", value: Data(#"["id"]"#.utf8))]),
+            of: sourceRelated)
+        let server = try XCTUnwrap(server)
+        remote.afterUpload = { server.setStoredDetails(details, of: $0) }
         let sourceHash = try XCTUnwrap(server.links.first { $0.linkID == sourceRelated.nodeID }?.contentHash)
         let sourceRow = row("copied-original", names: sourceRelated.nodeID, contentHash: sourceHash)
         indexServer()
@@ -378,21 +385,6 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(state(of: setup.source), .active)
         XCTAssertEqual(store.record(for: identity)?.remoteLinkID, original.linkID)
         XCTAssertTrue(setup.remote.trashes.isEmpty)
-    }
-
-    func testFailedRelatedUploadKeepsTheSourceAndEveryOriginalFile() async throws {
-        let setup = try copyingScenario()
-        setup.remote.beforeUpload = { _ in throw ExactDuplicateRelatedFileTransferError.copyFailed(.transfer) }
-
-        let outcome = try await copyingFinder(setup.remote).merge(try await onlyGroup(), keeping: setup.kept)
-
-        XCTAssertEqual(outcome, .merged(kept: setup.kept, trashed: [], keptDuplicates: [setup.source: .copyFailed]))
-        XCTAssertEqual(state(of: setup.source), .active)
-        XCTAssertEqual(state(of: setup.related), .active)
-        XCTAssertEqual(setup.remote.trashes, [])
-        XCTAssertEqual(mergeJournal.pendingMerges(), [])
-        XCTAssertEqual(server.uploadRequestCount, 0)
-        XCTAssertTrue(setup.remote.downloads.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
     }
 
     func testRestartAfterRelatedUploadReusesTheTwinBeforeTrash() async throws {
@@ -1321,22 +1313,6 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(state(of: setup.source), .active)
     }
 
-    func testAnOfflineCopyPolicyKeepsTheSourceBeforeAnyDownload() async throws {
-        let setup = try copyingScenario(downloads: 0, uploads: 0)
-        let outcome = try await copyingFinder(
-            setup.remote,
-            network: {
-                BackupThrottleInputs(
-                    runtime: LibraryRuntimeSnapshot(network: LibraryNetworkState(isReachable: false)),
-                    usesMobileData: true)
-            }
-        ).merge(try await onlyGroup(), keeping: setup.kept)
-        XCTAssertEqual(outcome, .merged(kept: setup.kept, trashed: [], keptDuplicates: [setup.source: .copyFailed]))
-        XCTAssertEqual(setup.remote.trashes, [])
-        XCTAssertEqual(state(of: setup.source), .active)
-        XCTAssertEqual(setup.remote.streamCount, 0)
-    }
-
     func testAFileCopiedForAnEarlierSourceSkipsTheNextDownload() async throws {
         let setup = try copyingScenario()
         let otherSource = server.seedLink(digest: digest("main"))
@@ -2092,17 +2068,22 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(state(of: unreadable), .active)
     }
 
-    func testEqualMergeCannotTrashAnOrientationThatTheChosenKeeperLacks() async throws {
-        let kept = server.seedLink(digest: digest("a"))
-        let duplicate = server.seedLink(digest: digest("a"))
-        let orientation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
-        server.setStoredDetails([orientation], of: duplicate)
-        indexServer()
+    func testEqualMergeCannotTrashAStoredDetailThatTheChosenKeeperLacks() async throws {
+        let otherSecond = StoredDetail(
+            section: "Camera", field: "CaptureTime", value: Data(#"["2024-07-03T09:46:41.000Z"]"#.utf8))
+        for detail in [orientation, otherSecond] {
+            server = EditScenarioServer()
+            let kept = server.seedLink(digest: digest("a"))
+            let duplicate = server.seedLink(digest: digest("a"))
+            for copy in [kept, duplicate] { server.setFingerprint(bare, of: copy) }
+            server.setStoredDetails([detail], of: duplicate)
+            indexServer()
 
-        let outcome = try await finder.merge(try await onlyGroup(), keeping: kept)
+            let outcome = try await finder.merge(try await onlyGroup(), keeping: kept)
 
-        XCTAssertEqual(outcome, .merged(kept: kept, trashed: [], keptDuplicates: [duplicate: .differentDetails]))
-        XCTAssertEqual(state(of: duplicate), .active)
+            XCTAssertEqual(outcome, .merged(kept: kept, trashed: [], keptDuplicates: [duplicate: .differentDetails]))
+            XCTAssertEqual(state(of: duplicate), .active)
+        }
     }
 
     func testEqualMergeCannotTrashACopyWhenTheKeeperDetailsAreUnreadable() async throws {
@@ -2924,7 +2905,6 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let source = base.seedLink(digest: digest("still"))
         let keptChild = base.seedLink(digest: digest("child"), main: kept)
         let sourceChild = base.seedLink(digest: digest("child"), main: source)
-        let orientation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
         base.setStoredDetails([orientation], of: sourceChild)
         indexServer()
         XCTAssertTrue(
@@ -5040,7 +5020,6 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let kept = server.seedLink(digest: digest("a"))
         let covering = server.seedLink(digest: digest("a"))
         _ = server.seedLink(digest: digest("video"), main: covering)
-        let orientation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
         server.setStoredDetails([orientation], of: kept)
         indexServer()
         unavailableBudgets[ObjectIdentifier(server!)] = .init(downloads: 1, uploads: 0)
@@ -5049,6 +5028,32 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
         XCTAssertEqual(try results[0].get(), .merged(kept: kept, trashed: [], keptDuplicates: [covering: .copyFailed]))
         XCTAssertEqual(state(of: kept), .active)
+    }
+
+    /// Two uploads of one photo: each has its own time of the last change and its own fraction of the capture second.
+    func testTheCopyWithEveryStoredDetailStaysAndGetsTheFilesOfTheOtherCopy() async throws {
+        let setup = try copyingScenario()
+        let uploadTimes = { (fraction: Int) -> Set<StoredDetail> in
+            let time = Data("[\"2024-07-03T09:46:40.\(fraction)Z\"]".utf8)
+            return [
+                .init(section: "Camera", field: "CaptureTime", value: time),
+                .init(section: "iOS.photos", field: "ModificationTime", value: time),
+            ]
+        }
+        for copy in [setup.kept, setup.source] { server.setFingerprint(bare, of: copy) }
+        server.setStoredDetails(uploadTimes(100).union([orientation]), of: setup.kept)
+        server.setStoredDetails(uploadTimes(900), of: setup.source)
+        // The album ranks the copy with the file first.
+        server.fileIntoOwnAlbum(setup.source)
+        let group = try await onlyGroup()
+
+        let results = await copyingFinder(setup.remote).merge(preselected(group, setup.source))
+
+        XCTAssertEqual(
+            try results[0].get(), .merged(kept: setup.kept, trashed: [setup.source], keptDuplicates: [:]))
+        let kept = try await server.compound(ofMainLink: setup.kept.nodeID)
+        XCTAssertEqual(kept?.related.count, 1)
+        XCTAssertEqual(violations, [])
     }
 
     func testACoveringCopyCannotSwapInWhenItsStoredDetailsAreUnreadable() async throws {
@@ -5776,6 +5781,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         // The file name and the file's modification time are no details: the copies differ in both.
         server.setModificationDate(date(1), of: kept)
         server.setModificationDate(date(2), of: poorer)
+        server.setStoredDetails([orientation], of: kept)
         let poorerName = try XCTUnwrap(server.links.first { $0.linkID == poorer.nodeID }?.nameHash)
         XCTAssertNotEqual(server.links.first { $0.linkID == kept.nodeID }?.nameHash, poorerName)
         try await server.markFavorite([poorer])
@@ -5805,6 +5811,95 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertTrue(keptLink.albums.contains(.init(volumeID: "vol", albumID: "own-album")))
         XCTAssertEqual(server.links.first { $0.linkID == poorer.nodeID }?.state, .trashed)
         XCTAssertEqual(violations, [])
+    }
+
+    /// The files of the other copies are on the kept photo before the trash. A copy that fails keeps every photo of
+    /// the group and copies nothing more.
+    func testASuggestionCopiesEveryFileBeforeTheTrashAndAFailedCopyKeepsTheWholeGroup() async throws {
+        typealias Failure = ExactDuplicateRelatedFileTransferError
+        let offline = LibraryNetworkState(isReachable: false)
+        let mobile = LibraryNetworkState(isReachable: true, isExpensive: true)
+        let cases:
+            [(
+                name: String, reason: ExactDuplicateKeepReason?, downloads: Int, uploads: Int,
+                network: LibraryNetworkState, prepare: (CopyingDuplicateRemote) -> Void
+            )] = [
+                ("offline", .copyFailed, 0, 0, offline, { _ in }),
+                ("mobile data off", .waitingForWiFi, 0, 0, mobile, { _ in }),
+                (
+                    "device full", .deviceStorageFull, 1, 0, .init(),
+                    { $0.beforeDownload = { _ in throw Failure.copyFailed(.capacity) } }
+                ),
+                (
+                    "account full", .protonStorageFull, 1, 1, .init(),
+                    { $0.beforeUpload = { _ in throw Failure.copyFailed(.accountStorage) } }
+                ),
+                (
+                    "file never arrived", .copyFailed, 1, 1, .init(),
+                    { $0.uploadOverride = { _ in PhotoUID(volumeID: "vol", nodeID: "nowhere") } }
+                ),
+                ("cancelled", nil, 1, 1, .init(), { $0.afterUpload = { _ in throw CancellationError() } }),
+                ("copied", nil, 2, 2, .init(), { _ in }),
+                // The last case, because its manifest row stays: another epoch does not prove the row's upload.
+                ("needed by the local backup", .neededByLocalSource, 0, 0, .init(), { _ in }),
+            ]
+        for (name, reason, downloads, uploads, network, prepare) in cases {
+            let base = EditScenarioServer()
+            server = base
+            let copies = (0..<3).map { _ in base.seedLink(digest: digest(name)) }
+            for copy in copies { base.setFingerprint(copy == copies[0] ? described : bare, of: copy) }
+            let remote = CopyingDuplicateRemote(base: base)
+            copyRemotes.append((remote, downloads, uploads))
+            for copy in copies.dropFirst() {
+                _ = try remote.seed(Data("\(name) \(copy.nodeID)".utf8), under: copy, in: directory)
+            }
+            prepare(remote)
+            let isNeeded = reason == .neededByLocalSource
+            if isNeeded { _ = row("needed", names: copies[2].nodeID, contentHash: hash(name), epoch: "earlier") }
+            remote.beforeTrash = {
+                let kept = try await base.compound(ofMainLink: copies[0].nodeID)
+                XCTAssertEqual(kept?.related.count, 2, "both files are on the kept photo before the trash")
+            }
+            indexServer()
+            let groups = try await finder.duplicateGroups().groups
+            let group = try XCTUnwrap(groups.first { $0.members.contains(copies[0]) })
+            let request = ExactDuplicateMergeRequest(
+                group: ExactDuplicateGroup(
+                    contentHash: group.contentHash, hashKeyEpoch: group.hashKeyEpoch, members: group.members,
+                    fingerprint: described),
+                suggestedKept: copies[0], livePhotos: [])
+
+            let result = await copyingFinder(
+                remote,
+                network: {
+                    BackupThrottleInputs(runtime: LibraryRuntimeSnapshot(network: network), usesMobileData: false)
+                }
+            ).merge([request])[0]
+
+            if name == "copied" {
+                XCTAssertEqual(
+                    try result.get(), .merged(kept: copies[0], trashed: Array(copies.dropFirst()), keptDuplicates: [:]))
+                XCTAssertEqual(violations, [])
+                continue
+            }
+            if let reason {
+                XCTAssertEqual(
+                    try result.get(),
+                    .merged(
+                        kept: copies[0], trashed: [],
+                        keptDuplicates: [
+                            copies[isNeeded ? 2 : 1]: reason, copies[isNeeded ? 1 : 2]: .keptWithItsGroup,
+                        ]), name)
+            } else {
+                XCTAssertThrowsError(try result.get(), name) { XCTAssertTrue($0 is CancellationError) }
+            }
+            XCTAssertEqual(remote.trashes, [], name)
+            XCTAssertTrue(base.links.allSatisfy { $0.state == .active }, name)
+            XCTAssertEqual(mergeJournal.pendingMerges(), [], name)
+            XCTAssertTrue(remote.downloads.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) }, name)
+            let canRetry = await finder.canRetryKeepSuggestion(request)
+            XCTAssertEqual(canRetry, !isNeeded, name)
+        }
     }
 
     @MainActor
@@ -5959,8 +6054,11 @@ final class ExactDuplicateFinderTests: XCTestCase {
         server.decorate(copies[2].blocking)
         server.makeDetailsUnreadable(of: copies[3].blocking)
         server.makeDetailsUnreadable(of: copies[6].kept)
-        // A Live Photo video that the kept copy lacks; no copy of it is uploaded.
-        _ = server.seedLink(digest: digest("video"), main: copies[4].blocking)
+        // A file that the kept copy lacks. Only the group in which every copy can move tries to copy it.
+        for copy in [copies[1].poorer, copies[4].blocking] {
+            _ = server.seedLink(digest: digest("video"), main: copy)
+        }
+        unavailableBudgets[ObjectIdentifier(server!)] = .init(downloads: 1, uploads: 0)
         indexServer()
         let groups = try await finder.duplicateGroups().groups
         server.personTrash(copies[5].blocking)
@@ -6005,7 +6103,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let results = await finder.merge(Array(requests.prefix(10)))
 
         let reasons: [Int: ExactDuplicateKeepReason] = [
-            1: .shared, 2: .shared, 3: .unreadable, 4: .relatedFileWithoutTwin,
+            1: .shared, 2: .shared, 3: .unreadable, 4: .copyFailed,
         ]
         for (index, reason) in reasons {
             XCTAssertEqual(
@@ -6427,6 +6525,9 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(groups.count, 2)
         return (first, second, groups, ExactDuplicateMergeRun(members: groups.flatMap(\.members)))
     }
+
+    /// A stored field that no screen shows.
+    private let orientation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
 
     private func preselected(_ group: ExactDuplicateGroup, _ kept: PhotoUID) -> [ExactDuplicateMergeRequest] {
         [ExactDuplicateMergeRequest(group: group, kept: kept, isKeptChosen: false)]

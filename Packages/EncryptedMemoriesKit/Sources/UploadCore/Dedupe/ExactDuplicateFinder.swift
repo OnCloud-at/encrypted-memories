@@ -58,8 +58,8 @@ public struct ExactDuplicateNodeFacts: Sendable, Equatable {
     /// A metadata section of the node, such as its place, exists but could not be read. The fingerprint then lacks
     /// that detail although the photo has it.
     public let hasUnreadableDetails: Bool
-    /// Every field of every stored metadata section, including the fields that the fingerprint does not compare,
-    /// such as the orientation or the iCloud identifier.
+    /// Every field of every stored metadata section that is a detail of the photo, including the fields that the
+    /// fingerprint does not compare, such as the orientation or the iCloud identifier. See `StoredDetail.isDetail`.
     public let storedDetails: Set<StoredDetail>
     public let isFavorite: Bool?
     public let categoryTags: Set<Int>?
@@ -74,7 +74,7 @@ public struct ExactDuplicateNodeFacts: Sendable, Equatable {
         self.albums = albums
         self.fingerprint = fingerprint
         self.hasUnreadableDetails = hasUnreadableDetails
-        self.storedDetails = storedDetails
+        self.storedDetails = storedDetails.filter { $0.isDetail(capturedAt: fingerprint.captureTime) }
         self.isFavorite = isFavorite
         self.categoryTags = categoryTags
     }
@@ -95,6 +95,21 @@ public struct StoredDetail: Hashable, Sendable, Encodable {
         self.section = Data(section.utf8)
         self.field = field.map { Data($0.utf8) }
         self.value = value
+    }
+
+    func names(_ section: String, _ field: String) -> Bool {
+        self.section == Data(section.utf8) && self.field == Data(field.utf8)
+    }
+
+    /// False for two fields in which uploads of one photo differ: the time of its last change in the photo library,
+    /// and a capture time in the second `captureTime`, which the fingerprint compares already.
+    fileprivate func isDetail(capturedAt captureTime: Date?) -> Bool {
+        if names("iOS.photos", "ModificationTime") { return false }
+        guard names("Camera", "CaptureTime"), let captureTime,
+            let text = (try? JSONDecoder().decode([String].self, from: value))?.first,
+            let date = InternetDateParser().date(from: text)
+        else { return true }
+        return date.timeIntervalSince1970.rounded(.down) != captureTime.timeIntervalSince1970.rounded(.down)
     }
 }
 
@@ -227,6 +242,11 @@ public enum ExactDuplicateKeepReason: String, Sendable, Equatable {
     case differentDetails
     /// The group merges only as a whole, and another of its duplicates stays for its own reason.
     case keptWithItsGroup
+
+    /// The extra file could not be copied now, so the same merge can work later.
+    var isUnfinishedCopy: Bool {
+        [.copyFailed, .waitingForWiFi, .deviceStorageFull, .protonStorageFull].contains(self)
+    }
 }
 
 public enum ExactDuplicateSkipReason: String, Sendable, Equatable {
@@ -287,9 +307,9 @@ public enum ExactDuplicateDetailRule: Sendable, Equatable {
     case equal
     /// The kept photo carries every detail that the duplicate carries, as
     /// `ExactDuplicateKeepSuggestion.decide(in:detailsOf:)` decides for the whole group. The review list of copies
-    /// whose details differ keeps its suggested copy by this rule. The group merges only as a whole, and no related
-    /// file is copied: a copy that is shared or in a shared album, whose metadata cannot all be read, or whose related
-    /// file, such as a Live Photo video, has no twin under the kept photo keeps every copy of its group. The merge
+    /// whose details differ keeps its suggested copy by this rule. The group merges only as a whole: a copy that is
+    /// shared or in a shared album, whose metadata cannot all be read, or whose related file, such as a Live Photo
+    /// video, cannot be copied to the kept photo keeps every copy of its group. The merge
     /// runs `ExactDuplicateKeepSuggestion.decide(in:detailsOf:)` again on the fresh metadata, with `livePhotos` as the
     /// Live Photos that the screen showed, and writes nothing unless it still suggests the kept photo.
     case keptCarriesEvery(livePhotos: Set<PhotoUID>)
@@ -969,9 +989,9 @@ public struct ExactDuplicateFinder: Sendable {
                 decide(&plans[position].plan, owners: currentOwners)
                 if plans[position].plan.mergesOnlyAsWhole, !plans[position].plan.keptDuplicates.isEmpty {
                     // One duplicate stays, so every duplicate of the group stays, and the outcome names each of them.
-                    for candidate in plans[position].plan.candidates
-                    where plans[position].plan.keptDuplicates[candidate.member] == nil {
-                        plans[position].plan.keptDuplicates[candidate.member] = .keptWithItsGroup
+                    let plan = plans[position].plan
+                    for member in plan.submitted where member != plan.kept && plan.keptDuplicates[member] == nil {
+                        plans[position].plan.keptDuplicates[member] = .keptWithItsGroup
                     }
                     plans[position].plan.trashable = []
                     plans[position].plan.moves = []
@@ -1065,6 +1085,14 @@ public struct ExactDuplicateFinder: Sendable {
             trashable.removeAll { excluded.contains($0.nodeID) }
             members.removeAll { excluded.contains($0.link) }
             moves = members.flatMap(\.moves)
+        }
+
+        /// The members that can move, also those whose files are not copied yet, with their links and content hashes.
+        var sources: [(member: PhotoUID, links: Set<String>, hashes: [String: String])] {
+            candidates.map { candidate in
+                let hashes = candidate.moves.map { ($0.from, $0.contentHash) }
+                return (candidate.member, candidate.links, Dictionary(hashes, uniquingKeysWith: { first, _ in first }))
+            } + relatedCopies.map { ($0.member, $0.links, $0.hashes) }
         }
 
         func intent(trashedAt: Int64, successors: [String]?) -> ExactDuplicateMergeIntent {
@@ -1221,12 +1249,22 @@ public struct ExactDuplicateFinder: Sendable {
                     // A swap never gives up a shared album of the preselected photo: that copy would stay, and its group
                     // would stay in the list. Without such a copy the preselection stays and gets the missing files.
                     let keptSharedAlbums = Set((facts[kept]?.albums ?? []).filter { $0.volumeID != volumeID })
-                    let coveringCopies = comparable.filter(covers).filter {
+                    let able = comparable.filter {
                         guard let candidate = facts[$0], !candidate.hasUnreadableDetails else { return false }
                         return keptSharedAlbums.isSubset(of: candidate.albums)
                             && keptFacts.storedDetails.isSubset(of: candidate.storedDetails)
                     }
-                    if let covering = Self.keepOrder(coveringCopies, facts: serverRanking).first,
+                    // Files can be copied to the kept photo and stored details cannot, so a copy with the details of
+                    // every other copy comes before a copy with every file.
+                    let detailed = able.filter { candidate in
+                        comparable.allSatisfy {
+                            facts[$0]?.storedDetails.isSubset(of: facts[candidate]?.storedDetails ?? []) == true
+                        }
+                    }
+                    let choices =
+                        [detailed.filter(covers), detailed.contains(kept) ? [kept] : detailed, able.filter(covers)]
+                        .first { !$0.isEmpty } ?? []
+                    if let covering = Self.keepOrder(choices, facts: serverRanking).first,
                         covering != kept, let compound = fresh[covering] ?? nil
                     {
                         compounds = fresh
@@ -1299,8 +1337,7 @@ public struct ExactDuplicateFinder: Sendable {
             }
             // The trash takes the related files along. Each needs a copy under the kept photo.
             guard let twins = UploadRemoteReplacementSafety.relatedTwins(of: compound, under: keptCompound) else {
-                // A group that merges only as a whole copies no related file: the copy needs equal metadata.
-                if details == .equal, facts[kept]?.isShared == false {
+                if facts[kept]?.isShared == false {
                     plan.relatedCopies.append(
                         RelatedCopy(
                             member: member, source: compound,
@@ -1320,8 +1357,10 @@ public struct ExactDuplicateFinder: Sendable {
             plan.candidates.append((member, Set([member.nodeID] + compound.related.map(\.linkID)), memberMoves))
             if compound.tags.contains(PhotoTag.favorites.rawValue) { plan.taggedFavorites.append(member) }
         }
-        let unreadable = unreadableCompound || active.contains { facts[$0]?.hasUnreadableDetails != false }
-        if unreadable {
+        // A copy that stays keeps a group that merges only as a whole, so no file is copied for it.
+        if unreadableCompound || active.contains(where: { facts[$0]?.hasUnreadableDetails != false })
+            || (details.mergesOnlyAsWhole && !plan.keptDuplicates.isEmpty)
+        {
             for member in active where member != kept && plan.keptDuplicates[member] == nil {
                 plan.keptDuplicates[member] = .keptWithItsGroup
             }
@@ -1382,7 +1421,14 @@ public struct ExactDuplicateFinder: Sendable {
         stagingClear: Bool
     ) async throws -> [CopiedRelatedFiles] {
         var copied: [CopiedRelatedFiles] = []
+        if plan.mergesOnlyAsWhole {
+            for source in plan.sources {
+                plan.keptDuplicates[source.member] = localKeepReason(
+                    links: source.links, hashes: source.hashes, epoch: plan.epoch, owners: owners)
+            }
+        }
         for copy in plan.relatedCopies {
+            if plan.mergesOnlyAsWhole, !plan.keptDuplicates.isEmpty { break }
             try Task.checkCancellation()
             if let reason = localKeepReason(links: copy.links, hashes: copy.hashes, epoch: plan.epoch, owners: owners) {
                 plan.keptDuplicates[copy.member] = reason
@@ -1532,7 +1578,8 @@ public struct ExactDuplicateFinder: Sendable {
         guard visibility[copy.member.nodeID]?.isActiveMain == true,
             visibility[plan.kept.nodeID]?.isActiveMain == true,
             let sourceFacts = facts[copy.member], let keptFacts = facts[plan.kept], !keptFacts.isShared,
-            Self.detailsKeepReason(sourceFacts, keeping: keptFacts, rule: .equal, volumeID: plan.volumeID) == nil,
+            Self.detailsKeepReason(sourceFacts, keeping: keptFacts, rule: plan.detailRule, volumeID: plan.volumeID)
+                == nil,
             let source = try await checker.compound(ofMainLink: copy.member.nodeID),
             source.tags == copy.source.tags,
             source.main.contentHash == plan.contentHash, source.related.count == copy.source.related.count,
@@ -1693,7 +1740,7 @@ public struct ExactDuplicateFinder: Sendable {
             {
                 return .init(refused: refuseGroup(reason))
             }
-            guard keeperValues.preserves(values), Set(sourceFacts.albums).isSubset(of: keptFacts.albums),
+            guard keeperValues.preserved.contains(values), Set(sourceFacts.albums).isSubset(of: keptFacts.albums),
                 compound.tags == plan.memberTags[member], compound.tags.isSubset(of: kept.tags),
                 !copyMembers.contains(member) || !keptFacts.isShared,
                 Self.confirmsDispatchBindings(moves, from: compound, to: kept),
@@ -2028,10 +2075,13 @@ public struct ExactDuplicateFinder: Sendable {
         let orientations: [Data]
         let favorite: Bool?
 
-        var withoutFavorite: Self { .init(date: date, orientations: orientations, favorite: false) }
-
-        func preserves(_ required: Self) -> Bool {
-            self == required || (favorite == true && withoutFavorite == required)
+        /// The values that this copy preserves: its own, and those of a copy without an orientation or a favorite.
+        var preserved: Set<Self> {
+            let favorites = favorite == true ? [favorite, false] : [favorite]
+            return Set(
+                favorites.flatMap { favorite in
+                    [orientations, []].map { Self(date: date, orientations: $0, favorite: favorite) }
+                })
         }
     }
 
@@ -2043,9 +2093,7 @@ public struct ExactDuplicateFinder: Sendable {
         let tag = compound.map { $0.tags.contains(PhotoTag.favorites.rawValue) }
         if let favorite = facts.isFavorite, let tag, favorite != tag { return nil }
         if let date = facts.fingerprint.captureTime, let named = compound?.captureDate, date != named { return nil }
-        let orientations = facts.storedDetails.filter {
-            $0.section == Data("Camera".utf8) && $0.field == Data("Orientation".utf8)
-        }
+        let orientations = facts.storedDetails.filter { $0.names("Camera", "Orientation") }
         guard orientations.count <= 1 else { return nil }
         return SingleValues(
             date: facts.fingerprint.captureTime ?? compound?.captureDate,
@@ -2079,7 +2127,10 @@ public struct ExactDuplicateFinder: Sendable {
             else { continue }
             var fields: Set<RelatedDetail> = [.values(values)]
             fields.formUnion(tags.map(RelatedDetail.category))
-            fields.formUnion(node.storedDetails.map(RelatedDetail.stored))
+            let copied = node.storedDetails.filter {
+                !SeriesMemberSource.leavesBehind(String(decoding: $0.section, as: UTF8.self))
+            }
+            fields.formUnion(copied.map(RelatedDetail.stored))
             fields.formUnion(node.fingerprint.copyDetails.map(RelatedDetail.visible))
             fields.formUnion(node.albums.map(RelatedDetail.album))
             // Hash the sorted field digests as one value. A later change must not let two files pool fields.
@@ -2262,12 +2313,9 @@ public struct ExactDuplicateFinder: Sendable {
                 for: compound, facts: node, related: details, sharedChild: sharedChild)
             let values = node.flatMap { Self.singleValues(for: compound, facts: $0) }
             let hasDetails = values != nil && compound.related.allSatisfy { details[$0.linkID] != nil }
-            var coveredSingleValues = requirements.singleValues
-            if let values, values.favorite == true {
-                coveredSingleValues.formUnion(try RecoveryRequirements.detailDigests([values.withoutFavorite]))
-            }
             copies[photo.nodeID] = RecoveryCopy(
-                compound: compound, requirements: requirements, coveredSingleValues: coveredSingleValues,
+                compound: compound, requirements: requirements,
+                coveredSingleValues: try RecoveryRequirements.detailDigests(values?.preserved ?? []),
                 hasCompleteDetails: hasDetails)
         }
         return (copies, named)
@@ -2640,13 +2688,14 @@ public struct ExactDuplicateFinder: Sendable {
             guard
                 case .planned(let plan) = try await plan(
                     request.group, keeping: request.kept, details: request.details, rankingFavorites: nil),
-                plan.keptDuplicates.isEmpty, plan.candidates.count == request.group.members.count - 1,
+                plan.keptDuplicates.isEmpty,
                 confirmsNoPendingMerges(overlapping: Set(request.group.members))
             else { return false }
-            let owners = identities.sources(withRemoteLinkIDs: Set(plan.candidates.flatMap(\.links)))
-            return plan.candidates.allSatisfy { candidate in
-                let hashes = Dictionary(uniqueKeysWithValues: candidate.moves.map { ($0.from, $0.contentHash) })
-                return localKeepReason(links: candidate.links, hashes: hashes, epoch: plan.epoch, owners: owners) == nil
+            let sources = plan.sources
+            guard sources.count == request.group.members.count - 1 else { return false }
+            let owners = identities.sources(withRemoteLinkIDs: Set(sources.flatMap(\.links)))
+            return sources.allSatisfy {
+                localKeepReason(links: $0.links, hashes: $0.hashes, epoch: plan.epoch, owners: owners) == nil
             }
         } catch { return false }
     }

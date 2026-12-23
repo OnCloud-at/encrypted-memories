@@ -41,6 +41,14 @@ The app merges the groups in batches. The screen shows **Merging Duplicates** an
 
 On iPhone and iPad, Merge All pauses when the app goes to the background and continues when you return to the app. It does not continue after the app is quit.
 
+## Same photo, different details
+
+This list holds copies of the same photo whose date, place, or other details differ. If one copy has every detail of the others, the app suggests that copy. Select **Keep the suggested copy** below a group, or **Merge All** for every group with a suggestion. **Merge All** is dimmed if no group has a suggestion.
+
+If another copy has an attached file that the suggested copy lacks, for example the original of an edited photo, the app copies the file to the suggested copy first. This follows your mobile data setting. If the file cannot be copied, every copy of the group stays.
+
+If no copy has every detail, open a copy to compare it, and move the copies that you do not need to the Trash.
+
 ## What happens to the merged copies
 
 Merging moves the other copies of each group to [[Recently Deleted|Recently-Deleted]]. You can restore them from there.

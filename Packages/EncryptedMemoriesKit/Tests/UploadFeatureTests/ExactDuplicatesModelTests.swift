@@ -2144,7 +2144,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         route.show(.differing, of: model)
         XCTAssertTrue(route.shows(.differing, of: model))
-        XCTAssertFalse(route.offersMergeAll(of: model), "Merge All belongs to the duplicates")
+        XCTAssertTrue(route.offersMergeAll(of: model), "Merge All keeps every suggested copy")
         route.back()
         XCTAssertFalse(route.shows(.differing, of: model))
         XCTAssertTrue(route.offersMergeAll(of: model))
@@ -2849,7 +2849,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let refusals: [ExactDuplicateMergeOutcome] =
             [
                 ExactDuplicateKeepReason.shared, .unreadable, .relatedFileWithoutTwin,
-                .neededByLocalSource, .pendingEditReplacement,
+                .neededByLocalSource, .pendingEditReplacement, .waitingForWiFi,
             ].map { .merged(kept: a2, trashed: [], keptDuplicates: [a1: $0, a3: .keptWithItsGroup]) }
             + [.skipped(.keptDetailsChanged), .skipped(.groupChanged), .skipped(.keptUnreadable)]
         for refusal in refusals {
@@ -2881,6 +2881,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
                 .relatedFileWithoutTwin: "duplicates.keep_none_related_file",
                 .neededByLocalSource: "duplicates.keep_none_needed_here",
                 .pendingEditReplacement: "duplicates.kept_reason_pending_edit",
+                .waitingForWiFi: "duplicates.kept_reason_waiting_for_wifi",
             ]
             let message: String
             switch refusal {
@@ -2900,6 +2901,11 @@ final class ExactDuplicatesModelTests: XCTestCase {
                 XCTAssertEqual(
                     model.keepSuggestions(in: .differing, item: libraryItem()).map(\.keep), [a2],
                     "new metadata of a copy end the refusal, although no copy left the group")
+                continue
+            }
+            if case .merged(_, _, let kept) = refusal, kept[a1] == .waitingForWiFi {
+                XCTAssertEqual(
+                    model.keepSuggestions(in: .differing, item: libraryItem()), [suggestion], "a copy can work later")
                 continue
             }
             XCTAssertEqual(

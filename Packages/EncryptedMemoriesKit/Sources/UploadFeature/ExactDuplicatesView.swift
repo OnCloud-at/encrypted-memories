@@ -172,6 +172,39 @@ public struct ExactDuplicatesView<Cover: View>: View {
     }
 }
 
+/// Merge All in the toolbar of every platform. It opens the confirmation of the screen that shows: of the duplicates, or
+/// with `list` of every suggested copy of that list. `item` and `libraryRevision` are those of the list's view.
+public struct ExactDuplicatesMergeAllButton: View {
+    private let model: ExactDuplicatesModel
+    private let list: ExactDuplicateReviewList?
+    private let item: (PhotoUID) -> PhotoItem?
+    private let libraryRevision: UInt64
+    @Binding private var confirms: Bool
+
+    public init(
+        model: ExactDuplicatesModel, list: ExactDuplicateReviewList? = nil,
+        item: @escaping (PhotoUID) -> PhotoItem? = { _ in nil }, libraryRevision: UInt64 = 0, confirms: Binding<Bool>
+    ) {
+        self.model = model
+        self.list = list
+        self.item = item
+        self.libraryRevision = libraryRevision
+        _confirms = confirms
+    }
+
+    private var isEnabled: Bool {
+        guard let list else { return model.canMerge }
+        return model.canConfirmKeepSuggestions
+            && !model.presentedKeepSuggestions(in: list, libraryRevision: libraryRevision, item: item).isEmpty
+    }
+
+    public var body: some View {
+        Button(L10n.string("duplicates.merge_all")) { confirms = true }
+            .disabled(!isEnabled)
+            .accessibilityIdentifier(list.map { "\($0.identifier).keepSuggestedAll" } ?? "duplicates.mergeAll")
+    }
+}
+
 /// One progress line of the screen. Without its title, the surrounding view shows the title. With `stop`, a Stop
 /// button follows the line; it stays disabled after the person stopped. `identifier` names the line only, so the Stop
 /// button keeps its own.
@@ -418,11 +451,13 @@ private struct ExactDuplicatesReviewRow: View {
 /// can move it to the trash. Nothing here merges a copy.
 ///
 /// In the "Same Photo, Different Details" list the rule also marks, per group, the copy that carries the most
-/// details, and offers to keep it: a button per group and one for every suggestion at once, each with a confirmation.
+/// details, and offers to keep it: a button per group and Merge All in the toolbar, each with a confirmation.
 /// The confirmation merges on the path of the Duplicates merge, which moves the other copies to Recently Deleted.
 public struct ExactDuplicatesReviewView<Cover: View>: View {
     private let model: ExactDuplicatesModel
     private let list: ExactDuplicateReviewList
+    /// Set by Merge All in the toolbar; the view opens the confirmation and resets it.
+    @Binding private var confirmsMergeAll: Bool
     private let item: (PhotoUID) -> PhotoItem?
     /// Changes with the photos that the library shows, so a copy that was not ready redraws.
     private let libraryRevision: UInt64
@@ -440,12 +475,13 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
     /// the border of the suggested copy. `onOpen` receives a copy and the ID of its group, for
     /// `ExactDuplicatesModel.viewerItems(opening:in:groupID:item:)`.
     public init(
-        model: ExactDuplicatesModel, list: ExactDuplicateReviewList, item: @escaping (PhotoUID) -> PhotoItem?,
-        libraryRevision: UInt64 = 0, accent: Color, cornerRadius: CGFloat,
+        model: ExactDuplicatesModel, list: ExactDuplicateReviewList, confirmsMergeAll: Binding<Bool>,
+        item: @escaping (PhotoUID) -> PhotoItem?, libraryRevision: UInt64 = 0, accent: Color, cornerRadius: CGFloat,
         onOpen: @escaping (PhotoUID, String) -> Void, @ViewBuilder cover: @escaping (PhotoUID) -> Cover
     ) {
         self.model = model
         self.list = list
+        _confirmsMergeAll = confirmsMergeAll
         self.item = item
         self.libraryRevision = libraryRevision
         self.accent = accent
@@ -474,26 +510,15 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
                 )
                 .padding(.horizontal, DuplicatesLayout.cards ? margin : 0)
             }
-            if !suggestionByGroup.isEmpty {
-                Button {
-                    let suggestions = reviewGroups.compactMap { suggestionByGroup[$0.id] }
-                    confirmingAll = (suggestions, model.keepAllSummary(of: suggestions, in: list))
-                } label: {
-                    // A long label at a large text size wraps instead of being cut.
-                    Text(L10n.string("duplicates.keep_suggested_all"))
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(Self.keepControlSize)
-                .disabled(!model.canConfirmKeepSuggestions)
-                .padding(.horizontal, DuplicatesLayout.cards ? margin : 0)
-                .padding(.top, 4)
-                .accessibilityIdentifier("\(list.identifier).keepSuggestedAll")
-            }
             ForEach(groups, id: \.element.id) { index, group in
                 section(group, at: index, margin: margin, suggestion: suggestionByGroup[group.id])
             }
+        }
+        .onChange(of: confirmsMergeAll) {
+            guard confirmsMergeAll else { return }
+            confirmsMergeAll = false
+            let suggestions = reviewGroups.compactMap { suggestionByGroup[$0.id] }
+            confirmingAll = (suggestions, model.keepAllSummary(of: suggestions, in: list))
         }
         .alert(
             L10n.string("duplicates.keep_suggested_title"),

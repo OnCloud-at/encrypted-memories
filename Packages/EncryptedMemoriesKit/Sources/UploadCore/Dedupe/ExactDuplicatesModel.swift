@@ -1166,7 +1166,7 @@ public final class ExactDuplicatesModel {
 
     /// Confirms `suggestions` of `list`. Each group is read again first; a group that changed since the person saw it
     /// is skipped and keeps its copies. The others merge through the runner of Merge All, in batches, with progress and
-    /// Stop when there are several: the merge reads every copy on the server again, keeps the suggested copy, gives it
+    /// Stop, because one group can copy large files: the merge reads every copy on the server again, keeps the suggested copy, gives it
     /// the favorite tag and the own albums of the others, and moves the other copies to Recently Deleted only when all
     /// of them can move. A group that the merge leaves as it was gives its reason to the result that this list shows,
     /// and hides its suggestion until the group changes or a load reads the copies again. After an incomplete merge,
@@ -1196,15 +1196,14 @@ public final class ExactDuplicatesModel {
             }
         }
         guard !requests.isEmpty else { return finish(ReviewKeepOutcome(tally: tally), of: list) }
-        let all = requests.count > 1
         isMerging = true
-        isMergingAll = all
+        isMergingAll = true
         keepRunList = list
         var moved: [PhotoUID] = []
         var unsettled: [KeepSuggestion] = []
         var staleGroups: [ExactDuplicateGroup] = []
         let run = ExactDuplicateMergeRun(members: requests.flatMap(\.group.members))
-        let end = await runMergeBatches(requests, all: all, in: run) { range, results in
+        let end = await runMergeBatches(requests, all: true, in: run) { range, results in
             var batchMoved: [PhotoUID] = []
             for (index, result) in zip(range, results) {
                 let suggestion = confirmed[index]
@@ -1216,8 +1215,8 @@ public final class ExactDuplicatesModel {
                     tally.count(moved: trashed, keptDuplicates: keptDuplicates, others: remaining)
                     if keeper != suggestion.keep { staleGroups.append(requests[index].group) }
                     batchMoved += trashed
-                    if !keptDuplicates.isEmpty {
-                        refuse(suggestion, because: Self.firstReason(in: keptDuplicates.values), item: item)
+                    if let reason = Self.firstReason(in: keptDuplicates.values), !reason.isUnfinishedCopy {
+                        refuse(suggestion, because: reason, item: item)
                     }
                 case .success(.skipped(let reason)):
                     // The merge wrote nothing, or put back every copy that it had moved.
@@ -1423,8 +1422,10 @@ public final class ExactDuplicatesModel {
         case .refused(.relatedFileWithoutTwin): L10n.string("duplicates.keep_none_related_file")
         case .refused(.unreadable): L10n.string("duplicates.keep_none_unreadable")
         case .refused(.neededByLocalSource): L10n.string("duplicates.keep_none_needed_here")
-        // The sentence of the merge names no single copy, so it fits a whole group.
-        case .refused(.pendingEditReplacement): L10n.string("duplicates.kept_reason_pending_edit")
+        // The sentences of the merge name no single copy, so they fit a whole group.
+        case .refused(let reason?)
+        where [.pendingEditReplacement, .waitingForWiFi, .deviceStorageFull, .protonStorageFull].contains(reason):
+            ExactDuplicateMergeNotice.keptDuplicates(count: 1, reason: reason).message
         case .refused(_?), .refused(nil): L10n.string("duplicates.keep_none_refused")
         }
     }

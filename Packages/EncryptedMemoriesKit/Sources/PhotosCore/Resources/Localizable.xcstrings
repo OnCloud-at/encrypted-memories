@@ -7737,13 +7737,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Vorgeschlagene Kopie behalten" } }
       }
     },
-    "duplicates.keep_suggested_all": {
-      "comment": "Button above the groups of the different-details review list that offers keeping every suggested copy.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Keep all suggested copies" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Alle vorgeschlagenen Kopien behalten" } }
-      }
-    },
     "duplicates.keep_suggested_confirm": {
       "comment": "Destructive confirmation button that moves the other copies of a group to Recently Deleted.",
       "localizations": {

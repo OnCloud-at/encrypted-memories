@@ -38,9 +38,7 @@ struct MobileDuplicatesScreen: View {
         .mobileNavigationTitle(L10n.string("duplicates.title"))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button(L10n.string("duplicates.merge_all")) { confirmsMergeAll = true }
-                    .disabled(!model.canMerge)
-                    .accessibilityIdentifier("duplicates.mergeAll")
+                ExactDuplicatesMergeAllButton(model: model, confirms: $confirmsMergeAll)
             }
         }
         .navigationDestination(item: Binding(get: { shown }, set: { if $0 == nil { route.back() } })) { list in
@@ -72,11 +70,12 @@ struct MobileReviewDuplicatesScreen: View {
     let feed: UIKitThumbnailFeed?
     @Environment(MobileLibraryModel.self) private var libraryModel
     @Environment(MobileViewerRouter.self) private var viewerRouter
+    @State private var confirmsMergeAll = false
 
     var body: some View {
         let snapshot = libraryModel.snapshot
         ExactDuplicatesReviewView(
-            model: model, list: list, item: { snapshot.item(for: $0) },
+            model: model, list: list, confirmsMergeAll: $confirmsMergeAll, item: { snapshot.item(for: $0) },
             libraryRevision: libraryModel.timelineRevision, accent: ProtonColor.primary,
             cornerRadius: MobileDuplicatesScreen.cornerRadius,
             onOpen: { openPhoto($0, groupID: $1) }
@@ -87,6 +86,15 @@ struct MobileReviewDuplicatesScreen: View {
                 thumbnails: ExactDuplicateThumbnails(feedCore: feed?.feedCore))
         }
         .mobileNavigationTitle(list.title)
+        .toolbar {
+            if list == ExactDuplicatesModel.keepSuggestionList {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ExactDuplicatesMergeAllButton(
+                        model: model, list: list, item: { snapshot.item(for: $0) },
+                        libraryRevision: libraryModel.timelineRevision, confirms: $confirmsMergeAll)
+                }
+            }
+        }
     }
 
     private func openPhoto(_ uid: PhotoUID, groupID: String) {
