@@ -435,6 +435,22 @@ final class MobileLibraryModel {
         backgroundHost: AppleSmartSearchBackgroundCoordinator.shared
     )
     var smartSearch: MLSmartSearchController? { smartSearchSession.controller }
+
+    /// The similar photos of the library grid, for the Info of a library viewer.
+    var similarPhotos: SimilarPhotosSource {
+        SimilarPhotosSource(
+            library: { self.timeline?.wholeLibraryGridTimeline ?? TimelineSnapshot() },
+            isIndexComplete: { self.smartSearch?.snapshot.isVisualIndexComplete ?? false },
+            find: { uid, library in
+                #if DEBUG
+                    if MobileUITestLaunch.usesSimilarPhotosFixture {
+                        return Array(library.items.filter { $0.uid != uid }.prefix(3))
+                    }
+                #endif
+                return await self.smartSearch?.similarPhotos(to: uid, in: library) ?? []
+            })
+    }
+
     let searchSuggestions = SmartSearchDiscoveryScheduler { latitude, longitude in
         await NativePlaceNameResolver.shared.cityName(latitude: latitude, longitude: longitude)
     }

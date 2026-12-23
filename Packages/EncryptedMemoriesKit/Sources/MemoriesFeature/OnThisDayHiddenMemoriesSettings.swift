@@ -46,7 +46,8 @@ public struct OnThisDayHiddenMemoriesSettings: View {
     private func row(_ photo: OnThisDayHiddenSet.HiddenPhoto) -> some View {
         HStack(spacing: 12) {
             if let thumbnails {
-                OnThisDayCardImage(uid: photo.uid, thumbnails: thumbnails, side: 40)
+                SquareThumbnail(uid: photo.uid, feed: thumbnails, side: 40)
+                    .clipShape(OnThisDayMotion.cardShape)
             }
             Text(OnThisDayText.hiddenDay(photo.captureTime))
             Spacer(minLength: 8)

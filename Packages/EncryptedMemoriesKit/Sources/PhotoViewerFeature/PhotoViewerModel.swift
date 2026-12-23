@@ -118,6 +118,7 @@ public final class PhotoViewerModel {
     private var requestedSharpPixelSize = 0
     private var originalLoadGeneration: UInt64 = 0
     private var burstSelection = BurstSelectionModel()
+    private var returnTrail = ViewerReturnTrail()
     private let editedOriginalProvider: (any EditedPhotoOriginalProviding)?
     /// The waits before the silent retries of a video failure; the failure shows only after the last retry fails too.
     private let silentRetryDelays: (VideoPlaybackError) -> [Duration]
@@ -431,17 +432,43 @@ public final class PhotoViewerModel {
         return true
     }
 
+    /// True while Back returns to a photo that the person left for a similar one.
+    public var canGoBack: Bool { !returnTrail.isEmpty }
+
+    /// Shows `match` with all similar photos as pages, and keeps the way back to the shown photo.
+    public func openSimilarPhoto(_ match: PhotoItem, in matches: [PhotoItem]) {
+        guard
+            let opened = returnTrail.open(
+                match, in: matches, leaving: items, pages: pageIndex, current: index, series: burstSelection)
+        else { return }
+        show(opened)
+        loadCurrent()
+    }
+
+    /// Returns to the photo that the person left for a similar one. False when there is none.
+    public func goBack() -> Bool {
+        guard let left = returnTrail.goBack() else { return false }
+        show(left.pages)
+        loadCurrent(series: left.series)
+        return true
+    }
+
+    private func show(_ pages: ViewerReplacementFollow.Followed) {
+        items = pages.items
+        pageIndex = pages.pages
+        index = pages.current
+    }
+
     /// Swaps photos that the backup replaced in `timeline` for their replacement. The open page reloads only when
     /// its own photo was replaced; see `ViewerReplacementFollow`.
     public func followReplacements(_ replacements: [PhotoUID: PhotoUID], in timeline: TimelineSnapshot) {
+        returnTrail.follow(replacements, in: timeline)
         guard
             let followed = ViewerReplacementFollow.follow(
                 items, pages: pageIndex, current: index, replacements: replacements, timeline: timeline)
         else { return }
         let replacesCurrent = items.indices.contains(index) && followed.items[followed.current].uid != items[index].uid
-        items = followed.items
-        pageIndex = followed.pages
-        index = followed.current
+        show(followed)
         if replacesCurrent { loadCurrent() }
     }
 
@@ -588,21 +615,24 @@ public final class PhotoViewerModel {
         if analysis == nil { liveTextHighlighted = false }
     }
 
-    private func loadCurrent() {
+    /// Loads the open page. `series` holds the frame that the page showed when the person left it.
+    private func loadCurrent(series: BurstSelectionModel = BurstSelectionModel()) {
         burstTask?.cancel()
-        burstSelection.reset()
+        burstSelection = series
         let item = baseCurrent
         editedOriginal.pageChanged(to: item.uid)
         revert.pageChanged()
         editedOriginalLookup.settled(on: item, provider: editedOriginalProvider) { [weak self] base, original in
             self?.editedOriginal.record(original, of: base.uid)
         }
-        burstSelection.seedKnownGroup(
-            for: item,
-            knownItems: pageIndex.items(withUIDs: item.burstMemberUIDs, from: items)
-        )
+        if !burstSelection.hasFilmstrip {
+            burstSelection.seedKnownGroup(
+                for: item,
+                knownItems: pageIndex.items(withUIDs: item.burstMemberUIDs, from: items)
+            )
+        }
         // A reload of the same page keeps its original on screen.
-        loadDisplayedItem(editedOriginal.displayed(item))
+        loadDisplayedItem(current)
         loadBurstGroupIfNeeded(for: item)
     }
 
@@ -689,7 +719,10 @@ public final class PhotoViewerModel {
             do {
                 let group = try await burstProvider.burstGroup(containing: item.uid)
                 guard !Task.isCancelled, let self, self.isBaseCurrent(item) else { return }
+                let shown = self.current.uid
                 self.burstSelection.applyLoadedGroup(group, containing: item)
+                // The photo on screen and the photo that the actions use stay the same one.
+                if self.current.uid != shown { self.loadDisplayedItem(self.current) }
             } catch {
                 guard !Task.isCancelled, let self, self.isBaseCurrent(item) else { return }
                 self.burstSelection.failLoading()

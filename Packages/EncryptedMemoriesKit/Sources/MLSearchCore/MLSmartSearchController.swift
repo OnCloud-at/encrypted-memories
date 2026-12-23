@@ -126,6 +126,13 @@ public final class MLSmartSearchController {
         Task { await lifecycle.noteSettingsVisible() }
     }
 
+    /// The photos of `library` that look like `uid`, most similar first. Empty while Smart Search is off or its index
+    /// cannot answer.
+    public func similarPhotos(to uid: PhotoUID, in library: TimelineSnapshot) async -> [PhotoItem] {
+        let uids = try? await lifecycle.similarPhotoUIDs(to: uid, isEligible: { library.index(of: $0) != nil })
+        return (uids ?? []).compactMap(library.item(for:))
+    }
+
     /// The underlying lifecycle, for query coordination and host memory-pressure wiring.
     public nonisolated var lifecycleActor: MLSmartSearchLifecycle { lifecycle }
 }

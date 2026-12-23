@@ -6948,6 +6948,22 @@
         "de": { "stringUnit": { "state": "translated", "value": "Alben" } }
       }
     },
+    "infopanel.similar_photos": {
+      "extractionState": "manual",
+      "comment": "Section title of the photos that look like the open photo, in the photo info.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Similar Photos" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ähnliche Fotos" } }
+      }
+    },
+    "toolbar.back": {
+      "extractionState": "manual",
+      "comment": "Viewer back button.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Back" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Zurück" } }
+      }
+    },
     "infopanel.albums_load_failed": {
       "extractionState": "manual",
       "localizations": {

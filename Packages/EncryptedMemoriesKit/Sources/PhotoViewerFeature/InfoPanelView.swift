@@ -6,7 +6,7 @@ import SwiftUI
 
 /// Content of the viewer's native inspector: all available file metadata for the current photo or video plus a
 /// native map when GPS is present.
-struct InfoPanelView: View {
+struct InfoPanelView<SimilarPhotos: View>: View {
     @AppStorage(AppSettingsKey.mapAndPlacesEnabled) private var mapAndPlacesEnabled =
         AppSettingsDefault.mapAndPlacesEnabled
     let item: PhotoItem
@@ -17,6 +17,7 @@ struct InfoPanelView: View {
     let isLoadingAlbumMemberships: Bool
     let albumMembershipsLoadFailed: Bool
     let onRetry: () -> Void
+    @ViewBuilder let similarPhotos: SimilarPhotos
 
     private var metadata: PhotoMetadata? { metadataLoadState.metadata }
 
@@ -29,6 +30,7 @@ struct InfoPanelView: View {
                 if canLoadAlbumMemberships {
                     albumSection
                 }
+                similarPhotos
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)

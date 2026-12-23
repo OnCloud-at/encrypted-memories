@@ -116,7 +116,7 @@ let package = Package(
             name: "LibraryRuntimeAppleAdapterTests", dependencies: ["LibraryRuntimeAppleAdapter", "PhotosCore"],
             swiftSettings: disableDynamicActorIsolation),
         .target(
-            name: "DesignSystemCore", dependencies: ["GridCore", "MetalRenderingCore", "PhotosCore"],
+            name: "DesignSystemCore", dependencies: ["GridCore", "MediaFeedCore", "MetalRenderingCore", "PhotosCore"],
             resources: [.process("Resources")],
             swiftSettings: disableDynamicActorIsolation),
         .testTarget(

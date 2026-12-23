@@ -889,24 +889,6 @@
         }
       }
     },
-    "toolbar.back": {
-      "extractionState": "manual",
-      "comment": "Viewer back button.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Back"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Zurück"
-          }
-        }
-      }
-    },
     "toolbar.back_to_library": {
       "extractionState": "manual",
       "comment": "Tooltip for the viewer back button.",

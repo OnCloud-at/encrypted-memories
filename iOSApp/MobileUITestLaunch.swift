@@ -60,6 +60,11 @@ import TimelineCore
             isRequested && ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesLargeGridFixture")
         }
 
+        /// The fixture account has no Smart Search index. With this argument every photo has three similar photos.
+        nonisolated static var usesSimilarPhotosFixture: Bool {
+            isRequested && ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesSimilarPhotosFixture")
+        }
+
         nonisolated static func appLockFixtureResult(
             arguments: [String] = ProcessInfo.processInfo.arguments
         ) -> DeviceOwnerAuthResult? {

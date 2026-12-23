@@ -226,6 +226,9 @@ import Testing
                 descriptor: descriptor
             )
         }
+        func vector(for uid: PhotoUID, descriptor: MLModelDescriptor) -> ContiguousArray<Float32>? {
+            backing.vector(for: uid, descriptor: descriptor)
+        }
         func forEachVectorBlock(
             for descriptor: MLModelDescriptor,
             maximumRows: Int,
@@ -270,6 +273,37 @@ import Testing
         #expect(result.results.map(\.uid.nodeID) == ["tree", "water"])
         #expect(abs((result.results.first?.score ?? 0) - 1) < 0.0001)
         #expect(result.durationMs != nil)
+    }
+
+    /// The matches come from every block, best first. The open photo, a photo below the floor and a photo that the host
+    /// does not show never take a place.
+    @Test func similarPhotosRankTheShownPhotosAboveTheFloor() async throws {
+        let store = InMemoryMLIndexStore()
+        let floor = MLSemanticSearchEngine.similarPhotosFloor
+        let scores: [(String, Float32)] = [
+            ("a-floor", floor), ("b-hidden", 0.99), ("c-below", floor - 0.001), ("d-best", 0.98), ("e-good", 0.95),
+            ("open", 1),
+        ]
+        store.upsert(
+            scores.map {
+                MLEmbeddingRecord(uid: uid($0.0), descriptor: descriptor, vector: unitVector(withQueryScore: $0.1))
+            })
+        let engine = MLSemanticSearchEngine(
+            store: store, encoder: Encoder(vector: []), scorer: ReferenceDotProductScorer(), queryBlockRowLimit: 2)
+        let hidden = uid("b-hidden")
+
+        let best = try await engine.similarPhotoUIDs(
+            to: uid("open"), descriptor: descriptor, limit: 2, isEligible: { $0 != hidden })
+        #expect(best.map(\.nodeID) == ["d-best", "e-good"])
+        let all = try await engine.similarPhotoUIDs(
+            to: uid("open"), descriptor: descriptor, limit: 50, isEligible: { $0 != hidden })
+        #expect(all.map(\.nodeID) == ["d-best", "e-good", "a-floor"])
+        let none = try await engine.similarPhotoUIDs(
+            to: uid("open"), descriptor: descriptor, limit: -1, isEligible: { _ in true })
+        #expect(none.isEmpty)
+        let unindexed = try await engine.similarPhotoUIDs(
+            to: uid("new"), descriptor: descriptor, limit: 50, isEligible: { _ in true })
+        #expect(unindexed.isEmpty)
     }
 
     @Test func calibratedPolicyChoosesRelevantCountInsteadOfFillingCandidateLimit() async throws {

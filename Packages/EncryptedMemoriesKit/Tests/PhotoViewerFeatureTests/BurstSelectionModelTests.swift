@@ -236,8 +236,10 @@ final class BurstSelectionModelTests: XCTestCase {
         var selection = BurstSelectionModel()
         selection.seedKnownGroup(for: page, knownItems: partialSeed)
         XCTAssertTrue(selection.beginLoadingIfCandidate(page))
+        XCTAssertEqual(selection.selectIndex(1), answer[1])
         selection.applyLoadedGroup(answer, containing: page)
 
+        XCTAssertEqual(selection.current(fallback: page), answer[1], "the answer keeps the frame that the person chose")
         // The group read is the source of truth: two photos from the provider are the whole series.
         XCTAssertEqual(
             selection.viewerExportDecision(current: page, page: page, belongsToPage: true),

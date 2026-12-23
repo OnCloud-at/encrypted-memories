@@ -278,6 +278,25 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(firstPhoto.waitForHostedExistence(), "the library did not return")
     }
 
+    /// A similar photo from the Info opens in the viewer, and Back returns to the photo that the person left.
+    func testASimilarPhotoOpensFromTheInfoAndBackReturns() throws {
+        launch("-EncryptedMemoriesSimilarPhotosFixture")
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        try app.visiblePhoto(beside: app.verticalTabColumn()).tap()
+        let close = app.buttons["Close"]
+        XCTAssertTrue(close.waitForHostedExistence(), "the viewer did not open")
+
+        app.buttons["Info"].firstMatch.tap()
+        let similar = app.buttons["info.similarPhoto"].firstMatch
+        XCTAssertTrue(similar.waitForHostedExistence(), "the Info shows no similar photos")
+        similar.tap()
+
+        let back = app.buttons["Back"]
+        XCTAssertTrue(back.waitForHostedExistence(), "the similar photo offers no way back")
+        back.tap()
+        XCTAssertTrue(close.waitForHostedExistence(), "Back did not return to the first photo")
+    }
+
     func testViewerKeepsTheVerticalBarBackgroundBlack() throws {
         launch()
         XCTAssertTrue(firstPhoto.waitForHostedExistence())

@@ -191,6 +191,8 @@ public struct PhotoViewerView: View {
     /// The spoken name of a filmstrip of the photos of this viewer, for a small set of photos such as a group of
     /// duplicates. Nil shows no such filmstrip.
     private let itemFilmstripLabel: String?
+    /// Nil in a viewer that offers no similar photos.
+    private let similarPhotos: SimilarPhotosSource?
 
     private let mediaTransition = ViewerMediaTransitionStyle.standard
 
@@ -201,7 +203,8 @@ public struct PhotoViewerView: View {
         onPinchDismissChanged: @escaping (CGFloat) -> Void = { _ in },
         onPinchDismissEnded: @escaping (Bool) -> Void = { _ in },
         isDismissing: Bool = false,
-        itemFilmstripLabel: String? = nil
+        itemFilmstripLabel: String? = nil,
+        similarPhotos: SimilarPhotosSource? = nil
     ) {
         _model = State(initialValue: model)
         self.onClose = onClose
@@ -210,6 +213,7 @@ public struct PhotoViewerView: View {
         self.onPinchDismissEnded = onPinchDismissEnded
         self.isDismissing = isDismissing
         self.itemFilmstripLabel = itemFilmstripLabel
+        self.similarPhotos = similarPhotos
     }
 
     public var body: some View {
@@ -235,7 +239,15 @@ public struct PhotoViewerView: View {
                 isLoadingAlbumMemberships: model.isLoadingAlbumMemberships,
                 albumMembershipsLoadFailed: model.albumMembershipsLoadFailed,
                 onRetry: { model.retryMetadata() }
-            )
+            ) {
+                if model.showInfo, let similarPhotos {
+                    // The index holds the main photo of a series and the edited version, not the other frames or the
+                    // original.
+                    ViewerSimilarPhotosSection(
+                        uid: model.baseCurrent.uid, feed: model.thumbnailFeed.feedCore, source: similarPhotos,
+                        onOpen: { model.openSimilarPhoto($0, in: $1) })
+                }
+            }
             .inspectorColumnWidth(min: 300, ideal: 340, max: 480)
         }
         // Previous, Next and Close are native View menu commands with their key equivalents. While the
@@ -250,7 +262,7 @@ public struct PhotoViewerView: View {
                     canGoNext: model.canNavigateNext,
                     goPrevious: { model.previousInContext() },
                     goNext: { model.nextInContext() },
-                    close: onClose,
+                    close: leave,
                     canShowOriginal: model.canShowOriginal,
                     isShowingOriginal: model.isShowingOriginal,
                     toggleOriginal: { model.toggleOriginal() },
@@ -276,7 +288,11 @@ public struct PhotoViewerView: View {
         }
         .onDisappear { model.stop() }  // closing cancels in-flight work + stops playback
         .onChange(of: scenePhase, initial: true) { _, phase in model.video.setSceneActive(phase == .active) }
-        .onExitCommand { onClose() }  // Esc closes the photo
+        .onExitCommand { leave() }  // Esc goes back to the photo left for a similar one, or closes the photo
+    }
+
+    private func leave() {
+        if !model.goBack() { onClose() }
     }
 
     private var infoPresented: Binding<Bool> {

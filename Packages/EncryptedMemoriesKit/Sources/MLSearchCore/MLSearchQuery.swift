@@ -126,18 +126,24 @@ extension MLVectorScorer {
     /// Selection is O(n log k) via a bounded min-heap; no full sort and no second n-sized
     /// result buffer. A query/block dimension mismatch returns empty results (defensive:
     /// the caller picked the wrong epoch).
+    /// Only rows that `isCandidate` accepts compete for the `limit` places; nil accepts every row.
     public func rank(
         block: MLVectorBlock,
         query: ContiguousArray<Float32>,
         limit: Int,
-        queryText: String = ""
+        queryText: String = "",
+        isCandidate: ((PhotoUID, Float32) -> Bool)? = nil
     ) -> MLSearchResults {
         guard limit > 0, block.count > 0, query.count == block.dimension else {
             return MLSearchResults(descriptor: block.descriptor, queryText: queryText, results: [])
         }
         var scores = [Float32](repeating: 0, count: block.count)
         score(block: block, query: query, into: &scores)
+        if let isCandidate {
+            for row in scores.indices where !isCandidate(block.uids[row], scores[row]) { scores[row] = -.infinity }
+        }
         let top = MLTopKSelector.select(scores: scores, limit: limit)
+            .prefix { isCandidate == nil || $0.score > -.infinity }
         let results = top.map { MLSearchResult(uid: block.uids[$0.row], score: $0.score) }
         return MLSearchResults(descriptor: block.descriptor, queryText: queryText, results: results)
     }
