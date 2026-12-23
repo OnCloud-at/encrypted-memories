@@ -618,6 +618,52 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
         }
     }
 
+    public func stageResults(
+        for artifact: MLDerivedArtifactIdentity, accountIdentifier: String
+    ) throws -> MLDerivedStageResults? {
+        try lock.withLock {
+            guard db != nil else { throw MLDerivedPipelineStoreError.storageUnavailable }
+            guard let accountKey = try existingAccountKeyLocked(identifier: accountIdentifier) else { return nil }
+            var progress: OpaquePointer?
+            var select: OpaquePointer?
+            defer { finalize([progress, select]) }
+            guard
+                prepare(
+                    """
+                    SELECT p.artifact_id, p.total - p.completed - p.skipped - p.permanent_failure
+                    FROM ml_derived_progress p JOIN ml_derived_artifacts f ON f.artifact_id=p.artifact_id
+                    WHERE p.account_key=? AND f.artifact_namespace=?;
+                    """, &progress),
+                SQLiteBinding.bindText(progress, 2, artifact.stableNamespace)
+            else { throw MLDerivedPipelineStoreError.storageUnavailable }
+            sqlite3_bind_int64(progress, 1, accountKey)
+            switch sqlite3_step(progress) {
+            case SQLITE_ROW: break
+            case SQLITE_DONE: return nil
+            default: throw MLDerivedPipelineStoreError.storageUnavailable
+            }
+            // Only a completed stage that found something keeps a payload.
+            guard
+                prepare(
+                    """
+                    SELECT a.volume_id, a.node_id
+                    FROM ml_derived_work w JOIN ml_derived_assets a ON a.asset_id=w.asset_id
+                    WHERE w.account_key=? AND w.artifact_id=? AND w.payload IS NOT NULL;
+                    """, &select)
+            else { throw MLDerivedPipelineStoreError.storageUnavailable }
+            sqlite3_bind_int64(select, 1, accountKey)
+            sqlite3_bind_int64(select, 2, sqlite3_column_int64(progress, 0))
+            var uids: Set<PhotoUID> = []
+            var step = sqlite3_step(select)
+            while step == SQLITE_ROW {
+                uids.insert(PhotoUID(volumeID: columnText(select, 0), nodeID: columnText(select, 1)))
+                step = sqlite3_step(select)
+            }
+            guard step == SQLITE_DONE else { throw MLDerivedPipelineStoreError.storageUnavailable }
+            return MLDerivedStageResults(uids: uids, isComplete: sqlite3_column_int64(progress, 1) == 0)
+        }
+    }
+
     public func output(
         for uid: PhotoUID,
         artifact: MLDerivedArtifactIdentity,

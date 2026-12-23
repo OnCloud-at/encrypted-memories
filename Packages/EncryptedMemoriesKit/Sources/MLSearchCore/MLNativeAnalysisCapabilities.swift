@@ -203,6 +203,7 @@ public enum MLSearchBackend: String, Codable, Hashable, Sendable {
     case documentText
     case barcodePayload
     case visualSimilarity
+    case animals
 }
 
 public enum MLSearchScope: String, CaseIterable, Codable, Hashable, Sendable {

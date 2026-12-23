@@ -990,22 +990,12 @@ private extension AppleVisionPipelineExecutor {
     ) throws -> MLDerivedPipelineOutput? {
         let regions = observations.prefix(MLNativeArtifactLimits.libraryIndexing.maximumRegions).compactMap {
             observation -> MLDetectedRegion? in
-            guard let label = observation.labels.first,
-                let bounds = normalizedRect(observation.boundingBox)
-            else { return nil }
-            let identifier = label.identifier.lowercased()
-            let species: MLRegionSpecies? =
-                switch identifier {
-                case "cat": .cat
-                case "dog": .dog
-                default: nil
-                }
-            return MLDetectedRegion(
-                label: identifier,
-                species: species,
-                confidence: label.confidence,
-                bounds: bounds
-            )
+            guard let label = observation.labels.first, let bounds = normalizedRect(observation.boundingBox) else {
+                return nil
+            }
+            return AppleVisionPetRule.region(
+                label: label.identifier, labelConfidence: label.confidence, objectConfidence: observation.confidence,
+                bounds: bounds)
         }
         guard !regions.isEmpty else { return nil }
         return try encodedOutput(

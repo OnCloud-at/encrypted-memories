@@ -507,6 +507,17 @@ import Vision
         }
         return try #require(context.makeImage())
     }
+
+    @Test func onlyAConfidentCatOrDogIsStored() throws {
+        let bounds = try MLNormalizedRect(x: 0.1, y: 0.1, width: 0.5, height: 0.5)
+        func region(_ label: String, _ labelConfidence: Float, _ objectConfidence: Float) -> MLDetectedRegion? {
+            AppleVisionPetRule.region(
+                label: label, labelConfidence: labelConfidence, objectConfidence: objectConfidence, bounds: bounds)
+        }
+        #expect(region("Dog", 0.9, 0.9)?.species == .dog)
+        #expect(region("Cat", 0.9, 0.5) == nil, "a sure label on an unsure object is a weak detection")
+        #expect(region("Bird", 1, 1) == nil)
+    }
 }
 
 private actor CountingVisionImageSource: CoreMLImageSource {

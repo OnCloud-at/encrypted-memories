@@ -216,6 +216,13 @@ public final class InMemoryMLDerivedPipelineStore: MLDerivedPipelineStore, @unch
         }
     }
 
+    /// The smart collection tests use the SQLite store.
+    public func stageResults(
+        for artifact: MLDerivedArtifactIdentity, accountIdentifier: String
+    ) throws -> MLDerivedStageResults? {
+        throw MLDerivedPipelineStoreError.storageUnavailable
+    }
+
     public func output(
         for uid: PhotoUID,
         artifact: MLDerivedArtifactIdentity,

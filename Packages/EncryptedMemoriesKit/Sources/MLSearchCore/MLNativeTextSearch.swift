@@ -178,6 +178,10 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
             kind: .documentRecognition, output: .structuredDocument, backend: .documentText,
             stageID: "structured-document"),
         .init(kind: .barcodeDetection, output: .barcodePayload, backend: .barcodePayload, stageID: "barcode-payload"),
+        .init(
+            kind: .animalRecognition,
+            output: .regions(labels: ["cat", "dog"], species: [.cat, .dog], landmarkSchema: nil),
+            backend: .animals, stageID: "animal-recognition"),
     ]
 }
 
@@ -202,6 +206,10 @@ public protocol MLNativeSearchServing: Sendable {
     func search(_ text: String, scope: MLSearchScope, limit: Int) async -> [PhotoUID]
     func progress() async -> MLDerivedPipelineProgress
     func unavailableAssetUIDs() async throws -> Set<PhotoUID>
+    /// The collections whose analysis this device runs.
+    func smartCollections() async -> [SmartCollectionID]
+    /// The photos of a collection so far; nil while its analysis has not started. Throws when the answer is unknown.
+    func smartCollectionResults(for id: SmartCollectionID) async throws -> MLDerivedStageResults?
     func purge() async
     func shutdown() async
 }
@@ -214,6 +222,22 @@ public extension MLNativeSearchServing {
     func hasIndexedTextEntries() async -> Bool { false }
 
     func unavailableAssetUIDs() async -> Set<PhotoUID> { [] }
+
+    func smartCollections() async -> [SmartCollectionID] { [] }
+
+    func smartCollectionResults(for id: SmartCollectionID) async throws -> MLDerivedStageResults? {
+        throw MLDerivedPipelineStoreError.storageUnavailable
+    }
+}
+
+extension SmartCollectionID {
+    /// The stage whose stored result makes a photo part of the collection.
+    var stageID: MLStageID {
+        switch self {
+        case .pets: MLStageID(rawValue: "animal-recognition")
+        case .documents: MLStageID(rawValue: "structured-document")
+        }
+    }
 }
 
 /// Core-owned native-analysis runtime shared by every Apple host. The adapter supplies one executor;
@@ -346,6 +370,19 @@ public actor MLNativeSearchRuntime: MLNativeSearchServing {
 
     public func unavailableAssetUIDs() throws -> Set<PhotoUID> {
         try store.unavailableAssetUIDs(for: configuration.executionKey)
+    }
+
+    private func artifact(for id: SmartCollectionID) -> MLDerivedArtifactIdentity? {
+        configuration.executionKey.artifacts.first { $0.stageID == id.stageID }
+    }
+
+    public func smartCollections() -> [SmartCollectionID] {
+        SmartCollectionID.allCases.filter { artifact(for: $0) != nil }
+    }
+
+    public func smartCollectionResults(for id: SmartCollectionID) throws -> MLDerivedStageResults? {
+        guard let artifact = artifact(for: id) else { throw MLDerivedPipelineStoreError.storageUnavailable }
+        return try store.stageResults(for: artifact, accountIdentifier: configuration.executionKey.accountIdentifier)
     }
 
     public func purge() {

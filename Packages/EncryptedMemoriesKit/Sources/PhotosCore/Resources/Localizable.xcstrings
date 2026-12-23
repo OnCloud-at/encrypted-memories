@@ -8589,6 +8589,20 @@
         "en": { "stringUnit": { "state": "translated", "value": "No memories from earlier years yet" } },
         "de": { "stringUnit": { "state": "translated", "value": "Noch keine Erinnerungen aus früheren Jahren" } }
       }
+    },
+    "smartcollections.cats_dogs": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Cats & Dogs" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Katzen & Hunde" } }
+      }
+    },
+    "smartcollections.documents_receipts": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Documents & Receipts" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Dokumente & Belege" } }
+      }
     }
   },
   "version": "1.0"

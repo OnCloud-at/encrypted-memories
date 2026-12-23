@@ -28,18 +28,19 @@ import Testing
         #expect(MLSearchScopePolicy.availableScopes(for: []).isEmpty)
     }
 
-    @Test func defaultConfigurationSchedulesOnlyStagesWithSearchBackends() throws {
+    @Test func defaultConfigurationSchedulesOnlyStagesThatTheAppUses() throws {
         let configuration = try MLNativeSearchConfiguration(
             accountIdentifier: "account",
             capabilitySnapshot: capabilitySnapshot(kinds: Set(MLNativeAnalysisKind.allCases))
         )
 
-        #expect(configuration.executionKey.artifacts.count == 3)
+        #expect(configuration.executionKey.artifacts.count == 4)
         #expect(
             configuration.availableBackends == [
                 .recognizedText,
                 .documentText,
                 .barcodePayload,
+                .animals,
             ])
     }
 

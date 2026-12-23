@@ -193,6 +193,18 @@ public enum MLDerivedPipelineStoreError: Error, Equatable, Sendable {
     case corruptData
 }
 
+/// The photos with a stored result of one stage.
+public struct MLDerivedStageResults: Equatable, Sendable {
+    public let uids: Set<PhotoUID>
+    /// False while photos still wait for this stage, also for a retry.
+    public let isComplete: Bool
+
+    public init(uids: Set<PhotoUID>, isComplete: Bool) {
+        self.uids = uids
+        self.isComplete = isComplete
+    }
+}
+
 public protocol MLDerivedPipelineStore: Sendable {
     /// Idempotently schedules current source revisions. A changed source revision reopens only the
     /// corresponding asset/artifact work row.
@@ -229,6 +241,12 @@ public protocol MLDerivedPipelineStore: Sendable {
         in key: MLPipelineExecutionKey,
         limit: Int
     ) -> [MLDerivedSearchHit]
+    /// The photos for which `artifact` stored a result; the encrypted results are not opened. Nil while the stage has no
+    /// work at all. Throws when the answer is unknown, so a caller never reads a failure as "no photos".
+    func stageResults(
+        for artifact: MLDerivedArtifactIdentity, accountIdentifier: String
+    ) throws
+        -> MLDerivedStageResults?
     /// Returns `true` when at least one committed token row exists for the key's artifacts under the
     /// account. An unreadable store returns `false`, so callers treat an unknown index as empty.
     func hasIndexedEntries(for key: MLPipelineExecutionKey) -> Bool

@@ -1109,6 +1109,20 @@ public actor MLSmartSearchLifecycle {
         return lastCoverage.indexed
     }
 
+    /// The collections whose analysis runs now; none while Smart Search is off or still starting.
+    public func smartCollections() async -> [SmartCollectionID] {
+        await nativeSearch?.smartCollections() ?? []
+    }
+
+    /// The photos of a collection so far. Throws when the answer is unknown.
+    public func smartCollectionContent(for id: SmartCollectionID) async throws -> SmartCollectionContent {
+        guard let nativeSearch else { return .loading }
+        guard let results = try await nativeSearch.smartCollectionResults(for: id) else {
+            return .photos([], isComplete: false)
+        }
+        return .photos(results.uids, isComplete: results.isComplete)
+    }
+
     public func availableSearchScopes() async -> [MLSearchScope] {
         var backends = deps.advertisedNativeSearchBackends
         if persistent.isEnabled, session != nil, lastCoverage.indexed > 0 {
