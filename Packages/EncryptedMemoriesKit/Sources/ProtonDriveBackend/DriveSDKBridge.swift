@@ -820,12 +820,23 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             if historyEventProbe.scopeAccessLost { throw DriveEventScopeAccessLostError() }
             var continuityRecoveryRequired = historyEventProbe.requiresAuthoritativeRefresh || needsContinuityProof
             if continuityRecoveryRequired { supportSource = .continuity }
-            let startEventProbe: SDKEventCursorResult
+            let startEventToken: String
             if continuityRecoveryRequired {
                 try requireContinuityRecovery()
+                // An event since the last pass ends the window here, so the listing below starts the next one.
+                if let cursor = continuityRecovery.state?.cursor,
+                    try await !provesNoEvent(since: cursor, volumeID: root.volumeID)
+                {
+                    continuityRecovery.reset()
+                }
+            }
+            if continuityRecoveryRequired, let windowCursor = continuityRecovery.state?.cursor {
+                // Every pass of a window proves the same range, so it keeps the cursor of the first pass.
+                startEventToken = windowCursor
+            } else if continuityRecoveryRequired {
                 // A continuity event is not a committable cursor. Seed a fresh current cursor, then prove a
                 // complete server listing against it over the bounded quiet window below.
-                startEventProbe = try await volumeEventProbe(
+                let startEventProbe = try await volumeEventProbe(
                     volumeID: root.volumeID,
                     cursor: nil,
                     priority: .userInitiated
@@ -834,10 +845,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     continuityRecovery.reset()
                     throw TimelineContinuityRecoveryPendingError()
                 }
+                startEventToken = try eventCursor(from: startEventProbe)
             } else {
-                startEventProbe = historyEventProbe
+                startEventToken = try eventCursor(from: historyEventProbe)
             }
-            let startEventToken = try eventCursor(from: startEventProbe)
             try checkTimelineLoad(generation: generation)
             DebugLog.log("timeline: photos root \(root.volumeID.prefix(8))…/\(root.nodeID.prefix(8))… - enumerating")
             // Read before the evidence below, so a token built from them never claims newer evidence than the sections.
@@ -963,10 +974,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 var entries: [PhotosListEntry]
                 var pagedInventory: ProvisionalListingInventory?
                 if continuityRecoveryRequired {
-                    entries = try await continuityRecovery.fetchInventory(
-                        cursor: startEventToken,
-                        now: continuityNow()
-                    ) { [driveSession] in
+                    entries = try await continuityRecovery.fetchInventory(now: continuityNow()) { [driveSession] in
                         try await driveSession.fetchPhotosList(volumeID: root.volumeID)
                     }
                 } else {
@@ -1171,23 +1179,14 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     continuityRecovery.reset()
                     throw TimelineContinuityRecoveryPendingError()
                 }
-                let qualification = try await continuityRecovery.qualify(
+                continuityRecoveryQualified = try await continuityRecovery.qualify(
                     startCursor: startEventToken,
                     inventoryFingerprint: authoritativeInventoryFingerprint,
                     now: continuityNow()
                 ) { [self] in
-                    let probe = try await volumeEventProbe(
-                        volumeID: root.volumeID,
-                        cursor: startEventToken,
-                        priority: .userInitiated
-                    )
-                    return TimelineContinuityPostInventoryProbe(
-                        cursor: try eventCursor(from: probe),
-                        requiresAuthoritativeRefresh: probe.requiresAuthoritativeRefresh
-                    )
+                    try await provesNoEvent(since: startEventToken, volumeID: root.volumeID)
                 }
-                endEventToken = qualification.endCursor
-                continuityRecoveryQualified = qualification.recoveryQualified
+                endEventToken = startEventToken
             } else if source == .localStore {
                 // Nothing was listed, so no event can fall between a listing and a second probe.
                 endEventToken = startEventToken
@@ -1466,6 +1465,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// an authoritative timeline refresh; unchanged polls never enumerate or decrypt the library.
     func libraryChangeToken() async throws -> String {
         try await withOpenSession(cause: .timelineProbe) { bridge in
+            // A pending recovery lists the library whatever the feed answers, so an early probe has no use.
+            if bridge.needsContinuityProof {
+                try bridge.continuityRecovery.requireListingDue(now: bridge.continuityNow())
+            }
             let root = try await bridge.resolvePhotosRoot()
             let cursor = TimelineInventoryValidationTokenPolicy.remoteEventToken(
                 from: bridge.timelineStore?.validationToken()
@@ -1648,13 +1651,18 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         return "\(remoteToken)#media=\(revisions.mediaType)#order=\(revisions.order)"
     }
 
+    /// Whether a complete read shows that no event followed `cursor`. An incomplete or reset history proves nothing.
+    private func provesNoEvent(since cursor: String, volumeID: String) async throws -> Bool {
+        try await remoteEventChanges(since: cursor, currentEventToken: nil, volumeID: volumeID)?.provesNoEvent == true
+    }
+
     /// Returns the files that the events after the cached inventory token made active or removed. The Photos
     /// listing can lag the volume event feed: callers must not commit the new token until the active IDs are
     /// visible, and they drop the removed IDs from the listing. A server-requested full event refresh returns nil
-    /// because no usable event evidence remains to validate.
+    /// because no usable event evidence remains to validate. A nil `currentEventToken` reads whatever follows the cursor.
     func remoteEventChanges(
         since cachedEventToken: String?,
-        currentEventToken: String,
+        currentEventToken: String?,
         volumeID: String
     ) async throws -> TimelineRemoteEventChanges? {
         guard let cachedEventToken,
@@ -1673,7 +1681,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             try Task.checkCancellation()
             let page = try await driveSession.fetchVolumeEvents(volumeID: volumeID, since: eventID)
             guard page.isComplete, !page.requiresRefresh else { return nil }
-            guard visited.insert(page.eventID).inserted else { return nil }
+            // Without a newer cursor to reach, a last empty page may repeat the cursor that it was asked for.
+            let endsWhereItStarted =
+                currentEventToken == nil && page.eventID == eventID && page.events.isEmpty && !page.hasMore
+            guard visited.insert(page.eventID).inserted || endsWhereItStarted else { return nil }
             TimelineRemoteEventVisibilityPolicy.apply(
                 page.events,
                 photosShareID: photosShareID,

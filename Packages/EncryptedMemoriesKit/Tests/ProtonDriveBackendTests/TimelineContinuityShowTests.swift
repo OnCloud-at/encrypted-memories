@@ -638,17 +638,92 @@ import Testing
                 }
             }
 
-            @Test func aCursorThatMovedDuringTheListingShowsNothing() async throws {
-                try await Self.run { bridge, store, _ in
+            /// The answers to the event read after the third listing that do not prove a range without an event.
+            enum UnprovenRange: CaseIterable, Sendable {
+                case event, tooManyEvents, unreadPage, refresh, partial, unreadable
+
+                var json: String {
+                    let event = #"{"EventType":0,"Link":{"LinkID":"x"}}"#
+                    let many = Array(repeating: event, count: TimelineEventDelta.maximumEvents + 1)
+                    return switch self {
+                    case .event: Self.page("event-9", events: event)
+                    case .tooManyEvents: Self.page("event-9", events: many.joined(separator: ","))
+                    case .unreadPage: Self.page("unrouted", more: 1)
+                    case .refresh: Self.page("event-9", refresh: 1)
+                    case .partial: #"{"Code":1000,"EventID":"event-9","Events":[]}"#
+                    case .unreadable: #"{"Code":1000}"#
+                    }
+                }
+
+                static func page(_ cursor: String, more: Int = 0, refresh: Int = 0, events: String = "") -> String {
+                    #"{"Code":1000,"EventID":"\#(cursor)","More":\#(more),"Refresh":\#(refresh),"Events":[\#(events)]}"#
+                }
+            }
+
+            @Test(arguments: UnprovenRange.allCases)
+            func aRangeWithoutProofShowsNothingAndStartsTheWindowAgain(_ range: UnprovenRange) async throws {
+                try await Self.run { bridge, store, clock in
+                    for seconds in [0, 12] {
+                        clock.advance(to: seconds)
+                        let unproven = try await bridge.loadTimelineSnapshot { _ in }
+                        #expect(!unproven.isProven)
+                    }
+                    // The range is quiet before the third listing and not after it.
                     StubURLProtocol.routeSequence(
-                        "GET /drive/v2/volumes/vol1/events/event-5",
-                        responses: [
-                            (200, #"{"Code":1000,"EventID":"event-6","More":false,"Refresh":false,"Events":[]}"#)
-                        ])
+                        "GET /drive/volumes/vol1/events/event-5",
+                        responses: [(200, UnprovenRange.page("event-9")), (200, range.json)])
+                    clock.advance(to: 30)
+                    await #expect(throws: (any Error).self) { _ = try await bridge.loadTimelineSnapshot { _ in } }
+                    #expect(Self.saved(store) == Self.library(5))
+
+                    clock.advance(to: 60)
+                    let restarted = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(!restarted.isProven, "a new window starts")
+                    #expect(Self.saved(store) == Self.library(5))
+
+                    // An event before the next listing ends that window, too, and the listing is still shown.
+                    StubURLProtocol.route("GET /drive/volumes/vol1/events/event-6", json: UnprovenRange.event.json)
+                    clock.advance(to: 90)
+                    let shown = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(Self.ids(shown) == Self.library(6) && !shown.isProven)
+                }
+            }
+
+            @Test func aProofThatDoesNotFinishWaitsLongerAndSendsNothingMeanwhile() async throws {
+                typealias Policy = TimelineContinuityRecoveryPolicy
+                try await Self.run { bridge, store, clock in
+                    let before = Self.listingRequests()
+                    for listing in 1...Policy.promptListings {
+                        // Each listing differs from the one before.
+                        StubURLProtocol.route(
+                            "GET /drive/volumes/vol1/photos", json: StubbedLibrary.listingBody(Self.ids(6 + listing)))
+                        clock.advance(to: listing * 30)
+                        _ = try await bridge.loadTimelineSnapshot { _ in }
+                    }
+                    #expect(Self.listingRequests() == before + Policy.promptListings)
+
+                    let last = Policy.promptListings * 30
+                    let wait = Int(Policy.repeatedListingDelay.components.seconds)
+                    clock.advance(to: last + wait - 1)
+                    let requests = StubURLProtocol.requests().count
+                    await #expect(throws: TimelineContinuityRecoveryPendingError.self) {
+                        _ = try await bridge.libraryChangeToken()
+                    }
+                    #expect(StubURLProtocol.requests().count == requests, "the monitor waits without a request")
                     await #expect(throws: TimelineContinuityRecoveryPendingError.self) {
                         _ = try await bridge.loadTimelineSnapshot { _ in }
                     }
-                    #expect(Self.saved(store) == Self.library(5))
+                    #expect(Self.listingRequests() == before + Policy.promptListings)
+
+                    // The listing stays equal from here on, so the proof still completes.
+                    clock.advance(to: last + wait)
+                    _ = try await bridge.libraryChangeToken()
+                    let second = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(!second.isProven)
+                    clock.advance(to: last + 2 * wait)
+                    let third = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(third.isProven)
+                    #expect(Self.saved(store) == Self.library(6 + Policy.promptListings))
                 }
             }
 
@@ -724,15 +799,25 @@ import Testing
                         _ = try await bridge.loadTimelineSnapshot { _ in }
                         if initialListing == nil { #expect(saved(store) == library(5)) }
                         #expect(store.validationToken() == savedToken)
-                        // The event history behind `event-1` is lost; the feed is at `event-5`.
-                        StubURLProtocol.route(
-                            "GET /drive/volumes/vol1/events/latest", json: #"{"Code":1000,"EventID":"event-5"}"#)
+                        // The event history behind `event-1` is lost; the feed is at `event-5`. Each read of the latest
+                        // cursor names another one, although no event follows any of them.
+                        let cursors = 5...8
+                        StubURLProtocol.routeSequence(
+                            "GET /drive/volumes/vol1/events/latest",
+                            responses: cursors.map { (200, #"{"Code":1000,"EventID":"event-\#($0)"}"#) })
                         StubURLProtocol.route(
                             "GET /drive/v2/volumes/vol1/events/event-1",
                             json: #"{"Code":1000,"EventID":"event-5","More":false,"Refresh":true,"Events":[]}"#)
-                        StubURLProtocol.route(
-                            "GET /drive/v2/volumes/vol1/events/event-5",
-                            json: #"{"Code":1000,"EventID":"event-5","More":false,"Refresh":false,"Events":[]}"#)
+                        for cursor in cursors {
+                            StubURLProtocol.route(
+                                "GET /drive/v2/volumes/vol1/events/event-\(cursor)",
+                                json:
+                                    #"{"Code":1000,"EventID":"event-\#(cursor)","More":false,"Refresh":false,"Events":[]}"#
+                            )
+                            StubURLProtocol.route(
+                                "GET /drive/volumes/vol1/events/event-\(cursor)",
+                                json: UnprovenRange.page("event-9"))
+                        }
                         StubURLProtocol.route(
                             "GET /drive/volumes/vol1/photos", json: StubbedLibrary.listingBody(ids(6)))
                         try await body(bridge, store, clock)
