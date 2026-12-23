@@ -31,8 +31,8 @@ public struct ExactDuplicateMergeIntent: Sendable, Equatable, Codable {
     /// A recovery read can find evidence that a later response omits. Keep this checkpoint if its write fails.
     var recoveryReadPending: Bool? = nil
     /// The check after the trash ignores exactly these digests: the main-photo details that the kept photo lacked when
-    /// the person confirmed it anyway, and the details of an attached file whose twin under the kept photo carries them
-    /// all (`RecoveryRequirements.waiver(of:on:)`). Nil when the merge has neither.
+    /// the person confirmed it anyway, and the details of an attached file whose twin stays under the kept
+    /// photo (`RecoveryRequirements.waiver(of:on:)`). Nil when the merge has neither.
     var waivedDetails: Set<Data>? = nil
 
     struct RecoveryRequirements: Codable, Equatable, Sendable {

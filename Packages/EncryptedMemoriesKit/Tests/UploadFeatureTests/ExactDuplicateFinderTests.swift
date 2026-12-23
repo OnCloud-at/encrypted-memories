@@ -5924,8 +5924,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
             confirmedChoice: kept, shown: shown)
     }
 
-    /// A confirmed choice lifts only the comparison of the main photos' details. The favorite, albums, and tags still
-    /// reach the kept photo, and every other reason still keeps the whole group.
+    /// A confirmed choice lifts only the comparison of the details of the photos and of their attached files. The
+    /// favorite, albums, and tags still reach the kept photo, and every other reason still keeps the whole group.
     func testAConfirmedChoiceMovesCopiesWithOtherDetailsAndKeepsEveryOtherGuard() async throws {
         let movable = seedConflictingPair("movable")
         try await server.markFavorite([movable.source])
@@ -5940,9 +5940,14 @@ final class ExactDuplicateFinderTests: XCTestCase {
         server.makeDetailsUnreadable(of: unreadable.source)
         let unreadableKept = seedConflictingPair("kept unreadable")
         server.makeDetailsUnreadable(of: unreadableKept.kept)
-        let related = seedConflictingPair("related details")
+        // The attached files with the same bytes differ in a detail and a tag, which leave with the copy.
+        let video = server.seedLink(digest: digest("video"), main: movable.source)
+        server.setStoredDetails([orientation], of: video)
+        server.setTags([PhotoTag.livePhotos.rawValue], of: video)
+        _ = server.seedLink(digest: digest("video"), main: movable.kept)
+        let related = seedConflictingPair("related unreadable")
         _ = server.seedLink(digest: digest("video"), main: related.kept)
-        server.setStoredDetails([orientation], of: server.seedLink(digest: digest("video"), main: related.source))
+        server.makeDetailsUnreadable(of: server.seedLink(digest: digest("video"), main: related.source))
         let changed = seedConflictingPair("changed")
         let unseen = seedConflictingPair("unseen")
         let needed = seedConflictingPair("needed")

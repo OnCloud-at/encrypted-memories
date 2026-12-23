@@ -338,9 +338,10 @@ public enum ExactDuplicateDetailRule: Sendable, Equatable {
     /// runs `ExactDuplicateKeepSuggestion.decide(in:detailsOf:)` again on the fresh metadata, with `livePhotos` as the
     /// Live Photos that the screen showed, and writes nothing unless it still suggests the kept photo.
     case keptCarriesEvery(livePhotos: Set<PhotoUID>)
-    /// The person chose the kept photo and confirmed that the differing details of the other main photos leave with
-    /// them. The fresh details of every member must be the ones in `shown`, which the list showed. Attached files, tags,
-    /// and albums still have to reach the kept photo, and the group merges only as a whole.
+    /// The person chose the kept photo and confirmed that the differing details of the other photos and of their
+    /// attached files leave with them. The fresh details of every member must be the ones in `shown`, which the list
+    /// showed. Attached files, and the tags and albums of the photos, still have to reach the kept photo, and the group
+    /// merges only as a whole.
     case chosen(shown: [PhotoUID: ExactDuplicateFingerprint])
 
     var isChosen: Bool {
@@ -1757,7 +1758,7 @@ public struct ExactDuplicateFinder: Sendable {
         var requirements: [String: RecoveryRequirements] = [:]
         var members: [ExactDuplicateMergeIntent.Member] = []
         /// The details that the check after the trash does not ask for: those that the person gives up with the confirmed
-        /// choice, and those of an attached file whose twin carries them.
+        /// choice, and those of an attached file whose twin stays.
         var waivedDetails: Set<Data>?
     }
 
@@ -1849,7 +1850,9 @@ public struct ExactDuplicateFinder: Sendable {
                 Self.confirmsDispatchBindings(moves, from: compound, to: kept),
                 compound.related.allSatisfy({
                     facts[PhotoUID(volumeID: plan.volumeID, nodeID: $0.linkID)]?.isShared == false
-                }), let verifiedMoves = Self.dispatchMoves(from: compound, to: kept, childDetails: childDetails)
+                }),
+                let verifiedMoves = Self.dispatchMoves(
+                    from: compound, to: kept, childDetails: childDetails, givesUpDetails: plan.detailRule.isChosen)
             else { return .init(refused: refuseGroup(.differentDetails)) }
             // The check after the trash asks for the details of the file that stays, not of the one that leaves.
             var expected = childDetails
@@ -1896,8 +1899,11 @@ public struct ExactDuplicateFinder: Sendable {
         }
     }
 
+    /// Binds each attached file to its own twin with the same bytes under the kept photo. The twin carries every detail of
+    /// the file, unless the person chose the kept photo and gives up the differing details.
     private static func dispatchMoves(
-        from source: UploadRemoteCompound, to kept: UploadRemoteCompound, childDetails: [String: RelatedDetails]
+        from source: UploadRemoteCompound, to kept: UploadRemoteCompound, childDetails: [String: RelatedDetails],
+        givesUpDetails: Bool
     ) -> [UploadRemoteLinkMove]? {
         var moves: [UploadRemoteLinkMove] = [
             .init(from: source.main.linkID, to: kept.main.linkID, contentHash: source.main.contentHash)
@@ -1909,7 +1915,7 @@ public struct ExactDuplicateFinder: Sendable {
                 let match = twins.firstIndex(where: { childDetails[$0.linkID]?.signature == details.signature })
                     ?? twins.firstIndex(where: {
                         childDetails[$0.linkID].map { details.fields.isSubset(of: $0.fields) } == true
-                    }),
+                    }) ?? (givesUpDetails ? twins.indices.first : nil),
                 let twin = available[file.contentHash]?.remove(at: match)
             else { return nil }
             moves.append(.init(from: file.linkID, to: twin.linkID, contentHash: file.contentHash))
