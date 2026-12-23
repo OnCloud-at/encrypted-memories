@@ -188,9 +188,24 @@ public final class LibraryRuntimeState: @unchecked Sendable {
     /// this lock, never `lock`, so neither side waits for the other.
     private let subscribersLock = NSLock()
     private var continuations: [UUID: AsyncStream<LibraryRuntimeSnapshot>.Continuation] = [:]
+    /// When the last known connection went away. Nil when no path was reachable before. Guarded by `lock`.
+    private var connectionLostAt: UInt64?
+    private let uptimeNanoseconds: @Sendable () -> UInt64
 
-    public init(initial: LibraryRuntimeSnapshot = .initial) {
+    public init(
+        initial: LibraryRuntimeSnapshot = .initial,
+        uptimeNanoseconds: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
+    ) {
         current = initial
+        self.uptimeNanoseconds = uptimeNanoseconds
+    }
+
+    /// How long ago the network went away. Nil while it is reachable, and on a device that was offline from the start.
+    func connectionLossAge() -> Duration? {
+        lock.withLock {
+            guard !current.network.isReachable, let connectionLostAt else { return nil }
+            return .nanoseconds(Int64(uptimeNanoseconds() &- connectionLostAt))
+        }
     }
 
     public func snapshot() -> LibraryRuntimeSnapshot {
@@ -220,7 +235,10 @@ public final class LibraryRuntimeState: @unchecked Sendable {
             // no-op update look different and flood newest-only subscribers.
             next.monotonicUptimeNanoseconds = current.monotonicUptimeNanoseconds
             guard next != current else { return current }
-            next.monotonicUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
+            next.monotonicUptimeNanoseconds = uptimeNanoseconds()
+            if !next.network.isReachable, current.network.isReachable {
+                connectionLostAt = current.network.isDetermined ? next.monotonicUptimeNanoseconds : nil
+            }
             current = next
             for continuation in subscribers() { continuation.yield(next) }
             return next

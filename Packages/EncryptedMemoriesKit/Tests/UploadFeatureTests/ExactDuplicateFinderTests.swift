@@ -5921,7 +5921,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
                 name: String, reason: ExactDuplicateKeepReason?, downloads: Int, uploads: Int,
                 network: LibraryNetworkState, prepare: (CopyingDuplicateRemote) -> Void
             )] = [
-                ("offline", .copyFailed, 0, 0, offline, { _ in }),
+                ("offline", nil, 0, 0, offline, { _ in }),
                 ("mobile data off", .waitingForWiFi, 0, 0, mobile, { _ in }),
                 (
                     "device full", .deviceStorageFull, 1, 0, .init(),
@@ -5988,7 +5988,9 @@ final class ExactDuplicateFinderTests: XCTestCase {
                             copies[isNeeded ? 2 : 1]: reason, copies[isNeeded ? 1 : 2]: .keptWithItsGroup,
                         ]), name)
             } else {
-                XCTAssertThrowsError(try result.get(), name) { XCTAssertTrue($0 is CancellationError) }
+                XCTAssertThrowsError(try result.get(), name) {
+                    XCTAssertTrue(name == "offline" ? $0 is URLError : $0 is CancellationError)
+                }
             }
             XCTAssertEqual(remote.trashes, [], name)
             XCTAssertTrue(base.links.allSatisfy { $0.state == .active }, name)
@@ -6611,6 +6613,17 @@ final class ExactDuplicateFinderTests: XCTestCase {
     }
 
     /// Two groups of two copies, sorted, and one run for both.
+    func testALostConnectionEndsTheMergeBeforeTheNextGroup() async throws {
+        let (first, second, groups, run) = try await twoGroupsInOneRun()
+        server.isOffline = true
+
+        let results = await finder.merge(chosen([(groups[0], first.0), (groups[1], second.0)]), in: run)
+
+        XCTAssertEqual(results.count, 1, "the second group has no result")
+        XCTAssertTrue(results.endsWithLostConnection)
+        XCTAssertEqual(trashCalls, [])
+    }
+
     private func twoGroupsInOneRun() async throws -> (
         first: (PhotoUID, PhotoUID), second: (PhotoUID, PhotoUID), groups: [ExactDuplicateGroup],
         run: ExactDuplicateMergeRun
@@ -7707,7 +7720,7 @@ private final class MemberCompoundRaceChecker: UploadDuplicateChecking, @uncheck
             return after
         }
         if afterFailure, mode == .freshReadError, !lock.withLock({ recovered }) {
-            throw URLError(.networkConnectionLost)
+            throw URLError(.timedOut)
         }
         if afterFailure, mode == .freshReadCancellation { throw CancellationError() }
         if afterFailure, mode == .keeperUnknown, var keeper = visibility[kept.nodeID] {

@@ -162,7 +162,8 @@ final class SDKHttpClient: HttpClientProtocol, @unchecked Sendable {
         applyExpensiveNetworkAccess(&req)
 
         let result = await perform(
-            req, credentialGeneration: credentialGeneration, retryOn401: true, retryOn429: false)
+            req, credentialGeneration: credentialGeneration, retryOn401: true, retryOn429: false,
+            repeatsUnstartedWrites: false)
         switch result {
         case .success(let resp) where resp.statusCode >= 400:
             DebugLog.log("smallUpload \(method) -> \(resp.statusCode)")
@@ -191,19 +192,29 @@ final class SDKHttpClient: HttpClientProtocol, @unchecked Sendable {
         applyHeaders(&req, headers: headers)  // storage URLs are pre-signed; no auth headers
         if !content.isEmpty { req.httpBody = content }
 
-        let permit: ProtonRequestGovernor.Permit
+        let request = req
         do {
-            permit = try await requestGovernor.acquire(
-                scope: .storageDownload, label: .storage(method: method))
+            // Only until the answer starts: the SDK owns a stream that breaks later.
+            return .success(
+                try await requestGovernor.connectionLoss.read {
+                    try await startDownload(request, downloadStreamCreator: downloadStreamCreator)
+                })
         } catch {
             return .failure(error as NSError)
         }
+    }
+
+    private func startDownload(
+        _ req: URLRequest, downloadStreamCreator: @Sendable (URLSession.AsyncBytes) -> AnyAsyncSequence<UInt8>
+    ) async throws -> HttpClientStream {
+        let permit = try await requestGovernor.acquire(
+            scope: .storageDownload, label: .storage(method: req.httpMethod ?? "GET"))
         let completion = StreamPermitCompletion(governor: requestGovernor, permit: permit)
         do {
             let (bytes, response) = try await urlSession.bytes(for: req)
             guard let http = response as? HTTPURLResponse else {
                 completion.finish(statusCode: nil)
-                return .failure(NSError(domain: "EncryptedMemories.SDKHttpClient", code: -4))
+                throw NSError(domain: "EncryptedMemories.SDKHttpClient", code: -4)
             }
             let retryAfter = ProtonRetryAfter.seconds(from: http)
             completion.recordResponse(statusCode: http.statusCode, retryAfter: retryAfter)
@@ -213,15 +224,11 @@ final class SDKHttpClient: HttpClientProtocol, @unchecked Sendable {
                 responseStatusCode: http.statusCode,
                 retryAfter: retryAfter
             )
-            return .success(
-                HttpClientStream(
-                    source: .stream(AnyAsyncSequence(stream)),
-                    headers: Self.headerPairs(http),
-                    statusCode: http.statusCode
-                ))
+            return HttpClientStream(
+                source: .stream(AnyAsyncSequence(stream)), headers: Self.headerPairs(http), statusCode: http.statusCode)
         } catch {
             completion.finish(statusCode: nil, cancelled: FailureCancellation.isCancellation(error))
-            return .failure(error as NSError)
+            throw error
         }
     }
 
@@ -233,14 +240,15 @@ final class SDKHttpClient: HttpClientProtocol, @unchecked Sendable {
         _ request: URLRequest,
         credentialGeneration: UInt64,
         retryOn401: Bool,
-        retryOn429: Bool
+        retryOn429: Bool,
+        repeatsUnstartedWrites: Bool = true
     ) async -> Result<HttpClientResponse, NSError> {
         do {
             let result = try await BufferedHTTPExecutor.perform(
                 .init(request: request, credentialGeneration: credentialGeneration),
                 urlSession: urlSession, governor: requestGovernor,
                 label: Self.label(for: request, scope: .api),
-                retryOn401: retryOn401, retryOn429: retryOn429, taskDelegate: RedirectRefusingTaskDelegate.shared,
+                retryOn401: retryOn401, retryOn429: retryOn429, repeatsUnstartedWrites: repeatsUnstartedWrites,
                 retryAfterRateLimit: { $0 },
                 refreshAfterUnauthorized: { attempt in
                     guard await self.driveSession.refreshToken(after: attempt.credentialGeneration) else { return nil }

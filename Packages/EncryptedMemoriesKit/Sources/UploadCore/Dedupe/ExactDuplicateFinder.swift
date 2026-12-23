@@ -618,7 +618,11 @@ public struct ExactDuplicateFinder: Sendable {
         for pageStart in stride(from: 0, to: groups.count, by: Self.rankingPageSize) {
             guard !Task.isCancelled else { return }
             let page = Array(groups[pageStart..<min(pageStart + Self.rankingPageSize, groups.count)])
-            let facts = await groupFacts(of: page)
+            guard let facts = await groupFacts(of: page) else {
+                log("[Duplicates] ranking stopped without a connection")
+                await ranked(ExactDuplicateRankingPage(members: [:], groupCount: groups.count - pageStart))
+                return
+            }
             var order: [String: [PhotoUID]] = [:]
             var sizes: [String: Int64] = [:]
             var sharedMembers: [String: Set<PhotoUID>] = [:]
@@ -728,7 +732,8 @@ public struct ExactDuplicateFinder: Sendable {
         }
         let remote = remote
         let index = index
-        let reads = await BoundedConcurrency.map(candidates, limit: Self.rankingConcurrency) {
+        // A lost connection ends the check: every later read would fail the same way.
+        let reads = try? await BoundedConcurrency.throwingMap(candidates, limit: Self.rankingConcurrency) {
             (members: [PhotoUID]) -> [PhotoUID: ExactDuplicateNodeFacts]? in
             // The person waits for a merge, so this check leaves the requests to it.
             guard (try? await mergeTurns.runOrThrow {}) != nil else { return nil }
@@ -740,7 +745,9 @@ public struct ExactDuplicateFinder: Sendable {
                 return row.byteSize == nil && !row.fingerprint.matchesOnlyItsNode
             }
             guard !unsaved.isEmpty else { return [PhotoUID: ExactDuplicateNodeFacts]() }
-            guard let read = try? await remote.nodeFacts(of: unsaved) else { return nil }
+            guard let read = try await Self.unlessOffline({ try await remote.nodeFacts(of: unsaved) }) else {
+                return nil
+            }
             // Each group saves at once, so a pass that stops keeps what it read. Only while the index still stands at
             // the cursor of the snapshot, and only the photos of its volume.
             if let cache, let snapshot {
@@ -752,10 +759,11 @@ public struct ExactDuplicateFinder: Sendable {
             }
             return read
         }
+        guard let reads else { return nil }
         var fingerprints = saved.mapValues(\.fingerprint)
         var sizes = saved.compactMapValues { Self.shownSize($0.byteSize) }
         var readCount = 0
-        for case let read?? in reads {
+        for case let read? in reads {
             readCount += read.count
             fingerprints.merge(read.mapValues(\.fingerprint)) { _, read in read }
             sizes.merge(read.compactMapValues(Self.positiveSize)) { _, read in read }
@@ -798,18 +806,30 @@ public struct ExactDuplicateFinder: Sendable {
             eventID: index.remoteContentIndexCheckpoint(hashKeyEpoch: epoch)?.eventID)
     }
 
+    /// The answer of one read, or nil when it failed for its photos only. Throws after a lost connection.
+    private static func unlessOffline<Value>(_ read: () async throws -> Value) async throws -> Value? {
+        do {
+            return try await read()
+        } catch {
+            if ConnectionLossWait.isConnectionFailure(error) { throw error }
+            return nil
+        }
+    }
+
     private typealias GroupFacts = [PhotoUID: ExactDuplicateNodeFacts]
 
     /// The node facts of the members of each group by group ID, albums and metadata included, `rankingConcurrency`
     /// groups at once: one node read for each member. A group whose read failed, or missed a member, is missing.
-    private func groupFacts(of groups: [ExactDuplicateGroup]) async -> [String: GroupFacts] {
+    /// Nil after a lost connection.
+    private func groupFacts(of groups: [ExactDuplicateGroup]) async -> [String: GroupFacts]? {
         let remote = remote
-        let reads = await BoundedConcurrency.map(groups, limit: Self.rankingConcurrency) { group in
-            try? await remote.nodeFacts(of: group.members)
+        let reads = try? await BoundedConcurrency.throwingMap(groups, limit: Self.rankingConcurrency) { group in
+            try await Self.unlessOffline { try await remote.nodeFacts(of: group.members) }
         }
+        guard let reads else { return nil }
         var facts: [String: GroupFacts] = [:]
         for (group, read) in zip(groups, reads) {
-            if let read = read ?? nil, group.members.allSatisfy({ read[$0] != nil }) { facts[group.id] = read }
+            if let read, group.members.allSatisfy({ read[$0] != nil }) { facts[group.id] = read }
         }
         return facts
     }
@@ -896,6 +916,8 @@ public struct ExactDuplicateFinder: Sendable {
     ///
     /// A merge waits while Recently Deleted is emptied (`excludingMerges(_:)`), and the emptying waits for a running
     /// merge.
+    ///
+    /// A lost connection ends the merge: the answer then has no results for the requests after the failed one.
     public func merge(
         _ requests: [ExactDuplicateMergeRequest], in run: ExactDuplicateMergeRun
     ) async -> [Result<ExactDuplicateMergeOutcome, any Error>] {
@@ -906,6 +928,8 @@ public struct ExactDuplicateFinder: Sendable {
                 for request in requests {
                     results += await mergeInTurn([request], in: run)
                     run.finishGroup()
+                    // Every later group would fail the same way, so it is not tried.
+                    if results.endsWithLostConnection { break }
                 }
                 return results
             }
@@ -1521,6 +1545,13 @@ public struct ExactDuplicateFinder: Sendable {
         _ member: PhotoUID, after error: any Error, in plan: inout PlannedMerge, run: ExactDuplicateMergeRun
     ) throws {
         if Task.isCancelled || (error is CancellationError && !run.copiesStopped) { throw CancellationError() }
+        if ConnectionLossWait.isConnectionFailure(error) { throw error }
+        // The transfer names no cause, so the network state does.
+        if error as? ExactDuplicateRelatedFileTransferError == .copyFailed(.transfer),
+            !copyNetwork().isNetworkAvailable
+        {
+            throw URLError(.notConnectedToInternet)
+        }
         plan.keptDuplicates[member] = Self.keepReason(for: error as? ExactDuplicateRelatedFileTransferError)
     }
 
@@ -1547,7 +1578,7 @@ public struct ExactDuplicateFinder: Sendable {
             guard Self.missingRelated(copy.source, under: current).contains(where: { $0.linkID == file.linkID }) else {
                 continue
             }
-            let allowsDownload = try copyNetworkPolicy()
+            let allowsDownload = try await copyNetworkPolicy()
             let folder = BackupLocalDataPurge.relatedFileStagingDirectory(temporaryDirectory: relatedFileStagingParent)
             do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) } catch {
                 throw ExactDuplicateRelatedFileTransferError.copyFailed(.staging)
@@ -1577,7 +1608,7 @@ public struct ExactDuplicateFinder: Sendable {
                         captureTime: metadata.captureTime, modificationDate: metadata.modificationDate,
                         tags: tags.sorted(), additionalMetadata: metadata.additionalMetadata, expectedSHA1: staged.sha1,
                         mainPhotoUID: plan.kept)
-                    request.allowsExpensiveNetwork = try copyNetworkPolicy()
+                    request.allowsExpensiveNetwork = try await copyNetworkPolicy()
                     try Task.checkCancellation()
                     let upload = request
                     _ = try await RelatedFileTransferProgress.$report.withValue(run.transfer(from: 0.5)) {
@@ -1634,12 +1665,13 @@ public struct ExactDuplicateFinder: Sendable {
         return kept
     }
 
-    private func copyNetworkPolicy() throws -> Bool {
+    private func copyNetworkPolicy() async throws -> Bool {
+        try await ConnectionLossWait.shared.untilConnected()
         let network = copyNetwork()
         if network.waitsForWiFi || network.waitsForFirstNetworkPath {
             throw ExactDuplicateRelatedFileTransferError.waitingForWiFi
         }
-        guard network.isNetworkAvailable else { throw ExactDuplicateRelatedFileTransferError.copyFailed(.transfer) }
+        guard network.isNetworkAvailable else { throw URLError(.notConnectedToInternet) }
         return network.usesMobileData
     }
 
@@ -1940,6 +1972,10 @@ public struct ExactDuplicateFinder: Sendable {
                     plan.moves = proof.members.flatMap(\.moves)
                 }
             } catch {
+                if ConnectionLossWait.isConnectionFailure(error) {
+                    results[index] = .failure(error)
+                    continue
+                }
                 plan.keepMembers(Dictionary(uniqueKeysWithValues: plan.trashable.map { ($0, .unreadable) }))
             }
             guard !Task.isCancelled else { break }
@@ -2115,7 +2151,7 @@ public struct ExactDuplicateFinder: Sendable {
                     }
                 }
                 checks[intent.key] = .failure(error)
-                if stopWhenOffline, (error as? URLError)?.code == .notConnectedToInternet { break }
+                if stopWhenOffline, ConnectionLossWait.isConnectionFailure(error) { break }
             }
         }
         return checks
@@ -3076,5 +3112,13 @@ public final class ExactDuplicateMergeRun: @unchecked Sendable {
 
     func noteCover(_ link: String, ofOwnAlbum albumID: String) {
         lock.withLock { covers?[albumID] = link }
+    }
+}
+
+extension [Result<ExactDuplicateMergeOutcome, any Error>] {
+    /// The connection was lost for longer than a request waits for it.
+    var endsWithLostConnection: Bool {
+        guard case .failure(let error)? = last else { return false }
+        return ConnectionLossWait.isConnectionFailure(error)
     }
 }

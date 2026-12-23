@@ -193,6 +193,7 @@ actor ProtonRequestGovernor {
     private var states: [ProtonRequestScope: ScopeState]
     private var sequence: UInt64 = 0
     private var wakeTasks: [ProtonRequestScope: Task<Void, Never>] = [:]
+    nonisolated let connectionLoss: ConnectionLossWait
     private var priorityScopes:
         [UUID: (
             priority: ProtonRequestPriority,
@@ -209,8 +210,10 @@ actor ProtonRequestGovernor {
             PhotoDiagnostics.shared.emitDebug("ProtonRequests", $0)
         },
         traceNow: @escaping @Sendable () -> Int64 = { RequestTraceClock.milliseconds },
-        requestLog: @escaping @Sendable (RemoteRequestSupportSnapshot.Request) -> Void = { ProtonRequestTrace.log($0) }
+        requestLog: @escaping @Sendable (RemoteRequestSupportSnapshot.Request) -> Void = { ProtonRequestTrace.log($0) },
+        connectionLoss: ConnectionLossWait = .shared
     ) {
+        self.connectionLoss = connectionLoss
         self.configuration = configuration
         self.workMeasurements = workMeasurements
         self.now = now
@@ -230,6 +233,8 @@ actor ProtonRequestGovernor {
         priorityHandle: PriorityHandle? = nil,
         label: ProtonRequestLabel? = nil
     ) async throws -> Permit {
+        // Nothing was sent yet, so every request can wait out a short loss, and a waiting one holds no permit.
+        if connectionLoss.isWaiting { try await connectionLoss.untilConnected() }
         try Task.checkCancellation()
         let id = UUID()
         let cause = causes.resolve(taskCause: ProtonRequestContext.cause)

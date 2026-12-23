@@ -61,12 +61,11 @@ public struct URLSessionMLModelArtifactTransport: MLModelArtifactTransport {
             request.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
             MLModelRequestIdentity.apply(to: &request)
 
-            let (temporaryURL, response) = try await downloadClient.download(
-                for: request,
-                startingOffset: offset,
-                expectedByteCount: expectedByteCount,
-                progress: progress
-            )
+            let (chunk, start) = (request, offset)
+            let (temporaryURL, response) = try await ConnectionLossWait.shared.read {
+                try await downloadClient.download(
+                    for: chunk, startingOffset: start, expectedByteCount: expectedByteCount, progress: progress)
+            }
             defer { try? fm.removeItem(at: temporaryURL) }
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             guard MLModelRequestIdentity.isExactEndpoint(http.url, expected: url) else {

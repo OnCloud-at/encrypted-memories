@@ -75,7 +75,7 @@ public struct ExactDuplicateRelatedFileTransfer: Sendable {
             var entry = stat()
             let exists = lstat(destination.path, &entry) == 0
             guard !exists, errno == ENOENT else { throw failure(exists ? .destination : .staging) }
-            try checkNetwork(allowsExpensiveNetwork)
+            try await checkNetwork(allowsExpensiveNetwork)
             let source = try await source()
             guard let size = source.claimedSize, size >= 0 else { throw failure(.size) }
             var parentIsDirectory: ObjCBool = false
@@ -136,7 +136,7 @@ public struct ExactDuplicateRelatedFileTransfer: Sendable {
             guard request.mainPhotoUID != nil, request.expectedSHA1 == staged.sha1,
                 request.fileSize == staged.fileSize, request.networkReservation == nil
             else { throw failure(.integrity) }
-            try checkNetwork(request.allowsExpensiveNetwork)
+            try await checkNetwork(request.allowsExpensiveNetwork)
             try Task.checkCancellation()
             let uid = try await upload(request)
             try Task.checkCancellation()
@@ -158,7 +158,8 @@ public struct ExactDuplicateRelatedFileTransfer: Sendable {
         return path.hasPrefix(root + "/") && path.hasPrefix(appTemp + "/")
     }
 
-    private func checkNetwork(_ allowsExpensiveNetwork: Bool) throws {
+    private func checkNetwork(_ allowsExpensiveNetwork: Bool) async throws {
+        try await ConnectionLossWait.shared.untilConnected()
         let network = networkState()
         if !allowsExpensiveNetwork && (!network.isDetermined || network.isExpensive) {
             throw ExactDuplicateRelatedFileTransferError.waitingForWiFi

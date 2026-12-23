@@ -96,6 +96,7 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
     /// The photos of the device's stored timeline.
     private var storedLibrary: [PhotoItem]? = []
     private var missingNodes: Set<String> = []
+    private var offline = false
     private var covers: [String: String] = [:]
     private var failCoverWrite = false
     typealias IndexProgress = @Sendable (UploadRemoteIndexPreparationProgress) async -> Void
@@ -1107,6 +1108,7 @@ extension EditScenarioServer: ExactDuplicateRemote {
     func nodeFacts(of uids: [PhotoUID]) async throws -> [PhotoUID: ExactDuplicateNodeFacts] {
         try lock.withLock {
             counted.sharingMembers += uids.count
+            if offline { throw URLError(.notConnectedToInternet) }
             if uids.contains(where: { missingNodes.contains($0.nodeID) }) {
                 throw UploadError.backend("The scenario node is missing")
             }
@@ -1156,6 +1158,12 @@ extension EditScenarioServer: ExactDuplicateRemote {
 
     /// A metadata section of the node of `uid`, such as its place, does not decode.
     func makeDetailsUnreadable(of uid: PhotoUID) { lock.withLock { _ = unreadableDetailLinks.insert(uid.nodeID) } }
+
+    /// Every node read fails, as without a connection.
+    var isOffline: Bool {
+        get { lock.withLock { offline } }
+        set { lock.withLock { offline = newValue } }
+    }
 
     /// Every node read of the photo fails, as for a node that the SDK cannot return.
     func loseNode(_ uid: PhotoUID) { lock.withLock { _ = missingNodes.insert(uid.nodeID) } }

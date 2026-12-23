@@ -3971,8 +3971,13 @@ extension DriveSDKBridge: ExactDuplicateRemote {
     /// Reads the node of each photo, so only the members of the groups that the screen ranks or merges cost a read.
     func nodeFacts(of uids: [PhotoUID]) async throws -> [PhotoUID: ExactDuplicateNodeFacts] {
         guard !uids.isEmpty else { return [:] }
-        return try await requestGovernor.causes.run(.duplicatesRead) {
-            try await makeAlbumCatalogBackend().nodeFacts(of: uids)
+        do {
+            return try await requestGovernor.causes.run(.duplicatesRead) {
+                try await makeAlbumCatalogBackend().nodeFacts(of: uids)
+            }
+        } catch {
+            // The duplicates code knows a lost connection only as a URL error.
+            throw ProtonFailureClassifier.relatedTransferSignal(error) ?? error
         }
     }
 }

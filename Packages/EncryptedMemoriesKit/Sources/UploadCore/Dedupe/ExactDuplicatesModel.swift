@@ -191,20 +191,23 @@ public enum ExactDuplicateMergeNotice: Equatable, Sendable {
     /// A merge failed, for example without a connection.
     case failed
     /// A keep confirmation failed. Nil when the number of copies that stayed is unknown.
-    case keepConfirmationFailed(stayed: Int?)
+    case keepConfirmationFailed(stayed: Int?, connectionLost: Bool = false)
     /// Some groups failed during Merge All.
     case partialFailure(failed: Int, total: Int, canRetry: Bool)
     /// Merge All stopped, because the person stopped it or a whole batch failed. `merged` of `total` groups merged.
     case stopped(merged: Int, total: Int)
+    /// The connection was lost for longer than a request waits for it. `merged` of `total` groups merged before; nil
+    /// for the merge of one group.
+    case connectionLost(merged: Int?, total: Int)
 
     public var title: String {
         switch self {
         case .keptDuplicates(let count, _): L10n.string("duplicates.kept_title \(count)")
         case .keptPhotoUnreadable: L10n.string("duplicates.not_merged_title")
         case .partialFailure: L10n.string("duplicates.partial_failure_title")
-        case .failed: L10n.string("duplicates.merge_failed_title")
+        case .failed, .connectionLost(nil, _): L10n.string("duplicates.merge_failed_title")
         case .keepConfirmationFailed: L10n.string("duplicates.keep_suggested_failed_title")
-        case .stopped(let merged, let total):
+        case .stopped(let merged, let total), .connectionLost(let merged?, let total):
             L10n.string("duplicates.merge_stopped \(merged.formatted()) \(total.formatted())")
         }
     }
@@ -228,7 +231,8 @@ public enum ExactDuplicateMergeNotice: Equatable, Sendable {
             L10n.string("duplicates.partial_failure_message \(failed) \(total)")
                 + (canRetry ? "" : "\n" + L10n.string("duplicates.merge_unavailable_reason"))
         case .failed: L10n.string("duplicates.merge_failed_message")
-        case .keepConfirmationFailed(let stayed):
+        case .connectionLost, .keepConfirmationFailed(_, true): L10n.string("backup.issue_network")
+        case .keepConfirmationFailed(let stayed, false):
             if let stayed {
                 L10n.string("duplicates.keep_suggested_failed_count \(stayed)")
             } else {
@@ -1349,8 +1353,8 @@ public final class ExactDuplicatesModel {
         }
         return finish(
             ReviewKeepOutcome(
-                moved: moved, stayed: stayed, skipped: tally.skippedGroups, failed: failed, stop: stop,
-                reason: tally.reason),
+                moved: moved, stayed: stayed, skipped: tally.skippedGroups, failed: failed,
+                connectionLost: end.connectionLost, stop: stop, reason: tally.reason),
             of: list)
     }
 
@@ -1369,7 +1373,7 @@ public final class ExactDuplicatesModel {
 
     private static func keepFailure(for outcome: ReviewKeepOutcome) -> ExactDuplicateMergeNotice? {
         guard outcome.failed, outcome.stayed?.isEmpty != true else { return nil }
-        return .keepConfirmationFailed(stayed: outcome.stayed?.count)
+        return .keepConfirmationFailed(stayed: outcome.stayed?.count, connectionLost: outcome.connectionLost)
     }
 
     /// The one text after a confirmation that did not move every copy, from the counts of the whole run. A failure
@@ -2680,7 +2684,9 @@ public final class ExactDuplicatesModel {
         let userStopped = isStoppingMergeAll || Task.isCancelled || isRetired
         mergingGroupIDs = []
         endMergeRun()
-        if all, failedGroupCount > 0, !userStopped {
+        if end.connectionLost, !userStopped {
+            notice = .connectionLost(merged: all ? tally.mergedGroups : nil, total: candidates.count)
+        } else if all, failedGroupCount > 0, !userStopped {
             retryMergeGroupIDs = retryableGroups
             nonRetryableMergeGroupIDs = nonRetryableGroups
             retryMergeTotal = candidates.count
@@ -2746,6 +2752,8 @@ public final class ExactDuplicatesModel {
         let stopped: Bool
         /// No request of the last batch merged, so the run did not send the next batch.
         let endedWithoutMerge: Bool
+        /// The last request lost the connection, so the run tried none after it.
+        var connectionLost = false
     }
 
     /// The one runner of merges, for Merge All and for the keep suggestions of a review list. It sends `requests` in
@@ -2774,14 +2782,19 @@ public final class ExactDuplicatesModel {
                 }
             }
             if isRetired { return MergeRunEnd(handled: handled, stopped: true, endedWithoutMerge: false) }
-            let range = handled..<min(handled + Self.mergeBatchSize, requests.count)
-            handled = range.upperBound
+            let batch = handled..<min(handled + Self.mergeBatchSize, requests.count)
             batchOverlappedPause = false
-            var results = await mergeBatch(range, of: requests, in: run)
+            var results = await mergeBatch(batch, of: requests, in: run)
             if all, batchOverlappedPause {
-                results = await retryInterruptedGroups(of: Array(requests[range]), results: results, in: run)
+                results = await retryInterruptedGroups(of: Array(requests[batch]), results: results, in: run)
             }
+            // A lost connection leaves the requests after the failed one without a result.
+            let range = handled..<(handled + results.count)
+            handled = range.upperBound
             await handle(range, results)
+            if results.endsWithLostConnection {
+                return MergeRunEnd(handled: handled, stopped: true, endedWithoutMerge: false, connectionLost: true)
+            }
             guard all else { continue }
             advanceMergeAll(to: (handled, 0, nil), in: run)
             // No request of the batch merged, for example without a connection: the next batch would fail, too.

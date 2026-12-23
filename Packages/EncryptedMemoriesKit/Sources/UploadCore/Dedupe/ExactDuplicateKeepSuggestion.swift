@@ -210,6 +210,8 @@ public struct ReviewKeepOutcome: Equatable, Sendable {
     public let skipped: [String]
     /// A read or a write failed. Some copies can have moved.
     public let failed: Bool
+    /// The failure is a lost connection, which ended the run.
+    public let connectionLost: Bool
     /// Set when Stop ended the run before its last group.
     public let stop: KeepStop?
     /// Why copies stayed, when any did for a reason or in a skipped group.
@@ -217,12 +219,13 @@ public struct ReviewKeepOutcome: Equatable, Sendable {
 
     public init(
         moved: [PhotoUID] = [], stayed: [PhotoUID]? = [], skipped: [String] = [], failed: Bool = false,
-        stop: KeepStop? = nil, reason: KeepSuggestionAbsence? = nil
+        connectionLost: Bool = false, stop: KeepStop? = nil, reason: KeepSuggestionAbsence? = nil
     ) {
         self.moved = moved
         self.stayed = stayed
         self.skipped = skipped
         self.failed = failed
+        self.connectionLost = connectionLost
         self.stop = stop
         self.reason = reason
     }

@@ -115,7 +115,7 @@ final class DriveSession: @unchecked Sendable {
             result = try await BufferedHTTPExecutor.perform(
                 try makeRequest(), urlSession: urlSession, governor: requestGovernor,
                 label: .api(method: method, path: path),
-                retryOn401: retryOn401, retryOn429: retryOn429, taskDelegate: RedirectRefusingTaskDelegate.shared,
+                retryOn401: retryOn401, retryOn429: retryOn429,
                 retryAfterRateLimit: { _ in try makeRequest() },
                 refreshAfterUnauthorized: { attempt in
                     switch await self.refreshOutcome(after: attempt.credentialGeneration) {
@@ -366,6 +366,15 @@ extension DriveSession {
         } else if isTrustedAPIURL(u) {
             for (k, v) in authorization().headers { req.setValue(v, forHTTPHeaderField: k) }
         }
+        let request = req
+        return try await requestGovernor.connectionLoss.read {
+            try await sendBlockRequest(request, priority: priority, priorityHandle: priorityHandle)
+        }
+    }
+
+    private func sendBlockRequest(
+        _ req: URLRequest, priority: ProtonRequestPriority, priorityHandle: ProtonRequestGovernor.PriorityHandle?
+    ) async throws -> Data {
         let permit = try await requestGovernor.acquire(
             scope: .storageDownload, priority: priority, priorityHandle: priorityHandle,
             label: .storage(method: "GET"))

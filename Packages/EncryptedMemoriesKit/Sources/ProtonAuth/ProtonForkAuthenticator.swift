@@ -115,9 +115,15 @@ public actor ProtonForkAuthenticator {
         let payload: String
     }
 
+    private func read(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        try await ConnectionLossWait.shared.read {
+            try await session.data(for: request, delegate: RedirectRefusingTaskDelegate.shared)
+        }
+    }
+
     func initFork() async throws -> ForkInit {
         let req = request("/auth/v4/sessions/forks", method: "GET")
-        let (data, response) = try await session.data(for: req, delegate: RedirectRefusingTaskDelegate.shared)
+        let (data, response) = try await read(req)
         try Self.ensureOK(response, data: data)
         let body = try JSONDecoder().decode(ForkInitResponse.self, from: data)
         guard body.code == 1000, let selector = body.selector, let userCode = body.userCode else {
@@ -140,7 +146,7 @@ public actor ProtonForkAuthenticator {
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
             let req = request("/auth/v4/sessions/forks/\(selector)", method: "GET")
-            let (data, response) = try await session.data(for: req, delegate: RedirectRefusingTaskDelegate.shared)
+            let (data, response) = try await read(req)
             guard let http = response as? HTTPURLResponse else { throw ProtonAuthError.invalidResponse }
 
             if http.statusCode == 422 {  // not approved yet

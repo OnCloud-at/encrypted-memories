@@ -1369,7 +1369,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
     func testABatchInWhichNoGroupMergedStopsMergeAll() async {
         let (model, finder, log) = await loadedModel(groups: 75)
         let ids = model.groups.map(\.id)
-        for id in ids[25..<50] { finder.mergeErrors[id] = URLError(.notConnectedToInternet) }
+        for id in ids[25..<50] { finder.mergeErrors[id] = URLError(.timedOut) }
         await model.mergeAll()
         XCTAssertEqual(finder.batches.count, 2, "no batch follows a batch that failed completely")
         XCTAssertEqual(model.groups.count, 50)
@@ -1429,7 +1429,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
     func testPartialMergeFailureRecognizesTypedTransientErrors() async {
         let errors: [any Error] = [
-            URLError(.networkConnectionLost),
             UploadError.transport(code: URLError.timedOut.rawValue, message: "fixture"),
             UploadError.retryableBackend(code: 503, message: "fixture"),
             UploadError.retryableBackend(code: 423, message: "fixture"),
@@ -1617,11 +1616,24 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
     func testOneFailedGroupDoesNotStopMergeAll() async {
         let (model, finder, _) = await loadedModel(groups: 60)
-        finder.mergeErrors[model.groups[3].id] = URLError(.notConnectedToInternet)
+        finder.mergeErrors[model.groups[3].id] = URLError(.timedOut)
         await model.mergeAll()
         XCTAssertEqual(finder.batches.count, 3)
         XCTAssertEqual(model.groups.count, 1)
         XCTAssertEqual(model.notice, .partialFailure(failed: 1, total: 60, canRetry: true))
+    }
+
+    /// A connection that stays away longer than a request waits for it stops Merge All, as Stop does.
+    func testALostConnectionStopsMergeAllAndLeavesTheOtherGroupsAsTheyAre() async {
+        let (model, finder, log) = await loadedModel(groups: 60)
+        finder.mergeErrors[model.groups[27].id] = URLError(.notConnectedToInternet)
+        await model.mergeAll()
+        XCTAssertEqual(finder.merges.count, 28, "no group is tried after the failed one")
+        XCTAssertEqual(model.groups.count, 33)
+        XCTAssertEqual(log.calls.flatMap { $0 }.count, 27)
+        XCTAssertEqual(model.notice, .connectionLost(merged: 27, total: 60))
+        XCTAssertEqual(model.notice?.message, L10n.string("backup.issue_network"))
+        XCTAssertFalse(model.canRetryFailedMerges, "the untouched groups did not fail")
     }
 
     // MARK: - A request that the suspension of the app ended
@@ -1661,7 +1673,9 @@ final class ExactDuplicatesModelTests: XCTestCase {
                 finder.nextMergeErrors[failed] = error
                 finder.failedBeforeWriting.insert(failed)
             }
-            XCTAssertEqual(finder.batches.count, 4, "\(error)")
+            // A lost connection ends its batch early, so the rest of that batch follows as one more.
+            XCTAssertEqual(
+                finder.batches.count, ConnectionLossWait.isConnectionFailure(error) ? 5 : 4, "\(error)")
             XCTAssertEqual(finder.batches.dropFirst().first, [failed], "only the failed group merges again, \(error)")
             XCTAssertEqual(model.groups.count, 0, "\(error)")
             XCTAssertNil(model.notice, "no failed merge, \(error)")
@@ -1947,7 +1961,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
     func testAFailedMergeKeepsTheGroupAndSaysSo() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
-        finder.mergeErrors["A"] = URLError(.notConnectedToInternet)
+        finder.mergeErrors["A"] = URLError(.timedOut)
         let (model, log) = makeModel(finder)
         await model.load()
         await model.mergeAll()
@@ -3475,6 +3489,11 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertNil(
             ExactDuplicatesModel.keepResult(for: ReviewKeepOutcome(moved: [a1, a3], stayed: [], failed: true)),
             "a failed read after a trash that moved every copy names no failure")
+
+        finder.mergeErrors["A"] = URLError(.networkConnectionLost)
+        finder.scanError = nil
+        _ = await model.confirm([suggestion], in: .differing, item: libraryItem())
+        XCTAssertEqual(model.keepResult(for: .differing)?.message, L10n.string("backup.issue_network"))
     }
 
     func testAFailedKeepWithAnEmptyRescanReportsUnknownOnTheParentScreen() async throws {
@@ -3930,6 +3949,8 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
                 results.append(.success(try await merge(request.group, keeping: request.kept)))
             } catch {
                 results.append(.failure(error))
+                // The finder tries no request after a lost connection.
+                if ConnectionLossWait.isConnectionFailure(error) { break }
             }
         }
         return results
