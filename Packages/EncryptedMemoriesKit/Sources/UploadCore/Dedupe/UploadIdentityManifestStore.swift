@@ -915,12 +915,14 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
         }
     }
 
-    /// Applies one page of volume events to the remote content index.
+    /// Applies one page of volume events, or one retry of failed rows, to the remote content index. A link with a new
+    /// content record loses its unresolved row.
     ///
     /// Asset proof rows (`remote_asset_index`): the store deletes every proof row that names a link in
     /// `removingRemoteLinkIDs`, with all its link rows, in the same transaction. The event path writes no proof rows;
-    /// the full rebuild writes them (`finishRemoteContentIndexBuild`). The production caller includes every link of
-    /// every relevant event, including updates. A compound whose listed links get no event can keep an old row.
+    /// the full rebuild writes them (`finishRemoteContentIndexBuild`). The event path removes every link of every
+    /// relevant event, including updates. A retry removes only links that are not active. A compound whose listed
+    /// links get no event can keep an old row.
     /// Backup and album proof readers compare the local identity and resource count before accepting a proof.
     /// The asset checkpoint moves with the content checkpoint in this transaction: it says that the events up to it
     /// are applied, not that every asset has a proof row.
@@ -949,6 +951,9 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                     && deleteRemoteLinksLocked(
                         removingRemoteLinkIDs, hashKeyEpoch: hashKeyEpoch, from: [.content, .unresolved]
                     )
+                    && deleteRemoteLinksLocked(
+                        records.map(\.remoteLinkID), hashKeyEpoch: hashKeyEpoch, from: [.unresolved]
+                    )
                     && invalidateRemoteAssetRecordsLocked(
                         touching: removingRemoteLinkIDs,
                         hashKeyEpoch: hashKeyEpoch
@@ -962,6 +967,45 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                     && writeRemoteIndexCheckpointsLocked(checkpoint, hashKeyEpoch: hashKeyEpoch)
                 return didWrite
             }
+        }
+    }
+
+    public func claimFailedRemoteContentLinks(
+        hashKeyEpoch: String, limit: Int, attemptedBefore: Date, now: Date
+    ) -> [String] {
+        connection.withLock {
+            var stmt: OpaquePointer?
+            guard
+                sqlite3_prepare_v2(
+                    db,
+                    """
+                    UPDATE remote_content_unresolved SET last_repair=?1
+                    WHERE key_epoch=?2 AND remote_link IN (
+                      SELECT remote_link FROM remote_content_unresolved
+                      WHERE key_epoch=?2 AND reason=?3 AND COALESCE(last_repair,0)<=?4
+                      ORDER BY last_repair LIMIT ?5
+                    ) RETURNING remote_link;
+                    """,
+                    -1, &stmt, nil
+                ) == SQLITE_OK
+            else { return [] }
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_double(stmt, 1, now.timeIntervalSince1970)
+            do {
+                try connection.bindText(stmt, 2, hashKeyEpoch)
+                try connection.bindText(stmt, 3, UploadRemoteContentIndexIssue.Reason.endpointFailure.rawValue)
+            } catch {
+                return []
+            }
+            sqlite3_bind_double(stmt, 4, attemptedBefore.timeIntervalSince1970)
+            sqlite3_bind_int64(stmt, 5, Int64(max(0, limit)))
+            var links: [String] = []
+            var stepResult = sqlite3_step(stmt)
+            while stepResult == SQLITE_ROW {
+                if let link = columnText(stmt, 0) { links.append(link) }
+                stepResult = sqlite3_step(stmt)
+            }
+            return stepResult == SQLITE_DONE ? links : []
         }
     }
 

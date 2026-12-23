@@ -585,8 +585,7 @@ public struct UploadRemoteContentIndexIssue: Sendable, Equatable {
     public var firstObservedAt: Date
     public var lastObservedAt: Date
     public var lastRepairAttemptAt: Date?
-    /// Durable remote event/build identity. This bounds immediate repair to one attempt per
-    /// generation while ordinary refresh/backoff decides when a later generation may retry.
+    /// Durable remote event/build identity of the read that found the issue.
     public var indexGeneration: String
 
     public init(
@@ -788,6 +787,11 @@ public protocol UploadRemoteContentIndexStore: Sendable {
         expectedEventID: String,
         checkpoint: UploadRemoteContentIndexCheckpoint
     ) -> Bool
+    /// Links whose read failed (`endpointFailure`) and whose last attempt is not after `attemptedBefore`, at most
+    /// `limit`, the oldest attempt first. The claim saves `now` as their last attempt before the caller reads them.
+    func claimFailedRemoteContentLinks(
+        hashKeyEpoch: String, limit: Int, attemptedBefore: Date, now: Date
+    ) -> [String]
     @discardableResult
     func upsertRemoteContentRecord(_ record: UploadRemoteContentIndexRecord) -> Bool
     /// Every indexed content hash of this key epoch that two or more links hold, with those links sorted. Links that
