@@ -2057,12 +2057,15 @@ final class ExactDuplicateFinderTests: XCTestCase {
     func testEqualMergeCannotTrashAStoredDetailThatTheChosenKeeperLacks() async throws {
         let otherSecond = StoredDetail(
             section: "Camera", field: "CaptureTime", value: Data(#"["2024-07-03T09:46:41.000Z"]"#.utf8))
-        for detail in [orientation, otherSecond] {
+        // In the last case only the photo list knows the dates, and they differ.
+        for detail in [orientation, otherSecond, nil] {
             server = EditScenarioServer()
             let kept = server.seedLink(digest: digest("a"))
-            let duplicate = server.seedLink(digest: digest("a"))
-            for copy in [kept, duplicate] { server.setFingerprint(bare, of: copy) }
-            server.setStoredDetails([detail], of: duplicate)
+            let captureTime = detail == nil ? date(5) : date(20_000_000)
+            let duplicate = server.seedLink(digest: digest("a"), captureTime: captureTime)
+            let shown = detail == nil ? ExactDuplicateFingerprint(mimeType: "image/heic") : bare
+            for copy in [kept, duplicate] { server.setFingerprint(shown, of: copy) }
+            if let detail { server.setStoredDetails([detail], of: duplicate) }
             indexServer()
 
             let outcome = try await finder.merge(try await onlyGroup(), keeping: kept)
