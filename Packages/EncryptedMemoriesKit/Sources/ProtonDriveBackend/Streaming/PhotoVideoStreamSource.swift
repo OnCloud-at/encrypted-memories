@@ -347,8 +347,7 @@ actor PhotoVideoStreamSource {
         if let cached = nodeKeyCache[link.linkID] { return cached }
         let parent: UnlockableKey
         if let parentID = link.parentLinkID, !parentID.isEmpty {
-            let parentLink = try await fetchLink(parentID)
-            parent = try await nodeKey(for: parentLink)
+            parent = try await nodeKey(ofLinkID: parentID)
         } else {
             parent = try await shareKeyUnlockable()  // root node: parent key is the ShareKey
         }

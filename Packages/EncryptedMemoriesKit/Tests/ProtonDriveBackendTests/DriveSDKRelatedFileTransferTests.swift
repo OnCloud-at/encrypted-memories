@@ -497,6 +497,7 @@ struct DriveSDKRelatedFileTransferTests {
         }
         let address = try key()
         let share = try key()
+        let root = try key()
         let node = try key()
         let crypto = DriveCrypto(addressKeys: [address], signers: [])
         var keyError: NSError?
@@ -511,8 +512,8 @@ struct DriveSDKRelatedFileTransferTests {
             try JSONSerialization.data(withJSONObject: [
                 "Code": 1000,
                 "Link": [
-                    "LinkID": id, "MIMEType": mimeType, "NodeKey": node.armored,
-                    "NodePassphrase": try crypto.encrypt(text: node.passphrase, to: share),
+                    "LinkID": id, "ParentLinkID": "root", "MIMEType": mimeType, "NodeKey": node.armored,
+                    "NodePassphrase": try crypto.encrypt(text: node.passphrase, to: root),
                     "XAttr": try crypto.encrypt(text: #"{"Common":{"Size":3,"BlockSizes":[3]}}"#, to: node),
                     "FileProperties": ["ContentKeyPacket": packet, "ActiveRevision": ["ID": "revision"]],
                 ],
@@ -525,6 +526,13 @@ struct DriveSDKRelatedFileTransferTests {
             "/drive/shares/fixture": try JSONSerialization.data(withJSONObject: [
                 "Code": 1000, "Key": share.armored,
                 "Passphrase": try crypto.encrypt(text: share.passphrase, to: address),
+            ]),
+            "/drive/shares/fixture/links/root": try JSONSerialization.data(withJSONObject: [
+                "Code": 1000,
+                "Link": [
+                    "LinkID": "root", "NodeKey": root.armored,
+                    "NodePassphrase": try crypto.encrypt(text: root.passphrase, to: share),
+                ],
             ]),
             "/drive/shares/fixture/links/related": try link("related"),
             "/drive/shares/fixture/links/other": try link("other"),
@@ -555,7 +563,7 @@ struct DriveSDKRelatedFileTransferTests {
             #expect(await bytes.data == Data("abc".utf8))
             return RelatedFileBlockHTTP.policies
         }
-        #expect(try await open() == [true, true, true, true])
+        #expect(try await open() == [true, true, true, true, true], "link, parent link, share, block list and block")
         #expect(try await open() == [true, true], "link and block list; the block comes from disk")
         cache.clearAll()
         #expect(try await open() == [true, true, true], "link, block list and block")
@@ -584,7 +592,9 @@ struct DriveSDKRelatedFileTransferTests {
         try await stream.prefetchEncrypted(uid: uid)
         #expect(cache.contains(revision, block: 1))
         let other = PhotoUID(volumeID: "vol", nodeID: "other")
+        RelatedFileBlockHTTP.reset(routes: routes)
         #expect(try await stream.prepare(uid: other).revision.uid == other)
+        #expect(RelatedFileBlockHTTP.policies.count == 2, "link and block list; the key of the parent is known")
 
         // A photo is no video, which its link already tells, so the viewer asks for nothing else.
         RelatedFileBlockHTTP.reset(routes: routes)
