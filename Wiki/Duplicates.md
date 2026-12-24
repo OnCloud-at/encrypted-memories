@@ -29,7 +29,7 @@ The app picks the copy that stays from facts on the Proton server only: shared, 
 
 Select **Merge** in the group header to merge one group.
 
-To keep another copy, select the circle on that copy. **Keep This Copy** then appears below the group. The app asks you before it moves anything. The other copies move to Recently Deleted.
+To keep another copy, select the circle on that copy. **Keep This Copy** then appears below the group. The app asks you before it moves anything. The other copies move to Recently Deleted. A copy with a detail that the chosen one lacks, also on an attached file, stays in the library.
 
 Tap or click a copy to open it in the viewer. The viewer shows the other copies of the group in a filmstrip. Use **Keep This Copy** to choose the copy that stays, and **Merge** to merge the group.
 
@@ -57,9 +57,9 @@ The app marks the best copy of each group: the copy with every detail of the oth
 
 If another copy has an attached file that the suggested copy lacks, for example the original of an edited photo, the app copies the file to the suggested copy first. This follows your mobile data setting. If the file cannot be copied, every copy of the group stays.
 
-Proton does not add a file to a photo that is already in an album. The app then marks a copy that has the file, even if another copy has more details. If you choose a copy that is in one of your albums and lacks the file, every copy of the group stays.
+Proton does not add a file to a photo that is already in an album. The app then marks a copy that has the file, even if another copy has more details.
 
-You can also choose another copy. Select the circle on the copy, then **Keep This Copy** below the group. The app asks you before it moves anything. The other copies move to Recently Deleted, and their differing details, such as date or place, go with them. Favorites, albums, and attached files still reach the copy that stays. **Merge All** leaves a group in which you chose another copy than the marked one.
+The app picks the copy in this list, so every device keeps the same one. The other copies move to Recently Deleted. Favorites, albums, and attached files still reach the copy that stays.
 
 If the app cannot mark a copy, the group says why. Select **Compare Copies** below the group to look at them. The first copy opens in the viewer, and you can move the copies that you do not need to the Trash.
 

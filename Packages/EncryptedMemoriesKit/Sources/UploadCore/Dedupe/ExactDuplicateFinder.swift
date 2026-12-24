@@ -292,8 +292,8 @@ public enum ExactDuplicateSkipReason: String, Sendable, Equatable {
 public struct ExactDuplicateMergeRequest: Sendable {
     public let group: ExactDuplicateGroup
     public let kept: PhotoUID
-    /// The person chose `kept`. Otherwise the ranking marked it, and the merge keeps it only while the same rule still
-    /// marks it.
+    /// The person chose `kept` among copies with equal metadata. Otherwise the app marked it, and the merge keeps it only
+    /// while the same rule still marks it by the server facts of now.
     public let isKeptChosen: Bool
     /// Which metadata of a duplicate let the merge move it to the trash. Under `.keptCarriesEvery` the group merges
     /// only as a whole: when one copy cannot move, no copy moves.
@@ -307,16 +307,15 @@ public struct ExactDuplicateMergeRequest: Sendable {
         details = .equal
     }
 
-    /// The merge that keeps the suggested copy of a review list, which carries every detail of the others. The person
-    /// confirmed `kept`, so no ranking can swap it for another copy after the checks.
+    /// The merge that keeps the suggested copy of a review list, which carries every detail of the others.
     public init(group: ExactDuplicateGroup, suggestedKept kept: PhotoUID) {
         self.group = group
         self.kept = kept
-        isKeptChosen = true
+        isKeptChosen = false
         details = .keptCarriesEvery
     }
 
-    /// The merge that keeps the copy that the person chose and confirmed, although its details differ. `shown` are the
+    /// The merge that keeps the marked copy after the person confirmed that details of the others leave. `shown` are the
     /// details of every copy that the list showed, and `givenUp` the other ones that it read and that leave.
     public init(
         group: ExactDuplicateGroup, confirmedChoice kept: PhotoUID, shown: [PhotoUID: ExactDuplicateFingerprint],
@@ -324,7 +323,7 @@ public struct ExactDuplicateMergeRequest: Sendable {
     ) {
         self.group = group
         self.kept = kept
-        isKeptChosen = true
+        isKeptChosen = false
         details = .chosen(shown: shown, givenUp: givenUp)
     }
 }
@@ -339,7 +338,7 @@ public enum ExactDuplicateDetailRule: Sendable, Equatable {
     /// the kept photo keeps every copy of its group. The merge writes nothing unless the kept photo still carries every
     /// detail by the fresh metadata.
     case keptCarriesEvery
-    /// The person chose the kept photo and confirmed that the differing details of the other photos and of their
+    /// The person confirmed the marked copy, and that the differing details of the other photos and of their
     /// attached files leave with them. The fresh details of every member must be the ones in `shown`, which the list
     /// showed. A stored field of a photo or a detail of an attached file leaves only when `givenUp` names it, see
     /// `ExactDuplicateKeepFacts`: one that came after the list read the copies keeps the group. Attached files, and the
@@ -644,7 +643,6 @@ public struct ExactDuplicateFinder: Sendable {
                     connectionLost: ConnectionLossWait.isConnectionFailure(error)))
             return
         }
-        let dates = await remote.captureDates(of: members)
         let owners = identities.sources(withRemoteLinkIDs: Set(members.map(\.nodeID)))
         var failed = 0
         for pageStart in stride(from: 0, to: groups.count, by: Self.rankingPageSize) {
@@ -691,7 +689,7 @@ public struct ExactDuplicateFinder: Sendable {
                 for member in group.members {
                     memberFacts[member] = Self.keepFacts(
                         of: member, node: read[member], ownVolumeID: context.volumeID, favorites: context.favorites,
-                        knownDate: dates[member], isNamedByManifest: !(owners?[member.nodeID] ?? []).isEmpty,
+                        isNamedByManifest: !(owners?[member.nodeID] ?? []).isEmpty,
                         fileLoss: fileLosses[group.id]?.loss(keeping: member, of: Set(group.members)),
                         givenUp: Self.givenUp(keeping: member, nodes: read, files: fileLosses[group.id]))
                 }
@@ -996,10 +994,7 @@ public struct ExactDuplicateFinder: Sendable {
         let choices =
             [detailed.filter(covers), receiving.contains(first) ? [first] : receiving, able.filter(covers)]
             .first { !$0.isEmpty } ?? []
-        // By server facts only: a date that this device knows must not decide.
-        var serverFacts = facts
-        for member in choices { serverFacts[member]?.captureDate = nodes[member]?.fingerprint.captureTime }
-        return keepOrder(choices, facts: serverFacts).first ?? first
+        return keepOrder(choices, facts: facts).first ?? first
     }
 
     /// The details of the attached files of `compounds`, one node read for all. With `readsAlone`, a failed read makes
@@ -1024,17 +1019,17 @@ public struct ExactDuplicateFinder: Sendable {
         return details
     }
 
-    /// The facts that rank `member`, from its node read and the favorites. The capture time of the node counts, so
-    /// every device reads the same date; `knownDate`, the date that this device knows, serves only a node without one.
+    /// The facts that rank `member`, from its node read and the favorites. Only the capture time of the node counts: a
+    /// date that this device knows must not decide.
     static func keepFacts(
         of member: PhotoUID, node: ExactDuplicateNodeFacts?, ownVolumeID: String, favorites: Set<PhotoUID>,
-        knownDate: Date?, isNamedByManifest: Bool = false, fileLoss: ExactDuplicateFileLoss? = .init(),
+        isNamedByManifest: Bool = false, fileLoss: ExactDuplicateFileLoss? = .init(),
         givenUp: Set<Data> = []
     ) -> ExactDuplicateKeepFacts {
         ExactDuplicateKeepFacts(
             isInOwnAlbum: (node?.albums ?? []).contains { $0.volumeID == ownVolumeID },
             isFavorite: favorites.contains(member), isNamedByManifest: isNamedByManifest,
-            captureDate: node?.fingerprint.captureTime ?? knownDate, isShared: node?.isShared == true,
+            captureDate: node?.fingerprint.captureTime, isShared: node?.isShared == true,
             isInSharedAlbum: (node?.albums ?? []).contains { $0.volumeID != ownVolumeID },
             fileLoss: fileLoss, givenUp: givenUp)
     }
@@ -1411,11 +1406,13 @@ public struct ExactDuplicateFinder: Sendable {
         }
         if details.mergesOnlyAsWhole {
             for member in active where member != kept {
-                guard let source = facts[member], source.hasUnreadableDetails else { continue }
-                plan.keptDuplicates[member] = Self.detailsKeepReason(
-                    source, keeping: keptFacts, rule: details, volumeID: volumeID)
+                guard let source = facts[member],
+                    let reason = Self.detailsKeepReason(
+                        source, keeping: keptFacts, rule: details, volumeID: volumeID), reason != .differentDetails
+                else { continue }
+                plan.keptDuplicates[member] = reason
             }
-            // Report the unreadable copy and keep the whole group. There is no stored proof for the suggestion.
+            // Report the shared or unreadable copy and keep the whole group.
             if !plan.keptDuplicates.isEmpty {
                 for member in active where member != kept && plan.keptDuplicates[member] == nil {
                     plan.keptDuplicates[member] = .keptWithItsGroup
@@ -1425,8 +1422,8 @@ public struct ExactDuplicateFinder: Sendable {
         }
         guard details.suggests(kept, among: active, facts: facts) else { return .skipped(.groupChanged) }
         if let shown = group.fingerprint, shown != keptFingerprint { return .skipped(.keptDetailsChanged) }
-        // Every device ranks the same server facts, so every device that keeps the preselection keeps the same copy.
-        // When another copy ranks first now, the screen reads the group again.
+        var hasUnreadableCopy = false
+        // Every device ranks the same server facts, so every device that keeps the marked copy keeps the same one.
         if let listed = rankingFavorites {
             // The favorites of a run can predate a favorite that another device set or removed since. The compound
             // reads are fresh, so their favorite tags rank. Only a member without a compound ranks by the listing.
@@ -1440,25 +1437,35 @@ public struct ExactDuplicateFinder: Sendable {
                     guard let compound = fresh[member] ?? nil else { return listed.contains(member) }
                     return compound.tags.contains(PhotoTag.favorites.rawValue)
                 })
-            // The node states the capture time of a photo. Only a node without one needs the date that this device
-            // knows.
-            let undated = active.filter { facts[$0]?.fingerprint.captureTime == nil }
-            let dates = undated.isEmpty ? [:] : await remote.captureDates(of: undated)
+            let files = try await fileLosses(of: active, facts: facts, volumeID: volumeID, readsAlone: false) {
+                fresh[$0] ?? nil
+            }
             let ranking = Dictionary(
                 uniqueKeysWithValues: active.map {
                     (
                         $0,
                         Self.keepFacts(
-                            of: $0, node: facts[$0], ownVolumeID: volumeID, favorites: favorites, knownDate: dates[$0])
+                            of: $0, node: facts[$0], ownVolumeID: volumeID, favorites: favorites,
+                            fileLoss: files.loss(keeping: $0, of: Set(active)))
                     )
                 })
-            let files = try await fileLosses(of: active, facts: facts, volumeID: volumeID, readsAlone: false) {
-                fresh[$0] ?? nil
+            let isMarked: Bool
+            if details == .equal || active.allSatisfy({ facts[$0]?.fingerprint == keptFingerprint }) {
+                isMarked =
+                    Self.preselected(among: active, nodes: facts, facts: ranking, files: files, volumeID: volumeID)
+                    == kept
+                // With unknown files, another device can mark another copy.
+                hasUnreadableCopy = ranking.values.contains { $0.fileLoss == nil }
+            } else if case .keep(kept, _)? = ExactDuplicateKeepSuggestion.decide(
+                in: active, fingerprintOf: { facts[$0]?.fingerprint },
+                storedDetailsOf: { facts[$0]?.storedDetails }, factsOf: { ranking[$0] })
+            {
+                isMarked = true
+            } else {
+                isMarked = false
             }
             // Another copy than the screen marked: nothing moves, and the screen reads the group again.
-            guard
-                Self.preselected(among: active, nodes: facts, facts: ranking, files: files, volumeID: volumeID) == kept
-            else { return .skipped(.preselectionChanged) }
+            guard isMarked else { return .skipped(.preselectionChanged) }
         }
         if keptCompound.tags.contains(PhotoTag.favorites.rawValue) { plan.taggedFavorites.append(kept) }
         guard Self.agreesWithRelatedNames(visibility[kept.nodeID], compound: keptCompound) else {
@@ -1473,7 +1480,6 @@ public struct ExactDuplicateFinder: Sendable {
         // The group's link states are read at the first unreadable member. A complete answer stands for the later
         // unreadable members; an answer that omits a member does not, so the next one reads again.
         var checkedLinkStates = false
-        var unreadableCompound = false
         for member in active where member != kept {
             try Task.checkCancellation()
             guard let source = facts[member] else {
@@ -1503,7 +1509,7 @@ public struct ExactDuplicateFinder: Sendable {
             guard let compound = read, compound.main.contentHash == group.contentHash,
                 Self.agreesWithRelatedNames(visibility[member.nodeID], compound: compound)
             else {
-                unreadableCompound = true
+                hasUnreadableCopy = true
                 plan.keptDuplicates[member] = reason == .shared ? .shared : .unreadable
                 continue
             }
@@ -1542,7 +1548,7 @@ public struct ExactDuplicateFinder: Sendable {
             if compound.tags.contains(PhotoTag.favorites.rawValue) { plan.taggedFavorites.append(member) }
         }
         // A copy that stays keeps a group that merges only as a whole, so no file is copied for it.
-        if unreadableCompound || active.contains(where: { facts[$0]?.hasUnreadableDetails != false })
+        if hasUnreadableCopy || active.contains(where: { facts[$0]?.hasUnreadableDetails != false })
             || (details.mergesOnlyAsWhole && !plan.keptDuplicates.isEmpty)
         {
             for member in active where member != kept && plan.keptDuplicates[member] == nil {

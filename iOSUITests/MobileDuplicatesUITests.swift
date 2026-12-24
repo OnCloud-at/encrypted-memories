@@ -406,12 +406,6 @@ final class MobileDuplicatesUITests: XCTestCase {
         let keep = app.buttons["duplicates.differing.keepSuggested.0"]
         XCTAssertTrue(keep.waitForHostedExistence())
         let all = app.buttons["duplicates.differing.keepSuggestedAll"]
-        app.tapOnScreen(app.buttons["duplicates.differing.choose.0.0"])
-        waitUntil(all, "isEnabled == false", "Merge All leaves a group in which the person chose another copy")
-        XCTAssertFalse(suggested.isSelected)
-        keepScreenshot("duplicates-ios-differing-choice")
-        app.tapOnScreen(app.buttons["duplicates.differing.choose.0.1"])
-        waitUntil(all, "isEnabled == true", "the suggested copy is chosen again")
 
         app.tapOnScreen(keep)
         let cancel = app.alerts.buttons["duplicates.differing.keepSuggested.cancel"].firstMatch
