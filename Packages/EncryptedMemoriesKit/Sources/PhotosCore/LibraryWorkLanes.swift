@@ -71,7 +71,7 @@ extension LibraryResourcePolicy {
             return isInUse(snapshot) || snapshot.isLowPowerMode || snapshot.thermalLevel == .critical ? 0 : base
 
         case .searchSuggestions:
-            return snapshot.executionOpportunity == .foregroundActive && !snapshot.isLowPowerMode
+            return snapshot.executionOpportunity < .backgroundPermitted && !snapshot.isLowPowerMode
                 && snapshot.thermalLevel < .serious && snapshot.memoryPressure == .normal
                 && snapshot.memoryHeadroom < .constrained && !snapshot.hasActiveUserInteraction
                 && !isInUse(snapshot) ? base : 0
