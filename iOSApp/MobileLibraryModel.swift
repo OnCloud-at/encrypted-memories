@@ -1491,13 +1491,11 @@ final class MobileLibraryModel {
     /// Smart Search keeps its execution time in the foreground. In the background, the short grace lets the running index
     /// step end; then only a background window continues the index.
     func setSmartSearchForeground(_ isForeground: Bool) {
-        if !isForeground { smartSearchGrace.begin() }
-        let transition = smartSearchSession.setForeground(isForeground)
-        guard !isForeground else { return smartSearchGrace.end() }
-        Task {
-            await transition?.value
-            smartSearchGrace.end()
+        guard !isForeground else {
+            smartSearchSession.setForeground(true)
+            return smartSearchGrace.end()
         }
+        smartSearchGrace.hold { [smartSearchSession] in await smartSearchSession.setForeground(false)?.value }
     }
 
     private func configureSourceAnalysis(client: ProtonClientFacade, feed: UIKitThumbnailFeed) {

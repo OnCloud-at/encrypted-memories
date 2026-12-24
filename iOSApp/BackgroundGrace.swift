@@ -34,6 +34,16 @@ final class BackgroundGrace {
         }
     }
 
+    /// Holds the app until `work` returned.
+    func hold(until work: @escaping @MainActor () async -> Void) {
+        begin()
+        let held = generation
+        Task {
+            await work()
+            if generation == held { end() }
+        }
+    }
+
     func end() {
         generation = nil
         guard identifier != .invalid else { return }

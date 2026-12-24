@@ -35,6 +35,7 @@ final class MobileAccountRuntime {
     private var uploadSignals = UploadRefreshSignalTracker(
         backupRevision: nil, manualRevision: nil, passIsRunning: false)
     private var wasSigningOut = false
+    private let transferGrace = BackgroundGrace(name: "User transfer")
     private let connectedScenes: @MainActor () -> Set<UIScene>
     /// The On This Day widget folder of this device; nil in an isolated runtime, which never touches the App Group.
     private let widgetExporter: OnThisDayWidgetExporter?
@@ -147,10 +148,12 @@ final class MobileAccountRuntime {
             wasInBackground = true
             PhotoBackupBackgroundCoordinator.shared.applicationDidEnterBackground()
             BackgroundWorkScheduler.shared.requestWindows()
+            holdRunningTransfers()
             DuplicatesMergeBackgroundGrace.shared.applicationDidEnterBackground(model: libraryModel.duplicates)
         case .foregroundActive:
             PhotoBackupBackgroundCoordinator.shared.applicationDidBecomeActive()
             DuplicatesMergeBackgroundGrace.shared.applicationDidBecomeActive(model: libraryModel.duplicates)
+            transferGrace.end()
             widgetExporter?.sceneDidBecomeActive()
             // Foregrounding reopens the background-indexing gate promptly.
             libraryModel.smartSearch?.noteConditionsChanged()
@@ -160,11 +163,18 @@ final class MobileAccountRuntime {
                 }
             }
         case .foregroundInactive:
-            break
+            holdRunningTransfers()
         }
         let isActive = opportunity == .foregroundActive
         libraryModel.setApplicationActive(isActive, returnsFromBackground: wasInBackground)
         if isActive { wasInBackground = false }
+    }
+
+    /// An upload or export that the person started gets the short grace of iOS to finish. iOS can refuse a late request,
+    /// so the grace begins when the app leaves the foreground.
+    private func holdRunningTransfers() {
+        guard LibraryRuntimeState.shared.snapshot().activeUserTransferCount > 0 else { return }
+        transferGrace.hold { await LibraryRuntimeState.shared.userTransfersEnded() }
     }
 
     /// The scene observers that `start()` installed, so a test can tell that a second start installs none.

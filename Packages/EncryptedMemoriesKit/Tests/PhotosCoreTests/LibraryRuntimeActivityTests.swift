@@ -29,6 +29,23 @@ private final class Counter: @unchecked Sendable {
         #expect(state.snapshot().activeUserTransferCount == 0)
     }
 
+    @Test func aSelectionOfUploadsEndsOnlyAfterItsLastFile() async {
+        let state = LibraryRuntimeState()
+        let first = state.beginActivity(.userTransfer)
+        let pauses = Counter()
+        async let ended: Void = state.userTransfersEnded {
+            pauses.increment()
+            guard pauses.value == 1 else { return }
+            // The next file starts during the first pause and ends after it.
+            let second = state.beginActivity(.userTransfer)
+            Task { second.end() }
+        }
+        first.end()
+        await ended
+        #expect(pauses.value == 2)
+        #expect(state.snapshot().activeUserTransferCount == 0)
+    }
+
     @Test func oldAccountActivityCannotEndNewAccountDemand() {
         let state = LibraryRuntimeState()
         let old = state.beginActivity(.videoPlayback)

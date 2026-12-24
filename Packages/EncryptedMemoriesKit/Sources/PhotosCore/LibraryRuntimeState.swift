@@ -305,6 +305,17 @@ public final class LibraryRuntimeState: @unchecked Sendable {
             })
     }
 
+    /// Returns when the person's transfers ended. Between two files of one selection no transfer runs for a moment, so
+    /// the end counts only when none runs after `pause` either.
+    public func userTransfersEnded(
+        pause: @Sendable () async -> Void = { try? await Task.sleep(for: .seconds(1)) }
+    ) async {
+        for await current in updates() where current.activeUserTransferCount == 0 {
+            await pause()
+            if snapshot().activeUserTransferCount == 0 { return }
+        }
+    }
+
     private func endActivity(_ id: UUID) {
         let wasUpload = lock.withLock { () -> Bool in
             guard activities[id] == .upload else { return false }
