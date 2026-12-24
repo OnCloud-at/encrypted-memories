@@ -14,14 +14,7 @@ import UploadCore
 /// - `continued.end` is logged before the OS hears the result, so a missing line after `window.expirationReceived` shows
 ///   that the system ended the app.
 @MainActor
-public final class PhotoLibraryContinuedBackupSession {
-    /// What the system card shows.
-    public struct Card: Sendable, Equatable {
-        public let progress: BackupExecutionProgress
-        public let title: String
-        public let subtitle: String
-    }
-
+public final class PhotoLibraryContinuedBackupSession: ContinuedTaskSession {
     /// The longest wait for the carried pass to settle after an expiry. Measured stops took up to 5.6 s (#1108).
     public static let settlementWaitAfterExpiry: Duration = .seconds(5)
     public static let progressInterval: Duration = .seconds(1)
@@ -30,7 +23,7 @@ public final class PhotoLibraryContinuedBackupSession {
     private let controller: PhotoLibraryBackupController
     private let attempt: PhotoLibraryBackupWindowAttempt
     private let completion: BackgroundWindowCompletion
-    private let report: @MainActor (Card) -> Void
+    private let report: @MainActor (ContinuedTaskCard) -> Void
     private let log: BackgroundWorkLog
     private let settlementWait: Duration
     private let progressInterval: Duration
@@ -49,7 +42,7 @@ public final class PhotoLibraryContinuedBackupSession {
         log: BackgroundWorkLog = .system,
         settlementWait: Duration = PhotoLibraryContinuedBackupSession.settlementWaitAfterExpiry,
         progressInterval: Duration = PhotoLibraryContinuedBackupSession.progressInterval,
-        report: @escaping @MainActor (Card) -> Void
+        report: @escaping @MainActor (ContinuedTaskCard) -> Void
     ) {
         self.controller = controller
         self.completion = completion
@@ -85,7 +78,7 @@ public final class PhotoLibraryContinuedBackupSession {
                 completedUnitCount: PhotoLibraryContinuedBackupGoal.scale,
                 totalUnitCount: PhotoLibraryContinuedBackupGoal.scale) : progress.units
         report(
-            Card(
+            ContinuedTaskCard(
                 progress: units,
                 title: PhotoLibraryContinuedBackupCard.finalTitle(after: end, settled: settled),
                 subtitle: PhotoLibraryContinuedBackupCard.subtitle(for: settled, goal: goal)))
@@ -143,7 +136,7 @@ public final class PhotoLibraryContinuedBackupSession {
             let status = controller.status
             let progress = goal.update(status: status, catalog: controller.lastCatalogProgress)
             report(
-                Card(
+                ContinuedTaskCard(
                     progress: progress.units, title: PhotoLibraryContinuedBackupCard.title,
                     subtitle: PhotoLibraryContinuedBackupCard.subtitle(for: status, goal: goal)))
             if lastLog.map({ ContinuousClock.now - $0 >= Self.progressLogInterval }) ?? true {

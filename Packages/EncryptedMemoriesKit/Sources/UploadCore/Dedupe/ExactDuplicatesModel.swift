@@ -597,7 +597,7 @@ public final class ExactDuplicatesModel {
 
     /// What the last confirmation of keep suggestions left undone.
     private(set) var keepResult: ExactDuplicateMergeResult?
-    private var isConfirmingKeepSuggestions = false
+    private(set) var isConfirmingKeepSuggestions = false
     /// The copies that the last merge run moved to Recently Deleted.
     private var mergedCopies = 0
 
@@ -683,8 +683,19 @@ public final class ExactDuplicatesModel {
     private var mergeAllFraction = 0.0
     private var mergeAllBytes: (copied: Int64, total: Int64)?
     /// Merge All runs, from its ranking to its last batch.
-    public private(set) var isMergingAll = false
-    /// The person stopped Merge All. Owned copies stop; the rest of the running batch finishes first.
+    public private(set) var isMergingAll = false {
+        didSet {
+            if isMergingAll, !oldValue { mergeAllReachedItsEnd = false }
+        }
+    }
+    /// The person started a merge of more than one group. A platform that suspends apps asks here to go on in the
+    /// background.
+    @ObservationIgnored public var mergeAllStarted: (@MainActor () -> Void)?
+    /// A continued processing task carries Merge All, so the background does not pause it.
+    @ObservationIgnored public internal(set) var continuesInBackground = false
+    /// The last Merge All reached its last group.
+    @ObservationIgnored private(set) var mergeAllReachedItsEnd = false
+    /// The person stopped Merge All. Owned copies stop; the running group finishes first.
     public private(set) var isStoppingMergeAll = false
     /// Account retirement permanently prevents a queued action from starting another merge.
     private var isRetired = false
@@ -692,7 +703,7 @@ public final class ExactDuplicatesModel {
     /// the screen ranking shows the checked groups of the whole list.
     private var isRankingForMerge = false
     /// Merge All starts no further batch until `resumeMerging()`, for example while the app is in the background.
-    @ObservationIgnored private var isMergePaused = false
+    @ObservationIgnored private(set) var isMergePaused = false
     /// Merge All waits here while it is paused.
     @ObservationIgnored private var mergeResumers: [UUID: CheckedContinuation<Void, Never>] = [:]
     /// The exact run owns only its related-file copy tasks, including during single-group retirement.
@@ -1329,6 +1340,7 @@ public final class ExactDuplicatesModel {
         guard !requests.isEmpty else { return finish(ReviewKeepOutcome(tally: tally)) }
         isMerging = true
         isMergingAll = true
+        if requests.count > 1 { mergeAllStarted?() }
         var moved: [PhotoUID] = []
         var unsettled: [KeepSuggestion] = []
         var staleGroups: [ExactDuplicateGroup] = []
@@ -2467,8 +2479,9 @@ public final class ExactDuplicatesModel {
     }
 
     /// Merges every group shown, batch by batch, with progress. The screen shows the outcome of each batch before the
-    /// next one starts. Stop cancels owned copies and lets the rest of the batch finish. The run also ends after a batch in which no
-    /// group merged, for example without a connection. A run does not survive the app: it never resumes after a quit.
+    /// next one starts. Stop cancels owned copies and lets the running group finish. The run also ends after a batch in
+    /// which no group merged, for example without a connection. A run does not survive the app: it never resumes after a
+    /// quit.
     public func mergeAll() async {
         guard canMergeAll else { return }
         await merge(groups.filter(\.joinsMergeAll), all: true)
@@ -2488,7 +2501,7 @@ public final class ExactDuplicatesModel {
         stopMergeAll()
     }
 
-    /// Stops owned copies and ranking. Other work in the active batch finishes; no further batch starts.
+    /// Stops owned copies and ranking. The running group finishes; no further group starts.
     public func stopMergeAll() {
         guard canStopMergeAll else { return }
         mergeRun?.stopCopies()
@@ -2499,9 +2512,9 @@ public final class ExactDuplicatesModel {
     }
 
     /// Merge All starts no further batch until `resumeMerging()`, and its ranking stops until then. The pause applies at
-    /// once, so a `resumeMerging()` that follows always wins.
+    /// once, so a `resumeMerging()` that follows always wins. A Merge All that a continued processing task carries goes on.
     public func pauseMerging() {
-        guard isMergingAll else { return }
+        guard isMergingAll, !continuesInBackground else { return }
         isMergePaused = true
         if isMergeBatchRunning { batchOverlappedPause = true }
         if let mergeRanking {
@@ -2562,6 +2575,7 @@ public final class ExactDuplicatesModel {
     ) async {
         isMerging = true
         isMergingAll = all
+        if all, requested.count > 1 { mergeAllStarted?() }
         dismissMergeResult()
         retryMergeGroupIDs = []
         nonRetryableMergeGroupIDs = []
@@ -2806,7 +2820,7 @@ public final class ExactDuplicatesModel {
             if all, batchOverlappedPause {
                 results = await retryInterruptedGroups(of: Array(requests[batch]), results: results, in: run)
             }
-            // A lost connection leaves the requests after the failed one without a result.
+            // A lost connection or a stop leaves the requests after the last one that ran without a result.
             let range = handled..<(handled + results.count)
             handled = range.upperBound
             await handle(range, results)
@@ -2820,6 +2834,7 @@ public final class ExactDuplicatesModel {
                 return MergeRunEnd(handled: handled, stopped: true, endedWithoutMerge: true)
             }
         }
+        if all, handled > 0 { mergeAllReachedItsEnd = true }
         return MergeRunEnd(handled: handled, stopped: false, endedWithoutMerge: false)
     }
 

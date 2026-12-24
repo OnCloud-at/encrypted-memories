@@ -50,13 +50,15 @@ Select **Merge All**. An alert asks you to confirm. If every group was checked, 
 
 The app merges one group after the other. A bar at the bottom of the list shows **Merging Duplicates** and the running group, for example **Group 3 of 40**. While a file is copied, the bar also shows its size, for example **20 MB of 50 MB**. The bar stays in place when you scroll.
 
-Select **Stop** to stop after the groups that are already in work. Until then, the bar shows **Stopping…**. The groups that were not merged stay in the list. Start Merge All again to merge them.
+Select **Stop** to stop after the group that is already in work. Until then, the bar shows **Stopping…**. The groups that were not merged stay in the list. Start Merge All again to merge them.
 
 When the merge ends, the bar shows the number of merged copies, for example **12 copies merged**, and what could not be merged. If a merge failed for a temporary reason, the bar offers **Try Again**. Close the bar when you have read it.
 
 If the connection is interrupted for a short time, for example when you change from Wi-Fi to Ethernet, the merge waits and continues. After about 20 seconds without a connection it stops and shows **Connection interrupted.** The other groups stay as they are.
 
-On iPhone and iPad, Merge All pauses when the app goes to the background and continues when you return to the app. It does not continue after the app is quit.
+On iPhone and iPad, Merge All continues when you leave the app or the screen locks. The system shows its progress, and you can stop it there. If the device is hot or short of memory, the merge waits until the device recovers or you return to the app. If the system does not allow the background work, for example because Background App Refresh is off, or if you merge a single group, the merge pauses in the background and continues when you return.
+
+If the system ends the background work while the app is not open, Merge All stops. Start it again to merge the other groups. It does not continue after the app is quit.
 
 ## Same photo, different details
 

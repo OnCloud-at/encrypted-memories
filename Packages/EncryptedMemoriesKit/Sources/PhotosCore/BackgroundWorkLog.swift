@@ -12,6 +12,7 @@ public struct BackgroundWorkLog: Sendable {
     public enum Category: String, Sendable {
         case photoBackup = "PhotoBackupBackground"
         case smartSearch = "SmartSearchBackground"
+        case duplicates = "DuplicatesBackground"
         case launch = "BackgroundLaunch"
     }
 
@@ -104,7 +105,11 @@ public struct BackgroundWorkLog: Sendable {
 extension BackgroundWorkLog {
     /// The category of a window's lines.
     public static func category(for kind: BackgroundWindowKind) -> Category {
-        kind == .smartSearch ? .smartSearch : .photoBackup
+        switch kind {
+        case .smartSearch: .smartSearch
+        case .duplicatesMerge: .duplicates
+        case .photoBackup, .libraryRefresh, .continuedBackup: .photoBackup
+        }
     }
 
     /// How a window's wait for its account ended, and how long it took.

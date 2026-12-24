@@ -1648,6 +1648,89 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertFalse(unranked.isMerging)
     }
 
+    // MARK: - A continued processing task
+
+    private func continuedMerge(
+        of model: ExactDuplicatesModel, isAppOpen: Bool = false
+    ) -> (session: ExactDuplicatesContinuedMerge, reported: ContinuedMergeReports) {
+        let reported = ContinuedMergeReports()
+        let completion = BackgroundWindowCompletion(
+            kind: .duplicatesMerge, ledger: BackgroundWindowLedger(fileURL: nil, isPurgePending: { false })
+        ) { reported.results.append($0) }
+        let session = ExactDuplicatesContinuedMerge(
+            model: model, completion: completion, isAppOpen: { isAppOpen }, settlementWait: {},
+            report: { reported.cards.append($0) })
+        return (session, reported)
+    }
+
+    /// Merge All with 60 groups, whose first batch waits at the merge gate, and the session of its task.
+    private func mergeAllWithATask(
+        isAppOpen: Bool
+    ) async throws -> (
+        model: ExactDuplicatesModel, finder: FakeDuplicateFinder, session: ExactDuplicatesContinuedMerge,
+        run: Task<Void, Never>, merge: Task<Void, Never>, reported: ContinuedMergeReports
+    ) {
+        let (model, finder, _) = await loadedModel(groups: 60)
+        let (session, reported) = continuedMerge(of: model, isAppOpen: isAppOpen)
+        var run: Task<Void, Never>?
+        model.mergeAllStarted = { run = Task { await session.run() } }
+        finder.mergeGate.close()
+        let merge = Task { await model.mergeAll() }
+        await finder.mergeGate.waitForArrival()
+        return (model, finder, session, try XCTUnwrap(run), merge, reported)
+    }
+
+    func testATaskCarriesMergeAllThroughTheBackgroundToItsEnd() async throws {
+        let started = try await mergeAllWithATask(isAppOpen: false)
+        started.model.pauseMerging()
+        XCTAssertFalse(started.model.isMergePaused, "the background pauses nothing")
+        started.model.resumeMerging()
+        started.finder.mergeGate.open()
+        await started.run.value
+        await started.merge.value
+
+        XCTAssertEqual(started.finder.batches.count, 3)
+        XCTAssertEqual(started.reported.results, [true])
+        XCTAssertEqual(started.reported.cards.last?.title, L10n.string("duplicates.merged_count \(60)"))
+        XCTAssertEqual(started.reported.cards.last?.progress.completedUnitCount, 100)
+        XCTAssertFalse(started.model.continuesInBackground)
+    }
+
+    func testTheTaskOfAKeepConfirmationEndsWithItsResultAndOneGroupNeedsNone() async throws {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
+        finder.fingerprints = [b1: ExactDuplicateFingerprint(), b2: described]
+        let model = makeSuggestionModel(finder)
+        await model.load(checkAllGroups: true)
+        let suggestions = model.keepSuggestions(in: .differing, item: libraryItem())
+        finder.mergeErrors["B"] = URLError(.timedOut)
+        finder.activeAfterFailedMerge = [b1]
+        let (session, reported) = continuedMerge(of: model)
+        var runs: [Task<Void, Never>] = []
+        model.mergeAllStarted = { runs.append(Task { await session.run() }) }
+
+        _ = await model.confirm(suggestions, in: .differing, item: libraryItem())
+        await runs.first?.value
+
+        XCTAssertEqual(reported.cards.last?.title, L10n.string("duplicates.merged_count \(2)"))
+        XCTAssertEqual(reported.cards.last?.subtitle, model.mergeResult?.message, "the card names the failed group")
+
+        _ = await model.confirm([suggestions[1]], in: .differing, item: libraryItem())
+        XCTAssertEqual(runs.count, 1, "one group merges without a task")
+    }
+
+    func testTheEndOfTheTaskStopsMergeAllOnlyWhileTheAppIsNotOpen() async throws {
+        for isAppOpen in [false, true] {
+            let started = try await mergeAllWithATask(isAppOpen: isAppOpen)
+            started.session.expire()
+            await started.run.value
+            XCTAssertEqual(started.reported.results, [false], "the system hears the end before the group finished")
+            started.finder.mergeGate.open()
+            await started.merge.value
+            XCTAssertEqual(
+                started.model.notice, isAppOpen ? nil : .stopped(merged: 25, total: 60), "app open: \(isAppOpen)")
+        }
+    }
+
     // MARK: - A request that the suspension of the app ended
 
     /// Merge All with 60 groups. The app goes to the background while the first batch runs; the batch ends with
@@ -3611,6 +3694,11 @@ private final class PageSteps {
 }
 
 /// Answers from memory. Without a configured outcome, a merge trashes every member except the kept one.
+@MainActor private final class ContinuedMergeReports {
+    var cards: [ContinuedTaskCard] = []
+    var results: [Bool] = []
+}
+
 private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Sendable {
     func confirmNoPendingMerges() async -> Bool { true }
     func excludingMerges(_ body: () async throws -> Void) async throws { try await body() }

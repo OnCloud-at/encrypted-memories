@@ -1149,7 +1149,8 @@ public struct ExactDuplicateFinder: Sendable {
     /// A merge waits while Recently Deleted is emptied (`excludingMerges(_:)`), and the emptying waits for a running
     /// merge.
     ///
-    /// A lost connection ends the merge: the answer then has no results for the requests after the failed one.
+    /// A lost connection or a stop of `run` ends the merge: the answer then has no results for the requests after the last
+    /// one that ran. In the background, each group waits while the device is hot or short of memory.
     public func merge(
         _ requests: [ExactDuplicateMergeRequest], in run: ExactDuplicateMergeRun
     ) async -> [Result<ExactDuplicateMergeOutcome, any Error>] {
@@ -1158,6 +1159,11 @@ public struct ExactDuplicateFinder: Sendable {
                 // One group after the other, so each one is finished, and counted, before the next one starts.
                 var results: [Result<ExactDuplicateMergeOutcome, any Error>] = []
                 for request in requests {
+                    for await state in runtimeState.updates()
+                    where state.executionOpportunity < .backgroundPermitted
+                        || state.thermalLevel < .serious && state.memoryPressure == .normal
+                    { break }
+                    if run.copiesStopped { break }
                     results += await mergeInTurn([request], in: run)
                     run.finishGroup()
                     // Every later group would fail the same way, so it is not tried.

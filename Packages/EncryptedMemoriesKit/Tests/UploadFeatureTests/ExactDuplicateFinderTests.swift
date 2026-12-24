@@ -859,6 +859,40 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertFalse(model.isMerging)
     }
 
+    func testInTheBackgroundTheNextGroupWaitsWhileTheDeviceIsHotAndAStoppedRunStartsNone() async throws {
+        let groups = (0..<4).map { index in (0..<2).map { _ in server.seedLink(digest: digest("group \(index)")) } }
+        indexServer()
+        let scanned = try await finder.duplicateGroups().groups
+        let request = { (copies: [PhotoUID]) in
+            ExactDuplicateMergeRequest(
+                group: try XCTUnwrap(scanned.first { $0.members.contains(copies[0]) }), kept: copies[0],
+                isKeptChosen: true)
+        }
+        let device = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+        let remote = CopyingDuplicateRemote(base: server)
+        copyRemotes.append((remote, 0, 0))
+        var real = finder(remote: remote)
+        real.runtimeState = device
+        let run = ExactDuplicateMergeRun(members: groups.flatMap { $0 })
+        remote.beforeTrash = { [unowned remote] in
+            if remote.trashes.count == 1 { device.update { $0.thermalLevel = .serious } } else { run.stopCopies() }
+        }
+        let (finished, reports) = AsyncStream.makeStream(of: Int.self)
+        run.beginBatch { reports.yield($0.groups) }
+        let requests = try groups.prefix(3).map(request)
+        let merge = Task { [real] in await real.merge(requests, in: run) }
+        for await count in finished where count == 1 { break }
+
+        // Another merge takes as long as the next group would need.
+        _ = try await finder.merge([request(groups[3])]).first?.get()
+        XCTAssertEqual(remote.trashes, [[groups[0][1]]], "the next group waits on a hot device")
+        device.update { $0.thermalLevel = .nominal }
+
+        let results = await merge.value
+        XCTAssertEqual(remote.trashes, [[groups[0][1]], [groups[1][1]]], "the group after the stop does not start")
+        XCTAssertEqual(results.count, 2, "a group that did not run has no result")
+    }
+
     @MainActor
     func testStoppingMergeAllDuringDownloadOrLateUploadJoinsCleanupBeforeWorkEnds() async throws {
         for lateUID in [false, true] {

@@ -14,18 +14,6 @@ public struct BackupPhotoDisplayProgress: Sendable, Equatable {
     }
 }
 
-/// Progress in units for an OS progress surface, such as the system card of the continued backup task and the catalog
-/// scan. It is never shown as a backed-up count.
-public struct BackupExecutionProgress: Sendable, Equatable {
-    public let completedUnitCount: Int64
-    public let totalUnitCount: Int64
-
-    public init(completedUnitCount: Int64, totalUnitCount: Int64) {
-        self.totalUnitCount = max(0, totalUnitCount)
-        self.completedUnitCount = min(max(0, completedUnitCount), self.totalUnitCount)
-    }
-}
-
 /// Typed failure of an OS execution opportunity. Core owns the semantic categories and wording contract;
 /// platform adapters map their native scheduler errors into these cases.
 public enum BackupExecutionOpportunityIssue: String, Sendable, Equatable {

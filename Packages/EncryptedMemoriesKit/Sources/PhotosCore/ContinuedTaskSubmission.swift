@@ -1,13 +1,14 @@
 import Foundation
-import PhotosCore
 
-/// The one submit point of the continued backup task (#1108). Only the person's "Continue" in the continued-backup
-/// prompt calls it, and it submits only from the foreground, while the backup owes work and no task of this app runs.
+/// The one submit point of one kind of continued processing task: the photo backup (#1108) or Merge All (#1991). Only an
+/// action of the person calls it, and it submits only from the foreground, while work is owed and no task of its kind
+/// runs.
 /// The platform adapter supplies the scheduler: `register` registers the launch handler of one identifier; `blocking`
 /// sends its request at once (before iOS 27), and `offMainThread` gives the iOS 27 call, which must not run on the main
 /// thread. Both go through one `BackgroundTaskRequestSubmitter`.
 @MainActor
-public final class PhotoLibraryContinuedBackupSubmission {
+public final class ContinuedTaskSubmission {
+    private let kind: BackgroundWindowKind
     private let isSceneActive: @MainActor () -> Bool
     private let makeIdentifier: @MainActor () -> String
     private let register: @MainActor (String) -> Bool
@@ -21,6 +22,7 @@ public final class PhotoLibraryContinuedBackupSubmission {
     private var activeIdentifier: String?
 
     public init(
+        kind: BackgroundWindowKind,
         isSceneActive: @escaping @MainActor () -> Bool,
         makeIdentifier: @escaping @MainActor () -> String,
         register: @escaping @MainActor (String) -> Bool,
@@ -28,6 +30,7 @@ public final class PhotoLibraryContinuedBackupSubmission {
         offMainThread: @escaping @MainActor (String) -> (@Sendable () async throws -> Void)?,
         log: BackgroundWorkLog = .system
     ) {
+        self.kind = kind
         self.isSceneActive = isSceneActive
         self.makeIdentifier = makeIdentifier
         self.register = register
@@ -41,22 +44,22 @@ public final class PhotoLibraryContinuedBackupSubmission {
     /// The task with `identifier` is the one this app submitted last and that has not ended.
     public func isCurrent(_ identifier: String) -> Bool { activeIdentifier == identifier }
 
-    /// Submits one request when a scene is active, no task of this app runs and the backup owes work.
+    /// Submits one request when a scene is active, no task of this kind runs and work is owed.
     public func submitIfAllowed(owesWork: Bool) {
         guard isSceneActive(), activeIdentifier == nil, owesWork else { return }
         // A new identifier for each request: the system ends the app at a second registration of one identifier.
         let identifier = makeIdentifier()
         guard register(identifier) else {
-            log.notice(.photoBackup, "continued.registrationFailed")
+            log.notice(BackgroundWorkLog.category(for: kind), "continued.registrationFailed")
             return
         }
         // The launch can come before the scheduler's answer, so the task counts as active from here.
         activeIdentifier = identifier
         submitter.submit(
             blocking: { [blocking] in try blocking(identifier) }, offMainThread: offMainThread(identifier),
-            completion: { [weak self] error in
+            completion: { [weak self, kind] error in
                 self?.log.requestSubmitted(
-                    .continuedBackup, earliestBegin: nil, errorCode: error.map { ($0 as NSError).code })
+                    kind, earliestBegin: nil, errorCode: error.map { ($0 as NSError).code })
                 if error != nil { self?.taskEnded(identifier) }
             })
     }

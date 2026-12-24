@@ -8,6 +8,8 @@ public enum BackgroundWindowKind: String, Codable, Sendable, CaseIterable, Compa
     case libraryRefresh
     /// The continued processing task that a person started with a tap; it carries the photo backup (#1108).
     case continuedBackup
+    /// The continued processing task of Merge All in Duplicates (#1991).
+    case duplicatesMerge
 
     public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 }

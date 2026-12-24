@@ -317,8 +317,9 @@ final class ProjectHygieneTests: XCTestCase {
                 "at.oncloud.encryptedmemories.photo-backup.processing",
                 "at.oncloud.encryptedmemories.smart-search.processing",
                 "at.oncloud.encryptedmemories.photo-backup.refresh",
-                // One continued processing task per tap; each submission adds its own suffix (#1108).
+                // One continued processing task per tap; each submission adds its own suffix (#1108, #1991).
                 "at.oncloud.encryptedmemories.photo-backup.continued.*",
+                "at.oncloud.encryptedmemories.duplicates-merge.continued.*",
             ])
         XCTAssertEqual(
             info["UIBackgroundModes"] as? [String], ["fetch", "processing"], "no keep-alive background mode")
