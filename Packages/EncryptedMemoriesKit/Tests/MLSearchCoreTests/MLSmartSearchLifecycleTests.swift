@@ -888,7 +888,9 @@ import Testing
     private struct OneFaceAnalyzer: FaceAnalyzer {
         let version: FaceAnalysisVersion
         var failing: Set<PhotoUID> = []
+        var duringAnalysis: @Sendable () async -> Void = {}
         func faces(in uid: PhotoUID) async throws -> [DetectedFace]? {
+            await duringAnalysis()
             if failing.contains(uid) { throw URLError(.cannotOpenFile) }
             return [
                 DetectedFace(
@@ -1336,6 +1338,7 @@ import Testing
         catalogRefreshInterval: Duration = .seconds(15 * 60),
         suggestionCacheEnabled: Bool = false,
         freeSpace: FreeSpace? = nil,
+        restBetweenFaceSweeps: Duration = .zero,
         makeFaceAnalyzer: (@Sendable (MLInstalledModel) async throws -> any FaceAnalyzer)? = nil
     ) throws -> Harness {
         let rootDir =
@@ -1365,7 +1368,7 @@ import Testing
             layout: layout, transport: transport, availableCapacity: { _ in freeSpace?.value })
         let faces = makeFaceAnalyzer.map { makeAnalyzer in
             FaceIndex(
-                layout: layout, installer: installer,
+                layout: layout, installer: installer, restBetweenSweeps: restBetweenFaceSweeps,
                 makeStore: {
                     SQLiteFaceStore(
                         url: layout.faceDatabaseURL, accountIdentifier: "fixture", cipher: TestDerivedCipher(key: 1))
@@ -1517,9 +1520,49 @@ import Testing
         // The limit is for the ranked candidates of the picture search. A name finds every photo of its person.
         #expect(Set(try await harness.lifecycle.searchUIDs("anna", limit: 1)).isSuperset(of: [uid("a"), uid("b")]))
 
+        // An incomplete library removes nothing. A complete own one does, also while indexing must rest.
+        harness.governor.set(false)
+        harness.assets.setHydrating([uid("a")])
+        await harness.lifecycle.noteLibraryChanged()
+        // The loop reads a closed gate once in each turn, so the second read follows a full turn with this library.
+        let reads = harness.governor.checkCount
+        #expect(
+            await waitUntil {
+                await harness.lifecycle.noteConditionsChanged()
+                return harness.governor.checkCount >= reads + 2
+            })
+        harness.assets.setSnapshot(.init(uids: [uid("a")], isAuthoritative: false, isAuthoritativeForFaces: true))
+        #expect(try await faces.read { try $0.analyzedPhotos().count } == 2)
+        await harness.lifecycle.noteLibraryChanged()
+        #expect(await waitUntil { (try? await faces.read { try $0.analyzedPhotos() }) == [uid("a")] })
+
         await harness.lifecycle.disableAndPurge()
         #expect(try await faces.read { try $0.persons(minimumFaces: 1) } == nil)
         #expect(!FileManager.default.fileExists(atPath: harness.layout.faceDatabaseURL.path))
+    }
+
+    @Test func libraryChangesDoNotStopARunningFacePass() async throws {
+        final class Host: @unchecked Sendable { weak var lifecycle: MLSmartSearchLifecycle? }
+        let host = Host()
+        let payload = Data("model".utf8)
+        let (search, searchURL) = downloadableEntry(id: "search", payload: payload)
+        let (face, faceURL) = faceEntry(payload: payload)
+        let library = (0..<5).map { uid("photo-\($0)") }
+        let harness = try makeHarness(
+            catalog: .init(entries: [face, search]), payloads: [searchURL: payload, faceURL: payload],
+            assets: library, restBetweenFaceSweeps: .seconds(3600),
+            makeFaceAnalyzer: {
+                OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) {
+                    await host.lifecycle?.noteLibraryChanged()
+                }
+            })
+        host.lifecycle = harness.lifecycle
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        let faces = try #require(harness.faces)
+        await harness.lifecycle.start()
+        await harness.lifecycle.enable(with: search.id)
+        #expect(await waitUntil { (try? await faces.read { try $0.analyzedPhotos() }) == Set(library) })
+        await harness.lifecycle.shutdown()
     }
 
     @Test func photosWhoseFaceAnalysisFailsWaitAndDoNotStopTheOthers() async throws {
@@ -3840,6 +3883,31 @@ import Testing
         await harness.lifecycle.start()
 
         #expect(await harness.lifecycle.currentSnapshot().phase == .disabled)
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+    }
+
+    @Test func aPurgeThatStopsHalfwayIsFinishedAtTheNextStart() async throws {
+        let harness = try makeHarness(catalog: .init(entries: []), payloads: [:], assets: [])
+        let root = harness.layout.rootDirectory
+        let blocked = root.appendingPathComponent("blocked", isDirectory: true)
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: true)
+        try Data("faces".utf8).write(to: blocked.appendingPathComponent("faces"))
+        func setWritable(_ writable: Bool) throws {
+            try FileManager.default.setAttributes(
+                [.posixPermissions: writable ? 0o700 : 0o500], ofItemAtPath: blocked.path)
+        }
+        defer {
+            try? setWritable(true)
+            try? FileManager.default.removeItem(at: root)
+        }
+        await harness.lifecycle.start()
+        try setWritable(false)
+        await harness.lifecycle.disableAndPurge()
+        #expect(try harness.stateStore.load()?.pendingOperation == .purge)
+
+        try setWritable(true)
+        let next = try makeHarness(catalog: .init(entries: []), payloads: [:], assets: [], root: root)
+        await next.lifecycle.start()
         #expect(!FileManager.default.fileExists(atPath: root.path))
     }
 

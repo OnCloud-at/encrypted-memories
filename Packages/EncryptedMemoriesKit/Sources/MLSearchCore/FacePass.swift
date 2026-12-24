@@ -4,7 +4,7 @@ import PhotosCore
 public protocol FaceAnalyzer: Sendable {
     var version: FaceAnalysisVersion { get }
 
-    /// The faces of the photo, or nil when its image is not on this device yet. A photo that never opens has no faces.
+    /// The faces of the photo, or nil without a readable image on this device: such a photo keeps the faces that it has.
     /// Throws when the analysis fails.
     func faces(in uid: PhotoUID) async throws -> [DetectedFace]?
 
@@ -29,12 +29,10 @@ public actor FacePass {
         self.analyzer = analyzer
     }
 
-    /// Call after a library change and when a run of new thumbnails is complete, not for each thumbnail: it reads the
-    /// marker of every photo. `library` is in the order of the analysis, lists each photo once and uses the photo IDs of
-    /// the store. Only a complete library removes the faces of photos that it does not list, so an empty complete one
-    /// removes all faces.
-    public func prepare(library: [PhotoUID], isComplete: Bool) throws {
-        if isComplete { try store.removePhotos(store.analyzedPhotos().subtracting(library)) }
+    /// Finds the photos without a current analysis. It reads the marker of every photo, so call it after a library
+    /// change or a run of new thumbnails, not for each thumbnail. `library` is in the order of the analysis, lists each
+    /// photo once and uses the photo IDs of the store.
+    public func prepare(library: [PhotoUID]) throws {
         let current = try store.analyzedPhotos(version: analyzer.version)
         due = library.reversed().filter { !current.contains($0) }
         leftPhotosBehind = false

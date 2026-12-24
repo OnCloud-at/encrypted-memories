@@ -1785,12 +1785,22 @@ public actor MLSmartSearchLifecycle {
 
             let faceModel = catalog.faceModel
             if faceModel == nil { lastFaceStep = nil }
-            let facesNeedPass =
-                await deps.faces?.needsPass(
-                    model: faceModel, allowsInstallation: isNotPaused, library: observedLibraryGeneration,
-                    wake: observedKickGeneration, installed: { [weak self] in await self?.kick() }) ?? false
+            var faceLibrary: UInt64?
+            var faceRest: Duration?
+            switch await deps.faces?.need(
+                model: faceModel, allowsInstallation: isNotPaused, library: observedLibraryGeneration,
+                wake: observedKickGeneration, installed: { [weak self] in await self?.kick() })
+            {
+            case .analysis(let library): faceLibrary = library
+            case .rest(let rest): faceRest = rest
+            case .removal:
+                await deps.faces?.removeMissingPhotos(
+                    from: await deps.assetsProvider(), library: observedLibraryGeneration)
+                continue
+            case .nothing, nil: break
+            }
 
-            if !semanticNeedsPass, !nativeNeedsPass, !facesNeedPass {
+            if !semanticNeedsPass, !nativeNeedsPass, faceLibrary == nil {
                 let inventory = await deps.assetsProvider()
                 let aggregate = aggregateProgress()
                 indexingState =
@@ -1803,7 +1813,7 @@ public actor MLSmartSearchLifecycle {
                     )
                 }
                 emit()
-                await waitForKick(timeout: nil, since: observedKickGeneration)
+                await waitForKick(timeout: faceRest, since: observedKickGeneration)
                 continue
             }
 
@@ -2090,18 +2100,16 @@ public actor MLSmartSearchLifecycle {
                 continue
             }
 
-            var facesHaveMore = false
-            if facesNeedPass, let faceModel, deps.governor.permitsIndexing() {
+            var facesHaveMore = faceLibrary != nil
+            if let faceLibrary, let faceModel, deps.governor.permitsIndexing() {
                 do {
                     facesHaveMore = try await runFaceStep(
-                        model: faceModel, inventory: scheduledInventory, library: observedLibraryGeneration,
+                        model: faceModel, inventory: scheduledInventory, library: faceLibrary,
                         wake: observedKickGeneration)
                 } catch {
                     return
                 }
                 guard generation == sessionGeneration, !Task.isCancelled else { return }
-            } else {
-                facesHaveMore = facesNeedPass
             }
 
             let semanticComplete =
@@ -2119,7 +2127,7 @@ public actor MLSmartSearchLifecycle {
                     )
                 }
                 emit()
-                await waitForKick(timeout: nil, since: observedKickGeneration)
+                await waitForKick(timeout: faceRest, since: observedKickGeneration)
             } else if deps.governor.permitsIndexing(),
                 facesHaveMore
                     || nativeOutcome?.reason == .workQuantumCompleted
@@ -2152,7 +2160,6 @@ public actor MLSmartSearchLifecycle {
     ) async throws -> Bool {
         guard let faces = deps.faces else { return false }
         let governor = deps.governor
-        let assetsProvider = deps.assetsProvider
         let maximumPhotos = min(
             configuration.nativeAnalysisQuantumAssets, deps.indexingCapacityProfile.nativeQuantumAssets)
         let settledBefore = lastFaceStep.map { $0.photos - $0.remaining } ?? 0
@@ -2169,7 +2176,6 @@ public actor MLSmartSearchLifecycle {
             let limit = min(maximumPhotos, lease.budget.maxItemsPerQuantum)
             let step = try await faces.runStep(
                 model: model, inventory: inventory, libraryGeneration: library, wake: wake, maximumPhotos: limit,
-                isCurrent: { await assetsProvider() == inventory },
                 shouldContinue: { governor.permitsIndexing() && lease.shouldContinue() })
             Self.emitIndexQuantum(
                 pipeline: "faces", parallelism: 1, assetLimit: limit,
@@ -2564,13 +2570,17 @@ public actor MLSmartSearchLifecycle {
         await shutdownNativeSearch()
         deps.storeProvider.closeStore()
 
-        // Everything Smart Search owns lives under the layout root; one recursive delete is
-        // the provably complete purge (index DB + WAL/SHM, models, temp files, state).
+        // Everything Smart Search owns lives under the layout root, so deleting its content is the provably complete
+        // purge (index DB + WAL/SHM, models, temp files, state). The state file goes last: a purge that is killed in
+        // between must find its journal at the next start.
         do {
-            try FileManager.default.removeItem(at: deps.layout.rootDirectory)
-        } catch let error as NSError
-            where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError
-        {
+            let root = deps.layout.rootDirectory
+            for item in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            where item.lastPathComponent != MLModelInstallLayout.stateFileName {
+                try FileManager.default.removeItem(at: item)
+            }
+            try FileManager.default.removeItem(at: root)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
             // Already gone; purge is idempotent.
         } catch {
             // Files may remain: stay journaled (state file might survive inside the root) and

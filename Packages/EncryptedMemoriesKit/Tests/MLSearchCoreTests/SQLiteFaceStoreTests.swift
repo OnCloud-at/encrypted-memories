@@ -231,7 +231,36 @@ import Testing
             #expect(throws: FaceStoreError.unavailable, "a merge must not replace a name that it cannot read") {
                 try reopened.merge(.new(), into: person.id)
             }
+            // Loading the groups finds the damaged face and makes its photo due. The new analysis keeps the person.
+            try reopened.replaceFaces([FaceAnalysis(uid: uid("b1"), faces: [face(ben)])], version: version)
+            #expect(try reopened.analyzedPhotos() == [uid("b1")])
+            try reopened.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(anna)])], version: version)
+            #expect(try reopened.faces(of: person.id).map(\.uid) == [uid("a1")])
         }
+    }
+
+    @Test func aFaceOfAnEarlierDetectorNamesNoNewFace() throws {
+        try withStore { store, _ in
+            let detector = FaceAnalysisVersion(detectorRevision: "r4", model: version.model)
+            try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(anna)])], version: version)
+            let person = try #require(try store.persons(minimumFaces: 1).first)
+            try store.setDetails(FacePersonDetails(name: "Anna"), of: person.id)
+            // The new detector no longer finds the face, so nothing shows how Anna looks.
+            try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [])], version: detector)
+            try store.replaceFaces([FaceAnalysis(uid: uid("a2"), faces: [face(anna)])], version: detector)
+            #expect(try store.faces(of: person.id).isEmpty)
+        }
+    }
+
+    @Test func fullGroupsGiveUpAPersonWithOneFaceAndKeepTheOthers() {
+        var groups = FaceGroups(dimension: 4, maximumGroups: 2)
+        let (first, second, third) = (FacePersonID.new(), FacePersonID.new(), FacePersonID.new())
+        groups.add(ben, to: second)
+        for _ in 0..<2 { groups.add(anna, to: first) }
+        groups.add([0, 0, 1, 0], to: third)
+        #expect(groups.bestMatch(for: anna, excluding: []) == first)
+        #expect(groups.bestMatch(for: ben, excluding: []) == nil)
+        #expect(groups.bestMatch(for: [0, 0, 1, 0], excluding: []) == third)
     }
 
     @Test func deletingTheFilesRemovesEveryFaceAndEveryName() throws {

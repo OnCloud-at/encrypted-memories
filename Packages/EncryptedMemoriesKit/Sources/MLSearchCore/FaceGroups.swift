@@ -16,19 +16,36 @@ public struct FacePersonID: RawRepresentable, Hashable, Sendable {
 struct FaceGroups {
     /// A face joins a group only above this average similarity. A wrong match is worse than a missing one.
     static let joinSimilarity: Float32 = 0.55
+    /// Bounds the memory and the time for each face: 10 MB and 2.6 million multiplications for 128 components. When it
+    /// is full, a new group takes the place of a group with one face. That face stays in the store as its own person.
+    static let maximumGroups = 20_000
 
+    private let maximumGroups: Int
     private let dimension: Int
     private var rows: [FacePersonID: Int] = [:]
     private var persons: [FacePersonID] = []
     private var counts: [Float32] = []
     private var sums: [Float32] = []
+    /// The next place to look for a group with one face. It moves from the last row to the first and starts again.
+    private var candidate = 0
 
-    init(dimension: Int) { self.dimension = dimension }
+    init(dimension: Int, maximumGroups: Int = Self.maximumGroups) {
+        self.dimension = dimension
+        self.maximumGroups = maximumGroups
+    }
+
+    /// Whether a new group no longer fits without taking the place of another one.
+    var isFull: Bool { persons.count >= maximumGroups }
 
     mutating func add(_ unitVector: ContiguousArray<Float32>, to person: FacePersonID) {
         let row: Int
         if let known = rows[person] {
             row = known
+        } else if isFull {
+            guard let freed = freeRow() else { return }
+            row = freed
+            rows[person] = row
+            persons[row] = person
         } else {
             row = persons.count
             rows[person] = row
@@ -38,6 +55,19 @@ struct FaceGroups {
         }
         counts[row] += 1
         for component in 0..<dimension { sums[row * dimension + component] += unitVector[component] }
+    }
+
+    /// Empties the next row that holds a single face. Nil when every group has more.
+    private mutating func freeRow() -> Int? {
+        for _ in persons.indices {
+            candidate = candidate == 0 ? persons.count - 1 : candidate - 1
+            guard counts[candidate] == 1 else { continue }
+            rows[persons[candidate]] = nil
+            counts[candidate] = 0
+            for component in 0..<dimension { sums[candidate * dimension + component] = 0 }
+            return candidate
+        }
+        return nil
     }
 
     /// The most similar group above `joinSimilarity`. `taken` holds the people that the photo shows already.
