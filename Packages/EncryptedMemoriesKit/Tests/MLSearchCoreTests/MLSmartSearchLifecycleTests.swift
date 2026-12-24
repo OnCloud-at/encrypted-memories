@@ -881,6 +881,21 @@ import Testing
         let assets: MutableAssets
         let governor: ToggleGovernor
         let resourceCoordinator: LibraryResourceCoordinator
+        let faces: FaceIndex?
+    }
+
+    /// One face at the same place in each photo.
+    private struct OneFaceAnalyzer: FaceAnalyzer {
+        let version: FaceAnalysisVersion
+        var failing: Set<PhotoUID> = []
+        func faces(in uid: PhotoUID) async throws -> [DetectedFace]? {
+            if failing.contains(uid) { throw URLError(.cannotOpenFile) }
+            return [
+                DetectedFace(
+                    box: try MLNormalizedRect(x: 0, y: 0, width: 0.5, height: 0.5), quality: 1, vector: [1, 0, 0, 0])
+            ]
+        }
+        func releaseMemory() async {}
     }
 
     private struct SuggestionCipher: MLDerivedDataCipher {
@@ -1320,7 +1335,8 @@ import Testing
         indexingCapacityProfile: MLIndexingCapacityProfile = .constrained,
         catalogRefreshInterval: Duration = .seconds(15 * 60),
         suggestionCacheEnabled: Bool = false,
-        freeSpace: FreeSpace? = nil
+        freeSpace: FreeSpace? = nil,
+        makeFaceAnalyzer: (@Sendable (MLInstalledModel) async throws -> any FaceAnalyzer)? = nil
     ) throws -> Harness {
         let rootDir =
             root
@@ -1345,14 +1361,23 @@ import Testing
         } else {
             nativeSearchFactory = nil
         }
+        let installer = MLModelInstaller(
+            layout: layout, transport: transport, availableCapacity: { _ in freeSpace?.value })
+        let faces = makeFaceAnalyzer.map { makeAnalyzer in
+            FaceIndex(
+                layout: layout, installer: installer,
+                makeStore: {
+                    SQLiteFaceStore(
+                        url: layout.faceDatabaseURL, accountIdentifier: "fixture", cipher: TestDerivedCipher(key: 1))
+                }, makeAnalyzer: makeAnalyzer)
+        }
         let lifecycle = MLSmartSearchLifecycle(
             dependencies: .init(
                 catalog: catalog,
                 catalogProvider: catalogProvider,
                 layout: layout,
                 stateStore: stateStore,
-                installer: MLModelInstaller(
-                    layout: layout, transport: transport, availableCapacity: { _ in freeSpace?.value }),
+                installer: installer,
                 storeProvider: storeProvider,
                 runtimeProvider: provider,
                 assetsProvider: { mutableAssets.current },
@@ -1365,7 +1390,8 @@ import Testing
                 indexingCapacityProfile: indexingCapacityProfile,
                 suggestionCache: suggestionCacheEnabled
                     ? MLSearchSuggestionCache(layout: layout, accountIdentifier: "fixture", cipher: SuggestionCipher())
-                    : nil
+                    : nil,
+                faces: faces
             ),
             configuration: .init(
                 indexRetryDelay: retryDelay,
@@ -1382,7 +1408,8 @@ import Testing
             storeProvider: storeProvider,
             assets: mutableAssets,
             governor: governor,
-            resourceCoordinator: resourceCoordinator
+            resourceCoordinator: resourceCoordinator,
+            faces: faces
         )
     }
 
@@ -1455,6 +1482,70 @@ import Testing
         #expect(await waitForCompleteIndex(harness, total: 1))
         #expect(harness.transport.downloadCount == 1)
         #expect(!(await harness.lifecycle.currentSnapshot().isStartPending))
+    }
+
+    private func faceEntry(payload: Data) -> (MLModelCatalogEntry, URL) {
+        let (model, url) = downloadableEntry(id: "face-model", payload: payload)
+        return (
+            MLModelCatalogEntry(
+                id: model.id, displayName: "", family: "", role: .regionEmbedder, capabilities: [.regionEmbedding],
+                descriptor: model.descriptor, tokenizerID: "none", preprocessingID: "", license: .apache2,
+                releaseTrack: .production, estimatedInstalledBytes: 1, downloadPlan: model.downloadPlan), url
+        )
+    }
+
+    @Test func smartSearchFindsPeopleByNameAndDeletesThemWhenItIsTurnedOff() async throws {
+        let payload = Data("model".utf8)
+        let (search, searchURL) = downloadableEntry(id: "search", payload: payload)
+        let (face, faceURL) = faceEntry(payload: payload)
+        let harness = try makeHarness(
+            catalog: .init(entries: [face, search]), payloads: [searchURL: payload, faceURL: payload],
+            assets: [uid("a"), uid("b")],
+            makeFaceAnalyzer: { OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) })
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        let faces = try #require(harness.faces)
+        harness.assets.setSnapshot(
+            .init(uids: [uid("a"), uid("b"), uid("other")], uidsWithoutFaces: [uid("other")], isAuthoritative: true))
+        await harness.lifecycle.start()
+        #expect(!FileManager.default.fileExists(atPath: harness.layout.faceDatabaseURL.path))
+
+        await harness.lifecycle.enable(with: search.id)
+        #expect(await waitUntil { (try? await faces.read { try $0.analyzedPhotos().count }) == 2 })
+        #expect(try await faces.read { try $0.analyzedPhotos() } == [uid("a"), uid("b")])
+        let person = try #require(try await faces.read { try $0.persons(minimumFaces: 2) }?.first)
+        try await faces.edit { try $0.setDetails(FacePersonDetails(name: "Anna"), of: person.id) }
+        // The limit is for the ranked candidates of the picture search. A name finds every photo of its person.
+        #expect(Set(try await harness.lifecycle.searchUIDs("anna", limit: 1)).isSuperset(of: [uid("a"), uid("b")]))
+
+        await harness.lifecycle.disableAndPurge()
+        #expect(try await faces.read { try $0.persons(minimumFaces: 1) } == nil)
+        #expect(!FileManager.default.fileExists(atPath: harness.layout.faceDatabaseURL.path))
+    }
+
+    @Test func photosWhoseFaceAnalysisFailsWaitAndDoNotStopTheOthers() async throws {
+        let payload = Data("model".utf8)
+        let (search, searchURL) = downloadableEntry(id: "search", payload: payload)
+        let (face, faceURL) = faceEntry(payload: payload)
+        let failing = Set(["x", "y", "z"].map(uid))
+        let harness = try makeHarness(
+            catalog: .init(entries: [face, search]), payloads: [searchURL: payload, faceURL: payload],
+            assets: ["x", "y", "z", "a"].map(uid),
+            makeFaceAnalyzer: {
+                OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor), failing: failing)
+            })
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        let faces = try #require(harness.faces)
+        await harness.lifecycle.start()
+        await harness.lifecycle.enable(with: search.id)
+        // The errors stop the pass, so the indexing loop comes to rest. The next wake goes on with the last photo.
+        let found = await waitUntil {
+            guard case .ready = await harness.lifecycle.currentSnapshot().indexingState else { return false }
+            if (try? await faces.read { try $0.analyzedPhotos() }) == [uid("a")] { return true }
+            await harness.lifecycle.noteConditionsChanged()
+            return false
+        }
+        #expect(found)
+        await harness.lifecycle.shutdown()
     }
 
     @Test func aFailedModelListResumesTheSwitchOnWithRetry() async throws {

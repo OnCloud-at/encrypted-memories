@@ -48,15 +48,55 @@ public struct StoredFace: Hashable, Sendable {
     public let box: MLNormalizedRect
 }
 
+public struct FaceBirthDate: Hashable, Sendable, Codable {
+    public let year: Int
+    public let month: Int
+    public let day: Int
+
+    public init(year: Int, month: Int, day: Int) {
+        self.year = year
+        self.month = month
+        self.day = day
+    }
+
+    /// Full years at `date`. Nil before the birth and for a day that does not exist.
+    public func age(at date: Date, in timeZone: TimeZone) -> Int? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let day = DateComponents(year: year, month: month, day: day)
+        guard day.isValidDate(in: calendar), let birth = calendar.date(from: day), birth <= date else { return nil }
+        return calendar.dateComponents([.year], from: birth, to: date).year
+    }
+}
+
+/// What the user entered about a person.
+public struct FacePersonDetails: Hashable, Sendable, Codable {
+    public var name: String?
+    public var birthDate: FaceBirthDate?
+
+    public init(name: String? = nil, birthDate: FaceBirthDate? = nil) {
+        self.name = name
+        self.birthDate = birthDate
+    }
+}
+
 public struct FacePerson: Hashable, Sendable {
     public let id: FacePersonID
-    public let name: String?
-    /// A name exists, but it does not open on this device.
-    public let isNameUnreadable: Bool
+    public let details: FacePersonDetails
+    /// Details exist, but they do not open on this device.
+    public let areDetailsUnreadable: Bool
     public let isHidden: Bool
     public let faceCount: Int
     /// The face with the best capture quality. Nil without a face, or when the face does not open.
     public let cover: StoredFace?
+}
+
+/// One face of a photo and the person that it belongs to.
+public struct FaceInPhoto: Hashable, Sendable {
+    public let face: StoredFace
+    public let person: FacePersonID
+    public let details: FacePersonDetails
+    public let isHidden: Bool
 }
 
 public enum FaceStoreError: Error, Equatable {
@@ -102,11 +142,6 @@ public final class SQLiteFaceStore: @unchecked Sendable {
         );
         """
     private static let version = SQLiteUserVersion(version: 1)
-
-    /// What the user entered about a person. Sealed as JSON, so a later field needs no schema change.
-    private struct Details: Codable {
-        var name: String?
-    }
 
     private struct FacePayload {
         let box: MLNormalizedRect
@@ -256,20 +291,29 @@ public final class SQLiteFaceStore: @unchecked Sendable {
 
     // MARK: - People
 
+    private typealias EnteredPerson = (hasDetails: Bool, details: FacePersonDetails?, isHidden: Bool)
+
+    /// Every person with a name, a birth date or a hidden mark. `details` is nil when it does not open.
+    private func enteredPersons() throws -> [FacePersonID: EnteredPerson] {
+        var persons: [FacePersonID: EnteredPerson] = [:]
+        try run("SELECT person_id, details, is_hidden FROM face_persons;") {
+            let (id, sealed) = (Self.person($0, 0), Self.blob($0, 1))
+            persons[id] = (sealed != nil, sealed.flatMap { openDetails($0, of: id) }, sqlite3_column_int64($0, 2) != 0)
+        }
+        return persons
+    }
+
     /// The people with at least `minimumFaces` faces and every named person, hidden people included, largest first.
     public func persons(minimumFaces: Int) throws -> [FacePerson] {
         try connection.withLock {
-            var entered: [FacePersonID: (details: Data?, isHidden: Bool)] = [:]
-            try run("SELECT person_id, details, is_hidden FROM face_persons;") {
-                entered[Self.person($0, 0)] = (Self.blob($0, 1), sqlite3_column_int64($0, 2) != 0)
-            }
+            var entered = try enteredPersons()
             var persons: [FacePerson] = []
             func append(_ id: FacePersonID, faceCount: Int, cover: StoredFace?) {
                 let row = entered.removeValue(forKey: id)
-                let details = row?.details.flatMap { openDetails($0, of: id) }
                 persons.append(
                     FacePerson(
-                        id: id, name: details?.name, isNameUnreadable: row?.details != nil && details == nil,
+                        id: id, details: row?.details ?? FacePersonDetails(),
+                        areDetailsUnreadable: row?.hasDetails == true && row?.details == nil,
                         isHidden: row?.isHidden ?? false, faceCount: faceCount, cover: cover))
             }
             // SQLite takes `face_id` from the row with the maximum. The index alone answers this query.
@@ -281,11 +325,11 @@ public final class SQLiteFaceStore: @unchecked Sendable {
             ) {
                 let id = Self.person($0, 0)
                 let count = Int(sqlite3_column_int64($0, 1))
-                guard count >= minimumFaces || entered[id]?.details != nil else { return }
-                let cover = try faces(where: "face_id=?", .integer(sqlite3_column_int64($0, 2))).first
+                guard count >= minimumFaces || entered[id]?.hasDetails == true else { return }
+                let cover = try faces(where: "face_id=?", [.integer(sqlite3_column_int64($0, 2))]).first
                 append(id, faceCount: count, cover: cover)
             }
-            for (id, row) in entered.sorted(by: { $0.key.rawValue < $1.key.rawValue }) where row.details != nil {
+            for (id, row) in entered.sorted(by: { $0.key.rawValue < $1.key.rawValue }) where row.hasDetails {
                 append(id, faceCount: 0, cover: nil)
             }
             return persons
@@ -295,13 +339,48 @@ public final class SQLiteFaceStore: @unchecked Sendable {
     /// The faces of a person, best capture quality first.
     public func faces(of person: FacePersonID) throws -> [StoredFace] {
         try connection.withLock {
-            try faces(where: "person_id=? ORDER BY quality DESC", .integer(person.rawValue))
+            try faces(where: "person_id=? ORDER BY quality DESC", [.integer(person.rawValue)])
         }
     }
 
-    private func faces(where condition: String, _ value: Value) throws -> [StoredFace] {
+    /// The faces of a photo with their people, hidden people included.
+    public func faces(in uid: PhotoUID) throws -> [FaceInPhoto] {
+        try connection.withLock {
+            let entered = try enteredPersons()
+            var persons: [FaceID: FacePersonID] = [:]
+            try run("SELECT face_id, person_id FROM faces WHERE volume_id=? AND node_id=?;", Self.values(of: uid)) {
+                persons[FaceID(rawValue: sqlite3_column_int64($0, 0))] = Self.person($0, 1)
+            }
+            return try faces(where: "volume_id=? AND node_id=?", Self.values(of: uid)).compactMap { face in
+                guard let id = persons[face.id] else { return nil }
+                return FaceInPhoto(
+                    face: face, person: id, details: entered[id]?.details ?? FacePersonDetails(),
+                    isHidden: entered[id]?.isHidden ?? false)
+            }
+        }
+    }
+
+    /// The photos of every person whose name has, for each word of `text`, a word that starts with it. Hidden people
+    /// stay out.
+    public func photos(ofPeopleNamed text: String) throws -> Set<PhotoUID> {
+        let words = MLTextIndexNormalizer.tokens(in: text)
+        guard !words.isEmpty else { return [] }
+        return try connection.withLock {
+            var uids: Set<PhotoUID> = []
+            for (id, person) in try enteredPersons() where !person.isHidden {
+                let name = MLTextIndexNormalizer.tokens(in: person.details?.name ?? "")
+                guard words.allSatisfy({ word in name.contains { $0.hasPrefix(word) } }) else { continue }
+                try run("SELECT volume_id, node_id FROM faces WHERE person_id=?;", [.integer(id.rawValue)]) {
+                    uids.insert(Self.uid($0, 0))
+                }
+            }
+            return uids
+        }
+    }
+
+    private func faces(where condition: String, _ values: [Value]) throws -> [StoredFace] {
         var faces: [StoredFace] = []
-        try run("SELECT face_id, volume_id, node_id, payload FROM faces WHERE \(condition);", [value]) {
+        try run("SELECT face_id, volume_id, node_id, payload FROM faces WHERE \(condition);", values) {
             let uid = Self.uid($0, 1)
             guard let payload = openPayload($0, 3, uid: uid) else { return }
             faces.append(StoredFace(id: FaceID(rawValue: sqlite3_column_int64($0, 0)), uid: uid, box: payload.box))
@@ -309,9 +388,9 @@ public final class SQLiteFaceStore: @unchecked Sendable {
         return faces
     }
 
-    /// Sets the name, or removes it with nil.
-    public func setName(_ name: String?, of person: FacePersonID) throws {
-        try connection.withLock { try transaction { try writeName(name, of: person) } }
+    /// Replaces the name and the birth date. Empty details remove both.
+    public func setDetails(_ details: FacePersonDetails, of person: FacePersonID) throws {
+        try connection.withLock { try transaction { try writeDetails(details, of: person) } }
     }
 
     public func setHidden(_ isHidden: Bool, person: FacePersonID) throws {
@@ -324,13 +403,16 @@ public final class SQLiteFaceStore: @unchecked Sendable {
         }
     }
 
-    /// Moves every face of `source` to `target`. The name of `target` wins; without one it takes the name of `source`.
+    /// Moves every face of `source` to `target`. The name and the birth date of `target` win; what it lacks comes from
+    /// `source`.
     public func merge(_ source: FacePersonID, into target: FacePersonID) throws {
         guard source != target else { return }
         try moveFaces {
-            if try readName(of: target) == nil, let name = try readName(of: source) {
-                try writeName(name, of: target)
-            }
+            var details = try readDetails(of: target)
+            let other = try readDetails(of: source)
+            details.name = details.name ?? other.name
+            details.birthDate = details.birthDate ?? other.birthDate
+            if details != FacePersonDetails() { try writeDetails(details, of: target) }
             try run(
                 "UPDATE faces SET person_id=? WHERE person_id=?;",
                 [.integer(target.rawValue), .integer(source.rawValue)])
@@ -355,25 +437,25 @@ public final class SQLiteFaceStore: @unchecked Sendable {
         }
     }
 
-    private func readName(of person: FacePersonID) throws -> String? {
-        var name: String?
+    private func readDetails(of person: FacePersonID) throws -> FacePersonDetails {
+        var details = FacePersonDetails()
         try run("SELECT details FROM face_persons WHERE person_id=?;", [.integer(person.rawValue)]) {
             guard let sealed = Self.blob($0, 0) else { return }
-            guard let details = openDetails(sealed, of: person) else { throw FaceStoreError.unavailable }
-            name = details.name
+            guard let opened = openDetails(sealed, of: person) else { throw FaceStoreError.unavailable }
+            details = opened
         }
-        return name
+        return details
     }
 
-    private func writeName(_ name: String?, of person: FacePersonID) throws {
-        let details = try name.map {
-            try cipher.seal(JSONEncoder().encode(Details(name: $0)), context: context(of: person))
-        }
+    private func writeDetails(_ details: FacePersonDetails, of person: FacePersonID) throws {
+        let sealed =
+            details == FacePersonDetails()
+            ? nil : try cipher.seal(JSONEncoder().encode(details), context: context(of: person))
         try run(
             """
             INSERT INTO face_persons(person_id, details, is_hidden) VALUES(?,?,0)
             ON CONFLICT(person_id) DO UPDATE SET details=excluded.details;
-            """, [.integer(person.rawValue), .blob(details)])
+            """, [.integer(person.rawValue), .blob(sealed)])
     }
 
     // MARK: - Sealing
@@ -425,9 +507,9 @@ public final class SQLiteFaceStore: @unchecked Sendable {
         }
     }
 
-    private func openDetails(_ sealed: Data, of person: FacePersonID) -> Details? {
+    private func openDetails(_ sealed: Data, of person: FacePersonID) -> FacePersonDetails? {
         guard let data = try? cipher.open(sealed, context: context(of: person)) else { return nil }
-        return try? JSONDecoder().decode(Details.self, from: data)
+        return try? JSONDecoder().decode(FacePersonDetails.self, from: data)
     }
 
     // MARK: - SQLite

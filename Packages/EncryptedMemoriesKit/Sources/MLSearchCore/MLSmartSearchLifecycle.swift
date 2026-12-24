@@ -92,6 +92,8 @@ public actor MLSmartSearchLifecycle {
         /// Shared adapter caches outlive individual native/semantic sessions.
         public var releaseDerivedResources: @Sendable () async -> Void
         public var suggestionCache: MLSearchSuggestionCache?
+        /// The people of the library; nil in a composition without them.
+        public var faces: FaceIndex?
 
         public init(
             catalog: MLModelCatalog,
@@ -110,7 +112,8 @@ public actor MLSmartSearchLifecycle {
             featureAvailability: AppFeatureAvailability = .available,
             indexingCapacityProfile: MLIndexingCapacityProfile = .constrained,
             releaseDerivedResources: @escaping @Sendable () async -> Void = {},
-            suggestionCache: MLSearchSuggestionCache? = nil
+            suggestionCache: MLSearchSuggestionCache? = nil,
+            faces: FaceIndex? = nil
         ) {
             self.catalog = catalog
             self.catalogProvider = catalogProvider ?? StaticMLModelCatalogProvider(catalog)
@@ -129,6 +132,7 @@ public actor MLSmartSearchLifecycle {
             self.indexingCapacityProfile = indexingCapacityProfile
             self.releaseDerivedResources = releaseDerivedResources
             self.suggestionCache = suggestionCache
+            self.faces = faces
         }
     }
 
@@ -159,6 +163,7 @@ public actor MLSmartSearchLifecycle {
     #endif
     private var lastCoverage = MLIndexCoverage(total: 0, indexed: 0, permanentlyUnindexable: 0)
     private var lastNativeProgress: MLDerivedPipelineProgress?
+    private var lastFaceStep: FaceIndex.Step?
     private var semanticUnavailableAssetUIDs: Set<PhotoUID> = []
     /// The library generation that `semanticUnavailableAssetUIDs` covers; each pass then adds its new failures.
     private var semanticUnavailableLibraryGeneration: UInt64?
@@ -1026,6 +1031,7 @@ public actor MLSmartSearchLifecycle {
     /// residency under memory pressure.
     public func releaseMemory() async {
         await deps.releaseDerivedResources()
+        await deps.faces?.releaseMemory()
         await session?.releaseMemory()
     }
 
@@ -1165,6 +1171,11 @@ public actor MLSmartSearchLifecycle {
                 nativeUIDs = await nativeSearch.search(text, scope: scope, limit: limit)
             }
         }
+        var peopleUIDs: Set<PhotoUID> = []
+        if scope == .all, let found = try? await deps.faces?.read({ try $0.photos(ofPeopleNamed: text) }) {
+            peopleUIDs = found
+            hasBackend = hasBackend || !found.isEmpty
+        }
         guard hasBackend else { throw MLSmartSearchQueryError.unavailable }
         let currentInventory = await deps.assetsProvider()
         guard generation == sessionGeneration, !isShutDown,
@@ -1175,7 +1186,10 @@ public actor MLSmartSearchLifecycle {
             scope == .all
             ? MLSearchRankFusion.interleaved([semanticUIDs, nativeUIDs], limit: limit)
             : Array((semanticRequested ? semanticUIDs : nativeUIDs).prefix(limit))
-        return Array(ranked.lazy.filter { allowedUIDs.contains($0) }.prefix(limit))
+        // A name finds every photo of its person, in library order and beyond the limit of the ranked candidates.
+        let people = peopleUIDs.isEmpty ? [] : currentInventory.uids.filter(peopleUIDs.contains)
+        return people
+            + ranked.lazy.filter { allowedUIDs.contains($0) && !peopleUIDs.contains($0) }.prefix(limit)
     }
 
     // MARK: - Activation
@@ -1242,6 +1256,9 @@ public actor MLSmartSearchLifecycle {
     }
 
     private func prepareNativeSearch(intent: LibraryWorkIntent = .automatic) async {
+        guard !isShutDown, !Task.isCancelled, persistent.isEnabled else { return }
+        // Names are readable at once, also before a model or an indexing permit exists.
+        await deps.faces?.open()
         guard !isShutDown, !Task.isCancelled, persistent.isEnabled, nativeSearch == nil,
             indexingExecutionIsAllowed || intent == .userInitiated
         else { return }
@@ -1766,7 +1783,14 @@ public actor MLSmartSearchLifecycle {
                 && (lastNativeProgress?.isComplete != true
                     || nativeIndexedLibraryGeneration != observedLibraryGeneration)
 
-            if !semanticNeedsPass, !nativeNeedsPass {
+            let faceModel = catalog.faceModel
+            if faceModel == nil { lastFaceStep = nil }
+            let facesNeedPass =
+                await deps.faces?.needsPass(
+                    model: faceModel, allowsInstallation: isNotPaused, library: observedLibraryGeneration,
+                    wake: observedKickGeneration, installed: { [weak self] in await self?.kick() }) ?? false
+
+            if !semanticNeedsPass, !nativeNeedsPass, !facesNeedPass {
                 let inventory = await deps.assetsProvider()
                 let aggregate = aggregateProgress()
                 indexingState =
@@ -2066,11 +2090,25 @@ public actor MLSmartSearchLifecycle {
                 continue
             }
 
+            var facesHaveMore = false
+            if facesNeedPass, let faceModel, deps.governor.permitsIndexing() {
+                do {
+                    facesHaveMore = try await runFaceStep(
+                        model: faceModel, inventory: scheduledInventory, library: observedLibraryGeneration,
+                        wake: observedKickGeneration)
+                } catch {
+                    return
+                }
+                guard generation == sessionGeneration, !Task.isCancelled else { return }
+            } else {
+                facesHaveMore = facesNeedPass
+            }
+
             let semanticComplete =
                 semanticOutcome.map { $0.ranToCompletion && $0.coverage.isComplete }
                 ?? !semanticNeedsPass
             let nativeComplete = nativeOutcome?.progress.isComplete ?? !nativeNeedsPass
-            if semanticComplete && nativeComplete {
+            if semanticComplete && nativeComplete && !facesHaveMore {
                 indexingState =
                     scheduledInventory.isAuthoritative
                     ? .ready(aggregateProgress()) : .waiting(aggregateProgress())
@@ -2083,7 +2121,8 @@ public actor MLSmartSearchLifecycle {
                 emit()
                 await waitForKick(timeout: nil, since: observedKickGeneration)
             } else if deps.governor.permitsIndexing(),
-                nativeOutcome?.reason == .workQuantumCompleted
+                facesHaveMore
+                    || nativeOutcome?.reason == .workQuantumCompleted
                     || Self.didYield(nativeLeaseDecision)
                     || semanticOutcome.map({
                         !$0.ranToCompletion && (Self.didYield(semanticLeaseDecision) || $0.report.total > 0)
@@ -2105,6 +2144,45 @@ public actor MLSmartSearchLifecycle {
                 await waitForKick(timeout: delay, since: observedKickGeneration)
             }
         }
+    }
+
+    /// One turn of the face pass. Returns whether photos are left.
+    private func runFaceStep(
+        model: MLModelCatalogEntry, inventory: MLAssetInventorySnapshot, library: UInt64, wake: UInt64
+    ) async throws -> Bool {
+        guard let faces = deps.faces else { return false }
+        let governor = deps.governor
+        let assetsProvider = deps.assetsProvider
+        let maximumPhotos = min(
+            configuration.nativeAnalysisQuantumAssets, deps.indexingCapacityProfile.nativeQuantumAssets)
+        let settledBefore = lastFaceStep.map { $0.photos - $0.remaining } ?? 0
+        let requestedAt = ContinuousClock.now
+        let step = try await deps.resourceCoordinator.withHeavyPermit(
+            LibraryWorkRequest(
+                workload: .mlIndexing, intent: .automatic, memoryClass: .medium,
+                demand: LibraryWorkDemand(
+                    maximumInternalParallelism: 1, maximumItemsPerQuantum: maximumPhotos,
+                    maximumWallTime: deps.indexingCapacityProfile.automaticTimeSlice))
+        ) { lease in
+            let startedAt = ContinuousClock.now
+            let runtimeBefore = lease.currentRuntimeSnapshot()
+            let limit = min(maximumPhotos, lease.budget.maxItemsPerQuantum)
+            let step = try await faces.runStep(
+                model: model, inventory: inventory, libraryGeneration: library, wake: wake, maximumPhotos: limit,
+                isCurrent: { await assetsProvider() == inventory },
+                shouldContinue: { governor.permitsIndexing() && lease.shouldContinue() })
+            Self.emitIndexQuantum(
+                pipeline: "faces", parallelism: 1, assetLimit: limit,
+                processed: max(0, step.photos - step.remaining - settledBefore),
+                duration: startedAt.duration(to: .now), wait: requestedAt.duration(to: startedAt),
+                policyReason: lease.budget.reason,
+                yieldReason: Self.yieldReason(
+                    lease.continuationDecision(), completedReason: step.hasMore ? "workQuantumCompleted" : "completed"),
+                rampStep: 1, runtimeBefore: runtimeBefore, runtimeAfter: lease.currentRuntimeSnapshot())
+            return step
+        }
+        lastFaceStep = step
+        return step.hasMore
     }
 
     /// Publishes a retryable storage failure of the indexing loop and waits for the next kick or the retry delay.
@@ -2218,11 +2296,12 @@ public actor MLSmartSearchLifecycle {
         let nativeTotal = nativeSearch == nil ? 0 : (lastNativeProgress?.total ?? 0)
         let nativeSettled = nativeSearch == nil ? 0 : (lastNativeProgress?.settled ?? 0)
         let nativeUnavailable = nativeSearch == nil ? 0 : (lastNativeProgress?.unavailableAssets ?? 0)
+        let faceTotal = lastFaceStep?.photos ?? 0
         let unavailableUIDs = (semanticIsActive ? semanticUnavailableAssetUIDs : [])
             .union(nativeSearch == nil ? [] : nativeUnavailableAssetUIDs)
         return MLSmartSearchAggregateProgress(
-            totalWorkUnits: semanticTotal + nativeTotal,
-            settledWorkUnits: semanticSettled + nativeSettled,
+            totalWorkUnits: semanticTotal + nativeTotal + faceTotal,
+            settledWorkUnits: semanticSettled + nativeSettled + faceTotal - (lastFaceStep?.remaining ?? 0),
             permanentlyUnavailableAssets: max(
                 unavailableUIDs.count,
                 max(semanticUnavailable, nativeUnavailable)
@@ -2380,6 +2459,8 @@ public actor MLSmartSearchLifecycle {
 
     private func shutdownNativeSearch() async {
         await nativeSearch?.shutdown()
+        await deps.faces?.close()
+        lastFaceStep = nil
         await deps.releaseDerivedResources()
         nativeSearch = nil
         nativeParallelismRamp = MLNativeParallelismRamp(
@@ -2562,6 +2643,7 @@ public actor MLSmartSearchLifecycle {
             catalog = refreshed
             lastCatalogRefreshAt = .now
             isCatalogVerified = true
+            kick()
             return true
         } catch {
             // A cancelled request belongs to an intent that a newer one replaced; it reports nothing.
@@ -2611,7 +2693,10 @@ public actor MLSmartSearchLifecycle {
             } else {
                 false
             }
-        if previousCatalog != refreshed || recoveredFromCatalogFailure || !wasVerified { emit() }
+        if previousCatalog != refreshed || recoveredFromCatalogFailure || !wasVerified {
+            emit()
+            kick()
+        }
         // Smart Search that is off uses only the gate of the catalog.
         guard persistent.isEnabled else { return }
 

@@ -31,4 +31,6 @@ public struct AppleFaceAnalyzer: FaceAnalyzer {
             return faces
         }
     }
+
+    public func releaseMemory() async { await embedder.releaseModel() }
 }
