@@ -2451,19 +2451,22 @@ public final class ExactDuplicatesModel {
         await merge([groups[index]], all: false)
     }
 
-    /// The copy that the person chose in a group of identical copies, to confirm. Nil while the preselection stands, and
-    /// while the details of the copies are unknown.
-    public static func chosenKeep(of group: Group) -> KeepSuggestion? {
-        guard group.isKeptChosen, let details = group.scanGroup.fingerprint else { return nil }
+    /// The marked copy of a group of identical copies, to confirm, when details leave with the others. Nil for another
+    /// copy that the person chose: that merge gives up nothing.
+    public static func keepToConfirm(of group: Group) -> KeepSuggestion? {
+        guard group.kept == group.members.first, let details = group.scanGroup.fingerprint,
+            let givenUp = group.memberFacts[group.kept]?.givenUp, !givenUp.isEmpty
+        else { return nil }
         return KeepSuggestion(
             groupID: group.id, members: group.members, keep: group.kept,
             shown: group.members.reduce(into: [:]) { $0[$1] = details },
-            givenUp: group.memberFacts[group.kept]?.givenUp ?? [])
+            givenUp: givenUp)
     }
 
     /// Merges the group of `choice` after the person confirmed it. A group that changed since then stays.
     public func merge(confirming choice: KeepSuggestion) async {
-        guard canMerge, let group = group(withID: choice.groupID), Self.chosenKeep(of: group) == choice else { return }
+        guard canMerge, let group = group(withID: choice.groupID), Self.keepToConfirm(of: group) == choice
+        else { return }
         await merge([group], all: false, confirmed: choice)
     }
 
@@ -2621,8 +2624,7 @@ public final class ExactDuplicatesModel {
         // One favorites listing and one album listing serve every batch.
         let run = ExactDuplicateMergeRun(members: selected.flatMap(\.scanGroup.members))
         let requests = selected.map {
-            // Details leave only with the copy that every device marks. Another choice moves copies without a loss.
-            if let confirmed, let shown = confirmed.shown, $0.kept == $0.members.first {
+            if let confirmed, let shown = confirmed.shown {
                 ExactDuplicateMergeRequest(
                     group: $0.scanGroup, confirmedChoice: $0.kept, shown: shown, givenUp: confirmed.givenUp)
             } else {

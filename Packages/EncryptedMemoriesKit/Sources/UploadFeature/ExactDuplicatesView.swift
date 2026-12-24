@@ -905,7 +905,7 @@ private struct ExactDuplicateGroupPart<Cover: View>: View, Equatable {
     }
 
     /// Why the checked copy stays and what the merge frees, and after a merge why duplicates stayed.
-    /// A choice of the person adds its button.
+    /// The button confirms a merge in which details leave.
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let footer = group.footerText {
@@ -914,7 +914,7 @@ private struct ExactDuplicateGroupPart<Cover: View>: View, Equatable {
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("duplicates.footer.\(index)")
             }
-            if let choice = ExactDuplicatesModel.chosenKeep(of: group) {
+            if let choice = ExactDuplicatesModel.keepToConfirm(of: group) {
                 KeepCopyButton(suggestion: choice) { actions.confirm(choice) }
                     .disabled(!canMerge)
                     .accessibilityIdentifier("duplicates.keepChosen.\(index)")

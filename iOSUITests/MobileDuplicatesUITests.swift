@@ -624,32 +624,18 @@ final class MobileDuplicatesUITests: XCTestCase {
         waitUntilGone(group(1), "a refresh scans again and the fixture drops the last group")
     }
 
-    /// The circle of a copy chooses it. The button that appears below the group asks before the merge.
-    func testTheCircleChoosesAnotherCopyAndItsButtonAsksBeforeTheMerge() {
+    /// The circle of a copy chooses it, and Merge keeps it.
+    func testTheCircleChoosesAnotherCopyForTheMerge() {
         openDuplicates()
         let other = member(0, 1)
         XCTAssertTrue(other.waitForHostedExistence())
-        let keep = app.buttons["duplicates.keepChosen.0"]
-        XCTAssertFalse(keep.exists, "the preselected copy asks for no choice")
 
         app.tapOnScreen(app.buttons["duplicates.choose.0.1"])
         waitUntil(other, "isSelected == true", "the circle chooses its copy and does not open it")
         XCTAssertFalse(member(0, 0).isSelected)
-        XCTAssertTrue(keep.waitForHostedExistence())
+        XCTAssertFalse(app.buttons["duplicates.keepChosen.0"].exists, "no detail leaves, so nothing asks")
         keepScreenshot("duplicates-ios-choice")
-        app.tapOnScreen(keep)
-        let cancel = app.alerts.buttons["duplicates.keepSuggested.cancel"].firstMatch
-        XCTAssertTrue(cancel.waitForHostedExistence(), "the button asks first")
-        waitUntil(cancel, "isHittable == true", "the cancel action is ready for a tap")
-        cancel.tap()
-        waitUntilGone(cancel, "Cancel closes the confirmation")
-        XCTAssertTrue(group(1).exists, "Cancel moves nothing")
-
-        app.tapOnScreen(keep)
-        let confirm = app.alerts.buttons["duplicates.keepSuggested.dialog"].firstMatch
-        XCTAssertTrue(confirm.waitForHostedExistence())
-        waitUntil(confirm, "isHittable == true", "the confirm action is ready for a tap")
-        confirm.tap()
+        app.tapOnScreen(app.buttons["duplicates.merge.0"])
 
         waitUntilGone(group(1), "the merged group leaves the list")
         XCTAssertTrue(group(0).waitForHostedExistence(), "the other group stays")

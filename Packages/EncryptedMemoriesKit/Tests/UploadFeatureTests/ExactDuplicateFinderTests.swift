@@ -3153,8 +3153,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
                 let model = ExactDuplicatesModel(finder: finder)
                 await model.load(checkAllGroups: true)
                 let item = { (uid: PhotoUID) in PhotoItem(uid: uid, captureTime: Date(), mediaType: "image/heic") }
-                if equalPhotos { model.keep(copies[1]) }
-                let choice = equalPhotos ? ExactDuplicatesModel.chosenKeep(of: try XCTUnwrap(model.groups.first)) : nil
+                let choice = model.groups.first.flatMap(ExactDuplicatesModel.keepToConfirm)
                 let suggestions = model.keepSuggestions(in: .differing, item: item)
 
                 if change == "attached file" { base.setStoredDetails([place, later], of: videos[0]) }
@@ -3237,11 +3236,12 @@ final class ExactDuplicateFinderTests: XCTestCase {
             let model = ExactDuplicatesModel(finder: finder)
             await model.load(checkAllGroups: true)
             XCTAssertEqual(model.groups.map(\.kept), [copies[1]])
+            XCTAssertEqual(model.groups.compactMap(ExactDuplicatesModel.keepToConfirm), [], "no detail leaves")
 
             if chooses {
                 model.keep(copies[0])
                 let group = try XCTUnwrap(model.groups.first)
-                await model.merge(confirming: try XCTUnwrap(ExactDuplicatesModel.chosenKeep(of: group)))
+                await model.merge(groupID: group.id)
             } else {
                 await model.mergeAll()
             }

@@ -945,11 +945,11 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
     private func facts(
         shared: Bool = false, sharedAlbum: Bool = false, album: Bool = false, favorite: Bool = false,
-        backedUp: Bool = false, date: Date? = nil
+        backedUp: Bool = false, date: Date? = nil, givenUp: Set<Data> = []
     ) -> ExactDuplicateKeepFacts {
         ExactDuplicateKeepFacts(
             isInOwnAlbum: album, isFavorite: favorite, isNamedByManifest: backedUp, captureDate: date, isShared: shared,
-            isInSharedAlbum: sharedAlbum)
+            isInSharedAlbum: sharedAlbum, givenUp: givenUp)
     }
 
     /// A ranked group of `a1` and `a2` that keeps `a1`.
@@ -1252,28 +1252,28 @@ final class ExactDuplicatesModelTests: XCTestCase {
     /// A merge gives up details of the other copies only for the marked copy, after its confirmation.
     func testChoosingAnotherMemberKeepsItAndOnlyTheMarkedOneGivesUpDetails() async throws {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
+        let leaving: Set<Data> = [Data([1])]
+        finder.facts = [
+            "A": [a1: facts(givenUp: leaving), a2: facts(givenUp: leaving)], "B": [b1: facts(givenUp: leaving)],
+        ]
         let (model, _) = makeModel(finder)
         await model.load()
-        XCTAssertNil(ExactDuplicatesModel.chosenKeep(of: model.groups[0]), "the preselection asks for no confirmation")
+        let marked = try XCTUnwrap(ExactDuplicatesModel.keepToConfirm(of: model.groups[0]))
+        XCTAssertEqual(marked.keep, a1)
         model.keep(a2, inGroup: "A")
         model.keep(b1, inGroup: "A")
-        let choice = try XCTUnwrap(ExactDuplicatesModel.chosenKeep(of: model.groups[0]))
-        XCTAssertEqual(choice.keep, a2, "a photo of another group is never kept")
-
-        model.keep(a3, inGroup: "A")
-        await model.merge(confirming: choice)
+        XCTAssertNil(ExactDuplicatesModel.keepToConfirm(of: model.groups[0]))
+        await model.merge(confirming: marked)
         XCTAssertEqual(finder.merges, [], "the choice changed after the confirmation opened")
-        model.keep(a2, inGroup: "A")
-        await model.merge(confirming: choice)
+        await model.merge(groupID: "A")
         XCTAssertEqual(finder.requests["A"]?.details, .equal, "another copy than the marked one gives up nothing")
         XCTAssertEqual(finder.requests["A"]?.isKeptChosen, true)
-        model.keep(b1, inGroup: "B")
-        let marked = try XCTUnwrap(ExactDuplicatesModel.chosenKeep(of: try XCTUnwrap(model.group(withID: "B"))))
-        await model.merge(confirming: marked)
+        let group = try XCTUnwrap(model.group(withID: "B"))
+        await model.merge(confirming: try XCTUnwrap(ExactDuplicatesModel.keepToConfirm(of: group)))
 
         XCTAssertEqual(finder.merges, [.init(group: "A", kept: a2), .init(group: "B", kept: b1)])
         let bare = ExactDuplicateFingerprint()
-        XCTAssertEqual(finder.requests["B"]?.details, .chosen(shown: [b1: bare, b2: bare], givenUp: []))
+        XCTAssertEqual(finder.requests["B"]?.details, .chosen(shown: [b1: bare, b2: bare], givenUp: leaving))
     }
 
     func testAChoiceSurvivesAReloadUntilTheGroupChanges() async {
@@ -2852,13 +2852,13 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let (model, _) = makeModel(finder)
         finder.stored = [a1: other, a2: described, b1: described, b2: described]
         finder.fingerprints = finder.stored
+        finder.facts = ["B": [b1: facts(givenUp: [Data([1])])]]
         await model.load(checkAllGroups: true)
         let item = libraryItem()
-        let choose = { [b1] () throws -> (KeepSuggestion, KeepSuggestion) in
-            model.keep(b1, inGroup: "B")
-            return (
+        let choose = { () throws -> (KeepSuggestion, KeepSuggestion) in
+            (
                 try XCTUnwrap(model.keepSuggestions(in: .differing, item: item).first),
-                try XCTUnwrap(ExactDuplicatesModel.chosenKeep(of: try XCTUnwrap(model.group(withID: "B"))))
+                try XCTUnwrap(ExactDuplicatesModel.keepToConfirm(of: try XCTUnwrap(model.group(withID: "B"))))
             )
         }
         let missed = try choose()
@@ -2869,13 +2869,12 @@ final class ExactDuplicatesModelTests: XCTestCase {
         _ = await model.confirm([missed.0], in: .differing, item: item)
         await model.merge(confirming: missed.1)
 
-        XCTAssertEqual(model.group(withID: "B")?.isKeptChosen, false)
         finder.outcomes = [:]
         let fresh = try choose()
         _ = await model.confirm([fresh.0], in: .differing, item: item)
         await model.merge(confirming: fresh.1)
         XCTAssertEqual(finder.requests["A"]?.details, .chosen(shown: [a1: other, a2: changed], givenUp: []))
-        XCTAssertEqual(finder.requests["B"]?.details, .chosen(shown: [b1: changed, b2: changed], givenUp: []))
+        XCTAssertEqual(finder.requests["B"]?.details, .chosen(shown: [b1: changed, b2: changed], givenUp: [Data([1])]))
         XCTAssertEqual(model.groups, [])
         XCTAssertEqual(model.reviewGroups(.differing), [])
     }

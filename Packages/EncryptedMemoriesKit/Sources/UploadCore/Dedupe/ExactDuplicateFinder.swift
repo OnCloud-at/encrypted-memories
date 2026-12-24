@@ -619,8 +619,8 @@ public struct ExactDuplicateFinder: Sendable {
         await remote.captureDates(of: members)
     }
 
-    /// Ranks the members of each group, page by page, and hands each page to `ranked`. One favorites listing, one
-    /// local date read, and one manifest scan serve all groups; each group reads the albums and the sharing state of
+    /// Ranks the members of each group, page by page, and hands each page to `ranked`. One favorites listing
+    /// and one manifest scan serve all groups; each group reads the albums and the sharing state of
     /// its own members, and the attached files when more than one copy has some, `rankingConcurrency` groups at once. A
     /// failed read leaves only its group in the fallback
     /// order. Stops after a cancellation.

@@ -161,7 +161,7 @@ public struct KeepSuggestion: Hashable, Sendable, Identifiable {
     public let groupID: String
     /// The copies of the group that the confirmation showed.
     public let members: [PhotoUID]
-    /// The marked copy. Among identical copies, the person can have chosen it.
+    /// The marked copy.
     public let keep: PhotoUID
     /// The details of every copy that the list showed, when some of them leave with the other copies: the confirmation
     /// gives up exactly these. Nil when the kept copy carries every detail.

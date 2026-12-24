@@ -29,7 +29,9 @@ The app picks the copy that stays from facts on the Proton server only: shared, 
 
 Select **Merge** in the group header to merge one group.
 
-To keep another copy, select the circle on that copy. **Keep This Copy** then appears below the group. The app asks you before it moves anything. The other copies move to Recently Deleted. A copy with a detail that the chosen one lacks, also on an attached file, stays in the library.
+To keep another copy, select the circle on that copy, then select **Merge**. The other copies move to Recently Deleted. A copy with a detail that the chosen one lacks, also on an attached file, stays in the library.
+
+If the marked copy lacks a detail of another copy, **Keep This Copy** also appears below the group. It gives up this detail. The app asks you before it moves anything.
 
 Tap or click a copy to open it in the viewer. The viewer shows the other copies of the group in a filmstrip. Use **Keep This Copy** to choose the copy that stays, and **Merge** to merge the group.
 
