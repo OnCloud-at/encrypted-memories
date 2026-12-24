@@ -15,7 +15,7 @@ public struct FacePersonID: RawRepresentable, Hashable, Sendable {
 /// the group. A new face therefore costs one dot product for each group, and the memory does not grow with the faces.
 struct FaceGroups {
     /// A face joins a group only above this average similarity. A wrong match is worse than a missing one.
-    static let joinSimilarity: Float32 = 0.65
+    static let joinSimilarity: Float32 = 0.55
 
     private let dimension: Int
     private var rows: [FacePersonID: Int] = [:]

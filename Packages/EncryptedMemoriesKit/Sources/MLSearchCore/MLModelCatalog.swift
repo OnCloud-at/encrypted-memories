@@ -227,6 +227,20 @@ public struct MLModelRuntimeContract: Sendable, Hashable, Codable {
             imagePixelSide: imagePixelSide
         )
     }
+
+    /// A model with one image function and no text side.
+    public static func imageEncoder(imagePixelSide: Int) -> MLModelRuntimeContract {
+        MLModelRuntimeContract(
+            imageFunctionName: "image",
+            textFunctionName: "",
+            imageInputName: "image",
+            tokenInputName: "",
+            endTokenMaskInputName: nil,
+            embeddingOutputName: "embedding",
+            textContextLength: 0,
+            imagePixelSide: imagePixelSide
+        )
+    }
 }
 
 /// One selectable Smart Search model. Immutable: changing any compatibility-relevant property
@@ -400,9 +414,9 @@ public struct MLModelCatalog: Sendable, Equatable {
         }
     }
 
-    /// Whether this environment can run the entry at all, retired or not.
+    /// Whether Smart Search can run the entry in this environment at all, retired or not. A face model cannot search.
     public func isUsable(_ entry: MLModelCatalogEntry, allowsDeveloperModels: Bool) -> Bool {
-        allowsDeveloperModels || entry.isReleaseReady
+        entry.role == .dualEncoder && (allowsDeveloperModels || entry.isReleaseReady)
     }
 }
 

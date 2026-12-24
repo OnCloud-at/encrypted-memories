@@ -10,16 +10,12 @@ public struct AppleFaceAnalyzer: FaceAnalyzer {
 
     public let version: FaceAnalysisVersion
     private let feed: ThumbnailFeedCore
-    private let embed: @Sendable (CGImage) async throws -> ContiguousArray<Float32>
+    private let embedder: CoreMLFaceEmbedder
 
-    /// `embed` turns one aligned face into the vector of `model`.
-    public init(
-        feed: ThumbnailFeedCore, model: MLModelDescriptor,
-        embed: @escaping @Sendable (CGImage) async throws -> ContiguousArray<Float32>
-    ) {
+    public init(feed: ThumbnailFeedCore, embedder: CoreMLFaceEmbedder) {
         self.feed = feed
-        self.embed = embed
-        version = FaceAnalysisVersion(detectorRevision: AppleFaceFinder.revision, model: model)
+        self.embedder = embedder
+        version = FaceAnalysisVersion(detectorRevision: AppleFaceFinder.revision, model: embedder.descriptor)
     }
 
     public func faces(in uid: PhotoUID) async throws -> [DetectedFace]? {
@@ -30,7 +26,7 @@ public struct AppleFaceAnalyzer: FaceAnalyzer {
             var faces: [DetectedFace] = []
             for face in try await AppleFaceFinder.faces(in: thumbnail.image) {
                 faces.append(
-                    DetectedFace(box: face.box, quality: face.quality, vector: try await embed(face.crop)))
+                    DetectedFace(box: face.box, quality: face.quality, vector: try await embedder.embed(face.crop)))
             }
             return faces
         }

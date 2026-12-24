@@ -18,15 +18,15 @@
   "properties": {
     "schemaVersion": { "const": 1 },
     "modelID": { "type": "string", "pattern": "^(?:[a-z0-9]|[a-z0-9](?:[a-z0-9]|-(?!-)){0,126}[a-z0-9])$" },
-    "compatibilityKey": { "enum": ["clip-dual-encoder-v1", "siglip-dual-encoder-v1"] },
+    "compatibilityKey": { "enum": ["clip-dual-encoder-v1", "siglip-dual-encoder-v1", "sface-face-embedding-v1"] },
     "sourceRevision": { "type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$" },
     "descriptorVersion": { "type": "integer", "minimum": 1, "maximum": 65535 },
     "embeddingDimension": { "type": "integer", "minimum": 1 },
-    "role": { "const": "dualEncoder" },
+    "role": { "enum": ["dualEncoder", "regionEmbedder"] },
     "capabilities": {
       "type": "array",
       "uniqueItems": true,
-      "items": { "enum": ["imageEmbedding", "textEmbedding"] }
+      "items": { "enum": ["imageEmbedding", "textEmbedding", "regionEmbedding"] }
     },
     "licenseIdentifier": { "enum": ["MIT", "Apache-2.0"] }
   }
