@@ -79,28 +79,22 @@ public struct BackupThrottleInputs: Sendable, Equatable {
 /// One shared concurrency table for backup sync, mapping inputs to the number of in-flight items.
 /// `0` means "pause until conditions improve" - the runner idles without failing anything.
 public struct BackupThrottlePolicy: Sendable, Equatable {
-    /// Concurrent items under unconstrained conditions. The shared workload governor reduces this
-    /// value for thermal pressure, Low Power Mode, or constrained network conditions.
+    /// Concurrent items under unconstrained conditions. `LibraryResourcePolicy` reduces this value for thermal
+    /// pressure, Low Power Mode, or constrained network conditions.
     public var baseConcurrency: Int
-    public var governor: LibraryWorkloadGovernorPolicy
 
-    public init(baseConcurrency: Int = 6, governor: LibraryWorkloadGovernorPolicy = LibraryWorkloadGovernorPolicy()) {
+    public init(baseConcurrency: Int = 6) {
         self.baseConcurrency = max(1, baseConcurrency)
-        self.governor = governor
     }
 
     public func maxConcurrentItems(for inputs: BackupThrottleInputs) -> Int {
         guard inputs.isNetworkAvailable, !inputs.waitsForWiFi else { return 0 }
-        return governor.budget(
-            for: .userInitiatedBackup,
-            signals: LibraryWorkloadSignals(
-                thermalLevel: inputs.thermalLevel,
-                isLowPowerMode: inputs.isLowPowerMode,
-                isNetworkConstrained: inputs.isNetworkConstrained,
-                isNetworkExpensive: inputs.isNetworkExpensive,
-                hasActiveUserInitiatedTransfer: true
-            ),
-            baseConcurrency: baseConcurrency
-        ).maxConcurrentItems
+        return LibraryResourcePolicy.lanes(
+            for: .backup,
+            LibraryRuntimeSnapshot(
+                thermalLevel: inputs.thermalLevel, isLowPowerMode: inputs.isLowPowerMode,
+                network: LibraryNetworkState(
+                    isConstrained: inputs.isNetworkConstrained, isExpensive: inputs.isNetworkExpensive)),
+            base: baseConcurrency)
     }
 }

@@ -2485,7 +2485,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             let outcome = try await PhotoNameFill.backfill(
                 nodeIDs: items.compactMap { $0.uid.volumeID == context.volumeID ? $0.uid.nodeID : nil },
                 volumeID: context.volumeID, store: store,
-                permits: { !self.isShutDown && PhotoNameFill.permits(LibraryRuntimeState.shared.snapshot()) },
+                permits: {
+                    !self.isShutDown
+                        && LibraryResourcePolicy.lanes(for: .photoNames, LibraryRuntimeState.shared.snapshot()) > 0
+                },
                 nameKey: {
                     // The stream source keeps the root key for the session, so a key read after a pass sends no
                     // request.

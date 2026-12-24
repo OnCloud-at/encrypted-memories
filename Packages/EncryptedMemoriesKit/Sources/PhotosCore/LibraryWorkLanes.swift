@@ -1,5 +1,86 @@
-extension LibraryNetworkState {
-    package var permitsAutomaticModelTransfer: Bool {
-        isDetermined && isReachable && !isConstrained && !isExpensive
+import Foundation
+
+/// Platform-neutral pressure level used by shared background-work policy. Platform adapters map
+/// ProcessInfo / OS signals into this value; Core policy stays independent from UIKit/AppKit.
+public enum LibraryThermalLevel: Int, Sendable, Comparable, Equatable {
+    case nominal = 0
+    case fair = 1
+    case serious = 2
+    case critical = 3
+
+    public static func < (lhs: LibraryThermalLevel, rhs: LibraryThermalLevel) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
+/// Library work that runs beside the single heavy permit, or that asks this rule before it asks for the permit.
+public enum LibraryLaneWork: Sendable {
+    case backup
+    case timelineOrderPass
+    case photoNames
+    case thumbnailCrawl
+    case locationCrawl
+    case searchIndex
+    case searchSuggestions
+}
+
+extension LibraryResourcePolicy {
+    /// How many steps of `work` may run at once in this state of the device. Zero means: wait until the state changes.
+    /// The "Use Cellular Data" switch is not part of this rule: only the backup reads it.
+    public static func lanes(
+        for work: LibraryLaneWork, _ snapshot: LibraryRuntimeSnapshot, hasRunningUpload: Bool = false, base: Int = 1
+    ) -> Int {
+        let base = max(1, base)
+        let network = snapshot.network
+        switch work {
+        case .backup:
+            // Backup always keeps one lane, so it makes progress at every heat level.
+            if snapshot.isLowPowerMode || network.isConstrained || network.isExpensive { return 1 }
+            return switch snapshot.thermalLevel {
+            case .nominal, .fair: base
+            case .serious: min(base, 2)
+            case .critical: 1
+            }
+
+        case .timelineOrderPass:
+            // At critical heat the system asks the app to stop all work that it can defer.
+            return snapshot.executionOpportunity != .suspended && snapshot.thermalLevel != .critical ? base : 0
+
+        case .photoNames:
+            return snapshot.executionOpportunity == .foregroundActive && network.isDetermined && network.isReachable
+                && !network.isConstrained && !network.isExpensive ? base : 0
+
+        case .thumbnailCrawl:
+            // A video that plays or loads shares the connection with the crawl. A nearly full device cannot keep what
+            // the crawl downloads. The network does not matter.
+            if snapshot.storagePressure == .critical || snapshot.executionOpportunity == .suspended
+                || snapshot.thermalLevel == .critical || snapshot.activeVideoPlaybackCount > 0
+            {
+                return 0
+            }
+            return hasRunningUpload || snapshot.activeUserTransferCount > 0 || snapshot.isLowPowerMode
+                || snapshot.thermalLevel == .serious ? 1 : base
+
+        case .locationCrawl:
+            // Low Power Mode and a running transfer do not matter: a person who keeps Low Power Mode on, or whose first
+            // backup runs for days, would otherwise never get the places of the library.
+            return snapshot.hasVisibleMediaDemand || snapshot.thermalLevel == .critical ? 0 : base
+
+        case .searchIndex:
+            // Serious heat keeps the single lane moving.
+            return isInUse(snapshot) || snapshot.isLowPowerMode || snapshot.thermalLevel == .critical ? 0 : base
+
+        case .searchSuggestions:
+            return snapshot.executionOpportunity == .foregroundActive && !snapshot.isLowPowerMode
+                && snapshot.thermalLevel < .serious && snapshot.memoryPressure == .normal
+                && snapshot.memoryHeadroom < .constrained && !snapshot.hasActiveUserInteraction
+                && !isInUse(snapshot) ? base : 0
+        }
+    }
+
+    /// Something that the person waits for uses the device now: photos on screen, a video, a search or a transfer.
+    private static func isInUse(_ snapshot: LibraryRuntimeSnapshot) -> Bool {
+        snapshot.hasVisibleMediaDemand || snapshot.activeVideoPlaybackCount > 0 || snapshot.activeSearchCount > 0
+            || snapshot.activeUserTransferCount > 0
     }
 }

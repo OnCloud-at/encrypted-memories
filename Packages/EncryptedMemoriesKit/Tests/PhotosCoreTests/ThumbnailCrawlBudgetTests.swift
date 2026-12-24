@@ -6,11 +6,8 @@ import Testing
 /// How many batches the thumbnail crawl may run at once in the foreground, from the runtime state of the device.
 @Suite("Thumbnail crawl budget")
 struct ThumbnailCrawlBudgetTests {
-    private let governor = LibraryWorkloadGovernorPolicy()
-
     private func lanes(_ snapshot: LibraryRuntimeSnapshot, upload: Bool = false, base: Int = 4) -> Int {
-        governor.thumbnailCrawlBudget(for: snapshot, hasRunningUpload: upload, baseConcurrency: base)
-            .maxConcurrentItems
+        LibraryResourcePolicy.lanes(for: .thumbnailCrawl, snapshot, hasRunningUpload: upload, base: base)
     }
 
     @Test func aDeviceWithoutPressureRunsEveryLane() {
@@ -50,5 +47,16 @@ struct ThumbnailCrawlBudgetTests {
     @Test func theLanesNeverExceedTheBase() {
         #expect(lanes(LibraryRuntimeSnapshot(), base: 1) == 1)
         #expect(lanes(LibraryRuntimeSnapshot(), base: 10) == 10)
+    }
+
+    @Test func theSearchIndexKeepsItsLaneAtSeriousHeatAndYieldsToThePersonAndToPressure() {
+        func index(_ snapshot: LibraryRuntimeSnapshot) -> Int {
+            LibraryResourcePolicy.lanes(for: .searchIndex, snapshot)
+        }
+        #expect(index(LibraryRuntimeSnapshot(thermalLevel: .serious)) == 1)
+        #expect(index(LibraryRuntimeSnapshot(thermalLevel: .critical)) == 0)
+        #expect(index(LibraryRuntimeSnapshot(isLowPowerMode: true)) == 0)
+        #expect(index(LibraryRuntimeSnapshot(hasVisibleMediaDemand: true)) == 0)
+        #expect(index(LibraryRuntimeSnapshot(activeUserTransferCount: 1)) == 0)
     }
 }

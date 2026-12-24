@@ -2254,15 +2254,13 @@ public actor ThumbnailFeedCore {
     /// uploads only. Visible photos still load. In a background window of iOS the crawl also runs under the
     /// coordinator's permit (`backgroundWindowPermit`).
     private struct ThumbnailCrawlGate: Sendable {
-        let governor = LibraryWorkloadGovernorPolicy()
         let runtimeState: LibraryRuntimeState
         let laneLimit: Int
 
         func lanes(_ snapshot: LibraryRuntimeSnapshot) -> Int {
-            if snapshot.storagePressure == .critical || snapshot.executionOpportunity == .suspended { return 0 }
-            return governor.thumbnailCrawlBudget(
-                for: snapshot, hasRunningUpload: runtimeState.runningUploadCount() > 0, baseConcurrency: laneLimit
-            ).maxConcurrentItems
+            LibraryResourcePolicy.lanes(
+                for: .thumbnailCrawl, snapshot, hasRunningUpload: runtimeState.runningUploadCount() > 0, base: laneLimit
+            )
         }
     }
 

@@ -78,7 +78,7 @@ final class TimelineMetadataReconciliationTests: XCTestCase {
             for thermalLevel in [LibraryThermalLevel.nominal, .fair, .serious, .critical] {
                 let snapshot = LibraryRuntimeSnapshot(thermalLevel: thermalLevel, executionOpportunity: opportunity)
                 XCTAssertEqual(
-                    TimelineMetadataReconciliation.passMayRun(snapshot),
+                    LibraryResourcePolicy.lanes(for: .timelineOrderPass, snapshot) > 0,
                     opportunity != .suspended && thermalLevel != .critical,
                     "\(opportunity) at \(thermalLevel)")
             }

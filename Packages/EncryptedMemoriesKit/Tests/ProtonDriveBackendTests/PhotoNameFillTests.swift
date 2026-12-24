@@ -139,7 +139,7 @@ import Testing
         opportunity: LibraryExecutionOpportunity, network: LibraryNetworkState, expected: Bool
     ) {
         let runtime = LibraryRuntimeSnapshot(network: network, executionOpportunity: opportunity)
-        #expect(PhotoNameFill.permits(runtime) == expected)
+        #expect((LibraryResourcePolicy.lanes(for: .photoNames, runtime) > 0) == expected)
     }
 
     private func backfill(

@@ -639,14 +639,7 @@ public final class SmartSearchDiscoveryScheduler {
     }
 
     private static func permitsRefresh(_ snapshot: LibraryRuntimeSnapshot) -> Bool {
-        snapshot.executionOpportunity == .foregroundActive
-            && !snapshot.isLowPowerMode
-            && snapshot.thermalLevel < .serious
-            && snapshot.memoryPressure == .normal
-            && snapshot.memoryHeadroom != .constrained && snapshot.memoryHeadroom != .critical
-            && !snapshot.hasActiveUserInteraction && !snapshot.hasVisibleMediaDemand
-            && snapshot.activeVideoPlaybackCount == 0 && snapshot.activeUserTransferCount == 0
-            && snapshot.activeSearchCount == 0
+        LibraryResourcePolicy.lanes(for: .searchSuggestions, snapshot) > 0
     }
 
     /// One line, at most every 10 seconds per distinct state, that names which gate keeps the refresh from

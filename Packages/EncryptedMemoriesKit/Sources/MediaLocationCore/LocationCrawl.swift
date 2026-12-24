@@ -389,7 +389,7 @@ struct LocationCrawlYieldWait {
 }
 
 /// What the GPS crawl does now: it follows the shared rule for background location work
-/// (`LibraryWorkloadGovernorPolicy`, workload `.backgroundLocationCrawl`) with the live runtime state and the grid's
+/// (`LibraryResourcePolicy.lanes`, work `.locationCrawl`) with the live runtime state and the grid's
 /// demand, and it yields to a host that pauses it. The rule alone decides which signal counts.
 struct LocationCrawlYield: Sendable {
     let runtimeState: LibraryRuntimeState
@@ -397,7 +397,6 @@ struct LocationCrawlYield: Sendable {
     let visibleDemand: @Sendable () async -> Bool
     private let sleep: @Sendable (Duration) async throws -> Void
     private let updates: @Sendable () -> AsyncStream<LibraryRuntimeSnapshot>
-    private let governor = LibraryWorkloadGovernorPolicy()
 
     init(
         runtimeState: LibraryRuntimeState,
@@ -415,13 +414,16 @@ struct LocationCrawlYield: Sendable {
 
     func yields() async -> Bool {
         if await yieldsAlways() { return true }
-        return await budget(hasVisibleMediaDemand: await visibleDemand()).shouldYield
+        let demand = await visibleDemand()
+        var snapshot = runtimeState.snapshot()
+        snapshot.hasVisibleMediaDemand = demand
+        return LibraryResourcePolicy.lanes(for: .locationCrawl, snapshot) == 0
     }
 
     /// Whether the crawl runs slowly: serious heat stretches the pause between two photos. Only the heat counts here,
     /// so this check does not ask for the grid's demand.
     func isThrottled() async -> Bool {
-        await budget(hasVisibleMediaDemand: false).isThrottled
+        runtimeState.snapshot().thermalLevel == .serious
     }
 
     /// Whether the device state alone keeps the crawl waiting, so that `waitForChange` ends the wait when the state
@@ -449,15 +451,5 @@ struct LocationCrawlYield: Sendable {
             _ = try await group.next()
             group.cancelAll()
         }
-    }
-
-    private func budget(hasVisibleMediaDemand: Bool) async -> LibraryWorkloadBudget {
-        let snapshot = runtimeState.snapshot()
-        return governor.budget(
-            for: .backgroundLocationCrawl,
-            signals: LibraryWorkloadSignals(
-                thermalLevel: snapshot.thermalLevel, isLowPowerMode: snapshot.isLowPowerMode,
-                hasVisibleMediaDemand: hasVisibleMediaDemand,
-                hasActiveUserInitiatedTransfer: snapshot.activeUserTransferCount > 0))
     }
 }

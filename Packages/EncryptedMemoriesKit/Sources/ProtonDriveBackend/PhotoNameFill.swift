@@ -30,14 +30,6 @@ enum PhotoNameFill {
         return names
     }
 
-    /// The backfill reads only while the app is active in the foreground on a reachable network that is neither
-    /// constrained (Low Data Mode) nor expensive (cellular or a personal hotspot).
-    static func permits(_ runtime: LibraryRuntimeSnapshot) -> Bool {
-        let network = runtime.network
-        return runtime.executionOpportunity == .foregroundActive && network.isDetermined && network.isReachable
-            && !network.isConstrained && !network.isExpensive
-    }
-
     /// Reads the names of the given photos that have no stored name. It stops without an error when `permits`
     /// turns false and continues in a later pass. `nameKey` is asked once, before the first request, and only when
     /// a name is missing; nil (the key is unavailable) ends the backfill for this pass.
