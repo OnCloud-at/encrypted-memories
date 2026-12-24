@@ -760,6 +760,41 @@ import Testing
                 }
             }
 
+            /// Another device changes p3, and the third listing leaves it out for a moment. The library has it, so it stays
+            /// there, and a listing that shows it again completes the proof.
+            @Test func aListingWithoutAKnownPhotoDoesNotRemoveIt() async throws {
+                try await Self.run { bridge, store, clock in
+                    for seconds in [0, 12] {
+                        clock.advance(to: seconds)
+                        _ = try await bridge.loadTimelineSnapshot { _ in }
+                    }
+                    let photos = [0, 1, 2, 4, 5].map {
+                        #"{"LinkID":"p\#($0)","CaptureTime":\#($0 + 10),"Tags":[],"RelatedPhotos":[]}"#
+                    }
+                    StubURLProtocol.route(
+                        "GET /drive/volumes/vol1/photos",
+                        json: #"{"Code":1000,"Photos":[\#(photos.joined(separator: ","))]}"#)
+                    StubURLProtocol.route(
+                        "GET /drive/volumes/vol1/events/event-5",
+                        json: UnprovenRange.page("event-9", events: [UnprovenRange.event(2, "p3")]))
+                    StubURLProtocol.route(
+                        "POST /drive/shares/share1/links/fetch_metadata",
+                        json: #"{"Code":1000,"Links":[{"LinkID":"p3","State":1}]}"#)
+                    clock.advance(to: 30)
+                    if let lagging = try? await bridge.loadTimelineSnapshot(onProvisional: { _ in }) {
+                        #expect(Self.ids(lagging).contains("p3"))
+                    }
+                    #expect(Self.saved(store).contains("p3"))
+
+                    StubURLProtocol.route(
+                        "GET /drive/volumes/vol1/photos", json: StubbedLibrary.listingBody(Self.ids(6)))
+                    clock.advance(to: 60)
+                    let next = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(next.isProven)
+                    #expect(Self.saved(store) == Self.library(6))
+                }
+            }
+
             @Test func aProofThatDoesNotFinishWaitsLongerAndSendsNothingMeanwhile() async throws {
                 typealias Policy = TimelineContinuityRecoveryPolicy
                 try await Self.run { bridge, store, clock in

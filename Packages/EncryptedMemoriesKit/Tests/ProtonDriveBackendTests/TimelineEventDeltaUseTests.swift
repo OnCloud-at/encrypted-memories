@@ -330,8 +330,10 @@ import Testing
                         #expect(store.items(for: [classified]).first?.isVideo == true)
 
                         // The crawl resolves a photo at the first event probe of the next load, and again with
-                        // `mimeType` at the second one, between the start and the commit of the load.
+                        // `mimeType` at the second one, between the start and the commit of the load. The check that
+                        // the load before started probes the events, too, so it must end first.
                         func crawl(first: String, then mimeType: String) async {
+                            await bridge.waitForEventDeltaCheck()
                             revisions = (store.mediaTypeEvidenceRevision(), order.revision)
                             let started = AsyncTestSignal()
                             await bridge.afterSDKEventEnumeration {
@@ -358,6 +360,7 @@ import Testing
                         StubbedLibrary.routeEvents(from: 2)
                         await bridge.afterSDKEventEnumeration {}
                         for mimeType in ["video/x-cancelled", "video/x-shutdown"] {
+                            await bridge.waitForEventDeltaCheck()
                             revisions.types = store.mediaTypeEvidenceRevision()
                             let ended = AsyncTestSignal()
                             HeldRequestGate.reset()

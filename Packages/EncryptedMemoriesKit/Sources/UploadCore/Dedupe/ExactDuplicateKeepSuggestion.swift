@@ -66,13 +66,13 @@ public enum ExactDuplicateKeepSuggestion {
     /// two members.
     public static func decide(
         in members: [PhotoUID], fingerprintOf: (PhotoUID) -> ExactDuplicateFingerprint?,
-        storedDetailsOf: (PhotoUID) -> Set<StoredDetail>?, factsOf: (PhotoUID) -> ExactDuplicateKeepFacts
+        storedDetailsOf: (PhotoUID) -> Set<StoredDetail>?, factsOf: (PhotoUID) -> ExactDuplicateKeepFacts?
     ) -> KeepSuggestionDecision? {
         guard members.count > 1 else { return nil }
         var details: [PhotoUID: Set<CopyDetail>] = [:]
         var stored: [PhotoUID: Set<StoredDetail>] = [:]
         var files: [PhotoUID: ExactDuplicateFileLoss] = [:]
-        let facts = Dictionary(members.map { ($0, factsOf($0)) }, uniquingKeysWith: { first, _ in first })
+        let facts = members.reduce(into: [PhotoUID: ExactDuplicateKeepFacts]()) { $0[$1] = factsOf($1) }
         for member in members {
             guard let fingerprint = fingerprintOf(member), !fingerprint.matchesOnlyItsNode,
                 let fields = storedDetailsOf(member), let loss = facts[member]?.fileLoss
@@ -161,11 +161,13 @@ public struct KeepSuggestion: Hashable, Sendable, Identifiable {
     public let groupID: String
     /// The copies of the group that the confirmation showed.
     public let members: [PhotoUID]
-    /// The preselected copy, or the copy that the person chose.
+    /// The marked copy.
     public let keep: PhotoUID
     /// The details of every copy that the list showed, when some of them leave with the other copies: the confirmation
     /// gives up exactly these. Nil when the kept copy carries every detail.
     public let shown: [PhotoUID: ExactDuplicateFingerprint]?
+    /// The other details that leave, as the list read them, see `ExactDuplicateKeepFacts`.
+    public let givenUp: Set<Data>
 
     /// Details leave with the other copies, so only a confirmation of this one group merges it.
     public var givesUpDetails: Bool { shown != nil }
@@ -173,12 +175,14 @@ public struct KeepSuggestion: Hashable, Sendable, Identifiable {
     public var id: String { groupID }
 
     public init(
-        groupID: String, members: [PhotoUID], keep: PhotoUID, shown: [PhotoUID: ExactDuplicateFingerprint]? = nil
+        groupID: String, members: [PhotoUID], keep: PhotoUID, shown: [PhotoUID: ExactDuplicateFingerprint]? = nil,
+        givenUp: Set<Data> = []
     ) {
         self.groupID = groupID
         self.members = members
         self.keep = keep
         self.shown = shown
+        self.givenUp = givenUp
     }
 }
 
