@@ -429,6 +429,26 @@ private func waitUntil(timeout: Duration = .seconds(5), _ condition: @MainActor 
         #expect(store.load().count == 2)
     }
 
+    /// iOS can end the app while the host pauses the crawl, for example after a background window.
+    @Test func aPauseOfTheHostSavesThePlacesFoundSoFar() async throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = makeStore(dir)
+        let index = await PhotoLocationIndex()
+        let crawl = LocationCrawl(throttle: .zero, mergeEvery: 50, saveEvery: 250)
+        let paused = Flag()
+        await crawl.start(
+            uids: [uid("a"), uid("b")], captureDates: [:],
+            location: { _ in
+                paused.set(true)
+                return .found(latitude: 47.8, longitude: 13.0)
+            },
+            index: index, store: store, shouldYield: { paused.get() }, hostPauses: { paused.get() })
+        try await waitUntil { store.load().count == 1 }
+        #expect(await index.scanProgress.phase == .scanning)
+        await crawl.cancel()
+    }
+
     @Test func emptyAndFailedProbesDoNotCrashAndAreCounted() async throws {
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

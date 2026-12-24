@@ -62,6 +62,26 @@ final class LibraryBackgroundWindowPermitTests: XCTestCase {
         await backup.release()
     }
 
+    func testAStepWaitsBehindTheBackupAndRunsAtOnceWhenTheAppReturns() async throws {
+        let state = window()
+        let coordinator = LibraryResourceCoordinator(runtimeState: state)
+        let backup = HeldPermit(coordinator)
+        await awaitWindowEvent(backup.entered, "the backup item")
+        let step = Task<Bool, Never> {
+            let ran = try? await LibraryBackgroundWindowPermit.step(
+                LibraryBackgroundWorkTuning.metadataRequest, coordinator: coordinator, runtimeState: state
+            ) { state.snapshot().executionOpportunity == .foregroundActive }
+            return ran == true
+        }
+        let queued = await waitFor { await coordinator.waitingPermitCount == 1 }
+        XCTAssertTrue(queued, "the step waits behind the backup")
+
+        state.update { $0.executionOpportunity = .foregroundActive }
+        let ranInTheForeground = await boundedValue(of: step)
+        XCTAssertEqual(ranInTheForeground, true, "the foreground needs no permit")
+        await backup.release()
+    }
+
     func testAPermitStopsAtTheEndOfTheWindow() async throws {
         let state = window()
         let coordinator = LibraryResourceCoordinator(runtimeState: state)

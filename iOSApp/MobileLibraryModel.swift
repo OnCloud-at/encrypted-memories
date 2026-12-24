@@ -537,6 +537,9 @@ final class MobileLibraryModel {
     private let libraryRefreshCoalescer = LibraryRefreshCoalescer()
     private let uploadRefreshCoordinator = TimelineUploadRefreshCoordinator(policy: .backupUploads)
     private(set) var applicationIsActive = true
+    @ObservationIgnored private var placesWindowIsOpen = false
+    /// A background window started the crawl; the app pauses it when it is active again, until the Map opens.
+    @ObservationIgnored private var placesCrawlBelongsToWindow = false
     private(set) var isRefreshingLibrary = false
     /// Wakes analysis-only presentation after a source inventory becomes readable.
     private(set) var sourceAnalysisRevision: UInt64 = 0
@@ -1188,6 +1191,10 @@ final class MobileLibraryModel {
     /// Lifecycle-only platform seam. Detection cadence and failure backoff remain shared TimelineCore policy.
     func setApplicationActive(_ active: Bool, returnsFromBackground: Bool = false) {
         applicationIsActive = active
+        if active, placesCrawlBelongsToWindow {
+            placesCrawlBelongsToWindow = false
+            locationCrawl.pause()
+        }
         if active, initialLibraryLoadSettled {
             startLibraryChangeMonitorIfPossible(personAwaitsLibrary: returnsFromBackground)
         } else {
@@ -1356,6 +1363,7 @@ final class MobileLibraryModel {
 
     /// Starts one resumable, low-priority GPS crawl when the Map first opens.
     func startLocationCrawlIfNeeded() {
+        if applicationIsActive { placesCrawlBelongsToWindow = false }
         guard
             MapAndPlacesPolicy.allowsLocationCrawl(
                 enabled: MapAndPlacesPolicy.isEnabled(), itemCount: items.count),
@@ -1370,7 +1378,9 @@ final class MobileLibraryModel {
                 accountUID: accountUID,
                 location: LocationCrawl.metadataProbe(backend),
                 visibleDemand: { await feed?.hasVisibleThumbnailPressure() ?? false },
-                yieldsAlways: { [weak self] in await MainActor.run { !(self?.applicationIsActive ?? false) } },
+                yieldsAlways: { [weak self] in
+                    await MainActor.run { self.map { !$0.applicationIsActive && !$0.placesWindowIsOpen } ?? true }
+                },
                 log: { DebugLog.log($0) },
                 isCurrent: { [weak self] in loadGeneration == self?.loadToken && self?.session?.uid == accountUID },
                 restartForNewerInventory: { [weak self] in self?.startLocationCrawlIfNeeded() }
@@ -1442,7 +1452,27 @@ final class MobileLibraryModel {
                     return .finished
                 }),
             smartSearchSession.backgroundWorkUnit,
+            BackgroundWorkUnit(
+                .places,
+                state: { [weak self] in
+                    guard let self, MapAndPlacesPolicy.isEnabled(), !items.isEmpty, !locationCrawl.isComplete else {
+                        return .idle
+                    }
+                    return libraryWorkState(
+                        $0, .locationCrawl, LibraryBackgroundWorkTuning.metadataRequest, isOwed: true)
+                },
+                run: { [weak self] _ in await self?.crawlPlacesInWindow() ?? .finished }),
         ]
+    }
+
+    /// Reads the places while the window is open. The foreground starts this crawl only for the Map.
+    private func crawlPlacesInWindow() async -> BackgroundWorkUnit.End {
+        if !locationCrawl.isStarted { placesCrawlBelongsToWindow = true }
+        placesWindowIsOpen = true
+        startLocationCrawlIfNeeded()
+        await locationCrawl.scanEnded()
+        placesWindowIsOpen = false
+        return locationCrawl.isComplete ? .finished : .deferred
     }
 
     /// The state of library work that needs a long window, a network and a free lane.

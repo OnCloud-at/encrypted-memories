@@ -128,14 +128,14 @@ import Testing
 
     @Test(arguments: [
         (LibraryExecutionOpportunity.foregroundActive, LibraryNetworkState(), true),
-        (.foregroundInactive, LibraryNetworkState(), false),
-        (.backgroundPermitted, LibraryNetworkState(), false),
+        (.backgroundPermitted, LibraryNetworkState(), true),
+        (.suspended, LibraryNetworkState(), false),
         (.foregroundActive, LibraryNetworkState(isConstrained: true), false),
         (.foregroundActive, LibraryNetworkState(isExpensive: true), false),
         (.foregroundActive, LibraryNetworkState(isReachable: false), false),
         (.foregroundActive, LibraryNetworkState.undetermined, false),
     ])
-    func theBackfillRunsOnlyInTheForegroundOnAnOrdinaryNetwork(
+    func theBackfillRunsOnlyOnAnOrdinaryNetwork(
         opportunity: LibraryExecutionOpportunity, network: LibraryNetworkState, expected: Bool
     ) {
         let runtime = LibraryRuntimeSnapshot(network: network, executionOpportunity: opportunity)

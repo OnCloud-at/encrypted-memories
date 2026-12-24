@@ -8,9 +8,11 @@ public enum LibraryHeavyWorkload: String, Sendable, Equatable {
     case backupHashing
     case cryptoPreparation
     case videoDerivative
-    /// The timeline order pass and the thumbnail crawl ask for admission only in an iOS background window.
+    /// The timeline order pass, the thumbnail crawl and the library metadata ask for admission only in an iOS background window.
     case timelineOrderPass
     case thumbnailCrawl
+    /// One request of file names or of places, in an iOS background window.
+    case libraryMetadata
 
     /// Automatic work that fills the disk pauses while storage is critical. Backup is excluded: it checks
     /// free space itself and tells the person that the device needs storage.
@@ -18,7 +20,7 @@ public enum LibraryHeavyWorkload: String, Sendable, Equatable {
         switch self {
         case .mlIndexing, .videoDerivative, .thumbnailCrawl: true
         case .mlModelLoading, .mlInference, .backupHashing, .backupMaterialization, .cryptoPreparation,
-            .timelineOrderPass:
+            .timelineOrderPass, .libraryMetadata:
             false
         }
     }
@@ -270,7 +272,7 @@ public struct LibraryResourcePolicy: Sendable, Equatable {
                     switch request.workload {
                     case .backupMaterialization, .backupHashing, .cryptoPreparation: true
                     case .mlModelLoading, .mlInference, .mlIndexing, .videoDerivative, .timelineOrderPass,
-                        .thumbnailCrawl:
+                        .thumbnailCrawl, .libraryMetadata:
                         false
                     }
                 }()
@@ -296,7 +298,7 @@ public struct LibraryResourcePolicy: Sendable, Equatable {
                 guard request.intent >= .userInitiated else {
                     return result(false, 0, .lowPowerMode)
                 }
-            case .mlInference, .backupMaterialization, .backupHashing, .cryptoPreparation:
+            case .mlInference, .backupMaterialization, .backupHashing, .cryptoPreparation, .libraryMetadata:
                 break
             }
             return result(true, 1, .lowPowerMode)

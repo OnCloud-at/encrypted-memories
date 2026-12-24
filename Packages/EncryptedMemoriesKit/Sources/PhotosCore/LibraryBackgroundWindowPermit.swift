@@ -14,6 +14,10 @@ public enum LibraryBackgroundWorkTuning {
         LibraryWorkRequest(workload: .timelineOrderPass, intent: intent, memoryClass: orderPassMemoryClass)
     }
 
+    public static var metadataRequest: LibraryWorkRequest {
+        LibraryWorkRequest(workload: .libraryMetadata, intent: intent, memoryClass: .small)
+    }
+
     public static var crawlBatch: LibraryWorkRequest {
         LibraryWorkRequest(workload: .thumbnailCrawl, intent: intent, memoryClass: crawlBatchMemoryClass)
     }
@@ -73,6 +77,23 @@ public final class LibraryBackgroundWindowPermit: Sendable {
         window.cancel()
         guard let lease else { return nil }
         return LibraryBackgroundWindowPermit(lease: lease, runtimeState: runtimeState, released: released)
+    }
+
+    /// Runs one short step of library work: under the permit while the app is in the background, directly otherwise.
+    public static func step<Value: Sendable>(
+        _ request: LibraryWorkRequest, coordinator: LibraryResourceCoordinator = .shared,
+        runtimeState: LibraryRuntimeState = .shared, isolation: isolated (any Actor)? = #isolation,
+        _ operation: () async throws -> Value
+    ) async throws -> Value {
+        while runtimeState.snapshot().executionOpportunity == .backgroundPermitted {
+            if let permit = await acquire(request, coordinator: coordinator, runtimeState: runtimeState) {
+                defer { permit.release() }
+                return try await operation()
+            }
+            // The wait also ends without a permit when the app returned to the foreground.
+            try Task.checkCancellation()
+        }
+        return try await operation()
     }
 
     /// Waits until the work must stop: the lease yields, or the app leaves its background window. Nil when the caller

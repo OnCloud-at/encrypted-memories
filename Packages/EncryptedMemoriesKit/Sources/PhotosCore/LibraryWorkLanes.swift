@@ -47,7 +47,7 @@ extension LibraryResourcePolicy {
             return snapshot.executionOpportunity != .suspended && snapshot.thermalLevel != .critical ? base : 0
 
         case .photoNames:
-            return snapshot.executionOpportunity == .foregroundActive && network.isDetermined && network.isReachable
+            return snapshot.executionOpportunity != .suspended && network.isDetermined && network.isReachable
                 && !network.isConstrained && !network.isExpensive ? base : 0
 
         case .thumbnailCrawl:

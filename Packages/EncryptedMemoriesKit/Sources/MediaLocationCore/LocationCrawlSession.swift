@@ -144,6 +144,22 @@ public final class LocationCrawlSession {
     /// The task that stops the crawl last (`pause()` or an empty library), for hosts that join it.
     public var stoppingTask: Task<Void, Never>? { privacyStopTask }
 
+    /// The crawl read the latest inventory and finished it.
+    public var isComplete: Bool {
+        isStarted && index.scanProgress.phase == .completed && crawlInventoryRevision == inventoryRevision
+    }
+
+    /// Returns when the started crawl ended, or at once when the caller is cancelled.
+    public func scanEnded() async {
+        let starter = startTask
+        let crawl = crawl
+        let ended = Task.detached {
+            await starter?.value
+            await crawl.waitForRun()
+        }
+        try? await ended.valueUntilCancelled()
+    }
+
     /// Publishes the items for the next inventory read. Preparation waits for the device to cool if necessary.
     public func updateInventory(_ items: [PhotoItem]) {
         inventoryAcceptance?.cancel()
@@ -394,6 +410,7 @@ public final class LocationCrawlSession {
                 index: index,
                 store: store,
                 shouldYield: { await yieldPolicy.yields() },
+                hostPauses: start.yieldsAlways,
                 isThrottled: { await yieldPolicy.isThrottled() },
                 stateCanEndTheWait: { await yieldPolicy.stateCanEndTheWait() },
                 waitWhileYielding: { try await yieldPolicy.waitForChange(upTo: $0) },

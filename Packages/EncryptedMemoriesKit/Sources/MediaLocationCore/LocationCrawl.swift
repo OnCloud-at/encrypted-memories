@@ -88,6 +88,7 @@ public actor LocationCrawl {
         index: PhotoLocationIndex,
         store: PhotoLocationStore,
         shouldYield: @escaping @Sendable () async -> Bool = { false },
+        hostPauses: @escaping @Sendable () async -> Bool = { false },
         isThrottled: @escaping @Sendable () async -> Bool = { false },
         stateCanEndTheWait: @escaping @Sendable () async -> Bool = { false },
         waitWhileYielding: (@Sendable (Duration) async throws -> Void)? = nil,
@@ -247,6 +248,11 @@ public actor LocationCrawl {
 
             while true {
                 while nextIndex < pending.count {
+                    // The process may end during a pause of the host, for example after a background window.
+                    if sinceSave > 0, await hostPauses() {
+                        sinceSave = 0
+                        guard batch.isEmpty ? true : await mergeNow(), await persistIfCurrent() else { return }
+                    }
                     guard await waitUntilReady(scanned: progress.scanned, total: progress.total) else { return }
                     let uid = pending[nextIndex]
                     nextIndex += 1
@@ -324,6 +330,9 @@ public actor LocationCrawl {
         }
     }
 
+    /// Returns when the running crawl ended.
+    func waitForRun() async { await task?.value }
+
     public func cancel() async {
         lifecycleGeneration &+= 1
         await retireCurrentTask()
@@ -353,7 +362,9 @@ public extension LocationCrawl {
     ) -> @Sendable (PhotoUID) async -> LocationProbeResult {
         { uid in
             do {
-                let m = try await metadata.metadata(for: uid)
+                let m = try await LibraryBackgroundWindowPermit.step(LibraryBackgroundWorkTuning.metadataRequest) {
+                    try await metadata.metadata(for: uid)
+                }
                 if m.hasLocation, let latitude = m.latitude, let longitude = m.longitude {
                     return .found(latitude: latitude, longitude: longitude)
                 }

@@ -2507,7 +2507,11 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     let crypto = self.crypto
                     return { try? crypto.decryptName($0, parent: key) }
                 },
-                fetch: { try await self.driveSession.fetchPhotoLinksMetadata(shareID: context.shareID, linkIDs: $0) })
+                fetch: { linkIDs in
+                    try await LibraryBackgroundWindowPermit.step(LibraryBackgroundWorkTuning.metadataRequest) {
+                        try await self.driveSession.fetchPhotoLinksMetadata(shareID: context.shareID, linkIDs: linkIDs)
+                    }
+                })
             if outcome.requests > 0 {
                 DebugLog.log(
                     "timeline: file names read requests=\(outcome.requests) superseded=\(outcome.superseded) "
