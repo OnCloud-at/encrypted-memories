@@ -15,7 +15,7 @@ enum AppleFaceFinder {
 
     /// Smaller or worse faces give wrong matches.
     static let minimumFacePixels: CGFloat = 32
-    static let minimumQuality: Float = 0.30
+    static let minimumQuality: Float = 0.15
     static let cropSide = 112
 
     /// Eyes, nose tip and mouth corners in the crop, left to right as the viewer sees them, origin at the lower left.

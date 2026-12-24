@@ -218,6 +218,29 @@ import Testing
         #expect(entry.isReleaseReady)
     }
 
+    @Test func aFaceModelComesWithItsLicenseAndIsNoSearchModel() throws {
+        let resolver = MLRemoteModelCatalogResolver(trustedCatalog: .builtIn, allowedBaseURL: baseURL)
+        func document(_ paths: [String]) -> MLRemoteModelCatalogDocumentV2 {
+            let id = "sface-face-embedder"
+            return .init(
+                catalogSequence: 1,
+                models: [
+                    .init(
+                        id: MLModelID(id), compatibilityKey: "sface-face-embedding-v1", releaseSequence: 1,
+                        revision: "r1", descriptor: .init(identifier: id, version: 1, embeddingDimension: 128),
+                        sourceRevision: String(repeating: "b", count: 40), licenseIdentifier: "Apache-2.0",
+                        role: "regionEmbedder", capabilities: ["regionEmbedding"], artifacts: paths.map { artifact($0) }
+                    )
+                ])
+        }
+        let catalog = try resolver.resolve(document(["SFace.mlmodelc/model.mil", "LICENSE.txt"]))
+        #expect(catalog.entries.contains { $0.role == .regionEmbedder && $0.isReleaseReady })
+        #expect(!catalog.selectableEntries(allowsDeveloperModels: true).contains { $0.role == .regionEmbedder })
+        #expect(throws: MLRemoteModelCatalogError.missingRuntimeResource("LICENSE.txt")) {
+            _ = try resolver.resolve(document(["SFace.mlmodelc/model.mil"]))
+        }
+    }
+
     @Test func retiredV2ModelStaysUsableButIsNeverOfferedAnew() throws {
         let id = MLModelID.tinyCLIPVit40M
         let document = MLRemoteModelCatalogDocumentV2(
