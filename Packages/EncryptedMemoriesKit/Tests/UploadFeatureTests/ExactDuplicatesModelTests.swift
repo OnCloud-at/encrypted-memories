@@ -1270,7 +1270,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         XCTAssertEqual(finder.merges, [.init(group: "A", kept: a2), .init(group: "B", kept: b2)])
         let bare = ExactDuplicateFingerprint()
-        XCTAssertEqual(finder.requests["A"]?.details, .chosen(shown: [a1: bare, a2: bare, a3: bare]))
+        XCTAssertEqual(finder.requests["A"]?.details, .chosen(shown: [a1: bare, a2: bare, a3: bare], givenUp: []))
         XCTAssertEqual(finder.requests["B"]?.details, .equal, "without a confirmation no detail may leave")
     }
 
@@ -2812,7 +2812,8 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(outcome, ReviewKeepOutcome(moved: [a1, a3]))
         XCTAssertEqual(
             finder.requests["A"]?.details,
-            .chosen(shown: [a1: ExactDuplicateFingerprint(), a2: described, a3: ExactDuplicateFingerprint()]))
+            .chosen(
+                shown: [a1: ExactDuplicateFingerprint(), a2: described, a3: ExactDuplicateFingerprint()], givenUp: []))
     }
 
     func testAGroupWithStoredFieldsOfOnlySomeCopiesHasNoSuggestion() async throws {
@@ -2865,7 +2866,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let outcome = await model.confirm([choice], in: .differing, item: item)
         XCTAssertEqual(outcome, ReviewKeepOutcome(moved: [a2, a3]))
         XCTAssertEqual(finder.merges, [.init(group: "A", kept: a1)])
-        XCTAssertEqual(finder.requests["A"]?.details, .chosen(shown: shown))
+        XCTAssertEqual(finder.requests["A"]?.details, .chosen(shown: shown, givenUp: []))
     }
 
     /// Another device changed copies after the lists showed them, and the saved details of an earlier launch are
@@ -2906,8 +2907,8 @@ final class ExactDuplicatesModelTests: XCTestCase {
             let fresh = try choose()
             _ = await model.confirm([fresh.0], in: .differing, item: item)
             await model.merge(confirming: fresh.1)
-            XCTAssertEqual(finder.requests["A"]?.details, .chosen(shown: [a1: other, a2: changed]))
-            XCTAssertEqual(finder.requests["B"]?.details, .chosen(shown: [b1: changed, b2: changed]))
+            XCTAssertEqual(finder.requests["A"]?.details, .chosen(shown: [a1: other, a2: changed], givenUp: []))
+            XCTAssertEqual(finder.requests["B"]?.details, .chosen(shown: [b1: changed, b2: changed], givenUp: []))
             XCTAssertEqual(model.groups, [])
             XCTAssertEqual(model.reviewGroups(.differing), [])
         }

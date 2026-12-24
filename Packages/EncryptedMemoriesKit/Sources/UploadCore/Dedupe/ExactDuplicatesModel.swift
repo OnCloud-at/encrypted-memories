@@ -1178,17 +1178,15 @@ public final class ExactDuplicatesModel {
         of group: ExactDuplicateReviewGroup, in list: ExactDuplicateReviewList, item: (PhotoUID) -> PhotoItem?
     ) -> KeepSuggestion? {
         guard case .keep(let keep, let losesNothing) = keepDecision(of: group, in: list, item: item) else { return nil }
-        return KeepSuggestion(
-            groupID: group.id, members: group.members, keep: keep,
-            shown: losesNothing ? nil : reviewFingerprints(of: group))
+        return losesNothing
+            ? KeepSuggestion(groupID: group.id, members: group.members, keep: keep) : choice(of: keep, in: group)
     }
 
     /// The person marks `uid` as the copy to keep in `group` of the differing copies. Another copy than the suggested
     /// one takes the group out of the suggestions, so Merge All leaves it.
     public func choose(_ uid: PhotoUID, in group: ExactDuplicateReviewGroup) {
         guard !isMerging, group.members.contains(uid) else { return }
-        keepChoices[group.id] = KeepSuggestion(
-            groupID: group.id, members: group.members, keep: uid, shown: reviewFingerprints(of: group))
+        keepChoices[group.id] = choice(of: uid, in: group)
         invalidateKeepSuggestions(for: [group.id])
     }
 
@@ -1211,13 +1209,18 @@ public final class ExactDuplicatesModel {
         guard let choice = keepChoices[group.id], group.members.contains(choice.keep),
             canChoose(in: group, of: list, item: item)
         else { return nil }
-        let shown = reviewFingerprints(of: group)
-        guard group.members.allSatisfy({ shown[$0] != nil && shown[$0] == choice.shown?[$0] }) else { return nil }
-        return KeepSuggestion(groupID: group.id, members: group.members, keep: choice.keep, shown: shown)
+        let current = self.choice(of: choice.keep, in: group)
+        guard group.members.allSatisfy({ current.shown?[$0] != nil && current.shown?[$0] == choice.shown?[$0] })
+        else { return nil }
+        return current
     }
 
-    private func reviewFingerprints(of group: ExactDuplicateReviewGroup) -> [PhotoUID: ExactDuplicateFingerprint] {
-        group.members.reduce(into: [:]) { $0[$1] = reviewFingerprint(of: $1) }
+    /// `keep` as the copy to keep of `group`, with everything that the list read and that leaves with the others.
+    private func choice(of keep: PhotoUID, in group: ExactDuplicateReviewGroup) -> KeepSuggestion {
+        KeepSuggestion(
+            groupID: group.id, members: group.members, keep: keep,
+            shown: group.members.reduce(into: [:]) { $0[$1] = reviewFingerprint(of: $1) },
+            givenUp: reviewFacts[keep]?.fileLoss?.givenUp ?? [])
     }
 
     private func invalidateKeepSuggestions(for hashes: Set<String>) {
@@ -1288,7 +1291,8 @@ public final class ExactDuplicatesModel {
         guard let shown = suggestion.shown else {
             return ExactDuplicateMergeRequest(group: group, suggestedKept: suggestion.keep)
         }
-        return ExactDuplicateMergeRequest(group: group, confirmedChoice: suggestion.keep, shown: shown)
+        return ExactDuplicateMergeRequest(
+            group: group, confirmedChoice: suggestion.keep, shown: shown, givenUp: suggestion.givenUp)
     }
 
     /// Confirms `suggestions` of `list`. Each group is read again first; a group that changed since the person saw it
@@ -2498,13 +2502,14 @@ public final class ExactDuplicatesModel {
         guard group.isKeptChosen, let details = group.scanGroup.fingerprint else { return nil }
         return KeepSuggestion(
             groupID: group.id, members: group.members, keep: group.kept,
-            shown: group.members.reduce(into: [:]) { $0[$1] = details })
+            shown: group.members.reduce(into: [:]) { $0[$1] = details },
+            givenUp: group.memberFacts[group.kept]?.fileLoss?.givenUp ?? [])
     }
 
     /// Merges the group of `choice` after the person confirmed it. A group that changed since then stays.
     public func merge(confirming choice: KeepSuggestion) async {
         guard canMerge, let group = group(withID: choice.groupID), Self.chosenKeep(of: group) == choice else { return }
-        await merge([group], all: false, shown: choice.shown)
+        await merge([group], all: false, confirmed: choice)
     }
 
     /// Merges every group shown, batch by batch, with progress. The screen shows the outcome of each batch before the
@@ -2607,7 +2612,7 @@ public final class ExactDuplicatesModel {
     /// its ranking. With `all`, the groups merge in batches with progress, and the run can stop.
     private func merge(
         _ requested: [Group], all: Bool, onlyRequestedIDs: Bool = false,
-        shown: [PhotoUID: ExactDuplicateFingerprint]? = nil
+        confirmed: KeepSuggestion? = nil
     ) async {
         isMerging = true
         isMergingAll = all
@@ -2661,8 +2666,9 @@ public final class ExactDuplicatesModel {
         // One favorites listing and one album listing serve every batch.
         let run = ExactDuplicateMergeRun(members: selected.flatMap(\.scanGroup.members))
         let requests = selected.map {
-            if let shown {
-                ExactDuplicateMergeRequest(group: $0.scanGroup, confirmedChoice: $0.kept, shown: shown)
+            if let confirmed, let shown = confirmed.shown {
+                ExactDuplicateMergeRequest(
+                    group: $0.scanGroup, confirmedChoice: $0.kept, shown: shown, givenUp: confirmed.givenUp)
             } else {
                 ExactDuplicateMergeRequest(group: $0.scanGroup, kept: $0.kept, isKeptChosen: $0.isKeptChosen)
             }
