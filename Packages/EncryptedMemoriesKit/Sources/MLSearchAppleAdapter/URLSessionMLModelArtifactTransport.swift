@@ -23,10 +23,14 @@ public struct URLSessionMLModelArtifactTransport: MLModelArtifactTransport {
         private static let chunkByteCount: Int64 = 8 << 20
     #endif
     private let downloadClient: RangeDownloadClient
-
+    private let runtimeState: LibraryRuntimeState
     private let automaticWork: (@Sendable () -> Bool)?
 
-    public init(session: URLSession = MLModelNetworkSession.shared, automaticWork: (@Sendable () -> Bool)? = nil) {
+    public init(
+        session: URLSession = MLModelNetworkSession.shared, runtimeState: LibraryRuntimeState = .shared,
+        automaticWork: (@Sendable () -> Bool)? = nil
+    ) {
+        self.runtimeState = runtimeState
         self.automaticWork = automaticWork
         let configuration = session.configuration
         if automaticWork != nil {
@@ -63,6 +67,10 @@ public struct URLSessionMLModelArtifactTransport: MLModelArtifactTransport {
 
         while offset < expectedByteCount {
             try Task.checkCancellation()
+            // A stop at a saved range is no failure: the download continues with the next activation.
+            guard LibraryResourcePolicy.lanes(for: .modelDownload, runtimeState.snapshot()) > 0 else {
+                throw CancellationError()
+            }
             let end = min(expectedByteCount - 1, offset + Self.chunkByteCount - 1)
             var request = URLRequest(url: url)
             request.timeoutInterval = 120
@@ -70,12 +78,14 @@ public struct URLSessionMLModelArtifactTransport: MLModelArtifactTransport {
             MLModelRequestIdentity.apply(to: &request)
 
             let (chunk, start) = (request, offset)
-            let (temporaryURL, response) = try await ConnectionLossWait.shared.read {
+            let (temporaryURL, response) = try await ConnectionLossWait(state: runtimeState).read {
                 if automaticWork?() == false { throw CancellationError() }
                 return try await downloadClient.download(
-                    for: chunk, startingOffset: start, expectedByteCount: expectedByteCount, progress: progress)
+                    for: chunk, startingOffset: start, expectedByteCount: expectedByteCount,
+                    rangeByteCount: end - start + 1, runtime: runtimeState, progress: progress)
             }
             defer { try? fm.removeItem(at: temporaryURL) }
+            try Task.checkCancellation()
             if automaticWork?() == false { throw CancellationError() }
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             guard MLModelRequestIdentity.isExactEndpoint(http.url, expected: url) else {
@@ -271,11 +281,13 @@ private final class RangeDownloadClient: @unchecked Sendable {
     }
 }
 
-private final class RangeDownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+private final class RangeDownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, URLSessionDataDelegate,
+    @unchecked Sendable
+{
     private let automaticWork: (@Sendable () -> Bool)?
     init(automaticWork: (@Sendable () -> Bool)?) { self.automaticWork = automaticWork }
 
-    private final class PendingDownload: @unchecked Sendable {
+    final class PendingDownload: @unchecked Sendable {
         let continuation: CheckedContinuation<(URL, URLResponse), any Error>
         let reporter: RangeProgressReporter
         var downloadedURL: URL?

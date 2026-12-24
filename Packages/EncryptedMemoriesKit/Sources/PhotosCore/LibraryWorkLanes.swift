@@ -22,6 +22,7 @@ public enum LibraryLaneWork: Sendable {
     case locationCrawl
     case searchIndex
     case searchSuggestions
+    case modelDownload
 }
 
 extension LibraryResourcePolicy {
@@ -69,6 +70,11 @@ extension LibraryResourcePolicy {
         case .searchIndex:
             // Serious heat keeps the single lane moving.
             return isInUse(snapshot) || snapshot.isLowPowerMode || snapshot.thermalLevel == .critical ? 0 : base
+
+        case .modelDownload:
+            // Nobody sees the data use of the background, so this one large download waits there for Wi-Fi.
+            return snapshot.executionOpportunity < .backgroundPermitted
+                || (network.isDetermined && network.isReachable && !network.isExpensive) ? base : 0
 
         case .searchSuggestions:
             return snapshot.executionOpportunity < .backgroundPermitted && !snapshot.isLowPowerMode

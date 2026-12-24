@@ -1,4 +1,5 @@
 import Foundation
+import PhotosCore
 import Testing
 
 @testable import MLSearchAppleAdapter
@@ -336,6 +337,34 @@ import Testing
             #expect(RangeProtocol.requests.count == 1)
             #expect(!FileManager.default.fileExists(atPath: destination.path))
         }
+    }
+
+    @Test func aBackgroundDownloadWaitsForWiFiAndTheForegroundDoesNot() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("model-background-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let destination = root.appendingPathComponent("weights.partial")
+        let payload = Data((0..<251).map(UInt8.init))
+        configureProtocol(payload: payload)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RangeProtocol.self]
+        let runtime = LibraryRuntimeState(
+            initial: LibraryRuntimeSnapshot(
+                network: LibraryNetworkState(isExpensive: true), executionOpportunity: .backgroundPermitted))
+        let transport = URLSessionMLModelArtifactTransport(
+            session: URLSession(configuration: configuration), runtimeState: runtime)
+        func download() async throws {
+            try await transport.download(
+                from: URL(string: "https://models.oncloud.at/models/test/weights.bin")!, to: destination,
+                expectedByteCount: Int64(payload.count), progress: { _, _ in })
+        }
+
+        await #expect(throws: CancellationError.self) { try await download() }
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+
+        runtime.update { $0.executionOpportunity = .foregroundActive }
+        try await download()
+        #expect(try Data(contentsOf: destination) == payload)
     }
 
     @Test func propagatesRangeNotSatisfiableWithoutDestroyingPartialFile() async throws {
