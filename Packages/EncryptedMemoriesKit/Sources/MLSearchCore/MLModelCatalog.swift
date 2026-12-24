@@ -414,6 +414,11 @@ public struct MLModelCatalog: Sendable, Equatable {
         }
     }
 
+    /// The model that finds the same person again, or nil while the signed catalog offers none.
+    public var faceModel: MLModelCatalogEntry? {
+        entries.first { $0.role == .regionEmbedder && !$0.isRetired && $0.isReleaseReady }
+    }
+
     /// Whether Smart Search can run the entry in this environment at all, retired or not. A face model cannot search.
     public func isUsable(_ entry: MLModelCatalogEntry, allowsDeveloperModels: Bool) -> Bool {
         entry.role == .dualEncoder && (allowsDeveloperModels || entry.isReleaseReady)

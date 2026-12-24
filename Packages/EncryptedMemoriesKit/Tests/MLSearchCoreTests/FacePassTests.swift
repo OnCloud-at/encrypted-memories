@@ -11,6 +11,8 @@ import Testing
         let version = FaceAnalysisVersion(
             detectorRevision: "r", model: MLModelDescriptor(identifier: "faces", version: 1, embeddingDimension: 2))
 
+        func releaseMemory() async {}
+
         func faces(in uid: PhotoUID) async throws -> [DetectedFace]? {
             try await Self.duringAnalysis?()
             switch uid.nodeID {

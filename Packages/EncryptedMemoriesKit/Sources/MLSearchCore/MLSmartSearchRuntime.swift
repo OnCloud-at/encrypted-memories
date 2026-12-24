@@ -8,17 +8,24 @@ import PhotosCore
 /// authoritative snapshots.
 public struct MLAssetInventorySnapshot: Sendable, Equatable {
     public let uids: [PhotoUID]
+    /// The photos in which faces are looked for: `uids` without those that only additional sources list.
+    public var uidsForFaces: [PhotoUID] {
+        uidsWithoutFaces.isEmpty ? uids : uids.filter { !uidsWithoutFaces.contains($0) }
+    }
+    private let uidsWithoutFaces: Set<PhotoUID>
     public let isAuthoritative: Bool
     public let sourceEpoch: LibrarySourceEpoch?
     public let sourceRevision: UInt64?
 
     public init(
         uids: [PhotoUID],
+        uidsWithoutFaces: Set<PhotoUID> = [],
         isAuthoritative: Bool,
         sourceEpoch: LibrarySourceEpoch? = nil,
         sourceRevision: UInt64? = nil
     ) {
         self.uids = uids
+        self.uidsWithoutFaces = uidsWithoutFaces
         self.isAuthoritative = isAuthoritative
         self.sourceEpoch = sourceEpoch
         self.sourceRevision = sourceRevision
@@ -34,6 +41,7 @@ public struct MLAssetInventorySnapshot: Sendable, Equatable {
     public init(analysisScope scope: AnalysisDerivedDataScope) {
         self.init(
             uids: scope.orderedUIDs,
+            uidsWithoutFaces: scope.uidsOutsideMainProjection,
             isAuthoritative: scope.isAuthoritative,
             sourceEpoch: scope.epoch,
             sourceRevision: scope.revision

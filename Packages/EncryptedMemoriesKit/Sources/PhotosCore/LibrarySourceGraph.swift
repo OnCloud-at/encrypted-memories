@@ -389,6 +389,8 @@ public struct DerivedDataScope<Kind: DerivedDataScopeKind>: Sendable, Equatable 
     public let authorizationOnlyUIDs: Set<PhotoUID>
     /// The same identities, newest first. The thumbnail crawl fetches them after every library photo.
     public let authorizationOnlyOrder: [PhotoUID]
+    /// The part of `uids` that only sources outside the main projection list. Faces are never looked for in them.
+    public let uidsOutsideMainProjection: Set<PhotoUID>
     public let isAuthoritative: Bool
     public let revision: UInt64
 
@@ -397,6 +399,7 @@ public struct DerivedDataScope<Kind: DerivedDataScopeKind>: Sendable, Equatable 
         sourceIDs: Set<SourceID>,
         orderedUIDs: [PhotoUID],
         authorizationOnlyUIDs: [PhotoUID] = [],
+        uidsOutsideMainProjection: Set<PhotoUID> = [],
         isAuthoritative: Bool,
         revision: UInt64
     ) {
@@ -408,6 +411,7 @@ public struct DerivedDataScope<Kind: DerivedDataScopeKind>: Sendable, Equatable 
         self.authorizationOnlyOrder = authorizationOnlyUIDs.filter { !listed.contains($0) && seen.insert($0).inserted }
         self.authorizationOnlyUIDs = Set(self.authorizationOnlyOrder)
         self.uids = seen
+        self.uidsOutsideMainProjection = uidsOutsideMainProjection
         self.isAuthoritative = isAuthoritative
         self.revision = revision
     }
@@ -1280,6 +1284,8 @@ public final class LibrarySourceGraph {
         let analysisScope: AnalysisDerivedDataScope = makeScope(
             records: analysisRecords,
             orderedUIDs: analysisOrder,
+            uidsOutsideMainProjection: analysisRecords.allSatisfy(\.source.isIncluded)
+                ? [] : Set(analysisOrder).subtracting(selectedRecords.lazy.flatMap(\.items).map(\.uid)),
             requiredCapability: .readThumbnail
         )
         let retentionScope: RetentionDerivedDataScope = makeScope(
@@ -1351,6 +1357,7 @@ public final class LibrarySourceGraph {
         records included: [Record],
         orderedUIDs: [PhotoUID],
         authorizationOnlyUIDs: [PhotoUID] = [],
+        uidsOutsideMainProjection: Set<PhotoUID> = [],
         requiredCapability: LibrarySourceCapabilities = [],
         isComplete: Bool = true
     ) -> DerivedDataScope<Kind> {
@@ -1366,6 +1373,7 @@ public final class LibrarySourceGraph {
             sourceIDs: sourceIDs,
             orderedUIDs: orderedUIDs,
             authorizationOnlyUIDs: authorizationOnlyUIDs,
+            uidsOutsideMainProjection: uidsOutsideMainProjection,
             isAuthoritative: authoritative,
             revision: revision
         )
