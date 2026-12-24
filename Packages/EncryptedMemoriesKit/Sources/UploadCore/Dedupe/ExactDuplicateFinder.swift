@@ -732,7 +732,6 @@ public struct ExactDuplicateFinder: Sendable {
         }
         log(
             "[Duplicates] ranking groups=\(groups.count) members=\(members.count) failedGroups=\(failed) "
-                + "nodeReads=\(members.count) "
                 + "duration=\(start.duration(to: .now))")
     }
 
@@ -907,9 +906,10 @@ public struct ExactDuplicateFinder: Sendable {
     }
 
     /// The ranking and the merge read the attached files with this function, so both mark the same copy. Only when more
-    /// than one copy has files, it needs `compound` of these copies and a node read of their files.
+    /// than one copy has files, it needs `compound` of these copies and a node read of their files. The ranking goes on
+    /// after a failed node read with `readsAlone`. The merge ends, because a passing error must not choose the copy.
     private func fileLosses(
-        of members: [PhotoUID], facts: GroupFacts, volumeID: String,
+        of members: [PhotoUID], facts: GroupFacts, volumeID: String, readsAlone: Bool,
         compound: (PhotoUID) async throws -> UploadRemoteCompound?
     ) async throws -> FileLosses {
         let files = members.reduce(into: [PhotoUID: Int]()) { files, member in
@@ -921,7 +921,8 @@ public struct ExactDuplicateFinder: Sendable {
         for member in members where files[member] != nil {
             if let read = try await compound(member) { compounds.append((member, read)) }
         }
-        let details = try await attachedFileDetails(of: compounds.map(\.compound), volumeID: volumeID)
+        let details = try await attachedFileDetails(
+            of: compounds.map(\.compound), volumeID: volumeID, readsAlone: readsAlone)
         compounds.removeAll { !$0.compound.related.allSatisfy { details[$0.linkID] != nil } }
         for kept in compounds {
             for source in compounds where source.member != kept.member {
@@ -942,7 +943,7 @@ public struct ExactDuplicateFinder: Sendable {
             group -> FileLosses? in
             guard let facts = facts[group.id] else { return nil }
             return try await Self.unlessOffline {
-                try await fileLosses(of: group.members, facts: facts, volumeID: volumeID) { member in
+                try await fileLosses(of: group.members, facts: facts, volumeID: volumeID, readsAlone: true) { member in
                     try await Self.unlessOffline { try await checker.compound(ofMainLink: member.nodeID) } ?? nil
                 }
             }
@@ -1001,20 +1002,24 @@ public struct ExactDuplicateFinder: Sendable {
         return keepOrder(choices, facts: serverFacts).first ?? first
     }
 
-    /// The details of the attached files of `compounds`, one node read for all. When a file cannot be read, each copy
-    /// reads alone, so only the files of that copy are missing. Throws after a lost connection.
+    /// The details of the attached files of `compounds`, one node read for all. With `readsAlone`, a failed read makes
+    /// each copy read alone, so only the files of that copy are missing. Throws after a lost connection.
     private func attachedFileDetails(
-        of compounds: [UploadRemoteCompound], volumeID: String
+        of compounds: [UploadRemoteCompound], volumeID: String, readsAlone: Bool
     ) async throws -> [String: RelatedDetails] {
         let files = compounds.flatMap(\.related)
-        let facts = try await Self.unlessOffline {
-            try await remote.nodeFacts(of: files.map { PhotoUID(volumeID: volumeID, nodeID: $0.linkID) })
+        do {
+            let facts = try await remote.nodeFacts(of: files.map { PhotoUID(volumeID: volumeID, nodeID: $0.linkID) })
+            return try Self.relatedDetails(for: files, facts: facts, volumeID: volumeID)
+        } catch {
+            guard readsAlone, !ConnectionLossWait.isConnectionFailure(error) else { throw error }
         }
-        if let facts { return try Self.relatedDetails(for: files, facts: facts, volumeID: volumeID) }
         guard compounds.count > 1 else { return [:] }
         var details: [String: RelatedDetails] = [:]
         for compound in compounds {
-            details.merge(try await attachedFileDetails(of: [compound], volumeID: volumeID)) { first, _ in first }
+            details.merge(try await attachedFileDetails(of: [compound], volumeID: volumeID, readsAlone: true)) {
+                first, _ in first
+            }
         }
         return details
     }
@@ -1447,7 +1452,9 @@ public struct ExactDuplicateFinder: Sendable {
                             of: $0, node: facts[$0], ownVolumeID: volumeID, favorites: favorites, knownDate: dates[$0])
                     )
                 })
-            let files = try await fileLosses(of: active, facts: facts, volumeID: volumeID) { fresh[$0] ?? nil }
+            let files = try await fileLosses(of: active, facts: facts, volumeID: volumeID, readsAlone: false) {
+                fresh[$0] ?? nil
+            }
             // Another copy than the screen marked: nothing moves, and the screen reads the group again.
             guard
                 Self.preselected(among: active, nodes: facts, facts: ranking, files: files, volumeID: volumeID) == kept
