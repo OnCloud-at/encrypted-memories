@@ -1059,6 +1059,15 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 // do not stop this one, but a listing without them proves no absence.
                 let unlistedInWindow = (windowChanges?.active ?? []).subtracting(representedNodeIDs)
                 if !unlistedInWindow.isEmpty { listingStartedAt = nil }
+                // A photo that the library has already must not leave it because this listing lags. The window keeps its
+                // times, and the next listing decides.
+                let known =
+                    (timelineStore?.items(
+                        for: unlistedInWindow.map { PhotoUID(volumeID: root.volumeID, nodeID: $0) }) ?? [])
+                    .map(\.uid.nodeID)
+                if !known.isEmpty, try await !filesTheListingMustShow(Set(known)).isEmpty {
+                    throw TimelineContinuityRecoveryPendingError()
+                }
                 if let expectedRemoteNodeIDs = remoteChanges?.active {
                     let missing = expectedRemoteNodeIDs.subtracting(representedNodeIDs).subtracting(unlistedInWindow)
                     if !missing.isEmpty {
