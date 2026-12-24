@@ -38,7 +38,8 @@ public final class AppleSmartSearchSession {
             },
             state: { [weak self] kind in
                 guard kind == .smartSearch, let self, windows != nil else { return .idle }
-                if LibraryResourcePolicy.lanes(for: .searchIndex, LibraryRuntimeState.shared.snapshot()) > 0 {
+                let request = LibraryWorkRequest(workload: .mlIndexing, intent: .automatic)
+                if LibraryResourcePolicy.permits(.searchIndex, request, LibraryRuntimeState.shared.snapshot()) {
                     return .ready
                 }
                 let snapshot = controller?.snapshot

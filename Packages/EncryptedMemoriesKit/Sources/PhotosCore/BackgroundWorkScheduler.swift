@@ -3,6 +3,8 @@ import Foundation
 /// The kinds of work that use a background window, in the order in which every window offers its time.
 public enum BackgroundWorkRank: String, CaseIterable, Sendable, BackgroundLogName {
     case backup
+    case timeline
+    case thumbnails
     case searchIndex
 
     fileprivate var order: Int { Self.allCases.firstIndex(of: self) ?? 0 }
@@ -235,7 +237,7 @@ public final class BackgroundWorkScheduler {
         var isOwed = false
         while !Task.isCancelled, let index = open.firstIndex(where: { $0.isReady(in: kind) }) {
             if open[index].needsLibrary, !libraryIsLoaded {
-                await Self.end(of: Task { await account.libraryLoaded() })
+                try? await Task { await account.libraryLoaded() }.valueUntilCancelled()
                 libraryIsLoaded = true
                 continue
             }
@@ -251,8 +253,8 @@ public final class BackgroundWorkScheduler {
         return didWork || runtimeState.snapshot().network.isReachable ? .deferred : .noNetwork
     }
 
-    /// Runs one unit, or waits for it when another window runs it already. Nil when the unit was stopped, by the end of
-    /// a window or because work of a higher rank can run again.
+    /// Runs one unit, or waits for it when another window runs it already. Nil when the unit was stopped: by the end of
+    /// a window, by the state of the device, or because work of a higher rank can run again.
     private func run(
         _ unit: BackgroundWorkUnit, in kind: BackgroundWindowKind, yieldingTo higher: ArraySlice<BackgroundWorkUnit>
     ) async -> BackgroundWorkUnit.End? {
@@ -261,15 +263,17 @@ public final class BackgroundWorkScheduler {
         let start = ContinuousClock.now
         let work = Task {
             guard let shared else { return await unit.run(kind) }
-            await Self.end(of: shared)
-            return Task.isCancelled ? .deferred : await shared.value
+            return await (try? shared.valueUntilCancelled()) ?? .deferred
         }
         if shared == nil { running[key] = work }
         #if DEBUG
             if shared != nil { joinedRunsForTesting += 1 }
         #endif
+        // The backup decides itself when to give up: a pass outlasts a short network change.
         let watch = Task { [runtimeState] in
-            for await _ in runtimeState.updates() where higher.contains(where: { $0.isReady(in: kind) }) {
+            for await _ in runtimeState.updates()
+            where higher.contains(where: { $0.isReady(in: kind) }) || (unit.rank != .backup && !unit.isReady(in: kind))
+            {
                 work.cancel()
             }
         }
@@ -292,15 +296,5 @@ public final class BackgroundWorkScheduler {
                 (.init("ms"), .milliseconds(.now - start)),
             ])
         return wasStopped ? nil : end
-    }
-
-    /// Returns when `task` ended, or at once when the caller is cancelled.
-    private static func end<Value: Sendable>(of task: Task<Value, Never>) async {
-        let (ended, signal) = AsyncStream<Void>.makeStream()
-        Task {
-            _ = await task.value
-            signal.finish()
-        }
-        for await _ in ended {}
     }
 }

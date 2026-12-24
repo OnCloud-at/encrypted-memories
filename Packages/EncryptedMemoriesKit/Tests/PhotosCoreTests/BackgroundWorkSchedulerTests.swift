@@ -139,6 +139,34 @@ struct BackgroundWorkSchedulerTests {
         #expect(index.stops == 1)
     }
 
+    @Test func workWhoseOwnStateClosesGivesTheWindowBackAndTheBackupKeepsItsPass() async {
+        let scheduler = makeScheduler()
+        let backup = Work(.backup)
+        let thumbnails = Work(.thumbnails)
+        backup.holds = true
+        thumbnails.holds = true
+        scheduler.accountStarted([backup.unit(), thumbnails.unit()])
+        let window = Task { await scheduler.run(.smartSearch) }
+        await backup.waitForRun()
+        var changes = runtime.updates().makeAsyncIterator()
+        _ = await changes.next()
+        backup.state = .blocked
+        runtime.update { $0.network = LibraryNetworkState(isReachable: false) }
+        // The scheduler subscribed first, so it saw this change before the test does.
+        _ = await changes.next()
+        await Task.yield()
+        runtime.update { $0.network = LibraryNetworkState() }
+        backup.state = .ready
+        backup.release()
+
+        await thumbnails.waitForRun()
+        thumbnails.state = .blocked
+        runtime.update { $0.thermalLevel = .critical }
+        #expect(await window.value == .deferred)
+        #expect(thumbnails.stops == 1)
+        #expect(backup.stops == 0, "a pass outlasts a short network change")
+    }
+
     @Test func anExpiredWindowTellsTheSystemAlthoughItsWorkDoesNotStop() async {
         let scheduler = makeScheduler()
         let system = System()
@@ -201,6 +229,9 @@ struct BackgroundWorkSchedulerTests {
         #expect(system.pending.isEmpty)
         let submissions = system.submissions.count
         scheduler.requestWindows()
+        let late = open(.photoBackup, of: scheduler)
+        late.expire()
+        #expect(await late.end.value == false)
         #expect(system.submissions.count == submissions, "a closed account requests nothing")
     }
 

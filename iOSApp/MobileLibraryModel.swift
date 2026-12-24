@@ -1413,6 +1413,48 @@ final class MobileLibraryModel {
         )
     }
 
+    /// The work that uses the background windows of iOS. The scheduler decides the order.
+    private func backgroundWorkUnits(photoBackup: PhotoLibraryBackupController) -> [BackgroundWorkUnit] {
+        [
+            photoBackup.backgroundWorkUnit(
+                owner: .iOSBackgroundTask, endShortGrace: { PhotoBackupBackgroundGrace.shared.end() }),
+            // The order pass, the file names and the thumbnail crawl run in every window by themselves, one step at a
+            // time behind the backup. These units keep the window open until they ended.
+            BackgroundWorkUnit(
+                .timeline,
+                state: { [weak self] in
+                    self?.libraryWorkState($0, .timelineOrderPass, LibraryBackgroundWorkTuning.orderPass) ?? .idle
+                },
+                run: { [weak self] _ in
+                    await self?.backend?.libraryCompletionEnded()
+                    return .finished
+                }),
+            BackgroundWorkUnit(
+                .thumbnails,
+                state: { [weak self] in
+                    self?.libraryWorkState(
+                        $0, .thumbnailCrawl, LibraryBackgroundWorkTuning.crawlBatch,
+                        isOwed: self?.isThumbnailPrefetchLoading == true) ?? .idle
+                },
+                run: { [weak self] _ in
+                    await self?.timeline?.waitForWholeLibraryCrawlStart()
+                    try? await self?.thumbnailFeed?.waitForPrefetchToFinish()
+                    return .finished
+                }),
+            smartSearchSession.backgroundWorkUnit,
+        ]
+    }
+
+    /// The state of library work that needs a long window, a network and a free lane.
+    private func libraryWorkState(
+        _ kind: BackgroundWindowKind, _ work: LibraryLaneWork, _ request: LibraryWorkRequest, isOwed: Bool = false
+    ) -> BackgroundWorkUnit.State {
+        guard kind != .libraryRefresh else { return .idle }
+        let snapshot = LibraryRuntimeState.shared.snapshot()
+        if snapshot.network.isReachable, LibraryResourcePolicy.permits(work, request, snapshot) { return .ready }
+        return isOwed ? .blocked : .idle
+    }
+
     /// Smart Search keeps its execution time in the foreground. In the background, the short grace lets the running index
     /// step end; then only a background window continues the index.
     func setSmartSearchForeground(_ isForeground: Bool) {
@@ -1787,11 +1829,9 @@ final class MobileLibraryModel {
                 UIKitMemoryPressureCoordinator.shared.attachFeed(feed)
                 self.configureSourceAnalysis(client: client, feed: feed)
                 self.configureSmartSearch(session: session, client: client, feed: feed)
-                BackgroundWorkScheduler.shared.accountStarted([
-                    photoBackup.backgroundWorkUnit(
-                        owner: .iOSBackgroundTask, endShortGrace: { PhotoBackupBackgroundGrace.shared.end() }),
-                    self.smartSearchSession.backgroundWorkUnit,
-                ]) { [weak self] in await self?.loadTask?.value }
+                BackgroundWorkScheduler.shared.accountStarted(self.backgroundWorkUnits(photoBackup: photoBackup)) {
+                    [weak self] in await self?.loadTask?.value
+                }
                 // No current flow is known to hand back a non-empty pair here. A pair that a replacing start left is
                 // closed here, after every assignment of this block. The guard re-checks the load, as the guard after
                 // the earlier await does.

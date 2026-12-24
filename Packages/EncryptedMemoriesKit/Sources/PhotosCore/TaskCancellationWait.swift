@@ -1,6 +1,6 @@
 import Foundation
 
-extension Task where Success: Sendable, Failure == any Error {
+extension Task where Success: Sendable {
     /// The task's result for one waiter. A cancelled waiter throws `CancellationError` at once; the task itself keeps
     /// running for its other waiters.
     package func valueUntilCancelled() async throws -> Success {
@@ -8,7 +8,7 @@ extension Task where Success: Sendable, Failure == any Error {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 guard waiter.attach(continuation) else { return }
-                Task<Void, Never> { waiter.resume(with: await self.result) }
+                Task<Void, Never> { waiter.resume(with: await self.result.mapError { $0 }) }
             }
         } onCancel: {
             waiter.cancel()

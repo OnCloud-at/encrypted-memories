@@ -78,6 +78,13 @@ extension LibraryResourcePolicy {
         }
     }
 
+    /// Whether a background window can work now: the work has a lane, and the coordinator would admit its heavy steps.
+    public static func permits(
+        _ work: LibraryLaneWork, _ request: LibraryWorkRequest, _ snapshot: LibraryRuntimeSnapshot
+    ) -> Bool {
+        lanes(for: work, snapshot) > 0 && Self().budget(for: request, snapshot: snapshot).isAdmitted
+    }
+
     /// Something that the person waits for uses the device now: photos on screen, a video, a search or a transfer.
     private static func isInUse(_ snapshot: LibraryRuntimeSnapshot) -> Bool {
         snapshot.hasVisibleMediaDemand || snapshot.activeVideoPlaybackCount > 0 || snapshot.activeSearchCount > 0

@@ -616,6 +616,14 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     // Async like the requirement: a direct call would otherwise reach the empty default of the protocol.
     func personAwaitsLibrary() async { continuityRecovery.listAtOnce() }
 
+    func libraryCompletionEnded() async {
+        // The pass schedules the names before it ends.
+        try? await Task { [metadataReconciliation, photoNameBackfill] in
+            await metadataReconciliation.waitForCurrentPass()
+            await photoNameBackfill.wait()
+        }.valueUntilCancelled()
+    }
+
     func loadTimeline() async throws -> [TimelineSection] {
         try await withOpenSession(cause: .timelineFull) { bridge in
             try await bridge.loadTimelineSnapshotImpl().sections

@@ -236,6 +236,9 @@ public final class ProvisionalTimelineDemand: @unchecked Sendable {
 public protocol PhotosRepository: Sendable {
     /// A person asked for the library: the next load lists it at once, where an automatic reload would have to wait.
     func personAwaitsLibrary() async
+    /// Returns when the work that completes the loaded library in the background ended: the order pass and the file
+    /// names. A cancelled caller returns at once.
+    func libraryCompletionEnded() async
     func loadTimeline() async throws -> [TimelineSection]
     /// Loads one authoritative inventory and its paired server revision as a single result. Repositories that
     /// cannot expose a revision may use the default nil token; cache validation will then fail closed.
@@ -259,6 +262,7 @@ public protocol PhotosRepository: Sendable {
 
 public extension PhotosRepository {
     func personAwaitsLibrary() async {}
+    func libraryCompletionEnded() async {}
 
     func loadTimelineSnapshot(
         onProvisional: @escaping @Sendable (ProvisionalTimelineSnapshot) async -> Void
