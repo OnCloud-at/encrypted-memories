@@ -460,6 +460,18 @@ import Testing
                     #expect(support?.lastSuccessfulLoad?.sourcePath == .localStore)
                     #expect(await Self.listings(governor) == before)
                     #expect(Cadence(stored: store.eventDeltaCadence())?.updates == 1, "a rebuild is no listing")
+
+                    // A saved photo of another volume with a known link ID: the saved library is not used.
+                    try Self.saveForeignPhoto(in: store)
+                    #expect(store.publishMediaTypeEvidenceRevision())
+                    await bridge.setSDKTimelineItemsForTesting([
+                        PhotoTimelineItem(
+                            nodeUid: SDKNodeUid(volumeID: "vol1", nodeID: "p1"), captureTime: 11,
+                            activeRevisionUid: SDKRevisionUid(volumeID: "vol1", nodeID: "p1", revisionID: "revision"))
+                    ])
+                    _ = try await bridge.loadTimelineSnapshot { _ in }
+                    let next = await bridge.librarySyncSupportSnapshot(now: Date())
+                    #expect(next?.lastSuccessfulLoad?.sourcePath == .sdkCache)
                 }
             }
 
@@ -556,10 +568,16 @@ import Testing
                 }
             }
 
-            @Test func aLoadThatCannotPrepareTheUpdateSaysWhy() async throws {
+            /// The saved library was not built with the current rule for the videos of Live Photos, or it holds a photo of
+            /// another volume.
+            @Test(arguments: [false, true])
+            func aLoadThatCannotPrepareTheUpdateSaysWhy(holdsForeignPhoto: Bool) async throws {
                 try await Self.run { bridge, store, governor in
-                    // The saved library was not built with the current rule for the videos of Live Photos.
-                    #expect(store.markRelatedVideosChosen(by: "another rule"))
+                    if holdsForeignPhoto {
+                        try Self.saveForeignPhoto(in: store)
+                    } else {
+                        #expect(store.markRelatedVideosChosen(by: "another rule"))
+                    }
                     let before = await Self.listings(governor)
                     let mark = StubURLProtocol.requests().count
                     _ = try await Fixture.loadWithNewPhotos(bridge)
@@ -855,6 +873,16 @@ import Testing
                     #expect(store.setEventDeltaCadence(cadence ?? count.stored ?? ""))
                     try await body(bridge, store, governor)
                 }
+            }
+
+            /// Replaces the saved `p2` with a photo that has the same link ID in another volume.
+            private static func saveForeignPhoto(in store: TimelineMetadataStore) throws {
+                let saved = try store.load()
+                let foreign = PhotoItem(
+                    uid: PhotoUID(volumeID: "vol2", nodeID: "p2"), captureTime: .distantPast, mediaType: "image/jpeg")
+                let items = saved.filter { $0.uid.nodeID != "p2" } + [foreign]
+                #expect(store.save(items, validationToken: store.validationToken()).succeeded)
+                #expect(store.markRelatedVideosChosen(by: LivePhotoMotionLinks.rule))
             }
 
             /// Whether the requests since `mark` read link details before any listing: a load that tries the update does, a

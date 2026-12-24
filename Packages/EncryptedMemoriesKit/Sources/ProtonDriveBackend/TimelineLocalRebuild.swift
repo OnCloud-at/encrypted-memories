@@ -49,6 +49,15 @@ enum TimelineLocalRebuild {
         storedValidationToken == TimelineInventoryValidationTokenPolicy.persistedToken(remoteEventToken: eventToken)
     }
 
+    /// The saved library, or nil for a failed read and for a library that holds a photo of another volume. Events and
+    /// media-type evidence name a photo by its link ID, which says nothing outside `volumeID`.
+    static func savedItems(in store: TimelineMetadataStore?, volumeID: String) -> [PhotoItem]? {
+        guard let items = try? store?.cachedTimelineSnapshot()?.sections.flatMap(\.items),
+            items.allSatisfy({ $0.uid.volumeID == volumeID })
+        else { return nil }
+        return items
+    }
+
     /// A Live Photo whose motion is not read: it shows the Live control but names no video. A listing reads the
     /// related types again for it (`LivePhotoMotion.unknown`); a stored copy would keep it unread.
     static func hasUnreadLiveMotion(_ items: [PhotoItem]) -> Bool {

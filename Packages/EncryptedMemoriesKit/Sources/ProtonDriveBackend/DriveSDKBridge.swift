@@ -919,7 +919,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     timelineStore?.relatedVideosChosen(by: LivePhotoMotionLinks.rule) ?? false
                 },
                 storedItems: { [timelineStore] in
-                    try timelineStore?.cachedTimelineSnapshot()?.sections.flatMap(\.items)
+                    TimelineLocalRebuild.savedItems(in: timelineStore, volumeID: root.volumeID)
                 },
                 mediaTypeEvidence: { mediaTypeEvidence })
             var source =
@@ -1282,7 +1282,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                         read: eventDeltaQualificationRead(), appVersion: Self.eventDeltaAppVersion),
                     storedValidationToken: { timelineStore.validationToken() },
                     motionRuleIsCurrent: { timelineStore.relatedVideosChosen(by: LivePhotoMotionLinks.rule) },
-                    savedItems: { try? timelineStore.cachedTimelineSnapshot()?.sections.flatMap(\.items) })
+                    savedItems: { TimelineLocalRebuild.savedItems(in: timelineStore, volumeID: root.volumeID) })
                 // The update read these links already: the check compares what it planned, and reads nothing again.
                 eventDeltaCheck?.planned = eventDeltaUpdate.planned
             }
@@ -1826,7 +1826,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 qualification: qualification,
                 storedValidationToken: { timelineStore.validationToken() },
                 motionRuleIsCurrent: { timelineStore.relatedVideosChosen(by: LivePhotoMotionLinks.rule) },
-                savedItems: { try? timelineStore.cachedTimelineSnapshot()?.sections.flatMap(\.items) })
+                savedItems: { TimelineLocalRebuild.savedItems(in: timelineStore, volumeID: root.volumeID) })
         else {
             librarySupport.eventDeltaLastFallback = "notPrepared"
             return .notRead
