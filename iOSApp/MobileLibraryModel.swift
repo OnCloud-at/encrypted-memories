@@ -1425,6 +1425,21 @@ final class MobileLibraryModel {
         )
     }
 
+    /// Hands the current library to the suggestions. A window and a background launch without a scene share it.
+    func updateSearchSuggestions() {
+        let showsPlaces = MapAndPlacesPolicy.isEnabled()
+        searchSuggestions.update(
+            sections: sections, timelineRevision: timelineRevision, favoriteUIDs: favoriteUIDs,
+            coordinates: MapAndPlacesPolicy.suggestionCoordinates(locationIndex.coordinates, enabled: showsPlaces),
+            smartSearch: smartSearch, libraryIsSettled: allowsAutomaticSuggestionRefresh,
+            cacheContentIsSettled: allowsSuggestionCacheRestore, firstPaintIsSettled: allowsFirstPaintSuggestions,
+            inventoryAuthority: primaryInventoryAuthority,
+            inventoryAuthorityRevision: primaryInventoryAuthorityRevision,
+            placeRevision: showsPlaces ? locationIndex.placeRevision : nil,
+            locationEvidence: showsPlaces ? locationIndex.placeEvidence() : nil,
+            previewWarmer: thumbnailFeed.map { feed in { await feed.warmCachedImages($0) } })
+    }
+
     /// The work that uses the background windows of iOS. The scheduler decides the order.
     private func backgroundWorkUnits(photoBackup: PhotoLibraryBackupController) -> [BackgroundWorkUnit] {
         let units = [
@@ -1454,6 +1469,19 @@ final class MobileLibraryModel {
                     return .finished
                 }),
             smartSearchSession.backgroundWorkUnit,
+            // Like the index, the suggestions wait for the window that the charger opens.
+            BackgroundWorkUnit(
+                .suggestions,
+                state: { kind in
+                    let snapshot = LibraryRuntimeState.shared.snapshot()
+                    let hasLane = LibraryResourcePolicy.lanes(for: .searchSuggestions, snapshot, hasWindow: true) > 0
+                    return kind == .smartSearch && hasLane ? .ready : .idle
+                },
+                run: { [weak self] _ in
+                    self?.updateSearchSuggestions()
+                    await self?.searchSuggestions.runWindow()
+                    return .finished
+                }),
             BackgroundWorkUnit(
                 .places,
                 state: { [weak self] in

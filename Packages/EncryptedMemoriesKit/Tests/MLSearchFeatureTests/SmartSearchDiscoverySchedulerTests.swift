@@ -614,6 +614,29 @@ import TimelineCore
         #expect(await cache.saves == 2)
     }
 
+    @Test func aBackgroundWindowComputesAndSavesTheSuggestionsBeforeItEnds() async throws {
+        let probe = EvidenceProbe()
+        let cache = SnapshotCache()
+        let runtime = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+        let items = (0..<8).map {
+            PhotoItem(uid: PhotoUID(volumeID: "v", nodeID: "\($0)"), captureTime: Date(), mediaType: "image/jpeg")
+        }
+        let scheduler = SmartSearchDiscoveryScheduler(runtimeState: runtime, debounce: .zero) { _, _ in nil }
+        defer { scheduler.reset() }
+        scheduler.update(
+            sections: [TimelineSection(id: "all", date: Date(), title: "", items: items)],
+            timelineRevision: 1, favoriteUIDs: [], coordinates: [],
+            snapshot: visualSnapshot(settled: 8, ready: true), indexedAssetCount: { 8 },
+            searchEvidence: { await probe.query(sensitive: items[0].uid, conceptUIDs: items.map(\.uid)) },
+            cacheAccess: { await cache.access() })
+        #expect(await cache.saves == 0)
+
+        await scheduler.runWindow()
+
+        #expect(await cache.saves == 1)
+        #expect(scheduler.discovery.hasComputed)
+    }
+
     @Test func learnedVideoDurationDoesNotInvalidateSavedSuggestions() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

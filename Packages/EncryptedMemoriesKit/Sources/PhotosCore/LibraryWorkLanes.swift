@@ -29,7 +29,8 @@ extension LibraryResourcePolicy {
     /// How many steps of `work` may run at once in this state of the device. Zero means: wait until the state changes.
     /// The "Use Cellular Data" switch is not part of this rule: only the backup reads it.
     public static func lanes(
-        for work: LibraryLaneWork, _ snapshot: LibraryRuntimeSnapshot, hasRunningUpload: Bool = false, base: Int = 1
+        for work: LibraryLaneWork, _ snapshot: LibraryRuntimeSnapshot, hasRunningUpload: Bool = false,
+        hasWindow: Bool = false, base: Int = 1
     ) -> Int {
         let base = max(1, base)
         let network = snapshot.network
@@ -77,7 +78,7 @@ extension LibraryResourcePolicy {
                 || (network.isDetermined && network.isReachable && !network.isExpensive) ? base : 0
 
         case .searchSuggestions:
-            return snapshot.executionOpportunity < .backgroundPermitted && !snapshot.isLowPowerMode
+            return (hasWindow || snapshot.executionOpportunity < .backgroundPermitted) && !snapshot.isLowPowerMode
                 && snapshot.thermalLevel < .serious && snapshot.memoryPressure == .normal
                 && snapshot.memoryHeadroom < .constrained && !snapshot.hasActiveUserInteraction
                 && !isInUse(snapshot) ? base : 0
