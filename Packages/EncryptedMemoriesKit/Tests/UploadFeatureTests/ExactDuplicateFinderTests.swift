@@ -3218,17 +3218,14 @@ final class ExactDuplicateFinderTests: XCTestCase {
     @MainActor
     func testAnUnreadableCopyWithOtherDetailsDoesNotBlockTheIdenticalOnes() async throws {
         let place = StoredDetail(section: "Location", field: "Latitude", value: Data("[47]".utf8))
-        for chooses in [false, true] {
+        for (bothHaveTheFile, chooses) in [(false, false), (true, false), (true, true)] {
             let base = EditScenarioServer()
             server = base
             let copies = (0..<3).map { _ in base.seedLink(digest: digest("still")) }
             for copy in copies.dropLast() { base.setFingerprint(described, of: copy) }
-            _ = base.seedLink(digest: digest("video"), main: copies[1])
+            if bothHaveTheFile { _ = base.seedLink(digest: digest("video"), main: copies[0]) }
+            base.setStoredDetails([place], of: base.seedLink(digest: digest("video"), main: copies[1]))
             base.makeDetailsUnreadable(of: base.seedLink(digest: digest("video"), main: copies[2]))
-            if chooses {
-                _ = base.seedLink(digest: digest("video"), main: copies[0])
-                base.setStoredDetails([place], of: copies[1])
-            }
             indexServer()
             let model = ExactDuplicatesModel(finder: finder)
             await model.load(checkAllGroups: true)
