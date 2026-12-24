@@ -3860,7 +3860,7 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
         return lock.withLock { stored.filter { members.contains($0.key) } }
     }
 
-    func fallbackMembers(of groups: [ExactDuplicateGroup]) async -> [String: [PhotoUID]] {
+    func fallbackMembers(of groups: [ExactDuplicateGroup], dates: [PhotoUID: Date]) -> [String: [PhotoUID]] {
         lock.withLock {
             Dictionary(uniqueKeysWithValues: groups.map { ($0.id, fallback[$0.id] ?? $0.members) })
         }

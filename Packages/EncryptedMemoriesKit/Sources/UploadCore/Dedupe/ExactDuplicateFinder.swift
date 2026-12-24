@@ -600,10 +600,9 @@ public struct ExactDuplicateFinder: Sendable {
         fingerprintCache?.details(of: groups) ?? [:]
     }
 
-    /// The members of each group in an order that needs no request: the earliest capture date that the device knows,
-    /// then the smallest link ID. The screens show it until the ranking has read the facts of the group.
-    public func fallbackMembers(of groups: [ExactDuplicateGroup]) async -> [String: [PhotoUID]] {
-        let dates = await remote.captureDates(of: groups.flatMap(\.members))
+    /// The members of each group in an order that needs no request: the earliest of `dates`, the capture dates that the
+    /// device knows, then the smallest link ID. The screens show it until the ranking has read the facts of the group.
+    public func fallbackMembers(of groups: [ExactDuplicateGroup], dates: [PhotoUID: Date]) -> [String: [PhotoUID]] {
         var facts: [PhotoUID: ExactDuplicateKeepFacts] = [:]
         for (uid, date) in dates {
             facts[uid] = ExactDuplicateKeepFacts(
@@ -619,11 +618,10 @@ public struct ExactDuplicateFinder: Sendable {
         await remote.captureDates(of: members)
     }
 
-    /// Ranks the members of each group, page by page, and hands each page to `ranked`. One favorites listing
-    /// and one manifest scan serve all groups; each group reads the albums and the sharing state of
-    /// its own members, and the attached files when more than one copy has some, `rankingConcurrency` groups at once. A
-    /// failed read leaves only its group in the fallback
-    /// order. Stops after a cancellation.
+    /// Ranks the members of each group, page by page, and hands each page to `ranked`. One favorites listing and one
+    /// manifest scan serve all groups. Each page reads album membership and sharing state together. Attached file reads
+    /// run by group when more than one copy has files. A failed group read leaves its group in the fallback order.
+    /// A lost connection or cancellation stops the ranking.
     public func rankMembers(
         of groups: [ExactDuplicateGroup], ranked: @escaping @Sendable (ExactDuplicateRankingPage) async -> Void
     ) async {

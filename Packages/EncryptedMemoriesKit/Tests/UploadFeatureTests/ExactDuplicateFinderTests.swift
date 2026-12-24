@@ -1817,7 +1817,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let ranked = await finder.rankedMembers(of: groups)
 
         XCTAssertEqual(ranked, [hash("a"): [shared, album]], "a trash would end the sharing, so it stays")
-        let fallback = await finder.fallbackMembers(of: groups)
+        let fallback = finder.fallbackMembers(
+            of: groups, dates: await finder.captureDates(of: groups.flatMap(\.members)))
         XCTAssertEqual(fallback[hash("b")], [other, lost], "the group of the missing node keeps the earliest photo")
     }
 
@@ -6030,7 +6031,9 @@ final class ExactDuplicateFinderTests: XCTestCase {
         server.setFingerprint(described, of: first)
         server.setFingerprint(described, of: second)
         indexServer()
-        let fallback = await finder.fallbackMembers(of: try await finder.duplicateGroups().groups)
+        let groups = try await finder.duplicateGroups().groups
+        let fallback = finder.fallbackMembers(
+            of: groups, dates: await finder.captureDates(of: groups.flatMap(\.members)))
         XCTAssertEqual(fallback.values.first?.first, poorer, "before the ranking the poorer copy is checked")
         let model = ExactDuplicatesModel(finder: finder)
 

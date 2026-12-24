@@ -412,6 +412,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             else { return nil }
         }
         var files: [String: UploadRemoteCompound.File] = [:]
+        var mainAttributes: DedupeXAttr?
         for resource in resources {
             guard let resourceID = resource.linkID, related.contains(resourceID) || resourceID == linkID
             else { return nil }
@@ -423,12 +424,14 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
                     || (photo.hasValidCompoundFields
                         && (resourceID == linkID || photo.relatedPhotoLinkIDs?.isEmpty != false)),
                 let armoredName = resource.name, let mimeType = resource.mimeType, !mimeType.isEmpty,
-                let sha1 = try attributes(of: resource, material: material)?.common?.digests?.sha1,
+                let attributes = try attributes(of: resource, material: material),
+                let sha1 = attributes.common?.digests?.sha1,
                 UploadContentSHA1.digest(fromHex: sha1) != nil
             else { return nil }
             let clearName = try crypto.decryptName(armoredName, parent: material.rootKey)
             let correctedName = ProtonPhotoNameCorrection.correctedName(for: clearName)
             guard !correctedName.isEmpty, files[resourceID] == nil else { return nil }
+            if resourceID == linkID { mainAttributes = attributes }
             files[resourceID] = UploadRemoteCompound.File(
                 linkID: resourceID,
                 contentHash: ProtonPhotoHMAC.hex(message: sha1.lowercased(), key: material.hashKey),
@@ -439,14 +442,13 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         guard Set(files.keys) == related.union([linkID]), let mainFile = files[linkID],
             let tags = photosRow.tags
         else { return nil }
-        let attributes = try attributes(of: currentMain, material: material)
-        let date = attributes?.iOSPhotos?.modificationTime.flatMap(InternetDateParser().date(from:))
+        let date = mainAttributes?.iOSPhotos?.modificationTime.flatMap(InternetDateParser().date(from:))
         let captureDate = photosRow.captureTime.flatMap { value -> Date? in
             value.isFinite ? Date(timeIntervalSince1970: value) : nil
         }
         return UploadRemoteCompound(
             main: mainFile, related: related.sorted().compactMap { files[$0] }, tags: Set(tags),
-            externalIdentifier: attributes?.iOSPhotos?.iCloudID, captureDate: captureDate, modificationDate: date)
+            externalIdentifier: mainAttributes?.iOSPhotos?.iCloudID, captureDate: captureDate, modificationDate: date)
     }
 
     func linkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility] {

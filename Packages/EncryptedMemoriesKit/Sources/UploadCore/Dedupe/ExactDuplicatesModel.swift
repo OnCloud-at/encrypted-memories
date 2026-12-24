@@ -52,8 +52,8 @@ public protocol ExactDuplicateMerging: Sendable {
     func prepareIndex(
         progress: @escaping @Sendable (UploadRemoteIndexPreparationProgress) async -> Void
     ) async throws -> Bool
-    /// The members of each group in an order that needs no request.
-    func fallbackMembers(of groups: [ExactDuplicateGroup]) async -> [String: [PhotoUID]]
+    /// The members of each group in an order that needs no request, by `dates`, the dates that the device knows.
+    func fallbackMembers(of groups: [ExactDuplicateGroup], dates: [PhotoUID: Date]) -> [String: [PhotoUID]]
     /// The metadata that earlier rankings read for the members of `groups`, kept for as long as the content index
     /// stands at the same cursor. It only splits groups on the screen; a merge reads the server state again.
     func storedFingerprints(of groups: [ExactDuplicateGroup]) async -> [PhotoUID: ExactDuplicateFingerprint]
@@ -1905,8 +1905,8 @@ public final class ExactDuplicatesModel {
         }
         do {
             let scan = try await finder.duplicateGroups(progress: report)
-            let fallback = await finder.fallbackMembers(of: scan.groups)
             let dates = await finder.captureDates(of: scan.groups.flatMap(\.members))
+            let fallback = finder.fallbackMembers(of: scan.groups, dates: dates)
             // A merge read other details than the saved ones, so only a new read counts for these copies.
             let stored = await finder.storedFingerprints(of: scan.groups).filter { !outdatedMembers.contains($0.key) }
             guard generation == loadGeneration, !isMerging else { return false }
