@@ -300,6 +300,7 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
         var albumMembers = 0
         /// Photos whose node was read for its sharing state and size, one for each photo.
         var sharingMembers = 0
+        var nodeCalls = 0
         var albumListings = 0
     }
     var readCounts: ReadCounts { lock.withLock { counted } }
@@ -1108,6 +1109,7 @@ extension EditScenarioServer: ExactDuplicateRemote {
     func nodeFacts(of uids: [PhotoUID]) async throws -> [PhotoUID: ExactDuplicateNodeFacts] {
         try lock.withLock {
             counted.sharingMembers += uids.count
+            counted.nodeCalls += 1
             if offline { throw URLError(.notConnectedToInternet) }
             if uids.contains(where: { missingNodes.contains($0.nodeID) }) {
                 throw UploadError.backend("The scenario node is missing")

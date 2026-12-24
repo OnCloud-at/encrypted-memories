@@ -1807,9 +1807,12 @@ final class ExactDuplicateFinderTests: XCTestCase {
         server.share(shared)
         let lost = server.seedLink(digest: digest("b"), captureTime: date(9))
         let other = server.seedLink(digest: digest("b"), captureTime: date(1))
-        server.loseNode(lost)
         indexServer()
         let groups = try await finder.duplicateGroups().groups
+        let all = await finder.rankedMembers(of: groups)
+        XCTAssertEqual(all, [hash("a"): [shared, album], hash("b"): [other, lost]])
+        XCTAssertEqual(server.readCounts.nodeCalls, 1, "one read for all groups of a page")
+        server.loseNode(lost)
 
         let ranked = await finder.rankedMembers(of: groups)
 

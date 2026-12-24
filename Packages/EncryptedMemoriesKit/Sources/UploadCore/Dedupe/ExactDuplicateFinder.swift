@@ -648,7 +648,7 @@ public struct ExactDuplicateFinder: Sendable {
         for pageStart in stride(from: 0, to: groups.count, by: Self.rankingPageSize) {
             guard !Task.isCancelled else { return }
             let page = Array(groups[pageStart..<min(pageStart + Self.rankingPageSize, groups.count)])
-            guard let facts = await groupFacts(of: page),
+            guard let facts = try? await groupFacts(of: page),
                 let fileLosses = await attachedFileLosses(of: page, facts: facts, volumeID: context.volumeID)
             else {
                 guard !Task.isCancelled else { return }
@@ -862,20 +862,21 @@ public struct ExactDuplicateFinder: Sendable {
 
     private typealias GroupFacts = [PhotoUID: ExactDuplicateNodeFacts]
 
-    /// The node facts of the members of each group by group ID, albums and metadata included, `rankingConcurrency`
-    /// groups at once: one node read for each member. A group whose read failed, or missed a member, is missing.
-    /// Nil after a lost connection.
-    private func groupFacts(of groups: [ExactDuplicateGroup]) async -> [String: GroupFacts]? {
-        let remote = remote
-        let reads = try? await BoundedConcurrency.throwingMap(groups, limit: Self.rankingConcurrency) { group in
-            try await Self.unlessOffline { try await remote.nodeFacts(of: group.members) }
+    /// The node facts of the members of each group by group ID, albums and metadata included: one read for all groups.
+    /// One member that cannot be read fails that read, so then each group reads alone, `rankingConcurrency` groups at
+    /// once. A group whose own read failed, or missed a member, is missing. Throws after a lost connection.
+    private func groupFacts(of groups: [ExactDuplicateGroup]) async throws -> [String: GroupFacts] {
+        let read = try await Self.unlessOffline { try await remote.nodeFacts(of: groups.flatMap(\.members)) }
+        guard let read else {
+            guard groups.count > 1 else { return [:] }
+            return try await BoundedConcurrency.throwingMap(groups, limit: Self.rankingConcurrency) {
+                try await groupFacts(of: [$0])
+            }.reduce(into: [:]) { $0.merge($1) { first, _ in first } }
         }
-        guard let reads else { return nil }
-        var facts: [String: GroupFacts] = [:]
-        for (group, read) in zip(groups, reads) {
-            if let read, group.members.allSatisfy({ read[$0] != nil }) { facts[group.id] = read }
+        return groups.reduce(into: [:]) { facts, group in
+            guard group.members.allSatisfy({ read[$0] != nil }) else { return }
+            facts[group.id] = group.members.reduce(into: [:]) { $0[$1] = read[$1] }
         }
-        return facts
     }
 
     /// What keeping one copy means for the attached files of the others.
