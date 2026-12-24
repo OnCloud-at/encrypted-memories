@@ -4,7 +4,6 @@ import DesignSystemUIKitAdapter
 import Foundation
 import GridCore
 import LibraryRuntimeAppleAdapter
-import MLSearchBackgroundAppleAdapter
 import MLSearchCore
 import MLSearchFeature
 import MapUIKitAdapter
@@ -32,8 +31,7 @@ struct EncryptedMemoriesMobileApp: App {
             BackupLocalDataPurge.prepareRequestedResetForLaunch(persistentDomainName: domain)
         }
         if BackupLocalDataPurge.isPurgePending() {
-            PhotoBackupBackgroundCoordinator.shared.backupStopped()
-            AppleSmartSearchBackgroundCoordinator.shared.stop()
+            BackgroundWorkScheduler.shared.stop()
         }
         let metal3Supported = MobileMetal3Runtime.isSupported()
         self.metal3Supported = metal3Supported
@@ -47,8 +45,8 @@ struct EncryptedMemoriesMobileApp: App {
         AppleMetricKitCollector.shared.install()
         // A background launch may connect no scene; its windows start the account through this one start.
         BackgroundLaunchAccountStart.shared.install { MobileAccountRuntime.shared.start() }
-        PhotoBackupBackgroundCoordinator.shared.register()
-        AppleSmartSearchBackgroundCoordinator.shared.register()
+        _ = PhotoBackupBackgroundCoordinator.shared
+        BackgroundWorkHost.shared.register()
     }
 
     var body: some Scene {
@@ -65,13 +63,6 @@ struct EncryptedMemoriesMobileApp: App {
         .commands {
             MobileNavigationCommands()
         }
-    }
-
-    /// One shared reference for the BG task handler - the handler outlives any scene, so it must
-    /// not capture SwiftUI-owned state. Set by `MobileLibraryModel` when the account is ready.
-    @MainActor
-    static func currentPhotoBackup() -> PhotoLibraryBackupController? {
-        PhotoLibraryBackupSharedRef.shared.controller
     }
 }
 

@@ -113,7 +113,7 @@ public final class PhotoLibraryContinuedBackupSession: ContinuedTaskSession {
             settledStatus = nil
             if expiredAt == nil {
                 let work = Task { [requestedRunID] in
-                    _ = await attempt.run(controller: controller, carrying: requestedRunID) { [self] runID in
+                    await attempt.run(controller: controller, carrying: requestedRunID) { [self] runID in
                         if pendingOutcome?.runID != runID {
                             pendingOutcome = (runID, controller.runSettlement(runID))
                         }

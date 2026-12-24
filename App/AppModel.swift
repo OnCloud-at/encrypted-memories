@@ -3,7 +3,6 @@ import DesignSystemCore
 import Foundation
 import LibrarySourceRuntime
 import MLSearchAppleAdapter
-import MLSearchBackgroundAppleAdapter
 import MLSearchCore
 import MLSearchFeature
 import MapFeature
@@ -196,9 +195,7 @@ final class AppModel {
     /// Wakes analysis-only presentation after a source inventory becomes readable.
     private(set) var sourceAnalysisRevision: UInt64 = 0
     /// Account-scoped Smart Search session. Lifecycle decisions stay in MLSearchCore.
-    @ObservationIgnored private let smartSearchSession = AppleSmartSearchSession(
-        backgroundHost: AppleSmartSearchBackgroundCoordinator.shared
-    )
+    @ObservationIgnored private let smartSearchSession = AppleSmartSearchSession()
     var smartSearch: MLSmartSearchController? { smartSearchSession.controller }
     let searchSuggestions = SmartSearchDiscoveryScheduler { latitude, longitude in
         await NativePlaceNameResolver.shared.cityName(latitude: latitude, longitude: longitude)
@@ -275,7 +272,7 @@ final class AppModel {
         }
         return window
     }
-    private let photoBackupScheduler = MacPhotoBackupScheduler()
+    private let backgroundWork = MacBackgroundWorkHost()
     private var backendTask: Task<Void, Never>?
     /// One retry of the backend at a time; the failed preparation ends before the next one starts.
     @ObservationIgnored private let backendRetry = BackendRetrySequence()
@@ -380,7 +377,7 @@ final class AppModel {
         authSnapshot = ProtonAuthSnapshot(state: signedOutState)
         let active = captureAndCancelTransientOwners(signingOut: true)
         backupController = nil
-        photoBackupScheduler.invalidate()
+        backgroundWork.stop()
         photoBackupController = nil
         albumSyncController = nil
         albumCatalogRevision = 0
@@ -467,7 +464,7 @@ final class AppModel {
         let policy = Self.backendPolicy
 
         backupController = nil
-        photoBackupScheduler.invalidate()
+        backgroundWork.stop()
         photoBackupController = nil
         albumSyncController = nil
         albumCatalogRevision = 0
@@ -666,7 +663,10 @@ final class AppModel {
                 let previousPhotoBackup = photoBackupController
                 let previousFolderBackup = backupController
                 photoBackupController = photoBackup
-                photoBackupScheduler.configure(controller: photoBackup)
+                backgroundWork.start([
+                    photoBackup.backgroundWorkUnit(owner: .macOSBackgroundActivity),
+                    smartSearchSession.backgroundWorkUnit,
+                ])
                 // Watched folders share the pending store and the photo backup's event stream.
                 let folderBackup = FolderBackupController(
                     facade: client, pendingStore: pendingStore, pendingRecorder: photoBackup.pendingRecorder,

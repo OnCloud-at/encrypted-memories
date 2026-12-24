@@ -377,8 +377,8 @@ final class BackgroundWindowLedgerTests: XCTestCase {
 
     func testTheOSHearsSuccessOnlyWhenTheWindowRanOrHadNothingToDo() {
         let successful = BackgroundWindowOutcome.allCases.filter(\.reportsSuccess)
-        XCTAssertEqual(Set(successful), [.ran, .notNeeded])
-        XCTAssertEqual(BackgroundWindowOutcome.allCases.count, 8)
+        XCTAssertEqual(Set(successful), [.ran, .notNeeded, .deferred])
+        XCTAssertEqual(BackgroundWindowOutcome.allCases.count, 9)
     }
 
     func testTheEndOfTheWorkMapsExpiryFirstThenCompletion() {

@@ -55,7 +55,7 @@ public enum SupportDiagnosticsExporter {
         let backup: Backup
         let recentEvents: RecentEvents
         /// The last OS background windows of iOS. macOS records none: it has no such windows, so the section is empty.
-        /// Each record has one of the eight outcomes of `BackgroundWindowOutcome`; `unfinished` marks a window whose end
+        /// Each record has one of the nine outcomes of `BackgroundWindowOutcome`; `unfinished` marks a window whose end
         /// was never recorded.
         let backgroundWindows: BackgroundWindowSupportSnapshot
         let backgroundLog: BackgroundLog

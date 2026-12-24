@@ -41,7 +41,6 @@ UI_RELEVANT_MODULES = (
     "LibraryRuntimeAppleAdapter",
     "LibrarySourceRuntime",
     "MLSearchAppleAdapter",
-    "MLSearchBackgroundAppleAdapter",
     "MLSearchCore",
     "MLSearchFeature",
     "MapCore",

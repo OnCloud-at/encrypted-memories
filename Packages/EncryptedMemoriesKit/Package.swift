@@ -71,7 +71,6 @@ let package = Package(
         .library(name: "PrivacyFeature", targets: ["PrivacyFeature"]),
         .library(name: "MLSearchCore", targets: ["MLSearchCore"]),
         .library(name: "MLSearchAppleAdapter", targets: ["MLSearchAppleAdapter"]),
-        .library(name: "MLSearchBackgroundAppleAdapter", targets: ["MLSearchBackgroundAppleAdapter"]),
         .library(name: "MLSearchFeature", targets: ["MLSearchFeature"]),
     ],
     dependencies: [
@@ -423,9 +422,6 @@ let package = Package(
         .testTarget(
             name: "MLSearchAppleAdapterTests",
             dependencies: ["MLSearchAppleAdapter", "MLSearchCore", "PhotosCore", "MediaFeedCore", "MediaByteCache"],
-            swiftSettings: disableDynamicActorIsolation),
-        .target(
-            name: "MLSearchBackgroundAppleAdapter", dependencies: ["MLSearchCore", "PhotosCore"],
             swiftSettings: disableDynamicActorIsolation),
         .target(
             name: "MLSearchFeature", dependencies: ["MLSearchCore", "PhotosCore", "TimelineCore", "DesignSystemCore"],

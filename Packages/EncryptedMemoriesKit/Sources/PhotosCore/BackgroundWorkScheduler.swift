@@ -1,0 +1,306 @@
+import Foundation
+
+/// The kinds of work that use a background window, in the order in which every window offers its time.
+public enum BackgroundWorkRank: String, CaseIterable, Sendable, BackgroundLogName {
+    case backup
+    case searchIndex
+
+    fileprivate var order: Int { Self.allCases.firstIndex(of: self) ?? 0 }
+}
+
+/// Work that can use a background window. It owns its progress and saves it itself: `run` can be cancelled at any time,
+/// stops at its next saved boundary and continues in a later window.
+@MainActor
+public struct BackgroundWorkUnit {
+    public enum State: Sendable {
+        /// The work is off, nothing is known to be left, or it does not use windows of this kind.
+        case idle
+        /// Work is left, but the state of the device does not let it run now.
+        case blocked
+        case ready
+    }
+
+    public enum End: Sendable {
+        case finished
+        /// Work is left that could not run, for another reason than the state of the device.
+        case deferred
+    }
+
+    let rank: BackgroundWorkRank
+    /// The work reads the photo library, so it waits until the library of the account is loaded.
+    let needsLibrary: Bool
+    /// The windows that this work asks the OS for, each with its earliest begin; `.distantPast` for as soon as possible.
+    /// Work that is off asks for none.
+    let requests: @MainActor () -> [BackgroundWindowKind: Date]
+    let state: @MainActor (BackgroundWindowKind) -> State
+    /// Works until nothing is left, until the device state stops it, or until the task is cancelled.
+    let run: @MainActor (BackgroundWindowKind) async -> End
+
+    public init(
+        _ rank: BackgroundWorkRank, needsLibrary: Bool = true,
+        requests: @escaping @MainActor () -> [BackgroundWindowKind: Date] = { [:] },
+        state: @escaping @MainActor (BackgroundWindowKind) -> State,
+        run: @escaping @MainActor (BackgroundWindowKind) async -> End
+    ) {
+        self.rank = rank
+        self.needsLibrary = needsLibrary
+        self.requests = requests
+        self.state = state
+        self.run = run
+    }
+
+    func isReady(in kind: BackgroundWindowKind) -> Bool { state(kind) == .ready }
+}
+
+/// The OS scheduler that delivers the windows, as iOS has one. macOS runs its windows on a timer and requests none.
+@MainActor
+public protocol BackgroundWindowRequesting: AnyObject, Sendable {
+    /// Replaces the pending request of this kind.
+    func submit(_ kind: BackgroundWindowKind, earliestBegin: Date?)
+    func cancel(_ kind: BackgroundWindowKind)
+    /// The kinds with a pending request; nil when the OS does not answer in time.
+    func pendingKinds() async -> Set<BackgroundWindowKind>?
+    /// Returns, bounded, when the submitted requests reached the OS.
+    func submissionsEnded() async
+}
+
+/// Gives the time of every background window to the work of the account, by rank. Work that cannot run now does not
+/// hold the next one back; when it can run again, the lower work stops at its boundary and gives the window back.
+/// The scheduler stores nothing: each unit knows from its own saved state what is left.
+@MainActor
+public final class BackgroundWorkScheduler {
+    public static let shared = BackgroundWorkScheduler()
+    /// The earliest begin of the next window that no work asked to start at a certain time, counted from its request.
+    public static let nextWindowDelay: TimeInterval = 15 * 60
+    /// The windows that the scheduler requests. A continued task starts only with the person's tap.
+    public static let requestedKinds: [BackgroundWindowKind] = [.photoBackup, .smartSearch, .libraryRefresh]
+    /// How long an expired window waits for its work to stop before it tells the OS that it ended. The OS suspends or
+    /// ends an app that does not answer the expiry soon.
+    public static let expiryLimit: Duration = .seconds(2)
+
+    private final class Account: Sendable {
+        let units: [BackgroundWorkUnit]
+        let libraryLoaded: @MainActor () async -> Void
+        init(units: [BackgroundWorkUnit], libraryLoaded: @escaping @MainActor () async -> Void) {
+            self.units = units
+            self.libraryLoaded = libraryLoaded
+        }
+    }
+
+    /// Two long windows that are open together share a running unit. A short window runs its own small step.
+    private struct RunKey: Hashable {
+        let rank: BackgroundWorkRank
+        let isShort: Bool
+    }
+
+    /// The OS scheduler; nil on macOS.
+    public weak var requester: (any BackgroundWindowRequesting)?
+
+    private let runtimeState: LibraryRuntimeState
+    private let readiness: BackgroundAccountReadiness
+    private let launch: BackgroundLaunchAccountStart
+    private let ledger: BackgroundWindowLedger
+    private let log: BackgroundWorkLog
+    private let expiryDeadline: @Sendable () async -> Void
+    private let accountReference = WeakAsyncReference<Account>()
+    private var account: Account?
+    private var windows: [UUID: Task<Void, Never>] = [:]
+    private var running: [RunKey: Task<BackgroundWorkUnit.End, Never>] = [:]
+    private var isStopped = false
+    #if DEBUG
+        /// How often a window joined the running work of another window.
+        private(set) var joinedRunsForTesting = 0
+    #endif
+
+    public init(
+        runtimeState: LibraryRuntimeState = .shared, readiness: BackgroundAccountReadiness = .shared,
+        launch: BackgroundLaunchAccountStart = .shared, ledger: BackgroundWindowLedger = .shared,
+        log: BackgroundWorkLog = .system,
+        expiryDeadline: @escaping @Sendable () async -> Void = {
+            try? await Task.sleep(for: BackgroundWorkScheduler.expiryLimit)
+        }
+    ) {
+        self.runtimeState = runtimeState
+        self.readiness = readiness
+        self.launch = launch
+        self.ledger = ledger
+        self.log = log
+        self.expiryDeadline = expiryDeadline
+    }
+
+    // MARK: - Account
+
+    /// The account's services are ready; windows that wait for them start their work. `libraryLoaded` returns when the
+    /// first load of the photo library ended. A launch without a scene has no library yet: work that reads it would find
+    /// nothing, and the window would end before the library could load.
+    public func accountStarted(
+        _ units: [BackgroundWorkUnit], libraryLoaded: @escaping @MainActor () async -> Void = {}
+    ) {
+        isStopped = false
+        let account = Account(units: units.sorted { $0.rank.order < $1.rank.order }, libraryLoaded: libraryLoaded)
+        self.account = account
+        accountReference.value = account
+        Task { await requestMissingWindows() }
+    }
+
+    /// The account closes or its local data is about to go: no window may start its work, and none is requested.
+    public func stop() {
+        isStopped = true
+        account = nil
+        accountReference.value = nil
+        for window in windows.values { window.cancel() }
+        for kind in Self.requestedKinds { requester?.cancel(kind) }
+    }
+
+    // MARK: - Requests
+
+    /// Replaces the pending requests with the ones that the work needs now. Call it when the app enters the background.
+    public func requestWindows() {
+        for (kind, date) in requests() { submit(kind, date) }
+    }
+
+    /// Requests the windows that have no pending request, so that a window never moves the next one of another kind.
+    private func requestMissingWindows() async {
+        guard requester != nil else { return }
+        let pending = await requester?.pendingKinds() ?? []
+        for (kind, date) in requests() where !pending.contains(kind) { submit(kind, date) }
+    }
+
+    private func requests() -> [BackgroundWindowKind: Date] {
+        (account?.units ?? []).reduce(into: [:]) { all, unit in all.merge(unit.requests(), uniquingKeysWith: min) }
+    }
+
+    private func submit(_ kind: BackgroundWindowKind, _ date: Date) {
+        guard !isStopped, !BackupLocalDataPurge.isPurgePending() else { return }
+        requester?.submit(kind, earliestBegin: date > Date() ? date : nil)
+    }
+
+    // MARK: - Windows
+
+    /// Runs a window that the OS delivered. `complete` tells the OS once that the window ended. Call the returned
+    /// closure when the OS expires the window; it can run on any thread.
+    public func open(
+        _ kind: BackgroundWindowKind, complete: @escaping (Bool) -> Void
+    ) -> @Sendable () -> Void {
+        // The OS consumed the request of this window. A new one is pending before anything can expire or fail.
+        submit(kind, kind == .photoBackup ? .distantPast : Date(timeIntervalSinceNow: Self.nextWindowDelay))
+        let completion = BackgroundWindowCompletion(kind: kind, ledger: ledger, complete: complete)
+        let id = UUID()
+        let work = Task {
+            let outcome = await run(kind, didExpire: { completion.didExpire })
+            windows[id] = nil
+            if !completion.didExpire { await renewRequests(after: kind) }
+            await completion.finish(after: { [weak self] in await self?.requester?.submissionsEnded() }) {
+                (outcome.afterTheEndWait(didExpire: completion.didExpire), nil)
+            }
+        }
+        windows[id] = work
+        return { [log, expiryDeadline] in
+            log.expirationReceived(kind)
+            completion.markExpired()
+            work.cancel()
+            Task {
+                await completion.finish(.expired) {
+                    _ = await BackgroundTaskRequestSubmitter.answer(of: { await work.value }, deadline: expiryDeadline)
+                }
+            }
+        }
+    }
+
+    private func renewRequests(after kind: BackgroundWindowKind) async {
+        guard account != nil else { return }
+        if let next = requests()[kind] { submit(kind, next) } else { requester?.cancel(kind) }
+        await requestMissingWindows()
+    }
+
+    /// Waits for the account and offers the window's time to each unit by rank, until no unit can run or the window is
+    /// cancelled.
+    @discardableResult
+    public func run(
+        _ kind: BackgroundWindowKind, didExpire: @Sendable () -> Bool = { false }
+    ) async -> BackgroundWindowOutcome {
+        // The short window does nothing in Low Power Mode, so it does not start the account either.
+        if kind == .libraryRefresh, runtimeState.snapshot().isLowPowerMode { return .notNeeded }
+        let waitStart = ContinuousClock.now
+        launch.ensureStarted(unlessCancelled: Task.isCancelled)
+        // The OS gives a short window up to 30 seconds in total.
+        let wait = await readiness.wait(
+            for: accountReference, timeout: kind == .libraryRefresh ? .seconds(15) : .seconds(30))
+        log.accountWait(kind, wait, waited: .now - waitStart)
+        guard case .ready(let account) = wait else { return wait.outcomeWithoutService(didExpire: didExpire()) }
+
+        var open = account.units
+        var libraryIsLoaded = false
+        var didWork = false
+        var isOwed = false
+        while !Task.isCancelled, let index = open.firstIndex(where: { $0.isReady(in: kind) }) {
+            if open[index].needsLibrary, !libraryIsLoaded {
+                await Self.end(of: Task { await account.libraryLoaded() })
+                libraryIsLoaded = true
+                continue
+            }
+            let end = await run(open[index], in: kind, yieldingTo: open[..<index])
+            didWork = true
+            // Work that the device state stopped stays open and continues when the state lets it.
+            guard let end, open[index].isReady(in: kind) else { continue }
+            open.remove(at: index)
+            if end == .deferred { isOwed = true }
+        }
+        guard !Task.isCancelled else { return .afterWork(didExpire: didExpire(), didComplete: false) }
+        guard isOwed || open.contains(where: { $0.state(kind) == .blocked }) else { return didWork ? .ran : .notNeeded }
+        return didWork || runtimeState.snapshot().network.isReachable ? .deferred : .noNetwork
+    }
+
+    /// Runs one unit, or waits for it when another window runs it already. Nil when the unit was stopped, by the end of
+    /// a window or because work of a higher rank can run again.
+    private func run(
+        _ unit: BackgroundWorkUnit, in kind: BackgroundWindowKind, yieldingTo higher: ArraySlice<BackgroundWorkUnit>
+    ) async -> BackgroundWorkUnit.End? {
+        let key = RunKey(rank: unit.rank, isShort: kind == .libraryRefresh)
+        let shared = running[key]
+        let start = ContinuousClock.now
+        let work = Task {
+            guard let shared else { return await unit.run(kind) }
+            await Self.end(of: shared)
+            return Task.isCancelled ? .deferred : await shared.value
+        }
+        if shared == nil { running[key] = work }
+        #if DEBUG
+            if shared != nil { joinedRunsForTesting += 1 }
+        #endif
+        let watch = Task { [runtimeState] in
+            for await _ in runtimeState.updates() where higher.contains(where: { $0.isReady(in: kind) }) {
+                work.cancel()
+            }
+        }
+        let end = await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
+        watch.cancel()
+        if shared == nil { running[key] = nil }
+        let wasStopped = work.isCancelled || shared?.isCancelled == true
+        log.notice(
+            BackgroundWorkLog.category(for: kind), "window.unit",
+            [
+                (.init("kind"), .name(kind)), (.init("unit"), .name(unit.rank)),
+                (
+                    .init("end"),
+                    wasStopped ? .word("stopped") : end == .finished ? .word("finished") : .word("deferred")
+                ),
+                (.init("ms"), .milliseconds(.now - start)),
+            ])
+        return wasStopped ? nil : end
+    }
+
+    /// Returns when `task` ended, or at once when the caller is cancelled.
+    private static func end<Value: Sendable>(of task: Task<Value, Never>) async {
+        let (ended, signal) = AsyncStream<Void>.makeStream()
+        Task {
+            _ = await task.value
+            signal.finish()
+        }
+        for await _ in ended {}
+    }
+}

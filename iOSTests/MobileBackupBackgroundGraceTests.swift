@@ -17,7 +17,7 @@ import UploadCore
         fixture.startAutomaticPass()
         try await fixture.waitUntil { fixture.scan.started }
         grace.protectActiveRun(controller: controller)
-        let attempt = PhotoBackupProcessingAttempt(protection: protection)
+        let attempt = PhotoLibraryBackupWindowAttempt(protection: protection)
         attempt.work = Task { _ = await attempt.run(controller: controller) }
         try await fixture.waitUntil { attempt.runID != nil }
         let runID = try #require(controller.activeExecutionRunID)
@@ -54,7 +54,7 @@ import UploadCore
     @Test func aFinishedProcessingWindowReleasesItsProtection() async throws {
         let fixture = try Fixture()
         let protection = BackgroundBackupRunProtection()
-        let attempt = PhotoBackupProcessingAttempt(protection: protection)
+        let attempt = PhotoLibraryBackupWindowAttempt(protection: protection)
         attempt.work = Task { _ = await attempt.run(controller: fixture.controller) }
         try await fixture.waitUntil { fixture.scan.started && attempt.runID != nil }
         let runID = try #require(attempt.runID)
@@ -69,7 +69,7 @@ import UploadCore
     @Test func anExpiredProcessingWindowReleasesProtectionBeforeItsHeldScanEnds() async throws {
         let fixture = try Fixture()
         let protection = BackgroundBackupRunProtection()
-        let attempt = PhotoBackupProcessingAttempt(protection: protection)
+        let attempt = PhotoLibraryBackupWindowAttempt(protection: protection)
         attempt.work = Task { _ = await attempt.run(controller: fixture.controller) }
         try await fixture.waitUntil { fixture.scan.started && attempt.runID != nil }
         let runID = try #require(attempt.runID)
@@ -84,7 +84,7 @@ import UploadCore
     @Test func aCancelledProcessingWaitReleasesProtectionBeforeItsHeldScanEnds() async throws {
         let fixture = try Fixture()
         let protection = BackgroundBackupRunProtection()
-        let attempt = PhotoBackupProcessingAttempt(protection: protection)
+        let attempt = PhotoLibraryBackupWindowAttempt(protection: protection)
         attempt.work = Task { _ = await attempt.run(controller: fixture.controller) }
         try await fixture.waitUntil { fixture.scan.started && attempt.runID != nil }
         let runID = try #require(attempt.runID)
@@ -120,8 +120,8 @@ import UploadCore
         releases.observe(protection)
         fixture.startAutomaticPass()
         try await fixture.waitUntil { fixture.scan.started }
-        let first = PhotoBackupProcessingAttempt(protection: protection)
-        let second = PhotoBackupProcessingAttempt(protection: protection)
+        let first = PhotoLibraryBackupWindowAttempt(protection: protection)
+        let second = PhotoLibraryBackupWindowAttempt(protection: protection)
         var firstEnded = false
         first.work = Task {
             _ = await first.run(controller: fixture.controller)
@@ -152,7 +152,7 @@ import UploadCore
     @Test func aRefreshScanNeverProtectsAnUploadPassFromTheShortGrace() async throws {
         let fixture = try Fixture()
         let protection = BackgroundBackupRunProtection()
-        let attempt = PhotoBackupProcessingAttempt(protection: protection)
+        let attempt = PhotoLibraryBackupWindowAttempt(protection: protection)
         let scan = Task {
             await fixture.controller.backgroundRefreshScan { runID in
                 attempt.noteRefreshRun(controller: fixture.controller, runID: runID)
@@ -201,7 +201,7 @@ import UploadCore
 
     private func checkEndBeforeFirstJob(cancelled: Bool) async throws {
         let fixture = try Fixture()
-        let attempt = PhotoBackupProcessingAttempt(protection: BackgroundBackupRunProtection())
+        let attempt = PhotoLibraryBackupWindowAttempt(protection: BackgroundBackupRunProtection())
         if !cancelled { attempt.expire() }
         var ended = false
         let work = Task {
@@ -223,7 +223,7 @@ import UploadCore
         let protection = BackgroundBackupRunProtection()
         fixture.startAutomaticPass()
         try await fixture.waitUntil { fixture.scan.started }
-        let attempt = PhotoBackupProcessingAttempt(protection: protection)
+        let attempt = PhotoLibraryBackupWindowAttempt(protection: protection)
         var ended = false
         attempt.work = Task {
             _ = await attempt.run(controller: fixture.controller)
@@ -251,10 +251,10 @@ import UploadCore
     private func checkEndedResumedAdmission(cancelled: Bool) async throws {
         let fixture = try Fixture(networkKnown: false)
         let protection = BackgroundBackupRunProtection()
-        let first = PhotoBackupProcessingAttempt(protection: protection)
-        let second = PhotoBackupProcessingAttempt(protection: protection)
+        let first = PhotoLibraryBackupWindowAttempt(protection: protection)
+        let second = PhotoLibraryBackupWindowAttempt(protection: protection)
         var admissions = 0
-        func beforeAdmission(_ attempt: PhotoBackupProcessingAttempt, runID: String) {
+        func beforeAdmission(_ attempt: PhotoLibraryBackupWindowAttempt, runID: String) {
             admissions += 1
             if admissions == 2 {
                 #expect(protection.isProtected(owner: fixture.controller, runID: runID))
@@ -300,7 +300,7 @@ import UploadCore
         releases.observe(protection)
         let system = GraceSystem()
         let grace = system.makeGrace(protection: protection)
-        let attempt = PhotoBackupProcessingAttempt(protection: protection)
+        let attempt = PhotoLibraryBackupWindowAttempt(protection: protection)
         var reachedAdmission = false
         var expiredBeforeAdmission = false
         var exposedRunID: String?
@@ -356,7 +356,7 @@ import UploadCore
         let protection = BackgroundBackupRunProtection()
         let system = GraceSystem()
         let grace = system.makeGrace(protection: protection)
-        let attempt = PhotoBackupProcessingAttempt(protection: protection)
+        let attempt = PhotoLibraryBackupWindowAttempt(protection: protection)
         var stoppedAtTheHook: Bool?
         fixture.controller.idleTimerHook = { active in
             guard active, stoppedAtTheHook == nil else { return }
@@ -384,7 +384,7 @@ import UploadCore
         try await fixture.waitUntil { fixture.scan.started }
         grace.protectActiveRun(controller: fixture.controller)
         #expect(system.starts == 1, "the automatic pass began its short grace before the window came")
-        let attempt = PhotoBackupProcessingAttempt(protection: protection, endShortGrace: { grace.end() })
+        let attempt = PhotoLibraryBackupWindowAttempt(protection: protection, endShortGrace: { grace.end() })
         attempt.work = Task { _ = await attempt.run(controller: fixture.controller) }
         try await fixture.waitUntil { attempt.runID != nil }
         #expect(system.ended == [system.identifier], "the window carries the pass now and ends the short grace")
@@ -407,7 +407,7 @@ import UploadCore
         #expect(system.starts == 1, "the automatic pass began its short grace before the window came")
         fixture.controller.markManualWiFiRetryPendingForTesting()
 
-        let attempt = PhotoBackupProcessingAttempt(protection: protection, endShortGrace: { grace.end() })
+        let attempt = PhotoLibraryBackupWindowAttempt(protection: protection, endShortGrace: { grace.end() })
         var runIDs: [String] = []
         attempt.beforeRunAdmissionForTesting = { runIDs.append($0) }
         attempt.work = Task { _ = await attempt.run(controller: fixture.controller) }
@@ -441,7 +441,7 @@ import UploadCore
     @Test func anExpiringWaitingWindowTakesNoProtectionWhenItsPassStarts() async throws {
         let fixture = try Fixture(networkKnown: false)
         let protection = BackgroundBackupRunProtection()
-        let attempt = PhotoBackupProcessingAttempt(protection: protection)
+        let attempt = PhotoLibraryBackupWindowAttempt(protection: protection)
         var protectedAtTheHook: Bool?
         fixture.controller.idleTimerHook = { active in
             guard active, protectedAtTheHook == nil, let runID = fixture.controller.activeExecutionRunID else { return }
@@ -473,7 +473,7 @@ import UploadCore
             if active { grace.protectActiveRun(controller: fixture.controller) }
         }
         fixture.startAutomaticPass()
-        let attempt = PhotoBackupProcessingAttempt(protection: protection)
+        let attempt = PhotoLibraryBackupWindowAttempt(protection: protection)
         attempt.work = Task { _ = await attempt.run(controller: fixture.controller) }
         try await fixture.waitUntil { fixture.controller.deferredStartWaiterCountForTesting == 1 }
         fixture.runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
@@ -508,7 +508,7 @@ import UploadCore
     private func checkEndDuringAdmission(cancelled: Bool, waitsForThePath: Bool = false) async throws {
         let fixture = try Fixture(networkKnown: !waitsForThePath)
         let protection = BackgroundBackupRunProtection()
-        let attempt = PhotoBackupProcessingAttempt(protection: protection)
+        let attempt = PhotoLibraryBackupWindowAttempt(protection: protection)
         fixture.controller.idleTimerHook = { active in
             guard active else { return }
             if cancelled { attempt.work?.cancel() } else { attempt.didExpire = true }
@@ -539,8 +539,6 @@ import UploadCore
         grace.protectActiveRun(controller: fixture.controller)
         grace.protectActiveRun(controller: fixture.controller)
         #expect(system.starts == 1)
-        grace.end(generation: UUID())
-        #expect(system.ended.isEmpty)
         grace.end()
         grace.end()
         #expect(system.ended == [system.identifier])
@@ -595,7 +593,7 @@ import UploadCore
         fixture.startAutomaticPass()
         let scanStarted = await fixture.waitFor { fixture.scan.started }
         #expect(scanStarted, "the control pass must hold its scan")
-        let attempt = PhotoBackupProcessingAttempt(protection: protection)
+        let attempt = PhotoLibraryBackupWindowAttempt(protection: protection)
         var ended = false
         attempt.work = Task {
             _ = await attempt.run(controller: fixture.controller)
@@ -662,12 +660,13 @@ import UploadCore
         func makeGrace(protection: BackgroundBackupRunProtection) -> PhotoBackupBackgroundGrace {
             PhotoBackupBackgroundGrace(
                 protection: protection,
-                beginTask: {
-                    self.starts += 1
-                    self.expiration = $0
-                    return self.identifier
-                },
-                endTask: { self.ended.append($0) })
+                grace: BackgroundGrace(
+                    beginTask: {
+                        self.starts += 1
+                        self.expiration = $0
+                        return self.identifier
+                    },
+                    endTask: { self.ended.append($0) }))
         }
 
         func expire() { expiration?() }
@@ -763,7 +762,7 @@ import UploadCore
         let fixture = try Fixture()
         fixture.startAutomaticPass()
         try await fixture.waitUntil { fixture.scan.started }
-        let attempt = PhotoBackupProcessingAttempt(protection: BackgroundBackupRunProtection())
+        let attempt = PhotoLibraryBackupWindowAttempt(protection: BackgroundBackupRunProtection())
         attempt.work = Task { _ = await attempt.run(controller: fixture.controller) }
         try await fixture.waitUntil { attempt.runID != nil }
         attempt.expire()

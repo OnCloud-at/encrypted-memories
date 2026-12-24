@@ -3438,6 +3438,68 @@ import Vision
         await harness.lifecycle.shutdown()
     }
 
+    @MainActor @Test func theIndexRunsInTheBackgroundOnlyWhileAWindowIsOpen() async throws {
+        let payload = Data("background-model".utf8)
+        let (entry, url) = downloadableEntry(id: "background-model", payload: payload)
+        let first = uid("first")
+        let second = uid("second")
+        let harness = try makeHarness(
+            catalog: MLModelCatalog(entries: [entry]), payloads: [url: payload], assets: [first])
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        let windows = MLSmartSearchExecutionWindows(lifecycle: harness.lifecycle, isForeground: false)
+        await harness.lifecycle.start()
+        await windows.setForeground(false).value
+        await harness.lifecycle.enable(with: entry.id)
+        #expect(harness.provider.embedder.totalCalls == 0, "no window is open")
+
+        #expect(await windows.runWindow() == .finished)
+        #expect(harness.provider.embedder.callCount(first) == 1)
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred, "the closed window ends the index")
+
+        // The person opens the app while a window runs: its end leaves the index running.
+        harness.assets.set([first, second])
+        await harness.lifecycle.noteLibraryChanged()
+        async let window = windows.runWindow()
+        windows.setForeground(true)
+        _ = await window
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
+        #expect(harness.provider.embedder.callCount(second) == 1)
+        await harness.lifecycle.shutdown()
+    }
+
+    /// iOS starts the app without a scene: the index is on, but the photo library is not loaded yet.
+    @MainActor @Test func aWindowOfABackgroundLaunchIndexesThePhotosThatLoadDuringIt() async throws {
+        let payload = Data("background-model".utf8)
+        let (entry, url) = downloadableEntry(id: "background-model", payload: payload)
+        let photo = uid("photo")
+        let harness = try makeHarness(
+            catalog: MLModelCatalog(entries: [entry]), payloads: [url: payload], assets: [photo])
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        harness.assets.beginHydration()
+        let windows = MLSmartSearchExecutionWindows(lifecycle: harness.lifecycle, isForeground: false)
+        await harness.lifecycle.start()
+        await windows.setForeground(false).value
+        await harness.lifecycle.enable(with: entry.id)
+        let scheduler = BackgroundWorkScheduler(runtimeState: LibraryRuntimeState())
+        scheduler.accountStarted(
+            [BackgroundWorkUnit(.searchIndex, state: { _ in .ready }, run: { _ in await windows.runWindow() })]
+        ) {
+            harness.assets.set([photo])
+            await harness.lifecycle.noteLibraryChanged()
+        }
+
+        #expect(await scheduler.run(.smartSearch) == .ran)
+        #expect(harness.provider.embedder.callCount(photo) == 1)
+
+        harness.assets.beginHydration()
+        await harness.lifecycle.noteLibraryChanged()
+        scheduler.accountStarted([
+            BackgroundWorkUnit(.searchIndex, state: { _ in .ready }, run: { _ in await windows.runWindow() })
+        ])
+        #expect(await scheduler.run(.smartSearch) == .deferred, "without the library, the work is still owed")
+        await harness.lifecycle.shutdown()
+    }
+
     @Test(arguments: [(1, 1, 1), (2, 1, 1), (1, 2, 1), (1, 1, 2)])
     func backgroundCatchUpYieldsToPolicyWithoutDisablingSearch(faces: Int, semantic: Int, vision: Int) async throws {
         let payload = Data("background-model".utf8)

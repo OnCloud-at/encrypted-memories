@@ -133,7 +133,7 @@
             let (session, _) = model(from: .checking)
             let runtime = MobileAccountRuntime(
                 sessionModel: session, libraryModel: MobileLibraryModel(), connectedScenes: { [] },
-                smartSearchForegroundChanged: { _ in }, widgetExporter: exporter)
+                widgetExporter: exporter)
             runtime.start()
 
             session.applyForTesting(.signedOut(error: "unreadable"), readsSavedSession: true)

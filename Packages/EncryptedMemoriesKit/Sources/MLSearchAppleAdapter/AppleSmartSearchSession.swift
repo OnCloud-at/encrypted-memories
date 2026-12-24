@@ -4,7 +4,7 @@ import MediaFeedCore
 import PhotosCore
 
 /// Owns one account's Smart Search stack on Apple platforms: the lifecycle actor, its controller, the
-/// background-execution attachment, the memory-pressure registration and the ordered shutdown chain.
+/// background execution, the memory-pressure registration and the ordered shutdown chain.
 /// Platform models keep only their intentional differences at the call site.
 @MainActor
 @Observable
@@ -12,12 +12,39 @@ public final class AppleSmartSearchSession {
     public private(set) var controller: MLSmartSearchController?
     /// Shared with the library source analysis runtime, which publishes the analysable asset scope.
     @ObservationIgnored public let assets = MLAssetUniverse()
-    @ObservationIgnored private let backgroundHost: any MLSmartSearchBackgroundHost
+    @ObservationIgnored private var windows: MLSmartSearchExecutionWindows?
+    @ObservationIgnored public private(set) var isForeground = true
     @ObservationIgnored private var memoryRegistration: MemoryPressureRegistration?
     @ObservationIgnored private var shutdownTask: Task<Void, Never>?
 
-    public init(backgroundHost: any MLSmartSearchBackgroundHost) {
-        self.backgroundHost = backgroundHost
+    public init() {}
+
+    /// The app entered or left the foreground. Returns the end of the running index quantum, if there is an index.
+    /// macOS never calls it: there the index runs whenever the app does.
+    @discardableResult
+    public func setForeground(_ isForeground: Bool) -> Task<Void, Never>? {
+        self.isForeground = isForeground
+        return windows?.setForeground(isForeground)
+    }
+
+    /// The index in a background window. On iOS it runs only in the window that the charger opens.
+    public var backgroundWorkUnit: BackgroundWorkUnit {
+        BackgroundWorkUnit(
+            .searchIndex,
+            requests: { [weak self] in
+                guard let self, let windows, controller?.snapshot.isEnabled == true || !windows.isKnownOff
+                else { return [:] }
+                return [.smartSearch: Date(timeIntervalSinceNow: BackgroundWorkScheduler.nextWindowDelay)]
+            },
+            state: { [weak self] kind in
+                guard kind == .smartSearch, let self, windows != nil else { return .idle }
+                if LibraryResourcePolicy.lanes(for: .searchIndex, LibraryRuntimeState.shared.snapshot()) > 0 {
+                    return .ready
+                }
+                let snapshot = controller?.snapshot
+                return snapshot?.isEnabled == true && snapshot?.isVisualIndexComplete == false ? .blocked : .idle
+            },
+            run: { [weak self] _ in await self?.windows?.runWindow() ?? .finished })
     }
 
     /// Stops any existing lifecycle (ordered shutdown chain) and builds the account-scoped lifecycle.
@@ -54,7 +81,7 @@ public final class AppleSmartSearchSession {
             catalogEndpoint: catalogEndpoint
         )
         controller = MLSmartSearchController(lifecycle: lifecycle)
-        backgroundHost.configure(lifecycle: lifecycle)
+        windows = MLSmartSearchExecutionWindows(lifecycle: lifecycle, isForeground: isForeground)
         // Under memory pressure the search stack drops cached vector blocks and unloads the
         // CoreML model; both rebuild on demand.
         memoryRegistration?.end()
@@ -76,7 +103,7 @@ public final class AppleSmartSearchSession {
     @discardableResult
     public func stop() -> Task<Void, Never>? {
         let lifecycle = controller?.lifecycleActor
-        if let lifecycle { backgroundHost.detach(lifecycle: lifecycle) }
+        windows = nil
         controller = nil
         assets.beginHydration()
         memoryRegistration?.end()

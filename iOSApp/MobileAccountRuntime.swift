@@ -1,7 +1,6 @@
 import Combine
 import Foundation
 import LibraryRuntimeAppleAdapter
-import MLSearchBackgroundAppleAdapter
 import MemoriesFeature
 import Observation
 import OnThisDayWidgetCore
@@ -37,7 +36,6 @@ final class MobileAccountRuntime {
         backupRevision: nil, manualRevision: nil, passIsRunning: false)
     private var wasSigningOut = false
     private let connectedScenes: @MainActor () -> Set<UIScene>
-    private let smartSearchForegroundChanged: @MainActor (Bool) -> Void
     /// The On This Day widget folder of this device; nil in an isolated runtime, which never touches the App Group.
     private let widgetExporter: OnThisDayWidgetExporter?
     private var widgetAccount: OnThisDayWidgetExporter.Account = .unknown
@@ -51,24 +49,17 @@ final class MobileAccountRuntime {
             store: OnThisDayWidgetStore(),
             thumbnail: { [weak libraryModel] uid in await libraryModel?.cachedThumbnailData(for: uid) })
         connectedScenes = { UIApplication.shared.connectedScenes }
-        smartSearchForegroundChanged = {
-            AppleSmartSearchBackgroundCoordinator.shared.applicationStateChanged(isForeground: $0)
-        }
     }
 
     /// An isolated runtime around injected models. `start()` installs scene observers just as the shared runtime does.
     init(
         sessionModel: MobileSessionModel, libraryModel: MobileLibraryModel,
         connectedScenes: @escaping @MainActor () -> Set<UIScene> = { UIApplication.shared.connectedScenes },
-        smartSearchForegroundChanged: @escaping @MainActor (Bool) -> Void = {
-            AppleSmartSearchBackgroundCoordinator.shared.applicationStateChanged(isForeground: $0)
-        },
         widgetExporter: OnThisDayWidgetExporter? = nil
     ) {
         self.sessionModel = sessionModel
         self.libraryModel = libraryModel
         self.connectedScenes = connectedScenes
-        self.smartSearchForegroundChanged = smartSearchForegroundChanged
         self.widgetExporter = widgetExporter
     }
 
@@ -149,19 +140,15 @@ final class MobileAccountRuntime {
         guard opportunity != appliedOpportunity else { return }
         appliedOpportunity = opportunity
         AppleLibraryRuntimeAdapter.shared.setExecutionOpportunity(opportunity)
-        AppleSmartSearchBackgroundCoordinator.shared.applicationStateChanged(
-            isForeground: opportunity != .backgroundPermitted)
+        libraryModel.setSmartSearchForeground(opportunity != .backgroundPermitted)
         switch opportunity {
         case .backgroundPermitted, .suspended:
             wasInBackground = true
-            PhotoBackupBackgroundCoordinator.shared.applicationDidEnterBackground(
-                controller: EncryptedMemoriesMobileApp.currentPhotoBackup()
-            )
+            PhotoBackupBackgroundCoordinator.shared.applicationDidEnterBackground()
+            BackgroundWorkScheduler.shared.requestWindows()
             DuplicatesMergeBackgroundGrace.shared.applicationDidEnterBackground(model: libraryModel.duplicates)
         case .foregroundActive:
-            PhotoBackupBackgroundCoordinator.shared.applicationDidBecomeActive(
-                controller: EncryptedMemoriesMobileApp.currentPhotoBackup()
-            )
+            PhotoBackupBackgroundCoordinator.shared.applicationDidBecomeActive()
             DuplicatesMergeBackgroundGrace.shared.applicationDidBecomeActive(model: libraryModel.duplicates)
             widgetExporter?.sceneDidBecomeActive()
             // Foregrounding reopens the background-indexing gate promptly.
@@ -194,7 +181,7 @@ final class MobileAccountRuntime {
             // library polling as if the app were open. The first scene that connects applies its phase.
             wasInBackground = true
             libraryModel.setApplicationActive(false)
-            smartSearchForegroundChanged(false)
+            libraryModel.setSmartSearchForeground(false)
         }
 
         sceneObservers.append(

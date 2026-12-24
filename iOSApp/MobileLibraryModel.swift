@@ -4,7 +4,6 @@ import DesignSystemCore
 import Foundation
 import LibrarySourceRuntime
 import MLSearchAppleAdapter
-import MLSearchBackgroundAppleAdapter
 import MLSearchCore
 import MLSearchFeature
 import MapUIKitAdapter
@@ -448,9 +447,8 @@ final class MobileLibraryModel {
     /// refresh without reloading the whole timeline.
     private(set) var albumCatalogRevision = 0
     /// Account-scoped Smart Search session. MLSearchCore owns lifecycle decisions.
-    @ObservationIgnored private let smartSearchSession = AppleSmartSearchSession(
-        backgroundHost: AppleSmartSearchBackgroundCoordinator.shared
-    )
+    @ObservationIgnored let smartSearchSession = AppleSmartSearchSession()
+    @ObservationIgnored private let smartSearchGrace = BackgroundGrace(name: "SmartSearchDrain")
     var smartSearch: MLSmartSearchController? { smartSearchSession.controller }
 
     /// Finds the similar photos for the Info of a library viewer.
@@ -1415,6 +1413,18 @@ final class MobileLibraryModel {
         )
     }
 
+    /// Smart Search keeps its execution time in the foreground. In the background, the short grace lets the running index
+    /// step end; then only a background window continues the index.
+    func setSmartSearchForeground(_ isForeground: Bool) {
+        if !isForeground { smartSearchGrace.begin() }
+        let transition = smartSearchSession.setForeground(isForeground)
+        guard !isForeground else { return smartSearchGrace.end() }
+        Task {
+            await transition?.value
+            smartSearchGrace.end()
+        }
+    }
+
     private func configureSourceAnalysis(client: ProtonClientFacade, feed: UIKitThumbnailFeed) {
         guard sourceAnalysisRuntime == nil else { return }
         let runtime = LibrarySourceAnalysisRuntime(
@@ -1504,7 +1514,8 @@ final class MobileLibraryModel {
         replaceDuplicates(using: nil)
         facade = nil
         albumActions = nil
-        PhotoBackupBackgroundCoordinator.shared.backupStopped()
+        BackgroundWorkScheduler.shared.stop()
+        PhotoBackupBackgroundCoordinator.shared.detach()
         photoBackup = nil
         albumSync = nil
         thumbnailFeed = nil
@@ -1541,7 +1552,8 @@ final class MobileLibraryModel {
         replaceDuplicates(using: nil)
         facade = nil
         albumActions = nil
-        PhotoBackupBackgroundCoordinator.shared.backupStopped()
+        BackgroundWorkScheduler.shared.stop()
+        PhotoBackupBackgroundCoordinator.shared.detach()
         photoBackup = nil
         albumSync = nil
         albumCatalogRevision = 0
@@ -1775,6 +1787,11 @@ final class MobileLibraryModel {
                 UIKitMemoryPressureCoordinator.shared.attachFeed(feed)
                 self.configureSourceAnalysis(client: client, feed: feed)
                 self.configureSmartSearch(session: session, client: client, feed: feed)
+                BackgroundWorkScheduler.shared.accountStarted([
+                    photoBackup.backgroundWorkUnit(
+                        owner: .iOSBackgroundTask, endShortGrace: { PhotoBackupBackgroundGrace.shared.end() }),
+                    self.smartSearchSession.backgroundWorkUnit,
+                ]) { [weak self] in await self?.loadTask?.value }
                 // No current flow is known to hand back a non-empty pair here. A pair that a replacing start left is
                 // closed here, after every assignment of this block. The guard re-checks the load, as the guard after
                 // the earlier await does.

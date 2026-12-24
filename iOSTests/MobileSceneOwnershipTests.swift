@@ -53,19 +53,19 @@ import UIKit
         #expect(authentication.controller.bootstrap() == .checking, "the factory passes the locked-read policy")
     }
 
-    /// A runtime without scenes whose Smart Search state changes are recorded, so a test reaches no shared coordinator.
-    private static func isolatedRuntime(recording states: ValueRecorder<Bool>) -> MobileAccountRuntime {
+    /// A runtime without scenes.
+    private static func isolatedRuntime() -> MobileAccountRuntime {
         MobileAccountRuntime(
-            sessionModel: isolatedSessionModel(), libraryModel: MobileLibraryModel(), connectedScenes: { [] },
-            smartSearchForegroundChanged: { states.append($0) })
+            sessionModel: isolatedSessionModel(), libraryModel: MobileLibraryModel(), connectedScenes: { [] })
     }
 
     @Test func aStartWithoutASceneIsNotForegroundActivityAndInstallsOnce() {
-        let states = ValueRecorder<Bool>()
-        let runtime = Self.isolatedRuntime(recording: states)
+        let runtime = Self.isolatedRuntime()
         runtime.start()
         #expect(!runtime.libraryModel.applicationIsActive, "a background window starts no foreground polling")
-        #expect(states.values == [false], "Smart Search learns that the app is not in the foreground")
+        #expect(
+            !runtime.libraryModel.smartSearchSession.isForeground,
+            "Smart Search learns that the app is not in the foreground")
         #expect(runtime.appliedOpportunity == nil, "the first scene applies its phase")
 
         // A background window and a scene both start the account; only the first start installs anything.
@@ -232,12 +232,6 @@ import UIKit
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         try? image.pngData()?.write(to: url.appendingPathComponent("\(name).png"))
     }
-}
-
-/// Records values on the main actor.
-@MainActor private final class ValueRecorder<Value> {
-    private(set) var values: [Value] = []
-    func append(_ value: Value) { values.append(value) }
 }
 
 /// Supplies a locked read without accessing the system Keychain.

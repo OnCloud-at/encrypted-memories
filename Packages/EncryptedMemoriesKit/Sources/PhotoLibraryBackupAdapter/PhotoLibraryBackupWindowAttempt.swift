@@ -2,7 +2,7 @@ import Foundation
 import PhotosCore
 import UploadCore
 
-/// One OS background window of the photo backup: a `BGProcessingTask` window or a continued processing task (#1108).
+/// The backup in one OS background window: a scheduled window or a continued processing task (#1108).
 /// It runs the window's catch-up pass for `owner`, protects the run it carries from the short background grace, and
 /// stops that run when the window expires. The platform adapter owns the OS task; the controller owns the backup.
 @MainActor
@@ -11,6 +11,7 @@ public final class PhotoLibraryBackupWindowAttempt {
     public var runID: String?
     /// The last run that this window carried; it stays after the run ended, so its settlement can be awaited.
     public private(set) var lastRunID: String?
+    private(set) var result: BackgroundWorkUnit.End = .interrupted
     /// The work of this window. Expiration cancels it, so a pass that still waits for the first network path ends.
     public var work: Task<Void, Never>?
     private let owner: BackupExecutionOwner
@@ -27,8 +28,8 @@ public final class PhotoLibraryBackupWindowAttempt {
 
     /// `endShortGrace` ends the platform's short background grace once the window carries a run.
     public init(
-        owner: BackupExecutionOwner, protection: BackgroundBackupRunProtection = .shared,
-        endShortGrace: @escaping @MainActor () -> Void
+        owner: BackupExecutionOwner = .iOSBackgroundTask, protection: BackgroundBackupRunProtection = .shared,
+        endShortGrace: @escaping @MainActor () -> Void = {}
     ) {
         self.owner = owner
         self.protection = protection
@@ -38,16 +39,16 @@ public final class PhotoLibraryBackupWindowAttempt {
     public func run(
         controller: PhotoLibraryBackupController, carrying runID: String? = nil,
         onRun: @escaping @MainActor (String) -> Void = { _ in }
-    ) async -> BackgroundCatchUpEnd {
-        guard !didExpire, !Task.isCancelled else { return .done }
+    ) async {
+        guard !didExpire, !Task.isCancelled else { return }
         self.controller = controller
         defer {
             hold.release()
             self.runID = nil
             self.controller = nil
         }
-        return await withTaskCancellationHandler {
-            await controller.backgroundCatchUp(
+        await withTaskCancellationHandler {
+            result = await controller.backgroundCatchUp(
                 owner: owner, carrying: runID,
                 onRunStarted: { runID in
                     self.runID = runID
@@ -92,8 +93,15 @@ public final class PhotoLibraryBackupWindowAttempt {
     }
 
     /// Refresh scans record their run for cancellation, but never protect an upload pass from the short grace.
-    public func noteRefreshRun(controller: PhotoLibraryBackupController?, runID: String) {
+    func scan(controller: PhotoLibraryBackupController) async {
+        guard !didExpire, !Task.isCancelled else { return }
+        result = await controller.backgroundRefreshScan { self.noteRefreshRun(controller: controller, runID: $0) }
+        runID = nil
+    }
+
+    func noteRefreshRun(controller: PhotoLibraryBackupController, runID: String) {
+        self.controller = controller
         self.runID = runID
-        if didExpire { controller?.stopBackgroundWindowRun(runID: runID) }
+        if didExpire { controller.stopBackgroundWindowRun(runID: runID) }
     }
 }
