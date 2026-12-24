@@ -36,6 +36,36 @@ struct BoundedConcurrencyTests {
         #expect(reports.recorded == Array(1...7))
     }
 
+    /// The first load ends only after the third one started, so the loads run ahead. The values still arrive in order,
+    /// and never more than the limit are loading or waiting. A failure or a cancellation leaves no load behind.
+    @Test(.timeLimit(.minutes(1))) func loadsAheadInOrderWithinTheLimit() async throws {
+        for ending in ["none", "failure", "cancellation"] {
+            let probe = ConcurrencyProbe()
+            let (thirdStarted, third) = AsyncStream.makeStream(of: Void.self)
+            let run = Task {
+                try await BoundedConcurrency.forEachInOrder(Array(0..<8), limit: 3) { item in
+                    probe.enter()
+                    if item == 2 { third.finish() }
+                    if item == 0 { for await _ in thirdStarted {} }
+                    if item == 4, ending == "failure" { throw URLError(.badServerResponse) }
+                    return item * 10
+                } consume: { item, value in
+                    probe.record(value)
+                    probe.leave()
+                    if item == 3, ending == "cancellation" { withUnsafeCurrentTask { $0?.cancel() } }
+                }
+            }
+            let result = await run.result
+            #expect(probe.maximum == 3)
+            switch ending {
+            case "failure": #expect(throws: URLError.self) { try result.get() }
+            case "cancellation": #expect(throws: CancellationError.self) { try result.get() }
+            default: #expect(throws: Never.self) { try result.get() }
+            }
+            #expect(probe.recorded == Array(0..<(ending == "none" ? 8 : 4)).map { $0 * 10 })
+        }
+    }
+
     @Test func noItemsCallNothing() async throws {
         let probe = ConcurrencyProbe()
         let mapped = await BoundedConcurrency.map([Int](), limit: 4) { item in
