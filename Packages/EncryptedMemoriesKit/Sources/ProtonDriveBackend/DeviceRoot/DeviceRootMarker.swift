@@ -6,6 +6,10 @@ import PhotosCore
 /// A signed child folder carries this name. The digest binds its claim to one container.
 enum DeviceRootMarker {
     static let prefix = "em-root-v1-"
+    /// A child of the app root with this prefix is a sign. A sign that a build does not know stops all its writes, so a
+    /// later version can change the storage. Never give this prefix to a child that older versions may ignore.
+    static let signPrefix = "em-"
+    static let rootName = "Encrypted Memories"
 
     private struct Context: Encodable {
         let version = 1

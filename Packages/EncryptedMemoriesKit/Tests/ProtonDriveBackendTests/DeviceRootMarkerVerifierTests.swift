@@ -106,6 +106,19 @@ struct DeviceRootMarkerVerifierTests {
         }
     }
 
+    @Test func anUnknownSignCountsOnlyInTheAppRoot() async throws {
+        let name = try #require(DeviceRootMarker.name(for: markerDevice, incarnation: markerIncarnation))
+        let marker = folder("marker", parent: "root", name: name)
+        let sign = folder("sign", parent: "root", name: "em-later")
+        #expect(try await verify(markers: [marker, sign]) == .newer)
+        #expect(try await verify(markers: [sign]) == .newer)
+
+        let renamed = DeviceRootSDKListedDevice(
+            deviceUID: "volume~device", rootFolderUID: "volume~root", name: "Renamed")
+        #expect(try await verify(device: renamed, markers: [sign, marker]) == .newer)
+        #expect(try await verify(device: renamed, markers: [sign]) == .missing)
+    }
+
     @Test func fallbackRootMustHaveExpectedAncestry() async throws {
         let fallback = DeviceRootSDKListedDevice(
             deviceUID: "volume~my-files", rootFolderUID: "volume~root",

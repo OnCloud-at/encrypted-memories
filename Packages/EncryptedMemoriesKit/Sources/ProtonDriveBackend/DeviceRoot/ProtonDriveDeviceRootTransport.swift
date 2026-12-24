@@ -182,37 +182,23 @@ enum DeviceRootMarkerVerifier {
         else { return .unverified }
 
         var markerName: String?
+        var hasNewerSign = false
         for uid in try await folderChildren(folderUID) {
-            guard let child = try await node(uid) else { return .unverified }
-            let name: String
-            switch child {
-            case .folder(let marker):
-                guard let verifiedName = try? marker.name.get() else { return .unverified }
-                name = verifiedName
-                if name.hasPrefix(DeviceRootMarker.prefix) {
-                    guard markerName == nil,
-                        marker.parentUid?.sdkCompatibleIdentifier == device.rootFolderUID,
-                        marker.trashTime == nil, marker.errors.isEmpty,
-                        DeviceRootClaimAuthorPolicy.accepts(marker.nameAuthor, ownerAddresses: ownerAddresses),
-                        DeviceRootClaimAuthorPolicy.accepts(marker.keyAuthor, ownerAddresses: ownerAddresses)
-                    else { return .unverified }
-                    markerName = name
-                }
-            case .file(let file):
-                guard let verifiedName = try? file.name.get() else { return .unverified }
-                name = verifiedName
-                if name.hasPrefix(DeviceRootMarker.prefix) { return .unverified }
-            case .album(let album):
-                guard let verifiedName = try? album.name.get() else { return .unverified }
-                name = verifiedName
-                if name.hasPrefix(DeviceRootMarker.prefix) { return .unverified }
-            case .photo(let photo):
-                guard let verifiedName = try? photo.name.get() else { return .unverified }
-                name = verifiedName
-                if name.hasPrefix(DeviceRootMarker.prefix) { return .unverified }
+            guard let child = try await node(uid), let name = verifiedName(of: child) else { return .unverified }
+            guard name.hasPrefix(DeviceRootMarker.prefix) else {
+                hasNewerSign = hasNewerSign || name.hasPrefix(DeviceRootMarker.signPrefix)
+                continue
             }
-            if name.hasPrefix(DeviceRootMarker.prefix), markerName != name { return .unverified }
+            guard markerName == nil, case .folder(let marker) = child,
+                marker.parentUid?.sdkCompatibleIdentifier == device.rootFolderUID,
+                marker.trashTime == nil, marker.errors.isEmpty,
+                DeviceRootClaimAuthorPolicy.accepts(marker.nameAuthor, ownerAddresses: ownerAddresses),
+                DeviceRootClaimAuthorPolicy.accepts(marker.keyAuthor, ownerAddresses: ownerAddresses)
+            else { return .unverified }
+            markerName = name
         }
+        // The person's own folders can hold any name. A sign counts only in the app root.
+        if hasNewerSign, markerName != nil || device.name == DeviceRootMarker.rootName { return .newer }
         switch DeviceRootClaimFolderPolicy.disposition(
             hasClaim: markerName != nil, nameAuthor: folder.nameAuthor,
             keyAuthor: folder.keyAuthor, ownerAddresses: ownerAddresses)
@@ -225,6 +211,15 @@ enum DeviceRootMarkerVerifier {
         guard DeviceRootMarker.incarnation(from: markerName, for: device) != nil
         else { return .unverified }
         return .verified(name: markerName)
+    }
+
+    private static func verifiedName(of node: DriveNode) -> String? {
+        switch node {
+        case .folder(let folder): try? folder.name.get()
+        case .file(let file): try? file.name.get()
+        case .album(let album): try? album.name.get()
+        case .photo(let photo): try? photo.name.get()
+        }
     }
 }
 

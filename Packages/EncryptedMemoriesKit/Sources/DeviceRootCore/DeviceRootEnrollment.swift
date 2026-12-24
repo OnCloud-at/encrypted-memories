@@ -65,16 +65,19 @@ public struct DeviceRootCandidateInventory: Sendable {
     public let unclaimedCandidates: [DeviceRootUnclaimedDevice]
     public let isComplete: Bool
     public let hasUnverifiedCandidate: Bool
+    /// A newer app version left a sign in the app root that this build does not know.
+    public let hasNewerSign: Bool
 
     public init(
         verifiedCandidates: [DeviceRootIdentity],
         unclaimedCandidates: [DeviceRootUnclaimedDevice] = [],
-        isComplete: Bool, hasUnverifiedCandidate: Bool
+        isComplete: Bool, hasUnverifiedCandidate: Bool, hasNewerSign: Bool
     ) {
         self.verifiedCandidates = verifiedCandidates
         self.unclaimedCandidates = unclaimedCandidates
         self.isComplete = isComplete
         self.hasUnverifiedCandidate = hasUnverifiedCandidate
+        self.hasNewerSign = hasNewerSign
     }
 }
 
@@ -84,6 +87,8 @@ public enum DeviceRootResolution: Equatable, Sendable {
     case ready(DeviceRootIdentity)
     case ambiguous
     case unavailable
+    /// A newer app version told this build to stop. It must not write to any root.
+    case readOnly
 }
 
 /// SDK and cryptographic work stays in the backend adapter.
@@ -295,6 +300,7 @@ public actor DeviceRootEnrollmentCoordinator {
             }
             guard !Task.isCancelled else { return .unavailable }
             guard inventory.isComplete else { return .unavailable }
+            guard !inventory.hasNewerSign else { return .readOnly }
             guard !inventory.hasUnverifiedCandidate, inventory.unclaimedCandidates.isEmpty,
                 Set(inventory.verifiedCandidates) == [root]
             else { return .ambiguous }
@@ -320,6 +326,7 @@ public actor DeviceRootEnrollmentCoordinator {
             let inventory = try await backend.inventoryIncludingKnown(device)
             guard !Task.isCancelled else { return .unavailable }
             guard inventory.isComplete else { return .unavailable }
+            guard !inventory.hasNewerSign else { return .readOnly }
             guard !inventory.hasUnverifiedCandidate,
                 inventory.verifiedCandidates.isEmpty,
                 Set(inventory.unclaimedCandidates) == [device]
@@ -358,6 +365,7 @@ public actor DeviceRootEnrollmentCoordinator {
             }
             guard !Task.isCancelled else { return .unavailable }
             guard inventory.isComplete else { return .unavailable }
+            guard !inventory.hasNewerSign else { return .readOnly }
             guard !inventory.hasUnverifiedCandidate else { return .ambiguous }
             guard inventory.unclaimedCandidates.isEmpty else { return .ambiguous }
 

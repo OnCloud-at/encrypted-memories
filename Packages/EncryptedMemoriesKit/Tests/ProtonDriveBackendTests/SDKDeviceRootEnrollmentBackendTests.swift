@@ -233,6 +233,20 @@ struct SDKDeviceRootEnrollmentBackendTests {
         #expect(inventory.unclaimedCandidates.isEmpty)
     }
 
+    @Test func aNewerSignInOneRootPreventsAClaimInAnother() async throws {
+        let transport = RootTransport()
+        await transport.add(listedDevice)
+        await transport.setMarker(.newer, for: listedDevice)
+        let backend = SDKDeviceRootEnrollmentBackend(transport: transport)
+        #expect(try await backend.inventory().hasNewerSign)
+
+        let folder = try await backend.createFallbackFolder()
+        await #expect(throws: DeviceRootOperationError.ambiguousRoot) {
+            try await backend.ensureClaim(for: folder, incarnation: incarnationA)
+        }
+        #expect((await transport.counts()).1 == 0)
+    }
+
     @Test func unknownDeviceNameFailsClosed() async throws {
         let transport = RootTransport()
         await transport.add(
