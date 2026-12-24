@@ -3194,6 +3194,58 @@ final class ExactDuplicateFinderTests: XCTestCase {
             XCTAssertEqual(marked, copies[1], richer)
             XCTAssertEqual(copies.map(state(of:)), [.trashed, .active], richer)
         }
+        // The other copy gets a file after the screen marked the first one: nothing moves until the screen shows the
+        // new mark.
+        let base = EditScenarioServer()
+        server = base
+        let copies = (0..<2).map { _ in base.seedLink(digest: digest("still")) }
+        indexServer()
+        let model = ExactDuplicatesModel(finder: finder)
+        await model.load(checkAllGroups: true)
+        XCTAssertEqual(model.groups.map(\.kept), [copies[0]])
+        _ = base.seedLink(digest: digest("video"), main: copies[1])
+
+        await model.merge(containing: copies[0])
+
+        XCTAssertEqual(copies.map(state(of:)), [.active, .active])
+        XCTAssertEqual(model.groups.map(\.kept), [copies[1]])
+        await model.merge(containing: copies[1])
+        XCTAssertEqual(copies.map(state(of:)), [.trashed, .active])
+    }
+
+    /// Two identical copies and a third one with other details, whose file cannot be read. Neither the mark nor the
+    /// choice of the person waits for the third copy.
+    @MainActor
+    func testAnUnreadableCopyWithOtherDetailsDoesNotBlockTheIdenticalOnes() async throws {
+        let place = StoredDetail(section: "Location", field: "Latitude", value: Data("[47]".utf8))
+        for chooses in [false, true] {
+            let base = EditScenarioServer()
+            server = base
+            let copies = (0..<3).map { _ in base.seedLink(digest: digest("still")) }
+            for copy in copies.dropLast() { base.setFingerprint(described, of: copy) }
+            _ = base.seedLink(digest: digest("video"), main: copies[1])
+            base.makeDetailsUnreadable(of: base.seedLink(digest: digest("video"), main: copies[2]))
+            if chooses {
+                _ = base.seedLink(digest: digest("video"), main: copies[0])
+                base.setStoredDetails([place], of: copies[1])
+            }
+            indexServer()
+            let model = ExactDuplicatesModel(finder: finder)
+            await model.load(checkAllGroups: true)
+            XCTAssertEqual(model.groups.map(\.kept), [copies[1]])
+
+            if chooses {
+                model.keep(copies[0])
+                let group = try XCTUnwrap(model.groups.first)
+                await model.merge(confirming: try XCTUnwrap(ExactDuplicatesModel.chosenKeep(of: group)))
+            } else {
+                await model.mergeAll()
+            }
+
+            XCTAssertEqual(
+                copies.map(state(of:)), chooses ? [.active, .trashed, .active] : [.trashed, .active, .active])
+            XCTAssertEqual(mergeJournal.pendingMerges(), [])
+        }
     }
 
     /// Two attached files with the same bytes: a pairing in which each one finds every detail exists, but the first file
@@ -6074,7 +6126,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         if let unseen { shown[unseen] = nil }
         let pages = PageCollector()
         await finder.rankMembers(of: [group]) { await pages.add($0) }
-        let read = await pages.pages.first?.facts[group.id]?[kept]?.fileLoss
+        let read = await pages.pages.first?.facts[group.id]?[kept]
         return ExactDuplicateMergeRequest(
             group: ExactDuplicateGroup(
                 contentHash: group.contentHash, hashKeyEpoch: group.hashKeyEpoch, members: group.members,

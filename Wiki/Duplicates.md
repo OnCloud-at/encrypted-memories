@@ -25,7 +25,7 @@ Each group shows the identical copies of one photo. The group header shows the c
 
 One copy of each group stays. The group tells you which one and why, for example **Stays: favorite** or **Stays: in one of your albums**. The copy that stays keeps its favorites and albums.
 
-The app picks the copy that stays from facts on the Proton server only: shared, in one of your albums, favorite, then the oldest capture date. What this device backed up does not count. Every device therefore keeps the same copy.
+The app picks the copy that stays from facts on the Proton server only: shared, in one of your albums, favorite, then the oldest capture date. If another copy has attached files or stored details that this one lacks, such as the video of a Live Photo, that copy can stay instead. What this device backed up does not count. Every device therefore keeps the same copy.
 
 Select **Merge** in the group header to merge one group.
 

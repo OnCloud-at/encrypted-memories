@@ -115,20 +115,16 @@ public enum ExactDuplicateKeepSuggestion {
     }
 }
 
-/// What leaves with the other copies of a group when one copy stays, besides what the list shows.
+/// What keeping one copy of a group means for the attached files of the other copies.
 public struct ExactDuplicateFileLoss: Sendable, Equatable {
     /// The files that the kept copy does not have.
     public let missing: Int
     /// The files that the kept copy has with the same bytes, but without every detail.
     public let lesser: Int
-    /// The details of these files, and the stored fields of the photos, that the kept copy does not carry. Each is a
-    /// digest bound to its photo or file. A confirmation gives up exactly these.
-    public let givenUp: Set<Data>
 
-    public init(missing: Int = 0, lesser: Int = 0, givenUp: Set<Data> = []) {
+    public init(missing: Int = 0, lesser: Int = 0) {
         self.missing = missing
         self.lesser = lesser
-        self.givenUp = givenUp
     }
 }
 
@@ -170,7 +166,7 @@ public struct KeepSuggestion: Hashable, Sendable, Identifiable {
     /// The details of every copy that the list showed, when some of them leave with the other copies: the confirmation
     /// gives up exactly these. Nil when the kept copy carries every detail.
     public let shown: [PhotoUID: ExactDuplicateFingerprint]?
-    /// The other details that leave, as the list read them, see `ExactDuplicateFileLoss`.
+    /// The other details that leave, as the list read them, see `ExactDuplicateKeepFacts`.
     public let givenUp: Set<Data>
 
     /// Details leave with the other copies, so only a confirmation of this one group merges it.

@@ -1220,7 +1220,7 @@ public final class ExactDuplicatesModel {
         KeepSuggestion(
             groupID: group.id, members: group.members, keep: keep,
             shown: group.members.reduce(into: [:]) { $0[$1] = reviewFingerprint(of: $1) },
-            givenUp: reviewFacts[keep]?.fileLoss?.givenUp ?? [])
+            givenUp: reviewFacts[keep]?.givenUp ?? [])
     }
 
     private func invalidateKeepSuggestions(for hashes: Set<String>) {
@@ -2490,7 +2490,7 @@ public final class ExactDuplicatesModel {
 
     /// Merges one group and keeps the photo that the screen shows as kept, or, in a group that is not ranked yet,
     /// the copy that the rule ranks first. A photo that the screen preselected stays a preselection for the finder,
-    /// which keeps it only while it still ranks first.
+    /// which keeps it only while the rule still marks it.
     public func merge(groupID: String) async {
         guard canMerge, let index = groups.firstIndex(where: { $0.id == groupID }) else { return }
         await merge([groups[index]], all: false)
@@ -2503,7 +2503,7 @@ public final class ExactDuplicatesModel {
         return KeepSuggestion(
             groupID: group.id, members: group.members, keep: group.kept,
             shown: group.members.reduce(into: [:]) { $0[$1] = details },
-            givenUp: group.memberFacts[group.kept]?.fileLoss?.givenUp ?? [])
+            givenUp: group.memberFacts[group.kept]?.givenUp ?? [])
     }
 
     /// Merges the group of `choice` after the person confirmed it. A group that changed since then stays.
