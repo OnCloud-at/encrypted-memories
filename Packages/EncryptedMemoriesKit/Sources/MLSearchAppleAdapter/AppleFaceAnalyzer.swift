@@ -20,8 +20,7 @@ public struct AppleFaceAnalyzer: FaceAnalyzer {
 
     public func faces(in uid: PhotoUID) async throws -> [DetectedFace]? {
         switch await feed.backgroundThumbnailDecodeResult(for: uid, pixels: Self.imagePixels) {
-        case .missing: return nil
-        case .undecodable: return []
+        case .missing, .undecodable: return nil
         case .decoded(let thumbnail):
             var faces: [DetectedFace] = []
             for face in try await AppleFaceFinder.faces(in: thumbnail.image) {

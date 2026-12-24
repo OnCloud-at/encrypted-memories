@@ -43,21 +43,21 @@ import Testing
     @Test func aMissingOrFailingPhotoIsTriedOncePerPrepareAndNeverBlocksTheOthers() async throws {
         try await withPass { pass, store in
             let library = ["missing", "a", "b", "failing", "c"].map(uid)
-            try await pass.prepare(library: library, isComplete: true)
+            try await pass.prepare(library: library)
             #expect(try await pass.runStep(maximumPhotos: 1) { true })
             await #expect(throws: Analyzer.Failure.self) { try await pass.runStep(maximumPhotos: 4) { true } }
             #expect(try store.analyzedPhotos() == [uid("a"), uid("b")])
             #expect(try await pass.runStep(maximumPhotos: 4) { true } == false)
             #expect(try store.analyzedPhotos() == [uid("a"), uid("b"), uid("c")])
 
-            try await pass.prepare(library: library, isComplete: true)
+            try await pass.prepare(library: library)
             await #expect(throws: Analyzer.Failure.self) { try await pass.runStep(maximumPhotos: 4) { true } }
         }
     }
 
     @Test func aStoppedOrCancelledStepKeepsItsPhotos() async throws {
         try await withPass { pass, store in
-            try await pass.prepare(library: [uid("a"), uid("b")], isComplete: true)
+            try await pass.prepare(library: [uid("a"), uid("b")])
             #expect(try await pass.runStep(maximumPhotos: 2) { false })
             let cancelled = Task {
                 try await Analyzer.$duringAnalysis.withValue({ withUnsafeCurrentTask { $0?.cancel() } }) {
@@ -73,26 +73,15 @@ import Testing
 
     @Test func aPhotoThatLeavesTheLibraryDuringItsAnalysisIsNotStored() async throws {
         try await withPass { pass, store in
-            try await pass.prepare(library: [uid("a"), uid("b")], isComplete: true)
+            try await pass.prepare(library: [uid("a"), uid("b")])
             let remaining = [uid("b")]
             let hasMore = try await Analyzer.$duringAnalysis.withValue({
-                try await pass.prepare(library: remaining, isComplete: true)
+                try await pass.prepare(library: remaining)
             }) {
                 try await pass.runStep(maximumPhotos: 1) { true }
             }
             #expect(hasMore)
             #expect(try store.analyzedPhotos().isEmpty)
-        }
-    }
-
-    @Test func onlyACompleteLibraryRemovesFaces() async throws {
-        try await withPass { pass, store in
-            try await pass.prepare(library: [uid("a"), uid("b")], isComplete: true)
-            _ = try await pass.runStep(maximumPhotos: 2) { true }
-            try await pass.prepare(library: [uid("a")], isComplete: false)
-            #expect(try store.analyzedPhotos().count == 2)
-            try await pass.prepare(library: [uid("a")], isComplete: true)
-            #expect(try store.analyzedPhotos() == [uid("a")])
         }
     }
 }

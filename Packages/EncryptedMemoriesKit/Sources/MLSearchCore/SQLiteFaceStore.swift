@@ -115,6 +115,12 @@ public final class SQLiteFaceStore: @unchecked Sendable {
 
     /// Two boxes show the same face when their intersection is at least this part of their union.
     static let sameFaceOverlap = 0.5
+    /// Photos for each transaction of a removal, so other writes do not wait for a large one.
+    static let photosPerRemoval = 500
+    /// The best faces of a person that describe the group, and the limit for all groups together. They bound the time
+    /// to load the groups: a sealed face opens in about 4 microseconds on a Mac.
+    static let facesPerGroup = 20
+    static let maximumLoadedFaces = 50_000
 
     static let schema = """
         CREATE TABLE face_photos(
@@ -152,7 +158,7 @@ public final class SQLiteFaceStore: @unchecked Sendable {
     private let accountIdentifier: String
     private let cipher: any MLDerivedDataCipher
     /// Loaded by the first write of a pass. Nil after every change that it does not follow.
-    private var groups: (model: MLModelDescriptor, value: FaceGroups)?
+    private var groups: (version: FaceAnalysisVersion, value: FaceGroups)?
 
     /// Nil when the file cannot be opened or has another schema. Such a file stays in place.
     public init?(
@@ -198,23 +204,25 @@ public final class SQLiteFaceStore: @unchecked Sendable {
     /// Replaces the faces of these photos and puts each new face into a group.
     public func replaceFaces(_ analyses: [FaceAnalysis], version: FaceAnalysisVersion) throws {
         try connection.withLock {
-            var current = try groups.flatMap { $0.model == version.model ? $0.value : nil } ?? loadGroups(version.model)
+            var current = try groups.flatMap { $0.version == version ? $0.value : nil } ?? loadGroups(version)
             // One owner, so the changes below do not copy the sums. A failed transaction loads them again.
             groups = nil
             try transaction {
                 for analysis in analyses { try replaceFaces(of: analysis, version: version, groups: &current) }
             }
-            groups = (version.model, current)
+            groups = (version, current)
         }
     }
 
     /// Removes the faces of photos that left the library. Names stay.
     public func removePhotos(_ uids: Set<PhotoUID>) throws {
-        guard !uids.isEmpty else { return }
-        try moveFaces {
-            for uid in uids {
-                try run("DELETE FROM faces WHERE volume_id=? AND node_id=?;", Self.values(of: uid))
-                try run("DELETE FROM face_photos WHERE volume_id=? AND node_id=?;", Self.values(of: uid))
+        let uids = Array(uids)
+        for start in stride(from: 0, to: uids.count, by: Self.photosPerRemoval) {
+            try moveFaces {
+                for uid in uids[start..<min(start + Self.photosPerRemoval, uids.count)] {
+                    try run("DELETE FROM faces WHERE volume_id=? AND node_id=?;", Self.values(of: uid))
+                    try run("DELETE FROM face_photos WHERE volume_id=? AND node_id=?;", Self.values(of: uid))
+                }
             }
         }
     }
@@ -226,12 +234,17 @@ public final class SQLiteFaceStore: @unchecked Sendable {
         of analysis: FaceAnalysis, version: FaceAnalysisVersion, groups: inout FaceGroups
     ) throws {
         var old: [(id: Int64, person: FacePersonID, box: MLNormalizedRect)] = []
+        var damaged: [(id: Int64, person: FacePersonID)] = []
         try run(
             "SELECT face_id, person_id, payload FROM faces WHERE volume_id=? AND node_id=?;",
             Self.values(of: analysis.uid)
         ) {
-            guard let payload = openPayload($0, 2, uid: analysis.uid) else { return }
-            old.append((sqlite3_column_int64($0, 0), Self.person($0, 1), payload.box))
+            let (id, person) = (sqlite3_column_int64($0, 0), Self.person($0, 1))
+            if let payload = openPayload($0, 2, uid: analysis.uid) {
+                old.append((id, person, payload.box))
+            } else {
+                damaged.append((id, person))
+            }
         }
         try run("DELETE FROM faces WHERE volume_id=? AND node_id=?;", Self.values(of: analysis.uid))
 
@@ -250,6 +263,12 @@ public final class SQLiteFaceStore: @unchecked Sendable {
             taken.insert(match.person)
             groups.add(vector, to: match.person)
             try insert(face, vector, of: analysis.uid, id: match.id, person: match.person)
+        }
+        // One damaged face and one new face are the same face, although its old place is not known.
+        if added.count == 1, damaged.count == 1, taken.insert(damaged[0].person).inserted {
+            let (face, vector) = added.removeFirst()
+            groups.add(vector, to: damaged[0].person)
+            try insert(face, vector, of: analysis.uid, id: damaged[0].id, person: damaged[0].person)
         }
         for (face, vector) in added {
             let person = groups.bestMatch(for: vector, excluding: taken) ?? .new()
@@ -273,18 +292,37 @@ public final class SQLiteFaceStore: @unchecked Sendable {
             ])
     }
 
-    private func loadGroups(_ model: MLModelDescriptor) throws -> FaceGroups {
-        var loaded = FaceGroups(dimension: model.embeddingDimension)
+    /// Only faces of this version: a face of an earlier one is about to be replaced and must not name a new face. People
+    /// with a name come first, then the largest groups.
+    private func loadGroups(_ version: FaceAnalysisVersion) throws -> FaceGroups {
+        var loaded = FaceGroups(dimension: version.model.embeddingDimension)
+        var damaged: [PhotoUID] = []
         try run(
             """
-            SELECT volume_id, node_id, person_id, payload FROM faces JOIN face_photos USING(volume_id, node_id)
-            WHERE model_identifier=? AND model_version=?;
-            """, [.text(model.identifier), .integer(Int64(model.version))]
+            SELECT volume_id, node_id, person_id, payload FROM (
+              SELECT face_id FROM (
+                SELECT face_id, details IS NOT NULL AS is_named, COUNT(*) OVER person AS size,
+                  ROW_NUMBER() OVER (PARTITION BY faces.person_id ORDER BY quality DESC) AS place
+                FROM faces LEFT JOIN face_persons USING(person_id)
+                WINDOW person AS (PARTITION BY faces.person_id)
+              ) WHERE place <= ? ORDER BY is_named DESC, size DESC LIMIT ?
+            ) CROSS JOIN faces USING(face_id) CROSS JOIN face_photos USING(volume_id, node_id)
+            WHERE detector_revision=? AND model_identifier=? AND model_version=?;
+            """,
+            [.integer(Int64(Self.facesPerGroup)), .integer(Int64(Self.maximumLoadedFaces))] + Self.values(of: version)
         ) {
-            guard let payload = openPayload($0, 3, uid: Self.uid($0, 0)),
-                payload.vector.count == model.embeddingDimension
-            else { return }
-            loaded.add(payload.vector, to: Self.person($0, 2))
+            let uid = Self.uid($0, 0)
+            guard let payload = openPayload($0, 3, uid: uid),
+                payload.vector.count == version.model.embeddingDimension
+            else {
+                damaged.append(uid)
+                return
+            }
+            if !loaded.isFull { loaded.add(payload.vector, to: Self.person($0, 2)) }
+        }
+        // A photo with a damaged face is analysed again.
+        for uid in damaged {
+            try run("DELETE FROM face_photos WHERE volume_id=? AND node_id=?;", Self.values(of: uid))
         }
         return loaded
     }
@@ -480,8 +518,7 @@ public final class SQLiteFaceStore: @unchecked Sendable {
         return try cipher.seal(data, context: context(of: uid))
     }
 
-    /// Nil when the row is damaged. It still counts in `faceCount`. The next analysis of its photo replaces it without
-    /// its person.
+    /// Nil when the row is damaged. It still counts in `faceCount`. The next analysis of its photo replaces it.
     private func openPayload(_ statement: OpaquePointer, _ column: Int32, uid: PhotoUID) -> FacePayload? {
         guard let sealed = Self.blob(statement, column),
             let data = try? cipher.open(sealed, context: context(of: uid)), let payload = Self.payload(from: data)

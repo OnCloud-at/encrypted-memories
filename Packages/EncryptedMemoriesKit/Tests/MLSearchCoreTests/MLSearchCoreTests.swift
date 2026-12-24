@@ -43,6 +43,11 @@ import Testing
                     knownFields: $0 == "a" ? [] : .requiredForProjection)
             }
             _ = graph.commit(items, validationToken: nil, using: try #require(graph.beginRefresh(source.id)))
+            if source == own {
+                // The additional source is still loading. It must not hold back the removal of own photos.
+                let early = MLAssetInventorySnapshot(analysisScope: graph.snapshot().analysisScope)
+                #expect(!early.isAuthoritative && early.isAuthoritativeForFaces)
+            }
         }
         let inventory = MLAssetInventorySnapshot(analysisScope: graph.snapshot().analysisScope)
         #expect(Set(inventory.uids) == [uid("a"), uid("both"), uid("other")])
