@@ -3132,11 +3132,12 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let place = StoredDetail(section: "Location", field: "Latitude", value: Data("[47]".utf8))
         let later = StoredDetail(section: "Camera", field: "Later", value: Data("[1]".utf8))
         for equalPhotos in [false, true] {
-            for change in ["none", "attached file", "photo"] {
+            for change in ["none", "attached file", "same detail on another file", "photo"] {
                 let base = EditScenarioServer()
                 server = base
                 let copies = (0..<2).map { _ in base.seedLink(digest: digest("still")) }
                 let videos = copies.map { base.seedLink(digest: digest("video"), main: $0) }
+                let originals = copies.map { base.seedLink(digest: digest("original"), main: $0) }
                 for (index, copy) in copies.enumerated() {
                     base.setFingerprint(equalPhotos || index == 1 ? described : bare, of: copy)
                 }
@@ -3150,6 +3151,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
                 let suggestions = model.keepSuggestions(in: .differing, item: item)
 
                 if change == "attached file" { base.setStoredDetails([place, later], of: videos[0]) }
+                if change == "same detail on another file" { base.setStoredDetails([place], of: originals[0]) }
                 if change == "photo" { base.setStoredDetails([later], of: copies[0]) }
                 if equalPhotos {
                     await model.merge(confirming: try XCTUnwrap(choice))
