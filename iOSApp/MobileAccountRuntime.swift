@@ -48,6 +48,7 @@ final class MobileAccountRuntime {
         widgetExporter = OnThisDayWidgetExporter(
             store: OnThisDayWidgetStore(),
             thumbnail: { [weak libraryModel] uid in await libraryModel?.cachedThumbnailData(for: uid) })
+        libraryModel.widgetBackgroundWork = widgetExporter?.backgroundWorkUnit
         connectedScenes = { UIApplication.shared.connectedScenes }
     }
 

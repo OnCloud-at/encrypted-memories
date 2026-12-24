@@ -537,6 +537,8 @@ final class MobileLibraryModel {
     private let libraryRefreshCoalescer = LibraryRefreshCoalescer()
     private let uploadRefreshCoordinator = TimelineUploadRefreshCoordinator(policy: .backupUploads)
     private(set) var applicationIsActive = true
+    /// The widget exporter belongs to the account runtime, which sets its share of the background windows here.
+    @ObservationIgnored var widgetBackgroundWork: BackgroundWorkUnit?
     @ObservationIgnored private var placesWindowIsOpen = false
     /// A background window started the crawl; the app pauses it when it is active again, until the Map opens.
     @ObservationIgnored private var placesCrawlBelongsToWindow = false
@@ -1425,7 +1427,7 @@ final class MobileLibraryModel {
 
     /// The work that uses the background windows of iOS. The scheduler decides the order.
     private func backgroundWorkUnits(photoBackup: PhotoLibraryBackupController) -> [BackgroundWorkUnit] {
-        [
+        let units = [
             photoBackup.backgroundWorkUnit(
                 owner: .iOSBackgroundTask, endShortGrace: { PhotoBackupBackgroundGrace.shared.end() }),
             // The order pass, the file names and the thumbnail crawl run in every window by themselves, one step at a
@@ -1463,6 +1465,7 @@ final class MobileLibraryModel {
                 },
                 run: { [weak self] _ in await self?.crawlPlacesInWindow() ?? .finished }),
         ]
+        return units + [widgetBackgroundWork].compactMap(\.self)
     }
 
     /// Reads the places while the window is open. The foreground starts this crawl only for the Map.

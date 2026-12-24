@@ -68,7 +68,15 @@ public final class OnThisDayWidgetExporter {
     public static let retryLimit = 3
     public static let retryDelay: Duration = .seconds(40)
 
+    /// How long a background window waits for the photos of a new day. They come from the loaded library.
+    public static let windowExportLimit: Duration = .seconds(10)
+
     private let worker: Worker
+    private let now: () -> Date
+    private let calendar: () -> Calendar
+    private let windowDeadline: @Sendable () async -> Void
+    /// Runs after each export while a background window waits for one.
+    private var onExportEnd: (() -> Void)?
     private let defaults: UserDefaults
     private let thumbnail: CachedThumbnail
     private let reloadTimelines: () -> Void
@@ -118,9 +126,15 @@ public final class OnThisDayWidgetExporter {
         now: @escaping () -> Date = Date.init,
         calendar: @escaping () -> Calendar = { Calendar.current },
         observesSystemChanges: Bool = true,
-        retryDelay: Duration = OnThisDayWidgetExporter.retryDelay
+        retryDelay: Duration = OnThisDayWidgetExporter.retryDelay,
+        windowDeadline: @escaping @Sendable () async -> Void = {
+            try? await Task.sleep(for: OnThisDayWidgetExporter.windowExportLimit)
+        }
     ) {
         worker = Worker(store: store, defaults: defaults)
+        self.now = now
+        self.calendar = calendar
+        self.windowDeadline = windowDeadline
         self.defaults = defaults
         self.thumbnail = thumbnail
         self.reloadTimelines = reloadTimelines
@@ -502,6 +516,7 @@ public final class OnThisDayWidgetExporter {
 
     private func finish(_ result: ExportResult, of request: ExportRequest, run: Int, tries: Int) {
         if result.changed { folderChanged() }
+        onExportEnd?()
         // A replaced export ends here, also one with the same request; only what it wrote counts, and the reload above
         // told the widget.
         guard run == exportRun, request == lastRequest else { return }
@@ -515,6 +530,46 @@ public final class OnThisDayWidgetExporter {
             self.retryTask = nil
             self.startExport(request, tries: tries + 1)
         }
+    }
+
+    // MARK: Background window
+
+    /// The widget's share of a background window: the photos of a new day, from the thumbnail cache. It asks for a short
+    /// window at the end of the stored day; the system chooses the moment.
+    public var backgroundWorkUnit: BackgroundWorkUnit {
+        BackgroundWorkUnit(
+            .widget,
+            requests: { [weak self] in
+                guard let self, isEnabled else { return [:] }
+                let next = Date(timeIntervalSinceNow: BackgroundWorkScheduler.nextWindowDelay)
+                return [.libraryRefresh: storedDayEnd ?? next]
+            },
+            state: { [weak self] _ in
+                guard let self, isEnabled, case .signedIn = account, storedDayEnd == nil else { return .idle }
+                return .ready
+            },
+            run: { [weak self] _ in await self?.exportNewDay() ?? .finished })
+    }
+
+    /// The end of the day in the widget folder; nil when the folder does not hold today.
+    private var storedDayEnd: Date? {
+        worker.store.folder.read(now: now(), timeZone: calendar().timeZone, includePhotos: false).validUntil
+    }
+
+    private func exportNewDay() async -> BackgroundWorkUnit.End {
+        let (ends, end) = AsyncStream<Void>.makeStream()
+        onExportEnd = { end.yield() }
+        let deadline = Task { [windowDeadline] in
+            await windowDeadline()
+            end.finish()
+        }
+        defer {
+            deadline.cancel()
+            onExportEnd = nil
+        }
+        sceneDidBecomeActive()
+        for await _ in ends where storedDayEnd != nil { return .finished }
+        return .deferred
     }
 
     // MARK: Selection

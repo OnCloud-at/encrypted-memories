@@ -7,6 +7,7 @@ public enum BackgroundWorkRank: String, CaseIterable, Sendable, BackgroundLogNam
     case thumbnails
     case searchIndex
     case places
+    case widget
 
     fileprivate var order: Int { Self.allCases.firstIndex(of: self) ?? 0 }
 }

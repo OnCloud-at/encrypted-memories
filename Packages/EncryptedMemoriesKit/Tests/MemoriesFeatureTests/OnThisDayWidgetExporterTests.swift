@@ -228,6 +228,21 @@ import TimelineCore
             #expect(world.content() == .noMemories)
         }
 
+        @Test func aBackgroundWindowWritesTheNewDayOnce() async throws {
+            let world = try World(enabled: true)
+            let scheduler = BackgroundWorkScheduler(
+                runtimeState: LibraryRuntimeState(), readiness: BackgroundAccountReadiness(),
+                launch: BackgroundLaunchAccountStart(), log: BackgroundWorkLog { _, _ in })
+            scheduler.accountStarted([world.exporter.backgroundWorkUnit])
+            await world.show([world.item("a", 2025), world.item("b", 2024, day: 29)])
+            #expect(await scheduler.run(.libraryRefresh) == .notNeeded, "the folder holds today")
+
+            world.clock.now = world.clock.now.addingTimeInterval(86_400)
+            #expect(await scheduler.run(.libraryRefresh) == .ran)
+            #expect(world.storedYears() == [2])
+            #expect(await scheduler.run(.libraryRefresh) == .notNeeded, "one export for each day")
+        }
+
         /// Turning the switch off deletes the key and the folder at once and reloads the widget.
         @Test func turningItOffDeletesTheKeyAndTheFolder() async throws {
             let world = try World(enabled: true)
