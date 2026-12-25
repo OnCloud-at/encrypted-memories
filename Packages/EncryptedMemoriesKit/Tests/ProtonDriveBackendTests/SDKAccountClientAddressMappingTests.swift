@@ -8,8 +8,10 @@ import Testing
 struct SDKAccountClientAddressMappingTests {
     // MARK: - Key-flag capability mapping
 
-    @Test func keyFlagsSignupDefaultAllowsEncryptionAndVerification() {
-        let descriptor = descriptor(forKeyFlags: 3)
+    // 259 has the signup default bits plus a high bit outside the SDK's low byte.
+    @Test(arguments: [3, 259])
+    func signupKeyFlagsAllowEncryptionAndVerification(keyFlags: Int) {
+        let descriptor = descriptor(forKeyFlags: keyFlags)
 
         #expect(descriptor.isAllowedForEncryption)
         #expect(descriptor.isAllowedForVerification)
@@ -34,14 +36,6 @@ struct SDKAccountClientAddressMappingTests {
         // 15 = all low-byte bits set, including both capability bits.
         #expect(descriptor(forKeyFlags: 15).isAllowedForEncryption)
         #expect(descriptor(forKeyFlags: 15).isAllowedForVerification)
-    }
-
-    @Test func keyFlagsAboveTheLowByteTruncateLikeTheSDKDid() {
-        // 259 = 0x103: high bits above 0xFF must be ignored; behaves like 3.
-        let descriptor = descriptor(forKeyFlags: 259)
-
-        #expect(descriptor.isAllowedForEncryption)
-        #expect(descriptor.isAllowedForVerification)
     }
 
     // MARK: - Activation flag
