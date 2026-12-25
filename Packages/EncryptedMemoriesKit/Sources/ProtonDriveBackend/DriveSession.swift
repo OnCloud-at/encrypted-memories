@@ -539,11 +539,10 @@ extension DriveSession {
     func fetchActiveLinkIDs(shareID: String, among linkIDs: Set<String>) async throws -> Set<String> {
         let links = try await fetchLinkVisibility(
             shareID: shareID, linkIDs: linkIDs.sorted(), requiresCompleteResponse: true)
-        let active = links.filter(\.value.isActive)
-        guard active.values.allSatisfy(\.hasExplicitState) else {
+        guard links.values.allSatisfy(\.hasExplicitState) else {
             throw UploadError.internalFailure(.linkVisibilityIncomplete)
         }
-        return Set(active.keys)
+        return Set(links.filter(\.value.isActive).keys)
     }
 
     private func linkVisibilityResponse(

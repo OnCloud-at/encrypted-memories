@@ -514,6 +514,7 @@ extension DriveSessionStubSuite {
             #"{"Code":1000,"Links":[],"Partial":true}"#,
             #"{"Code":1000}"#,
             #"{"Code":1000,"Links":[{"LinkID":"photo"}]}"#,
+            #"{"Code":1000,"Links":[{"LinkID":"photo","State":7}]}"#,
         ])
         func anUnprovenStateIsNoAnswerAboutActivePhotos(response: String) async throws {
             StubURLProtocol.reset()
