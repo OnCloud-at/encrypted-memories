@@ -49,6 +49,11 @@ public struct ExactDuplicatesView<Cover: View>: View {
 
     public var body: some View {
         content
+            .safeAreaInset(edge: .top) {
+                if let restriction = model.mergeRestriction {
+                    FeatureRestrictionNotice(restriction).frame(maxWidth: Self.readableWidth).padding()
+                }
+            }
             .alert(model.mergeAllTitle, isPresented: $confirmsMergeAll) {
                 Button(model.mergeAllConfirmTitle, role: .destructive) {
                     Task { await model.mergeAll() }

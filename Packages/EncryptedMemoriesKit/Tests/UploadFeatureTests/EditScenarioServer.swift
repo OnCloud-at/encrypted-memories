@@ -821,7 +821,7 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
         }
     }
 
-    func trashReplaced(_ uids: [PhotoUID]) async throws {
+    func trashReplaced(_ uids: [PhotoUID], for feature: AppFeatureID) async throws {
         try lock.withLock {
             if failTrash {
                 failTrash = false
@@ -1418,7 +1418,7 @@ final class EditScenarioDeviceRemote: PhotoUploading, EditReplacementRemote, @un
     }
     func markFavorite(_ uids: [PhotoUID]) async throws { try await server.markFavorite(uids) }
 
-    func trashReplaced(_ uids: [PhotoUID]) async throws {
+    func trashReplaced(_ uids: [PhotoUID], for feature: AppFeatureID) async throws {
         let links = server.links
         lock.withLock {
             for uid in uids {
@@ -1437,7 +1437,7 @@ final class EditScenarioDeviceRemote: PhotoUploading, EditReplacementRemote, @un
                 }
             }
         }
-        try await server.trashReplaced(uids)
+        try await server.trashReplaced(uids, for: feature)
     }
 }
 

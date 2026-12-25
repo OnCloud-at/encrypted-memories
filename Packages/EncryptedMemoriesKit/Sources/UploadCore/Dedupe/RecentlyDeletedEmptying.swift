@@ -11,8 +11,10 @@ public enum RecentlyDeletedEmptying {
 
     public static func empty(
         _ trash: any TrashProvider, checkingMergesWith duplicates: (any ExactDuplicateMerging)?,
-        accountDataDirectory: URL?, beforeEmpty: @MainActor () async throws -> Void = {}
+        accountDataDirectory: URL?, features: AppFeaturePolicy = .production,
+        beforeEmpty: @MainActor () async throws -> Void = {}
     ) async throws {
+        try features.require(.emptyTrash)
         let journal = accountDataDirectory.map { ExactDuplicateMergeJournalFileStore(accountDataDirectory: $0) }
         func blocked() -> PendingMergeCheck {
             guard let journal else { return PendingMergeCheck() }

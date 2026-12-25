@@ -19,6 +19,7 @@ public struct AppleSmartSearchCatalogEndpoint: Sendable, Equatable {
     public let artifactBaseURL: URL
 
     public var catalogRootURL: URL { artifactBaseURL.deletingLastPathComponent() }
+    var featureSwitchesURL: URL { catalogRootURL.appendingPathComponent("feature-switches-v1.json") }
     public var activePairURL: URL { catalogRootURL.appendingPathComponent("active-pair.json") }
     public var catalogV2SignatureURL: URL { catalogRootURL.appendingPathComponent("catalog-v2.sig") }
 

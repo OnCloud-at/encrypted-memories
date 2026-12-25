@@ -46,6 +46,29 @@ private struct ActiveCatalogPointer: Codable, Equatable {
     let algorithm: String?
 }
 
+/// The one request for a signed file of the project server: no redirect, no local cache, a size limit.
+enum SignedFileRequest {
+    static func data(
+        from url: URL, session: URLSession, maximumBytes: Int, configure: (inout URLRequest) -> Void
+    ) async throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: url)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 30
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        configure(&request)
+        let read = request
+        let (data, response) = try await ConnectionLossWait.shared.read {
+            try await session.data(for: read, delegate: RedirectRefusingTaskDelegate.shared)
+        }
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard MLModelRequestIdentity.isExactEndpoint(http.url, expected: url) else {
+            throw MLRemoteCatalogTransportError.invalidHost
+        }
+        guard data.count <= maximumBytes else { throw MLRemoteCatalogTransportError.responseTooLarge }
+        return (data, http)
+    }
+}
+
 /// Fetches the signed distribution catalog and falls back to the last verified copy.
 public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
     private struct AtomicPair {
@@ -539,21 +562,9 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
         guard let host = url.host?.lowercased(), allowedHosts.contains(host) else {
             throw MLRemoteCatalogTransportError.invalidHost
         }
-        var request = URLRequest(url: url)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = 30
-        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        MLModelRequestIdentity.apply(to: &request)
-        let read = request
-        let (data, response) = try await ConnectionLossWait.shared.read {
-            try await session.data(for: read, delegate: RedirectRefusingTaskDelegate.shared)
-        }
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        guard MLModelRequestIdentity.isExactEndpoint(http.url, expected: url) else {
-            throw MLRemoteCatalogTransportError.invalidHost
-        }
-        guard http.statusCode == 200 else { throw MLRemoteCatalogTransportError.httpStatus(http.statusCode) }
-        guard data.count <= maximumBytes else { throw MLRemoteCatalogTransportError.responseTooLarge }
+        let (data, response) = try await SignedFileRequest.data(
+            from: url, session: session, maximumBytes: maximumBytes, configure: MLModelRequestIdentity.apply(to:))
+        guard response.statusCode == 200 else { throw MLRemoteCatalogTransportError.httpStatus(response.statusCode) }
         return data
     }
 
@@ -640,8 +651,7 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
         let appResolved: MLModelCatalog
         if let releaseTrackOverride {
             appResolved = MLModelCatalog(
-                entries: resolved.entries.map { $0.withReleaseTrack(releaseTrackOverride) },
-                mlFeatures: resolved.mlFeatures
+                entries: resolved.entries.map { $0.withReleaseTrack(releaseTrackOverride) }
             )
         } else {
             appResolved = resolved

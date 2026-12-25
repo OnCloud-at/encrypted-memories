@@ -24,6 +24,7 @@ struct MobileCollectionsScreen: View {
     @Binding var path: [PhotoTag]
     @State private var showCreateAlbum = false
     @State private var pendingSharedAlbumLeave: SharedAlbumSummary?
+    @State private var featureRestriction: AppFeatureRestriction?
 
     private struct AlbumsReloadKey: Equatable {
         var backendReady: Bool
@@ -97,6 +98,7 @@ struct MobileCollectionsScreen: View {
                 await loadAlbums()
             }
             .refreshable { await loadAlbums() }
+            .featureRestrictionAlert($featureRestriction)
             .confirmationDialog(
                 L10n.string("albums.leave_shared_title"),
                 isPresented: Binding(
@@ -204,7 +206,7 @@ struct MobileCollectionsScreen: View {
                     .swipeActions {
                         if coordinator.canLeaveSharedAlbum {
                             Button(role: .destructive) {
-                                pendingSharedAlbumLeave = album
+                                pendingSharedAlbumLeave = $featureRestriction.admits(.albumRemoval) ? album : nil
                             } label: {
                                 Label(
                                     L10n.string("albums.leave_shared_action"),

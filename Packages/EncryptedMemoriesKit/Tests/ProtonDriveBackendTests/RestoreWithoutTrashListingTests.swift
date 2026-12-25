@@ -139,7 +139,8 @@ extension DriveSessionStubSuite {
             init(
                 frameTrashTime: Int64, checkedCandidates: [PhotoUID: [PhotoUID]]? = nil,
                 listingStatus: Int = 200, rateLimited: RateLimited? = nil, hangListing: Bool = false,
-                ownedDirectory: URL? = nil, seriesRestoreRetry: BackupRetryPolicy = .init(baseDelay: 60, maxDelay: 900)
+                ownedDirectory: URL? = nil, seriesRestoreRetry: BackupRetryPolicy = .init(baseDelay: 60, maxDelay: 900),
+                features: AppFeaturePolicy = .production
             ) async throws {
                 StubURLProtocol.reset()
                 let share = #"{"ShareID":"share","VolumeID":"own-volume","LinkID":"root","State":1}"#
@@ -188,7 +189,8 @@ extension DriveSessionStubSuite {
                     urlProtocolClasses: [StubURLProtocol.self])
                 bridge = try await DriveSDKBridge.testBridge(
                     directory: directory, session: session, governor: governor, protocols: [StubURLProtocol.self],
-                    seriesRestoreRetry: seriesRestoreRetry, checkedSeriesRestoreCandidates: checkedCandidates)
+                    seriesRestoreRetry: seriesRestoreRetry, checkedSeriesRestoreCandidates: checkedCandidates,
+                    features: features)
                 let albums = NoAlbumBackend()
                 effects = ProtonPendingRemoteEffects(
                     trashProvider: bridge, favorites: nil,

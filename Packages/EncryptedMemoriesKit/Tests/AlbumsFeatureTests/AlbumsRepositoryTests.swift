@@ -1,4 +1,5 @@
 import PhotosCore
+import SQLiteTestSupport
 import XCTest
 
 @testable import AlbumCore
@@ -211,6 +212,28 @@ final class AlbumsRepositoryTests: XCTestCase {
             XCTAssertEqual(backend.created, ["Trip"])
             XCTAssertEqual(backend.added.map(\.album), [albumID])
         }
+    }
+
+    func testASwitchedOffRemovalChangesNoAlbumAndAddingStillWorks() async throws {
+        let backend = FakeAlbumBackend(capabilities: .sdkCatalogAndWrites)
+        let repo = AlbumsRepository(
+            catalogBackend: backend, writeBackend: backend, capabilities: backend.capabilities,
+            features: AppFeaturePolicy(requirements: [:], switches: { AppFeatureSwitches(off: [.albumRemoval]) }))
+        let removals: [() async throws -> Void] = [
+            { try await repo.deleteAlbum(albumID: "album") },
+            { try await repo.removePhotos([uid("1")], from: "album") },
+            { try await repo.leaveSharedAlbum(AlbumNodeIdentifier(volumeID: "shared", nodeID: "album")) },
+        ]
+        for removal in removals {
+            do {
+                try await removal()
+                XCTFail("the removal must refuse")
+            } catch { XCTAssertEqual(error as? AppFeatureOffError, AppFeatureOffError(availability: .switchedOff)) }
+        }
+        XCTAssertTrue(backend.deleted.isEmpty && backend.removed.isEmpty && backend.leftSharedAlbums.isEmpty)
+
+        try await repo.addPhotos([uid("1")], to: "album")
+        XCTAssertEqual(backend.added.count, 1)
     }
 
     func testSuccessfulSharedLeavePublishesConfirmedAccessLoss() async throws {

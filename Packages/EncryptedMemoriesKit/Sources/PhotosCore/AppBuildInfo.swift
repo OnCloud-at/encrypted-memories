@@ -16,12 +16,16 @@ public struct AppBuildInfo: Sendable, Equatable {
     /// TestFlight beta builds and local development builds. App Store builds and bundles without a
     /// known release channel are never prerelease builds.
     public let isPrerelease: Bool
+    /// A local development build. Its build number says nothing about its age.
+    public let isLocal: Bool
 
     public init(version: String?, build: String?, releaseChannel: String? = nil, commit: String? = nil) {
         self.version = Self.normalized(version)
         self.build = Self.normalized(build)
         self.commit = Self.normalized(commit).map { $0.lowercased() }.flatMap(Self.validCommit)
-        self.isPrerelease = Self.prereleaseChannels.contains(Self.normalized(releaseChannel)?.lowercased() ?? "")
+        let channel = Self.normalized(releaseChannel)?.lowercased() ?? ""
+        self.isPrerelease = Self.prereleaseChannels.contains(channel)
+        self.isLocal = channel == Self.localChannel
     }
 
     public init(bundle: Bundle = .main) {
@@ -55,7 +59,8 @@ public struct AppBuildInfo: Sendable, Equatable {
     }
 
     /// TestFlight prereleases ship as `beta`; local builds default to `alpha`.
-    private static let prereleaseChannels: Set<String> = ["beta", "alpha"]
+    private static let prereleaseChannels: Set<String> = ["beta", localChannel]
+    private static let localChannel = "alpha"
 
     private static func validCommit(_ value: String) -> String? {
         guard (7...40).contains(value.count), value.allSatisfy(\.isHexDigit) else { return nil }

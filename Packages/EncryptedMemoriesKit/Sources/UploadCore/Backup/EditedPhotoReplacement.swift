@@ -4,8 +4,8 @@ import PhotosCore
 /// Remote reads and writes that replace an earlier upload with the edited photo. The backend implements it.
 public protocol EditReplacementRemote: PhotoCarryOverRemote {
     /// Moves the photos that an edit replaced to the Proton trash, where the person can restore them. This is no
-    /// deletion by the person.
-    func trashReplaced(_ uids: [PhotoUID]) async throws
+    /// deletion by the person. Refuses while `feature` is switched off.
+    func trashReplaced(_ uids: [PhotoUID], for feature: AppFeatureID) async throws
 }
 
 /// Replaces the earlier upload of an edited photo, so the library shows the photo once.
@@ -36,14 +36,17 @@ public struct EditedPhotoReplacement: Sendable {
     public let relations: any UploadDuplicateChecking
     public let identities: any UploadIdentityStore
     public let journal: any EditReplacementJournaling
+    let features: AppFeaturePolicy
 
     public init(
         remote: any EditReplacementRemote,
         albums: any SeriesAlbumCarryOver,
         relations: any UploadDuplicateChecking,
         identities: any UploadIdentityStore,
-        journal: any EditReplacementJournaling
+        journal: any EditReplacementJournaling,
+        features: AppFeaturePolicy = .production
     ) {
+        self.features = features
         self.remote = remote
         self.albums = albums
         self.relations = relations
@@ -164,6 +167,11 @@ public struct EditedPhotoReplacement: Sendable {
         var replacementRead = false
         for target in targets where active.contains(target) {
             try Task.checkCancellation()
+            // While the replacement is switched off, the photo waits: the upload stays, and a later pass replaces it.
+            guard features.switchAvailability(of: .editReplacement) == .available else {
+                waiting.insert(target.nodeID)
+                continue
+            }
             let linked: Set<String>
             var unproven: UploadRemoteCompound?
             if remoteTargets.contains(target.nodeID) {
@@ -243,7 +251,7 @@ public struct EditedPhotoReplacement: Sendable {
             // A crash after the trash loses the server's related listing. The intent keeps those links without
             // retiring them until the main's trash is confirmed.
             try journal.prepareToRetire(intent, for: source)
-            try await remote.trashReplaced(trashable)
+            try await remote.trashReplaced(trashable, for: .editReplacement)
         }
         // An earlier photo that left the library counts as retired only with proof that this backup trashed it: the
         // intent this device wrote before its trash. A marker of another upload names what it replaces, not who

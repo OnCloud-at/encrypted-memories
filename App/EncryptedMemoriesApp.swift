@@ -3,6 +3,7 @@ import AppRouteIntents
 import DesignSystem
 import DesignSystemCore
 import LibraryRuntimeAppleAdapter
+import MLSearchAppleAdapter
 import MetalRenderingCore
 import Observation
 import PhotoViewerFeature
@@ -22,6 +23,7 @@ struct EncryptedMemoriesApp: App {
         let metal3Supported = Metal3RuntimeCapability.supportsDefaultDevice()
         self.metal3Supported = metal3Supported
         if metal3Supported {
+            AppFeatureSwitchUpdater.install(askingAgainOn: NSApplication.didBecomeActiveNotification)
             AppleLibraryRuntimeAdapter.shared.install()
             AppleMetricKitCollector.shared.install()
         }

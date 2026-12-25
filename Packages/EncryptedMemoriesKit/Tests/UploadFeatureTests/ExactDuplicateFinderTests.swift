@@ -1,5 +1,6 @@
 import Foundation
 import PhotosCore
+import SQLiteTestSupport
 import UploadTestSupport
 import XCTest
 import os
@@ -79,7 +80,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
     private func finder(
         resolver: (any UploadIdentityResolving)? = nil, identities: (any UploadIdentityStore)? = nil,
         albums: (any SeriesAlbumCarryOver)? = nil, remote: (any ExactDuplicateRemote)? = nil,
-        checker: (any UploadDuplicateChecking)? = nil, mergeJournal: (any ExactDuplicateMergeJournaling)? = nil
+        checker: (any UploadDuplicateChecking)? = nil, mergeJournal: (any ExactDuplicateMergeJournaling)? = nil,
+        features: AppFeaturePolicy = .production
     ) -> ExactDuplicateFinder {
         let id = ObjectIdentifier(server!)
         let probe = unavailableProbes[id] ?? UnavailableCopyProbe(base: server)
@@ -89,7 +91,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             resolver: resolver ?? UploadDedupePipeline(store: store, checker: server, replacementJournal: journal),
             index: store, identities: identities ?? store, journal: journal,
             mergeJournal: mergeJournal ?? self.mergeJournal,
-            remote: remote ?? probe, albums: albums ?? server)
+            remote: remote ?? probe, albums: albums ?? server, features: features)
         result.copyNetwork = { BackupThrottleInputs(usesMobileData: false) }
         result.relatedFileStagingParent = directory
         return result
@@ -3908,7 +3910,10 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let pending = try XCTUnwrap(mergeJournal.pendingMerges())
         XCTAssertEqual(pending.count, 1)
 
-        await finder.resolvePendingMerges()
+        // A switched-off merge never stops the check that brings a copy back.
+        let off = AppFeaturePolicy(
+            requirements: [:], switches: { AppFeatureSwitches(off: [.duplicateMerge, .trashPhotos]) })
+        await self.finder(features: off).resolvePendingMerges()
 
         XCTAssertEqual(state(of: duplicate), .active)
         XCTAssertEqual(mergeJournal.pendingMerges()?.map(\.key), pending.map(\.key))
@@ -4530,6 +4535,32 @@ final class ExactDuplicateFinderTests: XCTestCase {
             XCTAssertEqual(store.record(for: source)?.remoteLinkID, group.members[0].nodeID)
         }
         XCTAssertEqual(violations, [])
+    }
+
+    func testASwitchThatArrivesDuringAMergeKeepsTheFinishedGroupAndStartsNoOther() async throws {
+        let (groups, _) = try await threeGroups()
+        let base = try XCTUnwrap(server)
+        // The project switches merging off while the first group is on its way.
+        let features = AppFeaturePolicy(
+            requirements: [:],
+            switches: {
+                base.steps.contains { $0.action.hasPrefix("duplicate trash") }
+                    ? AppFeatureSwitches(off: [.duplicateMerge]) : .none
+            })
+
+        let results = await finder(features: features).merge(chosen(groups.map { ($0, $0.members[0]) }))
+
+        XCTAssertEqual(
+            try results[0].get(),
+            .merged(kept: groups[0].members[0], trashed: [groups[0].members[1]], keptDuplicates: [:]))
+        XCTAssertEqual(results.count, 3)
+        for result in results.dropFirst() {
+            XCTAssertThrowsError(try result.get()) {
+                XCTAssertEqual($0 as? AppFeatureOffError, AppFeatureOffError(availability: .switchedOff))
+            }
+        }
+        XCTAssertEqual(trashCalls.count, 1)
+        XCTAssertEqual(mergeJournal.pendingMerges(), [])
     }
 
     func testAFailedTrashFailsOnlyItsGroupAndARetryMovesNoRowTwice() async throws {

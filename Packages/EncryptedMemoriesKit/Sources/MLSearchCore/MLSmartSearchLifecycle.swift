@@ -85,8 +85,9 @@ public actor MLSmartSearchLifecycle {
         /// selected, or activated.
         public var allowsDeveloperModels: Bool
         /// Core-level gate. Hosts may omit UI, but lifecycle work is independently blocked here so
-        /// a platform cannot accidentally activate an unsupported or unlicensed feature.
-        public var featureAvailability: AppFeatureAvailability
+        /// a platform cannot accidentally activate an unsupported or unlicensed feature. Read before each start,
+        /// because the project can restrict the feature while the app runs.
+        public var featureAvailability: @Sendable () -> AppFeatureAvailability
         /// Adapter-injected sustained-work envelope. Scheduling and ramp state remain Core-owned.
         public var indexingCapacityProfile: MLIndexingCapacityProfile
         /// Shared adapter caches outlive individual native/semantic sessions.
@@ -107,7 +108,7 @@ public actor MLSmartSearchLifecycle {
             governor: any MLIndexingGovernor,
             resourceCoordinator: LibraryResourceCoordinator = .shared,
             allowsDeveloperModels: Bool,
-            featureAvailability: AppFeatureAvailability = .available,
+            featureAvailability: @autoclosure @escaping @Sendable () -> AppFeatureAvailability = .available,
             indexingCapacityProfile: MLIndexingCapacityProfile = .constrained,
             releaseDerivedResources: @escaping @Sendable () async -> Void = {},
             suggestionCache: MLSearchSuggestionCache? = nil
@@ -209,6 +210,8 @@ public actor MLSmartSearchLifecycle {
     /// Monotonic wake token. A library or condition change that arrives during a pass must be
     /// observed before the indexing loop parks after that pass.
     private var kickGeneration: UInt64 = 0
+    /// `start` ran at least once. While the project restricts Smart Search, `started` stays false after it.
+    private var startWasAsked = false
     private var started = false
     private var stateLoadFailed = false
     /// A known permanent runtime failure is not retried by automatic wakeups or repeated intents
@@ -280,7 +283,7 @@ public actor MLSmartSearchLifecycle {
     public func firstPaintAccess(readsRecord: Bool = true) async -> MLSearchFirstPaintAccess? {
         guard let cache = deps.suggestionCache else { return nil }
         // A read that comes before the start waits for the saved state, never for the network or a model.
-        if !started, !isShutDown {
+        if !startWasAsked, !isShutDown {
             await withCheckedContinuation { continuation in
                 stateRestoreWaiters.append(continuation)
                 #if DEBUG
@@ -395,8 +398,9 @@ public actor MLSmartSearchLifecycle {
     }
 
     private func makeSnapshot() -> MLSmartSearchSnapshot {
-        MLSmartSearchSnapshot(
-            isSupported: deps.featureAvailability == .available,
+        let availability = deps.featureAvailability()
+        return MLSmartSearchSnapshot(
+            isSupported: availability == .available || availability.restriction != nil,
             isEnabled: persistent.isEnabled,
             selectedModelID: persistent.selectedModelID,
             phase: phase,
@@ -405,7 +409,7 @@ public actor MLSmartSearchLifecycle {
             isStartPending: pendingRecommendedEnable != nil,
             startIntent: startIntentSequence,
             hasVerifiedCatalog: isCatalogVerified,
-            mlFeature: catalog.mlFeature(.smartSearch),
+            restriction: availability.restriction,
             availableModels: catalog.selectableEntries(
                 allowsDeveloperModels: deps.allowsDeveloperModels, keeping: persistent.selectedModelID),
             isSearchAvailable: persistent.isEnabled
@@ -420,13 +424,15 @@ public actor MLSmartSearchLifecycle {
     /// Restore persisted state, finish any journaled operation, and resume work. Idempotent.
     public func start() async {
         guard !started, !isShutDown else { return }
-        started = true
-        guard deps.featureAvailability == .available else {
+        startWasAsked = true
+        // Not started: a later switch-on must not write over the stored state, which stays unread here.
+        guard isFeatureAvailable else {
             phase = .disabled
             emit()
             resumeStateRestoreWaiters()
             return
         }
+        started = true
         let restored = restorePersistentState()
         resumeStateRestoreWaiters()
         guard restored else { return }
@@ -544,8 +550,8 @@ public actor MLSmartSearchLifecycle {
         guard intent > startIntentSequence else { return false }
         startIntentSequence = intent
         stopWaitingRecommendedStart()
-        guard started, !isShutDown, deps.featureAvailability == .available, !persistent.isEnabled,
-            persistent.pendingOperation == nil, !stateLoadFailed, isNotPaused
+        guard started, !isShutDown, isFeatureAvailable, !persistent.isEnabled,
+            persistent.pendingOperation == nil, !stateLoadFailed
         else {
             // The snapshot carries the applied intent, so the host stops showing the refused switch-on.
             emit()
@@ -594,7 +600,7 @@ public actor MLSmartSearchLifecycle {
             pendingRecommendedEnable != nil
         else { return }
         pendingRecommendedEnable = nil
-        guard isNotPaused else {
+        guard isFeatureAvailable else {
             phase = .disabled
             emit()
             return
@@ -616,12 +622,12 @@ public actor MLSmartSearchLifecycle {
     /// downloads, installs and indexes afterwards. When Smart Search is already on, this switches
     /// to `id` instead.
     public func enable(with id: MLModelID) async {
-        guard started, !isShutDown, deps.featureAvailability == .available else { return }
+        guard started, !isShutDown, isFeatureAvailable else { return }
         guard !persistent.isEnabled else {
             await select(id)
             return
         }
-        guard persistent.pendingOperation == nil, !stateLoadFailed, isNotPaused,
+        guard persistent.pendingOperation == nil, !stateLoadFailed,
             let target = catalog.entry(for: id), isSelectable(target)
         else { return }
         activationGeneration &+= 1
@@ -958,8 +964,11 @@ public actor MLSmartSearchLifecycle {
     }
 
     /// The Smart Search settings are visible. Smart Search that is off contacts the model server only then, at most
-    /// once per refresh interval, so the switch can follow the gate of the signed catalog.
+    /// once per refresh interval, so the switch offers the current models.
     public func noteSettingsVisible() async {
+        // A restriction can end while the app runs: then this is the first start, and the snapshot drops the text.
+        await start()
+        emit()
         await refreshCatalogIfDue(whileOff: true)
     }
 
@@ -1218,11 +1227,9 @@ public actor MLSmartSearchLifecycle {
         for task in tasks { await task.value }
     }
 
-    /// The signed catalog does not pause Smart Search. A pause stops a new activation and a model download; it never
-    /// stops a running index and never deletes data.
-    private var isNotPaused: Bool {
-        catalog.mlFeature(.smartSearch) == .available
-    }
+    /// A restriction by the project stops a new activation and a model download here, and the indexing through the
+    /// governor of the host. It never deletes the index or a model.
+    private var isFeatureAvailable: Bool { deps.featureAvailability() == .available }
 
     /// A model may be chosen now in this environment: developer environments see every entry; release
     /// environments require the production track AND a product-usable license. Retired models are never chosen anew.
@@ -1549,7 +1556,7 @@ public actor MLSmartSearchLifecycle {
         expectedGeneration: UInt64
     ) async -> MLModelInstallRecord? {
         if isSuperseded(expectedGeneration) { return nil }
-        guard isNotPaused else {
+        guard isFeatureAvailable else {
             // A model that serves keeps serving; without one, Smart Search waits for the pause to end.
             phase = previousModel == nil ? .notInstalled(downloadable: false) : .ready(lastCoverage)
             emit()
@@ -2578,8 +2585,7 @@ public actor MLSmartSearchLifecycle {
     }
 
     private func refreshCatalogIfDue(whileOff: Bool = false) async {
-        guard started, !isShutDown, deps.featureAvailability == .available, persistent.isEnabled || whileOff,
-            !catalogRefreshInProgress
+        guard started, !isShutDown, isFeatureAvailable, persistent.isEnabled || whileOff, !catalogRefreshInProgress
         else { return }
         let now = ContinuousClock.now
         if let lastCatalogRefreshAt,

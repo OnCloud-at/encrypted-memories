@@ -62,13 +62,10 @@ public struct MLRemoteModelCatalogDocument: Sendable, Equatable, Codable {
 
     public let schemaVersion: Int
     public let models: [Model]
-    /// Optional; its reader never fails, so a changed or removed map never rejects the catalog.
-    public let mlFeatures: MLFeatureStates?
 
-    public init(schemaVersion: Int = supportedSchemaVersion, models: [Model], mlFeatures: MLFeatureStates? = nil) {
+    public init(schemaVersion: Int = supportedSchemaVersion, models: [Model]) {
         self.schemaVersion = schemaVersion
         self.models = models
-        self.mlFeatures = mlFeatures
     }
 }
 
@@ -143,19 +140,15 @@ public struct MLRemoteModelCatalogDocumentV2: Sendable, Equatable, Codable {
     public let schemaVersion: Int
     public let catalogSequence: UInt64
     public let models: [Model]
-    /// Optional; its reader never fails, so a changed or removed map never rejects the catalog.
-    public let mlFeatures: MLFeatureStates?
 
     public init(
         schemaVersion: Int = supportedSchemaVersion,
         catalogSequence: UInt64,
-        models: [Model],
-        mlFeatures: MLFeatureStates? = nil
+        models: [Model]
     ) {
         self.schemaVersion = schemaVersion
         self.catalogSequence = catalogSequence
         self.models = models
-        self.mlFeatures = mlFeatures
     }
 }
 
@@ -263,8 +256,7 @@ public struct MLRemoteModelCatalogResolver: Sendable {
                     distribution?.0,
                     qualification: distribution?.1
                 )
-            },
-            mlFeatures: document.mlFeatures ?? .none
+            }
         )
     }
 
@@ -325,7 +317,7 @@ public struct MLRemoteModelCatalogResolver: Sendable {
 
         let resolvedIDs = Set(resolvedEntries.map(\.id))
         let legacyEntries = trustedCatalog.entries.filter { !resolvedIDs.contains($0.id) }
-        return MLModelCatalog(entries: legacyEntries + resolvedEntries, mlFeatures: document.mlFeatures ?? .none)
+        return MLModelCatalog(entries: legacyEntries + resolvedEntries)
     }
 
     /// Everything about a model entry except its artifacts. Nil for a model family that this app does not ship.

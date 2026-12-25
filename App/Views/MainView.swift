@@ -173,6 +173,8 @@ struct MainView: View {
     /// Set when a trash/restore API call fails. Local projections change only after server success, so a
     /// failed request never needs to reconstruct optimistic state or risks showing a false success.
     @State private var trashActionFailureMessage: String?
+    /// Explains a command that the project restricts.
+    @State private var featureRestriction: AppFeatureRestriction?
     @State private var albumMembershipFailureMessage: String?
     /// A failed drag-out (drag-to-Finder) staging session, surfaced through the shared alert surface.
     @State private var dragOutFailureMessage: String?
@@ -666,6 +668,7 @@ struct MainView: View {
         } message: {
             Text("export.confirm_many_message \(pendingExportItems.count)")
         }
+        .featureRestrictionAlert($featureRestriction)
         .alert(
             "alert.trash_action_failed_title",
             isPresented: Binding(
@@ -911,7 +914,7 @@ struct MainView: View {
             }
             Divider()
             Button(L10n.string("albums.delete_action"), role: .destructive) {
-                confirmDeleteAlbum = true
+                confirmDeleteAlbum = $featureRestriction.admits(.albumRemoval)
             }
             .disabled(isDeletingAlbum || !facade.albums.capabilities.canDelete)
         } label: {
@@ -1883,7 +1886,7 @@ struct MainView: View {
     private func removeSelectedFromCurrentAlbum() {
         guard case .album(let albumID, _) = selection,
             !selectedUIDs.isEmpty,
-            !isTrashMutating
+            !isTrashMutating, $featureRestriction.admits(.albumRemoval)
         else { return }
         let uids = Array(selectedUIDs)
         isTrashMutating = true
@@ -1922,6 +1925,7 @@ struct MainView: View {
                 .accessibilityIdentifier("duplicates.viewer.keep")
 
                 Button {
+                    guard $featureRestriction.admits(.duplicateMerge) else { return }
                     closePhoto()
                     // The group is found at the tap: it can have split since the viewer opened.
                     Task { await duplicates.merge(containing: uid) }
@@ -1931,7 +1935,7 @@ struct MainView: View {
                 }
                 .help(mergeTitle)
                 .accessibilityLabel(mergeTitle)
-                .disabled(!duplicates.canMerge(containing: uid))
+                .disabled(duplicates.mergeRestriction == nil && !duplicates.canMerge(containing: uid))
                 .accessibilityIdentifier("duplicates.viewer.merge")
             }
             ToolbarSpacer(.fixed, placement: .primaryAction)
@@ -2519,7 +2523,7 @@ struct MainView: View {
     }
 
     private func requestTrash(_ items: [PhotoItem], closeViewer: Bool) {
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty, $featureRestriction.admits(.trashPhotos) else { return }
         let local = items.filter(\.uid.isLocalPending).map(\.uid)
         trashRequest = TrashRequest(
             items: items, closeViewer: closeViewer,
@@ -2817,7 +2821,7 @@ struct MainView: View {
             ToolbarItemGroup(placement: .secondaryAction) {
                 downloadActionItem
                 Button {
-                    confirmEmptyTrash = true
+                    confirmEmptyTrash = $featureRestriction.admits(.emptyTrash)
                 } label: {
                     Label(L10n.string("trash.empty_button"), systemImage: "trash.slash").labelStyle(.iconOnly)
                 }
