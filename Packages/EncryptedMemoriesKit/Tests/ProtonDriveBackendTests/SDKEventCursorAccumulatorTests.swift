@@ -54,33 +54,19 @@ struct SDKEventCursorAccumulatorTests {
         #expect(try accumulator.result().cursor == "event-10")
     }
 
-    @Test func continuityLossKeepsLastCommittableCursorAndForcesFullInventory() throws {
+    @Test(arguments: [false, true])
+    func continuityLossKeepsLastCommittableCursorAndForcesFullInventory(laterCallback: Bool) throws {
         let accumulator = SDKEventCursorAccumulator(cursor: "event-7")
+        let expected = SDKEventCursorResult(
+            cursor: "event-7", requiresAuthoritativeRefresh: true, scopeAccessLost: false)
 
-        accumulator.receive(.success(SDKDriveEvent(eventId: "event-12", kind: .continuityLost)))
-
-        #expect(
-            try accumulator.result()
-                == SDKEventCursorResult(
-                    cursor: "event-7",
-                    requiresAuthoritativeRefresh: true,
-                    scopeAccessLost: false
-                ))
-    }
-
-    @Test func callbacksAfterContinuityLossCannotAdvanceTheCommittableCursor() throws {
-        let accumulator = SDKEventCursorAccumulator(cursor: "event-7")
-
-        accumulator.receive(.success(SDKDriveEvent(eventId: "event-8", kind: .continuityLost)))
-        accumulator.receive(.success(SDKDriveEvent(eventId: "event-9", kind: .cursorAdvanced)))
-
-        #expect(
-            try accumulator.result()
-                == SDKEventCursorResult(
-                    cursor: "event-7",
-                    requiresAuthoritativeRefresh: true,
-                    scopeAccessLost: false
-                ))
+        let resetID = laterCallback ? "event-8" : "event-12"
+        accumulator.receive(.success(SDKDriveEvent(eventId: resetID, kind: .continuityLost)))
+        #expect(try accumulator.result() == expected)
+        if laterCallback {
+            accumulator.receive(.success(SDKDriveEvent(eventId: "event-9", kind: .cursorAdvanced)))
+            #expect(try accumulator.result() == expected)
+        }
     }
 
     @Test func callbackFailureCannotEraseAnObservedHistoryReset() throws {
