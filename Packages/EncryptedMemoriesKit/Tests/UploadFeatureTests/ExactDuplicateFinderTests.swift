@@ -3847,8 +3847,62 @@ final class ExactDuplicateFinderTests: XCTestCase {
         _ = try await finder.duplicateGroups()
 
         XCTAssertEqual(state(of: kept), .trashed, "the person's deletion stays")
-        XCTAssertEqual(state(of: duplicate), .active)
-        XCTAssertEqual(restores, ["person restore \(duplicate.nodeID)"])
+        XCTAssertEqual(state(of: duplicate), .trashed)
+        XCTAssertEqual(restores, [])
+        XCTAssertEqual(mergeJournal.pendingMerges(), [])
+    }
+
+    func testALaterDeletionDoesNotHideAFileMissingFromTheKeptPhoto() async throws {
+        for late in [false, true] {
+            let base = EditScenarioServer()
+            server = base
+            let kept = base.seedLink(digest: digest("a"))
+            let donor = base.seedLink(digest: digest("a"))
+            base.personTrash(donor)
+            base.serverTime += 7200
+            base.personTrash(kept)
+            let intent = pendingIntent(kept: kept, duplicate: donor, seed: "a", trashedAt: nil)
+            XCTAssertTrue(mergeJournal.record([intent]))
+            let video = digest("video")
+            if late {
+                base.afterNextVisibilityRead {
+                    base.afterNextVisibilityRead { _ = base.seedLink(digest: video, main: donor) }
+                }
+            } else {
+                _ = base.seedLink(digest: video, main: donor)
+            }
+            await finder.resolvePendingMerges()
+            XCTAssertEqual(state(of: donor), .active)
+            XCTAssertEqual(state(of: kept), .trashed)
+            XCTAssertEqual(mergeJournal.pendingMerges(), [])
+        }
+    }
+
+    func testTheLastOfTwoOppositeMergesRestoresACopyAfterRestart() async throws {
+        let first = server.seedLink(digest: digest("a"))
+        let second = server.seedLink(digest: digest("a"))
+        indexServer()
+        let group = try await onlyGroup()
+        let folder = directory.appendingPathComponent("other")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let otherJournal = ExactDuplicateMergeJournalFileStore(accountDataDirectory: folder)
+        let other = finder(mergeJournal: otherJournal)
+        let base = try XCTUnwrap(server)
+        let delayed = BeforeTrashRemote(base: base) { _ in
+            do {
+                _ = try await other.merge(group, keeping: first)
+                XCTAssertEqual(otherJournal.pendingMerges(), [])
+            } catch { XCTFail("\(error)") }
+            base.serverTime += ExactDuplicateFinder.concurrentTrashWindow
+            base.failingVisibilityReadsAfterDuplicateTrash = ExactDuplicateFinder.keptReadAttempts
+        }
+        var device = finder(remote: delayed)
+        device.keptReadRetryDelay = .zero
+        _ = await device.merge(chosen([(group, second)]))
+        XCTAssertEqual(state(of: first), .trashed)
+        XCTAssertEqual(state(of: second), .trashed)
+        await finder.resolvePendingMerges()
+        XCTAssertEqual(state(of: first), .active)
         XCTAssertEqual(mergeJournal.pendingMerges(), [])
     }
 
