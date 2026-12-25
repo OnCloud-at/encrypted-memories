@@ -3,8 +3,8 @@ name: Retry a lost upgrade runner
 # A hosted runner that goes away ends an upgrade job of the Apple release workflow without a failed step (#1016).
 # GitHub also cancels a build or upgrade when it cannot assign a runner. In that case, --failed can miss jobs.
 # The classifier selects the job or the common parent of affected shards before any upload. It checks the annotations
-# and permits one retry. A run can be re-run only after it has completed, so a job inside the release
-# run cannot do this. The workflow runs from the default branch and checks out only that branch. The job that classifies
+# and permits a re-run of each attempt up to MAX_RUNNER_RETRIES in release_upgrade.py. A run can be re-run only after
+# it has completed, so a job inside the release run cannot do this. The workflow runs from the default branch and checks out only that branch. The job that classifies
 # has read scopes only. The job that re-runs holds the write scope, checks out nothing and runs no repository code.
 on:
   workflow_run:
@@ -18,7 +18,6 @@ jobs:
     name: Classify the failed jobs
     if: >-
       (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled')
-      && github.event.workflow_run.run_attempt == 1
       && github.event.workflow_run.head_repository.full_name == github.repository
       && github.event.workflow_run.path == '.github/workflows/testflight-internal.yml'
     runs-on: ubuntu-24.04
@@ -46,10 +45,13 @@ jobs:
           set -euo pipefail
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
             > "$RUNNER_TEMP/run-jobs.json"
-          python3 -I .github/scripts/release_upgrade.py --classify-jobs "$RUNNER_TEMP/run-jobs.json" "$RUN_ATTEMPT"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?filter=all&per_page=100" \
+            > "$RUNNER_TEMP/run-history.json"
+          python3 -I .github/scripts/release_upgrade.py --classify-jobs "$RUNNER_TEMP/run-jobs.json" "$RUN_ATTEMPT" \
+            "$RUNNER_TEMP/run-history.json"
 
   rerun:
-    name: Re-run the failed jobs once
+    name: Re-run the failed jobs
     needs: classify
     if: needs.classify.outputs.retry == 'true'
     runs-on: ubuntu-24.04
@@ -57,24 +59,25 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Re-run the failed jobs once
+      - name: Re-run the failed jobs
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           RETRY_JOB: ${{ needs.classify.outputs.retry_job }}
         run: |
           set -euo pipefail
           state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '[.run_attempt,.status,.conclusion] | @tsv')"
-          if [[ "$state" != $'1\tcompleted\tfailure' && "$state" != $'1\tcompleted\tcancelled' ]]; then
+          if [[ "$state" != "$RUN_ATTEMPT"$'\tcompleted\tfailure' && "$state" != "$RUN_ATTEMPT"$'\tcompleted\tcancelled' ]]; then
             echo "Run $RUN_ID changed. It is not re-run." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           if [[ "$RETRY_JOB" =~ ^[1-9][0-9]*$ ]]; then
             gh run rerun --job "$RETRY_JOB" --repo "$GITHUB_REPOSITORY"
-            echo "GitHub did not assign a runner. Job $RETRY_JOB and its dependents were re-run once." >> "$GITHUB_STEP_SUMMARY"
-          elif [[ "$RETRY_JOB" == failed && "$state" == $'1\tcompleted\tfailure' ]]; then
+            echo "GitHub did not assign a runner. Job $RETRY_JOB and its dependents were re-run." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$RETRY_JOB" == failed && "$state" == "$RUN_ATTEMPT"$'\tcompleted\tfailure' ]]; then
             gh run rerun "$RUN_ID" --failed --repo "$GITHUB_REPOSITORY"
-            echo "The failed jobs of run $RUN_ID lost their runners. They were re-run once." >> "$GITHUB_STEP_SUMMARY"
+            echo "Run $RUN_ID was missing runners. Its failed jobs were re-run after attempt $RUN_ATTEMPT." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Run $RUN_ID has no valid retry target. It is not re-run." >> "$GITHUB_STEP_SUMMARY"
           fi

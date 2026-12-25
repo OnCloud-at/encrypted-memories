@@ -442,6 +442,8 @@ LOST_RUNNER_TEXT = "The hosted runner lost communication with the server."
 NOT_ACQUIRED = "The job was not acquired by Runner of type hosted even after multiple attempts"
 CAPACITY_NOTICE = "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
 BUILD_JOBS = ("Build iOS", "Build macOS")
+# How often a release run is re-run automatically for lost or unassigned runners before a maintainer has to look.
+MAX_RUNNER_RETRIES = 15
 DISK_FULL_TEXTS = ("No space left on device", "running out of disk space")
 ANNOTATION_READ_SECONDS = 60
 
@@ -575,17 +577,31 @@ NOT_RETRIED = {
 
 
 def retry_decision(failed, run_attempt):
-    """Whether the failed jobs of the run are all lost runners, so that one re-run is safe, and the reason.
+    """Whether only runners are missing from this attempt, so that a re-run is safe, and the reason.
 
-    `failed` is the list that `classify_failed_jobs` returns."""
-    if run_attempt != 1:
-        return False, f"The run is at attempt {run_attempt}; a lost runner is retried once only."
+    `failed` is the list that `classify_failed_jobs` returns. A first attempt restarts jobs without a runner by job id
+    (`retry_target`). A later attempt restarts only the failed jobs, so that jobs that passed do not run again."""
+    if run_attempt > MAX_RUNNER_RETRIES:
+        return False, f"The run is at attempt {run_attempt}; the limit of {MAX_RUNNER_RETRIES} re-runs is reached."
     if not failed:
         return False, "There is no failed job in this attempt."
-    blocking = [NOT_RETRIED[kind].format(name=name) for name, kind in failed if kind != "lost-runner"]
+    retried = ("lost-runner",) if run_attempt == 1 else ("lost-runner", "unassigned-runner")
+    blocking = [NOT_RETRIED[kind].format(name=name) for name, kind in failed if kind not in retried]
     if blocking:
         return False, "Not retried: " + "; ".join(blocking) + "."
-    return True, "Every failed job lost its runner: no step failed and the annotations say so."
+    return True, "Every failed job lost its runner or got none: no step failed and the annotations say so."
+
+
+def distribution_ran(job):
+    """An upload, distribution or submission job that GitHub did not skip."""
+    return str(job.get("name")).startswith(("Upload ", "Submit ", "Add to internal ")) and job.get("conclusion") != "skipped"
+
+
+def never_distributed(pages):
+    """Whether the jobs of every attempt of the run are complete and none of them delivered anything."""
+    jobs = [job for page in pages for job in page["jobs"]]
+    return (bool(jobs) and all(page.get("total_count") == len(jobs) for page in pages)
+            and len({job.get("id") for job in jobs}) == len(jobs) and not any(distribution_ran(job) for job in jobs))
 
 
 def ready_for_release_retry(jobs):
@@ -593,12 +609,12 @@ def ready_for_release_retry(jobs):
     names = set()
     for job in jobs:
         name = job.get("name")
-        if (job.get("status") != "completed" or job.get("run_attempt") != 1
+        if (job.get("status") != "completed"
                 or not isinstance(name, str) or not name or name in names
                 or job.get("conclusion") not in ("success", "skipped", "failure", "cancelled")
                 or type(job.get("id")) is not int or job["id"] <= 0):
             return False
-        if name.startswith(("Upload ", "Submit ", "Add to internal ")) and job["conclusion"] != "skipped":
+        if distribution_ran(job):
             return False
         names.add(name)
     return len({job["id"] for job in jobs}) == len(jobs)
@@ -712,17 +728,21 @@ def main():
             raise UpgradeError(f"Insufficient free disk: {available:.1f} GiB available, {minimum:.1f} GiB required")
         report(f"Free disk: {available:.1f} GiB; required minimum {minimum:.1f} GiB")
         return
-    if len(sys.argv) == 4 and sys.argv[1] == "--classify-jobs":
+    if len(sys.argv) in (4, 5) and sys.argv[1] == "--classify-jobs":
         try:
             pages = json.loads(Path(sys.argv[2]).read_text())
             jobs = [job for page in pages for job in page["jobs"]]
             if not isinstance(pages, list) or not all(isinstance(job, dict) for job in jobs):
                 raise TypeError("expected a list of pages that hold lists of job records")
             attempt = int(sys.argv[3])
-        except (KeyError, TypeError, ValueError) as error:
+            # The jobs of every attempt: a later attempt does not list what an earlier one uploaded.
+            history = json.loads(Path(sys.argv[4]).read_text()) if len(sys.argv) == 5 else []
+            undelivered = never_distributed(history)
+        except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
             raise UpgradeError(f"The jobs of the run could not be read: {error!r}") from error
         # The in-run diagnostic sees unfinished jobs. Only the separate retry workflow supplies RUN_ID.
-        complete = "RUN_ID" not in os.environ or complete_snapshot(pages, jobs, int(os.environ["RUN_ID"]), attempt)
+        complete = "RUN_ID" not in os.environ or (
+            undelivered and complete_snapshot(pages, jobs, int(os.environ["RUN_ID"]), attempt))
         report_classification(jobs, attempt, read_annotations, complete=complete)
         return
     parser = argparse.ArgumentParser(description=__doc__)

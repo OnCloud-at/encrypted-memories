@@ -186,7 +186,6 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
       assert system(env, "bash", "-c", report_step.fetch("run"), chdir: root, out: File::NULL, err: File::NULL)
       assert_includes File.read(File.join(dir, "calls.log")), "actions/runs/4242/attempts/2/jobs"
       assert_includes File.read(File.join(dir, "summary")), "a step failed in this job"
-      assert_includes File.read(File.join(dir, "summary")), "attempt 2"
       assert_includes File.read(File.join(dir, "output")), "retry=false"
     end
   end
@@ -273,7 +272,6 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     condition = classify["if"].to_s
     assert_includes condition, "github.event.workflow_run.conclusion == 'failure'"
     assert_includes condition, "github.event.workflow_run.conclusion == 'cancelled'"
-    assert_includes condition, "github.event.workflow_run.run_attempt == 1"
     assert_includes condition, "github.event.workflow_run.head_repository.full_name == github.repository"
     assert_includes condition, "github.event.workflow_run.path == '.github/workflows/testflight-internal.yml'"
     assert_equal "classify", rerun["needs"]
@@ -291,10 +289,11 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
   # The data of the triggering run reaches the steps only as the run id and the attempt, never inside a script.
   def test_the_retry_steps_take_nothing_from_the_triggering_run_but_its_id_and_attempt
     classify = retry_step("classify", "Classify the failed jobs")
-    rerun = retry_step("rerun", "Re-run the failed jobs once")
+    rerun = retry_step("rerun", "Re-run the failed jobs")
     assert_equal({"GH_TOKEN" => "${{ github.token }}", "RUN_ID" => "${{ github.event.workflow_run.id }}",
                   "RUN_ATTEMPT" => "${{ github.event.workflow_run.run_attempt }}"}, classify["env"])
     assert_equal({"GH_TOKEN" => "${{ github.token }}", "RUN_ID" => "${{ github.event.workflow_run.id }}",
+                  "RUN_ATTEMPT" => "${{ github.event.workflow_run.run_attempt }}",
                   "RETRY_JOB" => "${{ needs.classify.outputs.retry_job }}"}, rerun["env"])
     retry_workflow.fetch("jobs").each do |name, job|
       job["steps"].each do |step|
@@ -305,11 +304,11 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     end
   end
 
-  # The steps run the real classifier through a fake `gh`; a re-run is requested once, for lost runners only.
+  # The steps run the real classifier through a fake `gh`; a re-run is requested for missing runners only.
   def test_the_retry_reruns_the_failed_jobs_only_when_every_failed_job_lost_its_runner
     root = File.expand_path("../..", __dir__)
     classify = retry_step("classify", "Classify the failed jobs")
-    rerun = retry_step("rerun", "Re-run the failed jobs once")
+    rerun = retry_step("rerun", "Re-run the failed jobs")
     refute_nil classify
     refute_nil rerun
     lost = recorded_annotations.fetch("lost_runner")
@@ -320,32 +319,35 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     {"the real lost runner" => [[lost["job"]], "1", true], "the real full disk" => [[disk["job"]], "1", false],
      "a lost runner and a full disk" => [[lost["job"], disk["job"]], "1", false],
      "a lost runner and a failed job" => [[lost["job"], genuine], "1", false],
-     "a failed job" => [[genuine], "1", false], "a second attempt" => [[lost["job"]], "2", false]}.each do |name, (jobs, attempt, expected)|
+     "a failed job" => [[genuine], "1", false], "a later attempt" => [[lost["job"].merge("run_attempt" => 2)], "2", true],
+     "an attempt past the limit" => [[lost["job"].merge("run_attempt" => 16)], "16", false]}.each do |name, (jobs, attempt, expected)|
       Dir.mktmpdir do |dir|
         env = write_fake_gh(dir, jobs: jobs, annotations: notes).merge("RUN_ID" => "4242", "RUN_ATTEMPT" => attempt)
         assert system(env, "bash", "-c", classify.fetch("run"), chdir: root, out: File::NULL, err: File::NULL), name
         assert_includes File.read(File.join(dir, "calls.log")), "actions/runs/4242/attempts/#{attempt}/jobs"
+        assert_includes File.read(File.join(dir, "calls.log")), "actions/runs/4242/jobs?filter=all"
         assert_equal expected, File.read(File.join(dir, "output")).include?("retry=true"), name
       end
     end
   end
 
-  def test_the_rerun_requests_the_failed_jobs_once_and_only_while_the_run_is_still_at_attempt_one
+  def test_the_rerun_requests_the_failed_jobs_only_while_the_run_is_still_at_the_classified_attempt
     root = File.expand_path("../..", __dir__)
-    rerun = retry_step("rerun", "Re-run the failed jobs once")
-    [["1", "completed", "failure", "failed", ["run rerun 4242 --failed --repo example/repository\n"]],
+    rerun = retry_step("rerun", "Re-run the failed jobs")
+    again = ["run rerun 4242 --failed --repo example/repository\n"]
+    [["1", "completed", "failure", "failed", again], ["3", "completed", "failure", "failed", again, "3"],
      ["2", "completed", "failure", "failed", []], ["1", "in_progress", "failure", "failed", []],
      ["1", "completed", "cancelled", "failed", []], ["1", "completed", "success", "45", []],
-     ["1", "completed", "failure", "", []], ["1", "completed", "failure", "0", []]].each do |attempt, status, result, target, expected|
+     ["1", "completed", "failure", "", []], ["1", "completed", "failure", "0", []]].each do |attempt, status, result, target, expected, classified = "1"|
       Dir.mktmpdir do |dir|
-        env = write_fake_gh(dir).merge("RUN_ID" => "4242", "GH_CURRENT_ATTEMPT" => attempt, "GH_STATUS" => status,
-                                      "GH_CONCLUSION" => result, "RETRY_JOB" => target)
+        env = write_fake_gh(dir).merge("RUN_ID" => "4242", "RUN_ATTEMPT" => classified, "GH_CURRENT_ATTEMPT" => attempt,
+                                      "GH_STATUS" => status, "GH_CONCLUSION" => result, "RETRY_JOB" => target)
         ok = system(env, "bash", "-c", rerun.fetch("run"), chdir: root, out: File::NULL, err: File::NULL)
         assert ok, "attempt #{attempt.inspect}"
         calls = File.read(File.join(dir, "calls.log"))
         assert_includes calls, "api repos/example/repository/actions/runs/4242 --jq [.run_attempt"
         assert_equal expected, calls.lines.grep(/\Arun rerun/), "attempt #{attempt.inspect}"
-        assert_includes File.read(File.join(dir, "summary")), expected.empty? ? "is not re-run" : "re-run once"
+        assert_includes File.read(File.join(dir, "summary")), expected.empty? ? "is not re-run" : "were re-run"
       end
     end
   end
@@ -353,7 +355,7 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
   def test_missing_workers_restart_the_common_parent_without_rebuilding_or_repeating_a_second_attempt
     root = File.expand_path("../..", __dir__)
     classify = retry_step("classify", "Classify the failed jobs")
-    rerun = retry_step("rerun", "Re-run the failed jobs once")
+    rerun = retry_step("rerun", "Re-run the failed jobs")
     major = YAML.load_file(File.join(root, ".github/actions/prepare-apple-build/action.yml")).dig("inputs", "xcode-version", "default").to_i
     missing = {"status" => "completed", "conclusion" => "cancelled", "steps" => [], "runner_id" => 0,
                "labels" => ["xcode-#{major}"], "run_attempt" => 1, "started_at" => "2026-12-15T10:32:54Z", "completed_at" => "2026-12-15T11:57:33Z"}
