@@ -592,9 +592,10 @@ struct DriveSDKRelatedFileTransferTests {
         try await stream.prefetchEncrypted(uid: uid)
         #expect(cache.contains(revision, block: 1))
         let other = PhotoUID(volumeID: "vol", nodeID: "other")
+        RelatedFileBlockHTTP.reset(routes: routes, deniedPath: "/drive/shares/fixture/links/root")
+        await #expect(throws: (any Error).self) { try await stream.prepare(uid: other) }
         RelatedFileBlockHTTP.reset(routes: routes)
         #expect(try await stream.prepare(uid: other).revision.uid == other)
-        #expect(RelatedFileBlockHTTP.policies.count == 2, "link and block list; the key of the parent is known")
 
         // A photo is no video, which its link already tells, so the viewer asks for nothing else.
         RelatedFileBlockHTTP.reset(routes: routes)
@@ -799,19 +800,25 @@ private final class RelatedFileBlockHTTP: URLProtocol {
     nonisolated(unsafe) private static var recorded: [Bool] = []
     static var policies: [Bool] { lock.withLock { recorded } }
     nonisolated(unsafe) private static var responses: [String: Data] = [:]
-    static func reset(routes: [String: Data] = [:]) {
+    nonisolated(unsafe) private static var refusedPath: String?
+    static func reset(routes: [String: Data] = [:], deniedPath: String? = nil) {
         lock.withLock {
             recorded = []
             responses = routes
+            refusedPath = deniedPath
         }
     }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        Self.lock.withLock { Self.recorded.append(request.allowsExpensiveNetworkAccess) }
-        let data = Self.lock.withLock { Self.responses[request.url!.path] ?? Data("abc".utf8) }
+        let (data, refused) = Self.lock.withLock {
+            Self.recorded.append(request.allowsExpensiveNetworkAccess)
+            let path = request.url!.path
+            return (Self.responses[path] ?? Data("abc".utf8), Self.refusedPath == path)
+        }
         let response = HTTPURLResponse(
-            url: request.url!, statusCode: data.isEmpty ? 500 : 200, httpVersion: nil, headerFields: nil)!
+            url: request.url!, statusCode: refused ? 403 : (data.isEmpty ? 500 : 200), httpVersion: nil,
+            headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)

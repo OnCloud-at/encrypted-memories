@@ -40,6 +40,7 @@ extension EncryptedMemoriesClient: SDKPhotoCatalogClient {}
 
 enum SDKAlbumCatalogError: LocalizedError {
     case missingNode(AlbumNodeIdentifier)
+    case invalidNodeBatch
     case unexpectedOwnedNode(AlbumNodeIdentifier)
     case unexpectedSharedNode(AlbumNodeIdentifier)
     case unexpectedPhotoNode(AlbumNodeIdentifier)
@@ -49,6 +50,8 @@ enum SDKAlbumCatalogError: LocalizedError {
         switch self {
         case .missingNode(let node):
             "SDK returned no node for \(node.volumeID)~\(node.nodeID)"
+        case .invalidNodeBatch:
+            "SDK returned a repeated or unrequested node ID"
         case .unexpectedOwnedNode(let node):
             "SDK album catalog returned a non-album node for \(node.volumeID)~\(node.nodeID)"
         case .unexpectedSharedNode(let node):
@@ -296,7 +299,7 @@ enum SDKNodeRead {
     /// One entry for each requested UID, in request order, read with one `enumerateNodes` call for each batch
     /// and at most `limit` calls at once. The SDK answers every UID once, in no order, with the same rule as `getNode`:
     /// a node, a missing node, or the error of that node. A missing node is `nil`; the error of one node, a failed
-    /// call and a UID without an answer fail the whole read, so a node is never missing because it could not be read.
+    /// call and a missing, repeated or unrequested answer fail the whole read.
     /// A UID that the caller repeats gets an answer for each entry from the one answer of the call.
     static func nodes(
         _ uids: [SDKNodeUid], client: any SDKPhotoCatalogClient, limit: Int,
@@ -319,17 +322,23 @@ enum SDKNodeRead {
     private static func batch(
         _ uids: [SDKNodeUid], client: any SDKPhotoCatalogClient, measurement: SupportWorkMeasurementPass?
     ) async throws -> [(SDKNodeUid, DriveNode?)] {
+        var requestedIDs: Set<String> = []
+        let requested = uids.filter { requestedIDs.insert($0.sdkCompatibleIdentifier).inserted }
         let collector = SDKEnumerationCollector<IdentifiedResult<SDKNodeUid, DriveNode>>()
         try await SDKCancellableOperation.run { token in
             measurement?.record(.nodeCallsStarted)
             try await client.enumerateNodes(
-                nodeUids: uids, cancellationToken: token, onNodeEnumerated: { collector.receive($0) })
+                nodeUids: requested, cancellationToken: token, onNodeEnumerated: { collector.receive($0) })
             measurement?.record(.nodeCallsReturned)
         } cancel: { token in
             try? await client.cancelEnumerateNodes(cancellationToken: token)
         }
         var byID: [String: IdentifiedResult<SDKNodeUid, DriveNode>] = [:]
-        for answer in try collector.collected() { byID[answer.uid.sdkCompatibleIdentifier] = answer }
+        for answer in try collector.collected() {
+            let id = answer.uid.sdkCompatibleIdentifier
+            guard requestedIDs.contains(id), byID[id] == nil else { throw SDKAlbumCatalogError.invalidNodeBatch }
+            byID[id] = answer
+        }
         return try uids.map { uid in
             switch byID[uid.sdkCompatibleIdentifier] {
             case .success(_, let node)?: return (uid, node)

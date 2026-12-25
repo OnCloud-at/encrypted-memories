@@ -114,8 +114,7 @@ actor PhotoVideoStreamSource {
 
     private let cache: VideoByteRangeCache
 
-    /// The blocks of an original that load ahead or wait, with the one that is written. A block of Proton has 4 MB, so
-    /// one original holds at most 16 MB of encrypted bytes. The app loads at most eight blocks at once in total.
+    /// The maximum number of blocks of one original that load ahead or wait, including the one being written.
     private static let originalBlockWindow = 4
 
     init(session: DriveSession, crypto: DriveCrypto, shareID: String, cache: VideoByteRangeCache = .shared) {
@@ -354,7 +353,8 @@ actor PhotoVideoStreamSource {
         if let cached = nodeKeyCache[link.linkID] { return cached }
         let parent: UnlockableKey
         if let parentID = link.parentLinkID, !parentID.isEmpty {
-            parent = try await nodeKey(ofLinkID: parentID)
+            let parentLink = try await fetchLink(parentID)
+            parent = try await nodeKey(for: parentLink)
         } else {
             parent = try await shareKeyUnlockable()  // root node: parent key is the ShareKey
         }

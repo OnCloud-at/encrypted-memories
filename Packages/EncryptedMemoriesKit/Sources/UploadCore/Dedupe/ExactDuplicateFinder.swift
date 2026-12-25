@@ -861,20 +861,27 @@ public struct ExactDuplicateFinder: Sendable {
     private typealias GroupFacts = [PhotoUID: ExactDuplicateNodeFacts]
 
     /// The node facts of the members of each group by group ID, albums and metadata included: one read for all groups.
-    /// One member that cannot be read fails that read, so then each group reads alone, `rankingConcurrency` groups at
-    /// once. A group whose own read failed, or missed a member, is missing. Throws after a lost connection.
+    /// After an ordinary failure, read each group once, `rankingConcurrency` groups at a time. Use only a complete
+    /// answer for the requested members. A lost connection stops the ranking.
     private func groupFacts(of groups: [ExactDuplicateGroup]) async throws -> [String: GroupFacts] {
-        let read = try await Self.unlessOffline { try await remote.nodeFacts(of: groups.flatMap(\.members)) }
-        guard let read else {
-            guard groups.count > 1 else { return [:] }
-            return try await BoundedConcurrency.throwingMap(groups, limit: Self.rankingConcurrency) {
-                try await groupFacts(of: [$0])
-            }.reduce(into: [:]) { $0.merge($1) { first, _ in first } }
+        if let page = try await readGroupFacts(of: groups.flatMap(\.members)) {
+            return groups.reduce(into: [:]) { facts, group in
+                facts[group.id] = group.members.reduce(into: [:]) { $0[$1] = page[$1] }
+            }
         }
-        return groups.reduce(into: [:]) { facts, group in
-            guard group.members.allSatisfy({ read[$0] != nil }) else { return }
-            facts[group.id] = group.members.reduce(into: [:]) { $0[$1] = read[$1] }
+        let reads = try await BoundedConcurrency.throwingMap(groups, limit: Self.rankingConcurrency) { group in
+            try await readGroupFacts(of: group.members)
         }
+        return zip(groups, reads).reduce(into: [:]) { facts, entry in
+            facts[entry.0.id] = entry.1
+        }
+    }
+
+    private func readGroupFacts(of members: [PhotoUID]) async throws -> GroupFacts? {
+        guard let read = try await Self.unlessOffline({ try await remote.nodeFacts(of: members) }),
+            Set(read.keys) == Set(members)
+        else { return nil }
+        return read
     }
 
     /// What keeping one copy means for the attached files of the others.

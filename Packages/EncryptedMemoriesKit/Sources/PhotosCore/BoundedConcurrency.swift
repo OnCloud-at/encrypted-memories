@@ -31,13 +31,13 @@ public enum BoundedConcurrency {
     }
 
     /// Loads the items ahead and hands each value to `consume` in item order, one after the other. At most `limit`
-    /// items load or wait at once, with the one that `consume` holds, so the limit also bounds the memory. The first
-    /// failure in item order, or a cancellation, stops the loads and is thrown once every running load has ended.
+    /// items load or wait at once, including the one that `consume` holds. A load failure prevents new loads. The first
+    /// failure in item order, or a cancellation, is thrown once every started load has ended.
     public static func forEachInOrder<Item: Sendable, Value: Sendable>(
         _ items: [Item], limit: Int, isolation: isolated (any Actor)? = #isolation,
         load: @escaping @Sendable (Item) async throws -> Value, consume: (Item, Value) async throws -> Void
     ) async throws {
-        let state = BoundedRun<Value>()
+        let state = BoundedRun<Value>(loadsInOrder: true)
         let failure = await withTaskCancellationHandler {
             var next = 0
             var failure: (any Error)?
@@ -109,22 +109,28 @@ public enum BoundedConcurrency {
     }
 }
 
-/// The shared state of one run: the running tasks and the order in which they ended.
-private final class BoundedRun<Value: Sendable>: @unchecked Sendable {
+/// The shared state of one run. Only runs that settle by completion order record completion indices.
+final class BoundedRun<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
+    private let loadsInOrder: Bool
     private var tasks: [Int: Task<Value, any Error>] = [:]
     private var ended: [Int] = []
     private var waiter: CheckedContinuation<Int, Never>?
     private var stopped = false
     private var returned = false
 
+    init(loadsInOrder: Bool = false) { self.loadsInOrder = loadsInOrder }
+
     /// Starts the item at `index` unless the run stopped. False when it did not start.
     func start(_ index: Int, _ operation: @escaping @Sendable () async throws -> Value) -> Bool {
         lock.withLock {
             guard !stopped else { return false }
             tasks[index] = Task {
-                defer { self.ended(index) }
-                return try await operation()
+                var failed = true
+                defer { self.ended(index, failed: failed) }
+                let value = try await operation()
+                failed = false
+                return value
             }
             return true
         }
@@ -164,11 +170,15 @@ private final class BoundedRun<Value: Sendable>: @unchecked Sendable {
     /// Every started item has ended.
     func finish() { lock.withLock { returned = true } }
 
-    private func ended(_ index: Int) {
+    private func ended(_ index: Int, failed: Bool) {
         let waiter: CheckedContinuation<Int, Never>? = lock.withLock {
             #if DEBUG
                 precondition(!returned, "a BoundedConcurrency item ended after the call returned")
             #endif
+            if loadsInOrder {
+                if failed { stopped = true }
+                return nil
+            }
             guard let waiter = self.waiter else {
                 ended.append(index)
                 return nil

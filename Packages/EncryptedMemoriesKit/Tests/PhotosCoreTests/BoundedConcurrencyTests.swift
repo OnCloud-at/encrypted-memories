@@ -1,6 +1,7 @@
 import Foundation
-import PhotosCore
 import Testing
+
+@testable import PhotosCore
 
 @Suite("Bounded concurrency")
 struct BoundedConcurrencyTests {
@@ -84,6 +85,21 @@ struct BoundedConcurrencyTests {
         #expect(mapped.isEmpty)
         #expect(thrown.isEmpty)
         #expect(probe.entered == 0)
+    }
+
+    @Test func aFailedPrefetchStopsNewLoadsBeforeItsTurn() async throws {
+        let run = BoundedRun<Int>(loadsInOrder: true)
+        #expect(run.start(0) { 0 })
+        #expect(run.start(1) { throw URLError(.badServerResponse) })
+        let failed = await run.settle(1)
+        #expect(throws: URLError(.badServerResponse)) { try failed.get() }
+
+        let started = run.start(2) { 2 }
+        #expect(!started)
+        if started { _ = await run.settle(2) }
+        let first = await run.settle(0)
+        #expect(try first.get() == 0)
+        run.finish()
     }
 }
 

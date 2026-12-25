@@ -1799,6 +1799,19 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertNil(partialPage.fingerprints[group.id])
     }
 
+    func testASingleGroupRanksAfterItsPageReadFailsOnce() async throws {
+        let first = server.seedLink(digest: digest("a"))
+        let second = server.seedLink(digest: digest("a"))
+        indexServer()
+        let group = try await onlyGroup()
+        server.failNextNodeRead()
+
+        let ranked = await finder.rankedMembers(of: [group])
+
+        XCTAssertEqual(ranked, [group.id: [first, second]])
+        XCTAssertEqual(server.readCounts.nodeCalls, 2)
+    }
+
     func testASharedMemberIsKeptFirstAndAMissingNodeLeavesOnlyItsGroupInTheFallbackOrder() async throws {
         let album = server.seedLink(digest: digest("a"), captureTime: date(0))
         let shared = server.seedLink(digest: digest("a"), captureTime: date(5))
