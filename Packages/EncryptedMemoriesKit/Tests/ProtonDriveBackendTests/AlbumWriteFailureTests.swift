@@ -25,7 +25,9 @@ final class AlbumWriteFailureTests: XCTestCase {
             PhotoUID(volumeID: "v", nodeID: "a"), PhotoUID(volumeID: "v", nodeID: "b"),
             PhotoUID(volumeID: "v", nodeID: "c"),
         ]
-        let result = AlbumAttachResult(outcomes: [photos[0]: .attached, photos[1]: .failed(code: 429, message: "later")])
+        let result = AlbumAttachResult(outcomes: [
+            photos[0]: .attached, photos[1]: .failed(code: 429, message: "later"),
+        ])
         do {
             try result.requireComplete(for: photos)
             XCTFail("one failure and one missing answer must stop the write")

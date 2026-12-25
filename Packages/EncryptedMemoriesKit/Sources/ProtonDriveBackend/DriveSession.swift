@@ -335,7 +335,8 @@ struct VolumeEventPage: Decodable, Equatable {
         events = listed ?? []
         hasMore = more.map { $0 != 0 } ?? false
         requiresRefresh = code == 1000 && refresh == 1
-        isComplete = code == 1000 && listed != nil && (more == 0 || more == 1)
+        isComplete =
+            code == 1000 && listed != nil && (more == 0 || more == 1)
             && (refresh == 0 || refresh == 1) && !eventID.isEmpty
     }
 }

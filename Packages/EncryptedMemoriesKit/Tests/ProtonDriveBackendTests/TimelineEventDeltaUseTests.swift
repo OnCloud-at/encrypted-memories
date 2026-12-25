@@ -115,7 +115,8 @@ import Testing
             @Test func aShortPageIsReadAgainBeforeTheHistoryIsDiscarded() async throws {
                 try await Self.run { bridge, _, _ in
                     let route = "GET /drive/volumes/vol1/events/event-1"
-                    let removal = #"{"EventType":2,"ContextShareID":"share1","Link":{"LinkID":"p1","Type":2,"State":2}}"#
+                    let removal =
+                        #"{"EventType":2,"ContextShareID":"share1","Link":{"LinkID":"p1","Type":2,"State":2}}"#
                     let good = #"{"Code":1000,"EventID":"event-2","More":0,"Refresh":0,"Events":[]}"#
                     for invalid in [
                         #"{"Code":1000,"EventID":"event-2","Events":[\#(removal)]}"#,

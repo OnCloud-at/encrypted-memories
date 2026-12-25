@@ -2717,7 +2717,8 @@ public struct ExactDuplicateFinder: Sendable {
             intent snapshot: ExactDuplicateMergeIntent
         ) -> Bool {
             // These details are given up for the kept photo alone.
-            let waived = copy.compound.main.linkID == keeper && mains[keeper]?.isActive == true
+            let waived =
+                copy.compound.main.linkID == keeper && mains[keeper]?.isActive == true
                 ? snapshot.waivedDetails ?? [] : []
             var planned = keeperFiles(snapshot)
             planned.files.insert(.init(link: keeper, hash: snapshot.contentHash))
@@ -2760,7 +2761,8 @@ public struct ExactDuplicateFinder: Sendable {
         let sources = intent.members.map(\.link)
         let links = [keeper] + sources
         // Only server times can establish a later deletion of the whole group. Read every trashed copy twice.
-        let deleted = allowsHolder && active.isEmpty && mains.count == links.count
+        let deleted =
+            allowsHolder && active.isEmpty && mains.count == links.count
             && mains.values.allSatisfy { $0.trashTime != nil }
             && isLaterDeletion(of: keeper, in: mains, after: sources, trashedAt: nil)
         func preservesDeletedGroup(_ copies: [String: RecoveryCopy], _ snapshot: ExactDuplicateMergeIntent) -> Bool {

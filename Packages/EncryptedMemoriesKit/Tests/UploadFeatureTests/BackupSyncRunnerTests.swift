@@ -7578,7 +7578,8 @@ final class BackupSyncRunnerTests: XCTestCase {
                 return (
                     main: request.mainPhotoUID?.nodeID ?? upload.uid.nodeID,
                     file: UploadRemoteCompound.File(
-                        linkID: upload.uid.nodeID, contentHash: UploadContentSHA1.hexString(digest: request.expectedSHA1 ?? Data()),
+                        linkID: upload.uid.nodeID,
+                        contentHash: UploadContentSHA1.hexString(digest: request.expectedSHA1 ?? Data()),
                         nameHash: request.name, mimeType: request.mediaType)
                 )
             }.filter { $0.main == mainLinkID && !trashed.contains($0.file.linkID) }.map(\.file)

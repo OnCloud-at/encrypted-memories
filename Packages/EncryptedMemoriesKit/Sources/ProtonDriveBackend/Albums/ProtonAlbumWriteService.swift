@@ -244,7 +244,9 @@ actor ProtonAlbumWriteService {
         }
     }
 
-    private func attachImpl(_ items: [AlbumAttachRequestItem], albumID: String) async throws -> AlbumAttachResult<String> {
+    private func attachImpl(
+        _ items: [AlbumAttachRequestItem], albumID: String
+    ) async throws -> AlbumAttachResult<String> {
         var result = AlbumAttachResult<String>()
         try Task.checkCancellation()
         guard !items.isEmpty else { return result }
