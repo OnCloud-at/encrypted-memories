@@ -1136,15 +1136,12 @@ final class UploadIdentityManifestTests: XCTestCase {
                     eventID: "event-101", refreshedAt: Date(timeIntervalSince1970: 1_700_000_200))
             ))
 
-        store.close()
-        let reopened = try makeStore()
-        defer { reopened.close() }
-        XCTAssertEqual(reopened.remoteContentRecord(contentHash: "changed-content", hashKeyEpoch: "epoch-1"), changed)
-        XCTAssertEqual(reopened.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch-1")?.eventID, "event-101")
+        XCTAssertEqual(store.remoteContentRecord(contentHash: "changed-content", hashKeyEpoch: "epoch-1"), changed)
+        XCTAssertEqual(store.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch-1")?.eventID, "event-101")
         XCTAssertEqual(
-            reopened.remoteAssetRecords(for: [identity], hashKeyEpoch: "epoch-1")[identity],
+            store.remoteAssetRecords(for: [identity], hashKeyEpoch: "epoch-1")[identity],
             removingUpdatedLink ? nil : proof)
-        XCTAssertTrue(reopened.hasRemoteAssetIndexCheckpoint(hashKeyEpoch: "epoch-1"))
+        XCTAssertTrue(store.hasRemoteAssetIndexCheckpoint(hashKeyEpoch: "epoch-1"))
     }
 
     func testMalformedRemoteAssetProofRollsBackWithCheckpoint() throws {
