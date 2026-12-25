@@ -1998,6 +1998,8 @@ public actor BackupSyncRunner {
                         throw UploadError.internalFailure(.queueNotUpdated)
                     }
                 }
+                let earlier = BackupIssueRecord.decode(entry.lastError)
+                let sameWait = BackupItemOutcome.isWaitingForOriginal(earlier?.detail)
                 let outcome = try await editReplacement.replaceSuperseded(
                     of: entry.source,
                     with: primaryUID,
@@ -2007,7 +2009,8 @@ public actor BackupSyncRunner {
                     localEditTime: resolved.photoLibraryEditTime,
                     localCreationDate: resolved.descriptor.photoLibraryCreationDate,
                     externalIdentifierIsUnique: resolved.descriptor.externalIdentifierIsUnique,
-                    originalSHA1Hex: resolved.descriptor.originalSHA1Hex
+                    originalSHA1Hex: resolved.descriptor.originalSHA1Hex,
+                    originalWait: sameWait ? earlier?.waitingSince.map { now().timeIntervalSince($0) } ?? 0 : 0
                 )
                 SupportEventTrail.shared.record(
                     Self.supportEventKind(of: outcome), subject: entry.source.identifier)
@@ -2020,10 +2023,7 @@ public actor BackupSyncRunner {
                     try await preflight.markPending(resolved.candidate.snapshot)
                     // The key, not a sentence: a new language or new copy keeps the same count.
                     let detail = "backup.issue_waiting_original"
-                    let earlier = BackupIssueRecord.decode(entry.lastError)
-                    let waits =
-                        BackupItemOutcome.isWaitingForOriginal(earlier?.detail)
-                        ? (earlier?.automaticRetryAttempt ?? 0) + 1 : 0
+                    let waits = sameWait ? (earlier?.automaticRetryAttempt ?? 0) + 1 : 0
                     let eligibleAt = now().addingTimeInterval(
                         Self.waitingReplacementDelay(afterWaits: waits, first: min(180, longestRegularRetryWait)))
                     deferSource(

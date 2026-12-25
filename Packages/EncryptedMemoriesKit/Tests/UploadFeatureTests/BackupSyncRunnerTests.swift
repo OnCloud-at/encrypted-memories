@@ -7736,6 +7736,30 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(state(of: edited)?.isTerminalSuccess, true)
     }
 
+    func testAnUnreadableCompoundKeepsBothPhotosAfterAWeekOnlyWithAnActiveEdit() async throws {
+        let harness = try makeReplacementHarness()
+        let edited = await uploadThenEdit(harness)
+        checker.compoundProvider = nil
+        let runner = makeRunner(identityResolver: harness.pipeline, editReplacement: harness.replacement)
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+        XCTAssertEqual(state(of: edited), .discovered)
+
+        let uploads = harness.remote.uploads
+        harness.remote.uploads = nil
+        harness.remote.active = [testUID("IMG_1.HEIC")]
+        clock.advance(by: BackupItemOutcome.longWaitThreshold)
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+        XCTAssertEqual(state(of: edited), .discovered)
+        XCTAssertFalse(harness.journal.entry(for: edited.source).allSuperseded.isEmpty)
+
+        harness.remote.uploads = uploads
+        clock.advance(by: 6 * 3600)
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+        XCTAssertEqual(state(of: edited)?.isTerminalSuccess, true)
+        XCTAssertTrue(harness.journal.entry(for: edited.source).allSuperseded.isEmpty)
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty)
+    }
+
     func testAnEditWithoutItsOriginalKeepsTheEarlierUpload() async throws {
         let harness = try makeReplacementHarness()
         let edited = await uploadThenEdit(harness, keepsOriginal: false)

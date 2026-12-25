@@ -23,7 +23,7 @@ public protocol EditReplacementRemote: PhotoCarryOverRemote {
 public struct EditedPhotoReplacement: Sendable {
     public enum Outcome: Sendable, Equatable {
         case replaced(retiredAny: Bool)
-        /// At least one earlier main still protects an original resource that the new compound lacks.
+        /// An earlier main still protects an original resource or the backup cannot verify its related files yet.
         case waiting
         case kept
         /// Earlier mains would wait, but the photo that replaces them left the library, for example because the
@@ -97,7 +97,8 @@ public struct EditedPhotoReplacement: Sendable {
         localEditTime: Date? = nil,
         localCreationDate: Date? = nil,
         externalIdentifierIsUnique: Bool = false,
-        originalSHA1Hex: Set<String> = []
+        originalSHA1Hex: Set<String> = [],
+        originalWait: TimeInterval = 0
     ) async throws -> Outcome {
         var entry = journal.entry(for: source)
         guard !entry.allSuperseded.isEmpty else {
@@ -239,12 +240,22 @@ public struct EditedPhotoReplacement: Sendable {
                 }
             }
             // A related file that no row names can come from another device, for example from a merge of duplicates.
-            // The photo waits until both compounds are readable, and stays when the new photo lacks such a file.
+            // After a long wait for readable compounds, keep both photos only if the new one is still active.
             if isOwnUpload, !unnamed.isEmpty {
                 guard let newer = replacementCompound,
                     let earlier = try await readCompound(ofMainLink: target.nodeID)
                 else {
-                    waiting.insert(target.nodeID)
+                    guard originalWait >= BackupItemOutcome.longWaitThreshold else {
+                        waiting.insert(target.nodeID)
+                        continue
+                    }
+                    do {
+                        guard try await isInLibrary(replacement) else { return .waiting }
+                    } catch {
+                        try UploadError.rethrowIfCancelled(error)
+                        return .waiting
+                    }
+                    kept.insert(target.nodeID)
                     continue
                 }
                 // A waiting pass records the new edit. Only the earlier compound can prove the earlier edit.
@@ -337,9 +348,8 @@ public struct EditedPhotoReplacement: Sendable {
         try await remote.activeUIDs(among: [photo]).contains(photo)
     }
 
-    /// The compound of a main photo, or nil when the server state is incomplete or the read fails for good. The photo
-    /// then stays, so such a read never blocks the upload. A network or temporary service failure throws, so the
-    /// backup retries the whole replacement later, like a failed read of a proven photo.
+    /// An incomplete or permanently failed read keeps an unproven photo. An own upload with unnamed files
+    /// waits up to a week for a readable compound. Temporary failures retry the whole replacement.
     private func readCompound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
         do {
             return try await relations.libraryCompound(ofMainLink: linkID)
