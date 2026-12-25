@@ -96,7 +96,8 @@ struct SDKAlbumWriteBackendTests {
 
     @Test func aPhotoWithoutAResultFailsTheWholeAdd() async throws {
         let client = FakeSDKAlbumWriteClient()
-        await client.setResults([result(one)])
+        let other = PhotoUID(volumeID: "other", nodeID: two.nodeID)
+        await client.setResults([result(one), result(other)])
 
         do {
             try await backend(client).addPhotos([one, two], to: "album-1")

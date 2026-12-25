@@ -27,8 +27,8 @@ enum AlbumAttachItemOutcome: Sendable, Equatable {
     case failed(code: Int?, message: String)
 }
 
-struct AlbumAttachResult: Sendable {
-    var outcomes: [String: AlbumAttachItemOutcome] = [:]  // keyed by photo link id
+struct AlbumAttachResult<ID: Hashable & Sendable>: Sendable {
+    var outcomes: [ID: AlbumAttachItemOutcome] = [:]
 
     var attachedCount: Int { outcomes.values.filter { $0 == .attached }.count }
     var alreadyMemberCount: Int { outcomes.values.filter { $0 == .alreadyMember }.count }
@@ -40,11 +40,11 @@ struct AlbumAttachResult: Sendable {
         return nil
     }
 
-    func requireComplete(for items: [PhotoUID]) throws {
+    func requireComplete(for items: [PhotoUID]) throws where ID == PhotoUID {
         var succeeded = 0
         var failures: [AlbumWriteItemFailure] = []
         for item in items {
-            switch outcomes[item.nodeID] {
+            switch outcomes[item] {
             case .attached?, .alreadyMember?:
                 succeeded += 1
             case .failed(let code, let message)?:
@@ -238,14 +238,14 @@ actor ProtonAlbumWriteService {
     /// Adds existing photos to `albumID`, re-encrypting their link metadata to the album key.
     /// Returns per-photo outcomes; throws only for whole-request failures (auth/network/album
     /// material) - per-item failures are reported, never masked.
-    func attach(_ items: [AlbumAttachRequestItem], albumID: String) async throws -> AlbumAttachResult {
+    func attach(_ items: [AlbumAttachRequestItem], albumID: String) async throws -> AlbumAttachResult<String> {
         try await withAdmission { service in
             try await service.attachImpl(items, albumID: albumID)
         }
     }
 
-    private func attachImpl(_ items: [AlbumAttachRequestItem], albumID: String) async throws -> AlbumAttachResult {
-        var result = AlbumAttachResult()
+    private func attachImpl(_ items: [AlbumAttachRequestItem], albumID: String) async throws -> AlbumAttachResult<String> {
+        var result = AlbumAttachResult<String>()
         try Task.checkCancellation()
         guard !items.isEmpty else { return result }
         let material = try await resolveRootMaterial()

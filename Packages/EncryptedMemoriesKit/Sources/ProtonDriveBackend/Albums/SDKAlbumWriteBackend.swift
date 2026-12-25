@@ -155,22 +155,22 @@ struct SDKAlbumWriteBackend: AlbumWriteBackend {
 
     // MARK: - Results
 
-    /// Per-photo outcomes of an add, keyed by link identifier. A failure is never replaced by a later success
+    /// Per-photo outcomes of an add, keyed by volume and node. A failure is never replaced by a later success
     /// of the same photo, and a failed result for a photo that nobody requested (a Live Photo companion that
     /// the SDK added with the main photo) counts as a failure of the whole add.
     static func attachResult(
         requested: [PhotoUID], results: [SDKNodeResult]
-    ) -> (result: AlbumAttachResult, checked: [PhotoUID]) {
-        var result = AlbumAttachResult()
+    ) -> (result: AlbumAttachResult<PhotoUID>, checked: [PhotoUID]) {
+        var result = AlbumAttachResult<PhotoUID>()
         var checked = requested
-        let requestedIDs = Set(requested.map(\.nodeID))
+        let requestedIDs = Set(requested)
         for item in results {
             let outcome = outcome(of: item)
-            let linkID = item.uid.nodeID
-            if case .failed? = result.outcomes[linkID] { continue }
-            result.outcomes[linkID] = outcome
-            if case .failed = outcome, !requestedIDs.contains(linkID) {
-                checked.append(PhotoUID(volumeID: item.uid.volumeID, nodeID: linkID))
+            let uid = PhotoUID(volumeID: item.uid.volumeID, nodeID: item.uid.nodeID)
+            if case .failed? = result.outcomes[uid] { continue }
+            result.outcomes[uid] = outcome
+            if case .failed = outcome, !requestedIDs.contains(uid) {
+                checked.append(uid)
             }
         }
         return (result, checked)
