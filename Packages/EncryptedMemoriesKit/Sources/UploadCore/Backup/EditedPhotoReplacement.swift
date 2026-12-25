@@ -262,9 +262,16 @@ public struct EditedPhotoReplacement: Sendable {
         try Task.checkCancellation()
         try journal.clearRetireIntent(Set(active.map(\.nodeID)), for: source)
         // A cached membership can miss an album that another device added; the trash would lose it.
-        try await remote.carryOver(
-            from: trashable, to: replacement, ownVolumeID: volumeID, albums: CurrentAlbumCarryOver(base: albums))
         if !trashable.isEmpty {
+            let current = CurrentAlbumCarryOver(base: albums)
+            try await remote.carryOver(from: trashable, to: replacement, ownVolumeID: volumeID, albums: current)
+            // A new membership or a removal during the writes leaves this replacement for a later pass.
+            let memberships = try await current.ownAlbumIDsByPhoto(
+                containing: trashable + [replacement], ownVolumeID: volumeID)
+            let carried = Set(memberships[replacement] ?? [])
+            guard trashable.allSatisfy({ carried.isSuperset(of: memberships[$0] ?? []) }) else {
+                throw UploadError.internalFailure(.remoteInconsistent)
+            }
             // Another device can remove the new photo at any time. The earlier photo then stays.
             guard try await isInLibrary(replacement) else { return .replacementGone }
             // A crash after the trash loses the server's related listing. The intent keeps those links without

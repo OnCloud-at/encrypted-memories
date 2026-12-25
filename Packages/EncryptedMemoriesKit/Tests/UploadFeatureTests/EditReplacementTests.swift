@@ -64,6 +64,9 @@ final class FakeAlbumCarryOver: SeriesAlbumCarryOver, @unchecked Sendable {
     func addPhotos(_ uids: [PhotoUID], toOwnAlbum albumID: String) async throws {
         lock.withLock {
             added.append((uids, albumID))
+            for uid in uids {
+                memberships[uid, default: []].append(.init(volumeID: uid.volumeID, albumID: albumID))
+            }
             memberships.merge(addedDuringWrite) { $0 + $1 }
             addedDuringWrite = [:]
         }
@@ -94,7 +97,10 @@ final class CachedAlbumCarryOver: SeriesAlbumCarryOver, @unchecked Sendable {
 
     func addPhotos(_ uids: [PhotoUID], toOwnAlbum albumID: String) async throws {
         let trashCalls = remote.trashCalls.count
-        lock.withLock { added.append((uids, albumID, trashCalls)) }
+        lock.withLock {
+            added.append((uids, albumID, trashCalls))
+            for uid in uids { current[uid, default: []].append(.init(volumeID: uid.volumeID, albumID: albumID)) }
+        }
     }
 
     var addCalls: [(uids: [PhotoUID], albumID: String, trashCallsBefore: Int)] { lock.withLock { added } }
@@ -1450,11 +1456,17 @@ final class EditReplacementTests: XCTestCase {
         albums.memberships[old] = [SeriesAlbumReference(volumeID: "vol", albumID: "album-1")]
         albums.addedDuringWrite[old] = [SeriesAlbumReference(volumeID: "vol", albumID: "album-2")]
 
-        try await EditedPhotoReplacement(
-            remote: remote, albums: albums, relations: checker, identities: store, journal: journal
-        ).replaceSuperseded(of: asset, with: new, edited: true, holdsOriginal: true)
+        let replacement = EditedPhotoReplacement(
+            remote: remote, albums: albums, relations: checker, identities: store, journal: journal)
+        do {
+            try await replacement.replaceSuperseded(of: asset, with: new, edited: true, holdsOriginal: true)
+            XCTFail("a missing album must defer the replacement")
+        } catch UploadError.internalFailure(.remoteInconsistent) {}
+        XCTAssertTrue(remote.trashCalls.isEmpty)
+        XCTAssertEqual(journal.entry(for: asset).superseded, [old])
 
-        XCTAssertEqual(albums.addCalls.map(\.albumID), ["album-1", "album-2"])
+        try await replacement.replaceSuperseded(of: asset, with: new, edited: true, holdsOriginal: true)
+        XCTAssertEqual(Set(albums.memberships[new, default: []].map(\.albumID)), ["album-1", "album-2"])
         XCTAssertEqual(remote.trashCalls, [[old]])
     }
 
