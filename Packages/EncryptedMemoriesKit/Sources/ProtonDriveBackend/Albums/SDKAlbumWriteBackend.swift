@@ -36,7 +36,7 @@ enum SDKAlbumWriteError: Error, Equatable {
     case missingResult(PhotoUID)
 }
 
-/// `AlbumWriteBackend` over the album calls of SDK 0.37.0. The SDK runs the album cryptography.
+/// `AlbumWriteBackend` over the SDK album calls. The SDK runs the album cryptography.
 ///
 /// An album identifier is a bare node identifier of an album in the account's own Photos volume, so every
 /// call addresses `ownVolumeID()`. Shared albums stay read-only (`AlbumsRepository.rejectSharedAlbumTarget`).
