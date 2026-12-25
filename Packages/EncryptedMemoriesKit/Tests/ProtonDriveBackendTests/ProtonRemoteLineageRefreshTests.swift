@@ -61,13 +61,15 @@ extension DriveSessionStubSuite {
                 session: makeSession(), crypto: keys.crypto, photosClient: ScriptedPhotoDuplicatesClient(),
                 contentIndexStore: store, material: Self.material(rootKey: keys.root)
             ) { throw UploadError.backend("The test material is resolved") }
-            let attributes = #"{"Common":{"Digests":{"SHA1":"0123456789abcdef0123456789abcdef01234567"}}}"#
-            var main = try keys.activePhoto("main", attributes: attributes)
+            let digest = #""Common":{"Digests":{"SHA1":"0123456789abcdef0123456789abcdef01234567"}}"#
+            let mainAttributes =
+                #"{\#(digest),"iOS.photos":{"ICloudID":"photo-cloud-id","ModificationTime":"1970-01-01T00:01:00Z"}}"#
+            var main = try keys.activePhoto("main", attributes: mainAttributes)
             main["State"] = 2
             main["Name"] = try keys.crypto.encrypt(text: "photo.heic", to: keys.root)
             main["MIMEType"] = "image/heic"
             main["FileProperties"] = ["ActiveRevision": ["Photo": ["MainPhotoLinkID": NSNull()]]]
-            var video = try keys.activePhoto("video", attributes: attributes)
+            var video = try keys.activePhoto("video", attributes: "{\(digest)}")
             video["State"] = 2
             video["Name"] = try keys.crypto.encrypt(text: "video.mov", to: keys.root)
             video["MIMEType"] = "video/quicktime"
@@ -83,6 +85,8 @@ extension DriveSessionStubSuite {
             #expect(trashed.main.linkID == "main")
             #expect(trashed.related.map(\.linkID) == ["video"])
             #expect(trashed.tags == [9999])
+            #expect(trashed.externalIdentifier == "photo-cloud-id")
+            #expect(trashed.modificationDate == Date(timeIntervalSince1970: 60))
             #expect(try await service.compound(ofMainLink: "main") == nil)
 
             var ambiguous = main

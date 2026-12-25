@@ -41,12 +41,11 @@ struct BoundedConcurrencyTests {
     @Test(.timeLimit(.minutes(1))) func loadsAheadInOrderWithinTheLimit() async throws {
         for ending in ["none", "failure", "cancellation"] {
             let probe = ConcurrencyProbe()
-            let (thirdStarted, third) = AsyncStream.makeStream(of: Void.self)
+            let (firstWindowStarted, firstWindow) = AsyncStream.makeStream(of: Void.self)
             let run = Task {
                 try await BoundedConcurrency.forEachInOrder(Array(0..<8), limit: 3) { item in
-                    probe.enter()
-                    if item == 2 { third.finish() }
-                    if item == 0 { for await _ in thirdStarted {} }
+                    if probe.enter() == 3 { firstWindow.finish() }
+                    if item == 0 { for await _ in firstWindowStarted {} }
                     if item == 4, ending == "failure" { throw URLError(.badServerResponse) }
                     return item * 10
                 } consume: { item, value in
@@ -58,9 +57,15 @@ struct BoundedConcurrencyTests {
             let result = await run.result
             #expect(probe.maximum == 3)
             switch ending {
-            case "failure": #expect(throws: URLError.self) { try result.get() }
-            case "cancellation": #expect(throws: CancellationError.self) { try result.get() }
-            default: #expect(throws: Never.self) { try result.get() }
+            case "failure":
+                #expect(throws: URLError.self) { try result.get() }
+                #expect(probe.entered == 7)
+            case "cancellation":
+                #expect(throws: CancellationError.self) { try result.get() }
+                #expect(probe.entered == 6)
+            default:
+                #expect(throws: Never.self) { try result.get() }
+                #expect(probe.entered == 8)
             }
             #expect(probe.recorded == Array(0..<(ending == "none" ? 8 : 4)).map { $0 * 10 })
         }
@@ -95,11 +100,13 @@ private final class ConcurrencyProbe: @unchecked Sendable {
     var entered: Int { lock.withLock { _entered } }
     var recorded: [Int] { lock.withLock { _recorded } }
 
-    func enter() {
+    @discardableResult
+    func enter() -> Int {
         lock.withLock {
             _active += 1
             _entered += 1
             _maximum = max(_maximum, _active)
+            return _entered
         }
     }
 

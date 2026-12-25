@@ -1809,17 +1809,32 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let other = server.seedLink(digest: digest("b"), captureTime: date(1))
         indexServer()
         let groups = try await finder.duplicateGroups().groups
-        let all = await finder.rankedMembers(of: groups)
-        XCTAssertEqual(all, [hash("a"): [shared, album], hash("b"): [other, lost]])
+        let pages = PageCollector()
+        await finder.rankMembers(of: groups) { await pages.add($0) }
+        let all = await pages.pages
+        let page = try XCTUnwrap(all.first)
+        XCTAssertEqual(
+            page.members, [hash("a"): [shared, album], hash("b"): [lost, other]],
+            "link IDs decide when the server has no capture date")
+        XCTAssertEqual(
+            page.fingerprints.mapValues { Set($0.keys) }, [hash("a"): [shared, album], hash("b"): [other, lost]])
         XCTAssertEqual(server.readCounts.nodeCalls, 1, "one read for all groups of a page")
         server.loseNode(lost)
 
         let ranked = await finder.rankedMembers(of: groups)
 
         XCTAssertEqual(ranked, [hash("a"): [shared, album]], "a trash would end the sharing, so it stays")
+        XCTAssertEqual(server.readCounts.nodeCalls, 4, "one failed page read, then one read per group")
         let fallback = finder.fallbackMembers(
             of: groups, dates: await finder.captureDates(of: groups.flatMap(\.members)))
         XCTAssertEqual(fallback[hash("b")], [other, lost], "the group of the missing node keeps the earliest photo")
+
+        server.isOffline = true
+        let offline = PageCollector()
+        await finder.rankMembers(of: groups) { await offline.add($0) }
+        let offlinePages = await offline.pages
+        XCTAssertEqual(offlinePages.map(\.connectionLost), [true])
+        XCTAssertEqual(server.readCounts.nodeCalls, 5, "a lost connection does not start individual reads")
     }
 
     @MainActor
