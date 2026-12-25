@@ -1450,7 +1450,9 @@ final class MobileLibraryModel {
             BackgroundWorkUnit(
                 .timeline,
                 state: { [weak self] in
-                    self?.libraryWorkState($0, .timelineOrderPass, LibraryBackgroundWorkTuning.orderPass) ?? .idle
+                    self?.libraryWorkState(
+                        $0, .timelineOrderPass, LibraryBackgroundWorkTuning.orderPass,
+                        isOwed: self?.backend?.hasUnfinishedLibraryOrder == true) ?? .idle
                 },
                 run: { [weak self] _ in
                     await self?.backend?.libraryCompletionEnded()
@@ -1485,11 +1487,14 @@ final class MobileLibraryModel {
             BackgroundWorkUnit(
                 .places,
                 state: { [weak self] in
-                    guard let self, MapAndPlacesPolicy.isEnabled(), !items.isEmpty, !locationCrawl.isComplete else {
+                    guard let self, !applicationIsActive, MapAndPlacesPolicy.isEnabled(), !items.isEmpty,
+                        !locationCrawl.isComplete
+                    else {
                         return .idle
                     }
                     return libraryWorkState(
-                        $0, .locationCrawl, LibraryBackgroundWorkTuning.metadataRequest, isOwed: true)
+                        $0, .locationCrawl, LibraryBackgroundWorkTuning.metadataRequest, isOwed: locationCrawl.isStarted
+                    )
                 },
                 run: { [weak self] _ in await self?.crawlPlacesInWindow() ?? .finished }),
         ]
@@ -1498,6 +1503,7 @@ final class MobileLibraryModel {
 
     /// Reads the places while the window is open. The foreground starts this crawl only for the Map.
     private func crawlPlacesInWindow() async -> BackgroundWorkUnit.End {
+        guard !applicationIsActive else { return .finished }
         if !locationCrawl.isStarted { placesCrawlBelongsToWindow = true }
         placesWindowIsOpen = true
         startLocationCrawlIfNeeded()
@@ -1508,7 +1514,7 @@ final class MobileLibraryModel {
 
     /// The state of library work that needs a long window, a network and a free lane.
     private func libraryWorkState(
-        _ kind: BackgroundWindowKind, _ work: LibraryLaneWork, _ request: LibraryWorkRequest, isOwed: Bool = false
+        _ kind: BackgroundWindowKind, _ work: LibraryLaneWork, _ request: LibraryWorkRequest, isOwed: Bool
     ) -> BackgroundWorkUnit.State {
         guard kind != .libraryRefresh else { return .idle }
         let snapshot = LibraryRuntimeState.shared.snapshot()
@@ -1519,11 +1525,9 @@ final class MobileLibraryModel {
     /// Smart Search keeps its execution time in the foreground. In the background, the short grace lets the running index
     /// step end; then only a background window continues the index.
     func setSmartSearchForeground(_ isForeground: Bool) {
-        guard !isForeground else {
-            smartSearchSession.setForeground(true)
-            return smartSearchGrace.end()
-        }
-        smartSearchGrace.hold { [smartSearchSession] in await smartSearchSession.setForeground(false)?.value }
+        let change = smartSearchSession.setForeground(isForeground)
+        guard !isForeground else { return smartSearchGrace.end() }
+        smartSearchGrace.hold { await change?.value }
     }
 
     private func configureSourceAnalysis(client: ProtonClientFacade, feed: UIKitThumbnailFeed) {

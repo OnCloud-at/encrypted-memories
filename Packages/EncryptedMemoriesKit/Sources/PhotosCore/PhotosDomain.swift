@@ -239,6 +239,8 @@ public protocol PhotosRepository: Sendable {
     /// Returns when the work that completes the loaded library in the background ended: the order pass and the file
     /// names. A cancelled caller returns at once.
     func libraryCompletionEnded() async
+    /// An order pass runs or waits.
+    var hasUnfinishedLibraryOrder: Bool { get }
     func loadTimeline() async throws -> [TimelineSection]
     /// Loads one authoritative inventory and its paired server revision as a single result. Repositories that
     /// cannot expose a revision may use the default nil token; cache validation will then fail closed.
@@ -263,6 +265,7 @@ public protocol PhotosRepository: Sendable {
 public extension PhotosRepository {
     func personAwaitsLibrary() async {}
     func libraryCompletionEnded() async {}
+    var hasUnfinishedLibraryOrder: Bool { false }
 
     func loadTimelineSnapshot(
         onProvisional: @escaping @Sendable (ProvisionalTimelineSnapshot) async -> Void

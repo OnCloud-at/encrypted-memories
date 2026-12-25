@@ -372,7 +372,7 @@ public actor ThumbnailFeedCore {
     /// stay generation-fenced and non-blocking, while retry/sign-out can establish a hard ownership boundary.
     private var retiredWorkerTasks: [Task<Void, Never>] = []
     /// Explicit user interaction (scroll/pinch/drag), separate from viewport warm requests. Stored
-    /// outside actor isolation so shared workload governors can make a synchronous scheduling decision.
+    /// outside actor isolation so the shared resource policy can decide without an actor hop.
     private nonisolated let interactionState = InteractionStateBox()
     /// Feed-wide admission for decrypt + image decode. The actual blocking Foundation/CryptoKit/ImageIO work
     /// runs on `decodeExecutor`, never on Swift's cooperative executor.
@@ -1086,7 +1086,11 @@ public actor ThumbnailFeedCore {
         while prefetchEnabled, ownerLeaseIsCurrent(),
             workersRunning || hasUnfinishedBatches || timedOutLoaders > 0
         {
-            try await Task.sleep(for: .milliseconds(250))
+            if let workerTask {
+                try await workerTask.valueUntilCancelled()
+            } else {
+                try await Task.sleep(for: .milliseconds(250))
+            }
         }
         try Task.checkCancellation()
     }

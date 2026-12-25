@@ -24,7 +24,7 @@ struct BackgroundWorkSchedulerTests {
             log: @escaping @MainActor (BackgroundWorkRank) -> Void = { _ in }
         ) -> BackgroundWorkUnit {
             BackgroundWorkUnit(
-                rank, requests: { requests }, state: { [self] _ in state },
+                rank, needsLibrary: false, requests: { requests }, state: { [self] _ in state },
                 run: { [self] _ in
                     runs += 1
                     log(rank)
@@ -68,16 +68,19 @@ struct BackgroundWorkSchedulerTests {
         fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("scheduler-\(UUID().uuidString).json"),
         isPurgePending: { false })
 
-    private func makeScheduler(expiryDeadline: @escaping @Sendable () async -> Void = {}) -> BackgroundWorkScheduler {
+    private func makeScheduler(
+        log: BackgroundWorkLog = BackgroundWorkLog { _, _ in },
+        expiryDeadline: @escaping @Sendable () async -> Void = {}
+    ) -> BackgroundWorkScheduler {
         BackgroundWorkScheduler(
             runtimeState: runtime, readiness: BackgroundAccountReadiness(), launch: launch, ledger: ledger,
-            log: BackgroundWorkLog { _, _ in }, expiryDeadline: expiryDeadline)
+            log: log, expiryDeadline: expiryDeadline)
     }
 
-    /// Opens a window and returns when the OS hears its end.
+    /// Opens a window. `end` returns what the OS hears at its end, or nil when the time limit of the test cancels it.
     private func open(
         _ kind: BackgroundWindowKind, of scheduler: BackgroundWorkScheduler
-    ) -> (expire: @Sendable () -> Void, end: Task<Bool?, Never>) {
+    ) -> (expire: @Sendable () -> Void, end: @MainActor () async -> Bool?) {
         let (ends, end) = AsyncStream<Bool>.makeStream()
         let expire = scheduler.open(kind) {
             end.yield($0)
@@ -85,7 +88,7 @@ struct BackgroundWorkSchedulerTests {
         }
         return (
             expire,
-            Task {
+            {
                 for await success in ends { return success }
                 return nil
             }
@@ -134,12 +137,14 @@ struct BackgroundWorkSchedulerTests {
         index.holds = false
         runtime.update { $0.isLowPowerMode = false }
 
+        await backup.waitForRun()
+        index.release()
         #expect(await window.value == .ran)
         #expect(order == [.searchIndex, .backup, .searchIndex])
         #expect(index.stops == 1)
     }
 
-    @Test func workWhoseOwnStateClosesGivesTheWindowBackAndTheBackupKeepsItsPass() async {
+    @Test func workWhoseOwnStateClosesGivesTheWindowBackAndTheBackupKeepsItsPass() async throws {
         let scheduler = makeScheduler()
         let backup = Work(.backup)
         let thumbnails = Work(.thumbnails)
@@ -148,6 +153,8 @@ struct BackgroundWorkSchedulerTests {
         scheduler.accountStarted([backup.unit(), thumbnails.unit()])
         let window = Task { await scheduler.run(.smartSearch) }
         await backup.waitForRun()
+        // Only this run holds. A backup that starts again ends by itself, and the window can end.
+        backup.holds = false
         var changes = runtime.updates().makeAsyncIterator()
         _ = await changes.next()
         backup.state = .blocked
@@ -162,9 +169,10 @@ struct BackgroundWorkSchedulerTests {
         await thumbnails.waitForRun()
         thumbnails.state = .blocked
         runtime.update { $0.thermalLevel = .critical }
-        #expect(await window.value == .deferred)
+        // Work that does not stop fails the test at its time limit.
+        #expect(try await window.valueUntilCancelled() == .deferred)
         #expect(thumbnails.stops == 1)
-        #expect(backup.stops == 0, "a pass outlasts a short network change")
+        #expect(backup.runs == 1, "a pass outlasts a short network change")
     }
 
     @Test func anExpiredWindowTellsTheSystemAlthoughItsWorkDoesNotStop() async {
@@ -174,38 +182,44 @@ struct BackgroundWorkSchedulerTests {
         let backup = Work(.backup)
         backup.holds = true
         backup.ignoresCancellation = true
-        let index = Work(.searchIndex)
-        scheduler.accountStarted([backup.unit(), index.unit()])
+        scheduler.accountStarted([backup.unit()])
         let window = open(.photoBackup, of: scheduler)
         await backup.waitForRun()
 
         window.expire()
 
-        #expect(await window.end.value == false)
+        #expect(await window.end() == false)
         #expect(ledger.displayRecords().map(\.outcome) == [.expired])
         #expect(system.pending.keys.contains(.photoBackup), "the next window was requested at the start of this one")
         backup.release()
-        #expect(index.runs == 0, "nothing new starts in an expired window")
     }
 
-    @Test func aSecondLongWindowJoinsTheRunningWorkAndTakesItOverWhenTheFirstExpires() async {
-        let scheduler = makeScheduler()
+    @Test func twoLongWindowsShareOneRunThatStopsWithTheLastOfThem() async {
+        let (accountWaits, accountWait) = AsyncStream<Void>.makeStream()
+        let (never, neverEnds) = AsyncStream<Void>.makeStream()
+        defer { neverEnds.finish() }
+        let scheduler = makeScheduler(
+            log: BackgroundWorkLog { if $1.hasPrefix("window.account") { accountWait.yield() } },
+            // The end of a window waits for its work here, not for the limit.
+            expiryDeadline: { for await _ in never {} })
+        var windowsWithAccount = accountWaits.makeAsyncIterator()
         let backup = Work(.backup)
         backup.holds = true
         scheduler.accountStarted([backup.unit()])
         let first = open(.photoBackup, of: scheduler)
         await backup.waitForRun()
+        await windowsWithAccount.next()
         let second = open(.smartSearch, of: scheduler)
-        while scheduler.joinedRunsForTesting == 0 { await Task.yield() }
-        #expect(backup.runs == 1, "one backup runs for both windows")
+        await windowsWithAccount.next()
 
         first.expire()
+        #expect(await first.end() == false)
+        #expect(backup.stops == 0, "the second window keeps the backup")
 
-        #expect(await first.end.value == false)
-        await backup.waitForRun()
-        #expect(backup.runs == 2, "the second window continues the backup")
-        backup.release()
-        #expect(await second.end.value == true)
+        second.expire()
+        #expect(await second.end() == false)
+        #expect(backup.stops == 1)
+        #expect(backup.runs == 1, "one backup ran for both windows")
     }
 
     @Test func aWindowRequestsItsNextOneAndNeverMovesTheOthers() async {
@@ -219,7 +233,7 @@ struct BackgroundWorkSchedulerTests {
             backup.unit(requests: [.photoBackup: .distantPast, .smartSearch: later, .libraryRefresh: later])
         ])
 
-        #expect(await open(.libraryRefresh, of: scheduler).end.value == true)
+        #expect(await open(.libraryRefresh, of: scheduler).end() == true)
 
         #expect(system.pending[.photoBackup] == later, "the short window leaves the long one alone")
         #expect(Set(system.pending.keys) == [.photoBackup, .smartSearch, .libraryRefresh])
@@ -231,7 +245,7 @@ struct BackgroundWorkSchedulerTests {
         scheduler.requestWindows()
         let late = open(.photoBackup, of: scheduler)
         late.expire()
-        #expect(await late.end.value == false)
+        #expect(await late.end() == false)
         #expect(system.submissions.count == submissions, "a closed account requests nothing")
     }
 

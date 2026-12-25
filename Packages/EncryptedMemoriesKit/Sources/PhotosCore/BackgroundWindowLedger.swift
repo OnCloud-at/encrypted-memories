@@ -4,7 +4,7 @@ import Foundation
 public enum BackgroundWindowKind: String, Codable, Sendable, CaseIterable, Comparable, BackgroundLogName {
     case photoBackup
     case smartSearch
-    /// The short app refresh task that only scans the photo library for the backup.
+    /// The short app refresh task: it scans the photo library for the backup and gives the widget its new day.
     case libraryRefresh
     /// The continued processing task carries a running photo backup (#1108).
     case continuedBackup

@@ -3658,6 +3658,15 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await controller.shutdown()
         }
 
+        func testAShortWindowWhoseScanFailedIsNoRun() async throws {
+            let fixture = try makeRefreshFixture(prefix: "refresh-window-failed-scan")
+            defer { fixture.cleanup() }
+            fixture.controller.replaceScanForTesting { throw CocoaError(.fileReadUnknown) }
+            let outcome = await runRefreshWindow(fixture.controller)
+            XCTAssertEqual(outcome, .deferred)
+            await fixture.controller.shutdown()
+        }
+
         func testTheEndOfAWindowStopsThePassItCarries() async throws {
             let fixture = try makeRefreshFixture(prefix: "window-end-stops-pass")
             defer { fixture.cleanup() }
@@ -3676,9 +3685,10 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
 
                 window.cancel()
 
-                _ = await window.value
                 let stopped = await waitUntil { !controller.isSyncing }
                 XCTAssertTrue(stopped, "\(kind)")
+                if !stopped { controller.stopSync() }
+                _ = await window.value
             }
             await controller.shutdown()
         }

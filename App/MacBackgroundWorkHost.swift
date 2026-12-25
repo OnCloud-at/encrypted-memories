@@ -1,40 +1,44 @@
 import AppKit
 import PhotosCore
 
-/// Opens a background window for the shared scheduler while the app runs, also without a window or behind another app.
+/// Opens background windows for the shared scheduler while the app runs, also without a window or behind another app.
 /// macOS chooses the moment by energy, heat and CPU load.
 @MainActor
 final class MacBackgroundWorkHost {
-    private var activity: NSBackgroundActivityScheduler?
+    /// Two activities, as iOS has two long windows: a first index can take hours, and the backup must not wait for it.
+    private static let kinds: [(kind: BackgroundWindowKind, identifier: String, quality: QualityOfService)] = [
+        (.photoBackup, "at.oncloud.encryptedmemories.photo-backup", .utility),
+        (.smartSearch, "at.oncloud.encryptedmemories.smart-search.processing", .background),
+    ]
+    private var activities: [NSBackgroundActivityScheduler] = []
 
     func start(_ units: [BackgroundWorkUnit]) {
         stop()
         BackgroundWorkScheduler.shared.accountStarted(units)
-        let activity = NSBackgroundActivityScheduler(identifier: "at.oncloud.encryptedmemories.photo-backup")
-        activity.interval = BackgroundWorkScheduler.nextWindowDelay
-        activity.tolerance = 5 * 60
-        activity.repeats = true
-        activity.qualityOfService = .utility
-        activity.schedule { completion in
-            Task { @MainActor [weak self] in
-                guard self?.activity?.shouldDefer == false else {
-                    completion(.deferred)
-                    return
+        activities = Self.kinds.map { kind, identifier, quality in
+            let activity = NSBackgroundActivityScheduler(identifier: identifier)
+            activity.interval = BackgroundWorkScheduler.nextWindowDelay
+            activity.tolerance = 5 * 60
+            activity.repeats = true
+            activity.qualityOfService = quality
+            activity.schedule { completion in
+                Task { @MainActor [weak self] in
+                    let current = self?.activities.first { $0.identifier == identifier }
+                    guard current?.shouldDefer == false else { return completion(.deferred) }
+                    let assertion = ProcessInfo.processInfo.beginActivity(
+                        options: .background, reason: "Backing up and preparing the photo library")
+                    await BackgroundWorkScheduler.shared.run(kind)
+                    ProcessInfo.processInfo.endActivity(assertion)
+                    completion(.finished)
                 }
-                let assertion = ProcessInfo.processInfo.beginActivity(
-                    options: .background, reason: "Backing up and preparing the photo library")
-                // A Mac window permits every kind of work, like the window that the charger opens on iOS.
-                await BackgroundWorkScheduler.shared.run(.smartSearch)
-                ProcessInfo.processInfo.endActivity(assertion)
-                completion(.finished)
             }
+            return activity
         }
-        self.activity = activity
     }
 
     func stop() {
-        activity?.invalidate()
-        activity = nil
+        activities.forEach { $0.invalidate() }
+        activities = []
         BackgroundWorkScheduler.shared.stop()
     }
 }

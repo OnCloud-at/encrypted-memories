@@ -35,9 +35,14 @@ extension PhotoLibraryBackupController {
                 } onCancel: {
                     Task { @MainActor in attempt.expire() }
                 }
+                if kind == .libraryRefresh {
+                    switch attempt.scanEnd {
+                    case .scanned, .yielded, .notNeeded: return .finished
+                    case .stopped, .failed, .couldNotStart, nil: return .deferred
+                    }
+                }
                 // Without a pass, for example while the service asks for a pause, the queued photos still wait.
-                let hadNoPass = kind != .libraryRefresh && attempt.lastRunID == nil
-                return hadNoPass && status.hasOutstandingWork ? .deferred : .finished
+                return attempt.lastRunID == nil && status.hasOutstandingWork ? .deferred : .finished
             })
     }
 }

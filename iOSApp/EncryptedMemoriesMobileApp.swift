@@ -30,9 +30,6 @@ struct EncryptedMemoriesMobileApp: App {
         if let domain = Bundle.main.bundleIdentifier {
             BackupLocalDataPurge.prepareRequestedResetForLaunch(persistentDomainName: domain)
         }
-        if BackupLocalDataPurge.isPurgePending() {
-            BackgroundWorkScheduler.shared.stop()
-        }
         let metal3Supported = MobileMetal3Runtime.isSupported()
         self.metal3Supported = metal3Supported
         MobileBuildProvenanceLog.noteCurrentBuild()
@@ -47,6 +44,8 @@ struct EncryptedMemoriesMobileApp: App {
         BackgroundLaunchAccountStart.shared.install { MobileAccountRuntime.shared.start() }
         _ = PhotoBackupBackgroundCoordinator.shared
         BackgroundWorkHost.shared.register()
+        // A pending local reset revokes the requests of the last launch; the host above cancels them.
+        if BackupLocalDataPurge.isPurgePending() { BackgroundWorkScheduler.shared.stop() }
     }
 
     var body: some Scene {

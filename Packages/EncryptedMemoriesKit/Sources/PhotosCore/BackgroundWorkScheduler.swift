@@ -98,6 +98,14 @@ public final class BackgroundWorkScheduler {
         let isShort: Bool
     }
 
+    /// The running work of one unit. It stops when its last window leaves.
+    private final class SharedRun {
+        let work: Task<BackgroundWorkUnit.End, Never>
+        var windows = 0
+
+        init(_ work: Task<BackgroundWorkUnit.End, Never>) { self.work = work }
+    }
+
     /// The OS scheduler; nil on macOS.
     public weak var requester: (any BackgroundWindowRequesting)?
 
@@ -110,12 +118,8 @@ public final class BackgroundWorkScheduler {
     private let accountReference = WeakAsyncReference<Account>()
     private var account: Account?
     private var windows: [UUID: Task<Void, Never>] = [:]
-    private var running: [RunKey: Task<BackgroundWorkUnit.End, Never>] = [:]
+    private var running: [RunKey: SharedRun] = [:]
     private var isStopped = false
-    #if DEBUG
-        /// How often a window joined the running work of another window.
-        private(set) var joinedRunsForTesting = 0
-    #endif
 
     public init(
         runtimeState: LibraryRuntimeState = .shared, readiness: BackgroundAccountReadiness = .shared,
@@ -154,6 +158,9 @@ public final class BackgroundWorkScheduler {
         account = nil
         accountReference.value = nil
         for window in windows.values { window.cancel() }
+        // The next account never joins the work of this one.
+        for run in running.values { run.work.cancel() }
+        running = [:]
         for kind in Self.requestedKinds { requester?.cancel(kind) }
     }
 
@@ -238,7 +245,7 @@ public final class BackgroundWorkScheduler {
         var libraryIsLoaded = false
         var didWork = false
         var isOwed = false
-        while !Task.isCancelled, let index = open.firstIndex(where: { $0.isReady(in: kind) }) {
+        while !isStopped, !Task.isCancelled, let index = open.firstIndex(where: { $0.isReady(in: kind) }) {
             if open[index].needsLibrary, !libraryIsLoaded {
                 try? await Task { await account.libraryLoaded() }.valueUntilCancelled()
                 libraryIsLoaded = true
@@ -262,32 +269,30 @@ public final class BackgroundWorkScheduler {
         _ unit: BackgroundWorkUnit, in kind: BackgroundWindowKind, yieldingTo higher: ArraySlice<BackgroundWorkUnit>
     ) async -> BackgroundWorkUnit.End? {
         let key = RunKey(rank: unit.rank, isShort: kind == .libraryRefresh)
-        let shared = running[key]
         let start = ContinuousClock.now
-        let work = Task {
-            guard let shared else { return await unit.run(kind) }
-            return await (try? shared.valueUntilCancelled()) ?? .deferred
-        }
-        if shared == nil { running[key] = work }
-        #if DEBUG
-            if shared != nil { joinedRunsForTesting += 1 }
-        #endif
+        let shared = running[key] ?? SharedRun(Task { await unit.run(kind) })
+        running[key] = shared
+        shared.windows += 1
+        let wait = Task { try await shared.work.valueUntilCancelled() }
         // The backup decides itself when to give up: a pass outlasts a short network change.
         let watch = Task { [runtimeState] in
             for await _ in runtimeState.updates()
             where higher.contains(where: { $0.isReady(in: kind) }) || (unit.rank != .backup && !unit.isReady(in: kind))
             {
-                work.cancel()
+                wait.cancel()
             }
         }
-        let end = await withTaskCancellationHandler {
-            await work.value
-        } onCancel: {
-            work.cancel()
-        }
+        let end = try? await wait.valueUntilCancelled()
         watch.cancel()
-        if shared == nil { running[key] = nil }
-        let wasStopped = work.isCancelled || shared?.isCancelled == true
+        wait.cancel()
+        shared.windows -= 1
+        if shared.windows == 0 {
+            if end == nil { shared.work.cancel() }
+            // Other work starts only after this work stopped.
+            _ = await shared.work.value
+            if shared.windows == 0, running[key] === shared { running[key] = nil }
+        }
+        let wasStopped = end == nil || shared.work.isCancelled
         log.notice(
             BackgroundWorkLog.category(for: kind), "window.unit",
             [

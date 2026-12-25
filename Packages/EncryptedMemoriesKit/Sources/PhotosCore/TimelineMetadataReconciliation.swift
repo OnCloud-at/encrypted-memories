@@ -51,6 +51,9 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
 
     var heldSnapshotCount: Int { lock.withLock { heldSnapshots } }
 
+    /// A pass runs or waits for its turn.
+    public var isUnfinished: Bool { lock.withLock { task != nil } }
+
     /// Repeated offers for the active inventory do not repeat its metadata requests.
     public func schedule(
         _ inventory: Inventory, operation: @escaping @Sendable (Pass) async -> Void
