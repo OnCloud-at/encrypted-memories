@@ -3421,6 +3421,42 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
     }
 
+    /// The reads name only links. While the own volume is another one or unknown, a merge starts nothing and a record of
+    /// an earlier version stays as it is. It still recovers in its own volume.
+    func testAMergeActsOnlyInTheOwnVolumeAndAnEarlierRecordRecoversThere() async throws {
+        let kept = server.seedLink(digest: digest("still"))
+        let source = server.seedLink(digest: digest("still"))
+        indexServer()
+        let group = try await onlyGroup()
+        let hash = hash("still")
+        let record = """
+            [{"kept":"\(kept.nodeID)","trashedAt":\(server.serverTime),"successors":[],"hashKeyEpoch":"\(epoch)",\
+            "contentHash":"\(hash)","volumeID":"vol","members":[{"link":"\(source.nodeID)","moves":[\
+            {"contentHash":"\(hash)","to":"\(kept.nodeID)","from":"\(source.nodeID)"}]}]}]
+            """
+        let elsewhere = finder(remote: OwnVolumeRemote(base: server, volumeID: "other"))
+        let outcome = try await elsewhere.merge(group, keeping: kept)
+        XCTAssertEqual(outcome, .skipped(.groupChanged))
+        XCTAssertEqual(state(of: source), .active)
+
+        let file = directory.appendingPathComponent(ExactDuplicateMergeJournalFileStore.fileName)
+        try Data(record.utf8).write(to: file)
+        for link in [kept, source] { server.personTrash(link) }
+        for finder in [elsewhere, finder(remote: OwnVolumeRemote(base: server, volumeID: nil))] {
+            let canEmpty = await finder.confirmNoPendingMerges()
+            XCTAssertFalse(canEmpty)
+            XCTAssertEqual([kept, source].map(state(of:)), [.trashed, .trashed])
+            XCTAssertEqual(try Data(contentsOf: file), Data(record.utf8))
+            XCTAssertNil(mergeJournal.pendingMerges()?.first?.recoveryRequirements)
+        }
+
+        let recovered = await finder.confirmNoPendingMerges()
+
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(state(of: source), .active)
+        XCTAssertEqual(mergeJournal.pendingMerges(), [])
+    }
+
     func testPartialRecoveryDoesNotPoolTagsAndAlbumsAcrossDifferentMains() async {
         let kept = server.seedLink(digest: digest("still"))
         let tagged = server.seedLink(digest: digest("still"))
@@ -7327,6 +7363,42 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(mergeJournal.pendingMerges(), [])
     }
 
+    /// Keep This Copy gives up the hidden field of one identical copy. Another copy has another orientation, which the
+    /// list never names: it stays, and the others merge. No device then trashes a copy of the remaining pair.
+    @MainActor
+    func testKeepThisCopyLeavesAnIdenticalCopyWithAnotherOrientation() async throws {
+        let place = StoredDetail(section: "Location", field: "Accuracy", value: Data("[5]".utf8))
+        let turned = StoredDetail(section: "Camera", field: "Orientation", value: Data("[1]".utf8))
+        let copies = (0..<3).map { _ in server.seedLink(digest: digest("a")) }
+        for (copy, details) in zip(copies, [[turned], [place], [orientation]] as [Set<StoredDetail>]) {
+            server.setFingerprint(described, of: copy)
+            server.setStoredDetails(details, of: copy)
+        }
+        indexServer()
+        let model = ExactDuplicatesModel(finder: finder)
+        await model.load()
+        let choice = try XCTUnwrap(model.groups.first.flatMap(ExactDuplicatesModel.keepToConfirm))
+        XCTAssertEqual(choice.keep, copies[0])
+
+        await model.merge(confirming: choice)
+
+        XCTAssertEqual(copies.map(state(of:)), [.active, .trashed, .active])
+        XCTAssertEqual(model.notice, .keptDuplicates(count: 1, reason: .differentDetails))
+        XCTAssertEqual(mergeJournal.pendingMerges(), [])
+        indexServer()
+        await model.load()
+        await model.merge(confirming: try XCTUnwrap(model.groups.first.flatMap(ExactDuplicatesModel.keepToConfirm)))
+        XCTAssertEqual(model.notice, .keptDuplicates(count: 1, reason: .differentDetails))
+        // Another device keeps the other copy.
+        await model.load()
+        let pair = try XCTUnwrap(model.groups.first)
+        model.keep(copies[2], inGroup: pair.id)
+        await model.merge(groupID: pair.id)
+        XCTAssertEqual(model.notice, .keptDuplicates(count: 1, reason: .differentDetails))
+        XCTAssertEqual(copies.map(state(of:)), [.active, .trashed, .active])
+        XCTAssertEqual(violations, [])
+    }
+
     func testAPreselectedPhotoThatNoLongerRanksFirstIsSkippedAndAChosenOneIsKept() async throws {
         let first = server.seedLink(digest: digest("a"))
         let second = server.seedLink(digest: digest("a"))
@@ -7488,6 +7560,17 @@ private struct AfterTrashRemote: EditScenarioDuplicateRemote {
     func trashDuplicates(_ uids: [PhotoUID]) async throws {
         try await base.trashDuplicates(uids)
         action()
+    }
+}
+
+/// Names `volumeID` as the own volume, or fails that read without one.
+private struct OwnVolumeRemote: EditScenarioDuplicateRemote {
+    let base: EditScenarioServer
+    let volumeID: String?
+
+    func ownPhotosVolumeID() async throws -> String {
+        guard let volumeID else { throw UploadError.permissionDenied("fixture") }
+        return volumeID
     }
 }
 

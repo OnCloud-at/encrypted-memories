@@ -169,9 +169,13 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
         XCTAssertEqual(first?.groups.map(\.members), [new], "the older run does not fit the limit")
         let second = await finder.possibleDuplicates(excluding: [], policy: moments)
         XCTAssertEqual(second?.groups.map(\.members), [new, old], "the next check reads the rest")
-        let short = PossibleDuplicatePolicy(rule: .sameMoment, includesVideos: true, readLimit: 3, listLimit: 1)
-        let limited = await finder.possibleDuplicates(excluding: [], policy: short)
-        XCTAssertEqual(limited?.groups.map(\.members), [new], "a full list ends the check before the older part")
+        // The older run is in the next part, or in the same one.
+        for readLimit in [3, 4] {
+            let short = PossibleDuplicatePolicy(
+                rule: .sameMoment, includesVideos: true, readLimit: readLimit, listLimit: 1)
+            let limited = await finder.possibleDuplicates(excluding: [], policy: short)
+            XCTAssertEqual(limited?.groups.map(\.members), [new], "a full list takes no older run")
+        }
         XCTAssertEqual(nodeReads, 4)
 
         publishIndex(eventID: "event-2")

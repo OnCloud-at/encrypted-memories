@@ -91,8 +91,8 @@ public struct ExactDuplicateMergeIntent: Sendable, Equatable, Codable {
         }
     }
 
-    /// One intent for each group: the kept photo and the content of the group.
-    var key: String { kept + "|" + contentHash }
+    /// One intent for each group: the volume, the kept photo, and the content of the group.
+    var key: String { [volumeID, kept, contentHash].joined(separator: "|") }
 
     var relatedMovesByDestination: [String: [UploadRemoteLinkMove]] {
         Dictionary(grouping: members.flatMap(\.moves).filter { $0.to != kept }, by: \.to)

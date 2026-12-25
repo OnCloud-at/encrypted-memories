@@ -1515,22 +1515,15 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertNotNil(model.notice)
     }
 
-    func testTransportCancellationOfAWholeBatchLeavesALibraryWarning() async {
-        let (model, finder, _) = await loadedModel(groups: 60)
-        for group in model.groups.prefix(25) { finder.mergeErrors[group.id] = CancellationError() }
-        await model.mergeAll()
-        XCTAssertEqual(model.notice, .partialFailure(failed: 60, total: 60, canRetry: false))
-        XCTAssertFalse(model.canRetryFailedMerges)
-        XCTAssertEqual(finder.batches.count, 1)
-    }
-
-    func testPartialMergeFailureStopsOnPermanentBatchWithoutOfferingRetry() async {
-        let (model, finder, _) = await loadedModel(groups: 60)
-        for group in model.groups.prefix(25) { finder.mergeErrors[group.id] = UploadError.permissionDenied("fixture") }
-        await model.mergeAll()
-        XCTAssertEqual(model.notice, .partialFailure(failed: 60, total: 60, canRetry: false))
-        XCTAssertFalse(model.canRetryFailedMerges)
-        XCTAssertEqual(finder.batches.count, 1)
+    func testAFailedBatchStopsMergeAllWithoutOfferingRetry() async {
+        for error: any Error in [CancellationError(), UploadError.permissionDenied("fixture")] {
+            let (model, finder, _) = await loadedModel(groups: 60)
+            for group in model.groups.prefix(25) { finder.mergeErrors[group.id] = error }
+            await model.mergeAll()
+            XCTAssertEqual(model.notice, .partialFailure(failed: 60, total: 60, canRetry: false))
+            XCTAssertFalse(model.canRetryFailedMerges)
+            XCTAssertEqual(finder.batches.count, 1)
+        }
     }
 
     func testPartialMergeFailureRetryKeepsPermanentFailuresWhenACopyOrKeeperStays() async {
@@ -1617,15 +1610,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         await merge.value
         XCTAssertEqual(model.notice, .stopped(merged: 24, total: 60))
         XCTAssertFalse(model.canRetryFailedMerges)
-    }
-
-    func testOneFailedGroupDoesNotStopMergeAll() async {
-        let (model, finder, _) = await loadedModel(groups: 60)
-        finder.mergeErrors[model.groups[3].id] = URLError(.timedOut)
-        await model.mergeAll()
-        XCTAssertEqual(finder.batches.count, 3)
-        XCTAssertEqual(model.groups.count, 1)
-        XCTAssertEqual(model.notice, .partialFailure(failed: 1, total: 60, canRetry: true))
     }
 
     /// A connection that stays away longer than a request waits for it stops Merge All, as Stop does.
@@ -1818,7 +1802,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(finder.batches.count, 3, "a cancellation is no failure to try again")
     }
 
-    func testATimeoutWithoutAPauseMergesNoSecondTime() async {
+    func testOneFailedGroupNeitherStopsMergeAllNorMergesASecondTime() async {
         let (model, finder, _) = await loadedModel(groups: 60)
         finder.nextMergeErrors[model.groups[3].id] = URLError(.timedOut)
         await model.mergeAll()
