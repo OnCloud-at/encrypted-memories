@@ -23,13 +23,23 @@ public struct ProtonPendingRemoteEffects: PendingRemoteEffects {
     }
 
     public func trash(_ uids: [PhotoUID]) async -> PendingBatchEffectResult {
-        guard let trashProvider else { return .retrying(uids) }
-        return await Self.runBatch(uids) { try await trashProvider.trash(uids) }
+        await runOwnBatch(uids) { try await $0.trash($1) }
     }
 
     public func restore(_ uids: [PhotoUID]) async -> PendingBatchEffectResult {
-        guard let trashProvider else { return .retrying(uids) }
-        return await Self.runBatch(uids) { try await trashProvider.restore(uids) }
+        await runOwnBatch(uids) { try await $0.restore($1) }
+    }
+
+    /// A pending trash or its later restore can outlive the photos volume. Settle only known foreign IDs locally.
+    private func runOwnBatch(
+        _ uids: [PhotoUID], _ operation: (any TrashProvider, [PhotoUID]) async throws -> Void
+    ) async -> PendingBatchEffectResult {
+        guard let trashProvider, let remote = trashProvider as? any PhotoCarryOverRemote,
+            let volume = try? await remote.ownPhotosVolumeID(), !volume.isEmpty
+        else { return .retrying(uids) }
+        let own = uids.filter { $0.inVolume(volume).volumeID == volume }
+        guard !own.isEmpty else { return .done }
+        return await Self.runBatch(own) { try await operation(trashProvider, own.map { $0.inVolume(volume) }) }
     }
 
     public func setFavorite(_ uid: PhotoUID, favorite: Bool) async -> PendingEffectResult {

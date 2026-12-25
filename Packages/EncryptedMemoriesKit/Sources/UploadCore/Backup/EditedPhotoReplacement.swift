@@ -99,17 +99,22 @@ public struct EditedPhotoReplacement: Sendable {
         externalIdentifierIsUnique: Bool = false,
         originalSHA1Hex: Set<String> = []
     ) async throws -> Outcome {
-        let entry = journal.entry(for: source)
-        var superseded = entry.allSuperseded
-        guard !superseded.isEmpty else {
+        var entry = journal.entry(for: source)
+        guard !entry.allSuperseded.isEmpty else {
             try recordUpload(of: source, edited: edited)
             return .kept
         }
         let volumeID = try await remote.ownPhotosVolumeID()
         let replacement = primary.inVolume(volumeID)
-        guard !volumeID.isEmpty, replacement.volumeID == volumeID,
-            superseded.allSatisfy({ $0.inVolume(volumeID).volumeID == volumeID })
-        else { throw SeriesDissolutionError.notOwnLibrary }
+        guard !volumeID.isEmpty, replacement.volumeID == volumeID else {
+            throw SeriesDissolutionError.notOwnLibrary
+        }
+        let foreign = entry.allSuperseded.filter { $0.inVolume(volumeID).volumeID != volumeID }
+        if !foreign.isEmpty {
+            try journal.settle(Set(foreign.map(\.nodeID)), related: [], trashed: false, for: source)
+            entry = journal.entry(for: source)
+        }
+        var superseded = entry.allSuperseded
         // A retry can use the manifest fast path, so recheck remote-only targets here as well as during discovery.
         // Unknown index state keeps these mains and leaves locally proven targets on their existing guarded path.
         let remoteTargets = Set(entry.remoteSuperseded ?? [])

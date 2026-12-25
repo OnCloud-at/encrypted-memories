@@ -18,7 +18,8 @@ final class FakeEditReplacementRemote: EditReplacementRemote, @unchecked Sendabl
     private(set) var trashed: [[PhotoUID]] = []
     private(set) var markedFavorite: [[PhotoUID]] = []
 
-    func ownPhotosVolumeID() async throws -> String { "vol" }
+    var volumeID = "vol"
+    func ownPhotosVolumeID() async throws -> String { volumeID }
 
     func activeUIDs(among uids: [PhotoUID]) async throws -> Set<PhotoUID> {
         lock.withLock { active.union(uploads?().subtracting(trashed.joined()) ?? []).intersection(uids) }
@@ -1413,21 +1414,28 @@ final class EditReplacementTests: XCTestCase {
         XCTAssertTrue(remote.trashCalls.isEmpty, "the earlier photo stays")
     }
 
-    func testAReplacementNeverSettlesALinkFromAnotherVolume() async throws {
+    func testAReplacementDropsOnlyTargetsProvenToBelongToAnotherVolume() async throws {
         let (old, remote) = supersede("old")
-        let foreign = PhotoUID(volumeID: "other", nodeID: new.nodeID)
-        for primary in [foreign, new] {
-            if primary == new { try journal.addRemoteSuperseded(foreign, for: asset) }
-            let before = journal.entry(for: asset)
+        let foreign = PhotoUID(volumeID: "other", nodeID: "stale")
+        try supersedeOwnUpload(foreign)
+        remote.active.insert(foreign)
+        let before = journal.entry(for: asset)
+        for (volume, primary) in [("", PhotoUID(volumeID: "", nodeID: "new")), ("vol", foreign)] {
+            remote.volumeID = volume
             do {
-                _ = try await makeReplacement(remote).replaceSuperseded(
+                try await makeReplacement(remote).replaceSuperseded(
                     of: asset, with: primary, edited: true, holdsOriginal: true)
-                XCTFail("the foreign photo must stop the whole replacement")
+                XCTFail("the replacement must belong to the known library")
             } catch SeriesDissolutionError.notOwnLibrary {}
             XCTAssertEqual(journal.entry(for: asset), before)
             XCTAssertTrue(remote.trashCalls.isEmpty)
-            XCTAssertTrue(remote.active.contains(old))
         }
+
+        try await makeReplacement(remote).replaceSuperseded(of: asset, with: new, edited: true, holdsOriginal: true)
+        XCTAssertEqual(remote.trashCalls, [[old]])
+        let settled = journal.entry(for: asset)
+        XCTAssertTrue(settled.allSuperseded.isEmpty)
+        XCTAssertFalse(settled.namedLinkIDs.contains(foreign.nodeID))
     }
 
     func testAReplacementThatAnotherDeviceRemovesNeverCountsAsBackedUp() async throws {
