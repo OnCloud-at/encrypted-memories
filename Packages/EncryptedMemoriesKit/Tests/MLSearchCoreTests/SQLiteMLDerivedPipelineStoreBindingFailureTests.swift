@@ -139,36 +139,29 @@ final class SQLiteMLDerivedPipelineStoreBindingFailureTests: XCTestCase {
     }
 
     func testEnqueueWithANodeThatDoesNotBindFailsBeforeTheAssetInsert() throws {
-        let key = try key(artifact())
-        let fault = try XCTUnwrap(
-            BindFailureUntilStep(
-                onStore: store!, statement: "INSERT INTO ml_derived_assets",
-                after: "SELECT asset_id, source_revision FROM ml_derived_assets", limit: Self.limit))
-        defer { fault.remove() }
-        XCTAssertFalse(store.enqueue([try asset(PhotoUID(volumeID: "volume", nodeID: Self.long))], for: key))
-        XCTAssertNil(fault.failedBeforeStepProblem)
+        try assertAssetInsertRejectsBind(asset(PhotoUID(volumeID: "volume", nodeID: Self.long)))
     }
 
     func testEnqueueWithARevisionThatDoesNotBindFailsBeforeTheAssetInsert() throws {
-        let key = try key(artifact())
-        let fault = try XCTUnwrap(
-            BindFailureUntilStep(
-                onStore: store!, statement: "INSERT INTO ml_derived_assets",
-                after: "SELECT asset_id, source_revision FROM ml_derived_assets", limit: Self.limit))
-        defer { fault.remove() }
-        XCTAssertFalse(store.enqueue([try asset(shortUID, revision: Self.long)], for: key))
-        XCTAssertNil(fault.failedBeforeStepProblem)
+        try assertAssetInsertRejectsBind(asset(shortUID, revision: Self.long))
     }
 
     func testEnqueueWithAKeyThatDoesNotBindFailsBeforeTheAssetInsert() throws {
+        try assertAssetInsertRejectsBind(asset(longUID))
+    }
+
+    private func assertAssetInsertRejectsBind(
+        _ asset: MLPipelineAssetRevision, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
         let key = try key(artifact())
         let fault = try XCTUnwrap(
             BindFailureUntilStep(
                 onStore: store!, statement: "INSERT INTO ml_derived_assets",
-                after: "SELECT asset_id, source_revision FROM ml_derived_assets", limit: Self.limit))
+                after: "SELECT asset_id, source_revision FROM ml_derived_assets", limit: Self.limit),
+            file: file, line: line)
         defer { fault.remove() }
-        XCTAssertFalse(store.enqueue([try asset(longUID)], for: key))
-        XCTAssertNil(fault.failedBeforeStepProblem)
+        XCTAssertFalse(store.enqueue([asset], for: key), file: file, line: line)
+        XCTAssertNil(fault.failedBeforeStepProblem, file: file, line: line)
     }
 
     func testEnqueueWithARevisionThatDoesNotBindFailsBeforeTheRevisionUpdate() throws {
