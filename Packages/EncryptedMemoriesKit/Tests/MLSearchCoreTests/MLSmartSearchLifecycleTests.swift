@@ -1519,6 +1519,10 @@ import Testing
         try await faces.edit { try $0.setDetails(FacePersonDetails(name: "Anna"), of: person.id) }
         // The limit is for the ranked candidates of the picture search. A name finds every photo of its person.
         #expect(Set(try await harness.lifecycle.searchUIDs("anna", limit: 1)).isSuperset(of: [uid("a"), uid("b")]))
+        // Photos that only another source still lists belong to no person, also before their faces are gone.
+        harness.assets.setSnapshot(
+            .init(uids: [uid("a"), uid("b")], uidsWithoutFaces: [uid("a"), uid("b")], isAuthoritative: false))
+        #expect(try await harness.lifecycle.searchUIDs("anna", limit: 1).count <= 1)
 
         // An incomplete library removes nothing. A complete own one does, also while indexing must rest.
         harness.governor.set(false)

@@ -1187,9 +1187,9 @@ public actor MLSmartSearchLifecycle {
             ? MLSearchRankFusion.interleaved([semanticUIDs, nativeUIDs], limit: limit)
             : Array((semanticRequested ? semanticUIDs : nativeUIDs).prefix(limit))
         // A name finds every photo of its person, in library order and beyond the limit of the ranked candidates.
-        let people = peopleUIDs.isEmpty ? [] : currentInventory.uids.filter(peopleUIDs.contains)
-        return people
-            + ranked.lazy.filter { allowedUIDs.contains($0) && !peopleUIDs.contains($0) }.prefix(limit)
+        let people = peopleUIDs.isEmpty ? [] : currentInventory.uidsForFaces.filter(peopleUIDs.contains)
+        let listed = Set(people)
+        return people + ranked.lazy.filter { allowedUIDs.contains($0) && !listed.contains($0) }.prefix(limit)
     }
 
     // MARK: - Activation

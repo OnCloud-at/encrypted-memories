@@ -292,8 +292,8 @@ public final class SQLiteFaceStore: @unchecked Sendable {
             ])
     }
 
-    /// Only faces of this version: a face of an earlier one is about to be replaced and must not name a new face. People
-    /// with a name come first, then the largest groups.
+    /// Only faces of this version: a face of an earlier one is about to be replaced. It must neither name a new face nor
+    /// use up the limits. People with a name come first, then the largest groups.
     private func loadGroups(_ version: FaceAnalysisVersion) throws -> FaceGroups {
         var loaded = FaceGroups(dimension: version.model.embeddingDimension)
         var damaged: [PhotoUID] = []
@@ -303,13 +303,13 @@ public final class SQLiteFaceStore: @unchecked Sendable {
               SELECT face_id FROM (
                 SELECT face_id, details IS NOT NULL AS is_named, COUNT(*) OVER person AS size,
                   ROW_NUMBER() OVER (PARTITION BY faces.person_id ORDER BY quality DESC) AS place
-                FROM faces LEFT JOIN face_persons USING(person_id)
+                FROM faces JOIN face_photos USING(volume_id, node_id) LEFT JOIN face_persons USING(person_id)
+                WHERE detector_revision=? AND model_identifier=? AND model_version=?
                 WINDOW person AS (PARTITION BY faces.person_id)
               ) WHERE place <= ? ORDER BY is_named DESC, size DESC LIMIT ?
-            ) CROSS JOIN faces USING(face_id) CROSS JOIN face_photos USING(volume_id, node_id)
-            WHERE detector_revision=? AND model_identifier=? AND model_version=?;
+            ) CROSS JOIN faces USING(face_id);
             """,
-            [.integer(Int64(Self.facesPerGroup)), .integer(Int64(Self.maximumLoadedFaces))] + Self.values(of: version)
+            Self.values(of: version) + [.integer(Int64(Self.facesPerGroup)), .integer(Int64(Self.maximumLoadedFaces))]
         ) {
             let uid = Self.uid($0, 0)
             guard let payload = openPayload($0, 3, uid: uid),
@@ -320,9 +320,10 @@ public final class SQLiteFaceStore: @unchecked Sendable {
             }
             if !loaded.isFull { loaded.add(payload.vector, to: Self.person($0, 2)) }
         }
-        // A photo with a damaged face is analysed again.
+        // A photo with a damaged face is analysed again. Its marker stays, so a removal still finds the photo.
         for uid in damaged {
-            try run("DELETE FROM face_photos WHERE volume_id=? AND node_id=?;", Self.values(of: uid))
+            try run(
+                "UPDATE face_photos SET detector_revision='' WHERE volume_id=? AND node_id=?;", Self.values(of: uid))
         }
         return loaded
     }

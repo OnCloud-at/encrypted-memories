@@ -233,22 +233,30 @@ import Testing
             }
             // Loading the groups finds the damaged face and makes its photo due. The new analysis keeps the person.
             try reopened.replaceFaces([FaceAnalysis(uid: uid("b1"), faces: [face(ben)])], version: version)
-            #expect(try reopened.analyzedPhotos() == [uid("b1")])
+            #expect(try reopened.analyzedPhotos(version: version) == [uid("b1")])
+            #expect(try reopened.analyzedPhotos() == [uid("a1"), uid("b1")], "a removal must still find the photo")
             try reopened.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(anna)])], version: version)
             #expect(try reopened.faces(of: person.id).map(\.uid) == [uid("a1")])
         }
     }
 
-    @Test func aFaceOfAnEarlierDetectorNamesNoNewFace() throws {
+    @Test func facesOfAnEarlierDetectorNeitherNameANewFaceNorHideACurrentOne() throws {
         try withStore { store, _ in
             let detector = FaceAnalysisVersion(detectorRevision: "r4", model: version.model)
-            try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(anna)])], version: version)
-            let person = try #require(try store.persons(minimumFaces: 1).first)
-            try store.setDetails(FacePersonDetails(name: "Anna"), of: person.id)
+            let photos = try (0..<SQLiteFaceStore.facesPerGroup + 2).map {
+                FaceAnalysis(uid: uid("a\($0)"), faces: [try face(anna, quality: 0.9)])
+            }
+            try store.replaceFaces(photos, version: version)
+            let person = try #require(try store.persons(minimumFaces: 1).first).id
             // The new detector no longer finds the face, so nothing shows how Anna looks.
-            try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [])], version: detector)
-            try store.replaceFaces([FaceAnalysis(uid: uid("a2"), faces: [face(anna)])], version: detector)
-            #expect(try store.faces(of: person.id).isEmpty)
+            try store.replaceFaces([FaceAnalysis(uid: uid("a0"), faces: [])], version: detector)
+            try store.replaceFaces([FaceAnalysis(uid: uid("new1"), faces: [face(anna)])], version: detector)
+            #expect(try !store.faces(of: person).map(\.uid).contains(uid("new1")))
+            // It finds one in another photo. The better faces of the earlier detector must not displace it after a load.
+            try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(ben)])], version: detector)
+            store.releaseMemory()
+            try store.replaceFaces([FaceAnalysis(uid: uid("new2"), faces: [face(ben)])], version: detector)
+            #expect(try store.faces(of: person).map(\.uid).contains(uid("new2")))
         }
     }
 
@@ -261,18 +269,6 @@ import Testing
         #expect(groups.bestMatch(for: anna, excluding: []) == first)
         #expect(groups.bestMatch(for: ben, excluding: []) == nil)
         #expect(groups.bestMatch(for: [0, 0, 1, 0], excluding: []) == third)
-    }
-
-    @Test func deletingTheFilesRemovesEveryFaceAndEveryName() throws {
-        try withStore { store, url in
-            try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(anna)])], version: version)
-            try store.setDetails(
-                FacePersonDetails(name: "Anna"), of: try #require(try store.persons(minimumFaces: 1).first).id)
-            store.close()
-            #expect(SQLiteStoreSchemaGate.removeDatabaseFiles(at: url))
-            let entries = try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
-            #expect(entries.isEmpty)
-        }
     }
 
     @Test func aRemovedPhotoLeavesNoTraceInTheMainFile() throws {

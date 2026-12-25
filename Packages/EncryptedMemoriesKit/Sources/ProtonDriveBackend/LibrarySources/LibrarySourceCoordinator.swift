@@ -645,12 +645,14 @@ private struct ConsumerScopeSignature: Equatable {
     let orderedUIDs: [PhotoUID]
     let authorizationOnlyUIDs: Set<PhotoUID>
     let isAuthoritative: Bool
+    let isMainProjectionAuthoritative: Bool
 
     init<Kind>(_ scope: DerivedDataScope<Kind>) {
         sourceIDs = scope.sourceIDs
         orderedUIDs = scope.orderedUIDs
         authorizationOnlyUIDs = scope.authorizationOnlyUIDs
         isAuthoritative = scope.isAuthoritative
+        isMainProjectionAuthoritative = scope.isMainProjectionAuthoritative
     }
 }
 

@@ -40,6 +40,8 @@ public actor FaceIndex {
 
     private var store: SQLiteFaceStore?
     private var active: (model: MLModelCatalogEntry, pass: FacePass)?
+    /// The model whose installed files were checked. An error of the pass asks for a new check.
+    private var verified: MLModelCatalogEntry?
     private var installation: Task<Void, Never>?
     private var nextInstallation: ContinuousClock.Instant?
     /// The work of the last successful `prepare`, and its number of photos.
@@ -110,6 +112,7 @@ public actor FaceIndex {
         nextInstallation = nil
         await releaseMemory()
         active = nil
+        verified = nil
         prepared = nil
         stopped = nil
         consecutiveErrors = 0
@@ -143,10 +146,13 @@ public actor FaceIndex {
             guard stopped.leftPhotosBehind, stopped.wake != wake else { return .nothing }
             if rest > .zero { return .rest(rest) }
         }
-        // This check reads the whole model file, so it runs only when there is work and no loaded model.
-        if active?.model != entry, installer.installedRecord(for: entry, revision: plan.revision) == nil {
-            if allowsInstallation { install(entry, revision: plan.revision, installed) }
-            return .nothing
+        // This check reads the whole model file, so it runs only when there is work, and once for each model.
+        if verified != entry {
+            guard installer.installedRecord(for: entry, revision: plan.revision) != nil else {
+                if allowsInstallation { install(entry, revision: plan.revision, installed) }
+                return .nothing
+            }
+            verified = entry
         }
         return .analysis(library: library)
     }
@@ -211,6 +217,7 @@ public actor FaceIndex {
         } catch {
             try Task.checkCancellation()
             PhotoDiagnostics.shared.increment("ml.faces.stepFailed")
+            verified = nil
             consecutiveErrors += 1
             guard consecutiveErrors == Self.maximumConsecutiveErrors else {
                 return Step(hasMore: true, photos: photos, remaining: await active?.pass.remaining ?? 0)
