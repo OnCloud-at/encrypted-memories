@@ -264,9 +264,10 @@ final class UploadLineageReplacementTests: XCTestCase {
         let head = try seed("head")
         _ = try await pipeline.resolve(descriptor("next"))
 
+        try journal.addRemoteSuperseded(PhotoUID(volumeID: "vol", nodeID: "another"), for: source)
         // Earlier versions read only `superseded` and lack the guards that prove a remote target.
         XCTAssertTrue(journal.entry(for: source).superseded.isEmpty)
-        XCTAssertEqual(journal.entry(for: source).remoteSuperseded, [head.nodeID])
+        XCTAssertEqual(journal.entry(for: source).remoteSuperseded, [head.nodeID, "another"])
     }
 
     func testLocallyAdoptedMainOfAnotherAssetIsNotAReplacementTarget() async throws {
