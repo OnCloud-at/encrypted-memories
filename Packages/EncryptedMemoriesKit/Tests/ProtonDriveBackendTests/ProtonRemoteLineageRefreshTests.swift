@@ -115,6 +115,8 @@ extension DriveSessionStubSuite {
             try routeMetadata([active, video])
             #expect(try await service.compound(ofMainLink: "main") == nil)
             #expect(try await service.libraryCompound(ofMainLink: "main")?.related.isEmpty == true)
+            try routeMetadata([active, video, activeVideo])
+            #expect(try await service.libraryCompound(ofMainLink: "main") == nil)
             try routeMetadata([main, video])
             #expect(try await service.libraryCompound(ofMainLink: "main") == nil)
             try routeMetadata([active])

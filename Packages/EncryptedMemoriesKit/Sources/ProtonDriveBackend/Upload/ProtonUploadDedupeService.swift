@@ -387,6 +387,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             resources.append(contentsOf: metadata.links ?? [])
         }
         guard related == named, !confirmsPhotosRole || photo.hasValidCaptureTime else { return (nil, named) }
+        // A trashed row must never hide an active row for the same file.
+        guard resources.count == ids.count else { return (nil, named) }
         let skipped = Set(resources.filter { skipsTrashedFiles && $0.state == 2 }.compactMap(\.linkID))
             .subtracting([linkID])
         resources.removeAll { $0.linkID.map(skipped.contains) == true }
