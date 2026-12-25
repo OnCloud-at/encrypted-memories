@@ -199,7 +199,8 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
             XCTAssertEqual(page.groupCount, groups.count, "one page ends the ranking")
             XCTAssertTrue(page.connectionLost)
         }
-        XCTAssertLessThan(nodeReads - before, 20)
+        XCTAssertLessThanOrEqual(
+            nodeReads - before, 2 * ExactDuplicateFinder.rankingPageSize, "the check ends with the first page's read")
     }
 
     func testASavedRowWithoutASizeIsReadAgainForItsSize() async throws {
