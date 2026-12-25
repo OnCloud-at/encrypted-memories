@@ -1719,15 +1719,31 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         var retainedEventCount = 0
         var canCompare = true
         var changes = TimelineRemoteEventChanges()
-        // Visibility can depend on events after the comparison buffer fills.
-        while true {
+        var retried = false
+        func readPage() async throws -> VolumeEventPage? {
             try Task.checkCancellation()
-            let page = try await driveSession.fetchVolumeEvents(volumeID: volumeID, since: eventID)
-            guard page.isComplete, !page.requiresRefresh else { return nil }
+            let page: VolumeEventPage
+            do {
+                page = try await driveSession.fetchVolumeEvents(volumeID: volumeID, since: eventID)
+            } catch is DecodingError where !retried {
+                return nil
+            }
+            if page.requiresRefresh { return page }
             // Without a newer cursor to reach, a last empty page may repeat the cursor that it was asked for.
             let endsWhereItStarted =
                 currentEventToken == nil && page.eventID == eventID && page.events.isEmpty && !page.hasMore
-            guard visited.insert(page.eventID).inserted || endsWhereItStarted else { return nil }
+            guard page.isComplete, !visited.contains(page.eventID) || endsWhereItStarted else { return nil }
+            return page
+        }
+        // One rejected answer per range can be transient. Never advance the cursor from it.
+        while true {
+            var answer = try await readPage()
+            if answer == nil, !retried {
+                retried = true
+                answer = try await readPage()
+            }
+            guard let page = answer, !page.requiresRefresh else { return nil }
+            visited.insert(page.eventID)
             TimelineRemoteEventVisibilityPolicy.apply(
                 page.events,
                 photosShareID: photosShareID,
