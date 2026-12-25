@@ -1,4 +1,5 @@
 import Foundation
+import SQLiteTestSupport
 import Testing
 
 @testable import PhotosCore
@@ -60,7 +61,7 @@ struct BoundedConcurrencyTests {
             switch ending {
             case "failure":
                 #expect(throws: URLError.self) { try result.get() }
-                #expect(probe.entered == 7)
+                #expect((5...7).contains(probe.entered))
             case "cancellation":
                 #expect(throws: CancellationError.self) { try result.get() }
                 #expect(probe.entered == 6)
@@ -100,6 +101,40 @@ struct BoundedConcurrencyTests {
         let first = await run.settle(0)
         #expect(try first.get() == 0)
         run.finish()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aFailedPrefetchCancelsOnlyLaterLoads() async throws {
+        let run = BoundedRun<Int>(loadsInOrder: true)
+        let laterStarted = AsyncTestSignal()
+        let finishLoads = AsyncTestSignal()
+        #expect(
+            run.start(0) {
+                await finishLoads.wait()
+                try Task.checkCancellation()
+                return 0
+            })
+        #expect(
+            run.start(1) {
+                await laterStarted.wait()
+                throw URLError(.badServerResponse)
+            })
+        #expect(
+            run.start(2) {
+                laterStarted.fire()
+                await finishLoads.wait()
+                try Task.checkCancellation()
+                return 2
+            })
+
+        let failed = await run.settle(1)
+        finishLoads.fire()
+        let earlier = await run.settle(0)
+        let later = await run.settle(2)
+        run.finish()
+
+        #expect(throws: URLError(.badServerResponse)) { try failed.get() }
+        #expect(try earlier.get() == 0)
+        #expect(throws: CancellationError.self) { try later.get() }
     }
 }
 

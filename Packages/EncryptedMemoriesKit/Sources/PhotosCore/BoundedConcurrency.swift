@@ -31,8 +31,8 @@ public enum BoundedConcurrency {
     }
 
     /// Loads the items ahead and hands each value to `consume` in item order, one after the other. At most `limit`
-    /// items load or wait at once, including the one that `consume` holds. A load failure prevents new loads. The first
-    /// failure in item order, or a cancellation, is thrown once every started load has ended.
+    /// items load or wait at once, including the one that `consume` holds. A load failure prevents new loads and cancels
+    /// later ones. The first failure in item order, or a cancellation, is thrown once every started load has ended.
     public static func forEachInOrder<Item: Sendable, Value: Sendable>(
         _ items: [Item], limit: Int, isolation: isolated (any Actor)? = #isolation,
         load: @escaping @Sendable (Item) async throws -> Value, consume: (Item, Value) async throws -> Void
@@ -171,21 +171,23 @@ final class BoundedRun<Value: Sendable>: @unchecked Sendable {
     func finish() { lock.withLock { returned = true } }
 
     private func ended(_ index: Int, failed: Bool) {
-        let waiter: CheckedContinuation<Int, Never>? = lock.withLock {
+        let (waiter, laterLoads): (CheckedContinuation<Int, Never>?, [Task<Value, any Error>]) = lock.withLock {
             #if DEBUG
                 precondition(!returned, "a BoundedConcurrency item ended after the call returned")
             #endif
             if loadsInOrder {
-                if failed { stopped = true }
-                return nil
+                guard failed else { return (nil, []) }
+                stopped = true
+                return (nil, tasks.compactMap { $0.key > index ? $0.value : nil })
             }
             guard let waiter = self.waiter else {
                 ended.append(index)
-                return nil
+                return (nil, [])
             }
             self.waiter = nil
-            return waiter
+            return (waiter, [])
         }
         waiter?.resume(returning: index)
+        laterLoads.forEach { $0.cancel() }
     }
 }
