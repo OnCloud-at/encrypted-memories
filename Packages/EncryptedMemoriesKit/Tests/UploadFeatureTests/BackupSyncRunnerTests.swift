@@ -7736,6 +7736,34 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(state(of: edited)?.isTerminalSuccess, true)
     }
 
+    func testTemporaryOutagesKeepTheOriginalDeadlineForAnUnreadableCompound() async throws {
+        let harness = try makeReplacementHarness()
+        let edited = await uploadThenEdit(harness)
+        checker.compoundProvider = nil
+        let runner = makeRunner(identityResolver: harness.pipeline, editReplacement: harness.replacement)
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+        let began = try XCTUnwrap(storedRecord(of: edited).waitingSince)
+        let link = testUID("IMG_1.JPG").nodeID
+        checker.compoundErrorsByMainLinkID[link] = [
+            URLError(.timedOut), UploadError.retryableBackend(code: 503, message: "busy"),
+        ]
+        clock.advance(by: 3_600)
+        for (kind, delay) in [(BackupIssueKind.network, 1.0), (.remoteService, 2.0)] {
+            _ = await runner.runUntilDrained(mode: .eligibleOnly)
+            let retry = try storedRecord(of: edited)
+            XCTAssertEqual(retry.kind, kind)
+            XCTAssertEqual(retry.nextAttemptAt, clock.now.addingTimeInterval(delay))
+            XCTAssertEqual(retry.waitingSince, began)
+            XCTAssertTrue(BackupItemOutcome.isWaitingForOriginal(retry.detail))
+            clock.advance(by: delay)
+        }
+
+        clock.advance(by: began.addingTimeInterval(BackupItemOutcome.longWaitThreshold).timeIntervalSince(clock.now))
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+        XCTAssertEqual(state(of: edited)?.isTerminalSuccess, true)
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty)
+    }
+
     func testAnUnreadableCompoundKeepsBothPhotosAfterAWeekOnlyWithAnActiveEdit() async throws {
         let harness = try makeReplacementHarness()
         let edited = await uploadThenEdit(harness)
