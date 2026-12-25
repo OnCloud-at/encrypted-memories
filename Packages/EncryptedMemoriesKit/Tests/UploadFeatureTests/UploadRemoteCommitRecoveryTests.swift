@@ -1403,16 +1403,19 @@ final class UploadRemoteCommitRecoveryTests: XCTestCase {
         for count in [1, 127] { try await assertRunnerStoppedDuringProofEnumeration(count: count) }
     }
 
-    private func assertRunnerStoppedDuringProofEnumeration(count: Int) async throws {
+    private func seedAlbumProofCandidates(
+        count: Int, prefix: String, cloudPrefix: String = "cloud"
+    ) throws -> [UploadBackupAssetCandidate] {
         let assets = (0..<count).map { index in
             UploadBackupAssetCandidate(
                 snapshot: .init(
-                    source: .init(kind: .photoLibraryAsset, identifier: "missing-proof-\(index)"),
+                    source: .init(kind: .photoLibraryAsset, identifier: "\(prefix)-\(index)"),
                     revision: .init(rawValue: 100), resourceCount: 1,
-                    externalIdentity: .init(identifier: "cloud-\(index)", revision: .init(rawValue: 100))),
+                    externalIdentity: .init(identifier: "\(cloudPrefix)-\(index)", revision: .init(rawValue: 100))),
                 originalFilename: "Photo.HEIC")
         }
         let queue = try XCTUnwrap(UploadBackupSyncQueueManifestStore(url: albumQueueURL()))
+        defer { queue.close() }
         XCTAssertTrue(
             queue.upsertBatch(
                 assets.map {
@@ -1421,7 +1424,11 @@ final class UploadRemoteCommitRecoveryTests: XCTestCase {
                         originalFilename: $0.originalFilename, state: .alreadyBackedUp,
                         updatedAt: Date(timeIntervalSince1970: 100))
                 }))
-        queue.close()
+        return assets
+    }
+
+    private func assertRunnerStoppedDuringProofEnumeration(count: Int) async throws {
+        let assets = try seedAlbumProofCandidates(count: count, prefix: "missing-proof")
         let catalog = RecoveryPartialProofCatalog(assets: assets)
         let recorder = BlockingRecoveryIdentityRecorder()
         recorder.release.signal()
@@ -1461,24 +1468,8 @@ final class UploadRemoteCommitRecoveryTests: XCTestCase {
 
     func testAlbumExecutorStopDuringCatalogNextPreventsPartialProofBatch() async throws {
         for count in [1, 127] {
-            let assets = (0..<count).map { index in
-                UploadBackupAssetCandidate(
-                    snapshot: .init(
-                        source: .init(kind: .photoLibraryAsset, identifier: "partial-\(count)-\(index)"),
-                        revision: .init(rawValue: 100), resourceCount: 1,
-                        externalIdentity: .init(identifier: "cloud-\(count)-\(index)", revision: .init(rawValue: 100))),
-                    originalFilename: "Photo.HEIC")
-            }
-            let queue = try XCTUnwrap(UploadBackupSyncQueueManifestStore(url: albumQueueURL()))
-            XCTAssertTrue(
-                queue.upsertBatch(
-                    assets.map {
-                        .init(
-                            source: $0.snapshot.source, revision: $0.snapshot.revision,
-                            originalFilename: $0.originalFilename, state: .alreadyBackedUp,
-                            updatedAt: Date(timeIntervalSince1970: 100))
-                    }))
-            queue.close()
+            let assets = try seedAlbumProofCandidates(
+                count: count, prefix: "partial-\(count)", cloudPrefix: "cloud-\(count)")
             let catalog = RecoveryPartialProofCatalog(assets: assets)
             let recorder = BlockingRecoveryIdentityRecorder()
             recorder.release.signal()
@@ -1502,24 +1493,7 @@ final class UploadRemoteCommitRecoveryTests: XCTestCase {
     }
 
     func testAlbumExecutorStopCancelsAndJoinsProofLookupBeforeAnotherBatch() async throws {
-        let assets = (0..<257).map { index in
-            UploadBackupAssetCandidate(
-                snapshot: .init(
-                    source: .init(kind: .photoLibraryAsset, identifier: "proof-\(index)"),
-                    revision: .init(rawValue: 100), resourceCount: 1,
-                    externalIdentity: .init(identifier: "cloud-\(index)", revision: .init(rawValue: 100))),
-                originalFilename: "Photo.HEIC")
-        }
-        let queue = try XCTUnwrap(UploadBackupSyncQueueManifestStore(url: albumQueueURL()))
-        XCTAssertTrue(
-            queue.upsertBatch(
-                assets.map {
-                    .init(
-                        source: $0.snapshot.source, revision: $0.snapshot.revision,
-                        originalFilename: $0.originalFilename, state: .alreadyBackedUp,
-                        updatedAt: Date(timeIntervalSince1970: 100))
-                }))
-        queue.close()
+        let assets = try seedAlbumProofCandidates(count: 257, prefix: "proof")
         let blocker = BlockingRecoveryIdentityRecorder()
         let cancellation = expectation(description: "Stop cancels the proof request")
         blocker.onProofCancellation = { cancellation.fulfill() }
