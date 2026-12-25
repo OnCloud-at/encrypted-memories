@@ -1470,35 +1470,51 @@ final class EditReplacementTests: XCTestCase {
         XCTAssertEqual(remote.trashCalls, [[old]])
     }
 
+    private func editedCompound(_ main: String, original: String) -> UploadRemoteCompound {
+        func file(_ linkID: String, _ content: String, _ name: String) -> UploadRemoteCompound.File {
+            .init(linkID: linkID, contentHash: "ch(\(content))", nameHash: name, mimeType: "text/xml")
+        }
+        return .init(
+            main: file(main, main, main),
+            related: [
+                file("\(main)-file", main + "-data", "adjustments"), file("\(main)-original", original, "photo"),
+            ],
+            tags: [], externalIdentifier: nil, captureDate: nil, modificationDate: nil)
+    }
+
     func testAFileThatAnotherDeviceAddedToAnOwnUploadNeverLeavesWithoutATwin() async throws {
         _ = row(.photoKit(role: "adjustmentData", ordinal: 0), at: "new-file")
-        let (old, remote) = supersede("old", related: ["old-file"])
-        func replace() async throws -> EditedPhotoReplacement.Outcome {
-            try await makeReplacement(remote).replaceSuperseded(of: asset, with: new, edited: true, holdsOriginal: true)
+        let (old, remote) = supersede("old", related: ["old-file", "old-original"])
+        func replace(original: String = "old") async throws -> EditedPhotoReplacement.Outcome {
+            try await makeReplacement(remote).replaceSuperseded(
+                of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: [original])
         }
-        // The compounds share one file name, as two edits of one photo do.
-        func compound(_ main: String, _ content: String) -> UploadRemoteCompound {
-            func file(_ linkID: String, _ content: String, _ name: String) -> UploadRemoteCompound.File {
-                .init(linkID: linkID, contentHash: content, nameHash: name, mimeType: "text/xml")
-            }
-            return .init(
-                main: file(main, main, main), related: [file("\(main)-file", content, "adjustments")], tags: [],
-                externalIdentifier: nil, captureDate: nil, modificationDate: nil)
-        }
-
         let unreadable = try await replace()
-        XCTAssertEqual(unreadable, .waiting, "no answer proves what the trash would take along")
+        XCTAssertEqual(unreadable, .waiting)
         XCTAssertEqual(journal.entry(for: asset).superseded, [old])
 
-        try journal.recordUpload(edited: false, for: asset)
-        checker.compoundsByMainLinkID = ["old": compound("old", "added"), "new": compound("new", "edit")]
-        let unique = try await replace()
-        XCTAssertEqual(unique, .kept, "the earlier photo was no edit, so the file is not its earlier edit data")
+        // An original main and an unrelated compound both lack proof of an earlier edit.
+        for original in ["old", "unrelated"] {
+            try supersedeOwnUpload(old)
+            checker.compoundsByMainLinkID = [
+                "old": editedCompound("old", original: original), "new": editedCompound("new", original: original),
+            ]
+            let unique = try await replace(original: original == "old" ? "old" : "missing")
+            XCTAssertEqual(unique, .kept)
+        }
         XCTAssertTrue(remote.trashCalls.isEmpty)
+    }
 
-        // The earlier photo was an edit now, and the new edit wrote its edit data again.
-        try supersedeOwnUpload(old)
-        let edited = try await replace()
+    func testASecondEditReplacesAnEditThatPredatesTheJournal() async throws {
+        _ = row(.photoKit(role: "other", ordinal: 0), at: "new-file")
+        let (old, remote) = supersede("old", related: ["old-file", "old-original"])
+        XCTAssertNil(journal.entry(for: asset).uploadedEdit)
+        checker.compoundsByMainLinkID = [
+            "old": editedCompound("old", original: "photo"),
+            "new": editedCompound("new", original: "photo"),
+        ]
+        let edited = try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["photo"])
         XCTAssertEqual(edited, .replaced(retiredAny: true))
         XCTAssertEqual(remote.trashCalls, [[old]])
     }

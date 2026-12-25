@@ -178,10 +178,7 @@ public struct EditedPhotoReplacement: Sendable {
                         kept.insert(target.nodeID)
                         continue
                     }
-                    var originals: Set<String> = []
-                    for sha1 in originalSHA1Hex {
-                        originals.insert(try await relations.contentHash(forSHA1Hex: sha1))
-                    }
+                    let originals = try await originalHashes(for: originalSHA1Hex)
                     guard
                         UploadRemoteReplacementSafety.preserves(
                             earlier, with: newer, originalHashes: originals, source: source, identities: identities)
@@ -245,11 +242,21 @@ public struct EditedPhotoReplacement: Sendable {
                     waiting.insert(target.nodeID)
                     continue
                 }
+                // A waiting pass records the new edit. Only the earlier compound can prove the earlier edit.
+                let originals = try await originalHashes(for: originalSHA1Hex)
+                let replacesEdit =
+                    !originals.contains(earlier.main.contentHash)
+                    && earlier.related.contains { originals.contains($0.contentHash) }
                 let named = linked.subtracting(unnamed)
                 guard
                     UploadRemoteReplacementSafety.successors(
                         of: earlier.related.filter { !named.contains($0.linkID) }, under: newer,
-                        replacesEdit: entry.lastUploadWasEdit, source: source, identities: identities) != nil
+                        source: source, identities: identities,
+                        editRole: { resource in
+                            replacesEdit
+                                && (UploadRemoteReplacementSafety.isEditRole(resource)
+                                    || resource.hasPhotoKitRole(in: ["other"]))
+                        }) != nil
                 else {
                     kept.insert(target.nodeID)
                     continue
@@ -339,6 +346,14 @@ public struct EditedPhotoReplacement: Sendable {
         }
     }
 
+    private func originalHashes(for digests: Set<String>) async throws -> Set<String> {
+        var hashes: Set<String> = []
+        for digest in digests {
+            hashes.insert(try await relations.contentHash(forSHA1Hex: digest))
+        }
+        return hashes
+    }
+
     private func recordUpload(of source: UploadSourceIdentity, edited: Bool) throws {
         guard source.kind == .photoLibraryAsset else { return }
         try journal.recordUpload(edited: edited, for: source)
@@ -412,7 +427,7 @@ enum UploadRemoteReplacementSafety {
         guard !anchors.isEmpty else { return false }
         guard
             let used = successors(
-                of: target.related, under: replacement, replacesEdit: true, source: source, identities: identities)
+                of: target.related, under: replacement, source: source, identities: identities, editRole: isEditRole)
         else { return false }
         if files.contains(where: { $0.contentHash == target.main.contentHash && !used.contains($0.linkID) }) {
             return true
@@ -421,23 +436,24 @@ enum UploadRemoteReplacementSafety {
     }
 
     /// The files of `replacement` that take the place of `related`, or nil when one of them has no successor. A
-    /// successor has the same content. When the earlier photo was an edit (`replacesEdit`), the one edit file of
+    /// successor has the same content. When the earlier photo was an edit, the one edit file of
     /// `source` with the same name and type also counts: the new edit wrote it again.
     static func successors(
-        of related: [UploadRemoteCompound.File], under replacement: UploadRemoteCompound, replacesEdit: Bool,
-        source: UploadSourceIdentity, identities: any UploadIdentityStore
+        of related: [UploadRemoteCompound.File], under replacement: UploadRemoteCompound,
+        source: UploadSourceIdentity, identities: any UploadIdentityStore,
+        editRole: (UploadSourceIdentity.Resource) -> Bool
     ) -> Set<String>? {
         let files = [replacement.main] + replacement.related
         var used: Set<String> = []
         for file in related {
             if contentTwin(of: file, among: files, used: &used) != nil { continue }
-            guard replacesEdit, !files.contains(where: { $0.contentHash == file.contentHash }) else { return nil }
+            guard !files.contains(where: { $0.contentHash == file.contentHash }) else { return nil }
             let derived = replacement.related.filter { candidate in
                 guard candidate.nameHash == file.nameHash, candidate.mimeType == file.mimeType,
                     let rows = identities.sources(withRemoteLinkID: candidate.linkID)
                 else { return false }
                 return rows.contains { row in
-                    row.kind == source.kind && row.identifier == source.identifier && isEditRole(row.resource)
+                    row.kind == source.kind && row.identifier == source.identifier && editRole(row.resource)
                 }
             }
             guard derived.count == 1, let match = derived.first, used.insert(match.linkID).inserted else { return nil }
