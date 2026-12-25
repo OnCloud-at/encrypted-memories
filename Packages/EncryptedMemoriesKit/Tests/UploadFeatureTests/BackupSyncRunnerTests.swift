@@ -7570,6 +7570,24 @@ final class BackupSyncRunnerTests: XCTestCase {
         checker.relatedLinkIDsProvider = { [uploader] mainLinkID in
             Set(uploader!.uploaded.filter { $0.request.mainPhotoUID?.nodeID == mainLinkID }.map(\.uid.nodeID))
         }
+        checker.compoundProvider = { [uploader, unowned checker] mainLinkID in
+            let trashed = Set(
+                checker!.remoteItemsByNameHash.values.joined().filter { $0.linkState == .trashed }.map(\.linkID))
+            let files = uploader!.uploaded.map { upload in
+                let request = upload.request
+                return (
+                    main: request.mainPhotoUID?.nodeID ?? upload.uid.nodeID,
+                    file: UploadRemoteCompound.File(
+                        linkID: upload.uid.nodeID, contentHash: UploadContentSHA1.hexString(digest: request.expectedSHA1 ?? Data()),
+                        nameHash: request.name, mimeType: request.mediaType)
+                )
+            }.filter { $0.main == mainLinkID && !trashed.contains($0.file.linkID) }.map(\.file)
+            guard let main = files.first(where: { $0.linkID == mainLinkID }) else { return nil }
+            return .init(
+                main: main, related: files.filter { $0.linkID != mainLinkID }, tags: [], externalIdentifier: nil,
+                captureDate: nil, modificationDate: nil)
+        }
+        remote.uploads = { [uploader] in Set(uploader!.uploaded.map(\.uid)) }
         // The duplicate check reads link states from the same fake that the replacement trashes in. A copy that this
         // run uploaded is active until the replacement trashes it, as on the server.
         checker.linkActivityProvider = { [remote, uploader] linkID in

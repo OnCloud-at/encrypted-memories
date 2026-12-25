@@ -509,6 +509,21 @@ extension DriveSessionStubSuite {
             #expect(before != after)
         }
 
+        /// The edit replacement reads a missing link as removed from the library, so only a complete answer may omit one.
+        @Test(arguments: [
+            #"{"Code":1000,"Links":[],"Partial":true}"#,
+            #"{"Code":1000}"#,
+            #"{"Code":1000,"Links":[{"LinkID":"photo"}]}"#,
+        ])
+        func anUnprovenStateIsNoAnswerAboutActivePhotos(response: String) async throws {
+            StubURLProtocol.reset()
+            StubURLProtocol.route("POST /drive/shares/share1/links/fetch_metadata", json: response)
+
+            await #expect(throws: (any Error).self) {
+                try await makeSession().fetchActiveLinkIDs(shareID: "share1", among: ["photo"])
+            }
+        }
+
         @Test func strictVisibilityRejectsNestedPartialMetadata() async throws {
             StubURLProtocol.reset()
             StubURLProtocol.route(

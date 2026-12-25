@@ -111,6 +111,15 @@ extension DriveSessionStubSuite {
             StubURLProtocol.route(route, json: activePhotos)
             let verified = try #require(try await service.mergeCompound(ofMainLink: "main", trashed: false))
             #expect(verified.related.map(\.linkID) == ["video"])
+            // A related file in the trash blocks a merge, but it is no file that an edit replacement must keep.
+            try routeMetadata([active, video])
+            #expect(try await service.compound(ofMainLink: "main") == nil)
+            #expect(try await service.libraryCompound(ofMainLink: "main")?.related.isEmpty == true)
+            try routeMetadata([main, video])
+            #expect(try await service.libraryCompound(ofMainLink: "main") == nil)
+            try routeMetadata([active])
+            #expect((try? await service.libraryCompound(ofMainLink: "main")) == nil, "an omitted file proves nothing")
+            try routeMetadata([active, activeVideo])
             let datedPhotos = activePhotos.replacingOccurrences(
                 of: #""Tags":[9999]"#, with: #""Tags":[9999],"CaptureTime":1"#)
             StubURLProtocol.route(route, json: datedPhotos)

@@ -949,10 +949,8 @@ final class UploadLineageReplacementTests: XCTestCase {
         let copy = try seed("motion", filename: "IMG_1.MOV", main: replacement, mimeType: "video/quicktime")
         recordVideo(at: copy)
 
-        let reads = server.readCounts.compound
         let outcome = try await settle(replacement)
 
-        XCTAssertEqual(server.readCounts.compound, reads, "a proven earlier upload needs no compound read")
         XCTAssertEqual(outcome, .replaced(retiredAny: true))
         XCTAssertEqual(server.links.first { $0.uid == earlier }?.state, .trashed)
         XCTAssertTrue(server.steps.contains { $0.trashedByBackup == [earlier.nodeID] })

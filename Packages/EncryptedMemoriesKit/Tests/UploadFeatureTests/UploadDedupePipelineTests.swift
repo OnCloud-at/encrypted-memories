@@ -242,6 +242,8 @@ final class FakeChecker: UploadDuplicateChecking, @unchecked Sendable {
     private(set) var relatedLookups: [String] = []
     /// Compounds by main link. Other links have none.
     var compoundsByMainLinkID: [String: UploadRemoteCompound] = [:]
+    /// Answers for other links like the server from state outside the checker, for example the uploads a test made.
+    var compoundProvider: (@Sendable (String) -> UploadRemoteCompound?)?
     var externalMainLinks: [String: (links: Set<String>, complete: Bool)] = [:]
     var replacedLinks: [String: (links: Set<String>, complete: Bool)] = [:]
     var replacingLinks: [String: (links: Set<String>, complete: Bool)] = [:]
@@ -268,7 +270,7 @@ final class FakeChecker: UploadDuplicateChecking, @unchecked Sendable {
                 compoundErrorsByMainLinkID[linkID]?.removeFirst()
                 throw error
             }
-            return compoundsByMainLinkID[linkID]
+            return compoundsByMainLinkID[linkID] ?? compoundProvider?(linkID)
         }
     }
 

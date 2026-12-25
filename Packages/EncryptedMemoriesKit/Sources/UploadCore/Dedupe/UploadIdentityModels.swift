@@ -927,6 +927,8 @@ public protocol UploadDuplicateChecking: Sendable {
     func externalIdentifier(ofMainLink linkID: String) async throws -> (identifier: String?, complete: Bool)
     /// Live complete compound metadata. Missing or unreadable evidence returns nil.
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound?
+    /// `compound(ofMainLink:)` without the related files that are in the trash, such as a frame that the person deleted.
+    func libraryCompound(ofMainLink linkID: String) async throws -> UploadRemoteCompound?
     /// A complete compound for a source that is in the trash. Nil when its files or tags cannot be proved.
     func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound?
     /// One compound with agreeing Photos and link metadata for a duplicate merge.
@@ -1025,6 +1027,9 @@ public extension UploadDuplicateChecking {
     }
 
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? { nil }
+    func libraryCompound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
+        try await compound(ofMainLink: linkID)
+    }
     func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound? { nil }
     func mergeCompound(ofMainLink linkID: String, trashed: Bool) async throws -> UploadRemoteCompound? {
         if trashed { return try await compound(ofTrashedMainLink: linkID) }

@@ -217,14 +217,35 @@ public struct EditedPhotoReplacement: Sendable {
                 waiting.insert(target.nodeID)
                 continue
             }
+            let unnamed = linked.filter { identities.sources(withRemoteLinkID: $0)?.isEmpty ?? true }
+            let isOwnUpload = unproven == nil && !remoteTargets.contains(target.nodeID)
+            if unproven != nil || (isOwnUpload && !unnamed.isEmpty), !replacementRead {
+                replacementCompound = try await readCompound(ofMainLink: replacement.nodeID)
+                replacementRead = true
+            }
             // An unproven photo leaves only when the trash loses no file: the new photo holds a twin of each.
             if let earlier = unproven {
-                if !replacementRead {
-                    replacementCompound = try await readCompound(ofMainLink: replacement.nodeID)
-                    replacementRead = true
-                }
                 guard let newer = replacementCompound,
                     UploadRemoteReplacementSafety.keepsEveryFile(of: earlier, under: newer)
+                else {
+                    kept.insert(target.nodeID)
+                    continue
+                }
+            }
+            // A related file that no row names can come from another device, for example from a merge of duplicates.
+            // The photo waits until both compounds are readable, and stays when the new photo lacks such a file.
+            if isOwnUpload, !unnamed.isEmpty {
+                guard let newer = replacementCompound,
+                    let earlier = try await readCompound(ofMainLink: target.nodeID)
+                else {
+                    waiting.insert(target.nodeID)
+                    continue
+                }
+                let named = linked.subtracting(unnamed)
+                guard
+                    UploadRemoteReplacementSafety.successors(
+                        of: earlier.related.filter { !named.contains($0.linkID) }, under: newer,
+                        replacesEdit: entry.lastUploadWasEdit, source: source, identities: identities) != nil
                 else {
                     kept.insert(target.nodeID)
                     continue
@@ -240,6 +261,8 @@ public struct EditedPhotoReplacement: Sendable {
         try await remote.carryOver(
             from: trashable, to: replacement, ownVolumeID: volumeID, albums: CurrentAlbumCarryOver(base: albums))
         if !trashable.isEmpty {
+            // Another device can remove the new photo at any time. The earlier photo then stays.
+            guard try await isInLibrary(replacement) else { return .replacementGone }
             // A crash after the trash loses the server's related listing. The intent keeps those links without
             // retiring them until the main's trash is confirmed.
             try journal.prepareToRetire(intent, for: source)
@@ -258,6 +281,9 @@ public struct EditedPhotoReplacement: Sendable {
                 gone.insert(target.nodeID)
             }
         }
+        // The new photo is now the only one. When it left the library as well, nothing backs up this photo, and the
+        // journal keeps its targets.
+        if !retired.union(gone).isEmpty, try await !isInLibrary(replacement) { return .replacementGone }
         // A row that names a trashed photo no longer proves a backup. Related links from an earlier intent join
         // confirmed retired links, so a retry after a failed manifest write forgets them too.
         let trashedLinks = retired.union(gone).union(related).union(journal.entry(for: source).retired)
@@ -281,7 +307,11 @@ public struct EditedPhotoReplacement: Sendable {
         of source: UploadSourceIdentity, for replacement: PhotoUID, edited: Bool
     ) async throws -> Outcome {
         if edited { try recordUpload(of: source, edited: true) }
-        return try await remote.activeUIDs(among: [replacement]).contains(replacement) ? .waiting : .replacementGone
+        return try await isInLibrary(replacement) ? .waiting : .replacementGone
+    }
+
+    private func isInLibrary(_ photo: PhotoUID) async throws -> Bool {
+        try await remote.activeUIDs(among: [photo]).contains(photo)
     }
 
     /// The compound of a main photo, or nil when the server state is incomplete or the read fails for good. The photo
@@ -289,7 +319,7 @@ public struct EditedPhotoReplacement: Sendable {
     /// backup retries the whole replacement later, like a failed read of a proven photo.
     private func readCompound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
         do {
-            return try await relations.compound(ofMainLink: linkID)
+            return try await relations.libraryCompound(ofMainLink: linkID)
         } catch {
             try UploadError.rethrowIfCancelled(error)
             if case UploadError.retryableBackend = error { throw error }
@@ -369,10 +399,28 @@ enum UploadRemoteReplacementSafety {
         let retainedOriginals = Set(files.map(\.contentHash)).intersection(originalHashes)
         let anchors = ([target.main] + target.related).filter { retainedOriginals.contains($0.contentHash) }
         guard !anchors.isEmpty else { return false }
+        guard
+            let used = successors(
+                of: target.related, under: replacement, replacesEdit: true, source: source, identities: identities)
+        else { return false }
+        if files.contains(where: { $0.contentHash == target.main.contentHash && !used.contains($0.linkID) }) {
+            return true
+        }
+        return target.related.contains { retainedOriginals.contains($0.contentHash) }
+    }
+
+    /// The files of `replacement` that take the place of `related`, or nil when one of them has no successor. A
+    /// successor has the same content. When the earlier photo was an edit (`replacesEdit`), the one edit file of
+    /// `source` with the same name and type also counts: the new edit wrote it again.
+    static func successors(
+        of related: [UploadRemoteCompound.File], under replacement: UploadRemoteCompound, replacesEdit: Bool,
+        source: UploadSourceIdentity, identities: any UploadIdentityStore
+    ) -> Set<String>? {
+        let files = [replacement.main] + replacement.related
         var used: Set<String> = []
-        for file in target.related {
+        for file in related {
             if contentTwin(of: file, among: files, used: &used) != nil { continue }
-            guard !files.contains(where: { $0.contentHash == file.contentHash }) else { return false }
+            guard replacesEdit, !files.contains(where: { $0.contentHash == file.contentHash }) else { return nil }
             let derived = replacement.related.filter { candidate in
                 guard candidate.nameHash == file.nameHash, candidate.mimeType == file.mimeType,
                     let rows = identities.sources(withRemoteLinkID: candidate.linkID)
@@ -381,13 +429,9 @@ enum UploadRemoteReplacementSafety {
                     row.kind == source.kind && row.identifier == source.identifier && isEditRole(row.resource)
                 }
             }
-            guard derived.count == 1, let match = derived.first, !used.contains(match.linkID) else { return false }
-            used.insert(match.linkID)
+            guard derived.count == 1, let match = derived.first, used.insert(match.linkID).inserted else { return nil }
         }
-        if files.contains(where: { $0.contentHash == target.main.contentHash && !used.contains($0.linkID) }) {
-            return true
-        }
-        return target.related.contains { retainedOriginals.contains($0.contentHash) }
+        return used
     }
 
     /// The first file of `files` with the content of `file` that no earlier file took. It counts as taken afterwards,

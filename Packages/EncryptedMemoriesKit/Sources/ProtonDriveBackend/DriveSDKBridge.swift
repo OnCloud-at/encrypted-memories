@@ -2434,28 +2434,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         return result.succeeded
     }
 
-    /// Evidence-only active links are completed uploads still converging into the Photos listing.
-    /// Deleted links and Live Photo resources already represented by their main item may be pruned.
-    private func activeNodeIDs(_ nodeIDs: Set<String>) async throws -> Set<String> {
-        let context = try await photosShareContext()
-        let ordered = nodeIDs.sorted()
-        var active = Set<String>()
-        let batchSize = UploadDedupePipeline.protonDuplicateBatchSize
-        for start in stride(from: 0, to: ordered.count, by: batchSize) {
-            let batch = Array(ordered[start..<min(start + batchSize, ordered.count)])
-            let links = try await driveSession.fetchPhotoLinksMetadata(
-                shareID: context.shareID,
-                linkIDs: batch
-            )
-            active.formUnion(
-                links.compactMap { link in
-                    guard let linkID = link.linkID, link.state == nil || link.state == 1 else { return nil }
-                    return linkID
-                })
-        }
-        return active
-    }
-
     // MARK: - PhotoNameSearchProvider
 
     nonisolated func photoNameIndex() async -> PhotoNameIndex {
@@ -4042,7 +4020,9 @@ extension DriveSDKBridge: SeriesDissolutionRemote {
 
     func activeUIDs(among uids: [PhotoUID]) async throws -> Set<PhotoUID> {
         try await withOpenSession(cause: .carryOver) { bridge in
-            let active = try await bridge.activeNodeIDs(Set(uids.map(\.nodeID)))
+            let context = try await bridge.photosShareContext()
+            let active = try await bridge.driveSession.fetchActiveLinkIDs(
+                shareID: context.shareID, among: Set(uids.map(\.nodeID)))
             return Set(uids.filter { active.contains($0.nodeID) })
         }
     }

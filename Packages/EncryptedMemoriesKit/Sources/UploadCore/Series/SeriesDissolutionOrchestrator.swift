@@ -83,9 +83,17 @@ extension PhotoCarryOverRemote {
         }
         // Every album gets the add: a cached membership of `replacement` can be stale, and an existing membership
         // counts as success, so a retry adds nothing twice.
-        for albumID in try await albums.ownAlbumIDs(containing: earlier, ownVolumeID: ownVolumeID) {
-            try Task.checkCancellation()
-            try await albums.addPhotos([replacement], toOwnAlbum: albumID)
+        // The last read finds no further album, so an album that another device added during the writes counts too.
+        var added: Set<String> = []
+        while true {
+            let missing = try await albums.ownAlbumIDs(containing: earlier, ownVolumeID: ownVolumeID)
+                .filter { !added.contains($0) }
+            guard !missing.isEmpty else { return }
+            for albumID in missing {
+                try Task.checkCancellation()
+                try await albums.addPhotos([replacement], toOwnAlbum: albumID)
+                added.insert(albumID)
+            }
         }
     }
 }

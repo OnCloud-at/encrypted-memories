@@ -534,6 +534,18 @@ extension DriveSession {
         return result
     }
 
+    /// The links among `linkIDs` that are active now. An incomplete answer or a link without a state throws: it proves
+    /// neither a photo in the library nor a deletion.
+    func fetchActiveLinkIDs(shareID: String, among linkIDs: Set<String>) async throws -> Set<String> {
+        let links = try await fetchLinkVisibility(
+            shareID: shareID, linkIDs: linkIDs.sorted(), requiresCompleteResponse: true)
+        let active = links.filter(\.value.isActive)
+        guard active.values.allSatisfy(\.hasExplicitState) else {
+            throw UploadError.internalFailure(.linkVisibilityIncomplete)
+        }
+        return Set(active.keys)
+    }
+
     private func linkVisibilityResponse(
         shareID: String, linkIDs: [String], retryOnRateLimit: Bool
     ) async throws -> LinkVisibilityResponse {

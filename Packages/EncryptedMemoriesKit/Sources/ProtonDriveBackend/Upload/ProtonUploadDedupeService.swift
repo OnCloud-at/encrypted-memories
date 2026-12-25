@@ -324,6 +324,10 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         try await compound(of: linkID, trashed: false)
     }
 
+    func libraryCompound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
+        try await readCompound(of: linkID, trashed: false, confirmsPhotosRole: false, skipsTrashedFiles: true).compound
+    }
+
     func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound? {
         try await compound(of: linkID, trashed: true)
     }
@@ -343,7 +347,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
     }
 
     private func readCompound(
-        of linkID: String, trashed: Bool, confirmsPhotosRole: Bool
+        of linkID: String, trashed: Bool, confirmsPhotosRole: Bool, skipsTrashedFiles: Bool = false
     ) async throws -> (compound: UploadRemoteCompound?, named: Set<String>) {
         let material = try await resolveMaterial()
         let expectedState = trashed ? 2 : 1
@@ -383,9 +387,13 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             resources.append(contentsOf: metadata.links ?? [])
         }
         guard related == named, !confirmsPhotosRole || photo.hasValidCaptureTime else { return (nil, named) }
+        let skipped = Set(resources.filter { skipsTrashedFiles && $0.state == 2 }.compactMap(\.linkID))
+            .subtracting([linkID])
+        resources.removeAll { $0.linkID.map(skipped.contains) == true }
         do {
             let compound = try decodeCompound(
-                of: linkID, resources: resources, photo: photo, related: related, material: material,
+                of: linkID, resources: resources, photo: photo, related: related.subtracting(skipped),
+                material: material,
                 expectedState: expectedState, strict: confirmsPhotosRole)
             return (compound, named)
         } catch {
