@@ -1,6 +1,7 @@
 import Foundation
 import PhotosCore
 import SQLite3
+import SQLiteTestSupport
 import XCTest
 
 @testable import UploadCore
@@ -972,18 +973,6 @@ final class ManualUploadSettlementTests: XCTestCase {
         XCTAssertEqual(unavailableEarlier, 0, "an unavailable required store stays silent for a snapshot")
         await restored.shutdown()
         await unavailable.shutdown()
-    }
-
-    private func sqliteCount(url: URL, table: String) -> Int {
-        var handle: OpaquePointer?
-        guard sqlite3_open(url.path, &handle) == SQLITE_OK else { return -1 }
-        defer { sqlite3_close(handle) }
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM \(table);", -1, &statement, nil) == SQLITE_OK else {
-            return -1
-        }
-        defer { sqlite3_finalize(statement) }
-        return sqlite3_step(statement) == SQLITE_ROW ? Int(sqlite3_column_int64(statement, 0)) : -1
     }
 
     func testLateNonCooperativeSuccessAfterCancelPersistsReceiptAndKeepsUID() async throws {
