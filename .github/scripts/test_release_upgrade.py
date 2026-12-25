@@ -1064,10 +1064,12 @@ class LostRunnerTests(unittest.TestCase):
             release_upgrade.report_classification([synthetic_job()], 1, read)
         self.assertEqual([1001], calls)
 
-    def test_a_second_attempt_is_never_retried(self):
-        retry, reason = self.decide([synthetic_job(attempt=2)], 2, {1001: [LOST_NOTE]})
-        self.assertFalse(retry)
-        self.assertIn("attempt 2", reason)
+    def test_later_attempts_are_retried_up_to_the_limit(self):
+        limit = release_upgrade.MAX_RUNNER_RETRIES
+        for attempt, expected in ((2, True), (limit, True), (limit + 1, False)):
+            with self.subTest(attempt=attempt):
+                retry, reason = self.decide([synthetic_job(attempt=attempt)], attempt, {1001: [LOST_NOTE]})
+                self.assertEqual(expected, retry, reason)
 
     def test_one_genuinely_failed_job_prevents_the_retry_of_a_lost_one(self):
         genuine = synthetic_job(name="Test installed upgrades on macOS 27 host (1-of-1)", job_id=3003,
@@ -1150,16 +1152,19 @@ class AnnotationReadTests(unittest.TestCase):
                 "GITHUB_REPOSITORY": "example/repository", "GITHUB_OUTPUT": str(root / "output"),
                 "GITHUB_STEP_SUMMARY": str(root / "summary")}
 
-    def classify(self, jobs, answers, attempt="1", total=None):
+    def classify(self, jobs, answers, attempt="1", total=None, earlier=(), history_total=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             env = self.fake_gh(root, answers)
             env["RUN_ID"] = "4242"
             snapshot = [{"run_id": 4242, **job} for job in jobs]
             (root / "jobs.json").write_text(json.dumps([{"total_count": len(jobs) if total is None else total, "jobs": snapshot}]))
+            history = [*earlier, *snapshot]
+            total_of_history = len(history) if history_total is None else history_total
+            (root / "history.json").write_text(json.dumps([{"total_count": total_of_history, "jobs": history}]))
             script = script_with_config(root, lambda cfg: cfg.update(extra_macos_runners=["xcode-28"]))
-            completed = subprocess.run([sys.executable, "-I", script, "--classify-jobs",
-                                        str(root / "jobs.json"), attempt], capture_output=True, text=True, env=env)
+            completed = subprocess.run([sys.executable, "-I", script, "--classify-jobs", str(root / "jobs.json"), attempt,
+                                        str(root / "history.json")], capture_output=True, text=True, env=env)
             self.assertEqual(0, completed.returncode, completed.stderr)
             return (root / "output").read_text().splitlines(), (root / "summary").read_text()
 
@@ -1187,6 +1192,11 @@ class AnnotationReadTests(unittest.TestCase):
                 self.assertIn("retry_job=failed", self.classify([lost, skipped], answers)[0])
 
         self.assertIn("retry=false", self.classify([lost, passed_job(lost["name"])], answers)[0])
+        # An upload of an earlier attempt: the classified attempt does not show it.
+        self.assertIn("retry=false", self.classify([lost], answers, earlier=[passed_job("Upload iOS")])[0])
+        # A short history and a repeated record can both hide such a job.
+        self.assertIn("retry=false", self.classify([lost], answers, history_total=2)[0])
+        self.assertIn("retry=false", self.classify([lost], answers, earlier=[lost])[0])
 
     def test_only_confirmed_missing_runners_before_upload_can_restart_their_stage(self):
         # Apple release run 49514395366: these cancellations also have a nonempty started_at.
@@ -1216,6 +1226,11 @@ class AnnotationReadTests(unittest.TestCase):
                      [dict(missing, steps=[{"conclusion": "cancelled"}])]]:
             self.assertIn("retry=false", self.classify(jobs, notes)[0], jobs)
         self.assertIn("retry=false", self.classify([missing], notes, "2")[0])
+        # A later attempt re-runs only the failed jobs: a parent job would repeat every upgrade job that passed.
+        later = [dict(job, run_attempt=2) for job in (missing, other, parent)]
+        self.assertIn("retry_job=failed", self.classify(later, notes, "2")[0])
+        broken = dict(later[1], conclusion="failure", steps=[{"conclusion": "failure"}])
+        self.assertIn("retry=false", self.classify([later[0], broken], notes, "2")[0])
         for bad in [[], [note, LOW_DISK_NOTE], [dict(note, message="The operation was canceled.")]]:
             self.assertIn("retry=false", self.classify([missing], {1001: bad})[0])
 

@@ -563,13 +563,15 @@ For a missing assignment, the release and the queue both accept the release buil
 Both require a completed, cancelled job, runner ID zero, no runner name, no steps and GitHub's exact failure annotation for a job that no hosted runner acquired.
 Only the known macOS capacity notice can accompany that failure. A notice alone or a long wait proves nothing.
 
-`Retry a lost upgrade runner` checks a complete first attempt of `testflight-internal.yml` in this repository after
-failure or cancellation. If every failed upgrade lost its runner, it re-runs the failed jobs once. If GitHub did not
-assign a Mac, the workflow selects the affected build or upgrade by job ID. A retry of failed jobs alone can leave
-cancelled jobs untouched. For multiple affected builds it selects the StoreKit check. For multiple affected upgrade
-jobs it selects the scope report so that the signed packages remain available. GitHub also runs dependent jobs.
-Both retry paths stop if an upload, distribution or submission already ran. They also stop for conflicting runner
-annotations, ambiguous job names, a test failure, a full disk, unknown evidence or a second attempt.
+`Retry a lost upgrade runner` checks each complete attempt of `testflight-internal.yml` in this repository after
+failure or cancellation. It re-runs a run at most `MAX_RUNNER_RETRIES` (15) times. If every failed upgrade lost its
+runner, it re-runs the failed jobs. If GitHub did not assign a Mac in the first attempt, the workflow selects the
+affected build or upgrade by job ID. A retry of failed jobs alone can leave cancelled jobs untouched. For multiple
+affected builds it selects the StoreKit check. For multiple affected upgrade jobs it selects the scope report so that
+the signed packages remain available. GitHub also runs dependent jobs. A later attempt re-runs only the failed jobs
+also for a missing Mac, so that upgrade jobs that passed do not run again. That needs a run that concluded `failure`.
+Both retry paths stop if an upload, distribution or submission already ran in any attempt of the run. They also stop for conflicting runner
+annotations, ambiguous job names, a test failure, a full disk or unknown evidence.
 The first job checks out only the default branch and classifies failures with read access to `contents`, `actions`
 and `checks`. The second job has only `actions: write`. It checks out nothing and runs no repository code.
 It checks the attempt and final state again before requesting a retry. The scripts receive the run ID, attempt
