@@ -345,6 +345,8 @@ public final class EditReplacementJournalFileStore: EditReplacementJournaling, @
     public func addRemoteSuperseded(_ uid: PhotoUID, for source: UploadSourceIdentity) throws {
         try update(source) { entry in
             guard !entry.allSuperseded.contains(where: { $0.nodeID == uid.nodeID }) else { return }
+            // The remote list records the proof to use. Keep an explicit volume with the target as well.
+            if !uid.volumeID.isEmpty { entry.superseded.append(uid) }
             entry.remoteSuperseded = (entry.remoteSuperseded ?? []) + [uid.nodeID]
         }
     }

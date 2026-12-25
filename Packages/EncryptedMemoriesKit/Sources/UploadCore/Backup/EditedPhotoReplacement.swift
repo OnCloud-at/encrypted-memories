@@ -101,6 +101,15 @@ public struct EditedPhotoReplacement: Sendable {
     ) async throws -> Outcome {
         let entry = journal.entry(for: source)
         var superseded = entry.allSuperseded
+        guard !superseded.isEmpty else {
+            try recordUpload(of: source, edited: edited)
+            return .kept
+        }
+        let volumeID = try await remote.ownPhotosVolumeID()
+        let replacement = primary.inVolume(volumeID)
+        guard !volumeID.isEmpty, replacement.volumeID == volumeID,
+            superseded.allSatisfy({ $0.inVolume(volumeID).volumeID == volumeID })
+        else { throw SeriesDissolutionError.notOwnLibrary }
         // A retry can use the manifest fast path, so recheck remote-only targets here as well as during discovery.
         // Unknown index state keeps these mains and leaves locally proven targets on their existing guarded path.
         let remoteTargets = Set(entry.remoteSuperseded ?? [])
@@ -136,11 +145,6 @@ public struct EditedPhotoReplacement: Sendable {
             try recordUpload(of: source, edited: edited)
             return .kept
         }
-        let volumeID = try await remote.ownPhotosVolumeID()
-        func resolved(_ uid: PhotoUID) -> PhotoUID {
-            uid.inVolume(volumeID)
-        }
-        let replacement = resolved(primary)
         // The earlier photos may hold the only copy of the original. They wait for an upload that holds it.
         guard holdsOriginal else {
             return try await waitingOutcome(of: source, for: replacement, edited: edited)
@@ -151,7 +155,7 @@ public struct EditedPhotoReplacement: Sendable {
         // A gone photo is the person's: the backup never trashes it, also after the person restored it.
         let protected = Set(entry.gone ?? [])
         kept.formUnion(superseded.map(\.nodeID).filter(protected.contains))
-        let targets = superseded.map(resolved).filter {
+        let targets = superseded.map { $0.inVolume(volumeID) }.filter {
             $0.nodeID != replacement.nodeID && !protected.contains($0.nodeID)
         }
         let active = try await remote.activeUIDs(among: targets)

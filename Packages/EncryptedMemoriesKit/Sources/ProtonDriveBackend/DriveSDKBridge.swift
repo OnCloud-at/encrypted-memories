@@ -2912,9 +2912,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     }
 
     private func moveToTrashImpl(_ uids: [PhotoUID]) async throws {
+        let root = try await resolvePhotosRoot()
+        guard uids.allSatisfy({ $0.volumeID == root.volumeID }) else { throw DriveBridgeError.noPhotosShare }
         checkedSeriesRestoreCandidates = nil
         try await seriesRestoreReplay.forget(Set(uids))
-        let root = try await resolvePhotosRoot()
         try await driveSession.trash(volumeID: root.volumeID, linkIDs: uids.map(\.nodeID))
         // The next library refresh drops these photos; they keep their thumbnails in Recently Deleted. They
         // join the stored listing at once, so a relaunch before the next listing keeps them too.

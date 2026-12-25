@@ -346,6 +346,10 @@ extension DriveSessionStubSuite {
             StubURLProtocol.route(
                 "POST /drive/v2/volumes/own-volume/trash_multiple",
                 json: #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":1000}}]}"#)
+            let foreign = PhotoUID(volumeID: "other", nodeID: main.nodeID)
+            await #expect(throws: DriveBridgeError.self) { try await fixture.bridge.trash([main, foreign]) }
+            #expect(try records(directory.url).count == 1)
+            #expect(StubURLProtocol.requests().allSatisfy { !$0.path.contains("trash_multiple") })
             try await fixture.bridge.trash([main])
             #expect(try records(directory.url).isEmpty)
             await fixture.bridge.startTrashedSeriesRestoreReplay()

@@ -1407,6 +1407,23 @@ final class EditReplacementTests: XCTestCase {
         XCTAssertTrue(remote.trashCalls.isEmpty, "the earlier photo stays")
     }
 
+    func testAReplacementNeverSettlesALinkFromAnotherVolume() async throws {
+        let (old, remote) = supersede("old")
+        let foreign = PhotoUID(volumeID: "other", nodeID: new.nodeID)
+        for primary in [foreign, new] {
+            if primary == new { try journal.addRemoteSuperseded(foreign, for: asset) }
+            let before = journal.entry(for: asset)
+            do {
+                _ = try await makeReplacement(remote).replaceSuperseded(
+                    of: asset, with: primary, edited: true, holdsOriginal: true)
+                XCTFail("the foreign photo must stop the whole replacement")
+            } catch SeriesDissolutionError.notOwnLibrary {}
+            XCTAssertEqual(journal.entry(for: asset), before)
+            XCTAssertTrue(remote.trashCalls.isEmpty)
+            XCTAssertTrue(remote.active.contains(old))
+        }
+    }
+
     func testAReplacementThatAnotherDeviceRemovesNeverCountsAsBackedUp() async throws {
         let (old, remote) = supersede("old")
         remote.active = [old]
