@@ -120,7 +120,18 @@ struct SettingsView: View {
                 .init(id: .privacy, title: L10n.string("settings.privacy_tab"), systemImage: "hand.raised") {
                     Form {
                         PrivacySettingsContent()
-                        BugReportSettingsSection()
+                        BugReportSection { data in
+                            let panel = NSSavePanel()
+                            panel.nameFieldStringValue = "Encrypted-Memories-Support.json"
+                            panel.canCreateDirectories = true
+                            guard panel.runModal() == .OK, let url = panel.url else { return .dismissed }
+                            let hasScopedAccess = url.startAccessingSecurityScopedResource()
+                            defer {
+                                if hasScopedAccess { url.stopAccessingSecurityScopedResource() }
+                            }
+                            try OriginalExportWriter.writeData(data, to: url)
+                            return .delivered
+                        }
                     }
                     .formStyle(.grouped)
                 })
@@ -934,96 +945,5 @@ private struct LabsSettingsTab: View {
             LabsSettingsSection()
         }
         .formStyle(.grouped)
-    }
-}
-
-// MARK: - Report a problem
-
-/// The entry to the support report, at the bottom of the Privacy tab.
-private struct BugReportSettingsSection: View {
-    @State private var showsBugReport = false
-
-    var body: some View {
-        Section {
-            Button {
-                showsBugReport = true
-            } label: {
-                Label(L10n.string("settings.bug_report_action"), systemImage: "ladybug")
-            }
-            .sheet(isPresented: $showsBugReport) {
-                MacBugReportSheet()
-            }
-        } footer: {
-            Text(L10n.string("settings.bug_report_privacy"))
-        }
-    }
-}
-
-private struct MacBugReportSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var preparation = SupportReportPreparation()
-    @State private var errorMessage: String?
-
-    private static let issueURL = URL(
-        string: "https://github.com/OnCloud-at/encrypted-memories/issues"
-    )!
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(L10n.string("settings.bug_report_title"))
-                .font(.title2.bold())
-
-            Text(L10n.string("settings.bug_report_instructions"))
-                .fixedSize(horizontal: false, vertical: true)
-            Text(L10n.string("settings.bug_report_privacy"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if let errorMessage {
-                Text(errorMessage).font(.caption).foregroundStyle(.red)
-            }
-            HStack {
-                Button(L10n.string("action.done"), role: .cancel) { dismiss() }
-                Spacer()
-                Button {
-                    Task { await exportSupportReport() }
-                } label: {
-                    if preparation.isPreparing {
-                        ProgressSpinner()
-                    } else {
-                        Text(L10n.string("settings.bug_report_download"))
-                    }
-                }
-                .disabled(preparation.isPreparing)
-                Button(L10n.string("settings.bug_report_support")) {
-                    if !NSWorkspace.shared.open(Self.issueURL) {
-                        errorMessage = L10n.string("settings.bug_report_support_failed")
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-            }
-        }
-        .padding(24)
-        .frame(width: 460)
-    }
-
-    @MainActor private func exportSupportReport() async {
-        let outcome = await preparation.prepare(
-            onStart: { errorMessage = nil },
-            deliver: { data in
-                let panel = NSSavePanel()
-                panel.nameFieldStringValue = "Encrypted-Memories-Support.json"
-                panel.canCreateDirectories = true
-                guard panel.runModal() == .OK, let url = panel.url else { return .dismissed }
-                let hasScopedAccess = url.startAccessingSecurityScopedResource()
-                defer {
-                    if hasScopedAccess { url.stopAccessingSecurityScopedResource() }
-                }
-                try OriginalExportWriter.writeData(data, to: url)
-                return .delivered
-            })
-        if outcome == .failed {
-            errorMessage = L10n.string("settings.bug_report_export_failed")
-        }
     }
 }

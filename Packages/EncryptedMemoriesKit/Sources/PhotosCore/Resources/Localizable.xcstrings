@@ -6384,15 +6384,15 @@
     "settings.bug_report_action": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Report a bug" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Report a Problem" } },
         "de": { "stringUnit": { "state": "translated", "value": "Fehler melden" } }
       }
     },
     "settings.bug_report_instructions": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Download the support file, then open Support. Describe the problem in GitHub Issues and attach the file." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Lade die Supportdatei herunter und öffne danach Support. Beschreibe den Fehler in GitHub Issues und hänge die Datei an." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Describe the problem on GitHub and check the support file before attaching it publicly." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Beschreibe den Fehler auf GitHub und prüfe die Supportdatei, bevor du sie öffentlich anhängst." } }
       }
     },
     "settings.bug_report_download": {
@@ -6693,32 +6693,11 @@
         "de": { "stringUnit": { "state": "translated", "value": "Eingeschaltet enthalten geteilte und exportierte Kopien keine üblichen GPS-Metadaten. Originale bleiben unverändert." } }
       }
     },
-    "settings.bug_report_privacy": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The file contains app and performance state, but no filenames, photo identifiers, searches, paths, or photo contents. Review it before attaching it to a public issue." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Die Datei enthält App- und Leistungszustände, aber keine Dateinamen, Foto-IDs, Suchtexte, Pfade oder Fotoinhalte. Prüfe sie, bevor du sie an ein öffentliches Issue anhängst." } }
-      }
-    },
-    "settings.bug_report_support": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Support" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Support" } }
-      }
-    },
     "settings.bug_report_support_failed": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Support couldn’t be opened." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Support konnte nicht geöffnet werden." } }
-      }
-    },
-    "settings.bug_report_title": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Report a bug" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Fehler melden" } }
+        "en": { "stringUnit": { "state": "translated", "value": "GitHub couldn’t be opened." } },
+        "de": { "stringUnit": { "state": "translated", "value": "GitHub konnte nicht geöffnet werden." } }
       }
     },
     "albums.leave_shared_action": {

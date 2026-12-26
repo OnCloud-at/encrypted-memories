@@ -1,9 +1,7 @@
 import Foundation
 import Observation
 
-/// The preparation of the support report behind the bug-report sheet. The Mac and the iPhone sheet show a spinner
-/// while `isPreparing` is true and one failure line when `prepare` returns `.failed`; each sheet hands in how it
-/// delivers the file (a save panel on the Mac, a share sheet on iPhone and iPad).
+/// Prepares a support file for the native save panel or share sheet on request.
 @MainActor
 @Observable
 public final class SupportReportPreparation {

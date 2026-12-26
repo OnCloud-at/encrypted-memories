@@ -33,7 +33,7 @@ struct MobileSettingsScreen: View {
     @State private var isClearingCache = false
     @State private var confirmSignOut = false
     @State private var confirmClearCache = false
-    @State private var showsBugReport = false
+    @State private var supportExport: MobileSharePayload?
     let showsDismissButton: Bool
 
     init(showsDismissButton: Bool = false) {
@@ -50,7 +50,11 @@ struct MobileSettingsScreen: View {
                 privacySection
                 labsSection
                 cacheSection
-                supportSection
+                BugReportSection { data in
+                    guard let url = await MobileMediaExporter.exportSupportReport(data) else { return .failed }
+                    supportExport = MobileSharePayload(urls: [url])
+                    return .delivered
+                }
                 signOutSection
                 brandFooter
             }
@@ -94,7 +98,7 @@ struct MobileSettingsScreen: View {
             } message: {
                 Text(String(localized: "settings.clear_cache_message"))
             }
-            .sheet(isPresented: $showsBugReport) { MobileBugReportSheet() }
+            .mobileSharePresentation(payload: $supportExport)
             .navigationDestination(for: MobileSettingsPage.self) { page in
                 switch page {
                 case .privacy:
@@ -285,18 +289,6 @@ struct MobileSettingsScreen: View {
         }
     }
 
-    @ViewBuilder private var supportSection: some View {
-        Section {
-            Button {
-                showsBugReport = true
-            } label: {
-                Label(L10n.string("settings.bug_report_action"), systemImage: "ladybug")
-            }
-        } footer: {
-            Text(L10n.string("settings.bug_report_privacy"))
-        }
-    }
-
     @ViewBuilder private var brandFooter: some View {
         Section {
             EmptyView()
@@ -342,83 +334,6 @@ struct MobileSettingsScreen: View {
 private struct CacheSizeObservation: Equatable {
     let scenePhase: ScenePhase
     let caches: ThumbnailCacheGroup
-}
-
-private struct MobileBugReportSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
-    @State private var supportExport: MobileSharePayload?
-    @State private var preparation = SupportReportPreparation()
-    @State private var errorMessage: String?
-
-    private static let issueURL = URL(
-        string: "https://github.com/OnCloud-at/encrypted-memories/issues"
-    )!
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Text(L10n.string("settings.bug_report_instructions"))
-                    Button {
-                        Task { await exportSupportReport() }
-                    } label: {
-                        HStack {
-                            Label(
-                                L10n.string("settings.bug_report_download"),
-                                systemImage: "square.and.arrow.down"
-                            )
-                            Spacer()
-                            if preparation.isPreparing { ProgressSpinner() }
-                        }
-                    }
-                    .disabled(preparation.isPreparing)
-                    Button {
-                        openURL(Self.issueURL) { accepted in
-                            if !accepted {
-                                errorMessage = L10n.string("settings.bug_report_support_failed")
-                            }
-                        }
-                    } label: {
-                        Label(
-                            L10n.string("settings.bug_report_support"),
-                            systemImage: "arrow.up.right.square"
-                        )
-                    }
-                } footer: {
-                    Text(L10n.string("settings.bug_report_privacy"))
-                }
-                if let errorMessage {
-                    Section { Text(errorMessage).foregroundStyle(.red) }
-                }
-            }
-            .mobileNavigationTitle(L10n.string("settings.bug_report_title"))
-            .toolbar {
-                ProminentToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Label(L10n.string("action.done"), systemImage: "checkmark").textBarItem()
-                    }
-                }
-                .mobileVisibilityPriority(.high)
-            }
-            .mobileSharePresentation(payload: $supportExport)
-        }
-    }
-
-    @MainActor private func exportSupportReport() async {
-        let outcome = await preparation.prepare(
-            onStart: { errorMessage = nil },
-            deliver: { data in
-                guard let url = await MobileMediaExporter.exportSupportReport(data) else { return .failed }
-                supportExport = MobileSharePayload(urls: [url])
-                return .delivered
-            })
-        if outcome == .failed {
-            errorMessage = L10n.string("settings.bug_report_export_failed")
-        }
-    }
 }
 
 private struct MobileTipJarScreen: View {
