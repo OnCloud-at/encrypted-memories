@@ -1293,7 +1293,6 @@ struct MainView: View {
             burstProvider: backend,
             previewCache: offline.previewCache,
             originalsCache: offline.originalsCache,
-            cacheOriginals: offline.offlineEnabled,
             allowsVisibleDuplicateThumbnails: allowsVisibleDuplicateThumbnails,
             editedOriginalProvider: backend as? any EditedPhotoOriginalProviding,
             editedPhotoReverter: facade.editedPhotoReverter,

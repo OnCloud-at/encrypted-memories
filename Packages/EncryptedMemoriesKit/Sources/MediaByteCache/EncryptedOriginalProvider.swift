@@ -56,7 +56,7 @@ public struct EncryptedOriginalProvider: Sendable {
         self.sessionLease = cache?.captureSessionLease()
     }
 
-    private func leaseIsCurrent() -> Bool {
+    package func leaseIsCurrent() -> Bool {
         guard let cache, let sessionLease else { return true }
         return cache.isCurrentSessionLease(sessionLease)
     }
@@ -66,10 +66,18 @@ public struct EncryptedOriginalProvider: Sendable {
         for uid: PhotoUID,
         onProgress: @escaping @Sendable (Double) -> Void = { _ in }
     ) async throws -> Data {
+        try await originalBytes(for: uid, onProgress: onProgress, decode: { _ in () }).data
+    }
+
+    /// A cached original that cannot be decoded is fetched again.
+    package func originalBytes<Decoded: Sendable>(
+        for uid: PhotoUID, onProgress: @escaping @Sendable (Double) -> Void,
+        decode: @escaping @Sendable (Data) -> Decoded?
+    ) async throws -> (data: Data, decoded: Decoded?) {
         try await data(
-            for: uid, onProgress: onProgress, limit: { $0.enforceOriginalsLimit(ifCurrent: $1) }, decode: { _ in () },
+            for: uid, onProgress: onProgress, limit: { $0.enforceOriginalsLimit(ifCurrent: $1) }, decode: decode,
             load: { try await media.originalData(for: uid, onProgress: onProgress) }
-        ).data
+        )
     }
 
     /// What `decode` makes of the preview, cache-first; the cache holds previews and keeps its own fixed limit. A cached
@@ -126,7 +134,8 @@ public struct EncryptedOriginalProvider: Sendable {
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
         try Task.checkCancellation()
 
-        if let cache, policy.storeOnMiss, let writerGeneration {
+        let decoded = await Task.detached(priority: .userInitiated) { decode(data) }.value
+        if decoded != nil, let cache, policy.storeOnMiss, let writerGeneration {
             // Seal + write + LRU-cap off the caller's actor.
             _ = await Task.detached(priority: .utility) {
                 let result = cache.storeToDisk(data, for: uid, ifCurrent: writerGeneration)
@@ -139,7 +148,6 @@ public struct EncryptedOriginalProvider: Sendable {
             }
         }
         try Task.checkCancellation()
-        let decoded = await Task.detached(priority: .userInitiated) { decode(data) }.value
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
         return (data, decoded)
     }

@@ -469,26 +469,12 @@ private struct SupportSettingsTab: View {
 private struct LibrarySettingsTab: View {
     @State private var offline = OfflineLibraryManager.shared
     @State private var confirmDelete = false
-    @State private var confirmDisableOffline = false
     @State private var deleting = false
     @State private var cacheSize: Int64 = 0
-    @State private var originalsSize: Int64 = 0
     @State private var storagePressure: LibraryStoragePressure = .normal
 
     var body: some View {
         Form {
-            Section {
-                Toggle(isOn: Binding(get: { offline.offlineEnabled }, set: { setOffline($0) })) {
-                    Text("settings.offline_library_toggle")
-                }
-                Text("settings.offline_library_help")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } header: {
-                Text("settings.library_offline_section")
-            }
-
             Section {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -509,10 +495,6 @@ private struct LibrarySettingsTab: View {
                     }
                     .disabled(deleting)
                 }
-                Text("settings.cache_deletion_help")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             } header: {
                 Text("settings.storage_section")
             } footer: {
@@ -530,41 +512,13 @@ private struct LibrarySettingsTab: View {
             Button(L10n.string("action.cancel"), role: .cancel) {}
             Button(L10n.string("action.delete"), role: .destructive) { delete() }
         } message: {
-            Text("alert.delete_offline_cache_message \(L10n.fileSize(cacheSize))")
-        }
-        .alert("settings.disable_offline_title", isPresented: $confirmDisableOffline) {
-            Button(L10n.string("action.cancel"), role: .cancel) {}
-            Button("settings.disable_offline_confirm", role: .destructive) { disableOffline() }
-        } message: {
-            Text("settings.disable_offline_message \(L10n.fileSize(originalsSize))")
-        }
-    }
-
-    private func setOffline(_ on: Bool) {
-        if on {
-            offline.setOfflineEnabled(true)
-            return
-        }
-        if originalsSize > 0 {
-            confirmDisableOffline = true
-        } else {
-            disableOffline()
-        }
-    }
-
-    private func disableOffline() {
-        offline.setOfflineEnabled(false)
-        let removal = offline.purgeOriginalsCache()
-        Task {
-            await removal.value
-            await refreshSize()
+            Text(L10n.string("settings.clear_cache_message"))
         }
     }
 
     private func refreshSize() async {
         let status = await OfflineLibraryManager.shared.refreshStatus()
         cacheSize = status.totalCacheSizeBytes
-        originalsSize = status.originalsCacheSizeBytes
     }
 
     private func delete() {

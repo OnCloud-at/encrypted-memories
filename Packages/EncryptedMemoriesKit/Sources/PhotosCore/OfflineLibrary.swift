@@ -14,10 +14,6 @@ public enum AppSettingsKey {
     public static let appLockEnabled = "EncryptedMemories.appLockEnabled"
     /// How long the app may stay in the background before the app lock asks again, in seconds.
     public static let appLockGracePeriodSeconds = "EncryptedMemories.appLockGracePeriodSeconds"
-    /// Offline Photo Library master switch. When on, full-resolution originals viewed in the photo viewer are
-    /// persisted to the encrypted on-disk `originals` cache so reopening them (even after relaunch / offline) is
-    /// instant. Grid thumbnails are mandatory infrastructure and crawl independently of this toggle.
-    public static let offlineLibraryEnabled = "EncryptedMemories.offlineLibraryEnabled"
     /// User-resizable left sidebar width (points).
     public static let sidebarWidth = "EncryptedMemories.sidebarWidth"
     /// Whether the left sidebar is visible.
@@ -53,9 +49,6 @@ public enum AppSettingsDefault {
     public static let appLockEnabled = false
     /// The app lock asks again after 30 seconds in the background unless the person picks another time.
     public static let appLockGracePeriodSeconds = 30
-    /// Offline Photo Library is **on by default**: viewed originals are kept locally (encrypted) within a limit
-    /// derived from the free space. Thumbnails are always crawled while signed in, regardless of this value.
-    public static let offlineLibraryEnabled = true
     /// Auto-lock remains enabled unless the user explicitly opts in for a large foreground import.
     public static let keepDisplayAwakeDuringForegroundBackup = false
     /// Wait for Wi-Fi on expensive networks unless cellular backup is explicitly enabled.
@@ -142,7 +135,7 @@ public enum BackupDisplayWakePolicy {
 public struct OfflineCacheStatus: Sendable, Equatable {
     public var cacheSizeBytes: Int64
     public var previewCacheSizeBytes: Int64
-    /// On-disk size of the encrypted full-resolution originals cache (0 when the offline library is off / empty).
+    /// On-disk size of the encrypted full-resolution originals cache.
     public var originalsCacheSizeBytes: Int64
     public init(
         cacheSizeBytes: Int64 = 0,

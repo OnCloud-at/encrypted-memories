@@ -10,7 +10,6 @@ import ProtonDriveBackend
 import TimelineCore
 
 /// Owns the local offline-cache roots and bridges the Settings window to the running thumbnail feed.
-/// The thumbnail crawl is mandatory grid infrastructure and is independent from the Offline Library toggle.
 @MainActor
 @Observable
 final class OfflineLibraryManager {
@@ -21,8 +20,7 @@ final class OfflineLibraryManager {
     let cache: ThumbnailCache
     /// Larger display-preview derivatives, persisted when the viewer fetches them. Also encrypted.
     let previewCache: ThumbnailCache
-    /// Full-resolution originals viewed in the photo viewer, persisted encrypted when the Offline Library is on
-    /// and bounded by an LRU size cap.
+    /// Encrypted copies of opened originals under the shared size limit.
     let originalsCache: ThumbnailCache
 
     /// Whole-library GPS index for the Map view. GPS is sensitive PII, so it is encrypted at rest
@@ -43,10 +41,6 @@ final class OfflineLibraryManager {
     /// suspension, so neither can outlive the purge.
     private var cacheRemovalGate = JoinedShutdownGate()
     private var configuredAccountUID: String?
-
-    /// Persisted switch for retaining viewed originals in the encrypted cache up to the originals limit.
-    /// Thumbnail crawling is independent of this setting.
-    private(set) var offlineEnabled: Bool
 
     /// Latest computed cache sizes for Settings (refreshed on demand).
     private(set) var status = OfflineCacheStatus()
@@ -83,10 +77,6 @@ final class OfflineLibraryManager {
             platform: .init(headStart: .seconds(8), requiresStoreSession: false),
             store: PhotoLocationStore(directory: locations))
         mapPrewarmer = PhotoMapPrewarmer(defaults: defaults)
-        defaults.register(defaults: [
-            AppSettingsKey.offlineLibraryEnabled: AppSettingsDefault.offlineLibraryEnabled
-        ])
-        offlineEnabled = defaults.bool(forKey: AppSettingsKey.offlineLibraryEnabled)
     }
 
     #if DEBUG
@@ -350,24 +340,8 @@ final class OfflineLibraryManager {
         )
     }
 
-    /// Persists the Offline Photo Library setting. Enabled mode stores viewed originals in the encrypted
-    /// `originals` cache; disabled mode stops retention and lets Settings purge existing originals.
-    /// Thumbnail crawling stays enabled in both modes.
-    func setOfflineEnabled(_ enabled: Bool) {
-        guard enabled != offlineEnabled else { return }
-        offlineEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: AppSettingsKey.offlineLibraryEnabled)
-        markStatusDirty()
-    }
-
     /// The three media caches whose size Settings shows.
     var diskCaches: ThumbnailCacheGroup { ThumbnailCacheGroup([cache, previewCache, originalsCache]) }
-
-    /// Clears the full-resolution originals when retention is disabled. Thumbnail and preview caches and the account
-    /// key remain available to the grid.
-    func purgeOriginalsCache() -> Task<Void, Never> {
-        removeInCurrentSession { [self] in await clearOriginals() }
-    }
 
     /// Erases all account media caches and streamed video blocks while retaining the account key. The grid
     /// repopulates them on its next crawl. Callers invoke this only from the explicit cache-delete action.
@@ -379,14 +353,9 @@ final class OfflineLibraryManager {
                 await cache.clear()
             }
             await previewCache.clear()
-            await clearOriginals()
+            await originalsCache.clear()
+            await VideoByteRangeCache.shared.clearAllAsync()
         }
-    }
-
-    /// Clears the originals, stored whole or as blocks.
-    private func clearOriginals() async {
-        await originalsCache.clear()
-        await VideoByteRangeCache.shared.clearAllAsync()
     }
 
     /// Binds a removal to the session of the request, before its task starts. Teardown joins a removal that

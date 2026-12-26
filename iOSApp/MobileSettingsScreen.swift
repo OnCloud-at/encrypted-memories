@@ -96,7 +96,7 @@ struct MobileSettingsScreen: View {
                 Button(String(localized: "settings.clear_cache"), role: .destructive) { clearCache() }
                 Button(L10n.string("action.cancel"), role: .cancel) {}
             } message: {
-                Text(String(localized: "settings.clear_cache_message"))
+                Text(L10n.string("settings.clear_cache_message"))
             }
             .mobileSharePresentation(payload: $supportExport)
             .navigationDestination(for: MobileSettingsPage.self) { page in

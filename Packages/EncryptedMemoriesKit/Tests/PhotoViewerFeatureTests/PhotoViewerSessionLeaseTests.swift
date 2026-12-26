@@ -83,7 +83,8 @@ final class PhotoViewerSessionLeaseTests: XCTestCase {
     /// A return to a photo shows the preview of the first visit at once and does not decode it again.
     func testAViewerWhoseCachesKeepTheirAccountKeepsThePreviewAndReadsTheOriginal() async {
         let media = CountingMedia()
-        let model = makeModel(media: media, previewCache: makeCache(), originalsCache: makeCache())
+        let originals = makeCache()
+        let model = makeModel(media: media, previewCache: makeCache(), originalsCache: originals)
         model.start()
         for await loads in Observations({ model.finishedLoadCount }) where loads == 1 { break }
         let preview = model.image
@@ -91,10 +92,11 @@ final class PhotoViewerSessionLeaseTests: XCTestCase {
         model.next()
         model.previous()
         XCTAssertTrue(model.image === preview)
-
-        let reads = await originalReads(of: model, media: media)
-
-        XCTAssertEqual(reads, 1)
+        model.requestOriginal()
+        for await sharp in Observations({ model.isSharp }) where sharp { break }
+        XCTAssertEqual(media.originalReads, 1)
+        XCTAssertEqual(originals.diskData(for: model.current.uid), Self.onePixelPNG)
+        model.stop()
     }
 
     func testAnAccountChangeOfThePreviewCacheStopsTheViewer() async {

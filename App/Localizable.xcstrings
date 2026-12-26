@@ -1139,60 +1139,6 @@
         }
       }
     },
-    "settings.offline_library_toggle": {
-      "extractionState": "manual",
-      "comment": "Toggle label.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline Library"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline-Mediathek"
-          }
-        }
-      }
-    },
-    "settings.offline_library_help": {
-      "extractionState": "manual",
-      "comment": "Help text under the Offline Library toggle.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Opened photos are stored locally (encrypted) and stay available offline while there is enough free space. Offline you only get thumbnails and photos you already opened - no videos."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Geöffnete Fotos werden lokal (verschlüsselt) gespeichert und sind offline verfügbar, solange genug Speicher frei ist. Offline gibt es nur Thumbnails und bereits geöffnete Fotos – keine Videos."
-          }
-        }
-      }
-    },
-    "settings.library_offline_section": {
-      "extractionState": "manual",
-      "comment": "Section header.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Library / Offline"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mediathek / Offline"
-          }
-        }
-      }
-    },
     "settings.offline_cache_label": {
       "extractionState": "manual",
       "comment": "Label for the cache-size row.",
@@ -1225,24 +1171,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Offline-Cache löschen …"
-          }
-        }
-      }
-    },
-    "settings.cache_deletion_help": {
-      "extractionState": "manual",
-      "comment": "Explains cache-retention behavior.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Deletes everything cached on disk - thumbnails, previews, and originals - for the current account, as if you just signed in. Thumbnails re-crawl automatically."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Löscht alles lokal Gecachte - Thumbnails, Vorschauen und Originale - für den aktuellen Account, wie frisch eingeloggt. Thumbnails werden automatisch neu geladen."
           }
         }
       }
@@ -1301,24 +1229,6 @@
         }
       }
     },
-    "alert.delete_offline_cache_message %@": {
-      "extractionState": "manual",
-      "comment": "Confirmation message. %@ is the cache size.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Everything cached on disk (%@) - thumbnails, previews, and originals - will be removed for this account. Thumbnails re-crawl automatically."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Alles lokal Gecachte (%@) - Thumbnails, Vorschauen und Originale - wird für diesen Account entfernt. Thumbnails werden automatisch neu geladen."
-          }
-        }
-      }
-    },
     "settings.storage_section": {
       "extractionState": "manual",
       "comment": "Settings section header for Proton storage quota.",
@@ -1333,60 +1243,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Speicher"
-          }
-        }
-      }
-    },
-    "settings.disable_offline_title": {
-      "extractionState": "manual",
-      "comment": "Confirm dialog title for turning off the offline library.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Turn off Offline Library?"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline-Mediathek ausschalten?"
-          }
-        }
-      }
-    },
-    "settings.disable_offline_message %@": {
-      "extractionState": "manual",
-      "comment": "Confirm message. %@ is the size of cached originals to be deleted.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This removes %@ of cached full-resolution originals. Thumbnails and previews are kept."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dadurch werden %@ gecachte Originale in voller Auflösung entfernt. Thumbnails und Vorschauen bleiben erhalten."
-          }
-        }
-      }
-    },
-    "settings.disable_offline_confirm": {
-      "extractionState": "manual",
-      "comment": "Destructive confirm button: turn off offline + purge originals.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Turn Off & Delete"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ausschalten & löschen"
           }
         }
       }

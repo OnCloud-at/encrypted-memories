@@ -1,6 +1,23 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "settings.clear_cache_message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Photos and videos load again from Proton Drive when you open them."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fotos und Videos werden beim Öffnen erneut aus Proton Drive geladen."
+          }
+        }
+      }
+    },
     "trash.delete_failed": {
       "extractionState": "manual",
       "localizations": {

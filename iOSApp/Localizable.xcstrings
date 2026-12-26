@@ -599,23 +599,6 @@
         }
       }
     },
-    "settings.clear_cache_message": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fotos und Videos werden beim Öffnen erneut aus Proton Drive geladen."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Photos and videos load again from Proton Drive when you open them."
-          }
-        }
-      }
-    },
     "settings.clear_cache_title": {
       "extractionState": "manual",
       "localizations": {
