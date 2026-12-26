@@ -985,6 +985,20 @@ public protocol UploadDuplicateChecking: Sendable {
     func hashKeyEpoch() async throws -> String
 }
 
+extension Dictionary where Key == String, Value == RemoteLinkVisibility {
+    package func confirmsBackup(
+        main: String, related: some Sequence<String>, rejectDraftMain: Bool = true
+    ) -> Bool {
+        func active(_ id: String, under parent: String?) -> Bool {
+            guard let link = self[id] else { return false }
+            return link.isActive && link.hasExplicitState && link.hasExplicitPhotoState
+                && link.trashTime == nil && link.mainPhotoLinkID == parent
+                && (parent != nil || !rejectDraftMain || !link.isExplicitDraft)
+        }
+        return active(main, under: nil) && related.allSatisfy { active($0, under: main) }
+    }
+}
+
 extension RemoteLinkVisibility {
     /// A main photo in the library: active, and no related file of another photo.
     public var isActiveMain: Bool { isActive && mainPhotoLinkID == nil }

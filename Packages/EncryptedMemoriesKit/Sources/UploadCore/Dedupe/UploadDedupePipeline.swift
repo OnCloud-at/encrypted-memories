@@ -168,7 +168,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
     public func confirmsCurrentBackup(mainLinkID: String, relatedLinkIDs: Set<String>) async throws -> Bool {
         var reads = RelatedProofReads()
         try await readInThisCheck(relatedLinkIDs.union([mainLinkID]), reads: &reads, backupProof: true)
-        return Self.confirmsCurrentBackup(mainLinkID: mainLinkID, relatedLinkIDs: relatedLinkIDs, reads: reads)
+        return reads.visibility.confirmsBackup(main: mainLinkID, related: relatedLinkIDs)
     }
 
     private func confirmsOmission(of ids: [String]) async throws -> Bool {
@@ -228,19 +228,6 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
             throw UploadError.internalFailure(.remoteCopyNotFinal)
         }
         return rows.filter { $0.linkID != missingLink || $0.linkState != .active }
-    }
-
-    private static func confirmsCurrentBackup(
-        mainLinkID: String, relatedLinkIDs: Set<String>, reads: RelatedProofReads
-    ) -> Bool {
-        guard let main = reads.visibility[mainLinkID], main.rootCopyAnswer == .activeMain, main.trashTime == nil else {
-            return false
-        }
-        return relatedLinkIDs.allSatisfy { linkID in
-            guard let related = reads.visibility[linkID] else { return false }
-            return related.isActive && related.hasExplicitState && related.hasExplicitPhotoState
-                && related.trashTime == nil && related.mainPhotoLinkID == mainLinkID
-        }
     }
 
     public func remoteAssetProofs(
@@ -318,10 +305,10 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                     return UploadPreflightResult(
                         identity: identity, decision: .skip(.trashedDuplicate, remoteLinkID: remoteLink))
                 }
-                if !Self.confirmsCurrentBackup(mainLinkID: expectedMain, relatedLinkIDs: related, reads: reads) {
+                if !reads.visibility.confirmsBackup(main: expectedMain, related: related) {
                     let destination = descriptor.mainRemoteLinkID
                     if let destination,
-                        !Self.confirmsCurrentBackup(mainLinkID: destination, relatedLinkIDs: [], reads: reads)
+                        !reads.visibility.confirmsBackup(main: destination, related: [])
                     {
                         throw UploadError.internalFailure(.remoteCopyNotFinal)
                     }
@@ -537,7 +524,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                         try await readInThisCheck(
                             Set(exactMatches.map(\.nodeID)), reads: &fallbackReads, backupProof: true)
                         exactMatches.removeAll {
-                            !Self.confirmsCurrentBackup(mainLinkID: $0.nodeID, relatedLinkIDs: [], reads: fallbackReads)
+                            !fallbackReads.visibility.confirmsBackup(main: $0.nodeID, related: [])
                         }
                     } else {
                         if isRoot {
@@ -1322,7 +1309,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                 for link in [stack, linkID] { reads.visibility[link] = current[link] }
                 reads.askedLinks.formUnion([stack, linkID])
                 reads.noteAnswered([stack, linkID], at: now())
-                guard Self.confirmsCurrentBackup(mainLinkID: stack, relatedLinkIDs: [linkID], reads: reads) else {
+                guard reads.visibility.confirmsBackup(main: stack, related: [linkID]) else {
                     throw UploadError.internalFailure(.remoteCopyNotFinal)
                 }
             }

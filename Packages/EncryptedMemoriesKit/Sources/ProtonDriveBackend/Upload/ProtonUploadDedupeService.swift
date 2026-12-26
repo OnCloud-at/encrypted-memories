@@ -603,12 +603,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         guard mainsChange == remoteMainsChangedCount else { return [:] }
         return candidates.filter { _, proof in
             guard let main = proof.remoteLinkIDs.first else { return false }
-            return proof.remoteLinkIDs.allSatisfy { id in
-                guard let link = metadata[id], link.isActive, link.hasExplicitState,
-                    link.hasExplicitPhotoState, link.trashTime == nil
-                else { return false }
-                return link.mainPhotoLinkID == (id == main ? nil : main)
-            }
+            return metadata.confirmsBackup(
+                main: main, related: proof.remoteLinkIDs.dropFirst(), rejectDraftMain: false)
         }
     }
 
