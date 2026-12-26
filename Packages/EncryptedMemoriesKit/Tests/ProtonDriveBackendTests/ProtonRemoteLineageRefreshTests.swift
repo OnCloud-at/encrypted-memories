@@ -154,6 +154,7 @@ extension DriveSessionStubSuite {
             #expect(try await service.editCompounds(earlier: "main", replacement: "next", own: false).isEmpty)
             let library = try await service.editCompounds(earlier: "main", replacement: "next", own: true)
             #expect(library["main"]?.related.isEmpty == true)
+            #expect(library["main"]?.allRelatedLinkIDs == ["video"])
             StubURLProtocol.route(route, json: activePhotos)
             try routeMetadata([active, video])
             #expect(try await service.compound(ofMainLink: "main") == nil)

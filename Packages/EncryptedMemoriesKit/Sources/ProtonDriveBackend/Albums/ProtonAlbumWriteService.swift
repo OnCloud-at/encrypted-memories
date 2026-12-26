@@ -811,8 +811,8 @@ struct AlbumPhotoLinkBody: Decodable, Sendable {
 }
 
 extension Array where Element == String {
-    func areChildren(of main: String) -> Bool {
-        !main.isEmpty && !contains("") && !contains(main) && Set(self).count == count
+    func areChildren(of main: String, distinct: Set<String>? = nil) -> Bool {
+        !main.isEmpty && !contains("") && !contains(main) && (distinct ?? Set(self)).count == count
     }
 }
 

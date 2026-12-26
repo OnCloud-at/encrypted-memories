@@ -523,7 +523,7 @@ extension DriveSession {
                 let photo = link.fileProperties?.activeRevision?.photo
                 let related = photo?.relatedPhotoLinkIDs.map(Set.init)
                 if requiresCompleteResponse, let named = photo?.relatedPhotoLinkIDs,
-                    !named.areChildren(of: id)
+                    !named.areChildren(of: id, distinct: related)
                 {
                     throw UploadError.internalFailure(.linkVisibilityIncomplete)
                 }

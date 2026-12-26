@@ -425,7 +425,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         }
         return UploadRemoteCompound(
             main: mainFile, related: related.sorted().compactMap { files[$0] }, tags: Set(tags),
-            externalIdentifier: attributes?.iOSPhotos?.iCloudID, captureDate: captureDate, modificationDate: date)
+            externalIdentifier: attributes?.iOSPhotos?.iCloudID, captureDate: captureDate, modificationDate: date,
+            allRelatedLinkIDs: Set(photosRow.relatedPhotoLinkIDs))
     }
 
     func linkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility] {

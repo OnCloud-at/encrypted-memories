@@ -13,6 +13,7 @@ final class FakeEditReplacementRemote: EditReplacementRemote, @unchecked Sendabl
     /// Uploads that a test made. They are active until a trash moves them, as on the server.
     var uploads: (@Sendable () -> Set<PhotoUID>)?
     var favorites: Set<PhotoUID> = []
+    private(set) var favoriteReads = 0
     /// The number of trash writes that fail before one succeeds.
     var trashFailures = 0
     /// Photos that another device removes while the trash write runs.
@@ -29,7 +30,10 @@ final class FakeEditReplacementRemote: EditReplacementRemote, @unchecked Sendabl
     }
 
     func favoriteUIDs(among uids: [PhotoUID]) async throws -> Set<PhotoUID> {
-        lock.withLock { favorites.intersection(uids) }
+        lock.withLock {
+            favoriteReads += 1
+            return favorites.intersection(uids)
+        }
     }
 
     func markFavorite(_ uids: [PhotoUID]) async throws {
@@ -997,7 +1001,14 @@ final class EditReplacementTests: XCTestCase {
             SeriesAlbumReference(volumeID: "shared-vol", albumID: "shared-album"),
         ]
         checker.relatedLinkIDsByMainLinkID["old"] = ["old-video"]
-        haveTheVideoUnderBoth("old")
+        checker.partlyTrashedCompounds["old"] = compound("old", related: ["old-video": "video"], deleted: ["gone"])
+        checker.partlyTrashedCompounds["new"] = compound(
+            "new", related: ["new-original": "old", "new-video": "video"], deleted: ["deleted"])
+        for (id, photo) in checker.partlyTrashedCompounds {
+            checker.linkVisibilityByID[id] = .init(
+                isActive: true, mainPhotoLinkID: nil, hasExplicitState: true,
+                relatedPhotoLinkIDs: photo.allRelatedLinkIDs)
+        }
         let replacement = makeReplacement(remote, albums: albums)
 
         try await replacement.replaceSuperseded(
@@ -1007,6 +1018,7 @@ final class EditReplacementTests: XCTestCase {
         XCTAssertEqual(store.ownershipReads.count, 2, "one scan per proof, including after carry-over")
         XCTAssertTrue(store.ownershipReads.allSatisfy { $0.isSuperset(of: ["old", "old-video", "new-video"]) })
         XCTAssertEqual(remote.favoriteCalls, [[new]])
+        XCTAssertEqual(remote.favoriteReads, 2, "one read before carry-over and one after")
         XCTAssertEqual(albums.addCalls.map(\.albumID), ["own-album"], "a shared album is never a write target")
         XCTAssertEqual(albums.addCalls.first?.uids, [new])
         XCTAssertEqual(remote.trashCalls, [[old]])
@@ -1157,13 +1169,15 @@ final class EditReplacementTests: XCTestCase {
 
     private let new = PhotoUID(volumeID: "vol", nodeID: "new")
 
-    private func compound(_ main: String, related: [String: String]) -> UploadRemoteCompound {
+    private func compound(_ main: String, related: [String: String], deleted: Set<String> = []) -> UploadRemoteCompound
+    {
         func file(_ linkID: String, _ content: String) -> UploadRemoteCompound.File {
             .init(linkID: linkID, contentHash: "ch(\(content))", nameHash: "nh(\(linkID))", mimeType: "image/jpeg")
         }
         return UploadRemoteCompound(
             main: file(main, main), related: related.sorted { $0.key < $1.key }.map { file($0.key, $0.value) },
-            tags: [], externalIdentifier: nil, captureDate: nil, modificationDate: nil)
+            tags: [], externalIdentifier: nil, captureDate: nil, modificationDate: nil,
+            allRelatedLinkIDs: deleted.union(related.keys))
     }
 
     /// The server lists the same video under the earlier photo and the new one.
@@ -1560,7 +1574,7 @@ final class EditReplacementTests: XCTestCase {
     }
 
     func testCarryOverExpiresTheProofOfTheFilesAndFavorite() async throws {
-        for change in ["attachment", "original", "favorite", "role"] {
+        for change in ["attachment", "original", "favorite", "role", "drift"] {
             let (old, remote) = supersede("old")
             let albums = FakeAlbumCarryOver()
             albums.memberships[old] = [.init(volumeID: "vol", albumID: "own")]
@@ -1569,6 +1583,9 @@ final class EditReplacementTests: XCTestCase {
                 case "attachment": checker.compoundsByMainLinkID["old"] = compound("old", related: ["late": "only"])
                 case "original": checker.compoundsByMainLinkID["new"] = compound("new", related: [:])
                 case "favorite": remote.favorites.insert(old)
+                case "drift":
+                    checker.linkVisibilityByID["old"] = .init(
+                        isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, relatedPhotoLinkIDs: ["late"])
                 default:
                     checker.linkVisibilityByID["new"] = .init(
                         isActive: true, mainPhotoLinkID: "other", hasExplicitState: true)

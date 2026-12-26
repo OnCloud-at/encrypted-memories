@@ -94,8 +94,9 @@ public struct EditedPhotoReplacement: Sendable {
         try journal.excludeForeignTargets(&entry, in: volumeID, for: source)
         let remoteTargets = Set(entry.remoteSuperseded ?? [])
         let protected = Set(entry.gone ?? []).union([replacement.nodeID])
+        let replaces = entry.replacesEarlierUploads(edited: edited)
         let targets = entry.allSuperseded.map { $0.inVolume(volumeID) }.filter {
-            entry.replacesEarlierUploads(edited: edited) && !protected.contains($0.nodeID)
+            replaces && !protected.contains($0.nodeID)
         }
         var kept = Set(entry.allSuperseded.map(\.nodeID)).subtracting(targets.map(\.nodeID))
         var gone = Set<String>()
@@ -113,24 +114,7 @@ public struct EditedPhotoReplacement: Sendable {
             let own = !fromIndex && (entry.proven ?? []).contains(id)
             let pair = try await relations.editCompounds(earlier: id, replacement: replacement.nodeID, own: own)
             guard let earlier = pair[id], let newer = pair[replacement.nodeID] else { return .unresolved }
-            if fromIndex {
-                guard externalIdentifierIsUnique, let identifier = externalIdentifier, let date = localCreationDate,
-                    let remoteID = earlier.externalIdentifier, let capture = earlier.captureDate
-                else { return .unresolved }
-                guard remoteID == identifier,
-                    UploadRemoteReplacementSafety.isSameCaptureSecond(remote: capture, local: date)
-                else { return .keep }
-                let lineage = try await relations.replacedLinkIDs(ofReplacingMain: id)
-                let heads = try await relations.activeMainLinkIDs(forExternalIdentifier: identifier)
-                let successors = try await relations.replacingMainLinkIDs(ofReplacedLink: id)
-                guard lineage.complete, heads.complete, successors.complete else { return .unresolved }
-                guard heads.links.union(successors.links).subtracting([replacement.nodeID]) == [id],
-                    UploadRemoteReplacementSafety.isNewerVersion(
-                        localDate: localEditTime, remoteDate: earlier.modificationDate)
-                else { return .keep }
-            }
-            let children = Set(earlier.related.map(\.linkID))
-            let links = children.union([id])
+            let links = Set(earlier.related.map(\.linkID)).union([id])
             let newIDs = Set(newer.related.map(\.linkID))
             guard links.isDisjoint(with: newIDs.union([replacement.nodeID])),
                 let owners = identities.sources(withRemoteLinkIDs: links.union(newIDs), in: volumeID)
@@ -138,15 +122,6 @@ public struct EditedPhotoReplacement: Sendable {
             func owns(_ row: UploadSourceIdentity) -> Bool {
                 row.kind == source.kind && row.identifier == source.identifier
             }
-            if identities.isNeededElsewhere(links, except: { row, _ in owns(row) }, sources: { owners[$0] }) {
-                return .keep
-            }
-            for link in links {
-                for row in owners[link] ?? [] where Self.isOriginal(row.resource, carriedByPrimary: !edited) {
-                    if !holdsTwin(of: row, under: newIDs, owners: owners) { return .unresolved }
-                }
-            }
-
             // An unedited upload is itself the original. A rendered edit must still carry the original bytes.
             var hashes: Set<String> = edited ? originals : [newer.main.contentHash]
             if edited && hashes.isEmpty {
@@ -164,12 +139,37 @@ public struct EditedPhotoReplacement: Sendable {
             guard !hashes.isEmpty, hashes.isSubset(of: Set(([newer.main] + newer.related).map(\.contentHash))) else {
                 return .unresolved
             }
+            if fromIndex {
+                guard externalIdentifierIsUnique, let identifier = externalIdentifier, let date = localCreationDate,
+                    let remoteID = earlier.externalIdentifier, let capture = earlier.captureDate
+                else { return .unresolved }
+                guard remoteID == identifier,
+                    UploadRemoteReplacementSafety.isSameCaptureSecond(remote: capture, local: date)
+                else { return .keep }
+                let lineage = try await relations.replacedLinkIDs(ofReplacingMain: id)
+                let heads = try await relations.activeMainLinkIDs(forExternalIdentifier: identifier)
+                let successors = try await relations.replacingMainLinkIDs(ofReplacedLink: id)
+                guard lineage.complete, heads.complete, successors.complete else { return .unresolved }
+                guard heads.links.union(successors.links).subtracting([replacement.nodeID]) == [id],
+                    UploadRemoteReplacementSafety.isNewerVersion(
+                        localDate: localEditTime, remoteDate: earlier.modificationDate)
+                else { return .keep }
+            }
+            if identities.isNeededElsewhere(links, except: { row, _ in owns(row) }, sources: { owners[$0] }) {
+                return .keep
+            }
+            for link in links {
+                for row in owners[link] ?? [] where Self.isOriginal(row.resource, carriedByPrimary: !edited) {
+                    if !holdsTwin(of: row, under: newIDs, owners: owners) { return .unresolved }
+                }
+            }
+
             let safe =
                 own || fromIndex
                 ? UploadRemoteReplacementSafety.preserves(
                     earlier, with: newer, originalHashes: hashes, owners: owners, owns: owns, undo: !edited, own: own)
                 : UploadRemoteReplacementSafety.keepsEveryFile(of: earlier, under: newer)
-            return safe ? .move(children.sorted(), newIDs) : .keep
+            return safe ? .move(earlier, newer) : .keep
         }
 
         func currentLinks(_ ids: [String]) async throws -> [String: RemoteLinkVisibility]? {
@@ -197,6 +197,7 @@ public struct EditedPhotoReplacement: Sendable {
         }
 
         let current = CurrentAlbumCarryOver(base: albums)
+        var knownFavorites: Set<PhotoUID>?
         for target in targets {
             let id = target.nodeID
             guard holdsOriginal else {
@@ -221,20 +222,28 @@ public struct EditedPhotoReplacement: Sendable {
                 continue
             case .activeMain: break
             }
-            func covered() async throws -> Bool {
-                let favorites = try await remote.favoriteUIDs(among: pair)
+            func covered(_ favorites: Set<PhotoUID>) async throws -> Bool {
                 let memberships = try await current.ownAlbumIDsByPhoto(containing: pair, ownVolumeID: volumeID)
                 return (!favorites.contains(target) || favorites.contains(replacement))
                     && Set(memberships[replacement] ?? []).isSuperset(of: memberships[target] ?? [])
             }
             let decision: Decision
             do {
-                let ready = try await covered()
+                let favorites: Set<PhotoUID>
+                if let knownFavorites {
+                    favorites = knownFavorites
+                } else {
+                    favorites = try await remote.favoriteUIDs(among: targets + [replacement])
+                }
+                knownFavorites = favorites
+                let ready = try await covered(favorites)
                 let first = try await proof(id)
                 // Never transfer metadata from a photo we must keep. Any write expires the first proof.
                 if !ready, case .move = first {
-                    try await remote.carryOver(from: [target], to: replacement, ownVolumeID: volumeID, albums: current)
-                    decision = try await covered() ? try await proof(id) : .unresolved
+                    knownFavorites = nil
+                    try await remote.carryOver(
+                        from: [target], to: replacement, ownVolumeID: volumeID, albums: current, favorites: favorites)
+                    decision = try await covered(remote.favoriteUIDs(among: pair)) ? try await proof(id) : .unresolved
                 } else {
                     decision = first
                 }
@@ -249,15 +258,17 @@ public struct EditedPhotoReplacement: Sendable {
             switch decision {
             case .keep: kept.insert(id)
             case .unresolved: unresolved = true
-            case .move(let files, let retained):
+            case .move(let earlier, let newer):
                 guard let latest = try await currentLinks(ids) else { return .waiting }
                 if let outcome = checkKeeper(latest) { return outcome }
                 guard latest[id]?.rootCopyAnswer == .activeMain,
-                    latest[replacement.nodeID]?.relatedPhotoLinkIDs.map({ $0 == retained }) ?? true,
-                    latest[id]?.relatedPhotoLinkIDs.map({ $0 == Set(files) }) ?? true
+                    latest[replacement.nodeID]?.relatedPhotoLinkIDs.map({ $0 == newer.allRelatedLinkIDs }) ?? true,
+                    latest[id]?.relatedPhotoLinkIDs.map({ $0 == earlier.allRelatedLinkIDs }) ?? true
                 else { return .waiting }
                 try Task.checkCancellation()
+                let files = earlier.related.map(\.linkID).sorted()
                 try journal.prepareToRetire([id: files], for: source)
+                knownFavorites = nil
                 try await remote.trashReplaced([target])
                 retired.insert(id)
                 related.formUnion(files)
@@ -279,7 +290,7 @@ public struct EditedPhotoReplacement: Sendable {
     }
 
     private enum Decision {
-        case move([String], Set<String>)
+        case move(UploadRemoteCompound, UploadRemoteCompound)
         case keep
         case unresolved
     }

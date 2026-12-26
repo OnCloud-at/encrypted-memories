@@ -865,6 +865,8 @@ public struct UploadRemoteCompound: Sendable {
 
     public let main: File
     public let related: [File]
+    /// Also includes deleted children that the server still lists under this main.
+    public let allRelatedLinkIDs: Set<String>
     public let tags: Set<Int>
     public let externalIdentifier: String?
     public let captureDate: Date?
@@ -872,10 +874,11 @@ public struct UploadRemoteCompound: Sendable {
 
     public init(
         main: File, related: [File], tags: Set<Int>, externalIdentifier: String?,
-        captureDate: Date?, modificationDate: Date?
+        captureDate: Date?, modificationDate: Date?, allRelatedLinkIDs: Set<String>? = nil
     ) {
         self.main = main
         self.related = related
+        self.allRelatedLinkIDs = allRelatedLinkIDs ?? Set(related.map(\.linkID))
         self.tags = tags
         self.externalIdentifier = externalIdentifier
         self.captureDate = captureDate
