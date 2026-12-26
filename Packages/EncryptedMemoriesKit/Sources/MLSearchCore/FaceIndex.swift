@@ -32,7 +32,11 @@ public actor FaceIndex {
     }
 
     /// Nil until the first sweep. Unavailable thumbnails still count as unfinished.
-    public private(set) var progress: Double?
+    private var fraction: Double?
+
+    func progress(for library: UInt64) -> Double? {
+        prepared?.library == library ? fraction : nil
+    }
 
     private let layout: MLModelInstallLayout
     private let installer: MLModelInstaller
@@ -41,7 +45,7 @@ public actor FaceIndex {
     private let retryDelay: Duration
     private let restBetweenSweeps: Duration
 
-    private var store: SQLiteFaceStore?
+    private(set) var store: SQLiteFaceStore?
     private var active: (model: MLModelCatalogEntry, pass: FacePass)?
     /// The model whose installed files were checked. An error of the pass asks for a new check.
     private var verified: MLModelCatalogEntry?
@@ -61,7 +65,7 @@ public actor FaceIndex {
     /// `retryDelay` is the shortest time between two downloads of the model that fail. `restBetweenSweeps` is the
     /// shortest time between two reads of all markers (about 0.2 s for 100,000 photos on a Mac): a new library or new
     /// thumbnails in the meantime wait for the next one.
-    public init(
+    package init(
         layout: MLModelInstallLayout, installer: MLModelInstaller, retryDelay: Duration = .seconds(120),
         restBetweenSweeps: Duration = .seconds(60),
         makeStore: @escaping @Sendable () -> SQLiteFaceStore?,
@@ -78,20 +82,12 @@ public actor FaceIndex {
     // MARK: - People
 
     /// Reads people and faces. Nil while Smart Search is off.
-    public func read<Result: Sendable>(_ body: @Sendable (SQLiteFaceStore) throws -> Result) throws -> Result? {
+    func read<Result: Sendable>(_ body: @Sendable (SQLiteFaceStore) throws -> Result) throws -> Result? {
         try store.map(body)
     }
 
-    /// Changes people or faces and tells the observers.
-    public func edit<Result: Sendable>(_ body: @Sendable (SQLiteFaceStore) throws -> Result) throws -> Result {
-        guard let store else { throw FaceStoreError.unavailable }
-        let result = try body(store)
-        notifyObservers()
-        return result
-    }
-
     /// One element now and one after each change of people or faces.
-    public func changes() -> AsyncStream<Void> {
+    func changes() -> AsyncStream<Void> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let id = UUID()
             observers[id] = continuation
@@ -102,7 +98,7 @@ public actor FaceIndex {
 
     private func removeObserver(_ id: UUID) { observers[id] = nil }
 
-    private func notifyObservers() { for observer in observers.values { observer.yield() } }
+    func notifyObservers() { for observer in observers.values { observer.yield() } }
 
     // MARK: - Lifecycle
 
@@ -128,7 +124,7 @@ public actor FaceIndex {
         nextSweep = .now
         store?.close()
         store = nil
-        progress = nil
+        fraction = nil
         notifyObservers()
     }
 
@@ -212,6 +208,7 @@ public actor FaceIndex {
             if prepared != work || (stopped != nil && before == 0) {
                 let library = inventory.uidsForFaces
                 try await pass.prepare(library: library)
+                fraction = nil
                 prepared = work
                 photos = library.count
                 before = photos
@@ -221,14 +218,20 @@ public actor FaceIndex {
             consecutiveErrors = 0
             let remaining = await pass.remaining
             let deferred = await pass.deferredPhotos
-            let fraction = photos == 0 ? 1 : Double(photos - remaining - deferred) / Double(photos)
-            let changed = progress != fraction
-            progress = fraction
-            if changed || remaining != before { notifyObservers() }
+            let done = photos - remaining - deferred
+            fraction = photos == 0 ? 1 : Double(done) / Double(photos)
+            if !inventory.isAuthoritativeForFaces && fraction == 1 { fraction = nil }
+            if remaining != before || !hasMore { notifyObservers() }
             if !hasMore { stop(work, wake: wake, leftPhotosBehind: deferred > 0) }
             return Step(hasMore: hasMore, photos: photos, remaining: remaining)
         } catch {
             try Task.checkCancellation()
+            fraction = nil
+            if let pass = active?.pass, prepared == work, photos > 0 {
+                let left = await pass.remaining + pass.deferredPhotos
+                if left > 0 { fraction = Double(photos - left) / Double(photos) }
+            }
+            notifyObservers()
             PhotoDiagnostics.shared.increment("ml.faces.stepFailed")
             verified = nil
             consecutiveErrors += 1

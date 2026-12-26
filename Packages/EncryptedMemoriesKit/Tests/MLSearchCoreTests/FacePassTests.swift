@@ -83,8 +83,9 @@ import Testing
             let target = try #require(try store.faces(in: library[0]).first?.person)
             let source = try #require(try store.faces(in: library[1]).first?.person)
             try await pass.prepare(library: library)
+            let people = try store.persons(minimumPhotos: 1).sorted { $0.id == target && $1.id != target }
             let change = try await Analyzer.$duringAnalysis.withValue({
-                _ = try store.merge([target, source])
+                _ = try store.merge(people, winner: target, choices: nil, in: Set(library))
             }) {
                 try await pass.runStep(maximumPhotos: 1) { true }
             }

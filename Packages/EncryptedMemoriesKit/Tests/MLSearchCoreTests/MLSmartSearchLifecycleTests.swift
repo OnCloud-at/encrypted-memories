@@ -524,6 +524,7 @@ import Testing
     }
 
     private final class MutableAssets: @unchecked Sendable {
+        @TaskLocal static var beforeRead: (@Sendable () async -> Void)?
         private let lock = NSLock()
         private var inventory: MLAssetInventorySnapshot
         init(_ uids: [PhotoUID]) { inventory = .authoritative(uids) }
@@ -1384,7 +1385,10 @@ import Testing
                 installer: installer,
                 storeProvider: storeProvider,
                 runtimeProvider: provider,
-                assetsProvider: { mutableAssets.current },
+                assetsProvider: {
+                    await MutableAssets.beforeRead?()
+                    return mutableAssets.current
+                },
                 nativeSearchFactory: nativeSearchFactory,
                 advertisedNativeSearchBackends: advertisedNativeSearchBackends,
                 governor: governor,
@@ -1502,12 +1506,14 @@ import Testing
         let payload = Data("model".utf8)
         let (search, searchURL) = downloadableEntry(id: "search", payload: payload)
         let (face, faceURL) = faceEntry(payload: payload)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let flaky = FlakyStateStore(layout: .init(rootDirectory: root))
         let harness = try makeHarness(
             catalog: .init(entries: [face, search]), payloads: [searchURL: payload, faceURL: payload],
-            assets: [uid("a"), uid("b")],
+            assets: [uid("a"), uid("b")], root: root, stateStoreOverride: flaky,
             makeFaceAnalyzer: { OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) })
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
-        let faces = try #require(harness.lifecycle.people)
+        let faces = try #require(harness.faces)
         harness.assets.setSnapshot(
             .init(uids: [uid("a"), uid("b"), uid("other")], uidsWithoutFaces: [uid("other")], isAuthoritative: true))
         await harness.lifecycle.start()
@@ -1517,19 +1523,41 @@ import Testing
         #expect(await waitUntil { (try? await faces.read { try $0.analyzedPhotos().count }) == 2 })
         #expect(try await faces.read { try $0.analyzedPhotos() } == [uid("a"), uid("b")])
         let person = try #require(try await faces.read { try $0.persons(minimumPhotos: 2) }?.first)
-        #expect(await waitUntil { await faces.progress == 1 })
+        #expect(await waitUntil { (try? await harness.lifecycle.peopleDirectory().progress) == 1 })
         let details = FacePersonDetails(
             name: "Anna", birthDate: .init(year: 2000, month: 3, day: 1), contactIdentifier: "entry",
             coverID: person.cover?.id)
-        try await faces.edit { try $0.setDetails(details, of: person.id) }
-        #expect(try await harness.lifecycle.readPeople { try $0.persons(in: $1).first?.details } == details)
+        #expect(try await harness.lifecycle.peopleDirectory().visible.isEmpty)
+        try await harness.lifecycle.editPerson(
+            .update(
+                person,
+                [
+                    .name(details.name), .birthday(details.birthDate), .contact(details.contactIdentifier),
+                    .cover(details.coverID),
+                ]))
+        #expect(try await harness.lifecycle.peopleDirectory().visible.first?.details == details)
+        let reading = ContinuationGate()
+        let count = CommitCounter()
+        let pendingRead = Task {
+            try await MutableAssets.$beforeRead.withValue({
+                count.increment()
+                if count.value == 2 { await reading.wait() }
+            }) { try await harness.lifecycle.peopleDirectory() }
+        }
+        #expect(await waitUntil { reading.hasEntered })
+        await harness.lifecycle.noteLibraryChanged()
+        reading.release()
+        await #expect(throws: FaceStoreError.changed) { _ = try await pendingRead.value }
         // The limit is for the ranked candidates of the picture search. A name finds every photo of its person.
         #expect(Set(try await harness.lifecycle.searchUIDs("anna", limit: 1)).isSuperset(of: [uid("a"), uid("b")]))
         // Photos that only another source still lists belong to no person, also before their faces are gone.
         harness.assets.setSnapshot(
             .init(uids: [uid("a"), uid("b")], uidsWithoutFaces: [uid("a"), uid("b")], isAuthoritative: false))
         #expect(try await harness.lifecycle.searchUIDs("anna", limit: 1).count <= 1)
-        #expect(try await harness.lifecycle.readPeople { try $0.persons(in: $1).first?.photoCount } == 0)
+        let directory = try await harness.lifecycle.peopleDirectory()
+        #expect(directory.visible.isEmpty && directory.named.first?.photoCount == 0)
+        #expect(try await harness.lifecycle.personPhotos(person.id).isEmpty)
+        #expect(try await harness.lifecycle.people(in: uid("a")).isEmpty)
 
         // An incomplete library removes nothing. A complete own one does, also while indexing must rest.
         harness.governor.set(false)
@@ -1547,8 +1575,22 @@ import Testing
         await harness.lifecycle.noteLibraryChanged()
         #expect(await waitUntil { (try? await faces.read { try $0.analyzedPhotos() }) == [uid("a")] })
 
+        let editing = ContinuationGate()
+        let pendingEdit = Task {
+            try await MutableAssets.$beforeRead.withValue({ await editing.wait() }) {
+                try await harness.lifecycle.editPerson(.hide(person, true))
+            }
+        }
+        #expect(await waitUntil { editing.hasEntered })
+        flaky.setFailing(true)
         await harness.lifecycle.disableAndPurge()
-        #expect(await faces.progress == nil)
+        editing.release()
+        await #expect(throws: FaceStoreError.unavailable) { _ = try await pendingEdit.value }
+        #expect(FileManager.default.fileExists(atPath: harness.layout.faceDatabaseURL.path))
+        await #expect(throws: FaceStoreError.unavailable) { _ = try await harness.lifecycle.peopleDirectory() }
+        #expect(try await faces.read { try $0.persons().first?.isHidden } == false)
+        flaky.setFailing(false)
+        await harness.lifecycle.retry()
         #expect(try await faces.read { try $0.persons(minimumPhotos: 1) } == nil)
         #expect(!FileManager.default.fileExists(atPath: harness.layout.faceDatabaseURL.path))
     }
@@ -1593,7 +1635,7 @@ import Testing
         let isFirstLoad = Atomic(true)
         let harness = try makeHarness(
             catalog: .init(entries: [face, search]), payloads: [searchURL: payload, faceURL: payload],
-            assets: ["x", "y", "z", "a"].map(uid),
+            assets: [uid("a")],
             makeFaceAnalyzer: {
                 // The first load finds a model that lost its files. Only a new check of the files downloads it again.
                 if isFirstLoad.exchange(false, ordering: .relaxed) {
@@ -1607,6 +1649,9 @@ import Testing
         let faces = try #require(harness.faces)
         await harness.lifecycle.start()
         await harness.lifecycle.enable(with: search.id)
+        #expect(await waitUntil { (try? await harness.lifecycle.peopleDirectory().progress) == 1 })
+        harness.assets.set(["x", "y", "z", "a"].map(uid))
+        await harness.lifecycle.noteLibraryChanged()
         // The errors stop the pass, so the indexing loop comes to rest. The next wake goes on with the last photo.
         let found = await waitUntil {
             guard case .ready = await harness.lifecycle.currentSnapshot().indexingState else { return false }
@@ -1615,6 +1660,7 @@ import Testing
             return false
         }
         #expect(found)
+        #expect(try await harness.lifecycle.peopleDirectory().progress != 1)
         await harness.lifecycle.shutdown()
     }
 
