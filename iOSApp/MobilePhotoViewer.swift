@@ -469,7 +469,7 @@ struct MobilePhotoViewer: View {
         viewerCloseItem
         let placement: ToolbarItemPlacement = usesOneBar ? .topBarTrailing : .bottomBar
         ToolbarItem(placement: placement) { viewerShareButton }
-        .mobileVisibilityPriority(.high)
+            .mobileVisibilityPriority(.high)
         if !usesOneBar { ToolbarSpacer(.flexible, placement: placement) }
         ToolbarItemGroup(placement: placement) {
             // Shared photos cannot carry the account's favorite tag; the context is fixed for the presentation.

@@ -411,7 +411,7 @@ final class MobileDuplicatesUITests: XCTestCase {
     }
 
     /// The group explains a refusal. The result counts the copies.
-    func testARefusedKeepTellsWhyAndTheGroupKeepsItsReason() {
+    func testARefusedKeepTellsWhyOnceAndTheGroupKeepsItsReason() {
         openDuplicates(
             fixture: "-EncryptedMemoriesDuplicatesFixture",
             extra: ["-EncryptedMemoriesDuplicatesDifferingDetails", "-EncryptedMemoriesDuplicatesKeepRefused"])

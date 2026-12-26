@@ -363,6 +363,8 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let (model, _) = makeModel(FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)]))
         await model.load()
         XCTAssertEqual(model.content, .noDuplicates)
+        XCTAssertEqual(model.groups, [])
+        XCTAssertNil(model.knownDuplicateCount)
         XCTAssertNil(model.stillCheckingNote)
         XCTAssertFalse(model.canMerge)
     }
@@ -849,9 +851,9 @@ final class ExactDuplicatesModelTests: XCTestCase {
             isInSharedAlbum: sharedAlbum, givenUp: givenUp)
     }
 
-    /// A ranked group of `a1` and `a2` that keeps `a1`.
     func testTheRankingGivesEachCopyItsBadgesInRankingOrderAndNoBadgeBefore() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete, byteSizes: ["A": 100])])
+        finder.memberSizes = ["A": [a1: 100, a2: 200, a3: 300]]
         finder.ranked = ["A": [a3, a1, a2]]
         finder.facts = ["A": [a3: facts(shared: true, album: true, favorite: true, backedUp: true), a1: facts()]]
         finder.rankGate.close()
@@ -863,31 +865,10 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.rankGate.open()
         await load.value
         let group = model.groups.first
+        XCTAssertEqual(group?.byteSize(of: a2), 200)
         XCTAssertEqual(group?.badges(of: a3), [.shared, .album, .favorite, .backedUpHere])
         XCTAssertEqual(group?.badges(of: a1), [], "no badge means only in the library")
         XCTAssertEqual(group?.badges(of: a2), [], "a member without facts has no badge")
-    }
-
-    func testEachCopyHasItsOwnSize() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete, byteSizes: ["A": 100])])
-        finder.memberSizes = ["A": [a1: 100, a2: 200, a3: 300]]
-        let (model, _) = makeModel(finder)
-        await model.load()
-        XCTAssertEqual(model.groups[0].byteSize(of: a2), 200)
-    }
-
-    func testTheScreenCountsEveryCopy() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        await model.load()
-        XCTAssertEqual(model.copyCount, 5)
-        XCTAssertEqual(
-            model.mergePlan(libraryRevision: 0, item: { _ in nil }).title,
-            L10n.string("duplicates.merge_all_title \(5)"))
-        XCTAssertEqual(model.mergeAllConfirmTitle, L10n.string("duplicates.merge"))
-        XCTAssertEqual(
-            model.mergePlan(libraryRevision: 0, item: { _ in nil }).message,
-            L10n.string("duplicates.merge_all_message \(3)"))
     }
 
     // MARK: - Ranking only what the screen shows
@@ -1030,24 +1011,17 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.copyCountText, L10n.string("duplicates.copy_count \(3)"))
     }
 
-    func testOnlyAnEmptyScanHasNoEntryCount() async {
-        for scanned in [[], [groupB]] {
-            let finder = FakeDuplicateFinder(scans: [.init(groups: scanned, coverage: .complete)])
-            finder.fingerprints = [b1: described, b2: other]
-            let (model, _) = makeModel(finder)
-            await model.load()
-
-            XCTAssertEqual(model.groups, [])
-            XCTAssertEqual(model.knownDuplicateCount, scanned.isEmpty ? nil : 1)
-        }
-    }
-
     func testAMergePublishesOnlyTheRemainingCheckedCount() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
         finder.outcomes["A"] = .merged(kept: a1, trashed: [a2], keptDuplicates: [a3: .neededByLocalSource])
         let (model, _) = makeModel(finder)
         await model.load()
-        await model.mergeAll()
+        let plan = model.mergePlan(libraryRevision: 0, item: libraryItem())
+        XCTAssertEqual(model.copyCount, 5)
+        XCTAssertEqual(plan.title, L10n.string("duplicates.merge_all_title \(5)"))
+        XCTAssertEqual(model.mergeAllConfirmTitle, L10n.string("duplicates.merge"))
+        XCTAssertEqual(plan.message, L10n.string("duplicates.merge_all_message \(3)"))
+        await model.mergeAll(plan, item: libraryItem())
 
         XCTAssertEqual(model.groups.map(\.members), [[a1, a3]])
         XCTAssertEqual(model.knownDuplicateCount, 1)
@@ -1306,7 +1280,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertNotNil(model.notice)
     }
 
-    func testAFailedBatchStopsMergeAllWithoutOfferingRetry() async {
+    func testPartialMergeFailureStopsOnPermanentBatchWithoutOfferingRetry() async {
         for error: any Error in [CancellationError(), UploadError.permissionDenied("fixture")] {
             let (model, finder, _) = await loadedModel(groups: 60)
             for group in model.groups.prefix(25) { finder.mergeErrors[group.id] = error }
@@ -1593,7 +1567,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(finder.batches.count, 3, "a cancellation is no failure to try again")
     }
 
-    func testOneFailedGroupNeitherStopsMergeAllNorMergesASecondTime() async {
+    func testOneFailedGroupDoesNotStopMergeAll() async {
         let (model, finder, _) = await loadedModel(groups: 60)
         finder.nextMergeErrors[model.groups[3].id] = URLError(.timedOut)
         await model.mergeAll()
@@ -2336,18 +2310,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.reviewGroups(.possible).map(\.members), [[x2, x3]])
     }
 
-    func testAnUnreadableLibraryKeepsTheLastPossibleGroups() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)])
-        finder.possible = threeFiles
-        let (model, _) = makeModel(finder)
-        await model.check(.possible)
-
-        finder.possible = nil
-        await model.check(.possible)
-
-        XCTAssertEqual(model.reviewGroups(.possible).map(\.members), [[x1, x2, x3]])
-    }
-
     func testThePossibleListHasFileTypesSizesAndViewerGroup() async throws {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)])
         finder.possible = threeFiles
@@ -2357,6 +2319,11 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         await model.check(.possible)
 
+        XCTAssertTrue(model.isListed(.possible))
+        finder.possible = nil
+        await model.check(.possible)
+
+        // An unreadable library keeps the last checked copies and their details.
         XCTAssertTrue(model.isListed(.possible))
         XCTAssertNotEqual(L10n.string("duplicates.possible_title"), "duplicates.possible_title")
         let group = try XCTUnwrap(model.reviewGroups(.possible).first)
