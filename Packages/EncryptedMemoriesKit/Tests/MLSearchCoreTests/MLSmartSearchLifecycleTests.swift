@@ -1886,13 +1886,8 @@ import Testing
 
         let more = MLAssetInventorySnapshot.authoritative(next.uids + [missing])
         await index.removeMissingPhotos(from: more, library: 0) { more }
-        let start = ContinuousClock.now
         #expect(try await step(more).deferred == 1)
-        guard
-            case .deferred(_, let idle) = await index.need(
-                model: face, allowsInstallation: true, permitsWork: false, library: 0,
-                inventory: more, now: start, installed: {})
-        else {
+        guard case .deferred(_, let idle) = await request(more, admitted: false) else {
             Issue.record("Only the known photo is outstanding")
             return
         }
