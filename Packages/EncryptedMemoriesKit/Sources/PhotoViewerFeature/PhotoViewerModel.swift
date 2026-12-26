@@ -239,7 +239,7 @@ public final class PhotoViewerModel {
     }
 
     public func loadAlbumMemberships(for uid: PhotoUID) {
-        guard showInfo, libraryItem.uid == uid else { return }
+        guard showInfo, mutations.libraryItem.uid == uid else { return }
         albumMembershipTask?.cancel()
         albumTitles = []
         albumMembershipsLoadFailed = false
@@ -247,7 +247,7 @@ public final class PhotoViewerModel {
         guard let albumMembershipProvider else { return }
         albumMembershipTask = Task { [weak self, albumMembershipProvider] in
             let titles = try? await albumMembershipProvider.albumMembershipTitles(for: uid)
-            guard !Task.isCancelled, let self, self.libraryItem.uid == uid else { return }
+            guard !Task.isCancelled, let self, self.mutations.libraryItem.uid == uid else { return }
             self.albumTitles = titles ?? []
             self.albumMembershipsLoadFailed = titles == nil
             self.isLoadingAlbumMemberships = false
@@ -257,7 +257,7 @@ public final class PhotoViewerModel {
     /// Loads metadata for the current item (only while the panel is open). Cancels on navigation.
     private func loadMetadata() {
         metadataTask?.cancel()
-        loadAlbumMemberships(for: libraryItem.uid)
+        loadAlbumMemberships(for: mutations.libraryItem.uid)
         let item = current
         // A cached failure is final only after the Info repeated the read; until then the Info reads once more.
         if let resolution = titleMetadataCoordinator.state(for: item.uid).resolution,
@@ -297,11 +297,11 @@ public final class PhotoViewerModel {
     public var current: PhotoItem {
         burstSelection.current(fallback: editedOriginal.displayed(baseCurrent))
     }
-    public var libraryItem: PhotoItem {
-        ViewerMutationPolicy.libraryItem(page: baseCurrent, filmstrip: burstSelection)
+    public var mutations: ViewerMutationPolicy {
+        ViewerMutationPolicy(page: baseCurrent, filmstrip: burstSelection)
     }
     public func requestTrashChange(_ send: ([PhotoItem], _ closeViewer: Bool) -> Void) {
-        send([libraryItem], true)
+        send([mutations.trashItem], true)
     }
     /// The page is an edited photo whose original this viewer found.
     public var canShowOriginal: Bool { editedOriginal.canShowOriginal(of: baseCurrent.uid) }

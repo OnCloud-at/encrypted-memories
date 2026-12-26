@@ -100,9 +100,9 @@ final class MobileGridSelectionController {
         }
     }
 
-    func requestTrash(in model: MobileLibraryModel) {
+    func requestTrash(in model: MobileLibraryModel, page: PhotoItem? = nil) {
         guard !selected.isEmpty, !isBusy else { return }
-        trashRequest = model.prepareTrash(selected)
+        trashRequest = model.prepareTrash(selected, page: page)
     }
 
     func performTrash(
@@ -229,8 +229,8 @@ private struct MobileSelectionAlertsModifier: ViewModifier {
                     onConfirmTrash(request)
                 }
                 Button(L10n.string("action.cancel"), role: .cancel) {}
-            } message: { _ in
-                Text(trashMessage)
+            } message: { request in
+                Text(request.burstMessage ?? trashMessage)
             }
             .alert(
                 selection.actionError?.message ?? "",

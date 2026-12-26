@@ -151,6 +151,7 @@ struct MainView: View {
     private struct TrashRequest {
         let items: [PhotoItem]
         let closeViewer: Bool
+        let burstMessage: String?
         let pending: PendingGridSession.Deletion?
         weak var facade: ProtonClientFacade?
     }
@@ -624,7 +625,7 @@ struct MainView: View {
             }
             Button(L10n.string("action.cancel"), role: .cancel) {}
         } message: { request in
-            Text(trashConfirmationMessage(count: request.items.count))
+            Text(request.burstMessage ?? trashConfirmationMessage(count: request.items.count))
         }
         .confirmationDialog(
             L10n.string("albums.remove_photos_title"),
@@ -2523,6 +2524,8 @@ struct MainView: View {
         let local = items.filter(\.uid.isLocalPending).map(\.uid)
         trashRequest = TrashRequest(
             items: items, closeViewer: closeViewer,
+            burstMessage: timelineModel.wholeLibraryTimeline.burstTrashMessage(
+                for: items.lazy.map(\.uid), page: items.first),
             pending: local.isEmpty ? nil : model.pendingGrid?.prepareDeletion(local), facade: facade)
     }
 
@@ -2635,10 +2638,10 @@ struct MainView: View {
                 if viewerMutationAction == .saveToLibrary {
                     saveToLibraryButton(uids: [viewerModel.current.uid])
                 } else {
-                    let favorite = displayedFavorites.contains(viewerModel.libraryItem.uid)
+                    let favorite = displayedFavorites.contains(viewerModel.mutations.libraryItem.uid)
                     let title: LocalizedStringKey = favorite ? "toolbar.remove_favorite" : "toolbar.favorite"
                     Button {
-                        mutateFavorites([viewerModel.libraryItem.uid])
+                        mutateFavorites([viewerModel.mutations.libraryItem.uid])
                     } label: {
                         Label(title, systemImage: favorite ? "heart.fill" : "heart")
                             .labelStyle(.iconOnly)
@@ -2648,7 +2651,7 @@ struct MainView: View {
                 }
 
                 if viewerMutationAction == .moveToTrash {
-                    let uid = viewerModel.libraryItem.uid
+                    let uid = viewerModel.mutations.libraryItem.uid
                     AlbumAddButton(
                         coordinator: albumActions,
                         photoUIDs: [uid],

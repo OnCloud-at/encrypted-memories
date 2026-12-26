@@ -679,7 +679,7 @@ struct MobilePhotoViewer: View {
     }
 
     private var viewerFavoriteButton: some View {
-        let uid = currentBaseItem?.uid
+        let uid = mutations?.libraryItem.uid
         let favorite = uid.map { libraryModel.displayedFavoriteUIDs.contains($0) } ?? false
         let busy = uid.map { libraryModel.favoriteMutationsInFlight.contains($0) } ?? false
         let title =
@@ -705,7 +705,7 @@ struct MobilePhotoViewer: View {
         if viewerMutationAction == .moveToTrash, let coordinator = libraryModel.albumActions {
             AlbumAddButton(
                 coordinator: coordinator,
-                photoUIDs: currentBaseItem.map { [$0.uid] } ?? [],
+                photoUIDs: mutations.map { [$0.libraryItem.uid] } ?? [],
                 isPresented: $showAlbumPicker,
                 arrowEdge: .bottom,
                 onAlbumsChanged: { libraryModel.noteAlbumsChanged() },
@@ -846,7 +846,7 @@ struct MobilePhotoViewer: View {
         metadataLoadState = .idle
         albumTitles = []
         albumMembershipsLoadFailed = false
-        guard let item = currentBaseItem else { return }
+        guard let item = mutations?.libraryItem else { return }
         let uid = item.uid
         titleMetadataState = titleMetadataCoordinator.state(for: uid)
         metadataLoadState = .loading
@@ -959,16 +959,20 @@ struct MobilePhotoViewer: View {
         }
     }
 
+    private var mutations: ViewerMutationPolicy? {
+        currentBaseItem.map { ViewerMutationPolicy(page: $0) }
+    }
+
     private func requestViewerMutation() {
-        guard let item = currentBaseItem else { return }
+        guard let mutations else { return }
         switch viewerMutationAction {
         case .moveToTrash:
-            selection.selected = [ViewerMutationPolicy.libraryItem(page: item).uid]
-            selection.requestTrash(in: libraryModel)
+            selection.selected = [mutations.trashItem.uid]
+            selection.requestTrash(in: libraryModel, page: mutations.trashItem)
         case .restore:
-            restore(ViewerMutationPolicy.libraryItem(page: item))
+            restore(mutations.trashItem)
         case .saveToLibrary:
-            saveToLibrary(item)
+            saveToLibrary(mutations.libraryItem)
         }
     }
 

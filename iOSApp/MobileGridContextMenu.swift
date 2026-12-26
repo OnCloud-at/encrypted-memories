@@ -53,7 +53,7 @@ import SwiftUI
             router.presentation = MobileViewerPresentation(
                 index: 0, items: items, context: context, showsInfoInitially: true)
         case .trash:
-            trashItems = model.prepareTrash(uids)
+            trashItems = model.prepareTrash(uids, page: items.first)
         case .favorite, .unfavorite:
             isBusy = true
             Task {
@@ -133,8 +133,8 @@ private struct MobileGridContextMenuPresentation: ViewModifier {
                     controller.confirmTrash(payload, model: model, onRemoved: onRemoved)
                 }
                 Button(L10n.string("action.cancel"), role: .cancel) { controller.trashItems = nil }
-            } message: { _ in
-                Text(String(localized: "viewer.trash_message"))
+            } message: { request in
+                Text(request.burstMessage ?? String(localized: "viewer.trash_message"))
             }
             .alert(
                 controller.error ?? "",

@@ -30,11 +30,15 @@ public enum ViewerMutationAction: Equatable, Sendable {
     case saveToLibrary
 }
 
-public enum ViewerMutationPolicy {
-    /// Library actions follow the page or its selected series frame. An edit's original is only a display
-    /// variant. Moving the edit to Trash keeps both versions together through a single restore.
-    public static func libraryItem(page: PhotoItem, filmstrip: BurstSelectionModel? = nil) -> PhotoItem {
-        filmstrip?.current(fallback: page) ?? page
+/// An edit's original is only a display variant. Trash and Restore always take the page, including its
+/// related files. A filmstrip selection can change the favorite and album target only.
+public struct ViewerMutationPolicy {
+    public let trashItem: PhotoItem
+    public let libraryItem: PhotoItem
+
+    public init(page: PhotoItem, filmstrip: BurstSelectionModel? = nil) {
+        trashItem = page
+        libraryItem = filmstrip?.current(fallback: page) ?? page
     }
 
     public static func action(for context: ViewerCollectionContext) -> ViewerMutationAction {

@@ -85,6 +85,11 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
         )
         let complete = [makeItem("a", burstMembers: members), plainMember, makeItem("c", burstMembers: members)]
         XCTAssertFalse(plainMember.isBurstCandidate)
+        let page = complete[0]
+        let library = TimelineSnapshot(orderedItems: [page])
+        XCTAssertEqual(library.burstTrashMessage(for: [page.uid]), L10n.string("trash.whole_burst"))
+        XCTAssertNil(library.burstTrashMessage(for: [page.uid, plainMember.uid]))
+        XCTAssertNil(TimelineSnapshot(orderedItems: complete).burstTrashMessage(for: [page.uid]))
         // Opened alone, and opened next to a second member, which seeds a partial filmstrip.
         let openedPages: [(String, [PhotoItem])] = [
             ("burst opened alone", [complete[0]]),
@@ -117,10 +122,11 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
                 // The person steps the filmstrip to the member without burst tags.
                 model.selectBurstIndex(1)
                 XCTAssertEqual(model.current, plainMember, name)
-                XCTAssertEqual(model.libraryItem, plainMember, "only the selected frame goes to Trash")
-                XCTAssertEqual(
-                    ViewerMutationPolicy.libraryItem(page: model.baseCurrent), complete[0],
-                    "without a filmstrip selection the viewer trashes the series page")
+                XCTAssertEqual(model.mutations.libraryItem, plainMember, "favorites and albums still follow the frame")
+                var requests: [[PhotoItem]] = []
+                model.requestTrashChange { items, _ in requests.append(items) }
+                XCTAssertEqual(requests, [[complete[0]]], "only the series page goes to Trash")
+                XCTAssertEqual(requests.first, [ViewerMutationPolicy(page: model.baseCurrent).trashItem])
             }
 
             // Download stays available and hands the page's main photo, never the shown member
