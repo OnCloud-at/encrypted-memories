@@ -1003,6 +1003,17 @@ struct ThumbnailFeedCoreTests {
         try #require(feed.isKnownUnfetchable(uid), "otherwise a view on screen downloads it for ever")
         #expect(await feed.visibleDecoded(for: uid) == nil)
         #expect(await loader.requestCount() == 1)
+
+        let clock = MutableClock(Date(timeIntervalSince1970: 1_000))
+        let joined = await Self.feedWithJoinedPhotos(
+            "undecodable-join", existing: [], joined: [uid], loader: loader, clock: clock)
+        let cover = await joined.visibleDecoded(for: uid) { _ in
+            Issue.record("received bytes do not need another download")
+            clock.advance(ThumbnailFeedCore.recentJoinRefusalLapse)
+        }
+        #expect(cover == nil)
+        #expect(await loader.requestCount() == 2, "one download in each feed")
+        await joined.stopPrefetchAndWait()
     }
 
     @Test func duplicateCachedOutsideTheLibraryScopeAppears() async throws {

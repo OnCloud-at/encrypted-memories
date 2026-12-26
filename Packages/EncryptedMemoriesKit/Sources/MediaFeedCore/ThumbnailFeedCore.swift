@@ -1560,8 +1560,8 @@ public actor ThumbnailFeedCore {
         if stored == .stored { diskPresence.set(uid, present: true) }
         cacheArrivalWake.call()
         guard let image else {
-            // The bytes come fresh from the backend, so another download cannot help.
-            scheduleRefusalLapseWake(unfetchable.insert(uid))
+            // Keep trying cached bytes on later loads, but do not download them again in this crawl.
+            unfetchable.holdForCrawl(uid)
             diagnostics.increment("thumb.diskDecodeFailed")
             recordError("decode failed for \(uid.cacheKey)")
             return nil
@@ -4346,6 +4346,13 @@ private final class UnfetchableThumbnailBox: @unchecked Sendable {
     func insert(_ uid: PhotoUID) -> Date? {
         let now = clock()
         return lock.withLock { hold(uid, now: now) }
+    }
+
+    func holdForCrawl(_ uid: PhotoUID) {
+        lock.withLock {
+            ids.insert(uid)
+            lapseAt[uid] = nil
+        }
     }
 
     /// Returns the earliest lapse among the refused photos, or nil when every refusal holds.

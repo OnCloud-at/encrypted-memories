@@ -64,10 +64,11 @@ public final class MLSmartSearchController {
 
     func apply(_ snapshot: MLSmartSearchSnapshot) {
         startSwitch.apply(snapshot)
-        if case .waiting = snapshot.indexingState, snapshot == self.snapshot { return }
+        let changed = snapshot != self.snapshot
+        if case .waiting = snapshot.indexingState, !changed { return }
         Self.lastRevision &+= 1
         snapshotRevision = Self.lastRevision
-        guard snapshot != self.snapshot else { return }
+        guard changed else { return }
         self.snapshot = snapshot
         self.presentation = MLSmartSearchPresentation(snapshot: snapshot)
         self.modelPresentation = MLSmartSearchModelPresentation(snapshot: snapshot)
