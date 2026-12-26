@@ -485,12 +485,14 @@ final class CoreArchitectureGateTests: XCTestCase {
     ]
 
     /// The source trees the Proton gates scan for imports: the package sources, the two
-    /// shipped app trees and the iOS widget extension. Entries are repo-relative directory prefixes with a trailing slash.
+    /// shipped apps, their shared sources and the iOS widget extension. Entries are repo-relative directory
+    /// prefixes with a trailing slash.
     private static let protonGateScannedRoots: [String] = [
         "Packages/EncryptedMemoriesKit/Sources/",
         "App/",
         "iOSApp/",
         "iOSWidget/",
+        "Shared/",
     ]
 
     /// Source trees the Proton gates deliberately do not scan: package and app test targets,
