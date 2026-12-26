@@ -347,6 +347,7 @@ struct BackgroundWorkSchedulerTests {
         #expect(system.pending[.libraryRefresh] == later, "the end of a window asks for the time that the work needs")
 
         let expired = open(.photoBackup, of: scheduler)
+        #expect(system.pending[.photoBackup] == later, "pre-submitting the next window respects the delayed retry")
         expired.expire()
         #expect(await expired.end() == false)
         #expect(system.pending[.photoBackup] == later, "expiry does not advance a delayed retry")
