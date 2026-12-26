@@ -12,10 +12,6 @@ final class SeriesFailurePresentationTests: XCTestCase {
         XCTAssertTrue(SeriesFailurePresentation(error: failure).canRetry)
     }
 
-    func testInvalidSelectionDoesNotOfferRetry() {
-        XCTAssertFalse(SeriesFailurePresentation(error: SeriesDissolutionError.invalidSelection).canRetry)
-    }
-
     func testAMissingLibraryDoesNotOfferRetry() {
         let presentation = SeriesFailurePresentation(error: SeriesDissolutionError.libraryUnavailable)
         XCTAssertFalse(presentation.canRetry)
@@ -24,13 +20,13 @@ final class SeriesFailurePresentationTests: XCTestCase {
         XCTAssertNotEqual(presentation.message, SeriesDissolutionError.notOwnLibrary.errorDescription)
     }
 
-    func testTransientAndAmbiguousFailuresKeepRetry() {
-        let retryable: [SeriesDissolutionError] = [
-            .notOwnLibrary, .alreadyRunning, .blockedByForeignDraft("example.jpg"),
-            .copyNotConfirmed, .trashNotConfirmed,
-        ]
-        for failure in retryable {
-            XCTAssertTrue(SeriesFailurePresentation(error: failure).canRetry)
+    func testOnlyAnUnconfirmedCopyOffersRetryAmongKnownFailures() {
+        XCTAssertTrue(SeriesFailurePresentation(error: SeriesDissolutionError.copyNotConfirmed).canRetry)
+        for failure in [
+            SeriesDissolutionError.invalidSelection, .notOwnLibrary, .alreadyRunning,
+            .blockedByForeignDraft("example.jpg"), .trashNotConfirmed,
+        ] {
+            XCTAssertFalse(SeriesFailurePresentation(error: failure).canRetry, "\(failure)")
         }
     }
 }

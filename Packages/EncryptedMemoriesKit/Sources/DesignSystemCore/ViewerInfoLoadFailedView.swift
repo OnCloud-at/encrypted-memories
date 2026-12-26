@@ -19,6 +19,7 @@ public struct ViewerInfoLoadFailedView: View {
         } actions: {
             RetryButton(.prominent, action: onRetry)
         }
+        .remoteFailure(.prominent)
     }
 
     nonisolated static var title: String { L10n.string("infopanel.load_failed_title") }

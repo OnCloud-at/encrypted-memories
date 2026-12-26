@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import PhotosCore
+import SwiftUI
 
 /// Shared Apple network-path monitor for the app chrome.
 ///
@@ -55,6 +56,15 @@ public final class NetworkMonitor {
                 guard !Task.isCancelled else { return }
                 didRecentlyRestoreConnection = false
             }
+        }
+    }
+}
+
+public extension View {
+    /// Observe the path once per read, even when several rows share the same reload.
+    func onConnectionRestored(perform action: @escaping () -> Void) -> some View {
+        onChange(of: NetworkMonitor.shared.isOnline) { _, online in
+            if online { action() }
         }
     }
 }

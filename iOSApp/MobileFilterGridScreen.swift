@@ -43,7 +43,6 @@ struct MobileFilterGridScreen: View {
     @State private var isRemovingFromAlbum = false
     /// The Add Photos picker of this album while it is open.
     @State private var addPhotosPicker: AlbumPhotoPickerModel?
-    @State private var networkMonitor = NetworkMonitor.shared
 
     private enum Phase: Equatable {
         case loading, loaded
@@ -89,10 +88,6 @@ struct MobileFilterGridScreen: View {
             .onChange(of: viewerRouter.completedMutation) { _, mutation in
                 guard let mutation, snapshot.index(of: mutation.uid) != nil else { return }
                 reconcileCompletedViewerMutation(mutation)
-            }
-            .onChange(of: networkMonitor.didRecentlyRestoreConnection) { _, restored in
-                guard restored, phase.isFailure else { return }
-                Task { await load() }
             }
             .onDisappear {
                 snapshotReconciler.invalidatePendingWork()
@@ -147,6 +142,8 @@ struct MobileFilterGridScreen: View {
             } actions: {
                 RetryButton(.prominent) { Task { await load() } }
             }
+            .remoteFailure(.prominent)
+            .onConnectionRestored { Task { await load() } }
         case .loaded:
             if isRouteEmpty {
                 LibraryEmptyView(copy: emptyCopy)

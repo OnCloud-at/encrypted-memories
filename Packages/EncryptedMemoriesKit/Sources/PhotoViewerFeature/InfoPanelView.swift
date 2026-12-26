@@ -33,6 +33,9 @@ struct InfoPanelView: View {
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .onConnectionRestored {
+            if metadataLoadState == .failed || albumMembershipsLoadFailed { onRetry() }
+        }
     }
 
     // MARK: Sections

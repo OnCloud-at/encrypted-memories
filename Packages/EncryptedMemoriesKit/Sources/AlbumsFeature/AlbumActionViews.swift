@@ -202,6 +202,10 @@ public struct AlbumDestinationPicker: View {
                     RetryButton(.compact) { Task { await coordinator.refresh() } }
                 }
             }
+            .remoteFailure(.compact, retryable: coordinator.loadFailure?.canRetry == true)
+            .onConnectionRestored {
+                if coordinator.loadFailure?.canRetry == true { Task { await coordinator.refresh() } }
+            }
         } else if coordinator.albums.isEmpty {
             Text(L10n.string("albums.none_available"))
                 .foregroundStyle(.secondary)

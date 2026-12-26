@@ -1,7 +1,7 @@
 import Foundation
 import PhotosCore
 
-/// A user-recoverable Smart Search failure. `isRetryable` gates the UI retry action.
+/// A recoverable failure can wait for the device instead of offering a button.
 public struct MLSmartSearchFailure: Sendable, Equatable {
     public enum Kind: String, Sendable, Codable {
         case catalog
@@ -16,6 +16,8 @@ public struct MLSmartSearchFailure: Sendable, Equatable {
 
     public let kind: Kind
     public let isRetryable: Bool
+    var offersRetry: Bool { isRetryable && kind != .insufficientStorage }
+    var needsNetwork: Bool { kind == .catalog || kind == .download }
     /// Diagnostic detail for logs; UI copy comes from the presentation layer per `kind`.
     public let debugDescription: String
     /// Free space the failed step needs, including its reserve, when the failure is about space.
@@ -53,6 +55,11 @@ public enum MLSmartSearchPhase: Sendable, Equatable {
     case switchingModel(to: MLModelID)
     case deleting
     case failed(MLSmartSearchFailure)
+
+    public var retryNeedsNetwork: Bool {
+        if case .failed(let failure) = self { return failure.needsNetwork }
+        return false
+    }
 
     public var isBusy: Bool {
         switch self {

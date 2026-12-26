@@ -1001,10 +1001,19 @@ public actor UploadManager {
             if currentState(id) == .cancelled || currentState(id) == .paused {
                 // already handled by cancel()/pause()
             } else {
+                jobs[id]?.item.failureCause = Self.uploadFailureCause(error, file: request.fileURL)
                 transition(id, to: .failed(message: Self.message(error)))
             }
         }
         finish(id)
+    }
+
+    private static func uploadFailureCause(_ error: any Error, file: URL) -> FailureCause {
+        // A missing file picked for a manual upload needs a new selection. Backup has its own source checks.
+        if case UploadError.fileMissing = error { return .sourceGone }
+        if let typed = error as? any FailureClassifiable { return typed.failureCause }
+        let cause = FolderEnumerationError(operation: .attributes, url: file, error: error).failureCause
+        return cause == .sourceTemporarilyUnavailable ? .unknown : cause
     }
 
     private func performScopedUpload(
@@ -1447,6 +1456,7 @@ public actor UploadManager {
         jobs[id]?.cancellationToken = UUID()
         jobs[id]?.cancellationRequested = false
         jobs[id]?.item.state = .queued
+        jobs[id]?.item.failureCause = .unknown
         jobs[id]?.item.uploadedUID = nil
         notify()
         let controlID = UUID()

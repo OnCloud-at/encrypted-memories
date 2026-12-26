@@ -29,6 +29,30 @@ final class UnsupportedUploadRetryPresentationTests: XCTestCase {
         await manager.shutdown()
     }
 
+    func testBlockedUploadsShowOnlyTheirCause() async throws {
+        let failures: [String: any Error] = [
+            "gone.jpg": UploadError.fileMissing("gone.jpg"), "private.jpg": UploadError.permissionDenied("private.jpg"),
+            "large.jpg": UploadError.accountStorageFull("large.jpg", requiredBytes: 10, availableBytes: 1),
+            "unreadable.jpg": CocoaError(.fileReadNoPermission),
+        ]
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let urls = try makeTempFiles(Array(failures.keys), in: directory)
+        let uploader = MockUploader()
+        let resolver = FakeIdentityResolver()
+        resolver.errorsByFilename = failures
+        let manager = UploadManager(uploader: uploader, identityResolver: resolver)
+        await manager.enqueueFiles(urls, destination: .library)
+        let items = await waitForAllTerminal(manager)
+        XCTAssertEqual(items.count, failures.count)
+        for item in items {
+            let failure = try XCTUnwrap(failures[item.displayName])
+            XCTAssertEqual(item.state, .failed(message: failure.localizedDescription))
+            XCTAssertEqual(UploadQueuePresentation.rowActions(for: item, capabilities: uploader.capabilities), [])
+        }
+        await manager.shutdown()
+    }
+
     func testSupportedFailureStillOffersRetryThatCanSucceed() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -46,6 +70,8 @@ final class UnsupportedUploadRetryPresentationTests: XCTestCase {
         XCTAssertEqual(
             UploadQueuePresentation.rowActions(for: failed, capabilities: uploader.capabilities), [.retry])
 
+        XCTAssertEqual(
+            UploadQueuePresentation.rowActions(for: failed, capabilities: uploader.capabilities, isOnline: false), [])
         await manager.retry(try XCTUnwrap(ids.first))
         let retried = await waitForAllTerminal(manager)
         XCTAssertEqual(retried.map(\.state), [.completed])

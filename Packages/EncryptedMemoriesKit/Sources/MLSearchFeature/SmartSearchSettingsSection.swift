@@ -284,11 +284,13 @@ public struct SmartSearchSettingsSection: View {
     private var modelStatusRows: some View {
         let presentation = controller.modelPresentation
         // The overall status already names a model step when no indexing runs; do not repeat it.
-        if let status = presentation.statusText, status != controller.presentation.statusText {
+        if let status = presentation.statusText,
+            !controller.snapshot.isEnabled || status != controller.presentation.statusText
+        {
             ActivityProgressRow(
                 title: status, detail: presentation.detailText, fraction: presentation.progressFraction)
             if presentation.canRetry {
-                RetryButton(.compact) { controller.retry() }
+                retryButton
             }
         }
     }
@@ -305,8 +307,12 @@ public struct SmartSearchSettingsSection: View {
         }
 
         if presentation.canRetry {
-            RetryButton(.compact) { controller.retry() }
+            retryButton
         }
+    }
+
+    private var retryButton: some View {
+        RetryButton(.compact, requiresConnection: controller.snapshot.phase.retryNeedsNetwork) { controller.retry() }
     }
 
     private func statusSummary(_ presentation: MLSmartSearchPresentation) -> some View {
