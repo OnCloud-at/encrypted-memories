@@ -61,7 +61,7 @@ public actor FaceIndex {
     private var stopped: Step?
     private(set) var retryAt: ContinuousClock.Instant?
     private var removal:
-        (library: UInt64, inventory: MLAssetInventorySnapshot, owned: Set<PhotoUID>, cursor: PhotoUID?)?
+        (library: UInt64, inventory: MLAssetInventorySnapshot, libraryUIDs: Set<PhotoUID>, cursor: PhotoUID?)?
     private let permitsDownload: @Sendable () -> Bool
     /// The library whose missing photos are gone from the store.
     private var cleanedLibrary: (generation: UInt64, inventory: MLAssetInventorySnapshot)?
@@ -203,7 +203,7 @@ public actor FaceIndex {
                 removal = nil
                 return
             }
-            let missing = batch.ids.subtracting(page.owned)
+            let missing = batch.ids.subtracting(page.libraryUIDs)
             if !missing.isEmpty {
                 try store.removePhotos(missing)
                 notifyObservers()
@@ -257,13 +257,16 @@ public actor FaceIndex {
             let pass = try await pass(for: entry)
             var before = await pass.remaining
             // A failed commit leaves its queue in place.
-            if prepared != work || (stopped != nil && before == 0) {
+            if prepared != work {
                 let library = inventory.uidsForFaces
                 try await pass.prepare(library: library)
                 fraction = nil
                 prepared = work
                 photos = library.count
                 before = photos
+            } else if let stopped, before == 0 {
+                await pass.retryDeferred()
+                before = stopped.deferred
             }
             stopped = nil
             earlierFailures = await pass.deferredPhotos

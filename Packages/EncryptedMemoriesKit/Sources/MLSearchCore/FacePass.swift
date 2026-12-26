@@ -25,8 +25,9 @@ public actor FacePass {
     private var pending: ArraySlice<PhotoUID> = []
     /// Photos of the library that wait for a step.
     var remaining: Int { due.count + pending.count }
-    /// A photo without an image or with an error waits for the next `prepare`.
-    private(set) var deferredPhotos = 0
+    private var deferred: [PhotoUID] = []
+    var deferredPhotos: Int { deferred.count }
+    private var batchLimit: Int?
 
     package init(store: SQLiteFaceStore, analyzer: any FaceAnalyzer) {
         self.store = store
@@ -38,7 +39,14 @@ public actor FacePass {
         try Task.checkCancellation()
         pending = library[...]
         due = []
-        deferredPhotos = 0
+        deferred = []
+        batchLimit = nil
+    }
+
+    /// The caller has verified that the model and the complete library are unchanged.
+    func retryDeferred() {
+        due = deferred.reversed()
+        deferred = []
     }
 
     private struct Stopped: Error {}
@@ -63,43 +71,57 @@ public actor FacePass {
             pending.removeFirst(page.count)
         }
         let queue = revision
+        let count = min(maximumPhotos, batchLimit ?? maximumPhotos, due.count)
         var batch: [FaceAnalysis] = []
+        var skipped: [PhotoUID] = []
         var failure: (any Error)?
         var tried = 0
-        for _ in 0..<maximumPhotos {
-            guard tried < due.count else { break }
-            guard await isCurrent(), shouldContinue() else { return true }
-            try Task.checkCancellation()
-            guard queue == revision else { return remaining > 0 }
-            let uid = due[due.count - tried - 1]
-            do {
-                let found = try await analyzer.faces(in: uid, check: check)
-                try Task.checkCancellation()
+        var sampling = false
+        do {
+            for _ in 0..<count {
+                try await check()
                 guard queue == revision else { return remaining > 0 }
-                if let found, found.allSatisfy({ $0.normalized(for: analyzer.version) != nil }) {
-                    batch.append(FaceAnalysis(uid: uid, faces: found))
+                let uid = due[due.count - tried - 1]
+                tried += 1
+                do {
+                    let found = try await analyzer.faces(in: uid, check: check)
+                    if let found, found.allSatisfy({ $0.normalized(for: analyzer.version) != nil }) {
+                        batch.append(FaceAnalysis(uid: uid, faces: found))
+                    } else {
+                        skipped.append(uid)
+                    }
+                } catch let stop as Stopped {
+                    throw stop
+                } catch {
+                    skipped.append(uid)
+                    failure = error
+                    break
                 }
-            } catch is Stopped {
-                return true
-            } catch {
-                try Task.checkCancellation()
-                failure = error
             }
-            tried += 1
-            if failure != nil { break }
+            repeat {
+                try await check()
+                guard queue == revision else { return remaining > 0 }
+                if batch.isEmpty { break }
+                if let damaged = try store.writeBatch(batch, version: analyzer.version) {
+                    skipped += damaged
+                    break
+                }
+                sampling = true
+                await Task.yield()
+            } while true
+        } catch is Stopped {
+            // Sampling retains its cursor. Only expire inputs while the same library is still authorized.
+            guard tried > 0, !sampling, await isCurrent(), queue == revision, !Task.isCancelled else {
+                return remaining > 0
+            }
+            if count == 1, batchLimit == 1 {
+                deferred.append(due.removeLast())
+            } else {
+                batchLimit = max(1, count / 2)
+            }
+            return remaining > 0
         }
-        repeat {
-            guard await isCurrent(), shouldContinue(), queue == revision else { return remaining > 0 }
-            try Task.checkCancellation()
-            if batch.isEmpty { break }
-            if let deferred = try store.writeBatch(batch, version: analyzer.version) {
-                deferredPhotos += deferred
-                break
-            }
-            guard shouldContinue() else { return true }
-            await Task.yield()
-        } while true
-        deferredPhotos += tried - batch.count
+        deferred += skipped
         due.removeLast(tried)
         if let failure { throw failure }
         if remaining == 0 { await releaseMemory() }

@@ -274,7 +274,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     }
 
     /// Nil while sampling groups. A commit reports photos deferred because a face could not be verified.
-    package func writeBatch(_ analyses: [FaceAnalysis], version: FaceAnalysisVersion) throws -> Int? {
+    package func writeBatch(_ analyses: [FaceAnalysis], version: FaceAnalysisVersion) throws -> [PhotoUID]? {
         try connection.withLock {
             if groups?.version != version { groups = nil }
             var sample =
@@ -284,10 +284,12 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 groups = sample
                 return nil
             }
-            var deferred = 0
+            var deferred: [PhotoUID] = []
             try transaction {
-                for analysis in analyses {
-                    if try !replaceFaces(of: analysis, version: version, groups: &sample.value) { deferred += 1 }
+                for item in analyses {
+                    if try !replaceFaces(of: item, version: version, groups: &sample.value) {
+                        deferred.append(item.uid)
+                    }
                 }
             }
             groups = sample
@@ -318,7 +320,8 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         var old: [Member] = []
         var damaged = false
         try run("SELECT " + Self.columns + " FROM faces WHERE volume_id=? AND node_id=?", args) {
-            if let row = member($0) { old.append(row) } else { damaged = true }
+            // The replacement writes the verified assignment back to the lookup index.
+            if let row = member($0, requireIndex: false) { old.append(row) } else { damaged = true }
         }
         guard !damaged else { return false }
         let matches = analysis.faces.map { face in
@@ -456,9 +459,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     }
 
     /// Reads release the lock after each page. Edits already hold it for the whole transaction.
-    private func pages(
-        of id: FacePersonID?, editing: Bool = false, _ visit: ([Member]) throws -> Void
-    ) throws {
+    private func pages(of id: FacePersonID?, editing: Bool = false, _ visit: ([Member]) throws -> Void) throws {
         var person = id?.rawValue ?? 0
         var face: Int64 = 0
         let condition = id == nil ? "(person_id,face_id)>(?,?)" : "person_id=? AND face_id>?"
@@ -473,7 +474,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 count += 1
                 person = sqlite3_column_int64($0, 1)
                 face = sqlite3_column_int64($0, 0)
-                if let row = member($0) { rows.append(row) } else if editing { throw FaceStoreError.unavailable }
+                if let row = member($0) { rows.append(row) }
             }
             return rows
         }
@@ -602,7 +603,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         case .merge(let people, let winner, let choices, let progress):
             return try merge(people, winner: winner, choices: choices, in: library, progress: progress)
         case .undo(let correction):
-            try undo(correction)
+            try undo(correction, in: library)
             return nil
         }
     }
@@ -617,15 +618,16 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         init(_ data: Data?) throws {
             guard let data else { return }
             details = try JSONDecoder().decode(FacePersonDetails.self, from: data)
-            guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw FaceStoreError.unavailable
             }
             if let date = object["birthDate"] as? [String: Any] {
                 birthExtra = date.filter { !["year", "month", "day"].contains($0.key) }
                 if !birthExtra.isEmpty { extendedBirthday = details.birthDate }
             }
-            for key in ["name", "birthDate", "coverID", "contactIdentifier", "hidden"] { object[key] = nil }
-            extra = object
+            extra = object.filter {
+                !["name", "birthDate", "coverID", "contactIdentifier", "hidden", "userEditedAt"].contains($0.key)
+            }
         }
 
         mutating func keepExtensions(from other: Record) throws {
@@ -647,7 +649,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             try birthExtra.merge(other.birthExtra, uniquingKeysWith: unique)
         }
 
-        func encoded() throws -> Data? {
+        func encoded() throws -> Data {
             guard var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(details)) as? [String: Any]
             else { throw FaceStoreError.unavailable }
             if let extendedBirthday {
@@ -657,12 +659,13 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 object["birthDate"] = date.merging(birthExtra) { known, _ in known }
             }
             object.merge(extra) { known, _ in known }
-            return object.isEmpty ? nil : try JSONSerialization.data(withJSONObject: object)
+            object["userEditedAt"] = Date().timeIntervalSince1970
+            return try JSONSerialization.data(withJSONObject: object)
         }
     }
 
     private func write(_ value: Record, of person: FacePersonID) throws {
-        let sealed = try value.encoded().map { try cipher.seal($0, context: context(of: person)) }
+        let sealed = try cipher.seal(value.encoded(), context: context(of: person))
         try save(Original(sealed: sealed), for: person)
     }
 
@@ -673,9 +676,9 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             let original = try original(person.id)
             var value = original.value
             let old = value.details
-            guard (old.hidden ?? false) == person.isHidden, !person.areDetailsUnreadable,
-                try !photoIDs(of: person.id, editing: true).isDisjoint(with: library)
-            else { throw FaceStoreError.changed }
+            guard (old.hidden ?? false) == person.isHidden else { throw FaceStoreError.changed }
+            guard !person.areDetailsUnreadable, try !photoIDs(of: person.id, editing: true).isDisjoint(with: library)
+            else { throw FaceStoreError.unavailable }
             if let hidden {
                 guard hidden != person.isHidden else { throw FaceStoreError.changed }
                 value.details.hidden = hidden ? true : nil
@@ -691,7 +694,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             }
             guard value.details != old else { return }
             change.originals[person.id] = original.row
-            try decide(person.id, change: &change)
+            try decide(person.id, in: library, change: &change)
             try write(value, of: person.id)
         }
     }
@@ -743,9 +746,9 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 contactIdentifier: Self.resolve(values.map(\.contactIdentifier), choice: choices?.contactIdentifier),
                 coverID: Self.resolve(values.map(\.coverID), choice: choices?.coverID))
             try write(result, of: winner)
-            try decide(winner, progress: progress, change: &change)
+            try decide(winner, in: library, progress: progress, change: &change)
             for person in people where person.id != winner {
-                try decide(person.id, progress: progress, change: &change)
+                try decide(person.id, in: library, progress: progress, change: &change)
                 try save(Original(), for: person.id)
             }
         }
@@ -764,8 +767,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             guard !person.isHidden, value.details.hidden != true, value.details == person.details else {
                 throw FaceStoreError.changed
             }
-            let movedCover = try decide(source, moving: photos, cover: value.details.coverID, change: &change)
-            if movedCover {
+            if try decide(source, in: library, moving: photos, cover: value.details.coverID, change: &change) {
                 change.originals[source] = original.row
                 value.details.coverID = nil
                 try write(value, of: source)
@@ -776,14 +778,14 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     /// Mark both sides, including faces that stay. Remember only prior assignments, never old biometrics.
     @discardableResult
     private func decide(
-        _ source: FacePersonID, moving: Set<PhotoUID>? = nil, cover: FaceID? = nil, progress: Progress? = nil,
-        change: inout PersonCorrection
+        _ source: FacePersonID, in library: Set<PhotoUID>, moving: Set<PhotoUID>? = nil, cover: FaceID? = nil,
+        progress: Progress? = nil, change: inout PersonCorrection
     ) throws -> Bool {
         var remaining = moving ?? []
         var movedCover = false
         try pages(of: source, editing: true) { page in
             if progress?.isCancelled == true { throw CancellationError() }
-            for var row in page {
+            for var row in page where library.contains(row.face.uid) {
                 let moves = moving?.contains(row.face.uid) != false
                 if moves {
                     remaining.remove(row.face.uid)
@@ -801,14 +803,14 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         return movedCover
     }
 
-    func undo(_ change: PersonCorrection) throws {
+    private func undo(_ change: PersonCorrection, in library: Set<PhotoUID>) throws {
         try connection.withLock {
             guard lastEdit == change.id else { throw FaceStoreError.unavailable }
             groups = nil
             try transaction {
                 for (person, row) in change.originals { try save(row, for: person) }
                 for (id, prior) in change.prior {
-                    guard var row = try member(id) else { continue }
+                    guard var row = try member(id), library.contains(row.face.uid) else { continue }
                     (row.person, row.decided) = prior
                     try save(row)
                 }
@@ -870,14 +872,13 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     private func member(_ id: FaceID) throws -> Member? {
         var result: Member?
         try run("SELECT " + Self.columns + " FROM faces WHERE face_id=?", [.integer(id.rawValue)]) {
-            guard let row = member($0) else { throw FaceStoreError.unavailable }
-            result = row
+            result = member($0)
         }
         return result
     }
 
     /// The only membership reader. An unreadable row supplies neither a match nor identity evidence.
-    private func member(_ statement: OpaquePointer) -> Member? {
+    private func member(_ statement: OpaquePointer, requireIndex: Bool = true) -> Member? {
         let uid = Self.uid(statement, 2)
         let id = FaceID(rawValue: sqlite3_column_int64(statement, 0))
         guard let sealed = Self.blob(statement, 5),
@@ -890,7 +891,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         return data.withUnsafeBytes { bytes in
             let person = FacePersonID(
                 rawValue: Int64(littleEndian: bytes.loadUnaligned(fromByteOffset: 32, as: Int64.self)))
-            guard person.rawValue == sqlite3_column_int64(statement, 1) else { return nil }
+            guard !requireIndex || person.rawValue == sqlite3_column_int64(statement, 1) else { return nil }
             let sides = (0..<4).map {
                 Double(bitPattern: UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: $0 * 8, as: UInt64.self)))
             }
