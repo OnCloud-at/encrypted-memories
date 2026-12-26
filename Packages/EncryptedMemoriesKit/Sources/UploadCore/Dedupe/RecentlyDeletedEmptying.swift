@@ -39,7 +39,7 @@ public enum RecentlyDeletedEmptying {
             try await trash.emptyTrash()
         }
 
-        // Only confirmation can resolve outstanding merges. Hold exclusion through both removals.
+        // Recheck under exclusion and hold it through both removals. Account recovery can also run after a refusal.
         if let duplicates {
             try await duplicates.excludingMerges {
                 guard await duplicates.confirmNoPendingMerges() else {

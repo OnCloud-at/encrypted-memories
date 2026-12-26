@@ -14,10 +14,8 @@ public final class ExactDuplicatesAccountLifetime {
 
     public init() {}
 
-    /// Checks the merges that the end of the app left open, without a scan, for the account that the app installs, and
-    /// ends the check of the previous account. Nil only ends that check, for example at sign-out. The apps call it once
-    /// for each account change, because the Duplicates screen scans only when it opens; a replaced Duplicates model of
-    /// the same account keeps the check running.
+    /// Resume unfinished merges without scanning when an account opens or pending work prevents emptying
+    /// Recently Deleted. A new check replaces the previous one. Signing out passes nil to cancel it.
     @discardableResult
     public func checkPendingMerges(of finder: (any ExactDuplicateMerging)?) -> Task<Void, Never>? {
         pendingMergeCheck?.cancel()
