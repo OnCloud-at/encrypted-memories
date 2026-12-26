@@ -1,3 +1,4 @@
+import AlbumCore
 import Foundation
 import MediaByteCache
 import MediaCache
@@ -28,13 +29,14 @@ final class PhotoViewerModelRevertWiringTests: XCTestCase {
             .appendingPathComponent("revert-wiring-\(UUID().uuidString)", isDirectory: true)
         let lookup = EditedPhotoOriginalLookup(
             sleep: { _ in }, admits: { true }, changes: { AsyncStream { $0.finish() } })
+        let originals = StaticOriginals(answer: provesOriginal ? original : nil)
         let model = PhotoViewerModel(
             items: [main], index: 0,
             feed: ThumbnailFeed(
                 cache: ThumbnailCache(namespace: "revert-wiring-\(UUID().uuidString)", rootDirectory: root),
                 loader: MetadataEmptyThumbnailLoader()),
-            media: MetadataFailingMediaProvider(),
-            editedOriginalProvider: StaticOriginals(answer: provesOriginal ? original : nil),
+            media: MetadataFailingMediaProvider(), albumMembershipProvider: originals,
+            editedOriginalProvider: originals,
             editedPhotoReverter: reverter, mutationAction: mutationAction, onReverted: onReverted,
             onRevertFailedAfterClose: onRevertFailedAfterClose, editedOriginalLookup: lookup)
         model.start()
@@ -49,7 +51,10 @@ final class PhotoViewerModelRevertWiringTests: XCTestCase {
         own.toggleOriginal()
         XCTAssertEqual(own.current, original)
         XCTAssertEqual(own.exportItemsForDownload, [original])
-        XCTAssertEqual(own.trashTarget, main, "Move to Trash must keep the original with its edit")
+        XCTAssertEqual(own.libraryItem, main, "Move to Trash must keep the original with its edit")
+        own.toggleInfo()
+        await own.albumMembershipTask?.value
+        XCTAssertEqual(own.albumTitles, [main.uid.nodeID])
         own.stop()
 
         for action: ViewerMutationAction? in [.restore, .saveToLibrary, nil] {
@@ -59,7 +64,7 @@ final class PhotoViewerModelRevertWiringTests: XCTestCase {
             if action == .restore {
                 model.toggleOriginal()
                 XCTAssertEqual(model.current, original)
-                XCTAssertEqual(model.trashTarget, main, "Restore must bring back the edit and its original together")
+                XCTAssertEqual(model.libraryItem, main, "Restore must bring back the edit and its original together")
             }
             model.requestRevertToOriginal()
             XCTAssertEqual(model.revert.phase, .idle)
@@ -169,8 +174,9 @@ final class PhotoViewerModelRevertWiringTests: XCTestCase {
 
 private struct RevertFailure: Error {}
 
-private struct StaticOriginals: EditedPhotoOriginalProviding {
+private struct StaticOriginals: EditedPhotoOriginalProviding, PhotoAlbumMembershipProviding {
     let answer: PhotoItem?
+    func albumMembershipTitles(for photoUID: PhotoUID) async throws -> [String] { [photoUID.nodeID] }
     func editedOriginal(of item: PhotoItem) async throws -> PhotoItem? { answer }
 }
 

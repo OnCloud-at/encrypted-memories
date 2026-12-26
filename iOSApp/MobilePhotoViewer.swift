@@ -963,10 +963,10 @@ struct MobilePhotoViewer: View {
         guard let item = currentBaseItem else { return }
         switch viewerMutationAction {
         case .moveToTrash:
-            selection.selected = [ViewerMutationPolicy.trashTarget(page: item).uid]
+            selection.selected = [ViewerMutationPolicy.libraryItem(page: item).uid]
             selection.requestTrash(in: libraryModel)
         case .restore:
-            restore(ViewerMutationPolicy.trashTarget(page: item))
+            restore(ViewerMutationPolicy.libraryItem(page: item))
         case .saveToLibrary:
             saveToLibrary(item)
         }

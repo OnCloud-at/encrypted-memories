@@ -2635,21 +2635,16 @@ struct MainView: View {
                 if viewerMutationAction == .saveToLibrary {
                     saveToLibraryButton(uids: [viewerModel.current.uid])
                 } else {
+                    let favorite = favorites.contains(viewerModel.libraryItem.uid)
+                    let title: LocalizedStringKey = favorite ? "toolbar.remove_favorite" : "toolbar.favorite"
                     Button {
-                        mutateFavorites([viewerModel.current.uid])
+                        mutateFavorites([viewerModel.libraryItem.uid])
                     } label: {
-                        Label(
-                            favorites.contains(viewerModel.current.uid)
-                                ? "toolbar.remove_favorite" : "toolbar.favorite",
-                            systemImage: favorites.contains(viewerModel.current.uid) ? "heart.fill" : "heart"
-                        )
-                        .labelStyle(.iconOnly)
+                        Label(title, systemImage: favorite ? "heart.fill" : "heart")
+                            .labelStyle(.iconOnly)
                     }
-                    .help(
-                        favorites.contains(viewerModel.current.uid) ? "toolbar.remove_favorite" : "toolbar.favorite"
-                    )
-                    .accessibilityLabel(
-                        favorites.contains(viewerModel.current.uid) ? "toolbar.remove_favorite" : "toolbar.favorite")
+                    .help(title)
+                    .accessibilityLabel(title)
                 }
 
                 if viewerMutationAction == .moveToTrash {
@@ -2657,7 +2652,7 @@ struct MainView: View {
                     // open, so both share one popover state.
                     AlbumAddButton(
                         coordinator: albumActions,
-                        photoUIDs: [viewerModel.current.uid],
+                        photoUIDs: [viewerModel.libraryItem.uid],
                         isPresented: $showAlbumDestination,
                         onAlbumsChanged: { Task { await loadAlbums() } }
                     )
@@ -2682,7 +2677,7 @@ struct MainView: View {
                     switch viewerMutationAction {
                     case .restore:
                         Button {
-                            restorePhotos([viewerModel.trashTarget], closeViewer: true)
+                            restorePhotos([viewerModel.libraryItem], closeViewer: true)
                         } label: {
                             Label("toolbar.restore_from_trash", systemImage: "arrow.uturn.backward")
                         }
@@ -2697,7 +2692,7 @@ struct MainView: View {
                         .disabled(isSavingToLibrary)
                     case .moveToTrash:
                         Button(role: .destructive) {
-                            requestTrash([viewerModel.trashTarget], closeViewer: true)
+                            requestTrash([viewerModel.libraryItem], closeViewer: true)
                         } label: {
                             Label("toolbar.move_to_trash", systemImage: "trash")
                         }

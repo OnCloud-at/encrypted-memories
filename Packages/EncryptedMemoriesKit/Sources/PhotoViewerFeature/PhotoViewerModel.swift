@@ -111,7 +111,7 @@ public final class PhotoViewerModel {
     package private(set) var startedLoadCount = 0
     package private(set) var finishedLoadCount = 0
     private var metadataTask: Task<Void, Never>?
-    private var albumMembershipTask: Task<Void, Never>?
+    package private(set) var albumMembershipTask: Task<Void, Never>?
     private var placeTask: Task<Void, Never>?
     private var burstTask: Task<Void, Never>?
     private var loadedSharpPixelSize = 0
@@ -248,16 +248,16 @@ public final class PhotoViewerModel {
             isLoadingAlbumMemberships = false
             return
         }
-        let item = current
+        let uid = libraryItem.uid
         isLoadingAlbumMemberships = true
         albumMembershipTask = Task { [weak self, albumMembershipProvider] in
             do {
-                let titles = try await albumMembershipProvider.albumMembershipTitles(for: item.uid)
-                guard !Task.isCancelled, let self, self.isDisplaying(item) else { return }
+                let titles = try await albumMembershipProvider.albumMembershipTitles(for: uid)
+                guard !Task.isCancelled, let self, self.libraryItem.uid == uid else { return }
                 self.albumTitles = titles
                 self.isLoadingAlbumMemberships = false
             } catch {
-                guard !Task.isCancelled, let self, self.isDisplaying(item) else { return }
+                guard !Task.isCancelled, let self, self.libraryItem.uid == uid else { return }
                 self.isLoadingAlbumMemberships = false
                 self.albumMembershipsLoadFailed = true
             }
@@ -307,8 +307,8 @@ public final class PhotoViewerModel {
     public var current: PhotoItem {
         burstSelection.current(fallback: editedOriginal.displayed(baseCurrent))
     }
-    public var trashTarget: PhotoItem {
-        ViewerMutationPolicy.trashTarget(page: baseCurrent, filmstrip: burstSelection)
+    public var libraryItem: PhotoItem {
+        ViewerMutationPolicy.libraryItem(page: baseCurrent, filmstrip: burstSelection)
     }
     /// The page is an edited photo whose original this viewer found.
     public var canShowOriginal: Bool { editedOriginal.canShowOriginal(of: baseCurrent.uid) }

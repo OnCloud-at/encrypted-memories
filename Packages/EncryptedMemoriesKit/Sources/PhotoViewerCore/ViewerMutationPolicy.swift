@@ -31,9 +31,9 @@ public enum ViewerMutationAction: Equatable, Sendable {
 }
 
 public enum ViewerMutationPolicy {
-    /// Trash and Restore follow the page or its selected series frame. Showing an edit's original changes only
-    /// the display. Moving the edit alone keeps both versions together through a single restore.
-    public static func trashTarget(page: PhotoItem, filmstrip: BurstSelectionModel? = nil) -> PhotoItem {
+    /// Library actions follow the page or its selected series frame. An edit's original is only a display
+    /// variant. Moving the edit to Trash keeps both versions together through a single restore.
+    public static func libraryItem(page: PhotoItem, filmstrip: BurstSelectionModel? = nil) -> PhotoItem {
         filmstrip?.current(fallback: page) ?? page
     }
 

@@ -117,9 +117,9 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
                 // The person steps the filmstrip to the member without burst tags.
                 model.selectBurstIndex(1)
                 XCTAssertEqual(model.current, plainMember, name)
-                XCTAssertEqual(model.trashTarget, plainMember, "only the selected frame goes to Trash")
+                XCTAssertEqual(model.libraryItem, plainMember, "only the selected frame goes to Trash")
                 XCTAssertEqual(
-                    ViewerMutationPolicy.trashTarget(page: model.baseCurrent), complete[0],
+                    ViewerMutationPolicy.libraryItem(page: model.baseCurrent), complete[0],
                     "without a filmstrip selection the viewer trashes the series page")
             }
 
