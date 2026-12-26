@@ -2345,14 +2345,14 @@ struct MainView: View {
         selection.smartCollection.map(smartCollections.collection)
     }
 
-    /// Follows the open smart collection, and leaves it when Smart Search is turned off.
+    /// Leave an open collection if the device no longer offers it.
     private func smartCollectionLifecycle<Content: View>(_ view: Content) -> some View {
         view
             .task(id: selection.smartCollection) {
                 await smartCollections.follow(selection.smartCollection, in: model.smartSearch)
             }
-            .onChange(of: model.smartSearch?.snapshot.isOff == true) { _, isOff in
-                if isOff, selection.smartCollection != nil { selection = .all }
+            .onChange(of: model.smartSearch?.snapshot.smartCollections ?? []) { _, available in
+                if let id = selection.smartCollection, !available.contains(id) { selection = .all }
             }
     }
 

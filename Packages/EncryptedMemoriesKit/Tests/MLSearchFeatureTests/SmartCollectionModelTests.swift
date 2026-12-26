@@ -59,6 +59,19 @@ import Testing
         #expect(await script.run() == [.loading, .failed, Self.found, Self.found, Self.found])
         #expect(script.answers.count == 1)
 
+        let complete = SmartCollectionContent.photos([PhotoUID(volumeID: "v", nodeID: "cat")], isComplete: true)
+        func refresh(_ answer: SmartCollectionContent) async {
+            await script.model.refresh(
+                .pets, in: .init(revision: { 2 }, isPaused: { true }, read: { _ in answer }))
+        }
+        await refresh(.photos([], isComplete: true))
+        await refresh(.loading)
+        #expect(script.model.collection(.pets).content == Self.nothingYet)
+        await refresh(complete)
+        await refresh(.loading)
+        #expect(script.model.collection(.pets).content == Self.found)
+        #expect(script.model.collection(.pets).hint == L10n.string("mlsearch.status_waiting"))
+        await refresh(complete)
         await script.model.refresh(
             .pets, in: .init(revision: { 1 }, isPaused: { false }, read: { _ in throw Unreadable() }))
         #expect(script.model.collection(.pets).content == Self.found, "photos on screen survive a failed read")

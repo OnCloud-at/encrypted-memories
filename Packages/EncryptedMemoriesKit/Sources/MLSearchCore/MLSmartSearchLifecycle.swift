@@ -141,8 +141,8 @@ public actor MLSmartSearchLifecycle {
     private var indexingState: MLSmartSearchIndexingState = .idle
     private var session: (any MLSmartSearchSession)?
     private var nativeSearch: (any MLNativeSearchServing)?
-    /// The collections that this device offers; nil until the analysis runtime tells.
-    private var smartCollections: [SmartCollectionID]?
+    /// The collections confirmed by the current native runtime.
+    private var smartCollections: [SmartCollectionID] = []
     private var nativeParallelismRamp: MLNativeParallelismRamp
     private var activeModel: MLInstalledModel?
     /// Bumped on every activation/deactivation; in-flight queries from an older generation
@@ -168,6 +168,8 @@ public actor MLSmartSearchLifecycle {
     private var libraryGeneration: UInt64 = 0
     private var semanticIndexedLibraryGeneration: UInt64?
     private var nativeIndexedLibraryGeneration: UInt64?
+    /// The last authoritative inventory whose native work was enqueued, even while other stages still run.
+    private var enqueuedInventory: MLAssetInventorySnapshot?
     /// Last authoritative inventory whose semantic store reconciliation committed. The snapshot
     /// shares its immutable UID buffer with the source universe, so retaining it does not copy the
     /// library. A new descriptor or source epoch deliberately falls back to one durable store scan.
@@ -397,11 +399,11 @@ public actor MLSmartSearchLifecycle {
     }
 
     private func makeSnapshot() -> MLSmartSearchSnapshot {
-        MLSmartSearchSnapshot(
+        var snapshot = MLSmartSearchSnapshot(
             isSupported: deps.featureAvailability == .available,
             isEnabled: persistent.isEnabled,
             hasRestoredState: started && !stateLoadFailed,
-            smartCollections: persistent.isEnabled ? smartCollections ?? SmartCollectionID.allCases : [],
+            smartCollections: persistent.isEnabled ? smartCollections : [],
             selectedModelID: persistent.selectedModelID,
             phase: phase,
             installedModelBytes: activeModel?.record.installedByteCount ?? 0,
@@ -417,6 +419,9 @@ public actor MLSmartSearchLifecycle {
                     || (nativeSearch != nil && (lastNativeProgress?.completed ?? 0) > 0)),
             indexingState: indexingState
         )
+        snapshot.nativeResultsGeneration = lastNativeProgress?.generation
+        snapshot.hasEnqueuedInventory = enqueuedInventory != nil
+        return snapshot
     }
 
     // MARK: - Startup / recovery
@@ -952,6 +957,8 @@ public actor MLSmartSearchLifecycle {
     /// The host's library changed (new or deleted assets): schedule an indexing catch-up.
     public func noteLibraryChanged() {
         libraryGeneration &+= 1
+        enqueuedInventory = nil
+        if !smartCollections.isEmpty { emit() }
         kick()
     }
 
@@ -1115,11 +1122,14 @@ public actor MLSmartSearchLifecycle {
 
     /// The photos of a collection so far. Throws when the answer is unknown.
     public func smartCollectionContent(for id: SmartCollectionID) async throws -> SmartCollectionContent {
-        guard let nativeSearch else { return .loading }
-        guard let results = try await nativeSearch.smartCollectionResults(for: id) else {
-            return .photos([], isComplete: false)
-        }
-        return .photos(results.uids, isComplete: results.isComplete)
+        guard let nativeSearch, smartCollections.contains(id) else { return .loading }
+        let inventory = enqueuedInventory
+        let generation = libraryGeneration
+        let results = try await nativeSearch.smartCollectionResults(for: id)
+        let current = await deps.assetsProvider()
+        let coversLibrary = inventory == current && generation == libraryGeneration && enqueuedInventory == inventory
+        return .photos(
+            results?.uids ?? [], isComplete: coversLibrary && (results?.isComplete ?? current.uids.isEmpty))
     }
 
     public func availableSearchScopes() async -> [MLSearchScope] {
@@ -1258,10 +1268,7 @@ public actor MLSmartSearchLifecycle {
         guard !isShutDown, !Task.isCancelled, persistent.isEnabled, nativeSearch == nil,
             indexingExecutionIsAllowed || intent == .userInitiated
         else { return }
-        guard let nativeSearchFactory = deps.nativeSearchFactory else {
-            smartCollections = []
-            return
-        }
+        guard let nativeSearchFactory = deps.nativeSearchFactory else { return }
         let generation = activationGeneration
         let created: (any MLNativeSearchServing)?
         do {
@@ -1271,9 +1278,6 @@ public actor MLSmartSearchLifecycle {
                 await nativeSearchFactory()
             }
         } catch {
-            // No row without a runtime behind it; the next activation brings them back.
-            smartCollections = []
-            emit()
             return
         }
         guard !isShutDown, !Task.isCancelled, persistent.isEnabled, activationGeneration == generation else {
@@ -1290,23 +1294,21 @@ public actor MLSmartSearchLifecycle {
         nativeSearch = created
         smartCollections = createdCollections
         lastNativeProgress = createdProgress
+        nativeIndexedLibraryGeneration = nil
+        enqueuedInventory = nil
         if nativeSearch != nil {
             nativeParallelismRamp = MLNativeParallelismRamp(
                 ceiling: createdCeiling,
                 profile: deps.indexingCapacityProfile
             )
-        }
-        nativeIndexedLibraryGeneration = nil
-        if nativeSearch != nil {
             let aggregate = aggregateProgress()
             indexingState =
                 aggregate.totalWorkUnits > 0 && aggregate.isComplete
                 ? .ready(aggregate)
                 : .indexing(aggregate)
-            // progress() reads the durable derived store. Publish restored OCR availability now;
-            // semantic catalog/model startup must not keep an already-searchable native index hidden.
-            emit()
         }
+        // Publish the confirmed capabilities, including an empty result, before semantic startup.
+        emit()
     }
 
     private func startIndexingLoopIfAvailable() {
@@ -1942,6 +1944,9 @@ public actor MLSmartSearchLifecycle {
                         continue
                     }
                 }
+                if scheduledInventory.isAuthoritative, observedLibraryGeneration == libraryGeneration {
+                    enqueuedInventory = scheduledInventory
+                }
                 lastNativeProgress = nativeOutcome.progress
                 if nativeOutcome.reason == .drained, nativeOutcome.progress.isComplete {
                     nativeIndexedLibraryGeneration = observedLibraryGeneration
@@ -2403,7 +2408,8 @@ public actor MLSmartSearchLifecycle {
         await nativeSearch?.shutdown()
         await deps.releaseDerivedResources()
         nativeSearch = nil
-        smartCollections = nil
+        smartCollections = []
+        enqueuedInventory = nil
         nativeParallelismRamp = MLNativeParallelismRamp(
             ceiling: 1,
             profile: deps.indexingCapacityProfile

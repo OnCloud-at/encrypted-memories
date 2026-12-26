@@ -88,8 +88,12 @@ public final class SmartCollectionModel {
         let next: SmartCollectionContent
         switch answer {
         case .photos: next = answer
-        case .loading: next = current.content  // A session that starts again knows nothing yet.
-        case .failed: next = current.photos?.isEmpty == false ? current.content : .failed
+        case .loading, .failed:
+            if let photos = current.photos, answer == .loading || !photos.isEmpty {
+                next = .photos(photos, isComplete: false)
+            } else {
+                next = answer
+            }
         }
         if case .photos = answer { answeredRevision = revision } else { answeredRevision = nil }
         let result = ShownSmartCollection(id: id, content: next, isPaused: isPaused)

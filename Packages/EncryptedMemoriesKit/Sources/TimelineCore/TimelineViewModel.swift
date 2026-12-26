@@ -481,8 +481,10 @@ public final class TimelineViewModel {
         let newFilter = route.smartCollection == nil ? route : .all
         guard newFilter != filter else { return }
         filter = newFilter
-        if newFilter == .all {
-            await loadAll(force: true)  // cached full library, instant
+        if route.smartCollection != nil, let allRouteSnapshot {
+            await displayAllContent(allRouteSnapshot)
+        } else if newFilter == .all {
+            await loadAll(force: true)
         } else {
             await loadFiltered(newFilter)
         }

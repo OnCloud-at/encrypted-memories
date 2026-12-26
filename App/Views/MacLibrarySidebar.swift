@@ -37,7 +37,7 @@ struct SidebarView: View {
             showsSharedAlbums: coordinator.showsSharedAlbumsSection,
             smartCollections: smartSearch?.smartCollections ?? [],
             offersSmartSearch: smartSearch?.canBeTurnedOn == true,
-            duplicateCount: duplicates.map { $0.knownDuplicateCount ?? 0 },
+            duplicateCount: duplicates?.collectionBadge,
             showsLibrary: true,
             showsMap: mapAndPlacesEnabled)
     }

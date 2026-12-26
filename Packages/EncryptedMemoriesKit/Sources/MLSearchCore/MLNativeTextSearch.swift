@@ -73,7 +73,8 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
         for stage in Self.analysisStages {
             let kind = stage.kind
             // A document page needs the text of the stage before it.
-            guard kind != .documentSegmentation || mapping.values.contains(.documentText),
+            let text = kind == .documentSegmentation ? mapping.first { $0.value == .documentText }?.key : nil
+            guard kind != .documentSegmentation || text != nil,
                 let capability = capabilitySnapshot.capability(for: kind),
                 capability.isAvailable,
                 capability.executionMode == .indexed,
@@ -87,9 +88,7 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
                     kind: kind,
                     requestRevision: revision
                 ),
-                preprocessingRevision: Self.preprocessingRevision(
-                    capability: capability
-                ),
+                preprocessingRevision: Self.preprocessingRevision(capability: capability, text: text),
                 output: stage.output,
                 schemaEpoch: stage.schemaEpoch
             )
@@ -128,7 +127,7 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
     /// existing request revision. Those options affect executor output and therefore belong to the
     /// derived artifact identity even when the framework's request revision itself is unchanged.
     private static func preprocessingRevision(
-        capability: MLNativeAnalysisCapability
+        capability: MLNativeAnalysisCapability, text: MLDerivedArtifactIdentity?
     ) -> String {
         let components = [
             "vision-runtime-configuration-v1",
@@ -138,7 +137,7 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
             stableList(capability.supportedAnimals),
             stableList(capability.supportedSymbologies),
         ]
-        return ([preprocessingRevision] + components)
+        return ([preprocessingRevision] + components + (text.map { [$0.stableNamespace] } ?? []))
             .map { "\($0.utf8.count):\($0)" }
             .joined(separator: "|")
     }

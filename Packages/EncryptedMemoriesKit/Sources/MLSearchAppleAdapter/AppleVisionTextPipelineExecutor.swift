@@ -52,10 +52,11 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
     }
 
     public convenience init(
-        imageSource: any CoreMLImageSource, storedWords: @escaping @Sendable (PhotoUID) throws -> Int?
+        imageSource: any CoreMLImageSource, documentText: MLDerivedArtifactIdentity?,
+        storedWords: @escaping @Sendable (PhotoUID) throws -> Int?
     ) {
         self.init(
-            imageSource: imageSource, resultAnalyzer: Self.analyzeWithVision, documentPageVision: .live,
+            imageSource: imageSource, resultAnalyzer: Self.analyzeWithVision, documentPageVision: .live(documentText),
             storedWords: storedWords)
     }
 
@@ -76,7 +77,7 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
 
     init(
         imageSource: any CoreMLImageSource, resultAnalyzer: @escaping AnalyzeResults = analyzeWithVision,
-        documentPageVision: DocumentPageVision = .live,
+        documentPageVision: DocumentPageVision = .live(nil),
         storedWords: @escaping @Sendable (PhotoUID) throws -> Int? = { _ in nil }
     ) {
         self.imageSource = imageSource
@@ -1552,22 +1553,26 @@ extension AppleVisionPipelineExecutor {
 }
 
 extension AppleVisionPipelineExecutor.DocumentPageVision {
-    static let live = Self(
-        detect: { source, context in
-            guard
-                let revision = AppleVisionPipelineExecutor.selectedRevision(
-                    context.requestRevision, from: DetectDocumentSegmentationRequest.supportedRevisions)
-            else { throw AppleVisionExecutorError.unsupportedRevision }
-            let request = try AppleVisionComputePolicy.prepare(DetectDocumentSegmentationRequest(revision))
-            let handler = ImageRequestHandler(source.cgImage, orientation: source.orientation)
-            guard let found = try await handler.perform(request) else { return nil }
-            return (found.confidence, Double(found.boundingBox.width * found.boundingBox.height))
-        },
-        countWords: { source in
-            guard let revision = RecognizeDocumentsRequest.supportedRevisions.max() else { return 0 }
-            let snapshot = try await AppleVisionPipelineExecutor.structuredDocumentSnapshot(
-                handler: ImageRequestHandler(source.cgImage, orientation: source.orientation),
-                requestRevision: String(describing: revision), includeBarcodes: false)
-            return MLTextIndexNormalizer.tokens(in: snapshot?.text.map(\.text) ?? []).count
-        })
+    static func live(_ text: MLDerivedArtifactIdentity?) -> Self {
+        Self(
+            detect: { source, context in
+                guard
+                    let revision = AppleVisionPipelineExecutor.selectedRevision(
+                        context.requestRevision, from: DetectDocumentSegmentationRequest.supportedRevisions)
+                else { throw AppleVisionExecutorError.unsupportedRevision }
+                let request = try AppleVisionComputePolicy.prepare(DetectDocumentSegmentationRequest(revision))
+                let handler = ImageRequestHandler(source.cgImage, orientation: source.orientation)
+                guard let found = try await handler.perform(request) else { return nil }
+                return (found.confidence, Double(found.boundingBox.width * found.boundingBox.height))
+            },
+            countWords: { source in
+                guard case .native(_, .documentRecognition, let revision) = text?.producer else {
+                    throw AppleVisionExecutorError.unsupportedRevision
+                }
+                let snapshot = try await AppleVisionPipelineExecutor.structuredDocumentSnapshot(
+                    handler: ImageRequestHandler(source.cgImage, orientation: source.orientation),
+                    requestRevision: revision, includeBarcodes: false)
+                return MLTextIndexNormalizer.tokens(in: snapshot?.text.map(\.text) ?? []).count
+            })
+    }
 }

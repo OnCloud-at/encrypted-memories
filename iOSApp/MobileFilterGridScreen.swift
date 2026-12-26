@@ -59,7 +59,7 @@ struct MobileFilterGridScreen: View {
 
     /// What a smart collection shows depends on its photos and on the library that holds them.
     private struct CollectionSource: Equatable {
-        let collection: ShownSmartCollection?
+        let collection: ShownSmartCollection
         let libraryRevision: UInt64
         let isLibraryLoading: Bool
     }

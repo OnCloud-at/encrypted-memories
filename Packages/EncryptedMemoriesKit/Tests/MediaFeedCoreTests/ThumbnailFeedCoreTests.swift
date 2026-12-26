@@ -2,6 +2,7 @@ import CoreGraphics
 import CryptoKit
 import Foundation
 import ImageIO
+import MLSearchAppleAdapter
 import MediaDecodingCore
 import Testing
 
@@ -5922,9 +5923,21 @@ struct ThumbnailFeedCoreTests {
         #expect(await feed.decoded(for: joined) == nil, "the refusal holds until it lapses")
         #expect(await loader.requestCount() == 1)
 
-        clock.advance(ThumbnailFeedCore.recentJoinRefusalLapse)
+        let source = CachedThumbnailMLImageSource(feed: feed)
+        if case .transientFailure = await source.image(for: joined) {
+        } else {
+            Issue.record("analysis must defer a temporary refusal")
+        }
+        let cover = await feed.visibleDecoded(for: joined) { delay in
+            #expect(delay == .seconds(ThumbnailFeedCore.recentJoinRefusalLapse))
+            clock.advance(ThumbnailFeedCore.recentJoinRefusalLapse)
+        }
+        #expect(cover != nil, "the cover fills without a new snapshot")
         #expect(!feed.isKnownUnfetchable(joined))
-        #expect(await feed.decoded(for: joined) != nil, "the tile fills without a new snapshot")
+        if case .image = await source.image(for: joined) {
+        } else {
+            Issue.record("the same photo is now available for analysis")
+        }
         #expect(await loader.requestCount() == 2)
         await feed.stopPrefetchAndWait()
     }

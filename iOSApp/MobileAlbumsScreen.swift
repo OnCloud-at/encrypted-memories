@@ -37,7 +37,7 @@ struct MobileCollectionsScreen: View {
             showsSharedAlbums: model.albumActions?.showsSharedAlbumsSection == true,
             smartCollections: model.smartSearch?.snapshot.smartCollections ?? [],
             offersSmartSearch: model.smartSearch?.snapshot.canBeTurnedOn == true,
-            duplicateCount: model.duplicates.map { $0.knownDuplicateCount ?? 0 })
+            duplicateCount: model.duplicates?.collectionBadge)
     }
 
     var body: some View {
@@ -96,8 +96,8 @@ struct MobileCollectionsScreen: View {
             .onChange(of: model.albumActions?.sharedAlbums.isEmpty == true) { _, isEmpty in
                 if isEmpty { path.removeAll { $0 == .sharedAlbums } }
             }
-            .onChange(of: model.smartSearch?.snapshot.isOff == true) { _, isOff in
-                if isOff { path.removeAll { $0.smartCollection != nil } }
+            .onChange(of: model.smartSearch?.snapshot.smartCollections ?? []) { _, available in
+                path.removeAll { route in route.smartCollection.map { !available.contains($0) } ?? false }
             }
             // A page with all albums shows the failures itself.
             .albumActionFailureAlert(

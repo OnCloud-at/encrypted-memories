@@ -98,7 +98,9 @@ import Testing
     }
 
     @Test func runtimeVocabularyChangesOnlyTheAffectedArtifactIdentity() throws {
-        func snapshot(languages: [String], symbologies: [String]) -> MLNativeAnalysisCapabilitySnapshot {
+        func snapshot(
+            languages: [String], symbologies: [String], documentRevision: String = "r1"
+        ) -> MLNativeAnalysisCapabilitySnapshot {
             MLNativeAnalysisCapabilitySnapshot(
                 providerIdentifier: "apple.vision",
                 sdkIdentifier: "test",
@@ -111,6 +113,12 @@ import Testing
                         supportedRevisions: ["revision3"],
                         supportedLanguages: languages
                     ),
+                    capability(.animalRecognition, mode: .indexed),
+                    capability(.documentSegmentation, mode: .indexed),
+                    MLNativeAnalysisCapability(
+                        kind: .documentRecognition, implementationIdentifier: "RecognizeDocumentsRequest",
+                        availability: .available, selectedRevision: documentRevision,
+                        supportedRevisions: [documentRevision]),
                     MLNativeAnalysisCapability(
                         kind: .barcodeDetection,
                         implementationIdentifier: "DetectBarcodesRequest",
@@ -145,6 +153,12 @@ import Testing
             capabilitySnapshot: snapshot(languages: ["de-DE", "en-US", "fr-FR"], symbologies: ["qr"])
         )
 
+        let updated = try MLNativeSearchConfiguration(
+            accountIdentifier: "account",
+            capabilitySnapshot: snapshot(languages: ["en-US", "de-DE"], symbologies: ["qr"], documentRevision: "r2"))
+        #expect(baseline.artifact(for: .documents) != updated.artifact(for: .documents))
+        #expect(baseline.artifact(for: .pets) == updated.artifact(for: .pets))
+        #expect(baseline.artifact(for: .documents) == expanded.artifact(for: .documents))
         #expect(artifact(.textRecognition, in: baseline) == artifact(.textRecognition, in: reordered))
         #expect(artifact(.textRecognition, in: baseline) != artifact(.textRecognition, in: expanded))
         #expect(artifact(.barcodeDetection, in: baseline) == artifact(.barcodeDetection, in: expanded))

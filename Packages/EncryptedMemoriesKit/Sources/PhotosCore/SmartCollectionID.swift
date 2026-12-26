@@ -50,8 +50,12 @@ public struct ShownSmartCollection: Equatable, Sendable {
 
     /// The line below the title while the analysis adds photos.
     public var hint: String? {
-        guard !isPaused, case .photos(let uids, isComplete: false) = content, !uids.isEmpty else { return nil }
-        return L10n.string("mlsearch.status_indexing")
+        guard case .photos(let uids, isComplete: false) = content, !uids.isEmpty else { return nil }
+        return pendingTitle
+    }
+
+    private var pendingTitle: String {
+        isPaused ? L10n.string("mlsearch.status_waiting") : L10n.string("mlsearch.status_indexing")
     }
 
     /// The text without a photo to show. An unfinished analysis says that more can come.
@@ -60,7 +64,7 @@ public struct ShownSmartCollection: Equatable, Sendable {
             return PhotoFilter.smartCollection(id).emptyStateCopy
         }
         return PhotoFilterEmptyStateCopy(
-            title: isPaused ? L10n.string("mlsearch.status_waiting") : L10n.string("mlsearch.status_indexing"),
+            title: pendingTitle,
             description: L10n.string("smartcollections.indexing_description"), systemImage: id.systemImage)
     }
 }

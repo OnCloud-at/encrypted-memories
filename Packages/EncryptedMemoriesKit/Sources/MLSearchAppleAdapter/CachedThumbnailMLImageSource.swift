@@ -33,7 +33,7 @@ public struct CachedThumbnailMLImageSource: CoreMLImageSource {
         case .undecodable:
             return .permanentFailure(reason: "cached thumbnail cannot be decoded")
         case .missing:
-            if feed.isKnownUnfetchable(uid) {
+            if feed.hasLastingRefusal(uid) {
                 return .permanentFailure(reason: CachedThumbnailMLImageSourceFailureReason.unavailable.rawValue)
             }
             return .transientFailure

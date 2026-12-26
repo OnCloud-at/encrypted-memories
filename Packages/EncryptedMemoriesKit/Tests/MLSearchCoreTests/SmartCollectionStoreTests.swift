@@ -1,5 +1,6 @@
 import Foundation
 import PhotosCore
+import SQLite3
 import Testing
 
 @testable import MLSearchCore
@@ -70,6 +71,21 @@ import Testing
         }
         #expect(store.enqueue([photo], for: key))
         #expect(try words() == nil)
+        commit(.skipped(.sourceUnavailable))
+        var db: OpaquePointer?
+        let url = root.appendingPathComponent(SQLiteMLDerivedPipelineStore.databaseFileName)
+        try #require(sqlite3_open(url.path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        // Earlier versions stored the same reason for a temporary and a lasting refusal.
+        try #require(
+            sqlite3_exec(db, "UPDATE ml_derived_work SET terminal_reason='sourceUnavailable'", nil, nil, nil)
+                == SQLITE_OK)
+        #expect(store.enqueue([photo], for: key))
+        #expect(try words() == nil, "the ambiguous skip gets one more chance")
+        #expect(try store.nextWorkBatch(for: key, limit: 1, now: .now).first?.asset == photo)
+        commit(.skipped(.sourceUnavailable))
+        #expect(store.enqueue([photo], for: key))
+        #expect(try words() == 0, "a lasting refusal stays settled")
         commit(.retryableFailure(reason: .analysisFailed, retryAfter: nil))
         #expect(try words() == nil, "another attempt follows")
         commit(.permanentInputFailure(reason: .analysisFailed))

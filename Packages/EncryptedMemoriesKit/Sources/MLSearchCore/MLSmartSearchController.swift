@@ -27,8 +27,7 @@ public struct MLScopedArtifactAccess: Sendable {
 @Observable
 public final class MLSmartSearchController {
     public private(set) var snapshot: MLSmartSearchSnapshot = .disabled
-    /// Grows with every snapshot, also an equal one, because results can change while their number stays. No two
-    /// controllers share a value, so a reader also sees that another controller took over.
+    /// Identifies a new answer across controllers. A repeated pause with the same stored results needs no reread.
     @ObservationIgnored public private(set) var snapshotRevision: UInt64 = 0
     private static var lastRevision: UInt64 = 0
     public private(set) var presentation = MLSmartSearchPresentation(snapshot: .disabled)
@@ -64,9 +63,10 @@ public final class MLSmartSearchController {
     }
 
     func apply(_ snapshot: MLSmartSearchSnapshot) {
+        startSwitch.apply(snapshot)
+        if case .waiting = snapshot.indexingState, snapshot == self.snapshot { return }
         Self.lastRevision &+= 1
         snapshotRevision = Self.lastRevision
-        startSwitch.apply(snapshot)
         guard snapshot != self.snapshot else { return }
         self.snapshot = snapshot
         self.presentation = MLSmartSearchPresentation(snapshot: snapshot)

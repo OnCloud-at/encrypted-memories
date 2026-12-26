@@ -932,6 +932,11 @@ public actor ThumbnailFeedCore {
         readAllowed(uid, access: access) && unfetchable.contains(uid)
     }
 
+    /// A time-limited refusal must never settle an analysis stage.
+    package nonisolated func hasLastingRefusal(_ uid: PhotoUID) -> Bool {
+        readAllowed(uid) && unfetchable.refusal(for: uid) == .lasting
+    }
+
     public func cacheState(
         for request: ThumbnailRequest, gpuTextureResident: Bool = false
     ) async -> ThumbnailCacheTierState {
@@ -4322,12 +4327,19 @@ private final class UnfetchableThumbnailBox: @unchecked Sendable {
         }
     }
 
-    func contains(_ uid: PhotoUID) -> Bool {
-        let entry = lock.withLock { (held: ids.contains(uid), lapse: lapseAt[uid]) }
-        guard entry.held else { return false }
-        guard let lapse = entry.lapse else { return true }
-        return clock() < lapse
+    enum Refusal: Equatable {
+        case until(Date)
+        case lasting
     }
+
+    func refusal(for uid: PhotoUID) -> Refusal? {
+        let entry = lock.withLock { (held: ids.contains(uid), lapse: lapseAt[uid]) }
+        guard entry.held else { return nil }
+        guard let lapse = entry.lapse else { return .lasting }
+        return clock() < lapse ? .until(lapse) : nil
+    }
+
+    func contains(_ uid: PhotoUID) -> Bool { refusal(for: uid) != nil }
 
     /// Returns when the refusal lapses, or nil when it holds until the next fresh crawl.
     @discardableResult
@@ -4587,11 +4599,12 @@ extension ThumbnailFeedCore {
     /// for a photo that has no thumbnail, and ends when the caller's task is cancelled, for example when the view
     /// leaves the screen. Every platform loads its on-screen thumbnails through this one loop.
     public nonisolated func visibleDecoded(
-        for uid: PhotoUID, access: VisibleThumbnailAccess? = nil
+        for uid: PhotoUID, access: VisibleThumbnailAccess? = nil,
+        waitForLapse: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) async -> DecodedThumbnail? {
         var delay = Self.visibleRetryFirstDelay
         while !Task.isCancelled {
-            if let access, !readAllowed(uid, access: access) { return nil }
+            guard ownerLeaseIsCurrent(), readAllowed(uid, access: access) else { return nil }
             // The wait starts before the request, so an arrival during the request already ends it.
             let pause = delay
             let wait = Task<Void, Never> { try? await Task.sleep(for: pause) }
@@ -4603,10 +4616,15 @@ extension ThumbnailFeedCore {
                 wait.cancel()
                 return image
             }
-            // The feed proved that this photo has no thumbnail. Another request cannot change that.
-            if isKnownUnfetchable(uid, access: access) {
+            if let refusal = unfetchable.refusal(for: uid) {
                 wait.cancel()
-                return nil
+                registration.end()
+                guard case .until(let date) = refusal else { return nil }
+                // Cache arrivals for other photos cannot shorten the hold.
+                do {
+                    try await waitForLapse(.seconds(max(0, date.timeIntervalSince(clock()))))
+                } catch { return nil }
+                continue
             }
             await withTaskCancellationHandler {
                 _ = await wait.value

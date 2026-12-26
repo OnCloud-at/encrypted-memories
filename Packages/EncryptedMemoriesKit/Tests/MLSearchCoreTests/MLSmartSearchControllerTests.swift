@@ -126,6 +126,9 @@ import Testing
 
         func availableBackends() -> Set<MLSearchBackend> { [.recognizedText] }
         func smartCollections() -> [SmartCollectionID] { [.documents] }
+        func smartCollectionResults(for id: SmartCollectionID) -> MLDerivedStageResults? {
+            .init(uids: Set(results), isComplete: true)
+        }
 
         /// The double simulates a restored library whose OCR index already holds one entry.
         func hasIndexedTextEntries() -> Bool { true }
@@ -230,6 +233,9 @@ import Testing
         #expect(await waitUntilMainActor { controller.availableSearchScopes == [.all, .text] })
         #expect(try await lifecycle.searchUIDs("invoice", scope: .text) == [expected])
 
+        await lifecycle.setIndexingExecutionAllowed(false)
+        await lifecycle.noteLibraryChanged()
+        #expect(try await lifecycle.smartCollectionContent(for: .documents) == .photos([expected], isComplete: false))
         await catalogProvider.release()
         await lifecycle.shutdown()
     }
@@ -249,6 +255,18 @@ import Testing
             }
         }
         #expect(Set(revisions).count == 4, "no update looks like an earlier one, not even an equal snapshot")
+        var waiting = MLSmartSearchSnapshot(
+            isEnabled: true, selectedModelID: nil, phase: .selectingModel, installedModelBytes: 0,
+            availableModels: [], isSearchAvailable: true,
+            indexingState: .waiting(.init(totalWorkUnits: 2, settledWorkUnits: 1, permanentlyUnavailableAssets: 0)))
+        let reader = MLSmartSearchController(lifecycle: lifecycle)
+        reader.apply(waiting)
+        let paused = reader.snapshotRevision
+        reader.apply(waiting)
+        #expect(reader.snapshotRevision == paused, "unchanged waiting results need no new read")
+        waiting.nativeResultsGeneration = 2
+        reader.apply(waiting)
+        #expect(reader.snapshotRevision != paused, "new results with the same counts need a read")
         await lifecycle.shutdown()
     }
 
@@ -262,7 +280,9 @@ import Testing
             var snapshots = await lifecycle.snapshots().makeAsyncIterator()
             #expect(await snapshots.next()?.canBeTurnedOn == false, "the saved state is not read yet")
             await lifecycle.start()
-            #expect(await snapshots.next()?.canBeTurnedOn == !isEnabled)
+            let restored = await snapshots.next()
+            #expect(restored?.canBeTurnedOn == !isEnabled)
+            #expect(restored?.smartCollections == [], "a missing runtime offers no collections")
             await lifecycle.shutdown()
         }
     }

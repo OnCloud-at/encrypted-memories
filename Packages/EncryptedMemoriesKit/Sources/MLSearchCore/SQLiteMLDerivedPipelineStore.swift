@@ -104,7 +104,14 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
                     &invalidateWork),
                 prepare("DELETE FROM ml_derived_tokens WHERE asset_id=?;", &deleteTokens),
                 prepare(
-                    "INSERT OR IGNORE INTO ml_derived_work(account_key, asset_id, artifact_id, state, attempts, retry_at, terminal_reason, payload, updated_at) VALUES(?,?,?,0,0,NULL,NULL,NULL,?);",
+                    // Older skips included expiring refusals. Reopen only those rows, once, on normal enqueue.
+                    """
+                    INSERT INTO ml_derived_work(account_key, asset_id, artifact_id, state, attempts,
+                      retry_at, terminal_reason, payload, updated_at) VALUES(?,?,?,0,0,NULL,NULL,NULL,?)
+                    ON CONFLICT(asset_id, artifact_id) DO UPDATE SET
+                      state=0, attempts=0, terminal_reason=NULL, updated_at=excluded.updated_at
+                    WHERE state=2 AND terminal_reason='sourceUnavailable';
+                    """,
                     &insertWork)
             else {
                 finalize([selectAsset, insertAsset, updateAsset, invalidateWork, deleteTokens, insertWork])
@@ -432,7 +439,7 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
                 case .skipped(let reason):
                     state = Self.skipped
                     retryAt = nil
-                    terminalReason = reason.rawValue
+                    terminalReason = reason == .sourceUnavailable ? "lastingSourceUnavailable" : reason.rawValue
                     ciphertext = nil
                     tokens = []
                 case .deferred(let reason, let date):

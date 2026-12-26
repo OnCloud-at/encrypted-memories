@@ -338,6 +338,13 @@ final class UploadRefreshAndInteractionTests: XCTestCase {
         XCTAssertEqual(model.allItems.map(\.uid), [a.uid], "a stale All Photos response must not resurrect trash")
         await model.select(.album(id: "album", title: "Album"))
         XCTAssertEqual(model.allItems.map(\.uid), [a.uid], "cached and freshly loaded album routes must agree")
+        let switching = TimelineViewModel(
+            repository: RefreshRepository(timelines: [stale, [section([b])]]),
+            feed: makeFeed().feedCore, library: FakeLibrary(sections: stale))
+        await switching.load()
+        await switching.select(.album(id: "album", title: "Album"))
+        await switching.select(.smartCollection(.pets))
+        XCTAssertEqual(switching.allItems.map(\.uid), [a.uid, b.uid], "a collection reuses the loaded library")
     }
 
     @MainActor

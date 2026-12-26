@@ -113,8 +113,11 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public let isEnabled: Bool
     /// The saved state was read. Before that, `isEnabled` false means unknown, not off.
     public let hasRestoredState: Bool
-    /// The collections that Smart Search fills; empty while it is off. All of them until the device tells which it offers.
+    /// Only collections that the device has confirmed.
     public let smartCollections: [SmartCollectionID]
+    /// Waiting snapshots with equal counts can still carry different results or library coverage.
+    var nativeResultsGeneration: UInt64?
+    var hasEnqueuedInventory = false
     /// The semantic model. `nil` while enabled only when the selection must be made again, for
     /// example after the catalog dropped the selected model.
     public let selectedModelID: MLModelID?
