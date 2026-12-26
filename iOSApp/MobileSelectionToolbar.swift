@@ -86,6 +86,7 @@ struct MobileSelectionToolbarItems<AlbumPicker: View>: ToolbarContent {
                 Label(L10n.string("action.delete"), systemImage: "trash")
             }
             .disabled(actionsDisabled || isTrashBusy)
+            .accessibilityLabel(L10n.deleteSelectionLabel(count: selection.selected.count))
             .accessibilityIdentifier("selection.delete")
             .mobileSelectionItemVisibility(isSelecting)
         }

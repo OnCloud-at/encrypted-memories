@@ -7,6 +7,39 @@ import XCTest
 /// *translations that ship*, not whatever language the test process happens to run in. The runtime
 /// checks additionally prove the package bundle advertises both languages and falls back to English.
 final class LocalizationTests: XCTestCase {
+    func testDeleteQuestionMatchesTheFrozenItems() throws {
+        func item(_ type: String) -> PhotoItem {
+            PhotoItem(uid: PhotoUID(volumeID: "v", nodeID: type), captureTime: .distantPast, mediaType: type)
+        }
+        let photo = item("image/jpeg")
+        let video = item("video/quicktime")
+        XCTAssertEqual(L10n.deleteTitle(items: [photo]), L10n.string("trash.delete_one"))
+        XCTAssertEqual(L10n.deleteTitle(items: [video]), L10n.string("trash.delete_video"))
+        XCTAssertEqual(L10n.deleteTitle(items: [photo, video]), L10n.string("trash.delete_items \(2)"))
+        XCTAssertEqual(L10n.deleteTitle(items: [item("application/octet-stream")]), L10n.string("trash.delete_item"))
+        XCTAssertEqual(L10n.deleteTitle(items: [photo], count: 2), L10n.string("trash.delete_items \(2)"))
+        XCTAssertEqual(L10n.deleteSelectionLabel(count: 1), L10n.string("selection.delete_one"))
+        XCTAssertEqual(L10n.deleteSelectionLabel(count: 2), L10n.string("selection.delete_other \(2)"))
+        let copy = [
+            ("trash.delete_video", "Delete Video?", "Video löschen?"),
+            ("trash.delete_item", "Delete Item?", "Objekt löschen?"),
+            ("trash.delete_items %lld", "Delete %lld Items?", "%lld Objekte löschen?"),
+            ("selection.delete_one", "Delete Selection, 1 Item", "Auswahl löschen, 1 Objekt"),
+            ("selection.delete_other %lld", "Delete Selection, %lld Items", "Auswahl löschen, %lld Objekte"),
+            ("trash.delete_one", "Delete Photo?", "Foto löschen?"),
+            ("trash.delete_other %lld", "Delete %lld Photos?", "%lld Fotos löschen?"),
+            (
+                "trash.message_one", "You can find it in Recently Deleted afterwards.",
+                "Du findest es danach in „Zuletzt gelöscht“."
+            ),
+            (
+                "trash.message_other", "You can find them in Recently Deleted afterwards.",
+                "Du findest sie danach in „Zuletzt gelöscht“."
+            ),
+        ]
+        try checkCopy(copy)
+    }
+
     func testAppLockCopyResolvesInEnglishAndGerman() throws {
         let copy = [
             (
@@ -31,6 +64,10 @@ final class LocalizationTests: XCTestCase {
                 "Lege ein Anmeldepasswort fest, um dies zu nutzen."
             ),
         ]
+        try checkCopy(copy)
+    }
+
+    private func checkCopy(_ copy: [(String, String, String)]) throws {
         for (language, index) in [("en", 1), ("de", 2)] {
             let path = try XCTUnwrap(L10n.resourceBundle.path(forResource: language, ofType: "lproj"), language)
             let bundle = try XCTUnwrap(Bundle(path: path), language)

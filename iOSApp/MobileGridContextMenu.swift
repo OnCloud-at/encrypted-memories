@@ -53,7 +53,7 @@ import SwiftUI
             router.presentation = MobileViewerPresentation(
                 index: 0, items: items, context: context, showsInfoInitially: true)
         case .trash:
-            trashItems = model.prepareTrash(uids)
+            trashItems = model.prepareTrash(uids, items: items)
         case .favorite, .unfavorite:
             isBusy = true
             Task {
@@ -123,7 +123,7 @@ private struct MobileGridContextMenuPresentation: ViewModifier {
                     onCompleted: { controller.albumItems = nil })
             }
             .alert(
-                L10n.deleteTitle(count: controller.trashItems?.uids.count ?? 0),
+                controller.trashItems?.title ?? "",
                 isPresented: Binding(
                     get: { controller.trashItems != nil },
                     set: { if !$0 { controller.trashItems = nil } }

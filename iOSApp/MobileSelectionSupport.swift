@@ -105,9 +105,9 @@ final class MobileGridSelectionController {
         }
     }
 
-    func requestTrash(in model: MobileLibraryModel, burstMessage: String? = nil) {
+    func requestTrash(in model: MobileLibraryModel, items: [PhotoItem]? = nil, burstMessage: String? = nil) {
         guard !selected.isEmpty, !isBusy else { return }
-        trashRequest = model.prepareTrash(selected, burstMessage: burstMessage)
+        trashRequest = model.prepareTrash(selected, items: items, burstMessage: burstMessage)
     }
 
     func performTrash(
@@ -220,7 +220,7 @@ private struct MobileSelectionAlertsModifier: ViewModifier {
                         : String(localized: "selection.share_partial_message \(info.failed)"))
             }
             .alert(
-                L10n.deleteTitle(count: selection.trashRequest?.uids.count ?? 0),
+                selection.trashRequest?.title ?? "",
                 isPresented: Binding(
                     get: { selection.trashRequest != nil },
                     set: { if !$0 { selection.trashRequest = nil } }

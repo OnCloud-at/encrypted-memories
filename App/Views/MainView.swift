@@ -152,6 +152,7 @@ struct MainView: View {
     /// Above this many selected items, downloading a ZIP asks for confirmation first.
     private let largeExportThreshold = 50
     private struct TrashRequest {
+        let title: String
         let items: [PhotoItem]
         let closeViewer: Bool
         let burstMessage: String?
@@ -529,7 +530,7 @@ struct MainView: View {
                 makeGridModel: { TimelineViewModel(repository: backend, feed: feed.feedCore, library: backend) })
         }
         .alert(
-            L10n.deleteTitle(count: trashRequest?.items.count ?? 0),
+            trashRequest?.title ?? "",
             isPresented: Binding(
                 get: { trashRequest != nil }, set: { if !$0 { trashRequest = nil } }),
             presenting: trashRequest
@@ -2524,7 +2525,7 @@ struct MainView: View {
         guard !items.isEmpty else { return }
         let local = items.filter(\.uid.isLocalPending).map(\.uid)
         trashRequest = TrashRequest(
-            items: items, closeViewer: closeViewer,
+            title: L10n.deleteTitle(items: items), items: items, closeViewer: closeViewer,
             burstMessage: closeViewer ? viewerModel?.mutations.burstMessage : nil,
             pending: local.isEmpty ? nil : model.pendingGrid?.prepareDeletion(local), facade: facade)
     }
@@ -2795,6 +2796,7 @@ struct MainView: View {
                 // Command-Delete is the system-wide delete key equivalent. It opens the same confirmation
                 // as the button, so no selection leaves the library without the user confirming it.
                 .keyboardShortcut(.delete, modifiers: .command)
+                .accessibilityLabel(L10n.deleteSelectionLabel(count: selectedUIDs.count))
                 .disabled(selectedUIDs.isEmpty || isTrashMutating)
                 .help(L10n.string("action.delete"))
                 Button {

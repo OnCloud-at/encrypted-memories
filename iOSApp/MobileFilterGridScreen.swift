@@ -240,7 +240,7 @@ struct MobileFilterGridScreen: View {
                     removeSelectedFromAlbum()
                 }
                 Button(L10n.string("action.delete"), role: .destructive) {
-                    selection.requestTrash(in: model)
+                    selection.requestTrash(in: model, items: routeItems(selection.selected))
                 }
                 Button(L10n.string("action.cancel"), role: .cancel) {}
             } message: {
@@ -304,7 +304,7 @@ struct MobileFilterGridScreen: View {
                 onShare: startShare,
                 onTrash: {
                     if albumID == nil {
-                        selection.requestTrash(in: model)
+                        selection.requestTrash(in: model, items: routeItems(selection.selected))
                     } else {
                         showAlbumPhotoActions = true
                     }

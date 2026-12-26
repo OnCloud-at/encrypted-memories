@@ -1003,7 +1003,7 @@ struct MobilePhotoViewer: View {
     private func prepareViewerTrash() {
         guard let mutations, let item = mutations.moveToTrashItem else { return }
         selection.selected = [item.uid]
-        selection.requestTrash(in: libraryModel, burstMessage: mutations.burstMessage)
+        selection.requestTrash(in: libraryModel, items: [item], burstMessage: mutations.burstMessage)
     }
 
     /// Copies the shared photo into the own library. The result message confirms the copy or names the failure.

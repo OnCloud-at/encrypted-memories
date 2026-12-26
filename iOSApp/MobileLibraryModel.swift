@@ -674,6 +674,7 @@ final class MobileLibraryModel {
     }
 
     struct TrashRequest {
+        let title: String
         let uids: Set<PhotoUID>
         let burstMessage: String?
         fileprivate let owner: MobileLibraryMutationLease?
@@ -681,9 +682,10 @@ final class MobileLibraryModel {
     }
 
     /// Capture the selection before presenting the alert. Its photos can finish backup while it is open.
-    func prepareTrash(_ uids: Set<PhotoUID>, burstMessage: String? = nil) -> TrashRequest {
+    func prepareTrash(_ uids: Set<PhotoUID>, items: [PhotoItem]? = nil, burstMessage: String? = nil) -> TrashRequest {
         let local = uids.filter(\.isLocalPending)
         return TrashRequest(
+            title: L10n.deleteTitle(items: items ?? selectedItems(uids), count: uids.count),
             uids: uids, burstMessage: burstMessage, owner: currentMutationLease(),
             pending: local.isEmpty ? nil : pendingGrid?.prepareDeletion(Array(local)))
     }
