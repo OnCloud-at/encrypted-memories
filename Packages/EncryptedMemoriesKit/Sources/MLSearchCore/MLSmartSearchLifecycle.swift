@@ -2103,9 +2103,11 @@ public actor MLSmartSearchLifecycle {
             var facesHaveMore = faceLibrary != nil
             if let faceLibrary, let faceModel, deps.governor.permitsIndexing() {
                 do {
-                    facesHaveMore = try await runFaceStep(
+                    let hasMore = try await runFaceStep(
                         model: faceModel, inventory: scheduledInventory, library: faceLibrary,
                         wake: observedKickGeneration)
+                    // A pass that ends with an earlier library leaves the current one open.
+                    facesHaveMore = hasMore || faceLibrary != observedLibraryGeneration
                 } catch {
                     return
                 }
