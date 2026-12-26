@@ -27,6 +27,7 @@ import UploadFeature
 struct MainView: View {
     @AppStorage(AppSettingsKey.mapAndPlacesEnabled) private var mapAndPlacesEnabled =
         AppSettingsDefault.mapAndPlacesEnabled
+    @AppStorage(AppSettingsKey.sidebarMediaTypesExpanded) private var mediaTypesExpanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
     @Environment(\.undoManager) private var undoManager
@@ -55,7 +56,7 @@ struct MainView: View {
     @State private var temporalProjection = TimelineTemporalProjection.loading(mode: .years)
     @State private var focusedTemporalYear: Int?
     // Levels L0-L3 use this content mode. Overview levels always crop to a square.
-    @State private var gridContentMode: TileContentDisplayMode = .aspectFitInsideSquare
+    @State private var gridContentMode: TileContentDisplayMode = .initial
 
     /// Suspends the title-bar frost while the Metal surface is being scaled during resize.
     @State private var gridLiveResizeActive = false
@@ -246,7 +247,10 @@ struct MainView: View {
             )
             if let route {
                 // A route without a library, such as the privacy settings, keeps what the window shows.
-                if let filter = route.photoFilter { selection = filter }
+                if let filter = route.photoFilter {
+                    revealMediaTypes(for: filter)
+                    selection = filter
+                }
                 switch route {
                 case .onThisDay, .onThisDayPhoto:
                     // A widget link to a photo then shows it as "Show in Library" does.
@@ -267,6 +271,12 @@ struct MainView: View {
         }
     }
 
+    private func revealMediaTypes(for route: PhotoFilter) {
+        if !mediaTypesExpanded, CollectionsCatalog.mediaTypeRoutes.contains(route) {
+            mediaTypesExpanded = true
+        }
+    }
+
     var body: some View {
         ZStack {
             // NATIVE shell: NavigationSplitView gives the macOS-26 floating Liquid-Glass sidebar (native title,
@@ -282,6 +292,7 @@ struct MainView: View {
                         thumbnailFeed: feed,
                         sourceAnalysisRevision: model.sourceAnalysisRevision,
                         selection: $selection,
+                        mediaTypesExpanded: $mediaTypesExpanded,
                         onRetryAlbums: { Task { await loadAlbums() } },
                         onCreateAlbum: { presentCreateAlbum() },
                         onOpenSmartSearchSettings: {
@@ -328,6 +339,7 @@ struct MainView: View {
             }
             .onChange(of: libraryRefresh.isBusy) { _, _ in evaluateVeilLift() }
             .onChange(of: selection) { oldValue, newValue in
+                revealMediaTypes(for: newValue)
                 selectionMode = false
                 selectedUIDs.removeAll()
                 if newValue != .all {
@@ -1086,7 +1098,7 @@ struct MainView: View {
             let p = max(0, min(1, z.progress))
             let frame = Self.lerpRect(z.cellFrame, full, p)
             ZStack {
-                ViewerVisualConstants.backgroundColor.opacity(p)  // Reveals the grid as the photo shrinks.
+                ProtonColor.libraryViewerSurface.opacity(p)  // Reveals the grid as the photo shrinks.
                     .padding(.leading, leadingObstructionInset)  // Covers only the detail area.
                 Image(nsImage: z.image)
                     .resizable()
@@ -1787,7 +1799,7 @@ struct MainView: View {
                 items: timelineModel.wholeLibraryItemsForLocations, metadata: backend)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(ProtonColor.backgroundNorm)
+        .librarySurfaceBackground()
     }
 
     // MARK: - Favorites / trash

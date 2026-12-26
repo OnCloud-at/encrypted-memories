@@ -136,7 +136,7 @@ public struct TimelineView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.leading, leadingInset)
             case .empty:
-                emptyState
+                LibraryEmptyView(filter: model.filter, backupAction: emptyLibraryBackupAction)
                     .padding(.leading, leadingInset)
             case .failed(let message, let retryable):
                 if isOffline {
@@ -204,13 +204,13 @@ public struct TimelineView: View {
                     if isSearchResultPending {
                         GridLoadingMark()
                             .padding(.leading, leadingInset)
-                            .background(timelineSurfaceBackground)
+                            .librarySurfaceBackground()
                             .transition(.opacity)
                     }
                 }
             }
         }
-        .background(timelineSurfaceBackground)
+        .librarySurfaceBackground()
         .task { await model.load() }
         .task(id: projectionQuery) {
             photoNames = await TimelineFileNameSearchSource.names(forQuery: projectionQuery, from: metadataProvider)
@@ -225,15 +225,6 @@ public struct TimelineView: View {
         .onAppear { MetalGridRuntime.logResolutionOnce() }
     }
 
-    private var timelineSurfaceBackground: Color {
-        ProtonColor.librarySurface
-    }
-
-    private var emptyState: some View {
-        LibraryEmptyView(filter: model.filter, backupAction: emptyLibraryBackupAction)
-            .librarySurfaceBackground()
-    }
-
     /// The library-load error screen. The Retry affordance appears only when a retry can help
     /// (`retryable`); both platforms read the same flag from the load failure.
     private func errorState(_ message: String, retryable: Bool) -> some View {
@@ -242,14 +233,12 @@ public struct TimelineView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding()
-        .librarySurfaceBackground()
     }
 
     @ViewBuilder
     private var searchEmptyState: some View {
         if let collection, requiredUIDs == nil, TimelineSearchQuery(normalizedSearchText).isEmpty {
             LibraryEmptyView(copy: collection.emptyStateCopy)
-                .librarySurfaceBackground()
         } else if requiredUIDs == nil, TimelineSearchQuery(normalizedSearchText).isEmpty, refinement.isActive {
             ContentUnavailableView {
                 Label(L10n.string("library.filter_empty_title"), systemImage: "line.3.horizontal.decrease")
@@ -261,11 +250,9 @@ public struct TimelineView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .librarySurfaceBackground()
         } else {
             ContentUnavailableView.search(text: searchText)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .librarySurfaceBackground()
         }
     }
 

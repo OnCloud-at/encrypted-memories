@@ -12,6 +12,8 @@ public enum TileContentDisplayMode: String, Equatable, Sendable, CaseIterable {
     case aspectFitInsideSquare
     /// Fills the square slot and center-crops the overflow.
     case squareFillCrop
+
+    public static let initial: Self = .squareFillCrop
 }
 
 /// How the media fits inside its square slot (the low-level fitter mode). `TileContentDisplayMode` is the

@@ -24,6 +24,7 @@ struct SidebarView: View {
     let thumbnailFeed: ThumbnailFeed
     let sourceAnalysisRevision: UInt64
     @Binding var selection: PhotoFilter
+    @Binding var mediaTypesExpanded: Bool
     let onRetryAlbums: () -> Void
     let onCreateAlbum: () -> Void
     let onOpenSmartSearchSettings: () -> Void
@@ -45,38 +46,17 @@ struct SidebarView: View {
     var body: some View {
         List(selection: Binding(get: { selection }, set: { if let v = $0 { selection = v } })) {
             ForEach(catalog.sections, id: \.self) { section in
-                Section {
-                    switch section {
-                    case .albums: albumRows
-                    case .sharedWithMe: sharedAlbumRows
-                    case .top, .smartCollections, .mediaTypes, .utilities:
-                        if section == .smartCollections, catalog.offersSmartSearch {
-                            Button(action: onOpenSmartSearchSettings) {
-                                Label(
-                                    L10n.string("smartcollections.smart_search_off"),
-                                    systemImage: "sparkle.magnifyingglass"
-                                )
-                                // The sentence wraps; a sidebar row otherwise cuts it off.
-                                .lineLimit(nil)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .foregroundStyle(.tint)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        ForEach(catalog.routes(in: section), id: \.self, content: routeRow)
+                if section == .mediaTypes, let title = section.title {
+                    Section(title, isExpanded: $mediaTypesExpanded) {
+                        sectionRows(section)
                     }
-                } header: {
-                    if let title = section.title { header(title, of: section) }
+                } else {
+                    Section {
+                        sectionRows(section)
+                    } header: {
+                        if let title = section.title { header(title, of: section) }
+                    }
                 }
-            }
-            Section {
-                Divider()
-                SettingsLink {
-                    Label("sidebar.settings", systemImage: "gearshape")
-                }
-                .buttonStyle(.plain)
-                .help("sidebar.settings")
-                .accessibilityLabel("sidebar.settings")
             }
         }
         .listStyle(.sidebar)
@@ -99,6 +79,25 @@ struct SidebarView: View {
             }
         } message: {
             Text(L10n.string("albums.leave_shared_message"))
+        }
+    }
+
+    @ViewBuilder private func sectionRows(_ section: CollectionsSection) -> some View {
+        switch section {
+        case .albums: albumRows
+        case .sharedWithMe: sharedAlbumRows
+        case .top, .smartCollections, .mediaTypes, .utilities:
+            if section == .smartCollections, catalog.offersSmartSearch {
+                Button(action: onOpenSmartSearchSettings) {
+                    Label(L10n.string("smartcollections.smart_search_off"), systemImage: "sparkle.magnifyingglass")
+                        // The sentence wraps; a sidebar row otherwise cuts it off.
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(.tint)
+                }
+                .buttonStyle(.plain)
+            }
+            ForEach(catalog.routes(in: section), id: \.self, content: routeRow)
         }
     }
 
@@ -142,6 +141,7 @@ struct SidebarView: View {
                 thumbnailFeed: thumbnailFeed,
                 sourceAnalysisRevision: sourceAnalysisRevision
             )
+            .frame(maxWidth: .infinity, alignment: .leading)
             .tag(PhotoFilter.album(id: album.id, title: album.title))
             .modifier(
                 AlbumPhotoDropTarget(isEnabled: coordinator.canAddPhotos && !coordinator.isWorking) {
@@ -214,14 +214,15 @@ private struct OwnedAlbumSidebarRow: View {
     let sourceAnalysisRevision: UInt64
 
     var body: some View {
-        HStack(spacing: 8) {
-            AlbumCover(
-                uid: album.coverPhotoUID, fallbackSystemImage: "rectangle.stack", tint: .secondary, cornerRadius: 6,
-                feed: thumbnailFeed.feedCore, revision: sourceAnalysisRevision
-            )
-            .frame(width: 32, height: 32)
+        Label {
             Text(album.title)
                 .lineLimit(1)
+        } icon: {
+            AlbumCover(
+                uid: album.coverPhotoUID, fallbackSystemImage: "rectangle.stack", tint: .secondary, cornerRadius: 4,
+                feed: thumbnailFeed.feedCore, revision: sourceAnalysisRevision
+            )
+            .frame(width: 20, height: 20)
         }
     }
 }

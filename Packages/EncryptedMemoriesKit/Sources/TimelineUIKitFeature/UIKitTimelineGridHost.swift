@@ -92,7 +92,7 @@
             gridProfile: GridLevelProfile? = nil,
             fillOrder: GridFillOrder = .newestBottomTrailing,
             initialViewportPlacement: TimelineInitialViewportPlacement = .automatic,
-            displayMode: TileContentDisplayMode = .squareFillCrop,
+            displayMode: TileContentDisplayMode = .initial,
             selectionMode: Bool = false,
             selectedUIDs: Set<PhotoUID> = [],
             uploadBadges: PendingUploadBadges = .empty,
@@ -416,7 +416,7 @@
         var pinchOverviewSettleStart: CFTimeInterval = 0
         let pinchOverviewSettleDuration: CFTimeInterval = 0.16
         var overviewDissolve: OverviewLayerDissolvePlan?
-        var displayMode: TileContentDisplayMode = .squareFillCrop
+        var displayMode: TileContentDisplayMode = .initial
         private var fillOrder: GridFillOrder = .newestBottomTrailing
         /// Selection state, mirrored from SwiftUI each `configure`. In selection mode a tap toggles a cell instead of
         /// opening it, and the grid draws the shared selection decorations (blue outline + checkmark badge).
@@ -542,6 +542,7 @@
             firstContentPending = false
         }
         private var placeholderPulse = MetalGridPlaceholderPulse(reduceMotion: UIAccessibility.isReduceMotionEnabled)
+        private var gridAccent = MetalGridAccent(.white)
         private var placeholderScroll = MetalGridPlaceholderScrollTracker<PhotoUID>()
 
         func setPlaceholderReduceMotion(_ enabled: Bool) {
@@ -718,7 +719,7 @@
             gridProfile: GridLevelProfile? = nil,
             fillOrder: GridFillOrder = .newestBottomTrailing,
             initialViewportPlacement: TimelineInitialViewportPlacement = .automatic,
-            displayMode: TileContentDisplayMode = .squareFillCrop,
+            displayMode: TileContentDisplayMode = .initial,
             selectionMode: Bool = false,
             selectedUIDs: Set<PhotoUID> = [],
             isProvisionalPresentation: Bool = false,
@@ -1354,16 +1355,19 @@
 
         private func updateGridSurface() {
             let surface = ProtonColor.librarySurfaceColor.resolvedColor(with: traitCollection)
+            let accent = MetalGridGlyphColor(ProtonColor.primaryUIColor.resolvedColor(with: traitCollection))
             let previousColors = placeholderPulse.colors
             placeholderPulse.setAppearance(
                 dark: traitCollection.userInterfaceStyle == .dark,
                 highContrast: traitCollection.accessibilityContrast == .high)
-            guard metalView.backgroundColor != surface || previousColors != placeholderPulse.colors else { return }
+            guard
+                metalView.backgroundColor != surface || previousColors != placeholderPulse.colors
+                    || accent != gridAccent.glyph
+            else { return }
+            gridAccent = MetalGridAccent(accent)
             backgroundColor = surface
             metalView.backgroundColor = surface
-            let color = MetalGridGlyphColor(surface)
-            renderer?.clearColor = MTLClearColor(
-                red: color.red, green: color.green, blue: color.blue, alpha: color.alpha)
+            renderer?.clearColor = MetalGridGlyphColor(surface).clearColor
             requestRender()
         }
 
@@ -2451,7 +2455,6 @@
         }
 
         private func productionDecorations(animateSelectionBadges: Bool = true) -> MetalGridDecorations<PhotoUID> {
-            let accent = SIMD4<Float>(Float(0x6D) / 255, Float(0x4A) / 255, Float(0xFF) / 255, 1)
             // One time for the whole frame, so every badge of the frame animates in step.
             let frameTime = CACurrentMediaTime()
             selectionBadgeMotions = selectionBadgeMotions.filter { selectionBadgeSeen.contains($0.key) }
@@ -2462,9 +2465,7 @@
                 selectionBadgeMotions.removeAll(keepingCapacity: true)
             }
             var decorations = MetalGridDecorations<PhotoUID>(
-                accent: accent,
-                accentGlyphColor: MetalGridGlyphColor(
-                    red: Double(accent.x), green: Double(accent.y), blue: Double(accent.z), alpha: 1),
+                accent: gridAccent,
                 selectionMode: selectionMode,
                 // Outlines belong to selection mode only; normal browsing carries an empty set so a bare grid draws
                 // just thumbnails + media overlays.

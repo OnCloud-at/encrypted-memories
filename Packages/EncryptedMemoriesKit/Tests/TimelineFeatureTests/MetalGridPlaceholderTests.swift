@@ -71,7 +71,7 @@ import Testing
                 slots: [slot(0, side: 100)], flatUIDs: [id], cache: cache,
                 displayMode: mode, cornerRadius: 11,
                 decorations: MetalGridDecorations(
-                    accent: .zero, accentGlyphColor: .white, selectionMode: true, selected: [], favorites: [],
+                    accent: MetalGridAccent(.white), selectionMode: true, selected: [], favorites: [],
                     overlay: { _ in .empty }),
                 placeholderPulse: pulse)
             let quads = result.groups.flatMap(\.quads)

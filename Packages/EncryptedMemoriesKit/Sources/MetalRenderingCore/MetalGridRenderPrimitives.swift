@@ -107,13 +107,4 @@ package enum MetalGridRenderPalette {
             alpha: backgroundRGBA.a
         )
     }
-
-    package static var backgroundVector: SIMD4<Float> {
-        SIMD4(
-            Float(backgroundRGBA.r),
-            Float(backgroundRGBA.g),
-            Float(backgroundRGBA.b),
-            Float(backgroundRGBA.a)
-        )
-    }
 }

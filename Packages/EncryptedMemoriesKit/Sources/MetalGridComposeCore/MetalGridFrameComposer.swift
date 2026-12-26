@@ -417,7 +417,7 @@ package enum MetalGridFrameComposer {
             groups.append(MetalGridRenderGroup(source: .sharedTexture(texture), quads: checkEmptyQuads))
         }
         if !checkFilledQuads.isEmpty, let decorations,
-            let texture = cache.glyphTexture(symbol: "checkmark.circle.fill", color: decorations.accentGlyphColor)
+            let texture = cache.glyphTexture(symbol: "checkmark.circle.fill", color: decorations.accent.glyph)
         {
             groups.append(MetalGridRenderGroup(source: .sharedTexture(texture), quads: checkFilledQuads))
         }
@@ -489,7 +489,7 @@ package enum MetalGridFrameComposer {
                     rect: displayed,
                     radius: radius,
                     alpha: drawAlpha,
-                    color: decorations.accent,
+                    color: decorations.accent.vector,
                     mode: .border,
                     borderWidth: 3.5
                 ))
@@ -613,13 +613,26 @@ package enum MetalGridFrameComposer {
     }
 }
 
-/// Production decoration descriptors for `buildGroups`, injected as neutral data. Platform hosts convert their
-/// native accent colour (AppKit/UIKit) into the SIMD/glyph values at their adapter edge; this stays neutral.
+package extension MetalGridGlyphColor {
+    var clearColor: MTLClearColor { MTLClearColor(red: red, green: green, blue: blue, alpha: alpha) }
+}
+
+/// A resolved accent for the outline and checkmark. The host updates it when appearance changes.
+package struct MetalGridAccent {
+    package let vector: SIMD4<Float>
+    package let glyph: MetalGridGlyphColor
+
+    package init(_ glyph: MetalGridGlyphColor) {
+        self.glyph = glyph
+        vector = SIMD4(Float(glyph.red), Float(glyph.green), Float(glyph.blue), Float(glyph.alpha))
+    }
+}
+
+/// Production decoration descriptors for `buildGroups`, injected as neutral data.
 /// Selection/favorite membership is passed as value-type sets; photo-domain metadata has already been mapped
 /// into the shared `GridThumbnailOverlay` value by TimelineCore before reaching this generic composer.
 package struct MetalGridDecorations<ID: Hashable> {
-    package var accent: SIMD4<Float>
-    package var accentGlyphColor: MetalGridGlyphColor
+    package var accent: MetalGridAccent
     package var selectionMode: Bool
     package var selected: Set<ID>
     package var favorites: Set<ID>
@@ -638,8 +651,7 @@ package struct MetalGridDecorations<ID: Hashable> {
         )?
 
     package init(
-        accent: SIMD4<Float>,
-        accentGlyphColor: MetalGridGlyphColor,
+        accent: MetalGridAccent,
         selectionMode: Bool,
         selected: Set<ID>,
         favorites: Set<ID>,
@@ -655,7 +667,6 @@ package struct MetalGridDecorations<ID: Hashable> {
         )? = nil
     ) {
         self.accent = accent
-        self.accentGlyphColor = accentGlyphColor
         self.selectionMode = selectionMode
         self.selected = selected
         self.favorites = favorites

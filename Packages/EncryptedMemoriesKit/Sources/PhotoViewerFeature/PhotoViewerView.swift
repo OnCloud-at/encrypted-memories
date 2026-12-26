@@ -216,7 +216,7 @@ public struct PhotoViewerView: View {
         ZStack {
             // Fill the window with the viewer background. Hide it during interactive dismiss so the grid shows
             // through behind the shrinking photo.
-            ViewerVisualConstants.backgroundColor.ignoresSafeArea()
+            ProtonColor.libraryViewerSurface.ignoresSafeArea()
                 .opacity(isDismissing ? 0 : 1)
 
             viewerBody

@@ -10,7 +10,7 @@ enum MetalGridRuntime {
     static let isMetalRenderable: Bool = {
         guard let device = MTLCreateSystemDefaultDevice() else { return false }
         guard Metal3RuntimeCapability.supports(device: device) else { return false }
-        return MetalGridRenderer(device: device, clearColor: MetalGridPalette.clearColor) != nil
+        return MetalGridRenderer(device: device) != nil
     }()
 
     @MainActor private static var didLogResolution = false
