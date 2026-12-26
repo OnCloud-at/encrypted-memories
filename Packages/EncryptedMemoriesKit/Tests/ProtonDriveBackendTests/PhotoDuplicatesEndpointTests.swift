@@ -109,6 +109,9 @@ extension DriveSessionStubSuite {
             #"{"Code":2000}"#,
             #"{"Code":2000,"DuplicateHashes":[]}"#,
             #"{"Code":1000,"DuplicateHashes":[],"More":1}"#,
+            #"{"Code":1000,"DuplicateHashes":[{"Hash":"aa","LinkID":"x"},{"Hash":"aa","LinkID":"x"}]}"#,
+            #"{"Code":1000,"DuplicateHashes":[{"Hash":"aa","LinkID":"x","LinkState":1},{"Hash":"aa","LinkID":"x","LinkState":2}]}"#,
+            #"{"Code":1000,"DuplicateHashes":[{"Hash":"aa","LinkID":"x","LinkState":2},{"Hash":"aa","LinkID":"x","LinkState":1}]}"#,
         ])
         func anIncompleteDuplicateAnswerDoesNotProveAbsence(_ response: String) async {
             StubURLProtocol.reset()

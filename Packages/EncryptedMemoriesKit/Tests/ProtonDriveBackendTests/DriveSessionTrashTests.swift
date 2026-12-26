@@ -567,6 +567,42 @@ extension DriveSessionStubSuite {
             }
         }
 
+        @Test func undoRequiresOneUnambiguousNameRowForEachFile() async throws {
+            let route = "POST /drive/shares/share1/links/fetch_metadata"
+            let main = #"{"LinkID":"main","Name":"edit","State":1,"FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":null}}}}"#
+            let file = #"{"LinkID":"file","Name":"original","State":1,"FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":"main"}}}}"#
+            let session = makeSession()
+            StubURLProtocol.reset()
+            for response in [
+                #"{"Code":1000,"Partial":true,"Links":[\#(main),\#(file)]}"#,
+                #"{"Code":1000,"Links":[\#(main),\#(file),{"LinkID":"file","Name":"other"}]}"#,
+                #"{"Code":1000,"Links":[\#(main),\#(main)]}"#,
+            ] {
+                StubURLProtocol.route(route, json: response)
+                await #expect(throws: AlbumReadIncompleteError.self) {
+                    try await session.fetchEditedPhotoLinks(shareID: "share1", linkIDs: ["main", "file"])
+                }
+            }
+            StubURLProtocol.route(route, json: #"{"Code":1000,"Links":[\#(file),\#(main)]}"#)
+            let links = try await session.fetchEditedPhotoLinks(shareID: "share1", linkIDs: ["main", "file"])
+            #expect(links.compactMap(\.name).sorted() == ["edit", "original"])
+            let repeated = ["main"] + Array(repeating: "file", count: 151)
+            let count = StubURLProtocol.requests().count
+            await #expect(throws: AlbumReadIncompleteError.self) {
+                try await session.fetchEditedPhotoLinks(shareID: "share1", linkIDs: repeated)
+            }
+            #expect(StubURLProtocol.requests().count == count)
+            var files: [String: BurstFrameVerdicts.RelatedFile] = [
+                "main": .init(mimeType: "image/jpeg", name: "one.jpg"),
+                "a": .init(name: "one.heic"), "edit": .init(name: "one.aae"),
+            ]
+            #expect(DriveSDKBridge.selectedOriginal(main: "main", files: files) == "a")
+            files["b"] = .init(name: "one.png")
+            #expect(DriveSDKBridge.selectedOriginal(main: "main", files: files) == nil)
+            files["a"] = nil
+            #expect(DriveSDKBridge.selectedOriginal(main: "main", files: files) == "b")
+        }
+
         @Test func linkVisibilityReadsTheStateAndTheMainPhoto() async throws {
             StubURLProtocol.reset()
             StubURLProtocol.route(

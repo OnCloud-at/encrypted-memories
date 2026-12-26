@@ -1,6 +1,18 @@
 import Foundation
 import PhotosCore
 
+extension UploadDuplicateChecking {
+    func isStandaloneMain(_ linkID: String) async throws -> Bool {
+        try await standaloneCopies(among: [linkID]).contains(linkID)
+    }
+
+    /// An active link can be a hidden file of another photo. Only a stated main role proves a standalone copy.
+    func standaloneCopies(among links: Set<String>) async throws -> Set<String> {
+        let visibility = try await linkVisibility(of: links.sorted())
+        return links.filter { visibility[$0]?.rootCopyAnswer == .activeMain }
+    }
+}
+
 /// One error from the shared copy helper that each caller maps to its own domain error.
 public enum RelatedPhotoCopyError: Error, Equatable {
     /// Another client's draft occupies the upload name. The operation stays resumable. `occupiedName` is the
@@ -70,6 +82,9 @@ public struct RelatedPhotoCopier: Sendable {
 
         switch decision {
         case .adopt(let remoteLinkID):
+            guard try await duplicateChecker.isStandaloneMain(remoteLinkID) else {
+                throw UploadError.internalFailure(.copyRoleUnavailable)
+            }
             return PhotoUID(volumeID: sourceUID.volumeID, nodeID: remoteLinkID)
         case .blockedByForeignDraft:
             // The blocked name is the upload name that the foreign draft occupies; the source's filename rides

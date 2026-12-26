@@ -1344,9 +1344,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     burstCatalogEntries = burstEntries
                     burstCatalogLookup = burstMemberIDs
                     if source == .authoritativePhotosList {
-                        relatedLinkIDsByMain = Dictionary(
-                            burstEntries.map { ($0.linkID, $0.relatedLinkIDs) }, uniquingKeysWith: { first, _ in first }
-                        )
+                        relatedLinkIDsByMain = Dictionary(grouping: burstEntries, by: \.linkID)
+                            .compactMapValues { $0.count == 1 ? $0.first?.relatedLinkIDs : nil }
                         editedOriginals = [:]
                     }
                 } else if source == .eventDelta {
@@ -2327,32 +2326,22 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         let root = try await resolvePhotosRoot()
         guard item.uid.volumeID == root.volumeID else { return nil }
         let related: [String]
-        if let listed = relatedLinkIDsByMain {
-            related = listed[item.uid.nodeID] ?? []
+        if let listed = relatedLinkIDsByMain?[item.uid.nodeID] {
+            related = listed
         } else {
-            let metadata = try await driveSession.fetchAlbumPhotoMetadata(
-                volumeID: root.volumeID, linkIDs: [item.uid.nodeID])
-            // Without the complete list the answer stays open, and the next viewer may ask again.
-            guard let main = metadata.first(where: { $0.link.linkID == item.uid.nodeID }),
-                main.photo?.hasCompleteRelatedPhotoLinkIDs == true
-            else { return nil }
-            related = main.relatedPhotoLinkIDs
+            related = try await driveSession.fetchRelatedPhotoLinkIDs(
+                volumeID: root.volumeID, mainLinkID: item.uid.nodeID)
         }
         guard !related.isEmpty else {
             editedOriginals[item.uid.nodeID] = .some(nil)
             return nil
         }
         guard let shareID = photosShareID, let keySource = try? await fileSource() else { return nil }
-        var links: [AlbumPhotoLinkBody] = []
-        for batch in Self.metadataBatches([item.uid.nodeID] + related) {
-            links += try await driveSession.fetchPhotoLinksMetadata(shareID: shareID, linkIDs: batch)
-        }
+        let links = try await driveSession.fetchEditedPhotoLinks(
+            shareID: shareID, linkIDs: [item.uid.nodeID] + related)
         let files = try await Self.relatedFiles(
             in: links, rootKey: { try await keySource.nodeKey(ofLinkID: root.nodeID) }, crypto: crypto)
-        guard let mainName = files[item.uid.nodeID]?.name else { return nil }
-        let linkID = EditedPhotoOriginal.linkID(
-            mainName: mainName, isVideo: item.isVideo,
-            related: related.map { EditedPhotoOriginal.RelatedFile(linkID: $0, name: files[$0]?.name) })
+        let linkID = Self.selectedOriginal(main: item.uid.nodeID, files: files)
         let original = linkID.map {
             PhotoItem(
                 uid: PhotoUID(volumeID: root.volumeID, nodeID: $0), captureTime: item.captureTime,
@@ -2362,9 +2351,14 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         return original
     }
 
-    /// The decrypted names of an edited photo and its hidden original, which decide the name of the restored photo.
-    /// One batched name read, like the lookup of the original. Nil outside the own library or when a name does not
-    /// decrypt, so the revert starts nothing without a name.
+    static func selectedOriginal(main: String, files: [String: BurstFrameVerdicts.RelatedFile]) -> String? {
+        guard let name = files[main]?.name, let type = files[main]?.mimeType else { return nil }
+        return EditedPhotoOriginal.linkID(
+            mainName: name, isVideo: type.hasPrefix("video/"),
+            related: files.compactMap { id, file in id == main ? nil : .init(linkID: id, name: file.name) })
+    }
+
+    /// The viewer can be stale. Prove the original against every current name, including on resume.
     func editedRevertNames(main: PhotoUID, original: PhotoUID) async throws -> EditedPhotoRevertNames? {
         try await withOpenSession(cause: .carryOver) { bridge in
             try await bridge.editedRevertNamesImpl(main: main, original: original)
@@ -2376,11 +2370,15 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         guard main.volumeID == root.volumeID, original.volumeID == root.volumeID,
             let shareID = photosShareID, let keySource = try? await fileSource()
         else { return nil }
-        let links = try await driveSession.fetchPhotoLinksMetadata(
-            shareID: shareID, linkIDs: [main.nodeID, original.nodeID])
+        let related = try await driveSession.fetchRelatedPhotoLinkIDs(volumeID: root.volumeID, mainLinkID: main.nodeID)
+        guard related.contains(original.nodeID) else { return nil }
+        let links = try await driveSession.fetchEditedPhotoLinks(
+            shareID: shareID, linkIDs: [main.nodeID] + related)
         let files = try await Self.relatedFiles(
             in: links, rootKey: { try await keySource.nodeKey(ofLinkID: root.nodeID) }, crypto: crypto)
-        guard let mainName = files[main.nodeID]?.name, let originalName = files[original.nodeID]?.name else {
+        guard Self.selectedOriginal(main: main.nodeID, files: files) == original.nodeID,
+            let mainName = files[main.nodeID]?.name, let originalName = files[original.nodeID]?.name
+        else {
             return nil
         }
         return EditedPhotoRevertNames(main: mainName, original: originalName)

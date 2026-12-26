@@ -585,6 +585,7 @@ final class EditedOriginalRevertTests: XCTestCase {
 
         let journal = try XCTUnwrap(try journalStore.journal(forEditedMain: editedMain))
         XCTAssertEqual(journal.phase, .copying, "nothing was carried over, so the phase never advances")
+        XCTAssertNil(journal.copyUID, "a missing link never becomes the journaled copy")
         XCTAssertEqual(
             server.operationLog().filter { $0.contains("stale-node") }, [],
             "no favorite or album write ever addresses the stale link")
@@ -721,6 +722,7 @@ final class EditedOriginalRevertTests: XCTestCase {
         // write, so the person re-triggers the revert with the original. Pin the phase, because the trash
         // step would reject the same copy with the same error and otherwise hide a dropped copy check.
         let savedJournal = try XCTUnwrap(try journalStore.journal(forEditedMain: editedMain))
+        XCTAssertNil(savedJournal.copyUID, "a related file never becomes the journaled copy")
         XCTAssertEqual(savedJournal.phase, .copying)
         XCTAssertEqual(
             server.operationLog().filter { $0.starts(with: "favorite:") || $0.starts(with: "album:") }, [],
@@ -754,6 +756,13 @@ final class EditedOriginalRevertTests: XCTestCase {
             XCTFail("trash should fail")
         } catch {}
 
+        server.originalStillMatches = false
+        let pending = try await makeOrchestrator().resumePending()
+        XCTAssertThrowsError(try XCTUnwrap(pending.first).result.get()) {
+            XCTAssertEqual($0 as? EditedOriginalRevert.RevertError, .originalMismatch)
+        }
+        XCTAssertTrue(server.trashCalls().isEmpty)
+        server.originalStillMatches = true
         let otherOriginal = PhotoUID(volumeID: "own", nodeID: "other-original")
         do {
             _ = try await makeOrchestrator().revert(
@@ -1234,6 +1243,11 @@ private final class FakeRevertRemote: EditedOriginalRevertRemote, SeriesAlbumCar
 
     // OriginalFileProvider
 
+    var originalStillMatches = true
+    func editedRevertNames(main: PhotoUID, original: PhotoUID) async throws -> EditedPhotoRevertNames? {
+        originalStillMatches ? .init(main: "edit.jpg", original: "edit.heic") : nil
+    }
+
     func originalSource(for uid: PhotoUID) async throws -> SeriesMemberSource {
         lock.withLock { _originalSource }
     }
@@ -1336,7 +1350,7 @@ private final class FakeRevertRemote: EditedOriginalRevertRemote, SeriesAlbumCar
                     let withheld = _withheldRoleNodeIDs.contains(id)
                     result[id] = RemoteLinkVisibility(
                         isActive: node.state == .active,
-                        mainPhotoLinkID: withheld ? nil : relatedFileMains[id],
+                        mainPhotoLinkID: withheld ? nil : relatedFileMains[id], hasExplicitState: true,
                         hasExplicitPhotoState: !withheld)
                 }
             }

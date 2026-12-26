@@ -715,6 +715,11 @@ struct AlbumPhotoLinkBody: Decodable, Sendable {
     let linkID: String?
     let parentLinkID: String?
     let state: Int?
+    let trashed: Int64?
+
+    func matches(state expected: Int) -> Bool {
+        state == expected && !RemoteLinkVisibility.conflicts(isActive: expected == 1, trashTime: trashed)
+    }
     let type: Int?
     let mimeType: String?
     let name: String?
@@ -791,6 +796,7 @@ struct AlbumPhotoLinkBody: Decodable, Sendable {
         case linkID = "LinkID"
         case parentLinkID = "ParentLinkID"
         case state = "State"
+        case trashed = "Trashed"
         case type = "Type"
         case mimeType = "MIMEType"
         case
@@ -801,6 +807,31 @@ struct AlbumPhotoLinkBody: Decodable, Sendable {
         case xAttr = "XAttr"
         case fileProperties = "FileProperties"
         case photoProperties = "PhotoProperties"
+    }
+}
+
+extension Array where Element == String {
+    func areChildren(of main: String) -> Bool {
+        !main.isEmpty && !contains("") && !contains(main) && Set(self).count == count
+    }
+}
+
+extension Array where Element == AlbumPhotoLinkBody {
+    /// Check identities and both directions of membership before removing any trashed child.
+    func confirmsMembers(of main: String, related: Set<String>, state: Int) -> Bool {
+        var missing = related.union([main])
+        for row in self {
+            guard let id = row.linkID, missing.remove(id) != nil,
+                let role = row.fileProperties?.activeRevision?.photo, role.hasMainPhotoLinkID,
+                role.mainPhotoLinkID == (id == main ? nil : main), role.hasValidCompoundFields,
+                id == main ? row.matches(state: state) : (row.matches(state: 1) || row.state == 2)
+            else { return false }
+            if let children = role.relatedPhotoLinkIDs {
+                let expected = id == main ? related : []
+                guard children.count == expected.count, Set(children) == expected else { return false }
+            }
+        }
+        return missing.isEmpty
     }
 }
 
@@ -932,6 +963,15 @@ struct AlbumMetadataResponse<Row: Decodable>: Decodable {
     }
 
     var isComplete: Bool { code == 1000 && envelope.isComplete && links != nil }
+
+    func mainPhoto(_ id: String, state: Int) -> AlbumPhotoMetadata? where Row == AlbumPhotoMetadata {
+        guard isComplete, let links, links.count == 1, let main = links.first, main.link.linkID == id,
+            main.link.state == nil || main.link.matches(state: state),
+            let photo = main.photo, photo.allowsMainRole, photo.hasCompleteRelatedPhotoLinkIDs,
+            photo.relatedPhotoLinkIDs.areChildren(of: id)
+        else { return nil }
+        return main
+    }
 
     func rows(requiringCompleteResponse: Bool) throws -> [Row] {
         if requiringCompleteResponse, !isComplete {

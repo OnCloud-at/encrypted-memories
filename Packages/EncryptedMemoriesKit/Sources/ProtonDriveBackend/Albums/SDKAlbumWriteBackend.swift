@@ -165,9 +165,9 @@ struct SDKAlbumWriteBackend: AlbumWriteBackend {
         var checked = requested
         let requestedIDs = Set(requested)
         for item in results {
-            let outcome = outcome(of: item)
             let uid = PhotoUID(volumeID: item.uid.volumeID, nodeID: item.uid.nodeID)
-            if case .failed? = result.outcomes[uid] { continue }
+            let outcome =
+                result.outcomes[uid] == nil ? outcome(of: item) : .failed(code: nil, message: "Repeated result")
             result.outcomes[uid] = outcome
             if case .failed = outcome, !requestedIDs.contains(uid) {
                 checked.append(uid)

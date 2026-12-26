@@ -196,13 +196,15 @@ public struct RemoteLinkVisibility: Equatable, Sendable {
     /// The attachment IDs named by the link metadata. Nil when the response omits the list.
     public var relatedPhotoLinkIDs: Set<String>?
 
+    public static func conflicts(isActive: Bool, trashTime: Int64?) -> Bool { isActive && trashTime != nil }
+
     public init(
         isActive: Bool, mainPhotoLinkID: String?, hasExplicitState: Bool = false, trashTime: Int64? = nil,
         hasExplicitPhotoState: Bool = true, isExplicitDraft: Bool = false, relatedPhotoLinkIDs: Set<String>? = nil
     ) {
         // An explicit active state with a trash time proves neither. Keep the row and its named files:
         // a missing row in a complete answer would prove deletion.
-        let conflicting = hasExplicitState && isActive && trashTime != nil
+        let conflicting = hasExplicitState && Self.conflicts(isActive: isActive, trashTime: trashTime)
         self.isActive = isActive && !conflicting
         self.mainPhotoLinkID = mainPhotoLinkID
         self.hasExplicitState = hasExplicitState && !conflicting

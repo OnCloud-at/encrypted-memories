@@ -520,7 +520,7 @@ extension DriveSession {
                 let photo = link.fileProperties?.activeRevision?.photo
                 let related = photo?.relatedPhotoLinkIDs.map(Set.init)
                 if requiresCompleteResponse, let named = photo?.relatedPhotoLinkIDs,
-                    related?.count != named.count || named.contains(id) || named.contains("")
+                    !named.areChildren(of: id)
                 {
                     throw UploadError.internalFailure(.linkVisibilityIncomplete)
                 }
@@ -536,6 +536,35 @@ extension DriveSession {
             }
         }
         return result
+    }
+
+    /// Only a complete answer for this main can prove that it has no attached files.
+    func fetchRelatedPhotoLinkIDs(volumeID: String, mainLinkID: String) async throws -> [String] {
+        let response = try await readAlbumPhotoMetadata(volumeID: volumeID, linkIDs: [mainLinkID])
+        guard let main = response.mainPhoto(mainLinkID, state: 1)
+        else { throw UploadError.internalFailure(.relatedPhotosUnavailable) }
+        return main.relatedPhotoLinkIDs
+    }
+
+    /// Undo chooses the original by name. A second answer for one file can change that choice.
+    func fetchEditedPhotoLinks(shareID: String, linkIDs: [String]) async throws -> [AlbumPhotoLinkBody] {
+        guard let main = linkIDs.first, Array(linkIDs.dropFirst()).areChildren(of: main) else {
+            throw AlbumReadIncompleteError()
+        }
+        var links: [AlbumPhotoLinkBody] = []
+        for batch in linkIDs.chunked(by: Self.metadataBatchSize) {
+            let rows = try await fetchPhotoLinksMetadata(
+                shareID: shareID, linkIDs: batch, requiringCompleteResponse: true)
+            let requested = Set(batch)
+            guard rows.count == requested.count, Set(rows.compactMap(\.linkID)) == requested else {
+                throw AlbumReadIncompleteError()
+            }
+            links += rows
+        }
+        guard links.confirmsMembers(of: main, related: Set(linkIDs.dropFirst()), state: 1),
+            links.allSatisfy({ $0.state == 1 })
+        else { throw AlbumReadIncompleteError() }
+        return links
     }
 
     /// The links among `linkIDs` that are active now. An incomplete answer or a link without a state throws: it proves

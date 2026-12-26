@@ -6,6 +6,7 @@ public protocol EditedOriginalRevertRemote: EditReplacementRemote, OriginalFileP
     /// Metadata of the hidden original that the restored copy keeps: filename, type, capture time and encrypted
     /// sections. The hidden original is read like a series member.
     func originalSource(for uid: PhotoUID) async throws -> SeriesMemberSource
+    func editedRevertNames(main: PhotoUID, original: PhotoUID) async throws -> EditedPhotoRevertNames?
 }
 
 /// The outcome of a resume attempt that finished in the trash step. The host reports the restored copy or the
@@ -261,6 +262,8 @@ public actor EditedOriginalRevert {
             )
             journal.copyUID = copyUID
             try journalStore.save(journal)
+        } catch UploadError.internalFailure(.copyRoleUnavailable) {
+            throw RevertError.copyNotConfirmed
         } catch RelatedPhotoCopyError.blockedByForeignDraft(occupiedName: _, sourceFilename: let filename) {
             // The revert reports the person's source filename, not the corrected upload name.
             throw RevertError.blockedByForeignDraft(filename)
@@ -303,10 +306,15 @@ public actor EditedOriginalRevert {
         // One batched read answers both questions: is the copy an active photo, and is the edited main still in
         // the library?
         let active = try await remote.activeUIDs(among: [copy, editedMain])
-        guard active.contains(copy), try await isStandaloneMain(copy) else { throw RevertError.copyNotConfirmed }
+        guard active.contains(copy), try await relations.isStandaloneMain(copy.nodeID) else {
+            throw RevertError.copyNotConfirmed
+        }
         // A resumed trash step skips a main that an earlier attempt already moved.
         guard active.contains(editedMain) else { return }
-        // Trash only the edited main (trashReplaced); related files follow with their main.
+        let original = PhotoUID(volumeID: editedMain.volumeID, nodeID: journal.originalLinkID)
+        guard try await remote.editedRevertNames(main: editedMain, original: original) != nil else {
+            throw RevertError.originalMismatch
+        }
         try await remote.trashReplaced([editedMain])
         // Confirm by the main's state alone: the main must no longer be active. Otherwise the journal stays for
         // the next attempt.
@@ -327,17 +335,7 @@ public actor EditedOriginalRevert {
     private func copyIsInactive(_ journal: EditedOriginalRevertJournal) async throws -> Bool {
         guard let copyUID = journal.copyUID else { return false }
         guard try await remote.activeUIDs(among: [copyUID]).contains(copyUID) else { return true }
-        return try await !isStandaloneMain(copyUID)
-    }
-
-    /// True when `photo` is an active photo with no main photo of its own, read freshly from the server. An
-    /// absent link in the answer counts as not standalone, so the check fails closed. Role data can be missing
-    /// from the answer; without it `mainPhotoLinkID` is nil even for a related file, so a link without explicit
-    /// Photo state also counts as not standalone.
-    private func isStandaloneMain(_ photo: PhotoUID) async throws -> Bool {
-        let visibility = try await relations.linkVisibility(of: [photo.nodeID])
-        guard let state = visibility[photo.nodeID], state.hasExplicitPhotoState else { return false }
-        return state.isActiveMain
+        return try await !relations.isStandaloneMain(copyUID.nodeID)
     }
 
     private func copyUID(of journal: EditedOriginalRevertJournal) throws -> PhotoUID {

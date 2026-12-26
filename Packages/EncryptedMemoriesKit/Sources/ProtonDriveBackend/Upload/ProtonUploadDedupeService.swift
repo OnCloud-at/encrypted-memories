@@ -271,23 +271,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
 
     func relatedPhotoLinkIDs(ofMainLinkID mainLinkID: String) async throws -> Set<String> {
         let context = try await resolveMaterial().context
-        let metadata = try await session.fetchAlbumPhotoMetadata(volumeID: context.volumeID, linkIDs: [mainLinkID])
-        return try Self.relatedPhotoLinkIDs(ofMainLinkID: mainLinkID, in: metadata)
-    }
-
-    /// A response without the main photo or its related list cannot prove "not related", and that answer uploads
-    /// bytes. Proton always sends the list, also when it is empty.
-    static func relatedPhotoLinkIDs(
-        ofMainLinkID mainLinkID: String, in metadata: [AlbumPhotoMetadata]
-    ) throws
-        -> Set<String>
-    {
-        guard let main = metadata.first(where: { $0.link.linkID == mainLinkID }),
-            main.photo?.hasCompleteRelatedPhotoLinkIDs == true
-        else {
-            throw UploadError.internalFailure(.relatedPhotosUnavailable)
-        }
-        return Set(main.relatedPhotoLinkIDs)
+        return Set(try await session.fetchRelatedPhotoLinkIDs(volumeID: context.volumeID, mainLinkID: mainLinkID))
     }
 
     private func attributes(of link: AlbumPhotoLinkBody, material: Material) throws -> DedupeXAttr? {
@@ -355,9 +339,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         let rows = response.links ?? []
         var named = Set(rows.filter { $0.link.linkID == linkID }.flatMap { $0.relatedPhotoLinkIDs })
         named.remove(linkID)
-        guard response.isComplete, rows.count == 1, let main = rows.first, main.link.linkID == linkID,
-            let photo = main.photo, photo.allowsMainRole, photo.hasCompleteRelatedPhotoLinkIDs,
-            named.count == photo.relatedPhotoLinkIDs.count,
+        guard let main = response.mainPhoto(linkID, state: expectedState), let photo = main.photo,
             !confirmsPhotosRole || (main.link.state == expectedState && photo.carriesMainPhotoLinkID)
         else { return (nil, named) }
         let related = named
@@ -387,14 +369,11 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             resources.append(contentsOf: metadata.links ?? [])
         }
         guard related == named, !confirmsPhotosRole || photo.hasValidCaptureTime else { return (nil, named) }
-        // A trashed row must never hide an active row for the same file.
-        guard resources.count == ids.count else { return (nil, named) }
-        let skipped = Set(resources.filter { skipsTrashedFiles && $0.state == 2 }.compactMap(\.linkID))
-            .subtracting([linkID])
-        resources.removeAll { $0.linkID.map(skipped.contains) == true }
+        guard resources.confirmsMembers(of: linkID, related: related, state: expectedState) else { return (nil, named) }
+        if skipsTrashedFiles { resources.removeAll { $0.state == 2 } }
         do {
             let compound = try decodeCompound(
-                of: linkID, resources: resources, photo: photo, related: related.subtracting(skipped),
+                of: linkID, resources: resources, photo: photo, related: related.intersection(resources.compactMap(\.linkID)),
                 material: material,
                 expectedState: expectedState, strict: confirmsPhotosRole)
             return (compound, named)
@@ -409,14 +388,10 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         related: Set<String>, material: Material, expectedState: Int, strict: Bool
     ) throws -> UploadRemoteCompound? {
         guard let currentMain = resources.first(where: { $0.linkID == linkID }),
-            currentMain.state == expectedState,
-            let role = currentMain.fileProperties?.activeRevision?.photo, role.mainPhotoLinkID == nil,
-            role.hasMainPhotoLinkID
+            let role = currentMain.fileProperties?.activeRevision?.photo
         else { return nil }
         if strict {
-            guard role.hasValidCompoundFields,
-                role.captureTime.map({ $0 == photosRow.captureTime }) ?? true,
-                role.relatedPhotoLinkIDs.map({ $0.count == related.count && Set($0) == related }) ?? true,
+            guard role.captureTime.map({ $0 == photosRow.captureTime }) ?? true,
                 currentMain.photoProperties?.tags.map({ raw in photosRow.tags.map { Set(raw) == Set($0) } == true })
                     ?? true
             else { return nil }
@@ -427,11 +402,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             else { return nil }
             guard !strict || resource.photoProperties?.hasValidTags != false else { return nil }
             guard resource.state == 1 || (expectedState == 2 && resource.state == 2),
-                let photo = resource.fileProperties?.activeRevision?.photo, photo.hasMainPhotoLinkID,
-                photo.mainPhotoLinkID == (resourceID == linkID ? nil : linkID),
-                !strict
-                    || (photo.hasValidCompoundFields
-                        && (resourceID == linkID || photo.relatedPhotoLinkIDs?.isEmpty != false)),
+                let photo = resource.fileProperties?.activeRevision?.photo,
                 let armoredName = resource.name, let mimeType = resource.mimeType, !mimeType.isEmpty,
                 let sha1 = try attributes(of: resource, material: material)?.common?.digests?.sha1,
                 UploadContentSHA1.digest(fromHex: sha1) != nil
@@ -1577,6 +1548,8 @@ private struct PhotoDuplicatesResponse: Decodable {
             decoder: decoder, knownFields: ["Code", "DuplicateHashes"], arrays: ["DuplicateHashes"])
         guard envelope.isComplete else { throw ProtonUploadDedupeError.missingExactAnswer }
         duplicateHashes = try values.decode([PhotoDuplicateEntry].self, forKey: .duplicateHashes)
+        let ids = duplicateHashes.compactMap(\.linkID)
+        guard Set(ids).count == ids.count else { throw ProtonUploadDedupeError.missingExactAnswer }
     }
 }
 
