@@ -1127,12 +1127,12 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
     }
 
     private func deleteRemoteAssetEpochLocked(hashKeyEpoch: String) -> Bool {
-        for table in ["remote_asset_index_link", "remote_asset_index", "remote_asset_index_checkpoint"] {
-            guard executeBoundLocked("DELETE FROM \(table) WHERE key_epoch=?;", value: hashKeyEpoch) else {
-                return false
-            }
-        }
-        return true
+        deleteEpochLocked(
+            hashKeyEpoch, from: ["remote_asset_index_link", "remote_asset_index", "remote_asset_index_checkpoint"])
+    }
+
+    private func deleteEpochLocked(_ epoch: String, from tables: [String]) -> Bool {
+        tables.allSatisfy { executeBoundLocked("DELETE FROM \($0) WHERE key_epoch=?;", value: epoch) }
     }
 
     private func writeRemoteAssetRecordsLocked(_ records: [UploadRemoteAssetIndexRecord]) -> Bool {
@@ -1436,17 +1436,12 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
     }
 
     private func clearRemoteContentBuildLocked(hashKeyEpoch: String) -> Bool {
-        for table in [
-            "remote_content_build_record",
-            "remote_content_build_unresolved",
-            "remote_content_build_external",
-            "remote_content_build_checkpoint",
-        ] {
-            guard executeBoundLocked("DELETE FROM \(table) WHERE key_epoch=?;", value: hashKeyEpoch) else {
-                return false
-            }
-        }
-        return true
+        deleteEpochLocked(
+            hashKeyEpoch,
+            from: [
+                "remote_content_build_record", "remote_content_build_unresolved",
+                "remote_content_build_external", "remote_content_build_checkpoint",
+            ])
     }
 
     private func executeBoundLocked(_ sql: String, value: String) -> Bool {

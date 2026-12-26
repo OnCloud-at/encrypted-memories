@@ -1555,6 +1555,7 @@ final class UploadIdentityManifestTests: XCTestCase {
                 remoteAssetRecords: [], hashKeyEpoch: epoch, buildID: build.buildID, checkpoint: next)
         }
         let connection = try storeConnection(store)
+        func scalar(_ sql: String) throws -> Int { try scalarInteger(at: url, sql: sql) }
         func assertPreviousSnapshot() throws {
             XCTAssertEqual(store.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch-1"), previous)
             XCTAssertEqual(store.remoteContentIndexBuildCheckpoint(hashKeyEpoch: "epoch-1")?.cursor, 4)
@@ -1562,13 +1563,10 @@ final class UploadIdentityManifestTests: XCTestCase {
                 store.remoteContentRecord(contentHash: "prior", hashKeyEpoch: "epoch-1")?.remoteLinkID, "prior-link")
             XCTAssertEqual(store.remoteAssetRecords(for: [identity], hashKeyEpoch: "epoch-1")[identity], priorProof)
             XCTAssertEqual(
-                try scalarInteger(
-                    at: url,
-                    sql: "SELECT COUNT(*) FROM remote_asset_index_checkpoint WHERE event_id='event-1';"), 2)
+                try scalar("SELECT COUNT(*) FROM remote_asset_index_checkpoint WHERE event_id='event-1';"), 2)
             XCTAssertEqual(
-                try scalarInteger(
-                    at: url,
-                    sql: "SELECT COUNT(*) FROM remote_content_unresolved "
+                try scalar(
+                    "SELECT COUNT(*) FROM remote_content_unresolved "
                         + "WHERE last_repair=1700000000 AND generation='event-1';"),
                 2)
         }
@@ -1584,6 +1582,13 @@ final class UploadIdentityManifestTests: XCTestCase {
         issues.stop()
         XCTAssertTrue(issues.fired)
         try assertPreviousSnapshot()
+        for table in ["remote_asset_index", "remote_content_build_unresolved"] {
+            let fault = SQLiteStatementFaults(on: connection) { $0.hasPrefix("DELETE FROM \(table) WHERE") }
+            XCTAssertFalse(publish())
+            fault.stop()
+            XCTAssertEqual(fault.firedCount, 1)
+            try assertPreviousSnapshot()
+        }
         let refuseCheckpoint = """
             CREATE TEMP TRIGGER refuse_checkpoint BEFORE INSERT ON main.remote_asset_index_checkpoint
             BEGIN SELECT RAISE(ABORT, 'refused'); END;
@@ -1606,24 +1611,21 @@ final class UploadIdentityManifestTests: XCTestCase {
         XCTAssertEqual(
             store.remoteContentRecord(contentHash: "prior", hashKeyEpoch: "epoch-2")?.remoteLinkID, "prior-link")
         XCTAssertEqual(
-            try scalarInteger(
-                at: url,
-                sql: "SELECT CAST(refreshed_at AS INTEGER) FROM remote_asset_index_checkpoint "
+            try scalar(
+                "SELECT CAST(refreshed_at AS INTEGER) FROM remote_asset_index_checkpoint "
                     + "WHERE key_epoch='epoch-2';"),
             Int(first.timeIntervalSince1970))
         XCTAssertEqual(
             store.remoteContentRecord(contentHash: "next", hashKeyEpoch: "epoch-1")?.remoteLinkID, "next-link")
         XCTAssertTrue(store.remoteAssetRecords(for: [identity], hashKeyEpoch: "epoch-1").isEmpty)
         XCTAssertEqual(
-            try scalarInteger(
-                at: url,
-                sql: "SELECT COUNT(*) FROM remote_asset_index_checkpoint "
+            try scalar(
+                "SELECT COUNT(*) FROM remote_asset_index_checkpoint "
                     + "WHERE key_epoch='epoch-1' AND event_id='event-2';"),
             1)
         XCTAssertEqual(
-            try scalarInteger(
-                at: url,
-                sql: "SELECT COUNT(*) FROM remote_content_unresolved "
+            try scalar(
+                "SELECT COUNT(*) FROM remote_content_unresolved "
                     + "WHERE key_epoch='epoch-2' AND generation='event-1';"),
             1)
         var repaired = observedAgain
@@ -1633,9 +1635,8 @@ final class UploadIdentityManifestTests: XCTestCase {
                 upserting: [], unresolvedIssues: [repaired], removingRemoteLinkIDs: [], hashKeyEpoch: "epoch-2",
                 expectedEventID: previous.eventID, checkpoint: next))
         XCTAssertEqual(
-            try scalarInteger(
-                at: url,
-                sql: "SELECT CAST(last_repair AS INTEGER) FROM remote_content_unresolved "
+            try scalar(
+                "SELECT CAST(last_repair AS INTEGER) FROM remote_content_unresolved "
                     + "WHERE key_epoch='epoch-2' AND remote_link='remote-link';"),
             Int(later.timeIntervalSince1970))
         store.close()
