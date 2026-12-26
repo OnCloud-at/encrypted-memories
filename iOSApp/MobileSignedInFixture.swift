@@ -254,11 +254,14 @@ import os
                         captureDates: Dictionary(
                             (wide + fitting).map { ($0.uid, $0.captureTime) }, uniquingKeysWith: { first, _ in first }))
                 )
-            } else if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesDuplicatesLargeFixture") {
-                // 1,500 groups of two or three library photos, for the scrolling and memory measurement.
+            } else if MobileUITestLaunch.usesLargeDuplicatesFixture {
+                // Each of the 3,500 photos belongs to exactly one content hash.
                 let items = sections.flatMap(\.items)
+                var start = 0
                 let groups = (0..<1_500).map { index in
-                    (0..<(index.isMultiple(of: 3) ? 3 : 2)).map { items[(index * 3 + $0) % items.count].uid }
+                    let end = start + (index.isMultiple(of: 3) ? 3 : 2)
+                    defer { start = end }
+                    return items[start..<end].map(\.uid)
                 }
                 // A held scan or check keeps its screen for 300 s, longer than any test (the longest takes about
                 // 31 s). No test waits for the end of the hold, so a slow runner cannot lose the screen.

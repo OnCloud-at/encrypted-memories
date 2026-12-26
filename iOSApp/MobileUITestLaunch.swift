@@ -60,6 +60,10 @@ import TimelineCore
             isRequested && ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesLargeGridFixture")
         }
 
+        static var usesLargeDuplicatesFixture: Bool {
+            ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesDuplicatesLargeFixture")
+        }
+
         nonisolated static func appLockFixtureResult(
             arguments: [String] = ProcessInfo.processInfo.arguments
         ) -> DeviceOwnerAuthResult? {
@@ -152,7 +156,7 @@ import TimelineCore
                 let installed = try? await MobileSignedInFixture(
                     runtime: runtime,
                     itemsPerSection: libraryLoadScenario == nil || libraryLoadScenario == "later"
-                        ? (usesLargeGridFixture ? 600 : 36) : 0,
+                        ? (usesLargeGridFixture || usesLargeDuplicatesFixture ? 600 : 36) : 0,
                     includesVideo: libraryLoadScenario == nil
                 )
             else {
