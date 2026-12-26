@@ -616,12 +616,7 @@ struct MobileTimelineScreen: View {
                     && !showEmptyLibraryBackupSettings,
                 uploads: model.facade?.uploadCoordinator.stats, backup: { emptyLibraryBackupAction },
                 automaticBackupIsRunning: model.photoBackup?.isSyncing == true,
-                backupIsOff: model.photoBackup?.isEnabled == false,
-                smartSearch: { model.smartSearch },
-                openSearch: {
-                    sceneContext.settingsPath = [.smartSearch]
-                    sceneContext.settingsPresented = true
-                })
+                backupIsOff: model.photoBackup?.isEnabled == false)
         )
         .overlay(alignment: .top) { TopFrostBar(height: topFrostHeight) }
         .task(id: verticalSizeClass) {

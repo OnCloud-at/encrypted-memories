@@ -392,7 +392,7 @@ private struct MobileMainTabView: View {
                     && (sceneContext.onThisDay.model != nil || libraryModel.onThisDayAccount == nil),
                 presentationBlocked: viewerRouter.presentation != nil
                     || (sceneContext.presentsOverContent && !settingsTakesRoute)
-                    || blockedByAppLock
+                    || blockedByAppLock || IntroductionLaunch.releaseTakesPriority
             )
             if let route {
                 show(route)
@@ -506,6 +506,15 @@ private struct MobileMainTabView: View {
                         sceneContext.settingsPresented = true
                     }
                 )
+            )
+            .modifier(
+                ReleaseIntroductionSheet(
+                    ready: libraryModel.backend != nil && !libraryModel.isRecoveringScope,
+                    smartSearch: { libraryModel.smartSearch },
+                    openSearch: {
+                        sceneContext.settingsPath = [.smartSearch]
+                        sceneContext.settingsPresented = true
+                    })
             )
             // The continued backup question, asked only while nothing covers the root (#1108).
             .continuedBackupPrompt(controller: libraryModel.photoBackup)

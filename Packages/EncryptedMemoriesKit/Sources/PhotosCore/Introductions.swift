@@ -11,6 +11,21 @@ public final class Introductions {
     private let existingLibrary: Bool?
     private var seen: Int?
     private var waitUntilTomorrow: Date?
+    private var releaseOwner: UUID?
+
+    private var releasePending: Bool { waitUntilTomorrow != nil && (seen ?? 0) < release }
+
+    public var releaseTakesPriority: Bool { releasePending || releaseOwner != nil }
+
+    public func claimRelease(for window: UUID) -> Bool {
+        guard releasePending, releaseOwner == nil else { return false }
+        releaseOwner = window
+        return true
+    }
+
+    public func closeRelease(for window: UUID) {
+        if releaseOwner == window { releaseOwner = nil }
+    }
 
     /// Take this snapshot before opening an account. A surviving Keychain item alone is not an upgrade.
     public init(
@@ -53,10 +68,11 @@ public final class Introductions {
         session: AppRouteSessionState, external: Bool, libraryReady: Bool = false,
         backupAvailableAndOff: @autoclosure () -> Bool = false, now: Date, calendar: Calendar = .current
     ) -> Offer? {
-        guard !external, let existingLibrary else { return nil }
-        if session == .signedOut { return !existingLibrary && seen == nil ? .welcome : nil }
-        guard session == .usable, libraryReady, let day = waitUntilTomorrow else { return nil }
-        if (seen ?? 0) < release { return .release }
+        guard let existingLibrary else { return nil }
+        if session == .signedOut { return !external && !existingLibrary && seen == nil ? .welcome : nil }
+        guard session == .usable, libraryReady, releaseOwner == nil, let day = waitUntilTomorrow else { return nil }
+        if releasePending { return .release }
+        guard !external else { return nil }
         return calendar.compare(day, to: now, toGranularity: .day) == .orderedAscending && backupAvailableAndOff()
             ? .backup : nil
     }
