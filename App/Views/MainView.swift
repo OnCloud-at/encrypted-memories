@@ -1480,6 +1480,7 @@ struct MainView: View {
     }
 
     private func retryAfterConnectivityRestored() {
+        model.smartSearch?.connectionRestored()
         if selection.hasTimeline {
             Task { await timelineModel.reloadAfterConnectionReturned() }
         }

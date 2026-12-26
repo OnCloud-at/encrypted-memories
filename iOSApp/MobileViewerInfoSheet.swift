@@ -51,6 +51,9 @@ struct MobileViewerInfoSheet: View {
             }
             .presentationDragIndicator(.visible)
         }
+        .onConnectionRestored {
+            if metadataLoadState == .failed || albumMembershipsLoadFailed { onRetry() }
+        }
     }
 
     private var captureSection: some View {

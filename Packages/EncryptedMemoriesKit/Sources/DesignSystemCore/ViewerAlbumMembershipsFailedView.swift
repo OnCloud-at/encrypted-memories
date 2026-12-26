@@ -17,6 +17,7 @@ public struct ViewerAlbumMembershipsFailedView: View {
                 .foregroundStyle(.secondary)
             RetryButton(.compact, action: onRetry)
         }
+        .remoteFailure(.compact)
     }
 
     nonisolated static var message: String { L10n.string("infopanel.albums_load_failed") }

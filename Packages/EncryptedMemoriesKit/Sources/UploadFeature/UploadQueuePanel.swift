@@ -159,7 +159,9 @@ public struct UploadQueuePanel: View {
     @ViewBuilder private func actions(for item: UploadItem) -> some View {
         HStack(spacing: 6) {
             ForEach(
-                UploadQueuePresentation.rowActions(for: item, capabilities: coordinator.uploadCapabilities), id: \.self
+                UploadQueuePresentation.rowActions(
+                    for: item, capabilities: coordinator.uploadCapabilities, isOnline: NetworkMonitor.shared.isOnline),
+                id: \.self
             ) { action in
                 Button {
                     perform(action, item: item)

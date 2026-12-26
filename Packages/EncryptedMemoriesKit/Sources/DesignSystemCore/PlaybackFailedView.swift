@@ -59,6 +59,7 @@ public struct PlaybackFailedView: View {
             .preference(key: ScrollsKey.self, value: scrolls)
             // Both viewer pages are dark in every appearance, so the card uses the dark scheme too.
             .environment(\.colorScheme, .dark)
+            .onConnectionRestored { if error.isRetryable { retry() } }
     }
 
     /// True while the card is taller than its page and scrolls; false while it fits.
@@ -115,6 +116,7 @@ public struct PlaybackFailedView: View {
                 RetryButton(.prominent, action: retry)
             }
         }
+        .remoteFailure(.prominent, retryable: error.isRetryable)
     }
 
     /// The card's content at a readable width and only as tall as it needs, with its inner padding.

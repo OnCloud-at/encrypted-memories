@@ -181,6 +181,8 @@ import os
             runtime.libraryModel.settleIsolatedLibraryForTesting()
             if let scenario = MobileUITestLaunch.libraryLoadScenario {
                 installLibraryLoadScenario(scenario)
+            } else if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesOfflineVideo") {
+                offlineNetwork = MobileFixtureOfflineNetwork()
             }
             if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesDeletedBackupFixture") {
                 installDeletedBackupFixture()

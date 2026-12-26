@@ -234,10 +234,12 @@ struct MobileSeriesFavoritesScreen: View {
                 set: { if !$0 { model.dismissFailure() } }
             )
         ) {
-            if model.canRetryFailure {
+            if model.canRetryFailure && NetworkMonitor.shared.isOnline {
                 Button(RetryButton.title) { Task { await model.keepOnlyMarkedFavorites() } }
+                Button(L10n.string("action.cancel"), role: .cancel) {}
+            } else {
+                Button(L10n.string("action.ok"), role: .cancel) {}
             }
-            Button(L10n.string("action.cancel"), role: .cancel) {}
         } message: {
             Text(model.failureAlertMessage)
         }

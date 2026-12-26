@@ -19,14 +19,20 @@ public struct RetryButton: View {
     public nonisolated static var title: String { L10n.string("action.retry") }
 
     private let style: Style
+    private let requiresConnection: Bool
     private let action: () -> Void
 
-    public init(_ style: Style, action: @escaping () -> Void) {
+    public init(_ style: Style, requiresConnection: Bool = false, action: @escaping () -> Void) {
         self.style = style
+        self.requiresConnection = requiresConnection
         self.action = action
     }
 
     public var body: some View {
+        styledButton.remoteFailure(style, retryable: requiresConnection)
+    }
+
+    @ViewBuilder private var styledButton: some View {
         let button = Button(Self.title, action: action)
         switch style {
         case .prominent:
@@ -56,6 +62,21 @@ public struct RetryButton: View {
             #endif
         case .system:
             button
+        }
+    }
+}
+
+public extension View {
+    /// Replace the entire retryable failure, including its action. A permanent cause stays visible.
+    @ViewBuilder func remoteFailure(_ style: RetryButton.Style, retryable: Bool = true) -> some View {
+        if retryable && !NetworkMonitor.shared.isOnline {
+            if style == .prominent {
+                OfflineContentUnavailableView()
+            } else {
+                Text(L10n.string("offline.content_title")).foregroundStyle(.secondary)
+            }
+        } else {
+            self
         }
     }
 }

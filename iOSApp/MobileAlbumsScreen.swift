@@ -89,6 +89,7 @@ struct MobileCollectionsScreen: View {
                 await loadAlbums()
             }
             .refreshable { await loadAlbums() }
+            .onConnectionRestored { Task { await loadAlbums() } }
             // Without an album, this screen offers what is left to do; the page with all albums has nothing.
             .onChange(of: model.albumActions?.albums.isEmpty == true) { _, isEmpty in
                 if isEmpty { path.removeAll { $0 == .albums } }
@@ -256,6 +257,7 @@ struct MobileCollectionsScreen: View {
                 Text(message).foregroundStyle(ProtonColor.textNorm)
                 if canRetry { RetryButton(.compact) { Task { await retry() } } }
             }
+            .remoteFailure(.compact, retryable: canRetry)
             .collectionsCard()
         }
     }

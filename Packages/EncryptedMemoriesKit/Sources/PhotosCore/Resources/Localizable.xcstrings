@@ -4824,8 +4824,8 @@
       "extractionState": "manual",
       "comment": "Another device holds an unfinished upload with the same name. %@ is the file name.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Another device is uploading “%@”. Try again later." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Ein anderes Gerät lädt „%@“ gerade hoch. Versuche es später erneut." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Another device is uploading “%@”." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ein anderes Gerät lädt „%@“ gerade hoch." } }
       }
     },
     "error.series_copy_not_confirmed": {

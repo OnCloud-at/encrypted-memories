@@ -55,8 +55,8 @@ public struct MLSmartSearchPresentation: Sendable, Equatable {
                 ready = true
                 unavailable = Self.unavailableNote(count: progress.permanentlyUnavailableAssets)
             case .failed(let failure):
+                // Indexing already retries on the next wake. The manual action only resumes a failed model.
                 aggregateStatus = Self.failureStatus(failure)
-                retry = failure.isRetryable
             }
         } else {
             aggregateStatus = nil
@@ -130,7 +130,7 @@ public struct MLSmartSearchPresentation: Sendable, Equatable {
             case .failed(let failure):
                 status = Self.failureStatus(failure)
                 detail = Self.failureDetail(failure)
-                retry = failure.isRetryable
+                retry = failure.offersRetry
             }
         }
 
@@ -251,7 +251,7 @@ public struct MLSmartSearchModelPresentation: Sendable, Equatable {
         case .failed(let failure) where failure.kind != .storage:
             status = MLSmartSearchPresentation.failureStatus(failure)
             detail = MLSmartSearchPresentation.failureDetail(failure)
-            canRetry = failure.isRetryable
+            canRetry = failure.offersRetry
         case .disabled, .selectingModel, .indexing, .waiting, .ready, .deleting, .failed:
             break
         }
