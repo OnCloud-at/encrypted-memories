@@ -12,7 +12,10 @@ package final class MetalGridRenderer {
     private let commandQueue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
     private let sampler: MTLSamplerState
-    private let clearColor: MTLClearColor
+    /// Frozen zoom layers include the gaps and placeholders from the previous appearance.
+    package var clearColor: MTLClearColor {
+        didSet { dissolveCache.invalidate() }
+    }
     /// Two-texture linear-mix pipeline for overview dissolves. Nil when shader setup fails.
     private let compositePipeline: MTLRenderPipelineState?
     /// `true` when the dissolve composite pipeline could not be built. Dissolves then draw the target layer
@@ -521,7 +524,7 @@ package final class MetalGridRenderer {
                 // linear falloff, white at the opacity the quad carries in color.a, drawn only on the icon strokes.
                 float beam = in.borderWidth < -1.0
                     ? 0.0 : max(1.0 - abs(diagonal - in.borderWidth) / 0.14142, 0.0);
-                float gray = mix(mix(0.16, 0.48, icon), in.color.r, icon * beam * in.color.a);
+                float gray = mix(mix(in.color.g, in.color.b, icon), in.color.r, icon * beam * in.color.a);
                 float mask = in.radius <= 0.0 ? 1.0
                     : 1.0 - smoothstep(-1.0, 1.0, roundedRectSDF(in.local, in.size, in.radius));
                 float coverage = in.alpha * mask;

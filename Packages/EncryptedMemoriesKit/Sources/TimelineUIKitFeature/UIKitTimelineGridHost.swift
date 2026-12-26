@@ -1,5 +1,6 @@
 #if canImport(UIKit)
     import CoreGraphics
+    import DesignSystemCore
     import GridCore
     import MediaCacheUIKitAdapter
     import MediaFeedCore
@@ -312,8 +313,6 @@
 
     @MainActor
     public final class UIKitTimelineGridHostView: UIView {
-        private static let gridClearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-
         let metalView = UIKitTimelineMetalHostView()
         let scrollView = UIKitTimelineScrollView()
         let contentView = UIView()
@@ -1256,7 +1255,11 @@
         }
 
         private func configureSubviews() {
-            backgroundColor = .black
+            registerForTraitChanges(UITraitCollection.systemTraitsAffectingColorAppearance) {
+                (view: UIKitTimelineGridHostView, _: UITraitCollection) in
+                view.updateGridSurface()
+                view.requestRender()
+            }
             isAccessibilityElement = false
             shouldGroupAccessibilityChildren = true
             // Scene lifecycle, filtered to this grid's own window scene. The application-level notifications
@@ -1349,7 +1352,22 @@
             return scene.activationState == .background
         }
 
+        private func updateGridSurface() {
+            let surface = ProtonColor.librarySurfaceColor.resolvedColor(with: traitCollection)
+            backgroundColor = surface
+            metalView.backgroundColor = surface
+            var red: CGFloat = 0
+            var green: CGFloat = 0
+            var blue: CGFloat = 0
+            surface.getRed(&red, green: &green, blue: &blue, alpha: nil)
+            renderer?.clearColor = MTLClearColor(red: red, green: green, blue: blue, alpha: 1)
+            placeholderPulse.setAppearance(
+                dark: traitCollection.userInterfaceStyle == .dark,
+                highContrast: traitCollection.accessibilityContrast == .high)
+        }
+
         private func configureMetal() {
+            defer { updateGridSurface() }
             guard let device = MTLCreateSystemDefaultDevice() else {
                 isMetal3Capable = false
                 return
@@ -1357,7 +1375,7 @@
             isMetal3Capable = UIKitTimelineMetalCapability.supportsTimelineGrid(device: device)
             guard isMetal3Capable else { return }
             self.device = device
-            renderer = MetalGridRenderer(device: device, clearColor: Self.gridClearColor)
+            renderer = MetalGridRenderer(device: device)
             if renderer?.compositePipelineUnavailable == true {
                 PhotoDiagnostics.shared.emit("MetalGridRenderer", ["compositePipeline": "unavailable"])
             }
@@ -2336,8 +2354,7 @@
             waitMs: Double
         )? {
             let startedAt = CACurrentMediaTime()
-            guard let target = MetalGridDrawableTarget(layer: metalView.metalLayer, clearColor: Self.gridClearColor)
-            else {
+            guard let target = MetalGridDrawableTarget(layer: metalView.metalLayer) else {
                 perf.noteDrawableWait((CACurrentMediaTime() - startedAt) * 1000)
                 return nil
             }

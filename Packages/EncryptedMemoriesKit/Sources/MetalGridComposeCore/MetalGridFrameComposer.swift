@@ -345,7 +345,7 @@ package enum MetalGridFrameComposer {
                 placeholders.append(
                     MetalGridQuad(
                         rect: cell, radius: r, alpha: placeholderAlpha,
-                        color: SIMD4(1, 1, 1, MetalGridPlaceholderPulse.beamOpacity), mode: .thumbnailPlaceholder,
+                        color: placeholderPulse.colors, mode: .thumbnailPlaceholder,
                         borderWidth: animate ? sharedLight : MetalGridPlaceholderPulse.staticLight
                     ))
             }
