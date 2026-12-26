@@ -325,7 +325,7 @@ struct ReleasePage: View {
                                 .keyboardShortcut(.rightArrow, modifiers: []).disabled(index == pictures.count - 1)
                         }
                         .labelStyle(.iconOnly)
-                        Text(L10n.ofTotal(index + 1, total: pictures.count)).monospacedDigit().foregroundStyle(
+                        Text(L10n.ofTotal(index + 1, of: pictures.count)).monospacedDigit().foregroundStyle(
                             .secondary)
                     }
                     Spacer()
