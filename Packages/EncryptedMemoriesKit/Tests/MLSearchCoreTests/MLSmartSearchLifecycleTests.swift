@@ -4550,7 +4550,7 @@ import Testing
         }
     }
 
-    @Test func failedEnableJournalWriteIsHonestAndRetryable() async throws {
+    @Test @MainActor func failedEnableJournalWriteIsHonestAndRetryable() async throws {
         let payload = Data("model-a-bytes".utf8)
         let (entryA, urlA) = downloadableEntry(id: "model-a", payload: payload)
         let assets = (0..<3).map { uid("asset-\($0)") }
@@ -4569,50 +4569,55 @@ import Testing
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
 
         await harness.lifecycle.start()
-        flaky.setFailing(true)
-        await harness.lifecycle.enable(with: entryA.id)
+        await harness.lifecycle.noteSettingsVisible()
+        let controller = MLSmartSearchController(lifecycle: harness.lifecycle)
+        func turnOn() async {
+            let intent = controller.snapshot.startIntent + 1
+            controller.enableRecommended(preferredLanguages: ["en"])
+            while controller.snapshot.startIntent < intent || controller.snapshot.isStartPending {
+                await withCheckedContinuation { done in
+                    withObservationTracking {
+                        _ = controller.snapshot
+                    } onChange: {
+                        done.resume()
+                    }
+                }
+            }
+        }
 
-        // The failed journal write is visible and retryable; and no download started on top
-        // of an unpersisted enable.
-        #expect(await waitForStorageFailure(harness))
+        let storage = L10n.string("mlsearch.status_failed_storage")
+        let failures: [(any Error, String)] = [
+            (POSIXError(.EINTR), storage), (CocoaError(.fileWriteNoPermission), storage),
+            (CocoaError(.fileWriteOutOfSpace), L10n.string("mlsearch.status_failed_space")),
+        ]
+        for (error, message) in failures {
+            flaky.setFailing(true, error: error)
+            await turnOn()
+            let snapshot = controller.snapshot
+            #expect(!snapshot.needsRemovalConfirmation && !controller.startSwitch.isStarting(snapshot))
+            #expect(!controller.presentation.canRetry)
+            #expect(controller.presentation.statusText == message)
+        }
+        // Freeing space while the switch reads Off must not restart the discarded request.
+        flaky.setFailing(false)
         await harness.lifecycle.noteConditionsChanged()
         await harness.lifecycle.noteSettingsVisible()
         await harness.lifecycle.setIndexingExecutionAllowed(true)
         #expect(!FileManager.default.fileExists(atPath: harness.layout.faceDatabaseURL.path))
         #expect(attempts.value == 0 && native.indexCount == 0)
-        #expect(!(await harness.lifecycle.currentSnapshot()).isEnabled)
         #expect(harness.transport.downloadCount == 0)
         #expect(try flaky.load() == nil)
+        try #require(!(await harness.lifecycle.currentSnapshot()).isEnabled)
 
-        for error in [CocoaError(.fileWriteOutOfSpace), CocoaError(.fileWriteNoPermission)] {
-            flaky.setFailing(true, error: error)
-            await harness.lifecycle.noteSettingsVisible()
-            let status = MLSmartSearchPresentation(snapshot: await harness.lifecycle.currentSnapshot())
-            #expect(!status.canRetry)
-            if error.code == .fileWriteOutOfSpace {
-                #expect(status.statusText == L10n.string("mlsearch.status_failed_space"))
-            }
-        }
-        flaky.setFailing(true)
-        await harness.lifecycle.noteSettingsVisible()
-        #expect(await waitForStorageFailure(harness))
-        await harness.lifecycle.cancelRecommendedEnable(intent: 1)
-        flaky.setFailing(false)
-        await harness.lifecycle.noteConditionsChanged()
-        await harness.lifecycle.noteSettingsVisible()
-        #expect(try flaky.load() == nil)
-        #expect(attempts.value == 0)
-        flaky.setFailing(true)
-        await harness.lifecycle.enable(with: entryA.id)
-        flaky.setFailing(false)
-        await harness.lifecycle.retry()
-        #expect(await waitForCompleteIndex(harness, total: assets.count))
+        await turnOn()
+        await harness.lifecycle.awaitRecommendedStart()
         #expect(try flaky.load()?.isEnabled == true)
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
+        #expect(harness.provider.embedder.totalCalls == assets.count)
         #expect(Set(native.indexedUIDs) == Set(assets))
         #expect(FileManager.default.fileExists(atPath: harness.layout.faceDatabaseURL.path))
-        await harness.lifecycle.shutdown()
         #expect(try flaky.load()?.selectedModelID == entryA.id)
+        await harness.lifecycle.shutdown()
     }
 
     @Test func failedActivationStateWriteClosesSessionAndNeverStartsIndexing() async throws {

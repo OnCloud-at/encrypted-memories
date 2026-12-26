@@ -161,7 +161,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     var failure: MLSmartSearchFailure? { phase.failure }
     var offline: Bool { !online && failure?.isRetryable == true && failure?.needsNetwork == true }
     var canRetry: Bool {
-        guard let failure else { return false }
+        guard let failure, isEnabled || isStartPending || removal != .none else { return false }
         return failure.isRetryable && !offline && failure.kind != .insufficientStorage
     }
     public var needsRemovalConfirmation: Bool { isEnabled || removal == .unknown }
