@@ -348,7 +348,8 @@ let package = Package(
             name: "AlbumSyncCore", dependencies: ["AlbumCore", "UploadCore", "PhotosCore"],
             swiftSettings: disableDynamicActorIsolation),
         .testTarget(
-            name: "AlbumSyncCoreTests", dependencies: ["AlbumSyncCore", "AlbumCore", "UploadCore", "PhotosCore"],
+            name: "AlbumSyncCoreTests",
+            dependencies: ["AlbumSyncCore", "AlbumCore", "UploadCore", "PhotosCore", "SQLiteTestSupport"],
             swiftSettings: disableDynamicActorIsolation),
         // The account state that all of the owner's devices agree on: hidden photos and account settings. Pure Core.
         .target(name: "AccountStateCore", dependencies: ["PhotosCore"]),

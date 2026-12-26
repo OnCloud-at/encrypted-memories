@@ -3737,30 +3737,9 @@ struct ThumbnailFeedCoreTests {
             // The growth recheck settles from the known-state fast path: 300 cached photos and one newcomer
             // that failed without a reported reason are 99.7 % coverage, above the 0.995 bar, so no recrawl
             // request follows on its own. The settle must still give the newcomer one further request.
-            let seeded = (0..<300).map { Self.uid("growth-large-\($0)") }
-            let grown = Self.uid("growth-large-new")
-            let payload = Self.pngData(width: 8, height: 8)
-            let cache = Self.cache("growth-large-coverage")
-            for uid in seeded { cache.storeToDisk(payload, for: uid) }
-            let loader = RecordingLoader(payloads: [grown: payload], unreportedOnce: [grown])
-            let feed = ThumbnailFeedCore(
-                cache: cache, loader: loader, configuration: Self.configuration())
-
-            let graph = LibrarySourceGraph()
-            let first = Self.visibleScope(in: graph, uids: seeded)
-            #expect(await feed.bindDerivedDataEpoch(graph.runtimeEpoch))
-            _ = await feed.reconcile(
-                selected: first.selectedScope, analysis: first.analysisScope,
-                retention: first.thumbnailRetentionScope)
-            // The first crawl finds every thumbnail on disk and settles its end-of-crawl coverage check.
-            try await Self.waitUntil { await feed.coverageRefreshStartCountForTesting() >= 1 }
-            try await Self.waitForCrawl(feed)
-
-            // The library grows and the new photo fails once without a reported reason.
-            let second = Self.visibleScope(in: graph, uids: seeded + [grown])
-            _ = await feed.reconcile(
-                selected: second.selectedScope, analysis: second.analysisScope,
-                retention: second.thumbnailRetentionScope)
+            let (feed, loader, cache, grown) = try await growSettledCoverage("growth-large") { uid, payload in
+                RecordingLoader(payloads: [uid: payload], unreportedOnce: [uid])
+            }
 
             try await Self.waitUntil { await loader.requestCount(for: grown) >= 2 }
             // The loader counts a request when it starts; the thumbnail reaches the disk a moment later.
@@ -3775,28 +3754,9 @@ struct ThumbnailFeedCoreTests {
         @Test func aGrownLibraryRetriesANewcomerThatKeepsFailingOnlyOnce() async throws {
             // One further request, no retry loop: a newcomer that keeps failing without a reported reason
             // must not be re-requested past the single requeue the growth settle grants.
-            let seeded = (0..<300).map { Self.uid("growth-stuck-\($0)") }
-            let grown = Self.uid("growth-stuck-new")
-            let payload = Self.pngData(width: 8, height: 8)
-            let cache = Self.cache("growth-stuck-coverage")
-            for uid in seeded { cache.storeToDisk(payload, for: uid) }
-            let loader = RecordingLoader(unreportedAlways: [grown])
-            let feed = ThumbnailFeedCore(
-                cache: cache, loader: loader, configuration: Self.configuration())
-
-            let graph = LibrarySourceGraph()
-            let first = Self.visibleScope(in: graph, uids: seeded)
-            #expect(await feed.bindDerivedDataEpoch(graph.runtimeEpoch))
-            _ = await feed.reconcile(
-                selected: first.selectedScope, analysis: first.analysisScope,
-                retention: first.thumbnailRetentionScope)
-            try await Self.waitUntil { await feed.coverageRefreshStartCountForTesting() >= 1 }
-            try await Self.waitForCrawl(feed)
-
-            let second = Self.visibleScope(in: graph, uids: seeded + [grown])
-            _ = await feed.reconcile(
-                selected: second.selectedScope, analysis: second.analysisScope,
-                retention: second.thumbnailRetentionScope)
+            let (feed, loader, cache, grown) = try await growSettledCoverage("growth-stuck") { uid, _ in
+                RecordingLoader(unreportedAlways: [uid])
+            }
 
             try await Self.waitUntil { await loader.requestCount(for: grown) >= 2 }
             try await Task.sleep(for: .seconds(3))
@@ -3808,28 +3768,9 @@ struct ThumbnailFeedCoreTests {
         @Test func aGrownLibraryDoesNotRetryANewcomerTheBackendRefused() async throws {
             // A newcomer the backend refused has its answer: the quarantine that already governs retries
             // for reported refusals. The growth requeue must not re-request it.
-            let seeded = (0..<300).map { Self.uid("growth-refused-\($0)") }
-            let grown = Self.uid("growth-refused-new")
-            let payload = Self.pngData(width: 8, height: 8)
-            let cache = Self.cache("growth-refused-coverage")
-            for uid in seeded { cache.storeToDisk(payload, for: uid) }
-            let loader = RecordingLoader(itemErrors: [grown: "no thumbnail"])
-            let feed = ThumbnailFeedCore(
-                cache: cache, loader: loader, configuration: Self.configuration())
-
-            let graph = LibrarySourceGraph()
-            let first = Self.visibleScope(in: graph, uids: seeded)
-            #expect(await feed.bindDerivedDataEpoch(graph.runtimeEpoch))
-            _ = await feed.reconcile(
-                selected: first.selectedScope, analysis: first.analysisScope,
-                retention: first.thumbnailRetentionScope)
-            try await Self.waitUntil { await feed.coverageRefreshStartCountForTesting() >= 1 }
-            try await Self.waitForCrawl(feed)
-
-            let second = Self.visibleScope(in: graph, uids: seeded + [grown])
-            _ = await feed.reconcile(
-                selected: second.selectedScope, analysis: second.analysisScope,
-                retention: second.thumbnailRetentionScope)
+            let (feed, loader, _, grown) = try await growSettledCoverage("growth-refused") { uid, _ in
+                RecordingLoader(itemErrors: [uid: "no thumbnail"])
+            }
 
             try await Self.waitUntil { await feed.coverageRefreshStartCountForTesting() >= 2 }
             try await Self.waitForCrawl(feed)
@@ -3842,14 +3783,29 @@ struct ThumbnailFeedCoreTests {
             // A withheld newcomer has its own bounded retry: three requeues, then the next crawl or a visible
             // request loads it. Its retry list is empty again when the coverage settles, and the growth requeue
             // must not add a request past that limit.
-            let seeded = (0..<300).map { Self.uid("growth-withheld-\($0)") }
-            let grown = Self.uid("growth-withheld-new")
+            let (feed, loader, _, grown) = try await growSettledCoverage("growth-withheld") { uid, _ in
+                RecordingLoader(withheldAlways: [uid])
+            }
+
+            // The first request and its three withheld requeues.
+            try await Self.waitUntil { await loader.requestCount(for: grown) >= 4 }
+            try await Self.waitUntil { await feed.coverageSettledForTesting() }
+            try await Self.waitForCrawl(feed)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(await loader.requestCount(for: grown) == 4, "the withheld limit holds after the settle")
+            await feed.stopPrefetch()
+        }
+
+        private func growSettledCoverage(
+            _ prefix: String, loader makeLoader: (PhotoUID, Data) -> RecordingLoader
+        ) async throws -> (ThumbnailFeedCore, RecordingLoader, ThumbnailCache, PhotoUID) {
+            let seeded = (0..<300).map { Self.uid("\(prefix)-\($0)") }
+            let grown = Self.uid("\(prefix)-new")
             let payload = Self.pngData(width: 8, height: 8)
-            let cache = Self.cache("growth-withheld-coverage")
+            let cache = Self.cache("\(prefix)-coverage")
             for uid in seeded { cache.storeToDisk(payload, for: uid) }
-            let loader = RecordingLoader(withheldAlways: [grown])
-            let feed = ThumbnailFeedCore(
-                cache: cache, loader: loader, configuration: Self.configuration())
+            let loader = makeLoader(grown, payload)
+            let feed = ThumbnailFeedCore(cache: cache, loader: loader, configuration: Self.configuration())
 
             let graph = LibrarySourceGraph()
             let first = Self.visibleScope(in: graph, uids: seeded)
@@ -3864,14 +3820,7 @@ struct ThumbnailFeedCoreTests {
             _ = await feed.reconcile(
                 selected: second.selectedScope, analysis: second.analysisScope,
                 retention: second.thumbnailRetentionScope)
-
-            // The first request and its three withheld requeues.
-            try await Self.waitUntil { await loader.requestCount(for: grown) >= 4 }
-            try await Self.waitUntil { await feed.coverageSettledForTesting() }
-            try await Self.waitForCrawl(feed)
-            try await Task.sleep(for: .milliseconds(300))
-            #expect(await loader.requestCount(for: grown) == 4, "the withheld limit holds after the settle")
-            await feed.stopPrefetch()
+            return (feed, loader, cache, grown)
         }
 
         @Test func aStopForgetsTheGrowthAdditionsOfTheStoppedCrawl() async throws {

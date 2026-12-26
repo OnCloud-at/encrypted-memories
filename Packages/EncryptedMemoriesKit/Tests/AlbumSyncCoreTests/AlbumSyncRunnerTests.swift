@@ -1,6 +1,7 @@
 import Foundation
 import PhotosCore
 import SQLite3
+import SQLiteTestSupport
 import Testing
 import UploadCore
 
@@ -416,24 +417,27 @@ private func link(_ id: String, trashed: Bool = false) -> AlbumSyncRemoteLink {
         #expect(report.alreadyMember == 1)
     }
 
-    @Test func stopBetweenLookupChunksAddsNothingAndAsksNoFurther() async throws {
+    @Test(arguments: [["a"], ["a", "b", "c"]])
+    func stopDuringSameContentLookupAddsNothingAndAsksNoFurther(identifiers: [String]) async throws {
         let entered = Gate()
         let release = Gate()
         let remote = FakeRemoteOps()
         remote.children = ["member"]
         let lookup = FakeLinkLookup()
-        lookup.links = ["a": link("la"), "b": link("lb"), "c": link("lc")]
+        lookup.links = Dictionary(uniqueKeysWithValues: identifiers.map { ($0, link("l" + $0)) })
         let runner = AlbumSyncRunner(
-            localSource: FakeLocalSource(albums: [], contents: ["album": .present(["a", "b", "c"])]),
+            localSource: FakeLocalSource(albums: [], contents: ["album": .present(identifiers)]),
             backup: FakeBackupExecutor(),
             remoteOps: GatedSameContentRemoteOps(base: remote, entered: entered, release: release),
             linkLookup: lookup, mappingStore: makeStore(), attachChunkSize: 2)
-        let sync = Task { try await runner.sync(album: .init(id: "album", title: "Album", assetCount: 3)) }
+        let sync = Task {
+            try await runner.sync(album: .init(id: "album", title: "Album", assetCount: identifiers.count))
+        }
         await entered.wait()
         await runner.stop()
         await release.open()
         await #expect(throws: AlbumSyncError.stopped) { try await sync.value }
-        #expect(remote.sameContentRequests == [["sha-la", "sha-lb"]], "the second chunk is never asked")
+        #expect(remote.sameContentRequests == [Set(identifiers.prefix(2).map { "sha-l" + $0 })])
         #expect(remote.attachedBatches.isEmpty)
     }
 
@@ -604,26 +608,6 @@ private func link(_ id: String, trashed: Bool = false) -> AlbumSyncRemoteLink {
         #expect(remote.attachedBatches.isEmpty)
         #expect(report.alreadyMember == 1)
         #expect(report.isFullySynced)
-    }
-
-    @Test func stopDuringSameContentLookupAddsNothing() async throws {
-        let entered = Gate()
-        let release = Gate()
-        let remote = FakeRemoteOps()
-        remote.children = ["member"]
-        let lookup = FakeLinkLookup()
-        lookup.links = ["a": link("la")]
-        let runner = AlbumSyncRunner(
-            localSource: FakeLocalSource(albums: [], contents: ["album": .present(["a"])]),
-            backup: FakeBackupExecutor(),
-            remoteOps: GatedSameContentRemoteOps(base: remote, entered: entered, release: release),
-            linkLookup: lookup, mappingStore: makeStore())
-        let sync = Task { try await runner.sync(album: .init(id: "album", title: "Album", assetCount: 1)) }
-        await entered.wait()
-        await runner.stop()
-        await release.open()
-        await #expect(throws: AlbumSyncError.stopped) { try await sync.value }
-        #expect(remote.attachedBatches.isEmpty)
     }
 
     @Test(arguments: ["queue", "catalog", "admission"])
@@ -1481,18 +1465,6 @@ private final class ProgressBox: @unchecked Sendable {
         store.upsert(updated)
         #expect(store.mapping(localAlbumID: "L1")?.lastAttachedCount == 9)
         #expect(store.allMappings().count == 1)
-    }
-
-    private func sqliteCount(url: URL, table: String) -> Int {
-        var db: OpaquePointer?
-        guard sqlite3_open(url.path, &db) == SQLITE_OK else { return -1 }
-        defer { sqlite3_close(db) }
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM \(table);", -1, &statement, nil) == SQLITE_OK else {
-            return -1
-        }
-        defer { sqlite3_finalize(statement) }
-        return sqlite3_step(statement) == SQLITE_ROW ? Int(sqlite3_column_int64(statement, 0)) : -1
     }
 }
 
