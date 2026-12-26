@@ -315,9 +315,9 @@ public struct EditedPhotoReplacement: Sendable {
                 gone.insert(target.nodeID)
             }
         }
-        // The new photo is now the only one. When it left the library as well, nothing backs up this photo, and the
-        // journal keeps its targets.
-        if !retired.union(gone).isEmpty, try await !isInLibrary(replacement) { return .replacementGone }
+        // Another device can remove the new photo until here, also when every earlier photo stays. Then this photo is
+        // not backed up, and the journal keeps its targets.
+        guard try await isInLibrary(replacement) else { return .replacementGone }
         // A row that names a trashed photo no longer proves a backup. Related links from an earlier intent join
         // confirmed retired links, so a retry after a failed manifest write forgets them too.
         let trashedLinks = retired.union(gone).union(related).union(journal.entry(for: source).retired)

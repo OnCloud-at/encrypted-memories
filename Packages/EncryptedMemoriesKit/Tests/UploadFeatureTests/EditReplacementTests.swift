@@ -1153,6 +1153,14 @@ final class EditReplacementTests: XCTestCase {
         checker.compoundsByMainLinkID["new"] = compound(
             "new", related: ["new-original": "old", "new-video": "video"])
 
+        // Another device removed the new photo before the end.
+        remote.active = [old]
+        let removed = try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true)
+        XCTAssertEqual(removed, .replacementGone)
+        XCTAssertEqual(journal.entry(for: asset).superseded, [old])
+
+        remote.active = [old, new]
         let outcome = try await makeReplacement(remote).replaceSuperseded(
             of: asset, with: new, edited: true, holdsOriginal: true)
 
