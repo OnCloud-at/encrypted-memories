@@ -21,6 +21,15 @@ enum UITestApplication {
     }
 }
 
+extension XCTestCase {
+    func keepScreenshot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
+
 /// The failure net of a UI test wait for a state that must come: the app finished its launch, the library grid shows a
 /// photo, a sheet has opened. A wait ends as soon as its state holds, so a free runner never reaches the net; it only ends
 /// a wait whose state never comes. A hosted runner is much slower than a Mac (16 UI tests failed at a fixed wait of 60 s on

@@ -29,12 +29,15 @@ final class MobileEmptyTrashUITests: XCTestCase {
         empty.tap()
         let confirm = app.alerts.buttons["Delete Permanently"].firstMatch
         XCTAssertTrue(confirm.waitForHostedExistence())
+        keepScreenshot("Empty Recently Deleted")
         confirm.tap()
 
         let gone = NSPredicate(format: "exists == false")
         XCTAssertEqual(
             XCTWaiter.wait(for: [expectation(for: gone, evaluatedWith: app.firstPhoto)], timeout: 20), .completed,
             "Recently Deleted is empty")
+        XCTAssertTrue(app.staticTexts["library.empty.title"].waitForHostedExistence())
+        keepScreenshot("Recently Deleted after emptying")
         XCTAssertFalse(
             app.alerts["Couldn’t Empty Recently Deleted"].exists, "no merge is open, so emptying succeeds")
     }

@@ -478,6 +478,7 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["viewer.playback.unknown"].exists, "the silent retry did not run")
         XCTAssertFalse(app.staticTexts["viewer.playback.quotaOrRateLimited"].exists, "the rate limit showed a message")
 
+        keepScreenshot("Playback failure with retry")
         tryAgain.tap()
         XCTAssertTrue(
             app.staticTexts["viewer.playback.decryptionFailed"].waitForHostedExistence(),
@@ -1032,6 +1033,20 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(close.waitForHostedExistence())
         close.tap()
         XCTAssertTrue(firstPhoto.waitForHostedExistence())
+    }
+
+    func testReportingAProblemDoesNotRequireSavingAFileFirst() {
+        launch()
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        app.settingsButton.tap()
+        let report = app.buttons["settings.reportBug"]
+        let save = app.buttons["settings.saveSupportFile"]
+        app.scrollIntoView(save)
+        XCTAssertTrue(save.waitForHostedExistence())
+        XCTAssertTrue(report.waitForHostedExistence())
+        XCTAssertTrue(report.isEnabled)
+        XCTAssertTrue(save.isEnabled)
+        keepScreenshot("Report a problem and save a support file")
     }
 
     func testPrivacyPreviewSwitchPersistsAfterClosingSettings() throws {

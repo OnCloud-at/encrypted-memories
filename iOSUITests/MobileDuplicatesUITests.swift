@@ -77,13 +77,6 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertEqual(element.waitUntilGone(timeout: 20), .completed, message)
     }
 
-    private func keepScreenshot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
     func testRetryReloadsDuplicatesAfterAnInvalidatingMergeFailedToReload() {
         openDuplicates(
             fixture: "-EncryptedMemoriesDuplicatesFixture", extra: ["-EncryptedMemoriesDuplicatesReloadFailure"])
@@ -365,6 +358,7 @@ final class MobileDuplicatesUITests: XCTestCase {
         trash.tap()
         let confirm = app.alerts.buttons["trash.confirmDelete"].firstMatch
         XCTAssertTrue(confirm.waitForHostedExistence(), "the existing confirmation asks first")
+        keepScreenshot("Delete photo")
         confirm.tap()
 
         waitUntilGone(copy, "the differing group leaves")

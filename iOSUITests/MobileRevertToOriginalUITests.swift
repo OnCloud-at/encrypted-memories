@@ -132,6 +132,7 @@ final class MobileRevertToOriginalUITests: XCTestCase {
     func testGermanConfirmationShowsTheFrozenTextAndCancelChangesNothing() throws {
         launch(.german)
         let (more, alert) = try presentConfirmation(.german)
+        keepScreenshot("Revert to original")
 
         try app.tapDialogButton(Copy.german.cancel)
 
