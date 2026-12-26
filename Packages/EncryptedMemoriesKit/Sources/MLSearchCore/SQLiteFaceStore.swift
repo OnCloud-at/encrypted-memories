@@ -771,10 +771,12 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 throw FaceStoreError.changed
             }
             if try decide(source, in: library, moving: photos, cover: value.details.coverID, change: &change) {
-                change.originals[source] = original.row
                 value.details.coverID = nil
-                try write(value, of: source)
             }
+            change.originals[source] = original.row
+            change.originals[change.person] = Original()
+            try write(value, of: source)
+            try write(Record(nil), of: change.person)
         }
     }
 
@@ -875,7 +877,11 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     private func member(_ id: FaceID) throws -> Member? {
         var result: Member?
         let query = "SELECT \(Self.columns) FROM faces WHERE face_id=?"
-        try run(query, [.integer(id.rawValue)]) { result = member($0) }
+        try run(query, [.integer(id.rawValue)]) {
+            // A missing face can be skipped. A damaged assignment must roll back the edit.
+            guard let row = member($0) else { throw FaceStoreError.unavailable }
+            result = row
+        }
         return result
     }
 
