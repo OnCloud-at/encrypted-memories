@@ -8,7 +8,7 @@ import SwiftUI
 
     init(_ action: PersonPhotoAction) { self.action = action }
 
-    @objc func perform() {
+    @objc func performPeopleAction() {
         guard MacAppProtection.shared.gate.admits(.app) else { return }
         Task { _ = await action.perform() }
     }

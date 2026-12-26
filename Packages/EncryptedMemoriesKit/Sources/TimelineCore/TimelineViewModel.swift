@@ -481,7 +481,7 @@ public final class TimelineViewModel {
         let newFilter = route.smartCollection != nil || route.personID != nil ? .all : route
         guard newFilter != filter else { return }
         filter = newFilter
-        if route.smartCollection != nil, let allRouteSnapshot {
+        if route.smartCollection != nil || route.personID != nil, let allRouteSnapshot {
             await displayAllContent(allRouteSnapshot)
         } else if newFilter == .all {
             await loadAll(force: true)

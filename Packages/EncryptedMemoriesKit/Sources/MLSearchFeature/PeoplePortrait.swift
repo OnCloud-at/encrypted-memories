@@ -31,6 +31,7 @@ public struct PeoplePortrait: View {
             .clipShape(Circle())
             .aspectRatio(1, contentMode: .fit)
             .accessibilityHidden(true)
+            .onDisappear { loaded = nil }
             .task(id: face) {
                 loaded = nil
                 guard let face, let image = await thumbnail(face.uid), !Task.isCancelled else { return }

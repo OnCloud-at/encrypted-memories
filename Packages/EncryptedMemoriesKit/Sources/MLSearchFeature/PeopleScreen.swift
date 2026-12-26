@@ -20,11 +20,24 @@ private struct PeopleFold: Equatable {
     let gap: CGFloat
 }
 
+private struct PeopleGridWidth: Equatable {
+    var width: CGFloat = 0
+    var fold: PeopleFold?
+
+    var columns: Int {
+        if width >= 704 { return 6 }
+        if width >= 488 { return 4 }
+        if width > 0 && width < 304 { return 2 }
+        return 3
+    }
+}
+
 public struct PeopleScreen: View {
     @Bindable private var model: PeopleModel
     @Environment(\.dynamicTypeSize) private var size
     @State private var showsHidden = false
-    @State private var fold: PeopleFold?
+    @State private var gridWidth = PeopleGridWidth()
+    private var fold: PeopleFold? { gridWidth.fold }
     @State private var dropTarget: FacePersonID?
     @State private var dragSource = UUID()
     private static let inset: CGFloat = 16
@@ -143,7 +156,7 @@ public struct PeopleScreen: View {
                     Text(L10n.string("people.first")).foregroundStyle(.secondary)
                 }
                 overviewGrid(directory.visible)
-                if !directory.visible.isEmpty && directory.availability != .unavailable && directory.progress != 1,
+                if !directory.visible.isEmpty && directory.progress != 1,
                     directory.availability == .pending || directory.availability == .awaitingDownload
                 {
                     progress(directory)
@@ -154,14 +167,18 @@ public struct PeopleScreen: View {
             }
             .padding(Self.inset)
         }
-        .onGeometryChange(for: PeopleFold?.self) { geometry in
-            guard let band = geometry.activeDivisions.verticalFold else { return nil }
-            let leading = band.minX - Self.inset
-            let trailing = geometry.size.width - band.maxX - Self.inset
-            guard leading >= 164, trailing >= 164 else { return nil }
-            return PeopleFold(leading: leading, trailing: trailing, gap: band.width)
+        .onGeometryChange(for: PeopleGridWidth.self) { geometry in
+            var result = PeopleGridWidth(width: geometry.size.width)
+            if let band = geometry.activeDivisions.verticalFold {
+                let left = band.minX - Self.inset
+                let right = geometry.size.width - band.maxX - Self.inset
+                if left >= 176, right >= 176 {
+                    result.fold = PeopleFold(leading: left, trailing: right, gap: band.width)
+                }
+            }
+            return result
         } action: {
-            fold = $0
+            gridWidth = $0
         }
     }
 
@@ -214,7 +231,8 @@ public struct PeopleScreen: View {
 
     private func grid(_ people: [FacePerson]) -> some View {
         let large = size.isAccessibilitySize
-        let columns = [GridItem(large ? .flexible() : .adaptive(minimum: 94, maximum: 142), spacing: 16)]
+        let columns = Array(
+            repeating: GridItem(.flexible(), spacing: 16), count: large ? 1 : gridWidth.columns)
         return LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
             ForEach(people, id: \.id, content: tile)
         }

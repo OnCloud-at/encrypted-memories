@@ -43,7 +43,12 @@ struct SidebarView: View {
     }
 
     var body: some View {
-        List(selection: Binding(get: { selection }, set: { if let v = $0 { selection = v } })) {
+        List(
+            selection: Binding<PhotoFilter?>(
+                get: { selection.personID == nil ? selection : .people },
+                set: { if let route = $0 { selection = route } }
+            )
+        ) {
             ForEach(catalog.sections, id: \.self) { section in
                 Section {
                     switch section {

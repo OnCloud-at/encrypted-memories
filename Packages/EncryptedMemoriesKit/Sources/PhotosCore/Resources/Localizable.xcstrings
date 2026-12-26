@@ -2327,52 +2327,22 @@
     "people.tip_title": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "New: People"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Neu: Personen"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Neu: Personen" } },
+        "en": { "stringUnit": { "state": "translated", "value": "New: People" } }
       }
     },
     "people.tip_message": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The app now recognizes people in your photos. This happens on your devices."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die App erkennt jetzt Menschen in deinen Fotos. Das geschieht auf deinen Geräten."
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Die App erkennt jetzt Menschen in deinen Fotos. Das geschieht auf deinen Geräten." } },
+        "en": { "stringUnit": { "state": "translated", "value": "The app now recognizes people in your photos. This happens on your devices." } }
       }
     },
     "people.view": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "View"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ansehen"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Ansehen" } },
+        "en": { "stringUnit": { "state": "translated", "value": "View" } }
       }
     },
     "people.image_menu": {
@@ -2385,664 +2355,274 @@
     "people.title": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "People"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Personen"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Personen" } },
+        "en": { "stringUnit": { "state": "translated", "value": "People" } }
       }
     },
     "people.first": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Select a face to add a name."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Wähle ein Gesicht, um einen Namen hinzuzufügen."
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Wähle ein Gesicht, um einen Namen hinzuzufügen." } },
+        "en": { "stringUnit": { "state": "translated", "value": "Select a face to add a name." } }
       }
     },
     "people.finding": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Finding people"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Personen werden gesucht"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Personen werden gesucht" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Finding people" } }
       }
     },
     "people.finding_detail": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "People appear here as the search continues."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Personen erscheinen hier, während die Suche weiterläuft."
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Personen erscheinen hier, während die Suche weiterläuft." } },
+        "en": { "stringUnit": { "state": "translated", "value": "People appear here as the search continues." } }
       }
     },
     "people.empty": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No people found"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keine Personen gefunden"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Keine Personen gefunden" } },
+        "en": { "stringUnit": { "state": "translated", "value": "No people found" } }
       }
     },
     "people.empty_detail": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "People appear here when you name them or when they appear in at least three photos."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hier erscheinen benannte Personen und alle, die auf mindestens drei Fotos zu sehen sind."
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Hier erscheinen benannte Personen und alle, die auf mindestens drei Fotos zu sehen sind." } },
+        "en": { "stringUnit": { "state": "translated", "value": "People appear here when you name them or when they appear in at least three photos." } }
       }
     },
     "people.offline": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No Connection"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keine Verbindung"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Keine Verbindung" } },
+        "en": { "stringUnit": { "state": "translated", "value": "No Connection" } }
       }
     },
     "people.offline_detail": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The search for people starts when you’re online."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die Suche nach Personen beginnt, sobald du online bist."
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Die Suche nach Personen beginnt, sobald du online bist." } },
+        "en": { "stringUnit": { "state": "translated", "value": "The search for people starts when you’re online." } }
       }
     },
     "people.unavailable": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "People are currently unavailable."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Personen sind gerade nicht verfügbar."
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Personen sind gerade nicht verfügbar." } },
+        "en": { "stringUnit": { "state": "translated", "value": "People are currently unavailable." } }
       }
     },
     "people.failed": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Couldn’t save the change."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die Änderung konnte nicht gespeichert werden."
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Die Änderung konnte nicht gespeichert werden." } },
+        "en": { "stringUnit": { "state": "translated", "value": "Couldn’t save the change." } }
       }
     },
     "people.add_name": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Add Name"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Name hinzufügen"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Name hinzufügen" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Add Name" } }
       }
     },
     "people.name": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Name"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Name"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Name" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Name" } }
       }
     },
     "people.name_footer": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Only you can see names."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Namen siehst nur du."
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Namen siehst nur du." } },
+        "en": { "stringUnit": { "state": "translated", "value": "Only you can see names." } }
       }
     },
     "people.add": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Add"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hinzufügen"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Hinzufügen" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Add" } }
       }
     },
     "people.remove_birthday": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remove"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Entfernen"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Entfernen" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Remove" } }
       }
     },
     "people.birthday": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Birthday"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Geburtstag"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Geburtstag" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Birthday" } }
       }
     },
     "people.contacts": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose from Contacts"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aus Kontakten wählen"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Aus Kontakten wählen" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Choose from Contacts" } }
       }
     },
     "people.contact": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Contact"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Kontakt"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Kontakt" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Contact" } }
       }
     },
     "people.unlink": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unlink Contact"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Verknüpfung entfernen"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Verknüpfung entfernen" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Unlink Contact" } }
       }
     },
     "people.merge": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Merge"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Zusammenführen"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Zusammenführen" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Merge" } }
       }
     },
     "people.merge_with": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Merge With…"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Zusammenführen mit …"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Zusammenführen mit …" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Merge With…" } }
       }
     },
     "people.remove_named %@": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Not %@"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nicht %@"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Nicht %@" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Not %@" } }
       }
     },
     "people.remove": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Not This Person"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nicht diese Person"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Nicht diese Person" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Not This Person" } }
       }
     },
     "people.set_cover": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Set as Cover"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Als Titelbild"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Als Titelbild" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Set as Cover" } }
       }
     },
     "people.rename": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Rename"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Namen ändern"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Namen ändern" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Rename" } }
       }
     },
     "people.hide": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hide"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ausblenden"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Ausblenden" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Hide" } }
       }
     },
     "people.unhide": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unhide"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Einblenden"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Einblenden" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Unhide" } }
       }
     },
     "people.merged": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Merged"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Zusammengeführt"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Zusammengeführt" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Merged" } }
       }
     },
     "people.removed %@": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Removed from “%@”"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aus „%@“ entfernt"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Aus „%@“ entfernt" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Removed from “%@”" } }
       }
     },
     "people.separated": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "New person created"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Neue Person erstellt"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Neue Person erstellt" } },
+        "en": { "stringUnit": { "state": "translated", "value": "New person created" } }
       }
     },
     "people.did_hide": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hidden"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ausgeblendet"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Ausgeblendet" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Hidden" } }
       }
     },
     "people.unhidden": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Shown again"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Wieder eingeblendet"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Wieder eingeblendet" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Shown again" } }
       }
     },
     "people.hidden": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hidden People"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ausgeblendete Personen"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Ausgeblendete Personen" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Hidden People" } }
       }
     },
     "people.hidden_explanation": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hidden people don’t appear in People, search or photo info. Their photos stay in your library."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ausgeblendete Personen erscheinen nicht unter „Personen“, in der Suche oder in den Foto-Infos. Ihre Fotos bleiben in der Mediathek."
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Ausgeblendete Personen erscheinen nicht unter „Personen“, in der Suche oder in den Foto-Infos. Ihre Fotos bleiben in der Mediathek." } },
+        "en": { "stringUnit": { "state": "translated", "value": "Hidden people don’t appear in People, search or photo info. Their photos stay in your library." } }
       }
     },
     "people.unnamed": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unnamed person"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unbenannte Person"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Unbenannte Person" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Unnamed person" } }
       }
     },
     "people.choose_details": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Which details do you want to keep?"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Welche Angaben möchtest du behalten?"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Welche Angaben möchtest du behalten?" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Which details do you want to keep?" } }
       }
     },
     "people.changed": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The details have changed. Open the person again."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die Angaben haben sich geändert. Öffne die Person erneut."
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Die Angaben haben sich geändert. Öffne die Person erneut." } },
+        "en": { "stringUnit": { "state": "translated", "value": "The details have changed. Open the person again." } }
       }
     },
     "people.incompatible": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Some details can’t be combined. Both people have been kept."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die Angaben lassen sich nicht vollständig zusammenführen. Beide Personen bleiben erhalten."
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Die Angaben lassen sich nicht vollständig zusammenführen. Beide Personen bleiben erhalten." } },
+        "en": { "stringUnit": { "state": "translated", "value": "Some details can’t be combined. Both people have been kept." } }
       }
     },
     "people.cover": {
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cover"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Titelbild"
-          }
-        }
+        "de": { "stringUnit": { "state": "translated", "value": "Titelbild" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Cover" } }
       }
     },
     "people.photos %lld": {

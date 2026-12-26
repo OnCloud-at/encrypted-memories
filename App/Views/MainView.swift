@@ -347,6 +347,7 @@ struct MainView: View {
                 if newValue != .duplicates {
                     duplicatesRoute.back()
                 }
+                if newValue == .people || newValue.personID != nil { clearSearch() }
                 // Switching sidebar route while a photo/video is open: close the viewer INSTANTLY so the new tab's
                 // grid (or Map) just shows. No zoom-back-to-cell - the photo's cell usually isn't in the new
                 // route, and the expectation is simply "tab switches, photo closes."
@@ -480,9 +481,10 @@ struct MainView: View {
                 PeopleScreen(model: people, thumbnail: portrait, openSettings: showPeopleSearchSettings) {
                     selection = .person($0.id.rawValue)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.top, topBarInset)
-                .padding(.leading, leadingObstructionInset)
                 .background(.background)
+                .padding(.leading, leadingObstructionInset)
                 .ignoresSafeArea()
             }
 
@@ -1612,7 +1614,7 @@ struct MainView: View {
         let blockers = onThisDayHostState.blockersToEndForRoute
         if blockers.selection { endSelection() }
         if blockers.filterOrSearch {
-            clearUnavailableSuggestionSearch()
+            clearSearch()
             applyRefinement(.all)
         }
         if blockers.overview {
@@ -2411,7 +2413,8 @@ struct MainView: View {
         guard !actions.isEmpty else { return nil }
         let menu = NSMenu()
         for action in actions {
-            let item = NSMenuItem(title: action.title, action: #selector(PeopleMenuAction.perform), keyEquivalent: "")
+            let item = NSMenuItem(
+                title: action.title, action: #selector(PeopleMenuAction.performPeopleAction), keyEquivalent: "")
             let target = PeopleMenuAction(action)
             item.target = target
             item.representedObject = target
@@ -2553,7 +2556,7 @@ struct MainView: View {
         case .drop:
             let visualAvailable = SmartSearchDiscoveryModel.visualConceptsAvailable(model.smartSearch?.snapshot)
             if active.kind == .concept, !visualAvailable {
-                clearUnavailableSuggestionSearch()
+                clearSearch()
             } else {
                 committedSuggestion = nil
                 scheduleTextCommit(searchText)
@@ -2561,7 +2564,8 @@ struct MainView: View {
         }
     }
 
-    private func clearUnavailableSuggestionSearch() {
+    private func clearSearch() {
+        peopleTokens = []
         searchDebounce.cancel()
         clearPendingSuggestionText()
         semanticQuery?.clear()
