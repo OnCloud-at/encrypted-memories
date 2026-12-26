@@ -352,8 +352,8 @@ public enum ExactDuplicateDetailRule: Sendable, Equatable {
     /// attached files leave with them. The fresh details of every member must be the ones in `shown`, which the list
     /// showed. A stored field of a photo or a detail of an attached file leaves only when `givenUp` names it, see
     /// `ExactDuplicateKeepFacts`: one that came after the list read the copies keeps the group. Attached files, and the
-    /// tags and albums of the photos, still have to reach the kept photo, and the group merges only as a whole. Among
-    /// copies with equal shown details, one with an orientation that the kept photo lacks stays, and the others merge.
+    /// tags and albums of the photos, still have to reach the kept photo, and the group merges only as a whole. A stored
+    /// orientation is subject to the same per-file confirmation as any other field.
     case chosen(shown: [PhotoUID: ExactDuplicateFingerprint], givenUp: Set<Data>)
 
     var isChosen: Bool {
@@ -1542,13 +1542,6 @@ public struct ExactDuplicateFinder: Sendable {
         plan.relatedAtPlanning[kept] = Set(keptCompound.related.map(\.linkID))
         plan.detailRule = details
         plan.nodeFacts = facts
-        // The list of identical copies names no orientation, so the person never gave one up. Such a copy stays alone.
-        if details.isChosen, hasEqualDetails {
-            for member in active where facts[member]?.orientations.isSubset(of: keptFacts.orientations) == false {
-                plan.keptDuplicates[member] = .differentDetails
-            }
-            plan.submitted.removeAll { plan.keptDuplicates[$0] != nil }
-        }
         // The group's link states are read at the first unreadable member. A complete answer stands for the later
         // unreadable members; an answer that omits a member does not, so the next one reads again.
         var checkedLinkStates = false

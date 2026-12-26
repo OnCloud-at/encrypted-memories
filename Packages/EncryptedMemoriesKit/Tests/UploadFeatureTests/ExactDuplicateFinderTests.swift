@@ -7356,32 +7356,32 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(mergeJournal.pendingMerges(), [])
     }
 
-    /// Keep This Copy gives up the hidden field of one identical copy. Another copy has another orientation, which the
-    /// list never names: it stays, and the others merge. No device then trashes a copy of the remaining pair.
-    @MainActor
-    func testKeepThisCopyLeavesAnIdenticalCopyWithAnotherOrientation() async throws {
-        let place = StoredDetail(section: "Location", field: "Accuracy", value: Data("[5]".utf8))
+    /// The marked copy can replace a rotated copy only for the losses in the confirmation. The same
+    /// orientation on another photo or on an attached file is a new loss, even with an identical twin.
+    func testConfirmedOrientationDoesNotCoverLaterPhotoOrAttachmentDetails() async throws {
         let turned = StoredDetail(section: "Camera", field: "Orientation", value: Data("[1]".utf8))
-        let copies = (0..<3).map { _ in server.seedLink(digest: digest("a")) }
-        for (copy, details) in zip(copies, [[turned], [place], [orientation]] as [Set<StoredDetail>]) {
-            server.setFingerprint(described, of: copy)
-            server.setStoredDetails(details, of: copy)
+        for change in ["none", "photo", "attachment"] {
+            let copies = (0..<3).map { _ in server.seedLink(digest: digest(change)) }
+            for copy in copies { server.setFingerprint(described, of: copy) }
+            server.setStoredDetails([turned], of: copies[0])
+            server.setStoredDetails([orientation], of: copies[1])
+            let movie = digest("movie-\(change)")
+            _ = server.seedLink(digest: movie, main: copies[0])
+            let attachment = server.seedLink(digest: movie, main: copies[2])
+            indexServer()
+            let groups = try await finder.duplicateGroups().groups
+            let request = try await confirmedChoice(of: copies[0], in: groups)
+            XCTAssertFalse(request.details.givenUp.isEmpty)
+            if change == "photo" { server.setStoredDetails([orientation], of: copies[2]) }
+            if change == "attachment" { server.setStoredDetails([orientation], of: attachment) }
+
+            _ = try await finder.merge([request])[0].get()
+
+            XCTAssertEqual(
+                copies.map(state(of:)), change == "none" ? [.active, .trashed, .trashed] : [.active, .active, .active],
+                change)
+            XCTAssertEqual(mergeJournal.pendingMerges(), [])
         }
-        indexServer()
-        let model = ExactDuplicatesModel(finder: finder)
-        await model.load()
-        let choice = try XCTUnwrap(model.groups.first.flatMap(ExactDuplicatesModel.keepToConfirm))
-        XCTAssertEqual(choice.keep, copies[0])
-
-        await model.merge(confirming: choice)
-
-        XCTAssertEqual(copies.map(state(of:)), [.active, .trashed, .active])
-        XCTAssertEqual(model.notice, .keptDuplicates(count: 1, reason: .differentDetails))
-        XCTAssertEqual(mergeJournal.pendingMerges(), [])
-        indexServer()
-        await model.load()
-        await model.merge(confirming: try XCTUnwrap(model.groups.first.flatMap(ExactDuplicatesModel.keepToConfirm)))
-        XCTAssertEqual(model.notice, .keptDuplicates(count: 1, reason: .differentDetails))
         XCTAssertEqual(violations, [])
     }
 
