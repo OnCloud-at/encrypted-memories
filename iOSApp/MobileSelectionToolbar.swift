@@ -51,7 +51,7 @@ struct MobileSelectionToolbarItems<AlbumPicker: View>: ToolbarContent {
             }
             .disabled(actionsDisabled)
             .accessibilityLabel(String(localized: "selection.share_a11y"))
-            .mobileSelectionItemVisibility(isSelecting)
+            .mobileControlVisibility(isSelecting)
         }
         .sharedBackgroundVisibility(isSelecting ? .automatic : .hidden)
         .mobileVisibilityPriority(.high)
@@ -75,7 +75,7 @@ struct MobileSelectionToolbarItems<AlbumPicker: View>: ToolbarContent {
                     AlbumPresentationTraits.usesRegularSizing(
                         horizontal: horizontalSizeClass, vertical: verticalSizeClass))
             }
-            .mobileSelectionItemVisibility(isSelecting)
+            .mobileControlVisibility(isSelecting)
         }
         .sharedBackgroundVisibility(isSelecting ? .automatic : .hidden)
         // Album filing is the least frequent selection action; it leaves a compressed bar before Share and Trash.
@@ -88,7 +88,7 @@ struct MobileSelectionToolbarItems<AlbumPicker: View>: ToolbarContent {
             .disabled(actionsDisabled || isTrashBusy)
             .accessibilityLabel(L10n.deleteSelectionLabel(count: selection.selected.count))
             .accessibilityIdentifier("selection.delete")
-            .mobileSelectionItemVisibility(isSelecting)
+            .mobileControlVisibility(isSelecting)
         }
         .sharedBackgroundVisibility(isSelecting ? .automatic : .hidden)
         .mobileVisibilityPriority(.high)
@@ -193,9 +193,8 @@ extension ToolbarContent {
 }
 
 extension View {
-    /// Keeps a selection item mounted for native bar transitions while removing it from touch and
-    /// accessibility outside selection mode.
-    func mobileSelectionItemVisibility(_ isVisible: Bool) -> some View {
+    /// Keep a hidden control mounted for bar transitions while removing it from touch and VoiceOver.
+    func mobileControlVisibility(_ isVisible: Bool) -> some View {
         opacity(isVisible ? 1 : 0)
             .allowsHitTesting(isVisible)
             .accessibilityHidden(!isVisible)

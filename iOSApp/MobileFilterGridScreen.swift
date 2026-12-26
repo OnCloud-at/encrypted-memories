@@ -291,7 +291,7 @@ struct MobileFilterGridScreen: View {
                 }
                 .disabled(selection.selected.isEmpty || selection.isBusy || isRestoring)
                 .accessibilityLabel(String(localized: "trash.restore_a11y"))
-                .mobileSelectionItemVisibility(selection.isSelecting)
+                .mobileControlVisibility(selection.isSelecting)
             }
             .sharedBackgroundVisibility(selection.isSelecting ? .automatic : .hidden)
             .mobileVisibilityPriority(.high)

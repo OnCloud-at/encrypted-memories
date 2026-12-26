@@ -254,7 +254,7 @@ struct MobilePhotoViewer: View {
             // The filmstrip lies over the media, above the native bottom bar. In the folded layout the system puts the
             // filmstrip and the details on the other part of the display.
             .viewerArrangement(isSideBySide: $arrangementSideBySide) {
-                viewerBottomAccessory.viewerChrome(isVisible: chromeVisible)
+                viewerBottomAccessory.mobileControlVisibility(chromeVisible)
             } notice: {
                 UndoNoticeOverlay(
                     notice: Binding(get: { libraryModel.undoNotice }, set: { libraryModel.undoNotice = $0 }),
@@ -654,7 +654,7 @@ struct MobilePhotoViewer: View {
         badge
             .padding(16)
             .allowsHitTesting(false)
-            .viewerChrome(isVisible: chromeVisible)
+            .mobileControlVisibility(chromeVisible)
     }
 
     /// The Photos-style series control: the photo count with a disclosure chevron, in system Liquid Glass. It
@@ -674,7 +674,7 @@ struct MobilePhotoViewer: View {
         .controlSize(.small)
         .padding(.horizontal, 16)
         .padding(.top, 8)
-        .viewerChrome(isVisible: chromeVisible)
+        .mobileControlVisibility(chromeVisible)
         .accessibilityLabel(String(localized: "viewer.series_button \(count)"))
         .accessibilityHint(String(localized: "viewer.series_button_hint"))
         .accessibilityIdentifier("viewer.seriesButton")
@@ -2063,7 +2063,7 @@ private struct MobileVideoPage: View {
                         onPinchEnded: handlePinchEnded
                     )
                     MobileVideoPlaybackButtons(transport: transport)
-                        .viewerChrome(isVisible: chromeVisible)
+                        .mobileControlVisibility(chromeVisible)
                         // The pager hosts the page, so the animation of the viewer does not reach it.
                         .animation(MobileViewerMotionPolicy.chrome(reduceMotion: reduceMotion), value: chromeVisible)
                 } else if let poster {

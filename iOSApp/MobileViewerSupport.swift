@@ -83,13 +83,6 @@ struct MobileViewerBarFade: UIViewControllerRepresentable {
     }
 }
 
-extension View {
-    /// A control of the viewer that fades with the bars. A hidden one takes no touch and leaves VoiceOver.
-    func viewerChrome(isVisible: Bool) -> some View {
-        opacity(isVisible ? 1 : 0).allowsHitTesting(isVisible).accessibilityHidden(!isVisible)
-    }
-}
-
 /// Prefers resolved media metadata over the timeline hint.
 enum MobileViewerMediaRoute {
     static func isVideo(item: PhotoItem, resolvedKind: MediaKind?) -> Bool {
