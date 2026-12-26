@@ -193,7 +193,9 @@ public actor EditedOriginalRevert {
 
         // Before waiting for a missing copy, release an obsolete choice on a still-active edit.
         if journal.phase != .repointingDevice, try await copyIsInactive(journal) {
-            if journal.phase == .trashingEdit, try await remote.activeUIDs(among: [mainUID]).contains(mainUID) {
+            if journal.copyUID != nil, journal.phase == .trashingEdit,
+                try await remote.activeUIDs(among: [mainUID]).contains(mainUID)
+            {
                 try await checkOriginal(journal)
             }
             guard allowsNewCopy else { throw ResumeNeedsPerson() }
