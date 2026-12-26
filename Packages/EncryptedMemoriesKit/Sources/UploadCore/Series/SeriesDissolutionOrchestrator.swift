@@ -281,6 +281,16 @@ public actor SeriesDissolutionOrchestrator {
         }
     }
 
+    /// Only the final step commits the selection. Earlier copies can still be abandoned.
+    public func committedFavorites(for main: PhotoUID) async throws -> [PhotoUID]? {
+        try await admission.withAdmission { [journalStore] in
+            guard let journal = try journalStore.journal(forSeries: main), journal.phase == .trashingSeries else {
+                return nil
+            }
+            return journal.favorites.map(\.memberUID)
+        }
+    }
+
     /// Copies every favorite into a standalone photo and then moves the whole series to the trash.
     /// Returns the standalone photos and how many members stayed in the library without a reported role.
     /// Safe to call again after any failure or crash.

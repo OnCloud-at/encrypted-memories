@@ -32,6 +32,19 @@ final class SeriesFavoritesSelectionTests: XCTestCase {
         XCTAssertEqual(model.confirmation, .close, "a second tap removes the mark")
     }
 
+    func testTheFinalStepKeepsTheRecordedChoiceWhenReopened() {
+        var model = selection()
+        model.toggleFavorite(item("a").uid)
+        model.lockFavorites([item("b").uid])
+        model.toggleFavorite(item("b").uid)
+        model.toggleFavorite(item("c").uid)
+        XCTAssertEqual(model.orderedFavoriteUIDs, [item("b").uid])
+        XCTAssertTrue(model.focus(index: 3))
+        XCTAssertEqual(model.confirmation, .choose(favoriteCount: 1))
+        model.lockFavorites([item("b").uid, item("missing").uid])
+        XCTAssertEqual(model.confirmation, .close)
+    }
+
     func testPhotoOutsideTheSeriesCannotBecomeAFavorite() {
         var model = selection()
         model.toggleFavorite(PhotoUID(volumeID: "v", nodeID: "elsewhere"))

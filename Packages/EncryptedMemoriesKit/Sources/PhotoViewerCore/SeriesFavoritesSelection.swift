@@ -37,7 +37,10 @@ public struct SeriesFavoritesSelection: Equatable, Sendable {
     }
 
     public var confirmation: Confirmation {
-        canKeepOnlyFavorites && !favoriteUIDs.isEmpty ? .choose(favoriteCount: favoriteUIDs.count) : .close
+        guard canKeepOnlyFavorites, !favoriteUIDs.isEmpty,
+            !favoritesLocked || orderedFavoriteUIDs.count == favoriteUIDs.count
+        else { return .close }
+        return .choose(favoriteCount: favoriteUIDs.count)
     }
 
     public func isFavorite(_ uid: PhotoUID) -> Bool {
@@ -52,8 +55,16 @@ public struct SeriesFavoritesSelection: Equatable, Sendable {
         return true
     }
 
+    public private(set) var favoritesLocked = false
+
+    /// A retry can only finish the recorded choice. An incomplete series cannot confirm a subset.
+    public mutating func lockFavorites(_ recorded: [PhotoUID]) {
+        favoritesLocked = true
+        favoriteUIDs = Set(recorded)
+    }
+
     public mutating func toggleFavorite(_ uid: PhotoUID) {
-        guard canKeepOnlyFavorites, items.contains(where: { $0.uid == uid }) else { return }
+        guard canKeepOnlyFavorites, !favoritesLocked, items.contains(where: { $0.uid == uid }) else { return }
         if favoriteUIDs.remove(uid) == nil { favoriteUIDs.insert(uid) }
     }
 }

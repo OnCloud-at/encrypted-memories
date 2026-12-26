@@ -93,6 +93,27 @@ final class MobileSeriesFavoritesTests: XCTestCase {
         XCTAssertEqual(probe.abandonCalls, 0, "a finished operation has nothing to abandon")
     }
 
+    @MainActor func testFinalStepKeepsTheSameMarksAfterFailureAndReopening() async {
+        let probe = FlowProbe()
+        let original = probe.items[0].uid
+        let other = probe.items[1].uid
+        probe.injectedFailure = SeriesDissolutionError.trashNotConfirmed
+        let model = probe.makeModel(canKeepOnlyFavorites: true)
+        model.toggleFavorite(original)
+        await model.keepOnlyMarkedFavorites()
+        model.dismissFailure()
+        model.toggleFavorite(other)
+        XCTAssertEqual(model.selection.orderedFavoriteUIDs, [original])
+        model.cancel()
+        XCTAssertEqual(probe.abandonCalls, 0)
+        let reopened = probe.makeModel(canKeepOnlyFavorites: true)
+        await reopened.restoreCommittedFavorites()
+        reopened.toggleFavorite(other)
+        probe.injectedFailure = nil
+        await reopened.keepOnlyMarkedFavorites()
+        XCTAssertEqual(probe.keepOnlyCalls, [[original], [original]])
+    }
+
     @MainActor func testFailureAlertUsesOnlyItsTypedReason() async {
         let probe = FlowProbe()
         probe.injectedFailure = SeriesDissolutionError.copyNotConfirmed
@@ -301,6 +322,7 @@ final class MobileSeriesFavoritesTests: XCTestCase {
             mediaType: "image/jpeg")
     }
     var finished: [Bool] = []
+    var committed: [PhotoUID]?
     var keepOnlyCalls: [[PhotoUID]] = []
     var abandonCalls = 0
     var failuresBeforeSuccess = 0
@@ -312,6 +334,7 @@ final class MobileSeriesFavoritesTests: XCTestCase {
         MobileSeriesFavoritesModel(
             request: MobileSeriesSelectionRequest(seriesMainUID: items[0].uid, items: items, focusedUID: items[0].uid),
             canKeepOnlyFavorites: canKeepOnlyFavorites,
+            committedFavorites: { [self] in committed },
             keepOnlyFavorites: { [self] favoriteUIDs, onProgress in
                 keepOnlyCalls.append(favoriteUIDs)
                 onProgress(.init(step: .copyingFavorite(index: 0, count: favoriteUIDs.count), fraction: 0.4))
@@ -322,6 +345,7 @@ final class MobileSeriesFavoritesTests: XCTestCase {
                     failuresBeforeSuccess -= 1
                     throw SeriesDissolutionError.copyNotConfirmed
                 }
+                if injectedFailure as? SeriesDissolutionError == .trashNotConfirmed { committed = favoriteUIDs }
                 if let injectedFailure { throw injectedFailure }
                 // The model records each report on the main actor, so let those hops land before this call returns.
                 try? await Task.sleep(for: .milliseconds(50))

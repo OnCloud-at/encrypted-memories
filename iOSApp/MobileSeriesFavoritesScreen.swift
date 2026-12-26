@@ -36,6 +36,7 @@ final class MobileSeriesFavoritesModel: Identifiable {
     private(set) var selection: SeriesFavoritesSelection
     private(set) var operation: Operation = .idle
     var showsKeepChoice = false
+    private let committedFavorites: @MainActor () async throws -> [PhotoUID]?
     private let keepOnlyFavorites: KeepOnlyFavorites
     private let abandonKeepOnlyFavorites: @MainActor () -> Void
     /// True after a failed attempt that no later attempt finished: its journal can still be pending.
@@ -47,6 +48,7 @@ final class MobileSeriesFavoritesModel: Identifiable {
     init(
         request: MobileSeriesSelectionRequest,
         canKeepOnlyFavorites: Bool,
+        committedFavorites: @escaping @MainActor () async throws -> [PhotoUID]? = { nil },
         keepOnlyFavorites: @escaping KeepOnlyFavorites,
         abandonKeepOnlyFavorites: @escaping @MainActor () -> Void,
         onFinished: @escaping @MainActor (_ seriesDissolved: Bool) -> Void
@@ -56,6 +58,7 @@ final class MobileSeriesFavoritesModel: Identifiable {
             focusedUID: request.focusedUID,
             canKeepOnlyFavorites: canKeepOnlyFavorites
         )
+        self.committedFavorites = committedFavorites
         self.keepOnlyFavorites = keepOnlyFavorites
         self.abandonKeepOnlyFavorites = abandonKeepOnlyFavorites
         self.onFinished = onFinished
@@ -72,7 +75,7 @@ final class MobileSeriesFavoritesModel: Identifiable {
     }
 
     var canRetryFailure: Bool {
-        if case .failed(let failure) = operation { return failure.canRetry }
+        if case .failed(let failure) = operation, case .choose = selection.confirmation { return failure.canRetry }
         return false
     }
 
@@ -108,10 +111,20 @@ final class MobileSeriesFavoritesModel: Identifiable {
         }
     }
 
-    /// Every exit that keeps the series. After a failed attempt the user abandons the operation here, so its
-    /// journal must not survive: nothing may finish "Keep Only Favorites" later without the user.
+    /// Read before presentation and again after a failure, while editing is still disabled.
+    func restoreCommittedFavorites() async {
+        guard selection.canKeepOnlyFavorites else { return }
+        do {
+            if let recorded = try await committedFavorites() { selection.lockFavorites(recorded) }
+        } catch {
+            selection.lockFavorites([])
+            operation = .failed(SeriesFailurePresentation(error: SeriesDissolutionError.libraryUnavailable))
+        }
+    }
+
+    /// Abandonment only removes a journal that is still copying favorites.
     private func closeKeepingTheSeries() {
-        if hasUnfinishedAttempt {
+        if hasUnfinishedAttempt, !selection.favoritesLocked {
             hasUnfinishedAttempt = false
             abandonKeepOnlyFavorites()
         }
@@ -120,11 +133,17 @@ final class MobileSeriesFavoritesModel: Identifiable {
 
     /// Runs or resumes "Keep Only N Favorites". The journaled operation makes a repeated call safe.
     func keepOnlyMarkedFavorites() async {
-        guard !isRunning else { return }
+        guard !isRunning, case .choose = selection.confirmation else { return }
         keptMembersWithoutRole = 0
         operation = .running(nil)
         do {
-            try await keepOnlyFavorites(selection.orderedFavoriteUIDs) { [weak self] progress in
+            let favorites = selection.orderedFavoriteUIDs
+            if let recorded = try await committedFavorites() {
+                guard Set(recorded) == Set(favorites) else { throw SeriesDissolutionError.invalidSelection }
+            } else if selection.favoritesLocked {
+                throw SeriesDissolutionError.invalidSelection
+            }
+            try await keepOnlyFavorites(favorites) { [weak self] progress in
                 Task { @MainActor in
                     guard let self else { return }
                     // Each callback hops to the main actor on its own, so callbacks can arrive out of order.
@@ -148,6 +167,8 @@ final class MobileSeriesFavoritesModel: Identifiable {
             }
         } catch {
             hasUnfinishedAttempt = true
+            await restoreCommittedFavorites()
+            guard isRunning else { return }
             operation = .failed(SeriesFailurePresentation(error: error))
         }
     }
@@ -286,7 +307,7 @@ struct MobileSeriesFavoritesScreen: View {
                         // Only the focused photo and its neighbors decode a preview; the rest stay thumbnails.
                         loadsPreview: abs(index - model.selection.focusedIndex) <= 1,
                         isFavorite: model.selection.isFavorite(item.uid),
-                        showsMark: model.selection.canKeepOnlyFavorites,
+                        canToggle: model.selection.canKeepOnlyFavorites && !model.selection.favoritesLocked,
                         feed: feed,
                         imageStore: imageStore,
                         onToggle: { model.toggleFavorite(item.uid) }
@@ -368,7 +389,7 @@ private struct MobileSeriesPage: View {
     let total: Int
     let loadsPreview: Bool
     let isFavorite: Bool
-    let showsMark: Bool
+    let canToggle: Bool
     let feed: UIKitThumbnailFeed?
     let imageStore: UIKitViewerImageStore
     let onToggle: () -> Void
@@ -386,7 +407,7 @@ private struct MobileSeriesPage: View {
                     .resizable()
                     .scaledToFit()
                     .overlay(alignment: .bottomTrailing) {
-                        if showsMark { mark }
+                        if canToggle || isFavorite { mark }
                     }
             } else {
                 ProgressView().tint(.white)
@@ -408,8 +429,9 @@ private struct MobileSeriesPage: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L10n.string("a11y.photo"))
         .accessibilityValue(accessibilityValue)
-        .accessibilityHint(showsMark ? String(localized: "series.favorite_toggle_hint") : "")
-        .accessibilityAddTraits(showsMark ? (isFavorite ? [.isButton, .isSelected] : .isButton) : .isImage)
+        .accessibilityHint(canToggle ? String(localized: "series.favorite_toggle_hint") : "")
+        .accessibilityAddTraits(canToggle ? .isButton : .isImage)
+        .accessibilityAddTraits(isFavorite ? .isSelected : [])
         .accessibilityIdentifier("series.page.\(position)")
     }
 
