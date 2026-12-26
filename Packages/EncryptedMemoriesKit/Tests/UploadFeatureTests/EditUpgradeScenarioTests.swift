@@ -174,7 +174,7 @@ final class EditUpgradeScenarioTests: XCTestCase {
         harness.assertCurrentManifest()
     }
 
-    func testNewEditAfterV105TrashesOnlyTheManifestMainAndKeepsTheOriginalMain() async throws {
+    func testNewEditAfterV105KeepsBothLegacyMainsWhenTheOriginalWasStoredSeparately() async throws {
         harness = try EditScenarioHarness(v105: .edited)
         let original = try XCTUnwrap(harness.activeMains.first { $0.generation == 1 }).uid
         let earlierEdit = try XCTUnwrap(harness.activeMains.first { $0.generation == 2 }).uid
@@ -196,11 +196,11 @@ final class EditUpgradeScenarioTests: XCTestCase {
         await harness.drain()
 
         XCTAssertEqual(harness.state(of: entry), .completed)
-        XCTAssertEqual(trashed, [earlierEdit.nodeID])
-        XCTAssertEqual(harness.server.links.first { $0.uid == original }?.state, .active)
-        XCTAssertEqual(harness.server.links.first { $0.uid == earlierEdit }?.state, .trashed)
-        XCTAssertEqual(activeMains.count, 2, "The unrelated legacy original stays beside the new edit")
-        XCTAssertFalse(harness.journal.entry(for: source).retired.contains(original.nodeID))
+        XCTAssertTrue(trashed.isEmpty)
+        let current = try XCTUnwrap(harness.activeMains.first { $0.generation == 3 }).uid
+        XCTAssertEqual(activeMains, [original, earlierEdit, current])
+        XCTAssertTrue(harness.journal.entry(for: source).allSuperseded.isEmpty)
+        XCTAssertTrue(harness.journal.entry(for: source).retired.isEmpty)
         harness.assertSafety()
         harness.assertQuiescent()
     }
