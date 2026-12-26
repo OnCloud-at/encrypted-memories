@@ -161,7 +161,7 @@ struct MainView: View {
 
     @State private var trashRequest: TrashRequest?
     @State private var confirmAlbumPhotoAction = false
-    @State private var confirmEmptyTrash = false
+    @State private var emptyPrompt: RecentlyDeletedEmptying.Prompt?
     @State private var isTrashMutating = false
     @State private var isEmptyingTrash = false
     @State private var isSavingToLibrary = false
@@ -358,6 +358,7 @@ struct MainView: View {
             }
             .onChange(of: libraryRefresh.isBusy) { _, _ in evaluateVeilLift() }
             .onChange(of: selection) { oldValue, newValue in
+                emptyPrompt = nil
                 revealMediaTypes(for: newValue)
                 selectionMode = false
                 selectedUIDs.removeAll()
@@ -551,14 +552,9 @@ struct MainView: View {
         } message: {
             Text(L10n.string("albums.remove_photos_message"))
         }
-        .alert(L10n.string("trash.empty_title"), isPresented: $confirmEmptyTrash) {
-            Button(L10n.string("trash.empty_confirm"), role: .destructive) {
-                emptyTrash()
-            }
-            Button(L10n.string("action.cancel"), role: .cancel) {}
-        } message: {
-            Text(L10n.string("trash.empty_message"))
-        }
+        .emptyTrashAlert(
+            $emptyPrompt, includesProtonTrash: !timelineModel.allItems.isEmpty,
+            duplicates: facade.exactDuplicates, directory: facade.accountDataDirectory, empty: emptyTrash)
         .alert(L10n.string("albums.delete_title"), isPresented: $confirmDeleteAlbum) {
             Button(L10n.string("albums.delete_action"), role: .destructive) { deleteCurrentAlbum() }
             Button(L10n.string("action.cancel"), role: .cancel) {}
@@ -2126,8 +2122,7 @@ struct MainView: View {
                 selectedUIDs = []
                 selectionMode = false
             } catch {
-                trashActionFailureMessage = L10n.string(
-                    dynamicKey: RecentlyDeletedEmptying.failureMessageKey(for: error))
+                emptyPrompt = .failure(error)
             }
         }
     }
@@ -2834,11 +2829,11 @@ struct MainView: View {
             ToolbarItemGroup(placement: .secondaryAction) {
                 downloadActionItem
                 Button {
-                    confirmEmptyTrash = true
+                    emptyPrompt = .checking
                 } label: {
                     Label(L10n.string("trash.empty_button"), systemImage: "trash.slash").labelStyle(.iconOnly)
                 }
-                .disabled(timelineModel.gridItems.isEmpty || isEmptyingTrash || isTrashMutating)
+                .disabled(timelineModel.gridItems.isEmpty || isEmptyingTrash || isTrashMutating || emptyPrompt != nil)
                 .help(L10n.string("trash.empty_button"))
                 .accessibilityLabel(L10n.string("trash.empty_button"))
             }

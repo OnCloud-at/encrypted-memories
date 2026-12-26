@@ -5596,6 +5596,9 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let duplicate = server.seedLink(digest: digest("a"))
         indexServer()
         let trash = CountingTrash()
+        let first = await RecentlyDeletedEmptying.Prompt.prepare(
+            includesProtonTrash: true, checkingMergesWith: finder, accountDataDirectory: directory)
+        XCTAssertEqual(first, .confirm)
         try await RecentlyDeletedEmptying.empty(trash, checkingMergesWith: finder, accountDataDirectory: directory)
         try await RecentlyDeletedEmptying.empty(trash, checkingMergesWith: nil, accountDataDirectory: directory)
         XCTAssertEqual(trash.emptied, 2, "without an open merge, and without Duplicates, the trash is emptied")
@@ -5605,6 +5608,10 @@ final class ExactDuplicateFinderTests: XCTestCase {
         server.configureOptionalReads(visibilityFails: true)
         var finder = finder
         finder.keptReadRetryDelay = .zero
+        let blocked = await RecentlyDeletedEmptying.Prompt.prepare(
+            includesProtonTrash: true, checkingMergesWith: finder, accountDataDirectory: directory)
+        XCTAssertEqual(blocked, .failed(.mergeWaits))
+        XCTAssertEqual(mergeJournal.pendingMerges(), [intent])
         do {
             try await RecentlyDeletedEmptying.empty(trash, checkingMergesWith: finder, accountDataDirectory: directory)
             XCTFail("an open merge that cannot be checked keeps the trash")

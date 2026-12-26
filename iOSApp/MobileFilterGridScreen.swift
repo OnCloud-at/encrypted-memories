@@ -11,6 +11,7 @@ import TimelineCore
 import TimelineUIKitFeature
 import UIKit
 import UploadCore
+import UploadFeature
 
 /// Presents the shared timeline grid for a `PhotoFilter` route. The route supplies the title and data source.
 struct MobileFilterGridScreen: View {
@@ -32,7 +33,7 @@ struct MobileFilterGridScreen: View {
     @State private var smartCollections = SmartCollectionModel()
     @State private var selection = MobileGridSelectionController()
     @State private var contextMenu = MobileGridContextMenuController()
-    @State private var confirmEmptyTrash = false
+    @State private var emptyPrompt: RecentlyDeletedEmptying.Prompt?
     @State private var confirmDeleteAlbum = false
     @State private var isDeletingAlbum = false
     @State private var isRestoring = false
@@ -97,6 +98,7 @@ struct MobileFilterGridScreen: View {
                 Task { await load() }
             }
             .onDisappear {
+                emptyPrompt = nil
                 snapshotReconciler.invalidatePendingWork()
                 showAlbumPicker = false
                 showAlbumPhotoActions = false
@@ -206,14 +208,10 @@ struct MobileFilterGridScreen: View {
                 },
                 grid: addPhotosGrid
             )
-            .alert(L10n.string("trash.empty_title"), isPresented: $confirmEmptyTrash) {
-                Button(L10n.string("trash.empty_confirm"), role: .destructive) {
-                    Task { await emptyTrash() }
-                }
-                Button(L10n.string("action.cancel"), role: .cancel) {}
-            } message: {
-                Text(L10n.string("trash.empty_message"))
-            }
+            .emptyTrashAlert(
+                $emptyPrompt, includesProtonTrash: !snapshot.isEmpty,
+                duplicates: model.duplicateFinder, directory: model.facade?.accountDataDirectory
+            ) { Task { await emptyTrash() } }
             .alert(L10n.string("albums.delete_title"), isPresented: $confirmDeleteAlbum) {
                 Button(L10n.string("albums.delete_action"), role: .destructive) {
                     Task { await deleteAlbum() }
@@ -337,7 +335,7 @@ struct MobileFilterGridScreen: View {
             }
         } else if case .album = filter {
             albumActionsMenu
-        } else if filter == .trash, isEmptyingTrash {
+        } else if filter == .trash, isEmptyingTrash || emptyPrompt == .checking {
             ProgressSpinner()
         } else if filter == .trash {
             Menu {
@@ -351,7 +349,7 @@ struct MobileFilterGridScreen: View {
                 Divider()
 
                 Button(role: .destructive) {
-                    confirmEmptyTrash = true
+                    emptyPrompt = .checking
                 } label: {
                     Label(L10n.string("trash.empty_button"), systemImage: "trash.slash")
                 }
@@ -572,8 +570,7 @@ struct MobileFilterGridScreen: View {
             snapshotReconciler.reset()
             phase = .loaded
         } catch {
-            actionErrorTitle = L10n.string("trash.empty_failed_title")
-            actionError = L10n.string(dynamicKey: RecentlyDeletedEmptying.failureMessageKey(for: error))
+            emptyPrompt = .failure(error)
         }
     }
 }

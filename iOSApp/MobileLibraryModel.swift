@@ -387,7 +387,7 @@ final class MobileLibraryModel {
     }
 
     /// The merger of the Duplicates screen, which Empty Recently Deleted asks before it deletes anything.
-    @ObservationIgnored private var duplicateFinder: (any ExactDuplicateMerging)?
+    @ObservationIgnored private(set) var duplicateFinder: (any ExactDuplicateMerging)?
     /// Shared create/list/add state machine used by every native album presentation in this session.
     private(set) var albumActions: AlbumActionCoordinator?
     /// Account-scoped Photos-library backup controller shared with macOS.

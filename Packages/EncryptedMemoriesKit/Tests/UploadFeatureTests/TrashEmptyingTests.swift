@@ -132,6 +132,12 @@ import UploadCore
         try Data("not a merge journal".utf8).write(
             to: directory.appendingPathComponent(ExactDuplicateMergeJournalFileStore.fileName))
 
+        let local = await RecentlyDeletedEmptying.Prompt.prepare(
+            includesProtonTrash: false, checkingMergesWith: nil, accountDataDirectory: directory)
+        #expect(local == .confirm)
+        let remote = await RecentlyDeletedEmptying.Prompt.prepare(
+            includesProtonTrash: true, checkingMergesWith: nil, accountDataDirectory: directory)
+        #expect(remote == .failed(.journalUnreadable))
         await #expect(throws: RecentlyDeletedEmptying.PendingMergeCheck.self) {
             try await TrashEmptying.empty(
                 fixture.trash, pendingUIDs: [], removePending: nil, includesProtonTrash: true,

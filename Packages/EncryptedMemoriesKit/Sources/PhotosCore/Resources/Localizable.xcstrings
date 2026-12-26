@@ -6176,8 +6176,8 @@
     "trash.empty_blocked_merge_message": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Recently Deleted cannot be emptied while a duplicate merge is being checked." } },
-        "de": { "stringUnit": { "state": "translated", "value": "„Zuletzt gelöscht“ kann während der Prüfung einer Duplikatzusammenführung nicht geleert werden." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Merged duplicates are still being checked. You can empty afterwards." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Zusammengeführte Duplikate werden noch geprüft. Danach kannst du leeren." } }
       }
     },
     "trash.empty_blocked_journal_message": {
