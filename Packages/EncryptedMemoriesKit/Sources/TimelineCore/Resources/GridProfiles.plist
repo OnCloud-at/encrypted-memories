@@ -369,7 +369,7 @@
 					<key>nominalColumns</key>
 					<integer>2</integer>
 					<key>gap</key>
-					<real>0</real>
+					<real>3</real>
 					<key>monthLabels</key>
 					<false/>
 					<key>supportedContentModes</key>
