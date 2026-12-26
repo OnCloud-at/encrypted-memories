@@ -352,7 +352,7 @@ public actor DeviceRootEnrollmentCoordinator {
             }
 
             let inventory: DeviceRootCandidateInventory
-            if selected?.location == .myFiles || preferredLocation == .myFiles {
+            if selected?.location == .myFiles || pending?.location == .myFiles || preferredLocation == .myFiles {
                 inventory = try await backend.inventoryForExplicitFallback()
             } else {
                 inventory = try await backend.inventory()

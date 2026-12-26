@@ -586,6 +586,15 @@ struct DeviceRootEnrollmentTests {
 
         await catalog.setNewerSign(false)
         #expect(await coordinator.recoverPreparedEnrollment() == .enrollmentRequired)
+        #expect(try await journal.beginCreateIfAbsent(location: .myFiles, incarnation: "fallback"))
+        let fallback = try await journal.pendingCreate()
+        await offline.setNewerSign(true)
+        #expect(await restarted.recoverPreparedEnrollment() == .readOnly)
+        #expect(try await journal.pendingCreate() == fallback)
+        await offline.setNewerSign(false)
+        #expect(await restarted.recoverPreparedEnrollment() == .enrollmentRequired)
+        try #require(try await journal.pendingCreate() == nil)
+
         await catalog.setLostClaimResponse(DeviceRootOperationError.unknownOutcome)
         #expect(await coordinator.enroll() == .ambiguous)
         #expect(try await journal.selectedRoot() == nil)
