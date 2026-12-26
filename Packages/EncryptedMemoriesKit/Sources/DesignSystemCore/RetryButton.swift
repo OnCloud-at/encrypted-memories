@@ -68,7 +68,7 @@ public extension View {
     @ViewBuilder func remoteFailure(
         _ style: RetryButton.Style, retryable: Bool = true, needsNetwork: Bool = true
     ) -> some View {
-        let online = NetworkMonitor.shared.isOnline
+        let online = NetworkMonitor.shared.canAttemptRequest
         if !RetryButton.waitsForConnection(retryable: retryable, needsNetwork: needsNetwork, online: online) {
             self
         } else if style == .prominent {

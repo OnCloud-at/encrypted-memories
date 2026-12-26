@@ -234,7 +234,7 @@ struct MobileSeriesFavoritesScreen: View {
                 set: { if !$0 { model.dismissFailure() } }
             )
         ) {
-            if model.canRetryFailure && NetworkMonitor.shared.isOnline {
+            if model.canRetryFailure && NetworkMonitor.shared.canAttemptRequest {
                 Button(RetryButton.title) { Task { await model.keepOnlyMarkedFavorites() } }
                 Button(L10n.string("action.cancel"), role: .cancel) {}
             } else {
@@ -242,7 +242,7 @@ struct MobileSeriesFavoritesScreen: View {
             }
         } message: {
             Text(
-                model.canRetryFailure && !NetworkMonitor.shared.isOnline
+                model.canRetryFailure && !NetworkMonitor.shared.canAttemptRequest
                     ? L10n.string("offline.content_title") : model.failureAlertMessage)
         }
     }

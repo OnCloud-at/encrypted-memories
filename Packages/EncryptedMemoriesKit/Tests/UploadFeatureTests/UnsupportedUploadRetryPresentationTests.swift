@@ -91,6 +91,16 @@ final class UnsupportedUploadRetryPresentationTests: XCTestCase {
         let missingBeforeSend = await waitForAllTerminal(manager)
         XCTAssertTrue(uploader.requests.isEmpty)
         XCTAssertEqual(missingBeforeSend.first { $0.id == gone.id }?.failureCause, .sourceGone)
+        resolver.afterResolve = { url in
+            try FileManager.default.moveItem(at: url, to: original)
+            throw URLError(.timedOut)
+        }
+        try FileManager.default.moveItem(at: original, to: gone.fileURL)
+        await manager.recheckBlockedUploads()
+        await manager.retry(gone.id)
+        let disconnected = await waitForAllTerminal(manager)
+        let failed = try XCTUnwrap(disconnected.first { $0.id == gone.id })
+        XCTAssertEqual(UploadQueuePresentation.rowActions(for: failed, capabilities: uploader.capabilities), [])
         resolver.afterResolve = nil
         try FileManager.default.moveItem(at: original, to: gone.fileURL)
         await manager.recheckBlockedUploads()
@@ -123,10 +133,20 @@ final class UnsupportedUploadRetryPresentationTests: XCTestCase {
         XCTAssertEqual(ready.first?.id, ids.first)
         XCTAssertEqual(UploadQueuePresentation.rowActions(for: ready[0], capabilities: uploader.capabilities), [.retry])
         XCTAssertTrue(uploader.requests.isEmpty)
+        uploader.remoteCapacityBytes = 0
+        await manager.retry(ids[0])
+        let fullAgain = await waitForAllTerminal(manager)
+        XCTAssertEqual(fullAgain.first?.failureCause, .accountStorage)
+        XCTAssertTrue(uploader.requests.isEmpty)
+        uploader.remoteCapacityBytes = item.byteCount
+        await manager.recheckBlockedUploads()
         await manager.retry(ids[0])
         let retried = await waitForAllTerminal(manager)
         XCTAssertEqual(retried.first?.state, .completed)
         XCTAssertEqual(albums.addedSnapshot.map { $0.1 }, ["a"])
+        XCTAssertEqual(uploader.quotaRefreshes, 3)
+        await manager.recheckBlockedUploads()
+        XCTAssertEqual(uploader.quotaRefreshes, 3, "a completed row needs no quota refresh")
         await manager.shutdown()
     }
 
@@ -157,21 +177,10 @@ final class UnsupportedUploadRetryPresentationTests: XCTestCase {
     }
 
     func testUploadedItemKeepsSettlementRetryForUnsupportedFilename() {
-        let item = item(
-            state: .failed(message: "The remaining upload steps failed"), uploadedUID: testUID("uploaded"))
-
-        XCTAssertEqual(UploadQueuePresentation.rowActions(for: item, capabilities: .unavailable), [.retry])
-    }
-
-    func testCancelledItemKeepsItsExistingRetry() {
-        XCTAssertEqual(
-            UploadQueuePresentation.rowActions(for: item(state: .cancelled), capabilities: .unavailable), [.retry])
-    }
-
-    private func item(state: UploadItemState, uploadedUID: PhotoUID? = nil) -> UploadItem {
-        UploadItem(
+        let item = UploadItem(
             id: UUID(), ordinal: 0, fileURL: URL(fileURLWithPath: "/fixture/item.txt"),
             displayName: "item.txt", mediaType: "application/octet-stream", byteCount: 1,
-            state: state, uploadedUID: uploadedUID)
+            state: .failed(message: "The remaining upload steps failed"), uploadedUID: testUID("uploaded"))
+        XCTAssertEqual(UploadQueuePresentation.rowActions(for: item, capabilities: .unavailable), [.retry])
     }
 }

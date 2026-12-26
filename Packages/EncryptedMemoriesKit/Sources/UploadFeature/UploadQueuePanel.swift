@@ -162,7 +162,8 @@ public struct UploadQueuePanel: View {
         HStack(spacing: 6) {
             ForEach(
                 UploadQueuePresentation.rowActions(
-                    for: item, capabilities: coordinator.uploadCapabilities, isOnline: NetworkMonitor.shared.isOnline),
+                    for: item, capabilities: coordinator.uploadCapabilities,
+                    isOnline: NetworkMonitor.shared.canAttemptRequest),
                 id: \.self
             ) { action in
                 Button {

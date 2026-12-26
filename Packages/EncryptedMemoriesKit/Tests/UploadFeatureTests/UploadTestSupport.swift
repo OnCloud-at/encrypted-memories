@@ -170,7 +170,12 @@ final class MockUploader: PhotoUploading, @unchecked Sendable {
         set { lock.withLock { _remoteCapacityBytes = newValue } }
     }
 
-    func remainingDriveBytes(refresh: Bool) async -> Int64? { remoteCapacityBytes }
+    private var refreshes = 0
+    var quotaRefreshes: Int { lock.withLock { refreshes } }
+    func remainingDriveBytes(refresh: Bool) async -> Int64? {
+        if refresh { lock.withLock { refreshes += 1 } }
+        return remoteCapacityBytes
+    }
 
     func ensureRemoteCapacity(forBytes bytes: Int64, filename: String) async throws {
         guard let capacity = remoteCapacityBytes, bytes > capacity else { return }

@@ -20,12 +20,18 @@ import Testing
         }
         var path = LibraryNetworkState(isReachable: false, isExpensive: true)
         #expect(!NetworkMonitor.isOnline(path))
-        let online = NetworkMonitor.isOnline(path)
+        let online = !path.isOffline
         #expect(RetryButton.waitsForConnection(retryable: true, needsNetwork: true, online: online))
         #expect(!RetryButton.waitsForConnection(retryable: true, needsNetwork: false, online: online))
         #expect(!RetryButton.waitsForConnection(retryable: false, needsNetwork: true, online: online))
+        let disconnected = path
         path.requiresConnection = true
-        #expect(NetworkMonitor.isOnline(path))
+        #expect(!RetryButton.waitsForConnection(retryable: true, needsNetwork: true, online: !path.isOffline))
+        let reachable = LibraryNetworkState()
+        for start in [disconnected, reachable] {
+            let sequence = [start, path, reachable].map(NetworkMonitor.isOnline)
+            #expect(sequence == [start.isReachable, false, true])
+        }
         #expect(NetworkMonitor.isOnline(.undetermined))
     }
 }
