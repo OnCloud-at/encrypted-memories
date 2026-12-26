@@ -2635,7 +2635,7 @@ struct MainView: View {
                 if viewerMutationAction == .saveToLibrary {
                     saveToLibraryButton(uids: [viewerModel.current.uid])
                 } else {
-                    let favorite = favorites.contains(viewerModel.libraryItem.uid)
+                    let favorite = displayedFavorites.contains(viewerModel.libraryItem.uid)
                     let title: LocalizedStringKey = favorite ? "toolbar.remove_favorite" : "toolbar.favorite"
                     Button {
                         mutateFavorites([viewerModel.libraryItem.uid])
@@ -2648,13 +2648,13 @@ struct MainView: View {
                 }
 
                 if viewerMutationAction == .moveToTrash {
-                    // The grid's album button for the open photo. The grid toolbar is hidden while the viewer is
-                    // open, so both share one popover state.
+                    let uid = viewerModel.libraryItem.uid
                     AlbumAddButton(
                         coordinator: albumActions,
-                        photoUIDs: [viewerModel.libraryItem.uid],
+                        photoUIDs: [uid],
                         isPresented: $showAlbumDestination,
-                        onAlbumsChanged: { Task { await loadAlbums() } }
+                        onAlbumsChanged: { Task { await loadAlbums() } },
+                        onCompleted: { _ in viewerModel.loadAlbumMemberships(for: uid) }
                     )
                     .labelStyle(.iconOnly)
                     // A photo that is moving to the Trash cannot join an album.
@@ -2677,7 +2677,7 @@ struct MainView: View {
                     switch viewerMutationAction {
                     case .restore:
                         Button {
-                            restorePhotos([viewerModel.libraryItem], closeViewer: true)
+                            viewerModel.requestTrashChange(restorePhotos)
                         } label: {
                             Label("toolbar.restore_from_trash", systemImage: "arrow.uturn.backward")
                         }
@@ -2692,7 +2692,7 @@ struct MainView: View {
                         .disabled(isSavingToLibrary)
                     case .moveToTrash:
                         Button(role: .destructive) {
-                            requestTrash([viewerModel.libraryItem], closeViewer: true)
+                            viewerModel.requestTrashChange(requestTrash)
                         } label: {
                             Label("toolbar.move_to_trash", systemImage: "trash")
                         }

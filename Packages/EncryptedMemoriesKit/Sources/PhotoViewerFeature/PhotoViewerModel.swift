@@ -219,7 +219,6 @@ public final class PhotoViewerModel {
         showInfo.toggle()
         if showInfo {
             loadMetadata()
-            loadAlbumMemberships()
         } else {
             // A silent repeat that waits for a closed Info has no reader.
             metadataTask?.cancel()
@@ -231,7 +230,6 @@ public final class PhotoViewerModel {
         titleMetadataCoordinator.invalidate(current.uid)
         resolvePlaceName(for: current)
         loadMetadata()
-        loadAlbumMemberships()
     }
 
     public func refreshPlaceNames() {
@@ -240,34 +238,26 @@ public final class PhotoViewerModel {
         resolvePlaceName(for: current)
     }
 
-    private func loadAlbumMemberships() {
+    public func loadAlbumMemberships(for uid: PhotoUID) {
+        guard showInfo, libraryItem.uid == uid else { return }
         albumMembershipTask?.cancel()
         albumTitles = []
         albumMembershipsLoadFailed = false
-        guard let albumMembershipProvider else {
-            isLoadingAlbumMemberships = false
-            return
-        }
-        let uid = libraryItem.uid
-        isLoadingAlbumMemberships = true
+        isLoadingAlbumMemberships = albumMembershipProvider != nil
+        guard let albumMembershipProvider else { return }
         albumMembershipTask = Task { [weak self, albumMembershipProvider] in
-            do {
-                let titles = try await albumMembershipProvider.albumMembershipTitles(for: uid)
-                guard !Task.isCancelled, let self, self.libraryItem.uid == uid else { return }
-                self.albumTitles = titles
-                self.isLoadingAlbumMemberships = false
-            } catch {
-                guard !Task.isCancelled, let self, self.libraryItem.uid == uid else { return }
-                self.isLoadingAlbumMemberships = false
-                self.albumMembershipsLoadFailed = true
-            }
+            let titles = try? await albumMembershipProvider.albumMembershipTitles(for: uid)
+            guard !Task.isCancelled, let self, self.libraryItem.uid == uid else { return }
+            self.albumTitles = titles ?? []
+            self.albumMembershipsLoadFailed = titles == nil
+            self.isLoadingAlbumMemberships = false
         }
     }
 
     /// Loads metadata for the current item (only while the panel is open). Cancels on navigation.
     private func loadMetadata() {
         metadataTask?.cancel()
-        albumMembershipTask?.cancel()
+        loadAlbumMemberships(for: libraryItem.uid)
         let item = current
         // A cached failure is final only after the Info repeated the read; until then the Info reads once more.
         if let resolution = titleMetadataCoordinator.state(for: item.uid).resolution,
@@ -309,6 +299,9 @@ public final class PhotoViewerModel {
     }
     public var libraryItem: PhotoItem {
         ViewerMutationPolicy.libraryItem(page: baseCurrent, filmstrip: burstSelection)
+    }
+    public func requestTrashChange(_ send: ([PhotoItem], _ closeViewer: Bool) -> Void) {
+        send([libraryItem], true)
     }
     /// The page is an edited photo whose original this viewer found.
     public var canShowOriginal: Bool { editedOriginal.canShowOriginal(of: baseCurrent.uid) }
@@ -622,10 +615,7 @@ public final class PhotoViewerModel {
         originalLoadFailed = false
         loadedSharpPixelSize = 0
         requestedSharpPixelSize = 0
-        if showInfo {
-            loadMetadata()
-            loadAlbumMemberships()
-        }  // keep the open panel in sync when navigating
+        if showInfo { loadMetadata() }  // keep the open panel in sync when navigating
         resolvePlaceName(for: item)  // top-bar POI headline (debounced; skips photos flicked past)
         guard sessionIsCurrent() else {
             image = nil
