@@ -615,7 +615,7 @@ struct MobileTimelineScreen: View {
                     && !onThisDayCover.isCovered && !showsOnThisDayArea && !sceneContext.settingsPresented
                     && !showEmptyLibraryBackupSettings,
                 uploads: model.facade?.uploadCoordinator.stats, backup: { emptyLibraryBackupAction },
-                smartSearch: model.smartSearch?.snapshot.introductionEnabledState,
+                smartSearch: { model.smartSearch?.snapshot.introductionEnabledState },
                 openSearch: {
                     sceneContext.settingsPath = [.smartSearch]
                     sceneContext.settingsPresented = true

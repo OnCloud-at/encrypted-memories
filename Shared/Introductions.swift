@@ -41,6 +41,13 @@ enum IntroductionLaunch {
         #endif
     }()
 
+    static func update(session: AppRouteSessionState) {
+        if session == .usable { history?.signedIn(at: .now) }
+        AppRoutes.inbox.update(session: session)
+    }
+
+    static var canPresent: Bool { admitted && AppRoutes.inbox.arrivals == 0 }
+
     static var admitted: Bool {
         #if os(iOS)
             MobileAppProtection.gate.admits(.app)
@@ -71,7 +78,7 @@ struct LibraryIntroductions: ViewModifier {
     let ready: Bool
     let uploads: UploadQueueStats?
     let backup: () -> LibraryEmptyBackupAction?
-    let smartSearch: Bool?
+    let smartSearch: () -> Bool?
     let openSearch: () -> Void
     @Environment(\.scenePhase) private var phase
     @State private var place = PhotoLibraryContinuedBackupPrompt.Asker(marker: .stored())
@@ -115,7 +122,7 @@ struct LibraryIntroductions: ViewModifier {
                 isPresented: $presentsRelease,
                 onDismiss: {
                     place.questionClosed()
-                    if requestedSearch, IntroductionLaunch.admitted, AppRoutes.inbox.arrivals == 0 {
+                    if requestedSearch, IntroductionLaunch.canPresent {
                         requestedSearch = false
                         openSearch()
                     }
@@ -125,9 +132,7 @@ struct LibraryIntroductions: ViewModifier {
                     .onAppear { IntroductionLaunch.history?.releaseAppeared(at: .now) }
             }
             .task(id: candidate) { await present(candidate) }
-            .onChange(of: IntroductionLaunch.admitted && AppRoutes.inbox.arrivals == 0) { _, allowed in
-                if !allowed { presentsRelease = false }
-            }
+            .onChange(of: IntroductionLaunch.canPresent) { _, allowed in if !allowed { presentsRelease = false } }
             .onDisappear { place.questionClosed() }
     }
 
@@ -150,7 +155,7 @@ struct LibraryIntroductions: ViewModifier {
                     return
                 }
                 if candidate == .release {
-                    pictures = ReleasePage.pictures(smartSearch: smartSearch)
+                    pictures = ReleasePage.pictures(smartSearch: smartSearch())
                     if pictures.isEmpty {
                         IntroductionLaunch.history?.releaseAppeared(at: .now)
                         place.questionClosed()
