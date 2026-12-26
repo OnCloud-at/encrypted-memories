@@ -302,18 +302,14 @@ public enum ExactDuplicateSkipReason: String, Sendable, Equatable {
 public struct ExactDuplicateMergeRequest: Sendable {
     public let group: ExactDuplicateGroup
     public let kept: PhotoUID
-    /// The person chose `kept` among copies with equal metadata. Otherwise the app marked it, and the merge keeps it only
-    /// while the same rule still marks it by the server facts of now.
-    public let isKeptChosen: Bool
     /// Which metadata of a duplicate let the merge move it to the trash. Under `.keptCarriesEvery` the group merges
     /// only as a whole: when one copy cannot move, no copy moves.
     public let details: ExactDuplicateDetailRule
 
     /// A merge of copies with equal metadata.
-    public init(group: ExactDuplicateGroup, kept: PhotoUID, isKeptChosen: Bool = false) {
+    public init(group: ExactDuplicateGroup, kept: PhotoUID) {
         self.group = group
         self.kept = kept
-        self.isKeptChosen = isKeptChosen
         details = .equal
     }
 
@@ -321,7 +317,6 @@ public struct ExactDuplicateMergeRequest: Sendable {
     public init(group: ExactDuplicateGroup, suggestedKept kept: PhotoUID) {
         self.group = group
         self.kept = kept
-        isKeptChosen = false
         details = .keptCarriesEvery
     }
 
@@ -333,7 +328,6 @@ public struct ExactDuplicateMergeRequest: Sendable {
     ) {
         self.group = group
         self.kept = kept
-        isKeptChosen = false
         details = .chosen(shown: shown, givenUp: givenUp)
     }
 }
@@ -625,11 +619,6 @@ public struct ExactDuplicateFinder: Sendable {
         return Dictionary(
             groups.map { ($0.id, Self.keepOrder($0.members, facts: facts)) },
             uniquingKeysWith: { first, _ in first })
-    }
-
-    /// The capture dates of `members` that the device already knows, without a request. Unknown photos are left out.
-    public func captureDates(of members: [PhotoUID]) async -> [PhotoUID: Date] {
-        await remote.captureDates(of: members)
     }
 
     /// Ranks the members of each group, page by page, and hands each page to `ranked`. One favorites listing
@@ -1133,11 +1122,9 @@ public struct ExactDuplicateFinder: Sendable {
     /// the trash, the merge restores the duplicates, so one copy always stays. A merge records its trash in
     /// `mergeJournal` first: after a failed trash, a failed read, or the end of the process, the next scan or merge
     /// reads `kept` again.
-    /// With `isKeptChosen` false, `kept` is a preselection: the merge keeps it only while the rule marks it.
-    public func merge(
-        _ group: ExactDuplicateGroup, keeping kept: PhotoUID, isKeptChosen: Bool = true
-    ) async throws -> ExactDuplicateMergeOutcome {
-        try await merge([ExactDuplicateMergeRequest(group: group, kept: kept, isKeptChosen: isKeptChosen)])[0].get()
+    /// The merge keeps the marked copy only while the fresh ranking still selects it.
+    public func merge(_ group: ExactDuplicateGroup, keeping kept: PhotoUID) async throws -> ExactDuplicateMergeOutcome {
+        try await merge([ExactDuplicateMergeRequest(group: group, kept: kept)])[0].get()
     }
 
     /// Merges each group like `merge(_:keeping:)`, with one favorites listing, one album listing,
@@ -1224,7 +1211,7 @@ public struct ExactDuplicateFinder: Sendable {
         var pendingLinks: [String: Set<String>] = [:]
         for intent in pending { pendingLinks[intent.volumeID, default: []].formUnion(intent.links) }
         var favorites: Set<PhotoUID> = []
-        let preselected = requests.filter { !$0.isKeptChosen }.flatMap(\.group.members)
+        let preselected = requests.flatMap(\.group.members)
         if !preselected.isEmpty, !Task.isCancelled {
             do {
                 favorites = try await run.favorites(among: preselected, remote: remote)
@@ -1246,7 +1233,7 @@ public struct ExactDuplicateFinder: Sendable {
             do {
                 switch try await plan(
                     request.group, keeping: request.kept, details: request.details,
-                    rankingFavorites: request.isKeptChosen ? nil : favorites)
+                    rankingFavorites: favorites)
                 {
                 case .skipped(let reason):
                     results[index] = .success(.skipped(reason))
