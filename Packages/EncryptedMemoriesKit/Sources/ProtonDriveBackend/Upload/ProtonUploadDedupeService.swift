@@ -914,10 +914,10 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             await progress(.init(phase: .indexing, completed: end, total: ids.count))
         }
         await progress(.init(phase: .applyingChanges, completed: ids.count, total: ids.count))
-        let externalIdentities = store.stagedRemoteExternalIdentities(
-            hashKeyEpoch: material.epoch,
-            buildID: build.buildID
-        )
+        guard
+            let externalIdentities = store.stagedRemoteExternalIdentities(
+                hashKeyEpoch: material.epoch, buildID: build.buildID)
+        else { throw UploadError.internalFailure(.duplicateIndexNotSaved) }
         // The first pass establishes the deterministic checkpoint source. The proof pass needs the relationships
         // of the library after the metadata is staged. When no event followed the event of the first pass, the
         // library is taken as unchanged (an assumption: the event feed does not lag the listing) and the groups of the

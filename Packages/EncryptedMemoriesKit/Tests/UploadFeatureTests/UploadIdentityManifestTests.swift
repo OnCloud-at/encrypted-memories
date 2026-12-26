@@ -757,14 +757,10 @@ final class UploadIdentityManifestTests: XCTestCase {
                 unresolvedIssues: [
                     remoteIssue("link-2", generation: "event-1", observedAt: Date(timeIntervalSince1970: 4))
                 ],
-                externalIdentities: [],
-                hashKeyEpoch: epoch,
-                buildID: resumed.buildID,
-                nextCursor: 2,
-                updatedAt: Date(timeIntervalSince1970: 4)
-            ))
+                externalIdentities: [], hashKeyEpoch: epoch, buildID: resumed.buildID,
+                nextCursor: 2, updatedAt: Date(timeIntervalSince1970: 4)))
         XCTAssertEqual(
-            reopened.stagedRemoteExternalIdentities(hashKeyEpoch: epoch, buildID: resumed.buildID)["link-1"],
+            reopened.stagedRemoteExternalIdentities(hashKeyEpoch: epoch, buildID: resumed.buildID)?["link-1"],
             identity
         )
         XCTAssertTrue(
@@ -900,11 +896,9 @@ final class UploadIdentityManifestTests: XCTestCase {
         )
         XCTAssertEqual(restarted?.eventID, "event-2")
         XCTAssertEqual(restarted?.cursor, 0)
-        XCTAssertTrue(
-            store.stagedRemoteExternalIdentities(
-                hashKeyEpoch: epoch,
-                buildID: try XCTUnwrap(restarted).buildID
-            ).isEmpty)
+        XCTAssertNil(store.stagedRemoteExternalIdentities(hashKeyEpoch: epoch, buildID: first.buildID))
+        XCTAssertEqual(
+            store.stagedRemoteExternalIdentities(hashKeyEpoch: epoch, buildID: try XCTUnwrap(restarted).buildID), [:])
     }
 
     func testChangedRemoteBuildSourceAtSameEventAndCountRestartsSafely() throws {
@@ -1527,14 +1521,9 @@ final class UploadIdentityManifestTests: XCTestCase {
         var store = try XCTUnwrap(UploadIdentityManifestStore(url: url))
         let first = Date(timeIntervalSince1970: 1_700_000_000)
         let later = Date(timeIntervalSince1970: 1_700_000_500)
-        let initial = UploadRemoteContentIndexIssue(
-            remoteLinkID: "remote-link",
-            reason: .missingEncryptedAttributes,
-            firstObservedAt: first,
-            lastObservedAt: first,
-            lastRepairAttemptAt: first,
-            indexGeneration: "event-1"
-        )
+        var initial = remoteIssue("remote-link", generation: "event-1", observedAt: first)
+        initial.reason = .missingEncryptedAttributes
+        initial.lastRepairAttemptAt = first
         let previous = UploadRemoteContentIndexCheckpoint(eventID: "event-1", refreshedAt: first)
         let next = UploadRemoteContentIndexCheckpoint(eventID: "event-2", refreshedAt: later)
         let identity = UploadBackupExternalIdentity(identifier: "asset", revision: .init(rawValue: 1))
@@ -1547,36 +1536,28 @@ final class UploadIdentityManifestTests: XCTestCase {
                     remoteAssetRecords: epoch == "epoch-1" ? [priorProof] : [],
                     unresolvedIssues: [initial], hashKeyEpoch: epoch, checkpoint: previous))
         }
+        let epoch = priorProof.hashKeyEpoch
         let build = try XCTUnwrap(
             store.beginRemoteContentIndexBuild(
-                hashKeyEpoch: "epoch-1",
-                eventID: "event-2",
-                sourceFingerprint: "source-2",
-                total: 1,
-                updatedAt: later
-            ))
-        let observedAgain = UploadRemoteContentIndexIssue(
-            remoteLinkID: "remote-link",
-            reason: .decryptFailure,
-            firstObservedAt: later,
-            lastObservedAt: later,
-            lastRepairAttemptAt: nil,
-            indexGeneration: "event-2"
-        )
+                hashKeyEpoch: epoch, eventID: next.eventID, sourceFingerprint: "source-2", total: 4, updatedAt: later))
+        var observedAgain = remoteIssue("remote-link", generation: next.eventID, observedAt: later)
+        observedAgain.reason = .decryptFailure
+        let other = remoteIssue("other", generation: next.eventID, observedAt: later)
+        let links = ["next-link", "twin"]
         XCTAssertTrue(
             store.appendRemoteContentIndexBuild(
-                records: [.init(contentHash: "next", hashKeyEpoch: "epoch-1", remoteLinkID: "next-link")],
-                unresolvedIssues: [observedAgain],
-                externalIdentities: [],
-                hashKeyEpoch: "epoch-1",
-                buildID: build.buildID,
-                nextCursor: 1,
-                updatedAt: later
-            ))
+                records: [.init(contentHash: "next", hashKeyEpoch: epoch, remoteLinkID: "next-link")],
+                unresolvedIssues: [observedAgain, other],
+                externalIdentities: links.map { .init(remoteLinkID: $0, externalIdentity: identity) },
+                hashKeyEpoch: epoch, buildID: build.buildID, nextCursor: 4, updatedAt: later))
+        func publish() -> Bool {
+            store.finishRemoteContentIndexBuild(
+                remoteAssetRecords: [], hashKeyEpoch: epoch, buildID: build.buildID, checkpoint: next)
+        }
         let connection = try storeConnection(store)
         func assertPreviousSnapshot() throws {
             XCTAssertEqual(store.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch-1"), previous)
-            XCTAssertEqual(store.remoteContentIndexBuildCheckpoint(hashKeyEpoch: "epoch-1")?.cursor, 1)
+            XCTAssertEqual(store.remoteContentIndexBuildCheckpoint(hashKeyEpoch: "epoch-1")?.cursor, 4)
             XCTAssertEqual(
                 store.remoteContentRecord(contentHash: "prior", hashKeyEpoch: "epoch-1")?.remoteLinkID, "prior-link")
             XCTAssertEqual(store.remoteAssetRecords(for: [identity], hashKeyEpoch: "epoch-1")[identity], priorProof)
@@ -1591,27 +1572,35 @@ final class UploadIdentityManifestTests: XCTestCase {
                         + "WHERE last_repair=1700000000 AND generation='event-1';"),
                 2)
         }
+        let external = try SQLiteReadInterrupt(
+            in: store, matching: "FROM remote_content_build_external WHERE", afterRows: 2)
+        XCTAssertNil(store.stagedRemoteExternalIdentities(hashKeyEpoch: epoch, buildID: build.buildID))
+        external.stop()
+        XCTAssertTrue(external.fired)
+        try assertPreviousSnapshot()
+        let issues = try SQLiteReadInterrupt(
+            in: store, matching: "FROM remote_content_build_unresolved WHERE", afterRows: 2)
+        XCTAssertFalse(publish())
+        issues.stop()
+        XCTAssertTrue(issues.fired)
+        try assertPreviousSnapshot()
         let refuseCheckpoint = """
             CREATE TEMP TRIGGER refuse_checkpoint BEFORE INSERT ON main.remote_asset_index_checkpoint
             BEGIN SELECT RAISE(ABORT, 'refused'); END;
             """
         XCTAssertEqual(
             connection.withLock { sqlite3_exec(connection.database, refuseCheckpoint, nil, nil, nil) }, SQLITE_OK)
-        XCTAssertFalse(
-            store.finishRemoteContentIndexBuild(
-                remoteAssetRecords: [], hashKeyEpoch: "epoch-1", buildID: build.buildID, checkpoint: next))
+        XCTAssertFalse(publish())
         XCTAssertEqual(connection.withLock { sqlite3_get_autocommit(connection.database) }, 1)
         try assertPreviousSnapshot()
         store.close()
         store = try XCTUnwrap(UploadIdentityManifestStore(url: url))
         try assertPreviousSnapshot()
-        XCTAssertTrue(
-            store.finishRemoteContentIndexBuild(
-                remoteAssetRecords: [],
-                hashKeyEpoch: "epoch-1",
-                buildID: build.buildID,
-                checkpoint: next
-            ))
+        XCTAssertEqual(
+            store.stagedRemoteExternalIdentities(hashKeyEpoch: epoch, buildID: build.buildID),
+            ["next-link": identity, "twin": identity])
+        XCTAssertTrue(publish())
+        XCTAssertEqual(store.remoteContentIndexHealth(hashKeyEpoch: epoch).unresolvedCount, 2)
         XCTAssertEqual(store.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch-1"), next)
         XCTAssertEqual(store.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch-2"), previous)
         XCTAssertEqual(

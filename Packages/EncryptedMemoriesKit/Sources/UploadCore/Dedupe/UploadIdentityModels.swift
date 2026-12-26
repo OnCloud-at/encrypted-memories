@@ -776,10 +776,11 @@ public protocol UploadRemoteContentIndexStore: Sendable {
         nextCursor: Int,
         updatedAt: Date
     ) -> Bool
+    /// Nil when the build changed or the scan failed. An empty result is a complete scan.
     func stagedRemoteExternalIdentities(
         hashKeyEpoch: String,
         buildID: String
-    ) -> [String: UploadBackupExternalIdentity]
+    ) -> [String: UploadBackupExternalIdentity]?
     @discardableResult
     func finishRemoteContentIndexBuild(
         remoteAssetRecords: [UploadRemoteAssetIndexRecord],

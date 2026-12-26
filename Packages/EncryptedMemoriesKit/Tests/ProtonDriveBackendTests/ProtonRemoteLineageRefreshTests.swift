@@ -610,6 +610,10 @@ extension DriveSessionStubSuite {
             #expect(snapshot.passes[SupportMeasurementKind.indexRebuild.rawValue].started == 0)
         }
 
+        private func contentConnection(_ content: UploadIdentityManifestStore) throws -> SQLiteStoreConnection {
+            try #require(Mirror(reflecting: content).descendant("connection") as? SQLiteStoreConnection)
+        }
+
         /// Each photo of a backup runs this lookup, so it reads the rows of one content and never counts the index.
         /// A read that fails proves no miss: a miss uploads the photo.
         @Test func aContentLookupNeverCountsTheIndexAndRefusesAFailedRead() async throws {
@@ -628,9 +632,7 @@ extension DriveSessionStubSuite {
             let service = makeService(content: content, lineage: nil)
             try await service.prepareRemoteIndex { _ in }
 
-            let connection = try #require(
-                Mirror(reflecting: content).children.first { $0.label == "connection" }?.value
-                    as? SQLiteStoreConnection)
+            let connection = try contentConnection(content)
             let counts = SQLiteStatementFaults(on: connection, fails: false) {
                 $0.contains("COUNT(*) FROM remote_content_index")
             }
@@ -1183,12 +1185,7 @@ extension DriveSessionStubSuite {
             let content = try #require(
                 UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
             defer { content.close() }
-            var hasher = SHA256()
-            for id in ["a", "b"] {
-                hasher.update(data: Data(id.utf8))
-                hasher.update(data: Data([0]))
-            }
-            let fingerprint = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+            let fingerprint = SHA256.hash(data: Data("a\0b\0".utf8)).lowercaseHexString
             let build = try #require(
                 content.beginRemoteContentIndexBuild(
                     hashKeyEpoch: "epoch", eventID: "e1", sourceFingerprint: fingerprint, total: 2, updatedAt: Date()))
@@ -1208,6 +1205,18 @@ extension DriveSessionStubSuite {
                 "GET /drive/volumes/vol1/photos",
                 json: #"{"Code":1000,"Photos":[{"LinkID":"a","CaptureTime":1,"Tags":[],"RelatedPhotos":[]},"#
                     + #"{"LinkID":"b","CaptureTime":2,"Tags":[],"RelatedPhotos":[]}]}"#)
+            let connection = try contentConnection(content)
+            for table in ["external", "unresolved"] {
+                let fault = SQLiteStatementFaults(on: connection) {
+                    $0.hasPrefix("SELECT") && $0.contains("FROM remote_content_build_\(table) WHERE")
+                }
+                defer { fault.stop() }
+                await #expect(throws: UploadError.internalFailure(.duplicateIndexNotSaved)) {
+                    try await service.prepareRemoteIndex { _ in }
+                }
+                #expect(fault.firedCount == 1)
+                #expect(content.remoteContentIndexBuildCheckpoint(hashKeyEpoch: "epoch")?.buildID == build.buildID)
+            }
             try await service.prepareRemoteIndex { _ in }
             let paths = StubURLProtocol.requests().map(\.path)
             #expect(!paths.contains { $0.contains("fetch_metadata") }, "the build resumes after its rows: \(paths)")
