@@ -195,14 +195,19 @@ final class ViewerInfoSilentRereadTests: XCTestCase {
 
     func testAReadThatASharerCancelledIsNotRepeated() async {
         for error in [CancellationError(), URLError(.cancelled)] as [any Error] {
-            let (coordinator, provider, pause) = makeCoordinator(failing: 5, error: error)
+            let (coordinator, provider, pause) = makeCoordinator(failing: 1, error: error)
 
             let resolution = await coordinator.resolveForInfo(item)
 
             XCTAssertEqual(resolution.failureCause, .cancelled, "\(error)")
+            XCTAssertEqual(resolution.metadataLoadState, .failed)
             let reads = await provider.reads.count
             XCTAssertEqual(reads, 1, "\(error)")
             XCTAssertTrue(pause.waits.isEmpty, "\(error)")
+            coordinator.invalidate(item.uid)
+            let retried = await coordinator.resolveForInfo(item)
+            XCTAssertEqual(retried.metadataLoadState, .loaded(PhotoMetadata()))
+            XCTAssertTrue(pause.waits.isEmpty)
         }
     }
 
@@ -233,7 +238,7 @@ final class ViewerInfoSilentRereadTests: XCTestCase {
 
         let resolution = await coordinator.resolveForInfo(item)
 
-        XCTAssertEqual(resolution.metadataLoadState, .failed)
+        XCTAssertEqual(resolution.metadataLoadState, .blocked)
         XCTAssertEqual(resolution.failureCause, .permanent)
         let reads = await provider.reads.count
         XCTAssertEqual(reads, 1)

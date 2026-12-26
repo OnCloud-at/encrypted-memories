@@ -1455,6 +1455,11 @@ final class ManualUploadSettlementTests: XCTestCase {
 
         let retry = Task { await manager.retry(id) }
         await invalidationStarted.wait()
+        #if DEBUG
+            await manager.pumpForTesting()
+            let pending = await manager.snapshot()
+            XCTAssertEqual(pending.first?.state, .queued)
+        #endif
         await manager.cancel(id)
         await invalidationRelease.signal()
         await retry.value

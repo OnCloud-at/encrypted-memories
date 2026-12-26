@@ -9,6 +9,7 @@ public enum PhotoMetadataLoadState: Equatable, Sendable {
     /// The provider or optional details are absent. This is a normal state, without a retry warning.
     case unavailable
     case failed
+    case blocked
 
     public var metadata: PhotoMetadata? {
         guard case .loaded(let metadata) = self else { return nil }

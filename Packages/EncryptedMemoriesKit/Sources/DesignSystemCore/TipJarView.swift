@@ -52,6 +52,7 @@ public struct TipJarView: View {
                     .foregroundStyle(ProtonColor.textWeak)
                 RetryButton(.compact) { Task { await loadProducts() } }
             }
+            .remoteFailure(.compact)
         }
     }
 

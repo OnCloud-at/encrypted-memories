@@ -18,6 +18,10 @@ public struct RetryButton: View {
     /// The single title of every Retry action.
     public nonisolated static var title: String { L10n.string("action.retry") }
 
+    public nonisolated static func waitsForConnection(retryable: Bool, needsNetwork: Bool, online: Bool) -> Bool {
+        retryable && needsNetwork && !online
+    }
+
     private let style: Style
     private let action: () -> Void
 
@@ -56,6 +60,21 @@ public struct RetryButton: View {
             #endif
         case .system:
             button
+        }
+    }
+}
+
+public extension View {
+    @ViewBuilder func remoteFailure(
+        _ style: RetryButton.Style, retryable: Bool = true, needsNetwork: Bool = true
+    ) -> some View {
+        let online = NetworkMonitor.shared.canAttemptRequest
+        if !RetryButton.waitsForConnection(retryable: retryable, needsNetwork: needsNetwork, online: online) {
+            self
+        } else if style == .prominent {
+            ContentUnavailableView(L10n.string("offline.content_title"), systemImage: "bolt.slash")
+        } else {
+            Text(L10n.string("offline.content_title")).foregroundStyle(.secondary)
         }
     }
 }

@@ -22,14 +22,15 @@ struct BackendErrorView: View {
         } description: {
             if !message.isEmpty { Text(message) }
         } actions: {
-            HStack(spacing: 10) {
-                if isRetryable {
-                    RetryButton(.prominent, action: retry).frame(minWidth: 120)
-                }
-                Button(L10n.string("action.sign_out")) { confirmSignOut = true }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(ProtonColor.textHint)
+            if isRetryable {
+                RetryButton(.prominent, action: retry).frame(minWidth: 120)
             }
+        }
+        .remoteFailure(.prominent, retryable: isRetryable)
+        .safeAreaInset(edge: .bottom) {
+            Button(L10n.string("action.sign_out")) { confirmSignOut = true }
+                .buttonStyle(.plain)
+                .foregroundStyle(ProtonColor.textHint)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ProtonColor.backgroundNorm)

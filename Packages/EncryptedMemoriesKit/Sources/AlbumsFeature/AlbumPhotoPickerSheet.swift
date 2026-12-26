@@ -122,6 +122,7 @@ public struct AlbumPhotoPickerSheet<Grid: View>: View {
             GridLoadingMark()
         case .failed(let message):
             LibraryLoadErrorView(message: message, retryable: true) { Task { await loadLibrary() } }
+                .remoteFailure(.prominent)
         case .emptyLibrary:
             ContentUnavailableView(L10n.string("empty.no_photos_title"), systemImage: "photo.on.rectangle")
         case .nothingToAdd:

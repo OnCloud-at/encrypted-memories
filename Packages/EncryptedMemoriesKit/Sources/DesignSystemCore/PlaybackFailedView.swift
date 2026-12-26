@@ -7,6 +7,7 @@ import SwiftUI
 /// as tall as its content and keeps a margin to the page edges; its width follows the page up to a readable width. A
 /// page shorter than the card scrolls it, and its page learns so through `ScrollsKey`.
 public struct PlaybackFailedView: View {
+    private let needsNetwork: Bool
     private let error: VideoPlaybackError
     private let retry: () -> Void
     /// The card's height at its ideal size, measured by a hidden probe that does not depend on the page height.
@@ -16,7 +17,8 @@ public struct PlaybackFailedView: View {
     /// Whether the card is taller than its page and sits in a scroll view.
     @State private var scrolls = false
 
-    public init(_ error: VideoPlaybackError, retry: @escaping () -> Void) {
+    public init(_ error: VideoPlaybackError, needsNetwork: Bool = true, retry: @escaping () -> Void) {
+        self.needsNetwork = needsNetwork
         self.error = error
         self.retry = retry
     }
@@ -115,6 +117,7 @@ public struct PlaybackFailedView: View {
                 RetryButton(.prominent, action: retry)
             }
         }
+        .remoteFailure(.prominent, retryable: error.isRetryable, needsNetwork: needsNetwork)
     }
 
     /// The card's content at a readable width and only as tall as it needs, with its inner padding.

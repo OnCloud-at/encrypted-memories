@@ -500,7 +500,7 @@ public struct PhotoViewerView: View {
     /// second round spinner over it.
     @ViewBuilder private var loadingOverlay: some View {
         if let error = model.videoState.error {
-            PlaybackFailedView(error) { model.retry() }
+            PlaybackFailedView(error, needsNetwork: !model.current.uid.isLocalPending) { model.retry() }
         } else if model.videoState.isBusy && !model.videoState.hasPlayer {
             // Resolving has no player yet, so it is a centered blocking spinner.
             // Buffering/seeking use the live AVKit surface and its native spinner instead.

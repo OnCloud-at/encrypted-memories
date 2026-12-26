@@ -2004,7 +2004,7 @@ private struct MobileVideoPage: View {
     var body: some View {
         ZStack {
             if let failure {
-                PlaybackFailedView(failure) { retryCount += 1 }
+                PlaybackFailedView(failure, needsNetwork: !item.uid.isLocalPending) { retryCount += 1 }
             } else {
                 if let transport {
                     MobileNativeVideoPlayer(

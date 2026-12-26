@@ -360,6 +360,15 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Try again"].exists, "a failure that no new attempt changes still offers Try again")
     }
 
+    func testFailedVideoWaitsForAConnectionWithoutOfferingRetry() {
+        launch("-EncryptedMemoriesOfflineVideo")
+        XCTAssertTrue(firstVideo.waitForHostedExistence())
+        firstVideo.tap()
+
+        XCTAssertTrue(app.staticTexts["Offline"].waitForHostedExistence())
+        XCTAssertFalse(app.buttons["Try again"].exists)
+    }
+
     /// The first preparation of the video fails for the network. The viewer asks again behind its loading indicator, so
     /// the network message never shows. The second failure is the one that the person sees, with Try again.
     func testANetworkFailureOfTheVideoIsAskedAgainSilentlyBeforeItShows() {
