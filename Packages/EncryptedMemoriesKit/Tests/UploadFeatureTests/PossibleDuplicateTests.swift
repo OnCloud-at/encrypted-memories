@@ -121,13 +121,6 @@ final class PossibleDuplicateTests: XCTestCase {
         XCTAssertFalse(isPair(details(latitude: nil), details(latitude: nil)), "an unknown place is never near")
     }
 
-    func testDamagedDimensionsCompareWithoutAnOverflow() {
-        let policy = PossibleDuplicatePolicy(rule: .sameShape, includesVideos: true)
-        let damaged = details(width: .max, height: .max)
-        XCTAssertEqual(
-            policy.groups(of: [[uid("a"), uid("b")]], fingerprints: [uid("a"): damaged, uid("b"): details()]), [])
-    }
-
     func testTheStrictRuleNeedsTheSameCameraAndDimensionsInEitherOrientation() {
         let policy = PossibleDuplicatePolicy(rule: .strict, includesVideos: true)
         let fingerprints = [
@@ -141,6 +134,9 @@ final class PossibleDuplicateTests: XCTestCase {
 
     func testTheShapeRuleTakesASmallerCopyWithinOnePercentAndAMissingPlace() {
         let policy = PossibleDuplicatePolicy(rule: .sameShape, includesVideos: true)
+        let damaged = details(width: .max, height: .max)
+        XCTAssertEqual(
+            policy.groups(of: [[uid("a"), uid("b")]], fingerprints: [uid("a"): damaged, uid("b"): details()]), [])
         let fingerprints = [
             uid("a"): details(), uid("small"): details(width: 2000, height: 1500, latitude: nil, longitude: nil),
             uid("nearly"): details(width: 4000, height: 3029), uid("cropped"): details(width: 4000, height: 3100),

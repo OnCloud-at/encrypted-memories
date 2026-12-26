@@ -108,11 +108,8 @@ public enum ExactDuplicateDetail: String, CaseIterable, Sendable {
 }
 
 extension ExactDuplicateGroup {
-    /// The copies of these bytes whose details differ, so no merge takes them: the person compares them and deletes the
-    /// copy that they do not need. The group's ID is `contentHash`, and its members are the copies whose details are
-    /// known, in the order of this group. Nil while a member's fingerprint is unknown, and nil when every known member
-    /// has the same details. A member whose fingerprint matches only itself, such as a node without photo details, is
-    /// left out.
+    /// The copies with differing metadata, in scan order. A copy with only node details cannot be compared.
+    /// The decision for the whole group also checks that no member is missing here.
     public func differing(by fingerprints: [PhotoUID: ExactDuplicateFingerprint]) -> ExactDuplicateReviewGroup? {
         differing { fingerprints[$0] }
     }

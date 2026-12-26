@@ -50,10 +50,15 @@ public struct ExactDuplicatesView: View {
                 }
             #endif
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: 0) { ExactDuplicatesMergeBar(model: model) }
+                VStack(spacing: 0) { ExactDuplicatesMergeBar(model: model, item: item) }
             }
             .onChange(of: route.hasSimilar(in: model)) {
                 route.update(in: model)
+            }
+            .onChange(of: NetworkMonitor.shared.isOnline) {
+                guard NetworkMonitor.shared.isOnline else { return }
+                if case .failed = model.content { Task { await model.load() } }
+                else if model.checkFailedNote != nil { Task { await model.load() } }
             }
             .onChange(of: confirmsMergeAll) {
                 guard confirmsMergeAll else { return }
@@ -101,12 +106,14 @@ public struct ExactDuplicatesView: View {
         case .loading:
             loadingContent(model.loadingLine)
         case .failed(let message):
+            if NetworkMonitor.shared.isOnline {
             ContentUnavailableView {
                 Label(message, systemImage: "exclamationmark.icloud")
             } actions: {
                 RetryButton(.prominent) { Task { await model.load() } }
             }
             .frame(maxWidth: Self.readableWidth)
+            } else { OfflineContentUnavailableView() }
         case .noDuplicates:
             let copy = model.emptyStateCopy
             ContentUnavailableView {
@@ -257,6 +264,7 @@ private struct ExactDuplicatesProgressRow: View {
 /// Observe progress here so the cards need not redraw on each step.
 private struct ExactDuplicatesMergeBar: View {
     let model: ExactDuplicatesModel
+    let item: (PhotoUID) -> PhotoItem?
 
     var body: some View {
         if let line = model.mergeProgressLine {
@@ -292,11 +300,13 @@ private struct ExactDuplicatesMergeBar: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("duplicates.result.message")
             }
-            if model.canRetryFailedMerges {
-                Button(L10n.string("duplicates.retry_merge")) { Task { await model.retryFailedMerges() } }
+            if model.canRetryFailedMerges(item: item) {
+                if NetworkMonitor.shared.isOnline {
+                Button(L10n.string("duplicates.retry_merge")) { Task { await model.retryFailedMerges(item: item) } }
                     .buttonStyle(.bordered)
                     .padding(.top, 4)
                     .accessibilityIdentifier("duplicates.retryMerge")
+                } else { Text(L10n.string("offline.content_title")).foregroundStyle(.secondary) }
             }
         }
         .controlSize(.regular)
@@ -342,15 +352,15 @@ private struct DuplicateCards: View {
                         ) { EmptyView() }
                     }
                     ExactDuplicatesStatusRows(model: model)
-                    let cards = model.cards(in: nil, libraryRevision: libraryRevision, item: item)
-                    rows(cards.filter { !$0.needsReview })
-                    let separate = cards.filter(\.needsReview)
+                    let cards = model.sections(libraryRevision: libraryRevision, item: item)
+                    rows(cards.ready) { cards[$0] }
+                    let separate = cards.review
                     if !separate.isEmpty {
                         CollectionsHeader(L10n.string("duplicates.review_separately")) {
                             Text(separate.count, format: .number).foregroundStyle(.secondary)
                         }
                         .padding(.top, 12)
-                        rows(separate)
+                        rows(separate) { cards[$0] }
                     }
                 }
             }
@@ -378,7 +388,7 @@ private struct DuplicateCards: View {
     }
 
     @ViewBuilder private func section(_ list: ExactDuplicateReviewList) -> some View {
-        let cards = model.cards(in: list, libraryRevision: libraryRevision, item: item)
+        let cards = model.cards(in: list)
         if !cards.isEmpty {
             CollectionsHeader(
                 list.title, identifier: "\(list.identifier).count",
@@ -387,23 +397,27 @@ private struct DuplicateCards: View {
                 Text(cards.count, format: .number).foregroundStyle(.secondary)
             }
             .padding(.top, list == .moments && model.reviewGroupCount(.possible) > 0 ? 12 : 0)
-            rows(cards)
+            rows(cards.indices) { cards[$0] }
         }
     }
 
-    @ViewBuilder private func rows(_ cards: [ExactDuplicatesModel.Card]) -> some View {
-        if !cards.isEmpty {
+    @ViewBuilder private func rows<Positions: RandomAccessCollection>(
+        _ positions: Positions, cardAt: @escaping (Int) -> ExactDuplicatesModel.Card?
+    ) -> some View where Positions.Element == Int {
+        if !positions.isEmpty {
             let enabled = model.canConfirmKeepSuggestions
             CollectionsGrid(grid: grid, columns: grid.columns >= 4 ? 2 : 1, spacing: 12, rowSpacing: 12) {
-                ForEach(cards) { card in
-                    DuplicateCard(
-                        model: model, card: card, enabled: enabled, accent: accent, tile: tile, item: item,
-                        libraryRevision: libraryRevision, onOpen: onOpen, thumbnails: thumbnails
-                    ) {
-                        confirmingWhole = card.list == .differing
-                        confirming = $0
+                ForEach(positions, id: \.self) { position in
+                    if let card = cardAt(position) {
+                        DuplicateCard(
+                            model: model, card: card, enabled: enabled, accent: accent, tile: tile, item: item,
+                            libraryRevision: libraryRevision, onOpen: onOpen, thumbnails: thumbnails
+                        ) {
+                            confirmingWhole = card.list == .differing
+                            confirming = $0
+                        }
+                        .equatable()
                     }
-                    .equatable()
                 }
             }
         }
@@ -472,6 +486,7 @@ private struct DuplicateCard: View, Equatable {
         if let suggestion = card.suggestion {
             let title = card.needsReview ? L10n.string("duplicates.review_details") : model.mergeTitle
             Button {
+                model.reviewed(card)
                 confirm(suggestion)
             } label: {
                 actionTitle(title)
@@ -482,7 +497,7 @@ private struct DuplicateCard: View, Equatable {
         }
         if card.offersComparison, let first = card.members.first(where: { item($0) != nil }) ?? card.members.first {
             Button {
-                onOpen(first, card.id, card.list)
+                open(first)
             } label: {
                 actionTitle(L10n.string("duplicates.compare"))
             }
@@ -491,15 +506,24 @@ private struct DuplicateCard: View, Equatable {
         }
     }
 
+    private func open(_ uid: PhotoUID) {
+        model.reviewed(card)
+        onOpen(uid, card.id, card.list)
+    }
+
     private func actionTitle(_ title: String) -> some View {
         Text(title).fixedSize(horizontal: false, vertical: true)
+            #if os(iOS)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            #endif
     }
 
     private func photo(_ uid: PhotoUID, index: Int, ready: Bool) -> some View {
         let marked = card.marked == uid
         let rotated = card.rotated.contains(uid)
         return Button {
-            if ready { onOpen(uid, card.id, card.list) }
+            open(uid)
         } label: {
             ExactDuplicateThumbnail(uid: uid, tile: tile, thumbnails: thumbnails)
                 .overlay { if !ready { ProgressView().controlSize(.small) } }
@@ -604,10 +628,12 @@ private struct ExactDuplicatesStatusRows: View {
                 .accessibilityIdentifier("duplicates.unchecked")
         }
         if let note = model.checkFailedNote {
+            if NetworkMonitor.shared.isOnline {
             Label(note, systemImage: "exclamationmark.icloud")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             RetryButton(.compact) { Task { await model.load() } }
+            } else { Text(L10n.string("offline.content_title")).foregroundStyle(.secondary) }
         }
     }
 }

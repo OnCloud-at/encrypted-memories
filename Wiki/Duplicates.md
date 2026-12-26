@@ -34,9 +34,9 @@ If the app cannot merge a group, the group explains why. For example, merging co
 
 Select **Merge All** to see how many copies are involved and how many would move to Recently Deleted. Select **Merge** to continue or **Cancel** to leave the copies as they are.
 
-For copies with different details, the whole group merges only if the marked copy keeps every detail. When only two copies of a group of three have matching details, those two can still merge. The remaining copies stay together for you to compare.
+For copies with different details, the whole group merges only if the marked copy keeps every detail. If even one copy needs a decision, the entire group stays under **Review Separately**.
 
-A bar at the bottom shows the current group and progress while copying a file. Select **Stop** to finish the work already underway and leave the other groups for later. The bar shows the number of copies merged and any unfinished work. Select **Try Again** when available to retry failed groups. Close the bar to dismiss the result.
+A bar at the bottom shows the current group and progress while copying a file. Select **Stop** to finish the work already underway and leave the other groups for later. The bar shows the number of copies merged and any unfinished work. Select **Try Again** when available to retry unchanged groups that failed. A new copy needs a new confirmation. Close the bar to dismiss the result.
 
 If the connection drops briefly, the merge waits and continues. After about 20 seconds without a connection, it stops and shows **Connection interrupted.**
 

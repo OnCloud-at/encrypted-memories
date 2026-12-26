@@ -2481,22 +2481,6 @@ final class ExactDuplicateFinderTests: XCTestCase {
     }
 
     @MainActor
-    func testMergeAllChecksTheOrientationOfTheMarkedCopyAgain() async throws {
-        let first = server.seedLink(digest: digest("pair"))
-        let second = server.seedLink(digest: digest("pair"))
-        indexServer()
-        let model = ExactDuplicatesModel(finder: finder)
-        await model.load(checkAllGroups: true)
-        let item = { (uid: PhotoUID) in PhotoItem(uid: uid, captureTime: Date(timeIntervalSince1970: 0), mediaType: "image/heic") }
-        let plan = model.mergePlan(libraryRevision: 0, item: item)
-        XCTAssertFalse(plan.isEmpty)
-        XCTAssertEqual(model.groups.first?.kept, first)
-        server.setStoredDetails([orientation], of: first)
-        await model.mergeAll(plan, item: item)
-        XCTAssertEqual(state(of: second), .active, "a new orientation needs individual confirmation")
-        XCTAssertTrue(trashCalls.isEmpty)
-    }
-
     func testLateStoredOrientationReturnsTheTrashedSource() async throws {
         let base = try XCTUnwrap(server)
         let kept = base.seedLink(digest: digest("still"))
@@ -3300,7 +3284,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
     /// Two identical copies and a third one with other details, whose file cannot be read. The mark does not wait for the
     /// third copy.
     @MainActor
-    func testAnUnreadableCopyWithOtherDetailsDoesNotBlockTheIdenticalOnes() async throws {
+    func testAnUnreadableCopyWithOtherDetailsKeepsTheWholeGroup() async throws {
         let place = StoredDetail(section: "Location", field: "Latitude", value: Data("[47]".utf8))
         for bothHaveTheFile in [false, true] {
             let base = EditScenarioServer()
@@ -3318,7 +3302,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
             await model.mergeAll()
 
-            XCTAssertEqual(copies.map(state(of:)), [.trashed, .active, .active])
+            XCTAssertEqual(copies.map(state(of:)), [.active, .active, .active])
             XCTAssertEqual(mergeJournal.pendingMerges(), [])
         }
     }
@@ -6202,7 +6186,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
     }
 
     @MainActor
-    func testThreeCopiesWhereOneLacksMetadataOfferOnlyTheTwoWithMetadata() async throws {
+    func testThreeCopiesWhereOneLacksMetadataKeepTheRichestCopy() async throws {
         let poorer = server.seedLink(digest: digest("a"))
         let first = server.seedLink(digest: digest("a"))
         let second = server.seedLink(digest: digest("a"))
@@ -6218,14 +6202,14 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
         XCTAssertEqual(model.groups.count, 1)
         let group = try XCTUnwrap(model.groups.first)
-        XCTAssertEqual(Set(group.members), [first, second], "the copy without metadata is not offered")
+        XCTAssertEqual(Set(group.members), [first, second], "the exact part excludes the poorer copy")
         XCTAssertNotEqual(group.kept, poorer)
         XCTAssertEqual(group.scanGroup.fingerprint, described)
         XCTAssertEqual(model.copyCount, 2)
 
         await model.mergeAll()
 
-        XCTAssertEqual(server.links.first { $0.linkID == poorer.nodeID }?.state, .active, "the poorer copy stays")
+        XCTAssertEqual(server.links.first { $0.linkID == poorer.nodeID }?.state, .trashed, "the keeper has every detail")
         let active = [first, second].filter { uid in server.links.first { $0.linkID == uid.nodeID }?.state == .active }
         XCTAssertEqual(active, [group.kept], "one of the two equal copies moves to Recently Deleted")
         XCTAssertEqual(violations, [])
@@ -6584,6 +6568,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let alone = await confirming.confirm([try suggestion(shared[0])], in: .differing, item: item)
 
         XCTAssertEqual(alone.reason, .refused(.shared))
+        let cards = confirming.sections(libraryRevision: 0, item: item)
+        XCTAssertTrue(cards.review.contains { cards[$0]?.reason == L10n.string("duplicates.kept_reason_shared") })
         XCTAssertEqual(
             confirming.keepResult,
             ExactDuplicateMergeResult(
@@ -7043,13 +7029,12 @@ final class ExactDuplicateFinderTests: XCTestCase {
         for index in 0..<3 {
             let device = try device(index)
             let model = ExactDuplicatesModel(finder: device.finder)
-            await model.load()
+            await model.load(checkAllGroups: true)
             models.append(model)
         }
         for model in models {
-            let unranked = model.groups.filter { !$0.isRanked }
-            XCTAssertFalse(unranked.isEmpty, "some groups wait for their ranking")
-            XCTAssertTrue(unranked.allSatisfy { $0.kept == $0.members[0] && !pairs.map(\.1).contains($0.kept) })
+            XCTAssertTrue(model.groups.allSatisfy(\.isRanked))
+            XCTAssertEqual(Set(model.groups.map(\.kept)), Set(pairs.map(\.1)))
         }
 
         await withTaskGroup(of: Void.self) { merges in
@@ -7081,7 +7066,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
     func testMergeAllReadsTheFavoritesAndTheAlbumCoversOnceForAllItsBatches() async throws {
         let pairs = threeBatchesOfGroups()
         let model = ExactDuplicatesModel(finder: finder)
-        await model.load()
+        await model.load(checkAllGroups: true)
         let readsBefore = server.readCounts
 
         await model.mergeAll()
@@ -7241,6 +7226,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertFalse(albumMembers.contains(header.kept), "the screen checks the fallback copy")
         XCTAssertFalse(albumMembers.contains(viewer.kept), "the screen checks the fallback copy")
 
+        await model.load(checkAllGroups: true)
         await model.merge(groupID: header.id)
         await model.merge(containing: viewer.members[1])
 
@@ -7259,6 +7245,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let model = ExactDuplicatesModel(finder: finder)
         await model.load()
         let group = try XCTUnwrap(model.groups.first { !$0.isRanked })
+        await model.load(checkAllGroups: true)
         server.failNextFavoritesRead()
 
         await model.merge(groupID: group.id)
@@ -7304,6 +7291,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let second = server.seedLink(digest: digest("a"))
         let otherFirst = server.seedLink(digest: digest("b"))
         let otherSecond = server.seedLink(digest: digest("b"))
+        let rotated = server.seedLink(digest: digest("c"))
+        let other = server.seedLink(digest: digest("c"))
         indexServer()
         let model = ExactDuplicatesModel(finder: finder)
         await model.load()
@@ -7321,7 +7310,12 @@ final class ExactDuplicateFinderTests: XCTestCase {
             model.groups.first { $0.members.contains(first) }?.kept, second,
             "the screen reads the group again and checks the favorite")
 
-        await model.mergeAll()
+        let item = { (uid: PhotoUID) in PhotoItem(uid: uid, captureTime: Date(timeIntervalSince1970: 0), mediaType: "image/heic") }
+        let plan = model.mergePlan(libraryRevision: 0, item: item)
+        XCTAssertEqual(model.group(containing: rotated)?.kept, rotated)
+        server.setStoredDetails([orientation], of: rotated)
+        await model.mergeAll(plan, item: item)
+        XCTAssertEqual(state(of: other), .active, "a new orientation needs individual confirmation")
 
         XCTAssertEqual(activeMains(hash("a")), [second])
         XCTAssertEqual(activeMains(hash("b")), [otherFirst, otherSecond], "Merge All skips the other changed group")

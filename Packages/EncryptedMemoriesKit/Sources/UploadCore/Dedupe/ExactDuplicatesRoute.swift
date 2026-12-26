@@ -22,7 +22,7 @@ public struct ExactDuplicatesRoute {
 extension ExactDuplicatesModel {
     /// Each content hash appears once, even when some copies also form an equal subset.
     public struct Card: Identifiable, Equatable {
-        public let index: Int
+        public internal(set) var index: Int
         public let exact: Group?
         public let review: ExactDuplicateReviewGroup?
         public let list: ExactDuplicateReviewList?
@@ -40,36 +40,12 @@ extension ExactDuplicatesModel {
         }
     }
 
-    public func cards(
-        in list: ExactDuplicateReviewList?, libraryRevision: UInt64, item: (PhotoUID) -> PhotoItem?
-    ) -> [Card] {
-        let rotatedText = L10n.string("duplicates.orientation")
-        if let list {
-            return reviewGroups(list).enumerated().map { index, group in
-                Card(
-                    index: index, exact: nil, review: group, list: list, suggestion: nil,
-                    rotated: [], reason: nil, canMerge: false)
-            }
-        }
-        let differing = isListed(.differing) ? differingGroups : []
-        let suggestions = presentedKeepSuggestions(in: .differing, libraryRevision: libraryRevision, item: item)
-        let hashes = Set(differing.map(\.id))
-        let exact = visibleGroups.filter { !hashes.contains($0.scanGroup.contentHash) }
-        return exact.enumerated().map { index, group in
+    public func cards(in list: ExactDuplicateReviewList) -> LazyMapCollection<Range<Int>, Card> {
+        let groups = reviewGroups(list)
+        return groups.indices.lazy.map { index in
             Card(
-                index: index, exact: group, review: nil, list: nil, suggestion: Self.keepToConfirm(of: group),
-                rotated: group.rotated, reason: group.rotated.isEmpty ? group.keptReasonMessage : rotatedText,
-                canMerge: group.rotated.isEmpty && group.keptReason != .albumRefusesFile)
+                index: index, exact: nil, review: groups[index], list: list, suggestion: nil,
+                rotated: [], reason: nil, canMerge: false)
         }
-            + differing.enumerated().map { index, group in
-                let rotated = rotatedCopies(in: group.members)
-                let suggestion = suggestions[group.id]
-                let reason =
-                    rotated.isEmpty
-                    ? (suggestion == nil ? keepAbsenceLine(of: group, in: .differing, item: item) : nil) : rotatedText
-                return Card(
-                    index: index, exact: nil, review: group, list: .differing, suggestion: suggestion,
-                    rotated: rotated, reason: reason, canMerge: false)
-            }
     }
 }

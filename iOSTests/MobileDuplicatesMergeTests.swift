@@ -53,10 +53,13 @@ import UploadCore
             MobileFixtureDuplicates(groups: members, beforeMerge: { await gate.enter() }))
         var duplicates: ExactDuplicatesModel? = try #require(library.duplicates)
         weak var released: ExactDuplicatesModel? = duplicates
-        await duplicates?.load()
+        await duplicates?.load(checkAllGroups: true)
         var finished = false
         let merge = Task { [duplicates] in
-            await duplicates?.mergeAll()
+            if let duplicates {
+                let item = { (uid: PhotoUID) in items.first { $0.uid == uid } }
+                await duplicates.mergeAll(duplicates.mergePlan(libraryRevision: 0, item: item), item: item)
+            }
             finished = true
         }
         #expect(await eventually { await gate.isHeld })
@@ -108,7 +111,9 @@ import UploadCore
             MobileFixtureDuplicates(groups: [members], beforeMerge: { await gate.enter() }))
         let duplicates = try #require(library.duplicates)
         await duplicates.load()
-        let merge = Task { await duplicates.mergeAll() }
+        let item = { (uid: PhotoUID) in fixture.items.first { $0.uid == uid } }
+        let plan = duplicates.mergePlan(libraryRevision: 0, item: item)
+        let merge = Task { await duplicates.mergeAll(plan, item: item) }
         #expect(await eventually { await gate.isHeld })
 
         let store = SessionKeychainStore()

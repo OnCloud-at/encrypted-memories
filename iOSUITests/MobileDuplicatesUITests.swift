@@ -133,12 +133,8 @@ final class MobileDuplicatesUITests: XCTestCase {
             confirm.tap()
             let result = app.staticTexts["duplicates.result"]
             XCTAssertTrue(result.waitForHostedExistence())
-            XCTAssertEqual(result.label, language == "de" ? "1 Kopie zusammengeführt" : "1 copy merged")
-            let message =
-                language == "de"
-                ? "1 von 2 Gruppen konnten nicht zusammengeführt werden."
-                : "1 of 2 groups could not be merged."
-            XCTAssertTrue(app.staticTexts["duplicates.result.message"].label.hasSuffix(message))
+            XCTAssertEqual(result.label, language == "de" ? "1 von 2 Gruppen zusammengeführt." : "1 of 2 groups merged.")
+            XCTAssertFalse(app.staticTexts["duplicates.result.message"].exists)
             let retry = app.buttons["duplicates.retryMerge"]
             XCTAssertTrue(retry.exists)
             XCTAssertEqual(retry.label, language == "de" ? "Erneut versuchen" : "Try Again")
@@ -164,9 +160,10 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertTrue(confirm.waitForHostedExistence())
         waitUntil(confirm, "isHittable == true", "the alert is ready for a tap")
         confirm.tap()
-        let reason = app.staticTexts["duplicates.result.message"]
+        let reason = app.staticTexts["duplicates.result"]
         XCTAssertTrue(reason.waitForHostedExistence())
-        XCTAssertTrue(reason.label.contains("1 of 2 groups could not be merged."), "got \(reason.label)")
+        XCTAssertEqual(reason.label, "1 of 2 groups merged.")
+        XCTAssertTrue(app.staticTexts["duplicates.noSuggestion.0"].exists)
         XCTAssertFalse(app.buttons["duplicates.retryMerge"].exists)
         keepScreenshot("duplicates-partial-permanent")
         app.tapOnScreen(app.buttons["duplicates.result.close"])
@@ -332,7 +329,7 @@ final class MobileDuplicatesUITests: XCTestCase {
 
         let notice = app.staticTexts
             .matching(
-                NSPredicate(format: "label CONTAINS 'Merging stopped.' AND label ENDSWITH 'groups were merged.'")
+                NSPredicate(format: "label ENDSWITH 'groups merged.'")
             )
             .firstMatch
         XCTAssertTrue(notice.waitForHostedExistence(), "the notice counts the merged groups")
