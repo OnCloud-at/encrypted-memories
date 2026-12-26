@@ -19,7 +19,8 @@ private actor RootTransport: DeviceRootSDKTransport {
     var partialComputerFailure = false
     var myFilesFailuresRemaining = 0
     var computerClaimUnavailable = false
-    var markers: [String: DeviceRootSDKMarkerStatus] = [:]
+    var children: [String: [String]] = [:]
+    var arrivingComputer: [String]?
     var createCount = 0
     var markerCount = 0
     var loseMarkerResponse = false
@@ -51,17 +52,23 @@ private actor RootTransport: DeviceRootSDKTransport {
         return listedFallback
     }
 
-    func marker(for device: DeviceRootSDKListedDevice) async throws -> DeviceRootSDKMarkerStatus {
+    func marker(
+        for device: DeviceRootSDKListedDevice, isCandidate: Bool
+    ) async throws -> DeviceRootSDKMarkerStatus {
         if computerClaimUnavailable, device.location == .computer {
             throw DeviceRootOperationError.unavailable
         }
-        return markers[device.rootFolderUID] ?? .missing
+        return try await verifyListedRoot(
+            device, isCandidate: isCandidate, children: children[device.rootFolderUID] ?? [])
     }
 
     func createMarker(for device: DeviceRootSDKListedDevice, name: String) async throws {
         markerCount += 1
         if markerCollision { throw MarkerCollision() }
-        markers[device.rootFolderUID] = .verified(name: name)
+        children[device.rootFolderUID, default: []].append(name)
+        if let arrivingComputer {
+            setChildren(arrivingComputer, for: listedDevice)
+        }
         if loseMarkerResponse { throw CancellationError() }
     }
 
@@ -73,9 +80,10 @@ private actor RootTransport: DeviceRootSDKTransport {
                 : $0
         }
     }
-    func setMarker(_ status: DeviceRootSDKMarkerStatus, for device: DeviceRootSDKListedDevice) {
-        markers[device.rootFolderUID] = status
+    func setChildren(_ names: [String], for device: DeviceRootSDKListedDevice) {
+        children[device.rootFolderUID] = names
     }
+    func publishDuringClaim(_ names: [String]) { arrivingComputer = names }
     func loseNextMarkerResponse() { loseMarkerResponse = true }
     func setMarkerCollision() { markerCollision = true }
     func setComputerUnavailable() { computerUnavailable = true }
@@ -224,7 +232,7 @@ struct SDKDeviceRootEnrollmentBackendTests {
     @Test func damagedMarkerNeverBecomesVerified() async throws {
         let transport = RootTransport()
         await transport.add(listedDevice)
-        await transport.setMarker(.verified(name: "em-root-v1-bad"), for: listedDevice)
+        await transport.setChildren(["em-root-v1-bad"], for: listedDevice)
         let backend = SDKDeviceRootEnrollmentBackend(transport: transport)
 
         let inventory = try await backend.inventory()
@@ -235,16 +243,39 @@ struct SDKDeviceRootEnrollmentBackendTests {
 
     @Test func aNewerSignInOneRootPreventsAClaimInAnother() async throws {
         let transport = RootTransport()
-        await transport.add(listedDevice)
-        await transport.setMarker(.newer, for: listedDevice)
         let backend = SDKDeviceRootEnrollmentBackend(transport: transport)
+        let device = try await backend.createDevice()
+        await transport.setChildren(["em-later"], for: listedDevice)
         #expect(try await backend.inventory().hasNewerSign)
-
-        let folder = try await backend.createFallbackFolder()
+        await transport.rename(listedDevice, to: "Renamed")
+        #expect(try await !backend.inventory().hasNewerSign)
+        #expect(try await backend.inventoryIncludingKnown(device).hasNewerSign)
         await #expect(throws: DeviceRootOperationError.ambiguousRoot) {
-            try await backend.ensureClaim(for: folder, incarnation: incarnationA)
+            try await backend.ensureClaim(for: device, incarnation: incarnationA)
         }
-        #expect((await transport.counts()).1 == 0)
+        #expect(await transport.children[device.rootFolderUID] == ["em-later"])
+
+        let marker = try #require(DeviceRootMarker.name(for: listedDevice, incarnation: incarnationB))
+        let race = RootTransport()
+        let fallback = SDKDeviceRootEnrollmentBackend(transport: race)
+        let folder = try await fallback.createFallbackFolder()
+        await race.add(listedDevice)
+        await race.rename(listedDevice, to: "Renamed")
+        let signed = [marker, "em-later"]
+        await race.setChildren(signed, for: listedDevice)
+        await #expect(throws: DeviceRootOperationError.ambiguousRoot) {
+            try await fallback.ensureClaim(for: folder, incarnation: incarnationA)
+        }
+        #expect(await race.children[folder.rootFolderUID] == nil)
+
+        await race.setChildren([], for: listedDevice)
+        await race.publishDuringClaim(signed)
+        await #expect(throws: DeviceRootOperationError.unknownOutcome) {
+            try await fallback.ensureClaim(for: folder, incarnation: incarnationA)
+        }
+        await #expect(throws: DeviceRootOperationError.ambiguousRoot) {
+            try await fallback.ensureClaim(for: folder, incarnation: incarnationA)
+        }
     }
 
     @Test func unknownDeviceNameFailsClosed() async throws {

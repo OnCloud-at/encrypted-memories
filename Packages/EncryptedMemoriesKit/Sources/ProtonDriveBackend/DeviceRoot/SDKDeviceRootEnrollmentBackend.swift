@@ -17,7 +17,7 @@ struct DeviceRootSDKListedDevice: Sendable {
 
 enum DeviceRootSDKMarkerStatus: Equatable, Sendable {
     case missing
-    case verified(name: String)
+    case verified(incarnation: String)
     case unverified
     /// The app root has a sign that this build does not know.
     case newer
@@ -28,7 +28,7 @@ protocol DeviceRootSDKTransport: Sendable {
     func myFilesFolders() async throws -> [DeviceRootSDKListedDevice]
     func createDevice(name: String) async throws -> DeviceRootSDKListedDevice
     func createMyFilesFolder(name: String) async throws -> DeviceRootSDKListedDevice
-    func marker(for device: DeviceRootSDKListedDevice) async throws -> DeviceRootSDKMarkerStatus
+    func marker(for device: DeviceRootSDKListedDevice, isCandidate: Bool) async throws -> DeviceRootSDKMarkerStatus
     func createMarker(for device: DeviceRootSDKListedDevice, name: String) async throws
 }
 
@@ -90,23 +90,17 @@ struct SDKDeviceRootEnrollmentBackend: DeviceRootEnrollmentBackend {
                 hasUnverified = true
                 continue
             }
-            switch try await transport.marker(for: device) {
+            let candidate = DeviceRootUnclaimedDevice(
+                deviceUID: device.deviceUID, rootFolderUID: device.rootFolderUID, location: device.location)
+            let isCandidate = name == DeviceRootMarker.rootName || knownUnclaimed == candidate
+            switch try await transport.marker(for: device, isCandidate: isCandidate) {
             case .missing:
-                let candidate = DeviceRootUnclaimedDevice(
-                    deviceUID: device.deviceUID, rootFolderUID: device.rootFolderUID,
-                    location: device.location)
-                if name == DeviceRootMarker.rootName || knownUnclaimed == candidate {
-                    unclaimed.append(candidate)
-                }
+                if isCandidate { unclaimed.append(candidate) }
             case .unverified:
                 hasUnverified = true
             case .newer:
                 hasNewerSign = true
-            case .verified(let markerName):
-                guard let incarnation = DeviceRootMarker.incarnation(from: markerName, for: device) else {
-                    hasUnverified = true
-                    continue
-                }
+            case .verified(let incarnation):
                 verified.append(
                     .init(
                         deviceUID: device.deviceUID, rootFolderUID: device.rootFolderUID,
@@ -144,8 +138,7 @@ struct SDKDeviceRootEnrollmentBackend: DeviceRootEnrollmentBackend {
             deviceUID: device.deviceUID, rootFolderUID: device.rootFolderUID,
             incarnation: incarnation, location: device.location)
         let before = try await inventoryIncludingKnown(device)
-        guard before.isComplete, !before.hasUnverifiedCandidate, !before.hasNewerSign
-        else { throw DeviceRootOperationError.ambiguousRoot }
+        guard before.refusal == nil else { throw DeviceRootOperationError.ambiguousRoot }
         if before.verifiedCandidates == [expected], before.unclaimedCandidates.isEmpty {
             return expected
         }
@@ -153,8 +146,8 @@ struct SDKDeviceRootEnrollmentBackend: DeviceRootEnrollmentBackend {
         else { throw DeviceRootOperationError.ambiguousRoot }
         try Task.checkCancellation()
         try await transport.createMarker(for: listed, name: markerName)
-        let after = try await (device.location == .myFiles ? inventoryForExplicitFallback() : inventory())
-        guard after.isComplete, !after.hasUnverifiedCandidate,
+        let after = try await inventoryIncludingKnown(device)
+        guard after.refusal == nil,
             after.verifiedCandidates == [expected], after.unclaimedCandidates.isEmpty
         else { throw DeviceRootOperationError.unknownOutcome }
         return expected

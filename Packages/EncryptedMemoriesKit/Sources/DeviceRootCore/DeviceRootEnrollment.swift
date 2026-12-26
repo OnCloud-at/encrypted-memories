@@ -68,6 +68,12 @@ public struct DeviceRootCandidateInventory: Sendable {
     /// A newer app version left a sign in the app root that this build does not know.
     public let hasNewerSign: Bool
 
+    package var refusal: DeviceRootResolution? {
+        guard isComplete, !Task.isCancelled else { return .unavailable }
+        if hasNewerSign { return .readOnly }
+        return hasUnverifiedCandidate ? .ambiguous : nil
+    }
+
     public init(
         verifiedCandidates: [DeviceRootIdentity],
         unclaimedCandidates: [DeviceRootUnclaimedDevice] = [],
@@ -259,20 +265,12 @@ public actor DeviceRootEnrollmentCoordinator {
         operationInProgress = true
         defer { operationInProgress = false }
 
-        do {
-            guard let intent = try await journal.pendingCreate() else { return await resolve() }
-            guard !intent.dispatchAttempted, intent.createdDevice == nil else { return .ambiguous }
-            guard try await journal.selectedRoot() == nil else { return .ambiguous }
-            guard !Task.isCancelled else { return .unavailable }
-            guard
-                try await journal.abortPreparedCreate(
-                    location: intent.location, incarnation: intent.incarnation
-                )
-            else { return .ambiguous }
-            return await resolve()
-        } catch {
-            return .unavailable
-        }
+        return await resolve(recoverPrepared: true)
+    }
+
+    private func inventory(for intent: DeviceRootCreateIntent) async throws -> DeviceRootCandidateInventory {
+        if let known = intent.createdDevice { return try await backend.inventoryIncludingKnown(known) }
+        return try await (intent.location == .myFiles ? backend.inventoryForExplicitFallback() : backend.inventory())
     }
 
     /// An explicit recovery action after marker creation returned an unknown result.
@@ -292,16 +290,9 @@ public actor DeviceRootEnrollmentCoordinator {
                     device.location == root.location
                 else { return .ambiguous }
             }
-            let inventory: DeviceRootCandidateInventory
-            if intent.location == .myFiles {
-                inventory = try await backend.inventoryForExplicitFallback()
-            } else {
-                inventory = try await backend.inventory()
-            }
-            guard !Task.isCancelled else { return .unavailable }
-            guard inventory.isComplete else { return .unavailable }
-            guard !inventory.hasNewerSign else { return .readOnly }
-            guard !inventory.hasUnverifiedCandidate, inventory.unclaimedCandidates.isEmpty,
+            let inventory = try await inventory(for: intent)
+            if let refusal = inventory.refusal { return refusal }
+            guard inventory.unclaimedCandidates.isEmpty,
                 Set(inventory.verifiedCandidates) == [root]
             else { return .ambiguous }
             try await journal.select(root)
@@ -323,12 +314,9 @@ public actor DeviceRootEnrollmentCoordinator {
             guard try await journal.selectedRoot() == nil else { return await resolve() }
             guard intent.location == device.location else { return .ambiguous }
             if let known = intent.createdDevice, known != device { return .ambiguous }
-            let inventory = try await backend.inventoryIncludingKnown(device)
-            guard !Task.isCancelled else { return .unavailable }
-            guard inventory.isComplete else { return .unavailable }
-            guard !inventory.hasNewerSign else { return .readOnly }
-            guard !inventory.hasUnverifiedCandidate,
-                inventory.verifiedCandidates.isEmpty,
+            let inventory = try await inventory(for: intent)
+            if let refusal = inventory.refusal { return refusal }
+            guard inventory.verifiedCandidates.isEmpty,
                 Set(inventory.unclaimedCandidates) == [device]
             else { return .ambiguous }
             if intent.createdDevice == nil { try await journal.recordCreatedDevice(device) }
@@ -347,26 +335,35 @@ public actor DeviceRootEnrollmentCoordinator {
         }
     }
 
-    private func resolve(preferredLocation: DeviceRootLocation? = nil) async -> DeviceRootResolution {
+    private func resolve(
+        preferredLocation: DeviceRootLocation? = nil, recoverPrepared: Bool = false
+    ) async -> DeviceRootResolution {
         do {
             guard !Task.isCancelled else { return .unavailable }
             let selected = try await journal.selectedRoot()
             let pending = try await journal.pendingCreate()
             guard !Task.isCancelled else { return .unavailable }
-            guard pending == nil || selected != nil else { return .ambiguous }
+            if let pending, recoverPrepared {
+                guard selected == nil, !pending.dispatchAttempted, pending.createdDevice == nil else {
+                    return .ambiguous
+                }
+            } else if pending != nil, selected == nil {
+                return .ambiguous
+            }
 
             let inventory: DeviceRootCandidateInventory
-            if selected?.location == .myFiles || pending?.location == .myFiles {
-                inventory = try await backend.inventoryForExplicitFallback()
-            } else if preferredLocation == .myFiles {
+            if selected?.location == .myFiles || preferredLocation == .myFiles {
                 inventory = try await backend.inventoryForExplicitFallback()
             } else {
                 inventory = try await backend.inventory()
             }
-            guard !Task.isCancelled else { return .unavailable }
-            guard inventory.isComplete else { return .unavailable }
-            guard !inventory.hasNewerSign else { return .readOnly }
-            guard !inventory.hasUnverifiedCandidate else { return .ambiguous }
+            if let refusal = inventory.refusal { return refusal }
+            if let pending, recoverPrepared {
+                guard
+                    try await journal.abortPreparedCreate(location: pending.location, incarnation: pending.incarnation)
+                else { return .ambiguous }
+                guard !Task.isCancelled else { return .unavailable }
+            }
             guard inventory.unclaimedCandidates.isEmpty else { return .ambiguous }
 
             let candidates = Set(inventory.verifiedCandidates)

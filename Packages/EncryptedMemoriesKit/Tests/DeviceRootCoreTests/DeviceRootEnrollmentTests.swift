@@ -20,7 +20,7 @@ private actor Catalog: DeviceRootEnrollmentBackend {
     var createFallbackCount = 0
     var failFallbackBeforeCreate = false
     var loseCreateResponse = false
-    var loseClaimResponse = false
+    var claimFailure: (any Error)?
     var failBeforeClaim = false
     var journalAtCreate: Journal?
     var sawPersistedIntent = false
@@ -123,7 +123,7 @@ private actor Catalog: DeviceRootEnrollmentBackend {
         unclaimed.removeAll { $0 == device }
         renamedUnclaimed.removeAll { $0 == device }
         if !candidates.contains(identity) { candidates.append(identity) }
-        if loseClaimResponse { throw CancellationError() }
+        if let claimFailure { throw claimFailure }
         return identity
     }
 
@@ -563,7 +563,7 @@ struct DeviceRootEnrollmentTests {
         #expect(await second.discover() == .ambiguous)
     }
 
-    @Test func aNewerSignStopsEnrollmentAndEveryRecovery() async {
+    @Test func aNewerSignStopsEnrollmentAndEveryRecovery() async throws {
         let catalog = Catalog()
         await catalog.setNewerSign(true)
         let journal = Journal()
@@ -574,16 +574,36 @@ struct DeviceRootEnrollmentTests {
         #expect(await coordinator.enrollFallback() == .readOnly)
         #expect((await journal.snapshot()).2 == 0)
 
-        // A sign that arrives after an interrupted setup also stops the recovery of that setup.
+        #expect(try await journal.beginCreateIfAbsent(incarnation: "prepared"))
+        let prepared = try await journal.pendingCreate()
+        #expect(await coordinator.recoverPreparedEnrollment() == .readOnly)
+        #expect(try await journal.pendingCreate() == prepared)
+        let offline = Catalog()
+        await offline.setComputerUnavailable()
+        let restarted = DeviceRootEnrollmentCoordinator(backend: offline, journal: journal)
+        #expect(await restarted.recoverPreparedEnrollment() == .unavailable)
+        #expect(try await journal.pendingCreate() == prepared)
+
         await catalog.setNewerSign(false)
-        await catalog.setFailBeforeClaim()
+        #expect(await coordinator.recoverPreparedEnrollment() == .enrollmentRequired)
+        await catalog.setLostClaimResponse(DeviceRootOperationError.unknownOutcome)
         #expect(await coordinator.enroll() == .ambiguous)
-        await catalog.allowClaim()
+        #expect(try await journal.selectedRoot() == nil)
+        #expect(try await journal.pendingCreate()?.createdDevice == deviceA)
         await catalog.setNewerSign(true)
         #expect(await coordinator.recoverUnclaimedDevice(deviceA) == .readOnly)
-        await catalog.setClaimed(rootA)
         #expect(await coordinator.recoverCreatedRoot(rootA) == .readOnly)
         #expect((await journal.snapshot()).0 == nil)
+        #expect(try await journal.pendingCreate()?.createdDevice == deviceA)
+
+        let lost = Journal()
+        let personal = Catalog()
+        await personal.setLostResponse()
+        let unknown = DeviceRootEnrollmentCoordinator(backend: personal, journal: lost)
+        #expect(await unknown.enroll() == .ambiguous)
+        await personal.renameUnclaimed(deviceA)
+        #expect(await unknown.recoverUnclaimedDevice(deviceA) == .ambiguous)
+        #expect(try await lost.pendingCreate()?.createdDevice == nil)
     }
 
     @Test func anUnclaimedDeviceBlocksAnotherEnrollment() async {
@@ -741,15 +761,11 @@ struct DeviceRootEnrollmentTests {
 private extension Catalog {
     func setJournal(_ journal: Journal) { journalAtCreate = journal }
     func setLostResponse() { loseCreateResponse = true }
-    func setLostClaimResponse() { loseClaimResponse = true }
+    func setLostClaimResponse(_ error: any Error = CancellationError()) { claimFailure = error }
     func setFailBeforeClaim() { failBeforeClaim = true }
     func allowClaim() { failBeforeClaim = false }
     func setUnreadableClaim() { unreadableClaim = true }
     func setNewerSign(_ value: Bool) { newerSign = value }
-    func setClaimed(_ root: DeviceRootIdentity) {
-        candidates = [root]
-        unclaimed = []
-    }
     func setIncomplete() { complete = false }
     func setComputerUnavailable() { computerUnavailable = true }
     func addCandidate(_ candidate: DeviceRootIdentity) { candidates.append(candidate) }
