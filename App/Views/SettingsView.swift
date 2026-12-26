@@ -220,11 +220,7 @@ private struct BackupSettingsTab: View {
                             }
                         }
                         Spacer()
-                        if folder.notice == .mustBeAddedAgain {
-                            Button("settings.backup_choose_again") { pickFolder(renewing: folder.id) }
-                                .controlSize(.small)
-                                .disabled(backup.isSyncing)
-                        } else if folder.notice == .otherDriveConnected {
+                        if folder.notice == .otherDriveConnected {
                             Button("settings.backup_folder_use_drive") {
                                 connectedDriveQuestion = backup.connectedDriveQuestion(for: folder.id)
                             }
@@ -240,7 +236,7 @@ private struct BackupSettingsTab: View {
                         .disabled(backup.isSyncing)
                     }
                 }
-                Button("settings.backup_add_folder") { pickFolder() }
+                Button("settings.backup_add_folder", action: pickFolder)
                     .disabled(backup.isSyncing)
                 if let message = backup.lastMessage {
                     Text(message)
@@ -379,17 +375,14 @@ private struct BackupSettingsTab: View {
         }
     }
 
-    private func pickFolder(renewing id: WatchedFolder.ID? = nil) {
+    private func pickFolder() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        if id == nil {
-            panel.prompt = NSLocalizedString(
-                "settings.backup_add_folder_prompt", comment: "folder picker confirm button")
-        }
+        panel.prompt = NSLocalizedString("settings.backup_add_folder_prompt", comment: "folder picker confirm button")
         if panel.runModal() == .OK, let url = panel.url {
-            backup.addFolder(url, renewing: id)
+            backup.addFolder(url)
         }
     }
 }

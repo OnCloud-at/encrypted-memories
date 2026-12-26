@@ -1,23 +1,6 @@
 {
   "sourceLanguage": "en",
   "strings": {
-    "settings.backup_choose_again": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose Folder Again…"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ordner erneut wählen…"
-          }
-        }
-      }
-    },
     "albums.cover_failed_generic": {
       "comment": "Reserved for the corresponding error presentation; not used until its behavior is released.",
       "localizations": {
@@ -140,8 +123,8 @@
       "extractionState": "manual",
       "comment": "Shown under a watched folder whose bookmark resolves but must be renewed before the app may read the folder.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Access needs to be renewed." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Zugriff muss erneuert werden." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Access needs to be renewed. Add the folder again." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Zugriff muss erneuert werden. Füge den Ordner erneut hinzu." } }
       }
     },
     "settings.backup_folder_other_drive": {

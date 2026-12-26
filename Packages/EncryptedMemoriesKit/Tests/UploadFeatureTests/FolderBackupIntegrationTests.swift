@@ -698,19 +698,9 @@ final class FolderBackupIntegrationTests: XCTestCase {
             }
         }
 
-        let id = try XCTUnwrap(registry.folders.first?.id)
-        registry.apply(.resolved(path: folder.path, isStale: true), to: id)
-        XCTAssertFalse(registry.renew(id, bookmark: Data("B".utf8), path: folder.path, volume: "DRIVE-B"))
-        scope.scope = registryScope(registry)
-        await runBounded(makeRunner(scope: scope, volumes: volume))
-        XCTAssertEqual(try queueStore.entry(for: new.source, revision: new.revision), new)
-        XCTAssertEqual(try queueStore.entry(for: sent.source, revision: sent.revision), sent)
-
         try FileManager.default.removeItem(at: folder)
         try FileManager.default.moveItem(at: driveA, to: folder)
         volume.current = "DRIVE-A"
-        XCTAssertTrue(registry.renew(id, bookmark: Data("A".utf8), path: folder.path, volume: "DRIVE-A"))
-        scope.scope = registryScope(registry)
         await runBounded(makeRunner(scope: scope, volumes: volume))
 
         XCTAssertEqual(uploader.requests.map(\.name), ["new.jpg"], "the file with a receipt never uploads again")
