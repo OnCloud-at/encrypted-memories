@@ -4587,7 +4587,7 @@ import Testing
         }
     }
 
-    @Test("A failed first save keeps search off until the next switch-on")
+    @Test("Search stays off until the next switch-on if the first save fails")
     @MainActor func failedEnableJournalWriteIsHonestAndRetryable() async throws {
         let payload = Data("model-a-bytes".utf8)
         let (entryA, urlA) = downloadableEntry(id: "model-a", payload: payload)
