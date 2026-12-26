@@ -993,6 +993,7 @@ final class EditReplacementTests: XCTestCase {
         try await replacement.replaceSuperseded(
             of: asset, with: PhotoUID(volumeID: "", nodeID: "new"), edited: true, holdsOriginal: true)
 
+        XCTAssertEqual(store.ownershipReads.filter { $0.contains("old-video") }.count, 1)
         XCTAssertEqual(remote.favoriteCalls, [[new]])
         XCTAssertEqual(albums.addCalls.map(\.albumID), ["own-album"], "a shared album is never a write target")
         XCTAssertEqual(albums.addCalls.first?.uids, [new])

@@ -216,16 +216,20 @@ public struct EditedPhotoReplacement: Sendable {
             // them back, and a final deletion removes them. They stay active links, so only the main photo moves.
             // A photo that carries the edited photo stays, and so does a photo that another local source, such as a
             // duplicate in Photos, still counts as its backup.
-            guard !linked.contains(replacement.nodeID), !identities.isNeededElsewhere(links, by: source) else {
+            guard !linked.contains(replacement.nodeID), let owners = identities.sources(withRemoteLinkIDs: links),
+                !identities.isNeededElsewhere(
+                    links, except: { row, _ in row.kind == source.kind && row.identifier == source.identifier },
+                    sources: { owners[$0] })
+            else {
                 kept.insert(target.nodeID)
                 continue
             }
             // An original resource of this photo lives only there. The photo waits for an upload that carries it.
-            guard !leavesOriginalBehind(links, of: source, primaryIsOriginal: !edited) else {
+            guard !leavesOriginalBehind(links, owners: owners, primaryIsOriginal: !edited) else {
                 waiting.insert(target.nodeID)
                 continue
             }
-            let unnamed = linked.filter { identities.sources(withRemoteLinkID: $0)?.isEmpty ?? true }
+            let unnamed = linked.filter { owners[$0]?.isEmpty == true }
             let isOwnUpload = unproven == nil && !remoteTargets.contains(target.nodeID)
             if unproven != nil || (isOwnUpload && !unnamed.isEmpty), !replacementRead {
                 replacementCompound = try await readCompound(ofMainLink: replacement.nodeID)
@@ -383,14 +387,10 @@ public struct EditedPhotoReplacement: Sendable {
     /// upload that resource again, because its rows moved to the new photos. An unedited primary is the original
     /// photo or video itself.
     private func leavesOriginalBehind(
-        _ linkIDs: Set<String>, of source: UploadSourceIdentity, primaryIsOriginal: Bool
+        _ linkIDs: Set<String>, owners: [String: [UploadSourceIdentity]], primaryIsOriginal: Bool
     ) -> Bool {
-        linkIDs.contains { linkID in
-            (identities.sources(withRemoteLinkID: linkID) ?? []).contains { row in
-                row.kind == source.kind && row.identifier == source.identifier
-                    && Self.isOriginal(row.resource, carriedByPrimary: primaryIsOriginal)
-                    && !holdsTwin(of: row, outside: linkIDs)
-            }
+        owners.values.joined().contains { row in
+            Self.isOriginal(row.resource, carriedByPrimary: primaryIsOriginal) && !holdsTwin(of: row, outside: linkIDs)
         }
     }
 

@@ -35,13 +35,20 @@ final class FakeIdentityStore: UploadIdentityStore, @unchecked Sendable {
         }
     }
 
+    private(set) var ownershipReads: [Set<String>] = []
+
     func sources(withRemoteLinkID linkID: String) -> [UploadSourceIdentity]? {
+        sources(withRemoteLinkIDs: [linkID])?[linkID]
+    }
+
+    func sources(withRemoteLinkIDs linkIDs: Set<String>) -> [String: [UploadSourceIdentity]]? {
         lock.withLock {
-            rows.values.filter { row in
-                row.remoteLinkID == linkID
-                    && (row.outcome == UploadIdentityManifestStore.Outcome.uploaded.rawValue
-                        || row.outcome == UploadIdentityManifestStore.Outcome.duplicateActive.rawValue)
-            }.map(\.source)
+            ownershipReads.append(linkIDs)
+            var owners = Dictionary(uniqueKeysWithValues: linkIDs.map { ($0, [UploadSourceIdentity]()) })
+            for row in rows.values where row.provesUpload {
+                if let id = row.remoteLinkID, linkIDs.contains(id) { owners[id]?.append(row.source) }
+            }
+            return owners
         }
     }
 
