@@ -701,7 +701,7 @@ public actor MLSmartSearchLifecycle {
     public func cancelRecommendedEnable(intent: UInt64) {
         guard intent > startIntentSequence else { return }
         startIntentSequence = intent
-        let wasPending = pendingRecommendedEnable != nil || unsavedEnable != nil
+        let wasPending = pendingRecommendedEnable != nil
         stopWaitingRecommendedStart()
         pendingRecommendedEnable = nil
         if wasPending, !persistent.isEnabled {
@@ -768,10 +768,10 @@ public actor MLSmartSearchLifecycle {
         guard persistent.pendingOperation == nil, operation != .unknown, isNotPaused,
             let target = catalog.entry(for: id), isSelectable(target)
         else { return }
+        // A failed first write leaves the switch off. Only a new tap can start the search.
+        guard persistState(.init(isEnabled: true, selectedModelID: id)) else { return }
         begin(.model(id))
         blockedRuntimeFailure = nil
-        // Until this commits, only the operation remembers the requested model. No index may open.
-        guard persistState(.init(isEnabled: true, selectedModelID: id)) else { return }
         startCatalogRefreshLoopIfNeeded()
         // Publish the intent before native setup can suspend. Settings must never look idle
         // while the first download is about to start.
@@ -890,11 +890,6 @@ public actor MLSmartSearchLifecycle {
         await resume(intent: .userInitiated)
     }
 
-    private var unsavedEnable: MLModelID? {
-        guard !persistent.isEnabled, case .model(let id) = operation else { return nil }
-        return id
-    }
-
     private func resume(intent: LibraryWorkIntent) async {
         guard !isShutDown, !Task.isCancelled else { return }
         if persistent.pendingOperation == .purge {
@@ -910,10 +905,6 @@ public actor MLSmartSearchLifecycle {
         if pendingRecommendedEnable != nil {
             begin(.catalog)
             await startRecommended(intent: startIntentSequence, work: intent)
-            return
-        }
-        if let id = unsavedEnable {
-            await enable(with: id, intent: intent)
             return
         }
         guard persistent.isEnabled else { return }
@@ -1055,7 +1046,9 @@ public actor MLSmartSearchLifecycle {
             await activateNativeSearch()
         }
         guard deps.featureAvailability == .available, catalogRead == nil else { return }
-        if case .failed(let failure) = phase, failure.isRetryable || failure.kind == .storage {
+        if case .failed(let failure) = phase, persistent.isEnabled || pendingRecommendedEnable != nil,
+            failure.isRetryable || failure.kind == .storage
+        {
             emit()
             guard canPrepare(.automatic), !failure.needsNetwork || canTransfer(.automatic) else { return }
             await resume(intent: .automatic)
