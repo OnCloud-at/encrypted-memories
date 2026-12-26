@@ -710,6 +710,10 @@ with SigningIdentity(root) as signer:
                     self.assertIsNotNone(status, 'An unexpected retry ran')
                     handle = (evidence / 'verify-ui.log').open('w')
                     handle.write(text)
+                    # A late writer can still reach the first absolute path after a retry starts.
+                    if attempt == 'second':
+                        self.assertNotEqual(evidence, case)
+                        (case / 'verify.xcresult' / 'late').touch()
                     bundle = evidence / 'verify.xcresult'
                     bundle.mkdir()
                     (bundle / 'attempt').write_text(attempt)
@@ -731,17 +735,17 @@ with SigningIdentity(root) as signer:
                 results = [tree, self.verification_result(('testInstalledAppJourney', 'Passed'))]
                 with patch.object(run_journey, 'ui_run', side_effect=run_test), patch.object(run_journey, 'stop_group'), \
                         patch.object(run_journey.subprocess, 'check_output', side_effect=results), outcome:
-                    run_journey.run_with_retry(case, 'case', lambda retry: run_journey.verify_ui(
-                        'runner', app, platform, 'thumbnail.beforeLoad', case, retry))
-                first = case.with_name('case-attempt-1')
-                latest = 'first' if second_exit is None else 'second'
-                self.assertEqual((case / 'verify.xcresult/attempt').read_text(), latest)
-                self.assertEqual((case / 'verify-ui.log').read_text(), first_log if latest == 'first' else log)
+                    run_journey.run_with_retry(case, 'case', lambda path, retry: run_journey.verify_ui(
+                        'runner', app, platform, 'thumbnail.beforeLoad', path, retry))
+                second = case.with_name('case-attempt-2')
+                self.assertEqual((case / 'verify-ui.log').read_text(), first_log)
+                self.assertEqual((case / 'verify.xcresult/attempt').read_text(), 'first')
                 if second_exit is None:
-                    self.assertFalse(first.exists())
+                    self.assertFalse(second.exists())
                 else:
-                    self.assertEqual((first / 'verify-ui.log').read_text(), first_log)
-                    self.assertEqual((first / 'verify.xcresult/attempt').read_text(), 'first')
+                    self.assertEqual((second / 'verify-ui.log').read_text(), log)
+                    self.assertEqual((second / 'verify.xcresult/attempt').read_text(), 'second')
+                    self.assertFalse((second / 'verify.xcresult/late').exists())
 
     def test_the_listen_backlog_limit_enters_the_journey_summary(self):
         error, _, _, _ = self.run_case_on_a_virtual_clock(prepare_startup=1, verify_startup=1)
@@ -1761,7 +1765,7 @@ else:
 
     def run_case_on_a_virtual_clock(
             self, prepare_startup, verify_startup, act=20, reach_at=None, app_ended=None, ended_after_start=False, verify_code=0,
-            ended_from_verify=False, verify_act=None, verification_result=None):
+            ended_from_verify=False, verify_act=None, verification_result=None, late_log=None):
         """Run index.embed through run_journey.main() with UI runs whose first test case starts after the given seconds.
 
         Each UI run acts `act` seconds after its first test case started; None never starts a test case. With
@@ -1871,6 +1875,9 @@ else:
         def retire(run):
             self.assertFalse(getattr(run, 'retired', False), 'a retired test group was stopped a second time')
             run.retired = run.stopped = True
+            if late_log and run.start_at is None:
+                with run.log.open('a') as log:
+                    log.write(late_log)
 
         def ui(runner, destination, point, phase, case, *_):
             (case / (phase + '-ui.log')).touch()
@@ -1929,6 +1936,12 @@ else:
                 self.assertLess(self.killed_at, 5 + 240)
 
     def test_ui_runner_budgets_stay_bounded(self):
+        for prepare, verify, text in [(None, 1, 'XCTAssert failed'), (1, None, "Test Case 'journey' started")]:
+            with self.subTest(late_log=text):
+                error, events, _, _ = self.run_case_on_a_virtual_clock(prepare, verify, late_log=text)
+                self.assertEqual(events.count('ui-prepare'), 1)
+                self.assertEqual(error.kind, 'journey assertion failed')
+
         for prepare, verify, act, message, elapsed in [
                 (None, 1, 20, 'index.embed preparation: xcodebuild did not start the UI test within 600 s', 1200),
                 (1, None, 20, 'index.embed verification: xcodebuild did not start the UI test within 600 s', 1242),
