@@ -3,6 +3,8 @@ import PhotosCore
 import SwiftUI
 import UploadCore
 
+private let duplicateBarWidth: CGFloat = 672
+
 /// The shared Duplicates screen. The host opens the viewer and owns the toolbar.
 public struct ExactDuplicatesView: View {
     private let model: ExactDuplicatesModel
@@ -44,7 +46,7 @@ public struct ExactDuplicatesView: View {
             #if os(iOS)
                 .safeAreaBar(edge: .top) {
                     ExactDuplicatesListPicker(model: model, route: $route)
-                    .frame(maxWidth: 672)
+                    .frame(maxWidth: duplicateBarWidth)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 8)
                 }
@@ -321,7 +323,7 @@ private struct ExactDuplicatesMergeBar: View {
         content()
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
-            .frame(maxWidth: 672)
+            .frame(maxWidth: duplicateBarWidth)
             .frame(maxWidth: .infinity)
             .background(.bar)
     }
