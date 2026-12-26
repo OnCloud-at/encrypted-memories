@@ -31,6 +31,9 @@ public actor FaceIndex {
         let remaining: Int
     }
 
+    /// Nil until the first sweep. Unavailable thumbnails still count as unfinished.
+    public private(set) var progress: Double?
+
     private let layout: MLModelInstallLayout
     private let installer: MLModelInstaller
     private let makeStore: @Sendable () -> SQLiteFaceStore?
@@ -80,10 +83,11 @@ public actor FaceIndex {
     }
 
     /// Changes people or faces and tells the observers.
-    public func edit(_ body: @Sendable (SQLiteFaceStore) throws -> Void) throws {
+    public func edit<Result: Sendable>(_ body: @Sendable (SQLiteFaceStore) throws -> Result) throws -> Result {
         guard let store else { throw FaceStoreError.unavailable }
-        try body(store)
+        let result = try body(store)
         notifyObservers()
+        return result
     }
 
     /// One element now and one after each change of people or faces.
@@ -102,7 +106,11 @@ public actor FaceIndex {
 
     // MARK: - Lifecycle
 
-    func open() { if store == nil { store = makeStore() } }
+    func open() {
+        guard store == nil else { return }
+        store = makeStore()
+        notifyObservers()
+    }
 
     /// Call after the indexing loop ended. Ends a model download too, so the caller can delete the files.
     func close() async {
@@ -120,6 +128,7 @@ public actor FaceIndex {
         nextSweep = .now
         store?.close()
         store = nil
+        progress = nil
         notifyObservers()
     }
 
@@ -211,8 +220,12 @@ public actor FaceIndex {
             let hasMore = try await pass.runStep(maximumPhotos: maximumPhotos, shouldContinue: shouldContinue)
             consecutiveErrors = 0
             let remaining = await pass.remaining
-            if remaining != before { notifyObservers() }
-            if !hasMore { stop(work, wake: wake, leftPhotosBehind: await pass.leftPhotosBehind) }
+            let deferred = await pass.deferredPhotos
+            let fraction = photos == 0 ? 1 : Double(photos - remaining - deferred) / Double(photos)
+            let changed = progress != fraction
+            progress = fraction
+            if changed || remaining != before { notifyObservers() }
+            if !hasMore { stop(work, wake: wake, leftPhotosBehind: deferred > 0) }
             return Step(hasMore: hasMore, photos: photos, remaining: remaining)
         } catch {
             try Task.checkCancellation()

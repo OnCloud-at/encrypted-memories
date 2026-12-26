@@ -71,6 +71,29 @@ import Testing
         }
     }
 
+    @Test func aMergeDuringAnalysisKeepsTheNewFaceInTheSurvivingGroup() async throws {
+        try await withPass { pass, store in
+            let library = ["a", "b", "c"].map(uid)
+            let box = try MLNormalizedRect(x: 0, y: 0, width: 0.5, height: 0.5)
+            let first = DetectedFace(box: box, quality: 1, vector: [0.4, 0.9])
+            let second = DetectedFace(box: box, quality: 1, vector: [1, 0])
+            try store.replaceFaces(
+                [FaceAnalysis(uid: library[0], faces: [first]), FaceAnalysis(uid: library[1], faces: [second])],
+                version: Analyzer().version)
+            let target = try #require(try store.faces(in: library[0]).first?.person)
+            let source = try #require(try store.faces(in: library[1]).first?.person)
+            try await pass.prepare(library: library)
+            let change = try await Analyzer.$duringAnalysis.withValue({
+                _ = try store.merge([target, source])
+            }) {
+                try await pass.runStep(maximumPhotos: 1) { true }
+            }
+            #expect(!change)
+            #expect(try store.photos(of: source).isEmpty)
+            #expect(try store.photos(of: target) == Set(library))
+        }
+    }
+
     @Test func aPhotoThatLeavesTheLibraryDuringItsAnalysisIsNotStored() async throws {
         try await withPass { pass, store in
             try await pass.prepare(library: [uid("a"), uid("b")])

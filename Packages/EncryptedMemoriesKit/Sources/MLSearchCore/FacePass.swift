@@ -22,7 +22,7 @@ public actor FacePass {
     /// Photos of the library that wait for a step.
     var remaining: Int { due.count }
     /// A photo without an image or with an error waits for the next `prepare`.
-    private(set) var leftPhotosBehind = false
+    private(set) var deferredPhotos = 0
 
     public init(store: SQLiteFaceStore, analyzer: any FaceAnalyzer) {
         self.store = store
@@ -35,7 +35,7 @@ public actor FacePass {
     public func prepare(library: [PhotoUID]) throws {
         let current = try store.analyzedPhotos(version: analyzer.version)
         due = library.reversed().filter { !current.contains($0) }
-        leftPhotosBehind = false
+        deferredPhotos = 0
     }
 
     /// Analyses at most `maximumPhotos` photos, each with its own commit. Returns false when no photo is left. Run one
@@ -57,13 +57,13 @@ public actor FacePass {
                 if let faces {
                     try store.replaceFaces([FaceAnalysis(uid: uid, faces: faces)], version: analyzer.version)
                 } else {
-                    leftPhotosBehind = true
+                    deferredPhotos += 1
                 }
                 due.remove(at: index)
             } catch {
                 try Task.checkCancellation()
                 due.removeAll { $0 == uid }
-                leftPhotosBehind = true
+                deferredPhotos += 1
                 throw error
             }
         }

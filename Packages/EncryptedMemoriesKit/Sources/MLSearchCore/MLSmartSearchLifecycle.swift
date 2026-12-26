@@ -251,6 +251,23 @@ public actor MLSmartSearchLifecycle {
 
     // MARK: - Observation
 
+    /// The same account-scoped index that the indexing loop opens and closes.
+    public nonisolated var people: FaceIndex? { deps.faces }
+
+    /// The index may still contain photos that have just left the library.
+    public func readPeople<Result: Sendable>(
+        _ read: @Sendable (SQLiteFaceStore, Set<PhotoUID>) throws -> Result
+    ) async throws -> Result {
+        let generation = sessionGeneration
+        let inventory = await deps.assetsProvider()
+        guard persistent.isEnabled, !isShutDown, persistent.pendingOperation != .purge,
+            generation == sessionGeneration,
+            let result = try await people?.read({ try read($0, Set(inventory.uidsForFaces)) }),
+            generation == sessionGeneration, !isShutDown, persistent.pendingOperation != .purge
+        else { throw FaceStoreError.unavailable }
+        return result
+    }
+
     public func currentSnapshot() -> MLSmartSearchSnapshot { makeSnapshot() }
 
     /// Reading completed suggestions requires no model inference or automatic-work permit.
