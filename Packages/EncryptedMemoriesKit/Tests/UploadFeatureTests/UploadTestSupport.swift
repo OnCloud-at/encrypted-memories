@@ -273,7 +273,10 @@ final class MockAlbumAttaching: AlbumAttaching, @unchecked Sendable {
     private var _added: [(PhotoUID, String)] = []
     private var _covers: [(String, PhotoUID)] = []
 
-    init(canCreate: Bool = true, canAdd: Bool = true, failAdd: Bool = false) {
+    private let loseCreationResponse: Bool
+
+    init(canCreate: Bool = true, canAdd: Bool = true, failAdd: Bool = false, loseCreationResponse: Bool = false) {
+        self.loseCreationResponse = loseCreationResponse
         self.canCreate = canCreate
         self.canAdd = canAdd
         self.failAdd = failAdd
@@ -292,6 +295,7 @@ final class MockAlbumAttaching: AlbumAttaching, @unchecked Sendable {
                 _createdNames.append(name)
                 return _createdNames.count
             }
+            if loseCreationResponse { throw URLError(.timedOut) }
             return "new-album-\(n)"
         }
     }

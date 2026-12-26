@@ -21,6 +21,12 @@ public actor UploadManager {
         case failed(String)
     }
 
+    /// Only a creation known not to have started can be retried. All files of one selection share its answer.
+    private final class DeferredAlbum {
+        var started = false
+        var result: AlbumResolutionOutcome?
+    }
+
     private enum DurableSettlementReplayStart {
         case skipped
         case storeUnavailable
@@ -71,6 +77,7 @@ public actor UploadManager {
         var unwrittenReceiptRecord: UploadManualSettlementRecord? = nil
         var fileNumber: NSNumber?
         var resolvedAlbumID: String?
+        var deferredAlbum: DeferredAlbum?
         var task: Task<Void, Never>?
         var controlTask: Task<Void, Never>? = nil
         var controlID: UUID? = nil
@@ -91,6 +98,11 @@ public actor UploadManager {
         /// relaunch while the byte gate refuses every byte upload (#1228).
         func snapshot(retryWaitsForRelaunch: Bool) -> UploadItem {
             var snapshot = item
+            if destination.usesAlbum, resolvedAlbumID == nil, item.uploadedUID == nil {
+                if deferredAlbum?.started != false { snapshot.failureCause = .permanent }
+                if case .resolved = deferredAlbum?.result { snapshot.failureCause = .unknown }
+                if case .failed(let message) = deferredAlbum?.result { snapshot.state = .failed(message: message) }
+            }
             snapshot.hasTerminalSettlement =
                 (settlementRecord?.isProvenTerminal ?? false) || retryWaitsForRelaunch
             return snapshot
@@ -158,23 +170,28 @@ public actor UploadManager {
 
     /// The checks before an enqueue adds items, in this order: shutdown, the durable settlement, then the album. Nil
     /// means that the enqueue adds nothing. A `failure` means that every item is added as failed with that message.
-    private typealias Preflight = (generation: UInt64, albumID: String?, failure: String?)
+    private typealias Preflight = (generation: UInt64, albumID: String?, failure: String?, deferred: DeferredAlbum?)
+
+    private var canSettleUploads: Bool {
+        settlementStore?.isOperationalAllowingTransientRecovery() ?? !requiresDurableSettlement
+    }
 
     private func enqueuePreflight(destination: UploadDestination) async -> Preflight? {
         guard !isShuttingDown else { return nil }
         let generation = lifecycleGeneration
         ensureDurableSettlementReplay()
         guard lifecycleIsCurrent(generation) else { return nil }
-        guard settlementStore?.isOperationalAllowingTransientRecovery() ?? !requiresDurableSettlement else {
-            return (
-                generation, nil,
-                UploadError.internalFailure(.manualSettlementUnavailable).errorDescription!
-            )
+        guard canSettleUploads else {
+            let error = UploadError.internalFailure(.manualSettlementUnavailable)
+            return (generation, nil, error.errorDescription!, nil)
+        }
+        if case .newAlbum = destination.target, albums != nil, runtimeState.snapshot().network.isOffline {
+            return (generation, nil, L10n.string("offline.content_title"), DeferredAlbum())
         }
         guard let resolution = await resolveAlbum(for: destination, generation: generation) else { return nil }
         switch resolution {
-        case .resolved(let albumID): return (generation, albumID, nil)
-        case .failed(let message): return (generation, nil, message)
+        case .resolved(let albumID): return (generation, albumID, nil, nil)
+        case .failed(let message): return (generation, nil, message, nil)
         }
     }
 
@@ -204,7 +221,10 @@ public actor UploadManager {
                         UploadError.albumStep("no album backend is wired").errorDescription
                             ?? "Album backend unavailable.")
                 }
-                return .resolved(try await albums.resolveAlbum(for: destination.target))
+                guard let id = try await albums.resolveAlbum(for: destination.target), !id.isEmpty else {
+                    return .failed(L10n.string("albums.create_failed_title"))
+                }
+                return .resolved(id)
             } catch {
                 return .failed(Self.message(error))
             }
@@ -332,7 +352,8 @@ public actor UploadManager {
         nextOrdinal += 1
         jobs[id] = Job(
             item: item, destination: destination, cancellationToken: UUID(),
-            fileNumber: attrs?[.systemFileNumber] as? NSNumber, resolvedAlbumID: preflight.albumID)
+            fileNumber: attrs?[.systemFileNumber] as? NSNumber, resolvedAlbumID: preflight.albumID,
+            deferredAlbum: preflight.deferred)
         order.append(id)
         return id
     }
@@ -1431,6 +1452,20 @@ public actor UploadManager {
         }
         // Unsupported files can't be retried into success.
         if case .failed = job.item.state, !SupportedMedia.isSupported(job.item.fileURL) { return }
+        if job.destination.usesAlbum, job.resolvedAlbumID == nil {
+            guard let album = job.deferredAlbum, !runtimeState.snapshot().network.isOffline else { return }
+            if !album.started {
+                // Refuse a second tap before suspending. A lost response must never repeat creation.
+                guard canSettleUploads else { return }
+                album.started = true
+                notify()
+                album.result = await resolveAlbum(for: job.destination, generation: lifecycleGeneration)
+                guard !isShuttingDown else { return }
+                notify()
+            }
+            guard jobs[id] != nil, case .resolved(let albumID?) = album.result else { return }
+            jobs[id]?.resolvedAlbumID = albumID
+        }
         // The failed attempt may have committed server-side (lost response). Re-resolve against
         // fresh remote state so the retry skips as a duplicate instead of uploading twice.
         jobs[id]?.retryRequested = true
