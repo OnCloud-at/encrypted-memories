@@ -24,7 +24,7 @@ public actor FacePass {
     /// A photo without an image or with an error waits for the next `prepare`.
     private(set) var deferredPhotos = 0
 
-    public init(store: SQLiteFaceStore, analyzer: any FaceAnalyzer) {
+    package init(store: SQLiteFaceStore, analyzer: any FaceAnalyzer) {
         self.store = store
         self.analyzer = analyzer
     }

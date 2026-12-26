@@ -255,20 +255,70 @@ public actor MLSmartSearchLifecycle {
 
     // MARK: - Observation
 
-    /// The same account-scoped index that the indexing loop opens and closes.
-    public nonisolated var people: FaceIndex? { deps.faces }
+    /// All public reads and edits go through the lifecycle. A pending purge also closes access
+    /// when its journal write failed and Settings offers Retry.
+    private var allowsPeople: Bool {
+        persistent.isEnabled && !isShutDown && persistent.pendingOperation != .purge
+    }
 
-    /// The index may still contain photos that have just left the library.
-    public func readPeople<Result: Sendable>(
+    public func peopleChanges() async -> AsyncStream<Void>? {
+        guard allowsPeople else { return nil }
+        return await deps.faces?.changes()
+    }
+
+    private func readPeople<Result: Sendable>(
         _ read: @Sendable (SQLiteFaceStore, Set<PhotoUID>) throws -> Result
     ) async throws -> Result {
-        let generation = sessionGeneration
+        let session = sessionGeneration
+        let library = libraryGeneration
         let inventory = await deps.assetsProvider()
-        guard persistent.isEnabled, !isShutDown, persistent.pendingOperation != .purge,
-            generation == sessionGeneration,
-            let result = try await people?.read({ try read($0, Set(inventory.uidsForFaces)) }),
-            generation == sessionGeneration, !isShutDown, persistent.pendingOperation != .purge
+        guard allowsPeople, session == sessionGeneration, library == libraryGeneration,
+            let result = try await deps.faces?.read({ try read($0, Set(inventory.uidsForFaces)) })
         else { throw FaceStoreError.unavailable }
+        let current = await deps.assetsProvider()
+        guard allowsPeople, session == sessionGeneration, library == libraryGeneration,
+            inventory.sourceEpoch == current.sourceEpoch, inventory.sourceRevision == current.sourceRevision
+        else { throw FaceStoreError.changed }
+        return result
+    }
+
+    public func peopleDirectory() async throws -> PeopleDirectory {
+        let library = libraryGeneration
+        let progress = await deps.faces?.progress(for: library)
+        guard library == libraryGeneration else { throw FaceStoreError.changed }
+        return try await readPeople { try PeopleDirectory($0.persons(in: $1), progress: progress) }
+    }
+
+    public func personPhotos(_ id: FacePersonID) async throws -> Set<PhotoUID> {
+        try await readPeople { try $0.visiblePhotos(of: id, in: $1) }
+    }
+
+    public func people(in uid: PhotoUID) async throws -> [FaceInPhoto] {
+        try await readPeople { try $1.contains(uid) ? $0.faces(in: uid) : [] }
+    }
+
+    public func mergeCandidates(for person: FacePerson) async throws -> [FacePerson] {
+        try await readPeople { store, library in
+            let people = try store.persons(in: library)
+            return try store.mergeCandidates(for: person, among: people)
+        }
+    }
+
+    @discardableResult
+    public func editPerson(_ edit: PersonEdit) async throws -> PersonCorrection? {
+        let session = sessionGeneration
+        let library = libraryGeneration
+        guard allowsPeople, let faces = deps.faces, let store = await faces.store else {
+            throw FaceStoreError.unavailable
+        }
+        let inventory = await deps.assetsProvider()
+        guard allowsPeople, session == sessionGeneration, library == libraryGeneration,
+            inventory.isAuthoritativeForFaces
+        else { throw FaceStoreError.unavailable }
+        // No suspension between validating this library and committing the edit.
+        let result = try store.apply(edit, in: Set(inventory.uidsForFaces))
+        await faces.notifyObservers()
+        guard allowsPeople, session == sessionGeneration else { throw FaceStoreError.unavailable }
         return result
     }
 
