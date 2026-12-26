@@ -24,6 +24,7 @@ public struct BackupFailedItem: Identifiable, Sendable, Equatable {
     public var isHidden: Bool { listReason == .hidden }
     private(set) var listReason: BackupProblemSnapshot.Reason?
     private var canRestoreNotice = true
+    private var deletionAction = true
     public var isDismissable: Bool {
         canRestoreNotice && isPermanent && issue != .deletedElsewhere
             && (listReason == nil || (listReason == .other && issue != .unknown && issue != .remoteDeletion))
@@ -38,13 +39,13 @@ public struct BackupFailedItem: Identifiable, Sendable, Equatable {
 
     /// Only an open question offers Keep Deleted.
     public var offersKeepDeleted: Bool {
-        (listReason == nil || listReason == .deletedInProton) && issue == .deletedElsewhere
+        deletionAction && (listReason == nil || listReason == .deletedInProton) && issue == .deletedElsewhere
     }
 
     /// The backup list offers Back Up Again for a photo that waits for the question and for a photo that ended deleted
     /// in Proton (`remoteDeletion`). The album list also uses `remoteDeletion`; it offers Restore there instead.
     public var offersBackUpAgain: Bool {
-        (listReason == nil || listReason == .deletedInProton)
+        deletionAction && (listReason == nil || listReason == .deletedInProton)
             && (issue == .deletedElsewhere || issue == .remoteDeletion)
     }
 
@@ -88,10 +89,17 @@ public struct BackupFailedItem: Identifiable, Sendable, Equatable {
         self.init(entry: entry, record: BackupIssueRecord.decode(entry.lastError), now: now, forList: forList)
     }
 
-    init(entry: UploadBackupSyncQueueEntry, record: BackupIssueRecord?, now: Date, forList: Bool) {
+    init(entry: UploadBackupSyncQueueEntry, record: BackupIssueRecord?, now: Date, forList: Bool, receipt: Bool = false)
+    {
         let restored = Self.noticeState(record)
-        let state = forList && entry.state == .dismissedFailure ? restored ?? entry.state : entry.state
-        let outcome = BackupItemOutcome(state: state, record: record, now: now)
+        let hidden = forList && entry.state == .dismissedFailure
+        let unproven = hidden && restored == nil
+        let reconciling = forList && (receipt || entry.remoteCommitReconciliation != nil)
+        let state = reconciling ? .needsRemoteReconciliation : hidden ? restored ?? entry.state : entry.state
+        let outcome =
+            unproven && !reconciling
+            ? BackupItemOutcome(issue: .unknown)
+            : BackupItemOutcome(state: state, record: reconciling ? nil : record, now: now)
         self.init(
             id: "\(entry.source.kind.rawValue)/\(entry.source.identifier)/\(entry.source.resource.rawValue)"
                 + "#\(entry.revision.rawValue)",
@@ -100,6 +108,12 @@ public struct BackupFailedItem: Identifiable, Sendable, Equatable {
             isRetryable: outcome.isRetryable, source: entry.source, revision: entry.revision,
             category: outcome.category, technicalDetail: record?.detail ?? entry.lastError, section: outcome.section)
         if forList {
+            deletionAction = entry.acceptsDeletionChoice(.backUpAgain) && !reconciling
+            if reconciling || unproven {
+                listReason = reconciling ? .waiting : .other
+                canRestoreNotice = false
+                return
+            }
             canRestoreNotice = restored != nil && entry.state == .failedPermanent
             listReason = .init(
                 BackupPhotoGroup.of(state: entry.state, record: record, sourceKind: entry.source.kind),

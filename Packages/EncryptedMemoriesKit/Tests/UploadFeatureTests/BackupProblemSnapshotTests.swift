@@ -91,18 +91,21 @@ final class BackupProblemSnapshotTests: XCTestCase {
                 let first = try XCTUnwrap(listed.page())
                 let second = try XCTUnwrap(listed.page(after: XCTUnwrap(first.next)))
                 XCTAssertEqual(listed.page(size: Int.max)?.rows.count, 200)
-                XCTAssertEqual(listed.page(for: .deletedInProton, number: 1, size: 200), second.rows)
-                XCTAssertNil(listed.page(for: .deletedInProton, number: Int.max, size: 200))
+                let cause = try XCTUnwrap(listed.causes.first)
+                XCTAssertEqual(listed.rows(cause, range: 200..<400), second.rows)
+                XCTAssertNil(listed.rows(cause, range: 999..<Int.max))
                 let decision = first.rows[0].item
-                XCTAssertEqual(try listed.currentRevisions(of: decision), [try XCTUnwrap(decision.revision)])
+                XCTAssertEqual(listed.rows(cause, range: 0..<1), [first.rows[0]])
                 XCTAssertTrue(
                     queue.updateState(
                         source: try XCTUnwrap(decision.source), revision: try XCTUnwrap(decision.revision),
                         state: .dismissedFailure, attempts: nil, lastError: nil, updatedAt: Date()))
-                XCTAssertNil(try listed.currentRevisions(of: decision))
+                XCTAssertEqual(listed.rows(cause, range: 0..<1), [])
                 let supersededList = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue))
                 XCTAssertNil(supersededList.counts[.hidden], "A superseded edit is not a hidden notice")
-                XCTAssertEqual(supersededList.total, 999)
+                XCTAssertEqual(supersededList.total, 1_000)
+                XCTAssertEqual(supersededList.counts[.other], 1)
+                XCTAssertNil(supersededList.targets(.show))
                 for cause in [BackupIssueKind.unknown, .deletedElsewhere] {
                     XCTAssertTrue(
                         queue.updateState(
@@ -113,13 +116,13 @@ final class BackupProblemSnapshotTests: XCTestCase {
                     XCTAssertNil(try XCTUnwrap(BackupProblemSnapshot.listed(in: queue)).counts[.hidden])
                 }
                 XCTAssertEqual(listed.page()?.rows.map(\.id), first.rows.dropFirst().map(\.id))
-                XCTAssertEqual(listed.page(for: .deletedInProton, number: 1, size: 200), second.rows)
+                XCTAssertEqual(listed.rows(cause, range: 200..<400), second.rows)
                 let changed = try XCTUnwrap(second.rows[0].item.source)
                 XCTAssertTrue(
                     queue.updateState(
                         source: changed, revision: try XCTUnwrap(second.rows[0].item.revision),
                         state: .completed, attempts: nil, lastError: nil, updatedAt: Date()))
-                XCTAssertNil(try listed.currentRevisions(of: second.rows[0].item))
+                XCTAssertEqual(listed.rows(cause, range: 200..<201), [])
                 let again = try XCTUnwrap(listed.page(after: first.next))
                 XCTAssertEqual(again.rows.map(\.id), second.rows.dropFirst().map(\.id))
                 let superseded = second.rows[1].item
@@ -128,7 +131,7 @@ final class BackupProblemSnapshotTests: XCTestCase {
                         .init(
                             source: try XCTUnwrap(superseded.source), revision: .init(rawValue: 2_000),
                             originalFilename: superseded.filename, state: .completed, updatedAt: Date())))
-                XCTAssertNil(try listed.currentRevisions(of: superseded))
+                XCTAssertEqual(listed.rows(cause, range: 201..<202), [])
                 XCTAssertEqual(listed.page(after: first.next)?.rows.map(\.id), second.rows.dropFirst(2).map(\.id))
             }
         }

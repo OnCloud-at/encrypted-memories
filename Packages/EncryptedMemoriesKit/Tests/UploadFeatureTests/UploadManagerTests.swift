@@ -384,6 +384,7 @@ final class UploadManagerTests: XCTestCase {
         let txt = snap.first { $0.displayName == "note.txt" }
         let jpg = snap.first { $0.displayName == "good.jpg" }
         if case .failed = txt?.state {
+            XCTAssertEqual(txt?.statusLabel, UploadError.unsupportedFile("note.txt").errorDescription)
         } else {
             XCTFail("txt should be failed/unsupported: \(String(describing: txt?.state))")
         }

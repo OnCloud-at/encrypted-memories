@@ -16,7 +16,11 @@ final class MobileAlbumSyncReasonsUITests: XCTestCase {
             "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesAlbumSyncReasonsFixture",
             "-AppleLanguages", "(\(language))", "-AppleLocale", language == "de" ? "de_DE" : "en_US",
         ]
-        if restoreFixture { app.launchArguments.append("-EncryptedMemoriesAlbumSyncRestoreFixture") }
+        if restoreFixture {
+            app.launchArguments += [
+                "-EncryptedMemoriesAlbumSyncRestoreFixture", "-EncryptedMemoriesAlbumSyncBulkRestoreFixture",
+            ]
+        }
         app.launch()
         let settings = app.settingsButton
         XCTAssertTrue(settings.waitForHostedExistence())

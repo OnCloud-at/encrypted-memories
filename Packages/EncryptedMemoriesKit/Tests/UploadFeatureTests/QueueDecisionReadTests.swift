@@ -234,6 +234,11 @@ final class QueueDecisionReadTests: XCTestCase {
                         lastError: BackupIssueRecord(kind: .deletedElsewhere, detail: "Removed").persistedValue)))
         }
         XCTAssertEqual(BackupProblemSnapshot.listed(in: queue)?.rows.count, 3)
+        #if DEBUG
+            queue.onIndexRow = { sqlite3_interrupt($0) }
+            XCTAssertNil(BackupProblemSnapshot.listed(in: queue))
+            queue.onIndexRow = nil
+        #endif
         let fault = try SQLiteReadInterrupt(in: queue, matching: "WHERE rowid IN (", afterRows: 2)
         defer { fault.stop() }
         XCTAssertNil(BackupProblemSnapshot.listed(in: queue), "a cut-short list must not become a bulk target")

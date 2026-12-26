@@ -478,10 +478,11 @@ final class DeletedPhotoTests: XCTestCase {
             let suite = "deletion-controller-stuck-pass-\(UUID().uuidString)"
             let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
             defer { defaults.removePersistentDomain(forName: suite) }
+            var config = PhotoLibraryBackupController.Configuration(
+                accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults)
+            config.useProblemListFixture()
             let controller = PhotoLibraryBackupController(
-                configuration: .init(
-                    accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults,
-                    runtimeSignals: .wiFiWithMobileDataOff),
+                configuration: config,
                 identityResolver: FakeIdentityResolver(), uploader: MockUploader(), replacementJournal: journal)
             await controller.waitForLaunchDeletionReplayForTesting()
             XCTAssertTrue(controller.installDeletedElsewhereFixtureForTesting())
@@ -494,9 +495,15 @@ final class DeletedPhotoTests: XCTestCase {
             try journal.recordDeletionDecision(.backUpAgain(revision), revisions: [revision], for: photo)
             XCTAssertFalse(controller.isSyncing)
 
-            XCTAssertTrue(controller.backUpAgain(item))
-
-            XCTAssertTrue(controller.isSyncing)
+            let scope = try XCTUnwrap(
+                BackupProblemSnapshot.listed(in: photoBackupQueueStore(controller))?.targets(.backUpAgain))
+            let request = try XCTUnwrap(controller.bulkPhotoActions.prepare(scope, action: .backUpAgain))
+            var started = false
+            controller.idleTimerHook = { if $0 { started = true } }
+            XCTAssertTrue(controller.startProblemAction(request))
+            await controller.bulkPhotoActions.waitUntilFinished()
+            await controller.bulkCompletionTask?.value
+            XCTAssertTrue(started)
             XCTAssertEqual(
                 try controller.queueStoreForTesting?.entry(for: photo, revision: revision)?.state, .discovered)
             XCTAssertNil(journal.entry(for: photo).deletionDecision)
@@ -521,7 +528,7 @@ final class DeletedPhotoTests: XCTestCase {
             let rejected = BackupFailedItem(
                 id: item.id, filename: item.filename, reason: item.reason, isPermanent: item.isPermanent,
                 issue: .remoteDraftStale, source: item.source, revision: item.revision)
-            XCTAssertFalse(controller.backUpAgain(rejected))
+            XCTAssertFalse(choose(controller, .backUpAgain, rejected))
             XCTAssertFalse(controller.isSyncing)
             XCTAssertNil(controller.activeExecutionRunID)
             let refreshedItems1 = try await photoBackupProblemItems(controller)
@@ -560,11 +567,11 @@ final class DeletedPhotoTests: XCTestCase {
         let asked = try park(.failedPermanent, .deletedElsewhere)
         let kept = try park(.skippedRemoteDeletion, .remoteDeletion)
         // The item says that the question is open, the row says that the photo ended: Keep Deleted has nothing to keep.
-        XCTAssertFalse(controller.keepDeleted(asked))
+        XCTAssertFalse(choose(controller, .keepDeleted, asked))
         XCTAssertEqual(try queue.entry(for: source, revision: revision)?.state, .skippedRemoteDeletion)
         // The item says that the photo ended, the row says that the question is open: Keep Deleted is not offered.
         _ = try park(.failedPermanent, .deletedElsewhere)
-        XCTAssertFalse(controller.keepDeleted(kept))
+        XCTAssertFalse(choose(controller, .keepDeleted, kept))
         XCTAssertEqual(try queue.entry(for: source, revision: revision)?.state, .failedPermanent)
         XCTAssertTrue(journal.entry(for: source).isEmpty)
         await controller.shutdown()
@@ -604,7 +611,7 @@ final class DeletedPhotoTests: XCTestCase {
         let item = try XCTUnwrap(listed.first)
         XCTAssertEqual(listed.count, 1)
         XCTAssertEqual(item.revision, newer)
-        XCTAssertTrue(controller.backUpAgain(item))
+        XCTAssertTrue(choose(controller, .backUpAgain, item))
         XCTAssertEqual(try queue.entry(for: source, revision: newer)?.state, .discovered)
         XCTAssertEqual(try queue.entry(for: source, revision: older)?.state, .dismissedFailure)
         await controller.shutdown()
@@ -644,7 +651,7 @@ final class DeletedPhotoTests: XCTestCase {
         let list = await controller.problemSnapshot()
         XCTAssertNil(list?.targets(.hide))
         XCTAssertEqual(try queue.entry(for: source, revision: revision)?.state, .failedPermanent)
-        controller.keepDeleted(item)
+        choose(controller, .keepDeleted, item)
         XCTAssertTrue(journal.entry(for: source).keptDeleted == true)
         XCTAssertEqual(try queue.entry(for: source, revision: revision)?.state, .skippedRemoteDeletion)
         // The kept photo stays in the list of the group, with Back Up Again as its one action.
@@ -654,9 +661,9 @@ final class DeletedPhotoTests: XCTestCase {
         XCTAssertEqual(queue.summary()!.skippedRemoteDeletions, 1)
         XCTAssertEqual(queue.summary()!.uploaded, 0)
         let keptItem = try XCTUnwrap(kept.first)
-        XCTAssertFalse(controller.keepDeleted(keptItem), "nothing is left to keep")
+        XCTAssertFalse(choose(controller, .keepDeleted, keptItem), "nothing is left to keep")
         XCTAssertEqual(try queue.entry(for: source, revision: revision)?.state, .skippedRemoteDeletion)
-        controller.backUpAgain(keptItem)
+        choose(controller, .backUpAgain, keptItem)
         XCTAssertEqual(journal.entry(for: source).backUpAgainRevision, revision)
         XCTAssertNil(journal.entry(for: source).keptDeleted)
         XCTAssertEqual(try queue.entry(for: source, revision: revision)?.state, .discovered)
@@ -769,15 +776,17 @@ final class DeletedPhotoTests: XCTestCase {
                 lastError: BackupIssueRecord(kind: .deletedElsewhere, detail: "Removed").persistedValue,
                 updatedAt: date)
             XCTAssertTrue(queue.upsert(row))
-            let item = BackupFailedItem(
-                id: "gone", filename: "photo.heic", reason: "gone", isPermanent: true, issue: .deletedElsewhere,
-                source: source, revision: row.revision)
+            let scope = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue)?.targets(.keepDeleted))
             let beforeJournal = journal.entry(for: source)
-            let fault = try SQLiteReadInterrupt(in: queue, matching: "SELECT original_filename, byte_count, state")
-            XCTAssertFalse(controller.keepDeleted(item))
+            let fault = try SQLiteReadInterrupt(in: queue, matching: "WHERE rowid IN (")
+            let request = try XCTUnwrap(controller.bulkPhotoActions.prepare(scope, action: .keepDeleted))
+            XCTAssertTrue(controller.startProblemAction(request))
+            await controller.bulkPhotoActions.waitUntilFinished()
             fault.stop()
             XCTAssertTrue(fault.fired)
-            XCTAssertEqual(controller.lastMessage, L10n.string("backup.error_local_state_unavailable"))
+            XCTAssertEqual(
+                controller.makeProblemListSession().fixedActionMessage,
+                L10n.string("backup.error_local_state_unavailable"))
             XCTAssertEqual(journal.entry(for: source), beforeJournal)
             XCTAssertEqual(try queue.entry(for: row.source, revision: row.revision), row)
 
@@ -884,20 +893,20 @@ final class DeletedPhotoTests: XCTestCase {
                     accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults),
                 identityResolver: nil, uploader: MockUploader(), replacementJournal: journal)
             let queue = try XCTUnwrap(controller.queueStoreForTesting)
-            let rows = [0.0, 60.0, 120.0].map { offset in
+            let rows = (0...201).map { offset in
                 UploadBackupSyncQueueEntry(
-                    source: source, revision: UploadBackupRevision(date: date.addingTimeInterval(offset)),
+                    source: source, revision: UploadBackupRevision(date: date.addingTimeInterval(Double(offset))),
                     originalFilename: "photo.heic", state: .failedPermanent,
                     lastError: BackupIssueRecord(kind: .remoteDraftStale, detail: "Stale").persistedValue,
                     updatedAt: date)
             }
-            for row in rows { XCTAssertTrue(queue.upsert(row)) }
+            XCTAssertTrue(queue.upsertBatch(rows))
             let session = controller.makeProblemListSession()
             session.requestRefresh()
             await session.waitUntilIdle()
             XCTAssertEqual(session.rows.count, 1, "one row for the photo")
             let item = try XCTUnwrap(session.rows.first?.item)
-            XCTAssertEqual(item.revision, rows[2].revision)
+            XCTAssertEqual(item.revision, rows.last?.revision)
 
             let scope = try XCTUnwrap(session.snapshot?.targets(.hide))
             let hidden = try await hideNotice(scope, on: controller)
@@ -924,7 +933,7 @@ final class DeletedPhotoTests: XCTestCase {
     @MainActor
     func testB1UnknownRevisionReasonStopsRemoteDeletionDecision() async throws {
         try await assertRemoteDecisionReadFailure(
-            matching: "SELECT original_filename, byte_count, state", occurrence: 4)
+            matching: "AND source_kind=? AND source_id=?", occurrence: 2)
     }
 
     @MainActor
@@ -950,15 +959,14 @@ final class DeletedPhotoTests: XCTestCase {
                 updatedAt: date)
         }
         XCTAssertTrue(queue.upsert(rows[0]))
-        let capturedItems = try await photoBackupProblemItems(controller)
-        let olderItem = try XCTUnwrap(capturedItems.first { $0.revision == rows[0].revision })
         for row in rows.dropFirst() { XCTAssertTrue(queue.upsert(row)) }
+        let scope = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue)?.targets(.backUpAgain))
         let beforeJournal = journal.entry(for: source)
         let fault = try SQLiteReadInterrupt(
             in: queue, matching: matching, occurrence: occurrence, afterRows: afterRows)
         defer { fault.stop() }
 
-        controller.backUpAgain(olderItem)
+        XCTAssertTrue(scope.decide(0..<1, keep: false, journal: journal, log: .system).failed)
 
         XCTAssertTrue(fault.fired, "The bulk statement must actually be interrupted")
         XCTAssertEqual(fault.tracedRows, afterRows, "The requested SQL fault must fire before any decision effects")
@@ -1155,7 +1163,7 @@ final class DeletedPhotoTests: XCTestCase {
             XCTAssertNil(controller.lastMessage)
             await controller.shutdown()
 
-            XCTAssertFalse(controller.keepDeleted(item))
+            XCTAssertFalse(choose(controller, .keepDeleted, item))
 
             XCTAssertNil(controller.lastMessage, "nothing can be done, so the app stays silent")
             XCTAssertEqual(pass.fileJournal.entry(for: pass.source), entryBefore)
@@ -1439,21 +1447,21 @@ final class DeletedPhotoTests: XCTestCase {
                     lastError: BackupIssueRecord(kind: .deletedElsewhere, detail: "Removed").persistedValue,
                     updatedAt: date)
             }
-            XCTAssertTrue(queue.upsert(rows[0]), name)
-            let capturedItems = try await photoBackupProblemItems(controller)
-            let item = try XCTUnwrap(capturedItems.first { $0.revision == rows[0].revision }, name)
-            for row in rows.dropFirst() { XCTAssertTrue(queue.upsert(row), name) }
+            XCTAssertTrue(queue.upsertBatch(rows), name)
+            let scope = try XCTUnwrap(
+                BackupProblemSnapshot.listed(in: queue)?.targets(keepDeleted ? .keepDeleted : .backUpAgain))
             let journalBefore = journal.entry(for: source)
             let fault = try failingWrite.map {
                 try SQLiteReadInterrupt(
                     in: queue, matching: "attempts=COALESCE(?, attempts)", occurrence: $0,
                     onFire: duringFailedWrite.map { body in { body(fileJournal) } })
             }
-            let decided = keepDeleted ? controller.keepDeleted(item) : controller.backUpAgain(item)
+            let result = scope.decide(0..<1, keep: keepDeleted, journal: journal, log: configuration.backgroundLog)
+            let decided = result.changed == 1
             fault?.stop()
             let rowsAfter = try rows.map { try observer.entry(for: $0.source, revision: $0.revision) }
             let journalAfter = journal.entry(for: source)
-            let message = controller.lastMessage
+            let message = result.failed ? UploadError.InternalFailure.localStateMessage : nil
             await controller.shutdown()
             let journalLinesAfter = try logLineCount()
             let reloaded = try XCTUnwrap(EditReplacementJournalFileStore(accountDataDirectory: journalDirectory))
@@ -1490,10 +1498,9 @@ final class DeletedPhotoTests: XCTestCase {
                         lastError: BackupIssueRecord(kind: .deletedElsewhere, detail: "Removed").persistedValue,
                         updatedAt: date)
                 }
-                XCTAssertTrue(queue.upsert(rows[0]))
-                let capturedItems = try await photoBackupProblemItems(controller)
-                let olderItem = try XCTUnwrap(capturedItems.first { $0.revision == rows[0].revision })
-                for row in rows.dropFirst() { XCTAssertTrue(queue.upsert(row)) }
+                XCTAssertTrue(queue.upsertBatch(rows))
+                let scope = try XCTUnwrap(
+                    BackupProblemSnapshot.listed(in: queue)?.targets(keepDeleted ? .keepDeleted : .backUpAgain))
                 let url = account.appendingPathComponent(PhotoLibraryBackupController.queueDatabaseFileName)
                 var handle: OpaquePointer?
                 XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
@@ -1505,7 +1512,7 @@ final class DeletedPhotoTests: XCTestCase {
                     SQLITE_OK)
                 sqlite3_close(handle)
 
-                let decided = keepDeleted ? controller.keepDeleted(olderItem) : controller.backUpAgain(olderItem)
+                let decided = scope.decide(0..<1, keep: keepDeleted, journal: journal, log: .system).changed > 0
 
                 XCTAssertFalse(decided, "an unknown sibling stops the decision")
                 XCTAssertTrue(journal.entry(for: source).isEmpty, "no choice for a revision the decision cannot see")
@@ -1546,7 +1553,6 @@ final class DeletedPhotoTests: XCTestCase {
         let older = UploadBackupRevision(date: date)
         let newer = UploadBackupRevision(date: date.addingTimeInterval(60))
         func park() async throws -> BackupFailedItem {
-            var captured: BackupFailedItem?
             // A kept newest revision would hide the older row from the list, so the newest waits again first.
             XCTAssertTrue(
                 queue.upsert(
@@ -1567,14 +1573,13 @@ final class DeletedPhotoTests: XCTestCase {
                 if revision == older {
                     let items = try await photoBackupProblemItems(controller)
                     XCTAssertEqual(items.map(\.revision), [newer])
-                    // Preserve the controller check for a tap from an earlier display.
-                    captured = BackupFailedItem(entry: try XCTUnwrap(queue.entry(for: source, revision: older)))
                 }
             }
-            return try XCTUnwrap(captured)
+            let items = try await photoBackupProblemItems(controller)
+            return try XCTUnwrap(items.first)
         }
-        let olderItem = try await park()
-        controller.keepDeleted(olderItem)
+        let newest = try await park()
+        XCTAssertTrue(choose(controller, .keepDeleted, newest))
         XCTAssertEqual(try queue.entry(for: source, revision: older)?.state, .skippedRemoteDeletion)
         XCTAssertEqual(try queue.entry(for: source, revision: newer)?.state, .skippedRemoteDeletion)
         let capturedItems = try await photoBackupProblemItems(controller)
@@ -1582,7 +1587,7 @@ final class DeletedPhotoTests: XCTestCase {
         XCTAssertEqual(capturedItems.map(\.issue), [.remoteDeletion])
 
         let again = try await park()
-        controller.backUpAgain(again)
+        choose(controller, .backUpAgain, again)
         XCTAssertEqual(journal.entry(for: source).backUpAgainRevision, newer, "consent covers the newest version")
         XCTAssertEqual(try queue.entry(for: source, revision: newer)?.state, .discovered)
         XCTAssertEqual(try queue.entry(for: source, revision: older)?.state, .dismissedFailure)

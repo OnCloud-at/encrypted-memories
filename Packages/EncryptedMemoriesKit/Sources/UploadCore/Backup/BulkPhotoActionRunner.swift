@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import PhotosCore
 
 /// Account-owned admission of an explicitly confirmed, fixed set of photos.
 @MainActor
@@ -29,6 +30,7 @@ public final class BulkPhotoActionRunner {
     public var showsResult: Bool { summary != nil && (action == .restore || (action == .backUpAgain && total > 1)) }
     public private(set) var summary: Summary?
     public private(set) var isRunning = false
+    public private(set) var failed = false
     public private(set) var processed = 0
     public private(set) var completed = 0
     public private(set) var total = 0
@@ -61,6 +63,7 @@ public final class BulkPhotoActionRunner {
     public func dismissSummary() {
         guard !isRunning else { return }
         summary = nil
+        failed = false
         processed = 0
         completed = 0
         total = 0
@@ -94,7 +97,8 @@ public final class BulkPhotoActionRunner {
     @discardableResult
     public func start(
         _ confirmation: Confirmation, didChange: @escaping @MainActor () -> Void = {},
-        perform: @escaping @MainActor (BackupFailedItem) async -> Bool
+        journal: (any EditReplacementJournaling)? = nil, log: BackgroundWorkLog = .system,
+        perform: @escaping @MainActor (BackupFailedItem) async throws -> Bool
     ) -> Bool {
         guard !retired, !isRunning, self.confirmation == confirmation else { return false }
         self.confirmation = nil
@@ -105,46 +109,54 @@ public final class BulkPhotoActionRunner {
         completed = 0
         stopRequested = false
         total = confirmation.count
+        failed = false
         task = Task {
-            if let scope = confirmation.scope, confirmation.action == .hide || confirmation.action == .show {
-                while processed < total, !Task.isCancelled, !stopRequested {
-                    let range = processed..<min(total, processed + 200)
-                    let write = Task.detached {
-                        scope.changeNotices(range, hide: confirmation.action == .hide)
-                    }
-                    guard let changed = await write.value else { break }
-                    completed += changed
-                    processed = range.upperBound
-                }
-            } else {
-                var cursor: BackupProblemSnapshot.Cursor?
-                repeat {
-                    guard !Task.isCancelled, !stopRequested else { break }
-                    let items: [BackupFailedItem]
-                    if let scope = confirmation.scope {
-                        let start = cursor
-                        guard let page = await Task.detached(operation: { scope.page(after: start) }).value else {
+            let action = confirmation.action
+            while processed < total, !Task.isCancelled, !stopRequested {
+                let size = action == .keepDeleted ? 16 : action == .hide || action == .show ? 200 : 1
+                let range = processed..<min(total, processed + size)
+                do {
+                    if processed > 0, action == .backUpAgain || action == .restore {
+                        do { try await sleep(0.25) } catch {
+                            stopRequested = true
                             break
                         }
-                        items = page.rows.map(\.item)
-                        cursor = page.next
-                    } else {
-                        items = confirmation.items
                     }
-                    for item in items {
-                        guard !Task.isCancelled, !stopRequested else { break }
-                        if processed > 0, confirmation.action == .backUpAgain || confirmation.action == .restore {
-                            do { try await sleep(0.25) } catch {
-                                stopRequested = true
+                    guard !Task.isCancelled, !stopRequested else { break }
+                    if let scope = confirmation.scope {
+                        if action == .backUpAgain {
+                            let loaded = await Task.detached { scope.items(in: range) }.value
+                            guard let loaded else {
+                                failed = true
                                 break
                             }
+                            guard let item = loaded.first?.item, try await perform(item) else {
+                                processed = range.upperBound
+                                continue
+                            }
                         }
-                        guard !Task.isCancelled, !stopRequested else { break }
-                        if await perform(item) { completed += 1 }
-                        processed += 1
-                        await Task.yield()
+                        let result = await Task.detached { () -> (changed: Int, failed: Bool) in
+                            if action == .hide || action == .show {
+                                let count = scope.changeNotices(range, hide: action == .hide)
+                                return (count ?? 0, count == nil)
+                            }
+                            guard let journal else { return (0, true) }
+                            return scope.decide(range, keep: action == .keepDeleted, journal: journal, log: log)
+                        }.value
+                        completed += result.changed
+                        if result.failed {
+                            failed = true
+                            break
+                        }
+                    } else if try await perform(confirmation.items[processed]) {
+                        completed += 1
                     }
-                } while cursor != nil
+                    processed = range.upperBound
+                    await Task.yield()
+                } catch {
+                    failed = true
+                    break
+                }
             }
             if completed > 0 { didChange() }
             summary = Summary(

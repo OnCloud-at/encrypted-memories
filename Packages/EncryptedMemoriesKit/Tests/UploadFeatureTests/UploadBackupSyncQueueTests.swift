@@ -861,6 +861,8 @@ final class UploadBackupSyncQueueTests: XCTestCase {
             row("completed", .completed, nil), row("retryable", .failed, "network"),
             row("waiting", .discovered, "network"), row("decision", .failedPermanent, decision),
             row("dismissed", .dismissedFailure, "kept"), finalWithReceipt,
+            row("failed-deletion", .failed, decision),
+            row("failed-remote", .failed, BackupIssueRecord(kind: .remoteDeletion, detail: "Gone").persistedValue),
             row("recheck-waiting", .discovered, missing), row("recheck-claimed", .checking, missing),
             row("claimed", .checking, unsupported), row("final", .failedPermanent, nil),
             row("missing", .sourceMissing, missing), row("unsupported", .failed, unsupported),
@@ -869,10 +871,23 @@ final class UploadBackupSyncQueueTests: XCTestCase {
         let storedReceiptRow = try XCTUnwrap(try store.entry(for: receiptRow.source, revision: receiptRow.revision))
         XCTAssertEqual(storedReceiptRow.remoteCommitReconciliation, receipt)
 
+        let list = try XCTUnwrap(BackupProblemSnapshot.listed(in: store))
+        XCTAssertNil(list.targets(.hide))
+        XCTAssertEqual(list.targets(.backUpAgain)?.total, 1)
+        let scopeBeforeReceipt = try XCTUnwrap(list.targets(.keepDeleted))
+        var late = row("decision", .failedPermanent, decision)
+        late.remoteCommitReconciliation = receipt
+        XCTAssertTrue(store.upsert(late))
+        let journal = try XCTUnwrap(EditReplacementJournalFileStore(accountDataDirectory: tempDir))
+        XCTAssertEqual(scopeBeforeReceipt.decide(0..<1, keep: true, journal: journal, log: .system).changed, 0)
+        XCTAssertTrue(journal.entry(for: late.source).isEmpty)
+        XCTAssertNil(BackupProblemSnapshot.listed(in: store)?.targets(.backUpAgain))
+        XCTAssertEqual(try store.entry(for: late.source, revision: late.revision), late)
+        XCTAssertTrue(store.upsert(row("final-receipt", .failedPermanent, stale)))
         let scope = try XCTUnwrap(BackupProblemSnapshot.listed(in: store)?.targets(.hide))
-        XCTAssertEqual(scope.total, 1)
+        XCTAssertTrue(store.upsert(finalWithReceipt))
         XCTAssertEqual(scope.changeNotices(0..<1, hide: true), 0)
-        for stored in [storedReceiptRow] + unchanged {
+        for stored in [storedReceiptRow] + unchanged where stored.source != late.source {
             XCTAssertEqual(
                 try store.entry(for: stored.source, revision: stored.revision), stored, stored.source.identifier)
         }

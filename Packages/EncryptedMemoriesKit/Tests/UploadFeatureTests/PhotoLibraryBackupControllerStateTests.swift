@@ -392,13 +392,19 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             defer { controller.problemListExpectationForTesting = nil }
             let reads = ReadCounter()
             let entry = quotaEntry("last")
+            let first = quotaEntry("first")
+            XCTAssertTrue(queue.upsert(first))
             queue.onProblemReadEvent = { event in
                 guard event == .didUnlock, reads.next() == 1 else { return }
-                // The first query captured an empty list. Finish and commit before that answer returns.
+                // Complete the visible photo and add a different one before the first answer returns.
                 let finished = DispatchSemaphore(value: 0)
                 Task { @MainActor in
                     pass.cancel()
                     await controller.finishSyncForTesting(runID: "run")
+                    XCTAssertTrue(
+                        queue.updateState(
+                            source: first.source, revision: first.revision, state: .completed,
+                            attempts: nil, lastError: nil, updatedAt: Date()))
                     XCTAssertTrue(queue.upsert(entry))
                     finished.signal()
                 }
@@ -415,7 +421,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await controller.followProblemList(session: session)
 
             XCTAssertEqual(reads.value, 2, "the end of the pass during the first read still gets a final read")
-            XCTAssertEqual(shown.lists.first?.count, 0, "the first answer missed the committed photo")
+            XCTAssertEqual(shown.lists.first?.map(\.filename), ["first.heic"])
             XCTAssertEqual(shown.lists.last?.map(\.filename), ["last.heic"])
             XCTAssertFalse(controller.isSyncing)
             XCTAssertEqual(controller.passStateWakeCountForTesting, 0)

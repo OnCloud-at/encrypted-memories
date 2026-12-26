@@ -5037,7 +5037,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertTrue(parked.acceptsDeletionChoice(.backUpAgain))
         XCTAssertEqual(uploader.requests.count, 1)
         let journal = try XCTUnwrap(EditReplacementJournalFileStore(accountDataDirectory: tempDir))
-        try await DeletionDecisionReplay.record(
+        try DeletionDecisionReplay.record(
             .backUpAgain(entry.revision), revisions: [entry.revision], for: source,
             queue: queueStore, journal: journal, at: clock.now)
         let retrying = UploadDedupePipeline(
@@ -7020,12 +7020,8 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(row.state, .skippedRemoteDeletion)
         XCTAssertEqual(row.attempts, 0)
         XCTAssertTrue(uploader.requests.isEmpty)
-        var listed: [UploadBackupSyncQueueEntry] = []
-        try queueStore.decisionForEachListedEntry {
-            listed.append($0)
-            return true
-        }
-        XCTAssertEqual(listed.map(\.source), [entry.source])
+        let listed = try XCTUnwrap(BackupProblemSnapshot.listed(in: queueStore))
+        XCTAssertEqual(listed.rows.compactMap(\.item.source), [entry.source])
     }
 
     func testUploadRecordsManifestBeforeQueueCompletion() async throws {

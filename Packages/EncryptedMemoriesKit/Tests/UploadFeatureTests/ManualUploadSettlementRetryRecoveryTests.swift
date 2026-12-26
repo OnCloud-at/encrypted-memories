@@ -185,6 +185,7 @@ final class ManualUploadSettlementRetryRecoveryTests: XCTestCase {
         let item = try await fixture.enqueueAndWaitForFailure()
         XCTAssertEqual(item.state, .failed(message: fixture.expectedFailureMessage))
         XCTAssertNotNil(item.uploadedUID, "The upload receipt survived the failed settlement write")
+        XCTAssertEqual(item.statusLabel, L10n.string("upload.status_save_failed_after_upload"))
         XCTAssertEqual(fixture.uploader.requests.count, 1)
         XCTAssertFalse(
             UploadQueuePresentation

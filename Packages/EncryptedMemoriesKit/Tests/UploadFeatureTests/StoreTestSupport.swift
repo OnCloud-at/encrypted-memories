@@ -1,9 +1,9 @@
-import PhotoLibraryBackupAdapter
 import PhotosCore
 import SQLite3
 import SQLiteTestSupport
 import XCTest
 
+@testable import PhotoLibraryBackupAdapter
 @testable import UploadCore
 
 /// Reads the same complete snapshot as the native backup sheets. An unknown read is a test failure.
@@ -20,6 +20,21 @@ func photoBackupProblemItems(
         items += page.rows.map(\.item)
     }
     return items
+}
+
+/// Exercises the same frozen selection and durable write as a confirmed button, synchronously for replay interleavings.
+@MainActor @discardableResult
+func choose(
+    _ controller: PhotoLibraryBackupController, _ action: BulkPhotoActionRunner.Action, _ item: BackupFailedItem
+) -> Bool {
+    guard let journal = controller.pendingReplacementJournal, let queue = try? photoBackupQueueStore(controller),
+        let list = BackupProblemSnapshot.listed(in: queue),
+        let key = list.rows.first(where: {
+            $0.item.source == item.source && $0.item.revision == item.revision && $0.item.issue == item.issue
+        })?.key, let scope = list.targets(action, selected: [key])
+    else { return false }
+    return scope.decide(0..<1, keep: action == .keepDeleted, journal: journal, log: controller.backgroundLog).changed
+        == 1
 }
 
 @MainActor

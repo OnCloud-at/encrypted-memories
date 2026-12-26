@@ -655,6 +655,12 @@
         }
       }
     },
+    "backup.restore_if_recently_deleted": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "If the photo is still in Recently Deleted, restore it there." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Liegt das Foto noch in „Zuletzt gelöscht“, stelle es dort wieder her." } }
+      }
+    },
     "backup.issue_unknown_waiting": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Not finished yet." } },

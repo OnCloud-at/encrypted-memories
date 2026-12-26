@@ -19,6 +19,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     #if DEBUG || ENCRYPTED_MEMORIES_PROBLEM_LIST_BENCHMARK
         enum ProblemReadEvent { case healthProbe, willLock, didLock, statement, step, row, didUnlock }
         var onProblemReadEvent: ((ProblemReadEvent) -> Void)?
+        var onIndexRow: ((OpaquePointer?) -> Void)?
     #endif
     #if DEBUG
         /// Runs between the two statements of a whole-queue count, with the connection lock held. A test commits
@@ -36,6 +37,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     private let connection: SQLiteStoreConnection
     private var db: OpaquePointer? { connection.database }
     private let observerLock = NSLock()
+    let decisionLock = NSLock()
     private let legacyObserverID = UUID()
     private var changeObservers: [UUID: @Sendable (UploadBackupSyncQueueChange) -> Void] = [:]
     private let supportTrail: SupportEventTrail
@@ -729,19 +731,6 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     /// `body` runs under the store's lock and must not call the store.
     /// After a throw the caller must discard every row it received.
     public func decisionForEachProblemEntry(_ body: (UploadBackupSyncQueueEntry) -> Bool) throws {
-        try forEachProblemEntry(includingEndedDeletions: false, body)
-    }
-
-    /// The rows of `decisionForEachProblemEntry` and the rows that the problem list shows beside them: a row that ended
-    /// deleted in Proton Drive, when no newer revision of its photo exists. It is not backed up, and the list offers
-    /// Back Up Again for it. The same rules for `body` and a throw apply.
-    public func decisionForEachListedEntry(_ body: (UploadBackupSyncQueueEntry) -> Bool) throws {
-        try forEachProblemEntry(includingEndedDeletions: true, body)
-    }
-
-    private func forEachProblemEntry(
-        includingEndedDeletions: Bool, _ body: (UploadBackupSyncQueueEntry) -> Bool
-    ) throws {
         #if DEBUG || ENCRYPTED_MEMORIES_PROBLEM_LIST_BENCHMARK
             onProblemReadEvent?(.willLock)
             defer { onProblemReadEvent?(.didUnlock) }
@@ -762,12 +751,6 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                         FROM backup_sync_queue
                         WHERE state IN ('failed', 'failedPermanent', 'sourceMissing', 'blockedByDraft')
                            OR (state IN ('discovered', 'queuedForUpload') AND substr(last_error, 1, ?) = ?)
-                           OR (\(includingEndedDeletions ? "1" : "0") AND state = 'skippedRemoteDeletion'
-                               AND NOT EXISTS (
-                                SELECT 1 FROM backup_sync_queue AS newer
-                                WHERE newer.source_kind = backup_sync_queue.source_kind
-                                  AND newer.source_id = backup_sync_queue.source_id
-                                  AND newer.revision_us > backup_sync_queue.revision_us))
                         ORDER BY revision_us DESC, updated_at ASC;
                         """,
                         -1, &stmt, nil
@@ -813,9 +796,6 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
 
     /// Decode on a short-lived reader. Neither the queue writer nor a main-thread health check waits for the scan.
     func problemIndex() -> BackupProblemSnapshot.Index? {
-        #if DEBUG || ENCRYPTED_MEMORIES_PROBLEM_LIST_BENCHMARK
-            defer { onProblemReadEvent?(.didUnlock) }
-        #endif
         guard isOperational() else { return nil }
         #if DEBUG || ENCRYPTED_MEMORIES_PROBLEM_LIST_BENCHMARK
             onProblemReadEvent?(.willLock)
@@ -827,21 +807,41 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         var reader: OpaquePointer?
         defer { sqlite3_close(reader) }
         guard sqlite3_open_v2(path, &reader, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return nil }
+        let result = scanProblems(reader)
+        return isOperational() ? result : nil
+    }
+
+    /// The same newest revision, resource priority and tie break govern the list and each write.
+    private func scanProblems(
+        _ reader: OpaquePointer?, source target: UploadSourceIdentity? = nil, keys: [ProblemKey]? = nil,
+        winner: ((UploadBackupSyncQueueEntry, ProblemKey) -> Void)? = nil
+    ) -> BackupProblemSnapshot.Index? {
+        let filter =
+            keys.map {
+                " AND (source_kind, source_id) IN (SELECT source_kind, source_id FROM backup_sync_queue WHERE rowid IN ("
+                    + $0.map { String($0.row) }.joined(separator: ",") + "))"
+            } ?? (target == nil ? "" : " AND source_kind=? AND source_id=?")
         let sql = """
             SELECT source_kind, source_id, resource, revision_us, state, last_error, updated_at, rowid,
-                   (\(Self.latestProblem)) AS latest
+                   (\(Self.latestProblem)) AS latest, remote_commit_reconciliation
             FROM backup_sync_queue
-            WHERE state NOT IN ('completed','alreadyBackedUp')
+            WHERE state NOT IN ('completed','alreadyBackedUp')\(filter)
             ORDER BY source_kind DESC, source_id DESC, resource DESC, revision_us DESC
             """
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_prepare_v2(reader, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        if let target {
+            guard SQLiteBinding.text(stmt, 1, target.kind.rawValue) == SQLITE_OK,
+                SQLiteBinding.text(stmt, 2, target.identifier) == SQLITE_OK
+            else { return nil }
+        }
         typealias Cause = BackupProblemSnapshot.Cause
         struct Failure: Hashable {
             let kind: UploadSourceIdentity.Kind
             let state: UploadBackupSyncQueueState
             let error: String?
+            let receipt: Bool
         }
         final class Group {
             var keys: [BackupProblemSnapshot.Key] = []
@@ -858,8 +858,16 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         var cache: [Failure: Detail] = [:]
         var result = BackupProblemSnapshot.Index()
         var last: (entry: UploadBackupSyncQueueEntry, detail: Detail, key: BackupProblemSnapshot.Key)?
+        func reconciliationDetail(_ entry: UploadBackupSyncQueueEntry) -> Detail {
+            let item = BackupFailedItem(entry: entry, record: nil, now: now, forList: true, receipt: true)
+            let cause = Cause(item, reason: .waiting)
+            let destination = groups[cause] ?? Group()
+            groups[cause] = destination
+            return Detail(group: .waiting, destination: destination, retry: nil)
+        }
         func append() {
             guard let last, let destination = last.detail.destination else { return }
+            winner?(last.entry, last.key)
             destination.keys.append(last.key)
             if let date = BackupFailedItem.effectiveNextAttempt(last.detail.retry, entry: last.entry) {
                 destination.earliest = min(destination.earliest ?? date, date)
@@ -881,6 +889,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
             else { return nil }
             #if DEBUG || ENCRYPTED_MEMORIES_PROBLEM_LIST_BENCHMARK
                 onProblemReadEvent?(.row)
+                onIndexRow?(reader)
             #endif
             let source = UploadSourceIdentity(kind: kind, identifier: id, resource: .init(rawValue: resource))
             let revision = sqlite3_column_int64(stmt, 3)
@@ -888,33 +897,40 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
             let entry = UploadBackupSyncQueueEntry(
                 source: source, revision: .init(rawValue: revision), originalFilename: "", state: state,
                 lastError: error, updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 6)))
+            let receipt = sqlite3_column_type(stmt, 9) != SQLITE_NULL
+            if target != nil, receipt, reconciliation(stmt, column: 9) == nil { return nil }
+            let key = ProblemKey(
+                sqlite3_column_int64(stmt, 7), source: source, revision: revision,
+                state: state, error: error, receipt: receipt)
             if sqlite3_column_int(stmt, 8) == 0 {
                 if let current = last?.entry, current.source == source,
                     current.endedDeletedInProton
                         ? entry.acceptsDeletionChoice(.backUpAgain)
                         : current.waitsForDeletionQuestion && entry.waitsForDeletionQuestion
                 {
-                    result.siblings[source, default: [current.revision]].insert(entry.revision)
+                    if receipt { last?.detail = reconciliationDetail(current) }
+                    if let currentKey = last?.key {
+                        result.siblings[source, default: [current.revision: currentKey]][entry.revision] = key
+                    }
                 }
                 continue
             }
-            let failure = Failure(kind: kind, state: state, error: error)
+            let failure = Failure(kind: kind, state: state, error: error, receipt: receipt)
             let detail: Detail
             if let known = cache[failure] {
                 detail = known
             } else {
                 let record = BackupIssueRecord.decode(error)
                 let group = BackupPhotoGroup.of(state: state, record: record, sourceKind: kind)
-                let item = BackupFailedItem(entry: entry, record: record, now: now, forList: true)
-                let obsolete = state == .dismissedFailure && BackupFailedItem.noticeState(record) == nil
+                let item = BackupFailedItem(entry: entry, record: record, now: now, forList: true, receipt: receipt)
                 var destination: Group?
-                if !obsolete, let reason = item.listReason {
+                if let reason = item.listReason {
                     let cause = Cause(item, reason: reason)
                     destination = groups[cause] ?? Group()
                     groups[cause] = destination
                 }
                 detail = Detail(
-                    group: group, destination: destination,
+                    group: receipt ? .waiting : group, destination: destination,
                     retry: item.category == .automatic ? record : nil)
                 if cache.count < 256 { cache[failure] = detail }
             }
@@ -929,14 +945,8 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
             } else {
                 append()
             }
-            last = (
-                entry, detail,
-                .init(
-                    sqlite3_column_int64(stmt, 7), source: source, revision: revision,
-                    state: state, error: error)
-            )
+            last = (entry, detail, key)
         }
-        guard isOperational() else { return nil }
         append()
         // Reading the primary key backwards keeps revisions newest first without a per-photo SQL sort.
         for (cause, group) in groups where !group.keys.isEmpty {
@@ -949,29 +959,85 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
 
     private typealias ProblemKey = BackupProblemSnapshot.Key
 
-    /// A dismissal also covers older final revisions of the same resource, only after matching the newest key.
-    private func problemEntriesLocked(
-        _ keys: [ProblemKey], older: Bool = false
+    /// Nil is an unreadable photo. An empty answer proves this question is no longer open.
+    private func decisionLocked(
+        _ source: UploadSourceIdentity, _ choice: DeletionDecisionRow.Choice
     )
-        -> [(key: ProblemKey, entry: UploadBackupSyncQueueEntry, latest: Bool)]?
+        -> BackupProblemSnapshot.Proof?
     {
-        let filter = "WHERE rowid IN (\(keys.map { String($0.row) }.joined(separator: ","))) AND \(Self.latestProblem)"
-        let sql =
-            older
-            ? """
-            SELECT \(Self.entryColumns), backup_sync_queue.rowid, anchor
-            FROM backup_sync_queue JOIN (
-                SELECT rowid AS anchor, source_kind AS k, source_id AS i, resource AS r
-                FROM backup_sync_queue \(filter)
-            ) ON source_kind=k AND source_id=i AND resource=r
-            ORDER BY anchor, revision_us DESC
-            """ : "SELECT \(Self.entryColumns), rowid, rowid FROM backup_sync_queue \(filter)"
+        var match: (UploadBackupRevision, ProblemKey)?
+        guard
+            let index = scanProblems(
+                db, source: source,
+                winner: { entry, key in
+                    if entry.source == source, entry.acceptsDeletionChoice(choice) { match = (entry.revision, key) }
+                })
+        else { return nil }
+        guard let (revision, key) = match, index.causes.contains(where: { $0.actions.contains(.backUpAgain) })
+        else { return [:] }
+        return index.siblings[source] ?? [revision: key]
+    }
+
+    func decision(
+        _ source: UploadSourceIdentity, _ choice: DeletionDecisionRow.Choice
+    ) throws -> BackupProblemSnapshot.Proof {
+        guard isOperational(),
+            let proof = connection.withLock({ readerMayProceedLocked() ? decisionLocked(source, choice) : nil })
+        else { throw UploadError.internalFailure(.localStateUnavailable) }
+        return proof
+    }
+
+    /// The file intent and SQLite cannot commit together. Repeat the check under BEGIN IMMEDIATE.
+    func applyDecision(
+        _ rows: [DeletionDecisionRow], expected: BackupProblemSnapshot.Proof?, at date: Date
+    ) throws -> Bool {
+        guard let first = rows.first, isOperational() else { throw UploadError.internalFailure(.localStateUnavailable) }
+        var stale = false
+        let updates = rows.map(\.update)
+        let committed = updateStatesUnobserved(of: first.source, updates, updatedAt: date) {
+            guard let actual = decisionLocked(first.source, first.choice) else { return false }
+            stale = Set(actual.keys) != Set(updates.map(\.revision)) || (expected != nil && expected != actual)
+            return !stale
+        }
+        if stale { return false }
+        guard committed else { throw UploadError.internalFailure(.localStateUnavailable) }
+        for update in updates {
+            recordSupportEvent(source: first.source, state: update.state, lastError: update.lastError)
+        }
+        return true
+    }
+
+    func notifyDecisions(_ sources: [UploadSourceIdentity]) {
+        if !sources.isEmpty { notify(.init(sources: sources)) }
+    }
+
+    /// Confirmed anchors are checked in the same transaction before reading their history in bounded pages.
+    private func problemEntriesLocked(
+        _ keys: [ProblemKey], historyAfter: Int64? = nil
+    ) -> [(key: ProblemKey, entry: UploadBackupSyncQueueEntry)]? {
+        let ids = keys.map { String($0.row) }.joined(separator: ",")
+        let sql: String
+        if let historyAfter {
+            sql = """
+                SELECT \(Self.entryColumns), backup_sync_queue.rowid FROM backup_sync_queue JOIN (
+                    SELECT source_kind AS k, source_id AS i, resource AS r, revision_us AS latest
+                    FROM backup_sync_queue WHERE rowid IN (\(ids))
+                ) ON source_kind=k AND source_id=i AND resource=r AND revision_us < latest
+                WHERE backup_sync_queue.rowid > \(historyAfter) AND remote_commit_reconciliation IS NULL
+                  AND state IN ('failedPermanent','sourceMissing','failed')
+                ORDER BY backup_sync_queue.rowid LIMIT 200
+                """
+        } else {
+            sql = """
+                SELECT \(Self.entryColumns), rowid FROM backup_sync_queue
+                WHERE rowid IN (\(ids)) AND \(Self.latestProblem)
+                """
+        }
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
         guard requireOperational(sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK) else { return nil }
         let expected = Set(keys)
-        var entries: [(ProblemKey, UploadBackupSyncQueueEntry, Bool)] = []
-        var accepted: Int64?
+        var entries: [(ProblemKey, UploadBackupSyncQueueEntry)] = []
         var step = sqlite3_step(stmt)
         while step == SQLITE_ROW {
             let revision = UploadBackupRevision(rawValue: sqlite3_column_int64(stmt, 3))
@@ -981,12 +1047,8 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
             else { return nil }
             let key = ProblemKey(
                 sqlite3_column_int64(stmt, 11), source: source, revision: revision.rawValue,
-                state: entry.state, error: entry.lastError)
-            let anchor = sqlite3_column_int64(stmt, 12)
-            if expected.contains(key), entry.remoteCommitReconciliation == nil { accepted = anchor }
-            if expected.contains(key) || (older && anchor == accepted) {
-                entries.append((key, entry, anchor == key.row))
-            }
+                state: entry.state, error: entry.lastError, receipt: entry.remoteCommitReconciliation != nil)
+            if historyAfter != nil || expected.contains(key) { entries.append((key, entry)) }
             step = sqlite3_step(stmt)
         }
         guard requireOperational(step == SQLITE_DONE) else { return nil }
@@ -998,7 +1060,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         let entries = connection.withLock { readerMayProceedLocked() ? problemEntriesLocked(keys) : nil }
         guard let entries else { return nil }
         var rows: [ProblemKey: BackupProblemSnapshot.Row] = [:]
-        for (key, entry, _) in entries {
+        for (key, entry) in entries {
             let item = BackupFailedItem(entry: entry, forList: true)
             rows[key] = .init(
                 id: item.offersKeepDeleted ? .decision(entry.source) : .item(item.id), item: item, key: key)
@@ -1008,7 +1070,6 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
 
     func changeNotices(_ keys: [BackupProblemSnapshot.Key], hide: Bool) -> Int? {
         var changed: [UploadBackupSyncQueueEntry] = []
-        var photos = 0
         let now = Date()
         let committed = connection.withLock {
             guard readerMayProceedLocked() else { return false }
@@ -1020,31 +1081,41 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                         """
                     var stmt: OpaquePointer?
                     defer { sqlite3_finalize(stmt) }
-                    guard let entries = problemEntriesLocked(keys, older: hide),
+                    guard let current = scanProblems(db, keys: keys),
                         requireOperational(sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK)
                     else { return false }
-                    for (key, entry, latest) in entries where entry.remoteCommitReconciliation == nil {
-                        let state: UploadBackupSyncQueueState
-                        if hide {
-                            guard [.failedPermanent, .sourceMissing, .failed].contains(entry.state),
-                                BackupFailedItem(entry: entry, forList: latest).isDismissable
-                            else { continue }
-                            state = .dismissedFailure
-                        } else {
-                            guard entry.state == .dismissedFailure,
-                                let restored = BackupFailedItem.noticeState(BackupIssueRecord.decode(entry.lastError))
-                            else { continue }
-                            state = restored
+                    let eligible = current.keys.filter { $0.key.actions.contains(hide ? .hide : .show) }
+                    let anchors = Array(Set(keys).intersection(eligible.values.joined()))
+                    guard !anchors.isEmpty else { return true }
+                    var cursor: Int64?
+                    repeat {
+                        guard let entries = problemEntriesLocked(anchors, historyAfter: cursor) else { return false }
+                        let latest = cursor == nil
+                        for (key, entry) in entries where entry.remoteCommitReconciliation == nil {
+                            let state: UploadBackupSyncQueueState
+                            if hide {
+                                guard [.failedPermanent, .sourceMissing, .failed].contains(entry.state),
+                                    BackupFailedItem(entry: entry, forList: latest).isDismissable
+                                else { continue }
+                                state = .dismissedFailure
+                            } else {
+                                guard entry.state == .dismissedFailure,
+                                    let restored = BackupFailedItem.noticeState(
+                                        BackupIssueRecord.decode(entry.lastError))
+                                else { continue }
+                                state = restored
+                            }
+                            sqlite3_reset(stmt)
+                            guard (try? connection.bindText(stmt, 1, state.rawValue)) != nil else { return false }
+                            sqlite3_bind_double(stmt, 2, (hide ? now : entry.updatedAt).timeIntervalSince1970)
+                            sqlite3_bind_int64(stmt, 3, key.row)
+                            guard requireOperational(sqlite3_step(stmt) == SQLITE_DONE), sqlite3_changes(db) == 1
+                            else { return false }
+                            if latest { changed.append(entry) }
                         }
-                        sqlite3_reset(stmt)
-                        guard (try? connection.bindText(stmt, 1, state.rawValue)) != nil else { return false }
-                        sqlite3_bind_double(stmt, 2, (hide ? now : entry.updatedAt).timeIntervalSince1970)
-                        sqlite3_bind_int64(stmt, 3, key.row)
-                        guard requireOperational(sqlite3_step(stmt) == SQLITE_DONE), sqlite3_changes(db) == 1
-                        else { return false }
-                        changed.append(entry)
-                        if latest { photos += 1 }
-                    }
+                        if !hide || (!latest && entries.count < 200) { break }
+                        cursor = latest ? Int64.min : entries.last?.key.row
+                    } while cursor != nil
                     return true
                 }
             } ?? false
@@ -1056,7 +1127,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
             }
         }
         if !changed.isEmpty { notify(.init(sources: changed.map(\.source), enqueued: false)) }
-        return photos
+        return changed.count
     }
 
     public func updateDismissedSourceRecheck(
@@ -1672,7 +1743,8 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     /// One transaction: every revision changes, or none does. A missing row or a failed statement rolls back all of
     /// them, so a caller that sees false never finds one of them changed.
     private func updateStatesUnobserved(
-        of source: UploadSourceIdentity, _ updates: [StateUpdate], updatedAt: Date
+        of source: UploadSourceIdentity, _ updates: [StateUpdate], updatedAt: Date,
+        validate: () -> Bool = { true }
     ) -> Bool {
         connection.withLock {
             var stmt: OpaquePointer?
@@ -1680,6 +1752,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
             else { return false }
             defer { sqlite3_finalize(stmt) }
             return connection.immediateTransaction {
+                guard validate() else { return false }
                 for update in updates {
                     sqlite3_reset(stmt)
                     sqlite3_clear_bindings(stmt)

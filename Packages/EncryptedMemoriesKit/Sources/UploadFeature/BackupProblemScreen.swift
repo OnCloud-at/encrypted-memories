@@ -59,7 +59,11 @@ public struct BackupProblemScreen: View {
                 Divider()
             #endif
             let presentation = source.presentation(of: session, madeFor: owner)
-            if presentation != .list {
+            if let controller = source.backupController, controller.bulkPhotoActions.showsResult,
+                let snapshot = session.snapshot, source.owns(owner)
+            {
+                grid(snapshot, controller, .deletedInProton)
+            } else if presentation != .list {
                 BackupProblemListStateView(presentation) { session.requestRefresh() }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if case .album(let album, let id) = source {
@@ -73,16 +77,16 @@ public struct BackupProblemScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { if source.backupController == nil { ToolbarItem(placement: .cancellationAction) { done } } }
             .navigationDestination(item: $route) { reason in
-                if let controller = source.backupController, let snapshot = session.snapshot {
+                if let controller = source.backupController, let snapshot = session.snapshot, source.owns(owner) {
                     grid(snapshot, controller, reason).navigationTitle(reason.label.0)
+                    .followProblems(source, session, owner)
+                    .onChange(of: snapshot.id) { _, _ in
+                        if session.counts[reason] == nil { route = nil }
+                    }
                 }
             }
         #endif
-        .task(id: source.followKey(for: session)) {
-            if source.backupController == nil || session.snapshot?.total ?? 0 == 0 {
-                await source.follow(session, madeFor: owner)
-            }
-        }
+        .followProblems(source, session, owner)
         .onAppear { installSession() }
         .onChange(of: source.id) { _, _ in installSession() }
         .onChange(of: session.snapshot?.id) { _, _ in
@@ -112,20 +116,21 @@ public struct BackupProblemScreen: View {
     private func albumList(_ album: AlbumSyncController, _ id: String) -> some View {
         List {
             BackupProblemSections(rows: session.rows) { item in
+                let restorable = item.issue == .remoteDeletion && album.canRestorePhotos(albumID: id)
                 BackupProblemRow(item: item, previews: previews) {
                     #if os(macOS)
-                        if item.issue == .remoteDeletion { restoreButton(album, id, item, item.id) }
+                        if restorable { restoreButton(album, id, item, item.id) }
                     #endif
                 }
                 .onAppear { session.requestNextPage(near: item) }
                 #if os(iOS)
                     .contentShape(Rectangle())
-                    .onTapGesture { if item.issue == .remoteDeletion { restore = item } }
+                    .onTapGesture { if restorable { restore = item } }
                     .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(item.issue == .remoteDeletion ? .isButton : [])
+                    .accessibilityAddTraits(restorable ? .isButton : [])
                     .accessibilityIdentifier("backup.failedItem.\(item.filename)")
-                    .contextMenu { if item.issue == .remoteDeletion { restoreButton(album, id, item, "menu") } }
-                    .swipeActions { if item.issue == .remoteDeletion { restoreButton(album, id, item, "swipe") } }
+                    .contextMenu { if restorable { restoreButton(album, id, item, "menu") } }
+                    .swipeActions { if restorable { restoreButton(album, id, item, "swipe") } }
                 #endif
             }
         }
@@ -135,13 +140,13 @@ public struct BackupProblemScreen: View {
             isPresented: Binding(
                 get: { restore != nil }, set: { if !$0 { restore = nil } }), titleVisibility: .visible
         ) {
-            if let restore { restoreButton(album, id, restore, "dialog") }
+            if let restore, album.canRestorePhotos(albumID: id) { restoreButton(album, id, restore, "dialog") }
             Button(L10n.string("action.cancel"), role: .cancel) { restore = nil }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             BackupProblemActionArea(message: session.fixedActionMessage) {
                 BulkPhotoActionControls(
-                    runner: album.bulkPhotoActions, action: .restore, count: session.decisionCount,
+                    runner: album.bulkPhotoActions, count: session.decisionCount,
                     isAvailable: { album.isBulkRestoreAvailable(albumID: id) },
                     ownsActivity: { album.bulkRestoreAlbumID == id },
                     prepare: { await album.prepareRestore(albumID: id) },
@@ -162,7 +167,7 @@ public struct BackupProblemScreen: View {
             restoreTask = Task { await album.restorePhotoFromProblemList(item, albumID: id) }
         }
         .buttonStyle(.borderless)
-        .disabled((place != "dialog" && !album.canRestorePhotos(albumID: id)) || album.bulkPhotoActions.isRunning)
+        .disabled(!album.canRestorePhotos(albumID: id) || album.bulkPhotoActions.isRunning)
         .accessibilityIdentifier("albumsync.restore.\(place)")
     }
 
@@ -177,15 +182,15 @@ public struct BackupProblemScreen: View {
             #else
                 let wide = split != nil || width >= 680
             #endif
-            if controller.bulkPhotoActions.showsResult, groups.contains(.deletedInProton) {
-                grid(snapshot, controller, .deletedInProton)
-            } else if let first = groups.first, groups.count == 1 {
+            let current = selected.flatMap { groups.contains($0) ? $0 : nil } ?? groups.first
+            if let first = groups.first, groups.count == 1 {
                 grid(snapshot, controller, first)
             } else {
                 HStack(spacing: split?.middleGap ?? 0) {
                     ScrollView {
                         VStack(spacing: 10) {
                             ForEach(groups, id: \.self) { reason in
+                                let active = wide && current == reason
                                 Button {
                                     if wide { selected = reason } else { route = reason }
                                 } label: {
@@ -199,16 +204,18 @@ public struct BackupProblemScreen: View {
                                         if !wide { Image(systemName: "chevron.right").foregroundStyle(.secondary) }
                                     }
                                     .padding()
-                                    .background(.quaternary, in: .rect(cornerRadius: 14))
+                                    .background(
+                                        active ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.08),
+                                        in: .rect(cornerRadius: 14))
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityAddTraits(active ? .isSelected : [])
                                 .accessibilityIdentifier("backup.issueSection.\(String(describing: reason))")
                             }
                         }.padding()
                     }
                     .frame(width: wide ? split?.leading ?? min(320, width * 0.4) : width)
-                    if wide, let first = groups.first {
-                        let current = selected.flatMap { groups.contains($0) ? $0 : nil } ?? first
+                    if wide, let current {
                         if split == nil { Divider() }
                         grid(snapshot, controller, current)
                     }
@@ -224,6 +231,19 @@ public struct BackupProblemScreen: View {
     }
 }
 
+private extension View {
+    func followProblems(
+        _ source: BackupProblemSheetSource, _ session: BackupProblemListSession, _ owner: String
+    ) -> some View {
+        self.task(id: source.followKey(for: session)) {
+            await source.follow(session, madeFor: owner)
+        }
+        .onChange(of: source.backupController?.bulkPhotoActions.summary) { _, summary in
+            if summary != nil { session.requestRefresh() }
+        }
+    }
+}
+
 private struct ProblemGrid: View {
     let snapshot: Snapshot
     let controller: PhotoLibraryBackupController
@@ -232,7 +252,8 @@ private struct ProblemGrid: View {
     let previews: BackupProblemPreviewModel
     @State private var selection: [Snapshot.Key: Snapshot.Cause] = [:]
     @State private var pending: BulkPhotoActionRunner.Confirmation?
-    @State private var canUpload = false
+    @State private var available = Set<Snapshot.Key>()
+    @State private var readFailed = false
     @Environment(\.dynamicTypeSize) private var textSize
     private var runner: BulkPhotoActionRunner { controller.bulkPhotoActions }
     private var causes: [Snapshot.Cause] { snapshot.causes.filter { $0.reason == reason } }
@@ -242,79 +263,88 @@ private struct ProblemGrid: View {
     private struct Access: Equatable {
         let id: UUID
         let allowed: Bool
-        let keys: Set<Snapshot.Key>
+        let access: PhotoBackupAccessState
     }
 
     var body: some View {
         GeometryReader { proxy in
-            let columns = max(3, min(12, Int(proxy.size.width / 60)))
-            let side = max(1, (proxy.size.width - CGFloat(columns - 1) * 2) / CGFloat(columns))
-            ScrollViewReader { reader in
-                ScrollView {
-                    LazyVStack(spacing: 2, pinnedViews: [.sectionHeaders]) {
-                        ForEach(causes, id: \.self) { cause in
-                            Section {
-                                let size = columns * 6
-                                ForEach(0..<((snapshot.count(cause) + size - 1) / size), id: \.self) { page in
-                                    let range = page * size..<min((page + 1) * size, snapshot.count(cause))
-                                    ProblemPage(
-                                        snapshot: snapshot, cause: cause, range: range, columns: columns,
-                                        side: side, previews: previews, controller: controller, selection: $selection,
-                                        reload: session.requestRefresh, act: perform
-                                    ).id(page)
-                                }
-                            } header: {
-                                VStack(alignment: .leading) {
-                                    HStack {
-                                        Text(cause.text)
-                                        Spacer()
-                                        Text(snapshot.count(cause).formatted()).monospacedDigit()
-                                            .accessibilityIdentifier("backup.bulk.count")
+            let width = proxy.size.width
+            let split = AlbumCoverGrid(width: width, fold: proxy.activeDivisions.verticalFold.map { $0.minX...$0.maxX })
+                .cells(columns: 2, spacing: 0, equal: false, in: 0...width)
+            let span = max(split?.leading ?? width, split?.trailing ?? 0)
+            let columns = max(3, min(12, Int(span / 60)))
+            let side = max(1, (span - CGFloat(columns - 1) * 2) / CGFloat(columns))
+            VStack(spacing: 0) {
+                Text(verbatim: "\(reason.label.0) (\(count.formatted()))")
+                    .font(.headline).accessibilityAddTraits(.isHeader).padding(.vertical, 6)
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(spacing: 2, pinnedViews: [.sectionHeaders]) {
+                            ForEach(causes, id: \.self) { cause in
+                                Section {
+                                    let size = columns * 6
+                                    ForEach(0..<((snapshot.count(cause) + size - 1) / size), id: \.self) { page in
+                                        let range = page * size..<min((page + 1) * size, snapshot.count(cause))
+                                        ProblemPage(
+                                            snapshot: snapshot, cause: cause, range: range, columns: columns,
+                                            side: side, previews: previews, available: uploadAllowed ? available : [],
+                                            selection: $selection,
+                                            reload: session.requestRefresh, act: perform
+                                        ).id(page)
                                     }
-                                    if let retry = BackupRetryPresentation.localizedDescription(
-                                        for: snapshot.nextAttempt(cause))
-                                    {
-                                        Text(retry).font(.caption).foregroundStyle(.secondary)
+                                } header: {
+                                    VStack(alignment: .leading) {
+                                        HStack {
+                                            Text(cause.text)
+                                            Spacer()
+                                            Text(snapshot.count(cause).formatted()).monospacedDigit()
+                                                .accessibilityIdentifier("backup.bulk.count")
+                                        }
+                                        if cause.reason == .deletedInProton, cause.actions == [.backUpAgain] {
+                                            Text(L10n.string("backup.restore_if_recently_deleted")).font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        if let retry = BackupRetryPresentation.localizedDescription(
+                                            for: snapshot.nextAttempt(cause))
+                                        {
+                                            Text(retry).font(.caption).foregroundStyle(.secondary)
+                                        }
                                     }
+                                    .font(.subheadline)
+                                    .padding().background(.bar)
+                                    .accessibilityAddTraits(.isHeader)
                                 }
-                                .font(.subheadline)
-                                .padding().background(.bar)
-                                .accessibilityAddTraits(.isHeader)
                             }
-                        }
-                    }.id(snapshot.id)
-                }
-                #if DEBUG
-                    .accessibilityIdentifier("backup.problemList.fixture")
-                    .accessibilityValue(Text(verbatim: "indexed=\(count);resident=\(session.rows.count)"))
-                    .task(id: count) {
-                        guard ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesProblemListSmoke") else {
-                            return
-                        }
-                        await Task.yield()
-                        reader.scrollTo((count == 5000 ? 249 : count - 1) / (columns * 6), anchor: .center)
+                        }.id(snapshot.id)
                     }
-                #endif
-            }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) { bar }
-        .task(id: Access(id: snapshot.id, allowed: uploadAllowed, keys: Set(selection.keys))) {
-            canUpload = false
-            guard uploadAllowed, let scope = snapshot.targets(.backUpAgain, selected: selectedKeys) else {
-                return
-            }
-            var cursor: Snapshot.Cursor?
-            repeat {
-                let start = cursor
-                guard !Task.isCancelled, let page = await Task.detached(operation: { scope.page(after: start) }).value
-                else { return }
-                let available = await controller.availablePhotos(in: page.rows)
-                if !Task.isCancelled, !available.isEmpty {
-                    canUpload = true
-                    return
+                    #if DEBUG
+                        .accessibilityIdentifier("backup.problemList.fixture")
+                        .accessibilityValue(Text(verbatim: "indexed=\(count);resident=\(session.rows.count)"))
+                        .task(id: count) {
+                            guard ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesProblemListSmoke")
+                            else {
+                                return
+                            }
+                            await Task.yield()
+                            reader.scrollTo((count == 5000 ? 249 : count - 1) / (columns * 6), anchor: .center)
+                        }
+                    #endif
                 }
-                cursor = page.next
-            } while cursor != nil
+                bar
+            }
+            .frame(width: span)
+            .frame(maxWidth: .infinity, alignment: span == split?.trailing ? .trailing : .leading)
+        }
+        .task(id: Access(id: snapshot.id, allowed: uploadAllowed, access: controller.accessState)) {
+            available = []
+            readFailed = false
+            guard uploadAllowed else { return }
+            do {
+                let present = try await controller.availablePhotos(in: snapshot)
+                if !Task.isCancelled { available = present }
+            } catch {
+                if !Task.isCancelled { readFailed = true }
+            }
         }
         .onChange(of: snapshot.id) { _, _ in
             selection = snapshot.remaining(selection)
@@ -322,9 +352,6 @@ private struct ProblemGrid: View {
         }
         .onChange(of: uploadAllowed) { _, allowed in if !allowed, pending?.action == .backUpAgain { cancel() } }
         .onChange(of: runner.confirmation?.id) { _, id in if id == nil { pending = nil } }
-        .onChange(of: runner.summary) { _, summary in
-            if summary != nil { session.requestRefresh() }
-        }
         .alert(
             confirmTitle, isPresented: Binding(get: { pending != nil }, set: { if !$0 { cancel() } }),
             presenting: pending
@@ -347,12 +374,10 @@ private struct ProblemGrid: View {
 
     private var bar: some View {
         BackupProblemActionArea(message: session.fixedActionMessage) {
-            if session.isUnavailable {
+            if session.isUnavailable || readFailed {
                 BackupProblemListStateView(.unavailable, retry: session.requestRefresh)
             } else if runner.isRunning || runner.showsResult {
-                BulkPhotoActionControls(
-                    runner: runner, action: runner.action ?? .backUpAgain, count: 0, isAvailable: { true },
-                    prepare: { nil }, start: { _ in false })
+                BulkPhotoActivity(runner: runner)
             } else {
                 if reason == .other || reason == .hidden {
                     Text(L10n.string("backup.failed_sheet_footer")).font(.caption).foregroundStyle(.secondary)
@@ -361,10 +386,12 @@ private struct ProblemGrid: View {
                 layout {
                     ForEach([Action.backUpAgain, .keepDeleted, .hide, .show], id: \.self) { action in
                         let total =
-                            selection.isEmpty
-                            ? causes.filter { $0.actions.contains(action) }.reduce(0) { $0 + snapshot.count($1) }
-                            : selection.values.filter { $0.actions.contains(action) }.count
-                        if total > 0, action != .backUpAgain || (uploadAllowed && canUpload) {
+                            action == .backUpAgain
+                            ? uploadKeys.count
+                            : selection.isEmpty
+                                ? causes.filter { $0.actions.contains(action) }.reduce(0) { $0 + snapshot.count($1) }
+                                : selection.values.filter { $0.actions.contains(action) }.count
+                        if total > 0 {
                             Button(action.title(total.formatted())) { perform(action, nil) }
                                 .accessibilityIdentifier("backup.bulk.\(String(describing: action))")
                         }
@@ -386,9 +413,15 @@ private struct ProblemGrid: View {
         return pending.count == 1 ? L10n.string("backup.keep_one") : L10n.string("backup.keep_many \(number)")
     }
 
+    private var uploadKeys: Set<Snapshot.Key> {
+        guard uploadAllowed else { return [] }
+        return selectedKeys.map { $0.intersection(available) } ?? available
+    }
+
     private func perform(_ action: Action, _ key: Snapshot.Key?) {
-        guard action != .backUpAgain || uploadAllowed,
-            let request = session.prepare(action, selected: key.map { Set([$0]) } ?? selectedKeys, with: runner)
+        let keys = key.map { Set([$0]) } ?? (action == .backUpAgain ? uploadKeys : selectedKeys)
+        guard action != .backUpAgain || (uploadAllowed && keys?.isSubset(of: available) == true),
+            let request = session.prepare(action, selected: keys, with: runner)
         else { return }
         if action == .keepDeleted || (action == .backUpAgain && request.count > 1) {
             pending = request
@@ -431,13 +464,12 @@ private struct ProblemPage: View {
     let columns: Int
     let side: CGFloat
     let previews: BackupProblemPreviewModel
-    let controller: PhotoLibraryBackupController
+    let available: Set<Snapshot.Key>
     @Binding var selection: [Snapshot.Key: Snapshot.Cause]
     let reload: () -> Void
     let act: (Action, Snapshot.Key?) -> Void
     @State private var rows: [Snapshot.Row]?
     @State private var failed = false
-    @State private var available = Set<String>()
 
     var body: some View {
         Group {
@@ -456,18 +488,11 @@ private struct ProblemPage: View {
         .task(id: range) {
             let loaded = await Task.detached { [snapshot, cause, range] in snapshot.rows(cause, range: range) }.value
             guard !Task.isCancelled else { return }
-            guard let loaded, !loaded.isEmpty else {
-                failed = true
-                return
-            }
+            failed = loaded == nil
             rows = loaded
-            let present = await controller.availablePhotos(in: loaded)
-            if !Task.isCancelled { available = present }
+            if let loaded, loaded.count != range.count { reload() }
         }
-        .onDisappear {
-            rows = nil
-            available = []
-        }
+        .onDisappear { rows = nil }
     }
 
     private func thumbnail(_ item: BackupFailedItem, size: CGFloat) -> some View {
@@ -494,7 +519,7 @@ private struct ProblemPage: View {
             Text(item.filename)
             ForEach(cause.actions, id: \.self) { action in
                 if action != .backUpAgain
-                    || (controller.canOfferBackUpAgain && available.contains(item.source?.identifier ?? ""))
+                    || available.contains(key)
                 {
                     Button(action.title(nil)) { act(action, key) }
                 }
@@ -502,5 +527,47 @@ private struct ProblemPage: View {
         } preview: {
             thumbnail(item, size: 240)
         }
+    }
+}
+
+public extension AlbumSyncController.SelectedAlbum {
+    func statusColor(isActive: Bool) -> Color {
+        if isActive { return .secondary }
+        if hasNeedsAttention { return .orange }
+        switch state {
+        case .missingLocally, .needsDecision: return .orange
+        case .notSynced, .synced: return .secondary
+        }
+    }
+}
+
+public extension View {
+    @MainActor func albumSyncConflict(_ controller: AlbumSyncController) -> some View {
+        self
+            .alert(
+                L10n.string("settings.albumsync_conflict_title"),
+                isPresented: Binding(
+                    get: { controller.pendingConflict != nil },
+                    set: { if !$0, controller.pendingConflict != nil { controller.resolveConflict(useExisting: nil) } })
+            ) {
+                if let conflict = controller.pendingConflict, conflict.existing.count == 1,
+                    let existing = conflict.existing.first
+                {
+                    Button(L10n.string("settings.albumsync_use_existing")) {
+                        controller.resolveConflict(useExisting: existing.id)
+                    }
+                }
+                Button(L10n.string("action.cancel"), role: .cancel) {
+                    controller.resolveConflict(useExisting: nil)
+                }
+            } message: {
+                if let conflict = controller.pendingConflict {
+                    if conflict.existing.count > 1 {
+                        Text(L10n.string("settings.albumsync_conflict_multiple"))
+                    } else {
+                        Text(L10n.string("settings.albumsync_conflict_message \(conflict.album.title)"))
+                    }
+                }
+            }
     }
 }

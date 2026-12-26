@@ -55,15 +55,19 @@ final class AlbumSyncPhotoRecoveryControllerTests: XCTestCase {
 
     func testCompleteDisplayDoesNotRequireRecoveryContext() async throws {
         try await withFixture { fixture in
-            let items = (0..<1_000).map { index in
-                BackupFailedItem(
-                    id: "unavailable-\(index)", filename: "photo-\(index).heic",
-                    reason: "Reason", isPermanent: false, issue: .network)
-            }
+            let items =
+                [fixture.problem]
+                + (1..<1_000).map { index in
+                    BackupFailedItem(
+                        id: "unavailable-\(index)", filename: "photo-\(index).heic",
+                        reason: "Reason", isPermanent: false, issue: .network)
+                }
             fixture.controller.recordFinishedRun(items, albumID: "local-album")
             XCTAssertEqual(fixture.controller.problemListItems(albumID: "local-album"), items)
             XCTAssertEqual(fixture.controller.selectedAlbums.first?.problems.count, 200)
+            XCTAssertEqual(items.first?.issue, .remoteDeletion)
             XCTAssertFalse(fixture.controller.canRestorePhotos(albumID: "local-album"))
+            XCTAssertFalse(fixture.controller.isBulkRestoreAvailable(albumID: "local-album"))
         }
     }
 

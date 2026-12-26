@@ -3,6 +3,7 @@ import DesignSystemCore
 import PhotoLibraryBackupAdapter
 import PhotosCore
 import SwiftUI
+import UploadFeature
 
 /// Renders selected local-album mappings from the shared sync controller.
 /// Removing a row stops syncing that album without deleting its Proton mapping.
@@ -54,29 +55,7 @@ struct MobileAlbumSyncScreen: View {
                 MobileFailedBackupSheet(albumSync: controller, albumID: problemListAlbumID)
             }
         }
-        .alert(
-            L10n.string("settings.albumsync_conflict_title"),
-            isPresented: conflictPresented
-        ) {
-            if let conflict = controller.pendingConflict, conflict.existing.count == 1,
-                let existing = conflict.existing.first
-            {
-                Button(L10n.string("settings.albumsync_use_existing")) {
-                    controller.resolveConflict(useExisting: existing.id)
-                }
-            }
-            Button(L10n.string("action.cancel"), role: .cancel) {
-                controller.resolveConflict(useExisting: nil)
-            }
-        } message: {
-            if let conflict = controller.pendingConflict {
-                if conflict.existing.count > 1 {
-                    Text(L10n.string("settings.albumsync_conflict_multiple"))
-                } else {
-                    Text(L10n.string("settings.albumsync_conflict_message \(conflict.album.title)"))
-                }
-            }
-        }
+        .albumSyncConflict(controller)
     }
 
     // MARK: - Selected albums
@@ -111,7 +90,7 @@ struct MobileAlbumSyncScreen: View {
 
     @ViewBuilder
     private func selectedRow(_ album: AlbumSyncController.SelectedAlbum) -> some View {
-        let isActive = controller.isSyncing && controller.progress.localAlbumID == album.id
+        let isActive = controller.isActive(album)
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(album.title)
@@ -129,13 +108,13 @@ struct MobileAlbumSyncScreen: View {
                                 Text(album.localizedRowStatusDescription)
                                 Image(systemName: "chevron.right").font(.caption2)
                             }
-                            .foregroundStyle(stateColor(album, isActive: isActive))
+                            .foregroundStyle(album.statusColor(isActive: isActive))
                         }
                         .buttonStyle(.borderless)
                         .accessibilityIdentifier("albumsync.notInAlbum.\(album.id)")
                     } else {
                         Text(isActive ? controller.progress.localizedTitle : album.localizedRowStatusDescription)
-                            .foregroundStyle(stateColor(album, isActive: isActive))
+                            .foregroundStyle(album.statusColor(isActive: isActive))
                     }
                 }
                 .font(.footnote.monospacedDigit())
@@ -170,15 +149,6 @@ struct MobileAlbumSyncScreen: View {
         }
     }
 
-    private func stateColor(_ album: AlbumSyncController.SelectedAlbum, isActive: Bool) -> Color {
-        if isActive { return .secondary }
-        if album.hasNeedsAttention { return .orange }
-        switch album.state {
-        case .missingLocally, .needsDecision: return .orange
-        case .notSynced, .synced: return .secondary
-        }
-    }
-
     private var progressSection: some View {
         Section {
             VStack(alignment: .leading, spacing: 4) {
@@ -198,17 +168,6 @@ struct MobileAlbumSyncScreen: View {
                 ProgressSpinner()
             }
         }
-    }
-
-    private var conflictPresented: Binding<Bool> {
-        Binding(
-            get: { controller.pendingConflict != nil },
-            set: { presented in
-                if !presented, controller.pendingConflict != nil {
-                    controller.resolveConflict(useExisting: nil)
-                }
-            }
-        )
     }
 }
 

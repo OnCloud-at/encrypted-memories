@@ -176,7 +176,7 @@ struct DeletionDecisionCase: StorageFaultCase {
         do {
             let row = try world.queue.entry(for: source, revision: revisions[1])
             if row?.state == .failedPermanent {
-                try await DeletionDecisionReplay.record(
+                try DeletionDecisionReplay.record(
                     choice(keepDeleted), revisions: revisions, for: source, queue: world.queue,
                     journal: world.journal, at: date)
             }
@@ -190,14 +190,14 @@ struct DeletionDecisionCase: StorageFaultCase {
     private func tapThenNextLaunch(_ world: World) async -> Bool {
         var reachedRecord = false
         do {
-            _ = try await DeletionDecisionReplay.prepareLatestChoice(
+            _ = try DeletionDecisionReplay.prepareLatestChoice(
                 for: source, queue: world.queue, journal: world.journal)
             let row = try world.queue.entry(for: source, revision: revisions[1])
             if let row, row.state == .failedPermanent,
                 BackupIssueRecord.decode(row.lastError)?.kind == .deletedElsewhere
             {
                 reachedRecord = true
-                try await DeletionDecisionReplay.record(
+                try DeletionDecisionReplay.record(
                     choice(keepDeleted), revisions: revisions, for: source, queue: world.queue,
                     journal: world.journal, at: date)
             }

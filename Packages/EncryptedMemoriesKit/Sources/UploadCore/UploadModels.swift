@@ -158,9 +158,13 @@ public struct UploadItem: Identifiable, Sendable, Equatable {
         if case .failed = state, uploadedUID != nil { return partialSuccess }
         return isByteRetry && canRetryBytes && SupportedMedia.isSupported(fileURL)
     }
+    var albumAttachmentFailed = false
     public var statusLabel: String {
         guard case .failed = state else { return state.label }
-        if partialSuccess { return L10n.string("upload.album_update_failed_after_upload") }
+        if albumAttachmentFailed { return L10n.string("upload.album_update_failed_after_upload") }
+        if uploadedUID == nil, !SupportedMedia.isSupported(fileURL) {
+            return UploadError.unsupportedFile(fileURL.lastPathComponent).errorDescription ?? state.label
+        }
         if uploadedUID != nil { return L10n.string("upload.status_save_failed_after_upload") }
         return state.label
     }

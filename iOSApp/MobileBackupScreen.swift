@@ -257,54 +257,15 @@ private struct MobilePhotoBackupSections: View {
                     .contentTransition(.opacity)
                     .animation(.easeInOut(duration: 0.2), value: display.headlineKey)
 
-                statusDetails(display)
-
+                let details = BackupStatusDetails(display) { showFailedList = true }
+                VStack(alignment: .leading, spacing: 3) {
+                    details
+                    if display.detailLayout == .progress { details.progress }
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
                 BackupWaitExplanation(display)
-
-                if let systemIssue = display.localizedSystemIssue {
-                    Text(systemIssue)
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-
-                if let review = display.localizedReviewAction {
-                    // Tappable: opens the list with the photos and the cause that the person can fix.
-                    Button {
-                        showFailedList = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(review)
-                                .font(.caption)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Image(systemName: "chevron.right").font(.caption2)
-                        }
-                        .foregroundStyle(.orange)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("backup.failedItems")
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-
-                if let waiting = display.localizedWaitingDetail {
-                    Button {
-                        showFailedList = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(waiting)
-                                .font(.caption)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Image(systemName: "chevron.right").font(.caption2)
-                        }
-                        .foregroundStyle(ProtonColor.textWeak)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("backup.waitingItems")
-                }
+                details.warning.frame(maxWidth: .infinity, alignment: .leading)
+                details.links
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -344,84 +305,6 @@ private struct MobilePhotoBackupSections: View {
             // The person saw a completed first backup on this screen; next time it shows as a plain completion.
             controller.firstBackupScreenSeen()
             rowModel.cancel()
-        }
-    }
-
-    /// Scanning and terminal states stay compact. A known-total active pass expands once, then
-    /// reserves its count and bar slots so resource changes cannot move the row.
-    @ViewBuilder private func statusDetails(_ display: BackupStatusPresentation) -> some View {
-        if display.detailLayout == .progress {
-            VStack(alignment: .leading, spacing: 3) {
-                subtitleSlot(display, reservesSpace: true)
-                leftSlot(display)
-                progressSlot(display)
-            }
-            .transition(.opacity.combined(with: .move(edge: .top)))
-        } else {
-            VStack(alignment: .leading, spacing: 3) {
-                subtitleSlot(display, reservesSpace: false)
-            }
-            .transition(.opacity.combined(with: .move(edge: .top)))
-        }
-    }
-
-    @ViewBuilder private func subtitleSlot(
-        _ display: BackupStatusPresentation,
-        reservesSpace: Bool
-    ) -> some View {
-        if reservesSpace {
-            let line = display.reservedSubtitle
-            Text(verbatim: line.displayText)
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(ProtonColor.textWeak)
-                .contentTransition(.numericText())
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .opacity(line.isEmpty ? 0 : 1)
-                .accessibilityHidden(line.isEmpty)
-        } else if display.localizedSubtitle != nil || !display.infoLines.isEmpty {
-            // The info stays reachable also when no photo is backed up and the count line is empty.
-            HStack(spacing: 4) {
-                if let subtitle = display.localizedSubtitle {
-                    Text(subtitle)
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(ProtonColor.textWeak)
-                        .contentTransition(.numericText())
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                BackupStatusInfoButton(lines: display.infoLines) { showFailedList = true }
-                    .font(.footnote)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    /// Items left and upload speed. The slot is always present in the progress layout, so a changing speed or a
-    /// vanishing count cannot move the bar.
-    @ViewBuilder private func leftSlot(_ display: BackupStatusPresentation) -> some View {
-        let line = display.reservedLeftLine
-        Text(verbatim: line.displayText)
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(ProtonColor.textWeak)
-            .contentTransition(.numericText())
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel(display.localizedLeftAccessibilityLabel ?? "")
-            .accessibilityAddTraits(.updatesFrequently)
-            .accessibilityHidden(line.isEmpty)
-            .accessibilityIdentifier("backup.left")
-    }
-
-    /// The durable-item bar stays below its actual count. Scanning stays indeterminate in the row's activity icon.
-    @ViewBuilder private func progressSlot(_ display: BackupStatusPresentation) -> some View {
-        if let fraction = display.progressBarFraction {
-            ActivityProgressBar(
-                fraction: fraction, accessibilityLabel: display.localizedHeadline,
-                accessibilityValue: display.localizedSubtitle ?? ""
-            )
-            .accessibilityIdentifier("backup.progress")
-            .frame(height: 4)
-        } else {
-            Color.clear.frame(height: 4)
         }
     }
 

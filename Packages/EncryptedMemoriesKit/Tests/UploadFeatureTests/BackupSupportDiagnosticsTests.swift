@@ -339,15 +339,18 @@ final class BackupSupportDiagnosticsTests: XCTestCase {
             lastError: issue, updatedAt: Date(timeIntervalSince1970: 100))
         var done = final
         done.source = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "done")
-        done.state = .completed
-        done.lastError = nil
         XCTAssertTrue(queue.upsertBatch([final, done]))
 
         let list = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue))
-        XCTAssertNil(
-            list.targets(.hide, selected: Set(list.rows.filter { $0.item.source == done.source }.compactMap(\.key))))
+        let key = try XCTUnwrap(list.rows.first { $0.item.source == done.source }?.key)
+        done.lastError = BackupIssueRecord(kind: .remoteDraftStale, detail: "Different").persistedValue
+        XCTAssertTrue(
+            queue.updateState(
+                source: done.source, revision: done.revision, state: .checking, attempts: nil,
+                lastError: done.lastError, updatedAt: done.updatedAt))
+        XCTAssertEqual(list.targets(.hide, selected: [key])?.changeNotices(0..<1, hide: true), 0)
         XCTAssertTrue(trail.export(hashingWith: SupportReportIdentifierHasher()).events.isEmpty)
-        XCTAssertEqual(list.targets(.hide)?.changeNotices(0..<1, hide: true), 1)
+        XCTAssertEqual(list.targets(.hide)?.changeNotices(0..<2, hide: true), 1)
         let hasher = SupportReportIdentifierHasher()
         let events = trail.export(hashingWith: hasher).events
         XCTAssertEqual(events.map(\.kind), [.backupRowParked])

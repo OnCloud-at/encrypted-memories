@@ -623,16 +623,10 @@ private struct PhotoLibraryBackupSection: View {
                             .foregroundStyle(ProtonColor.textNorm)
                             .fixedSize(horizontal: false, vertical: true)
                             .contentTransition(.opacity)
-                        subtitleSlot(display)
-                        leftSlot(display)
+                        let details = BackupStatusDetails(display) { showFailedList = true }
+                        details
                         BackupWaitExplanation(display)
-                        if let systemIssue = display.localizedSystemIssue {
-                            Text(systemIssue)
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .transition(.opacity.combined(with: .move(edge: .top)))
-                        }
+                        details.warning
                         if let hint = display.localizedLargeBackupHint {
                             // A large first backup runs: what makes it faster on a Mac (#275).
                             Text(hint)
@@ -641,38 +635,9 @@ private struct PhotoLibraryBackupSection: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .transition(.opacity.combined(with: .move(edge: .top)))
                         }
-                        if let review = display.localizedReviewAction {
-                            Button {
-                                showFailedList = true
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(review)
-                                        .font(.caption)
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2)
-                                }
-                                .foregroundStyle(.orange)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("backup.failedItems")
-                            .transition(.opacity.combined(with: .move(edge: .top)))
-                        }
-                        if let waiting = display.localizedWaitingDetail {
-                            Button {
-                                showFailedList = true
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(waiting)
-                                        .font(.caption)
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2)
-                                }
-                                .foregroundStyle(ProtonColor.textWeak)
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        progressSlot(display)
+                        details.links
+                        details.progress.controlSize(.small).padding(.top, 3)
+                            .accessibilityHidden(display.progressFraction == nil)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -729,63 +694,6 @@ private struct PhotoLibraryBackupSection: View {
         Text("settings.photos_backup_denied_macos")
             .font(.system(size: 11))
             .foregroundStyle(.orange)
-    }
-
-    /// Known-total backup status reserves its count line while work runs.
-    @ViewBuilder private func subtitleSlot(_ display: BackupStatusPresentation) -> some View {
-        if display.detailLayout == .progress {
-            let line = display.reservedSubtitle
-            Text(verbatim: line.displayText)
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(ProtonColor.textWeak)
-                .contentTransition(.numericText())
-                .opacity(line.isEmpty ? 0 : 1)
-                .accessibilityHidden(line.isEmpty)
-        } else if display.localizedSubtitle != nil || !display.infoLines.isEmpty {
-            // The info stays reachable also when no photo is backed up and the count line is empty.
-            HStack(spacing: 4) {
-                if let subtitle = display.localizedSubtitle {
-                    Text(subtitle)
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(ProtonColor.textWeak)
-                        .contentTransition(.numericText())
-                }
-                BackupStatusInfoButton(lines: display.infoLines) { showFailedList = true }
-                    .font(.footnote)
-            }
-        }
-    }
-
-    /// Items left and upload speed. The progress layout reserves the slot, so a changing speed cannot move the bar.
-    @ViewBuilder private func leftSlot(_ display: BackupStatusPresentation) -> some View {
-        if display.detailLayout == .progress {
-            let line = display.reservedLeftLine
-            Text(verbatim: line.displayText)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(ProtonColor.textWeak)
-                .contentTransition(.numericText())
-                .accessibilityLabel(display.localizedLeftAccessibilityLabel ?? "")
-                .accessibilityAddTraits(.updatesFrequently)
-                .accessibilityHidden(line.isEmpty)
-        }
-    }
-
-    @ViewBuilder private func progressSlot(_ display: BackupStatusPresentation) -> some View {
-        Group {
-            if let fraction = display.progressBarFraction {
-                ActivityProgressBar(
-                    fraction: fraction, accessibilityLabel: display.localizedHeadline,
-                    accessibilityValue: display.localizedSubtitle ?? ""
-                )
-                .accessibilityIdentifier("backup.progress")
-                .controlSize(.small)
-            } else {
-                Color.clear
-            }
-        }
-        .frame(height: 4)
-        .padding(.top, 3)
-        .accessibilityHidden(display.progressFraction == nil)
     }
 }
 
@@ -890,35 +798,13 @@ private struct AlbumSyncSection: View {
                     MacFailedBackupSheet(source: .album(controller, albumID: problemListAlbumID))
                 }
             }
-            .alert(
-                L10n.string("settings.albumsync_conflict_title"),
-                isPresented: conflictPresented
-            ) {
-                if let conflict = controller.pendingConflict, conflict.existing.count == 1,
-                    let existing = conflict.existing.first
-                {
-                    Button(L10n.string("settings.albumsync_use_existing")) {
-                        controller.resolveConflict(useExisting: existing.id)
-                    }
-                }
-                Button(L10n.string("action.cancel"), role: .cancel) {
-                    controller.resolveConflict(useExisting: nil)
-                }
-            } message: {
-                if let conflict = controller.pendingConflict {
-                    if conflict.existing.count > 1 {
-                        Text(L10n.string("settings.albumsync_conflict_multiple"))
-                    } else {
-                        Text(L10n.string("settings.albumsync_conflict_message \(conflict.album.title)"))
-                    }
-                }
-            }
+            .albumSyncConflict(controller)
         }
     }
 
     @ViewBuilder
     private func selectedRow(_ album: AlbumSyncController.SelectedAlbum) -> some View {
-        let isActive = controller.isSyncing && controller.progress.localAlbumID == album.id
+        let isActive = controller.isActive(album)
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(album.title)
@@ -938,13 +824,13 @@ private struct AlbumSyncSection: View {
                                 Text(album.localizedRowStatusDescription)
                                 Image(systemName: "chevron.right").font(.system(size: 9))
                             }
-                            .foregroundStyle(rowStateColor(album, isActive: isActive))
+                            .foregroundStyle(album.statusColor(isActive: isActive))
                         }
                         .buttonStyle(.borderless)
                         .accessibilityIdentifier("albumsync.notInAlbum.\(album.id)")
                     } else {
                         Text(isActive ? controller.progress.localizedTitle : album.localizedRowStatusDescription)
-                            .foregroundStyle(rowStateColor(album, isActive: isActive))
+                            .foregroundStyle(album.statusColor(isActive: isActive))
                     }
                 }
                 .font(.system(size: 11).monospacedDigit())
@@ -970,15 +856,6 @@ private struct AlbumSyncSection: View {
         }
     }
 
-    private func rowStateColor(_ album: AlbumSyncController.SelectedAlbum, isActive: Bool) -> Color {
-        if isActive { return .secondary }
-        if album.hasNeedsAttention { return .orange }
-        switch album.state {
-        case .missingLocally, .needsDecision: return .orange
-        case .notSynced, .synced: return .secondary
-        }
-    }
-
     private var syncProgress: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let detail = controller.progress.localizedDetail {
@@ -988,17 +865,6 @@ private struct AlbumSyncSection: View {
             }
             ProgressSpinner()
         }
-    }
-
-    private var conflictPresented: Binding<Bool> {
-        Binding(
-            get: { controller.pendingConflict != nil },
-            set: { presented in
-                if !presented, controller.pendingConflict != nil {
-                    controller.resolveConflict(useExisting: nil)
-                }
-            }
-        )
     }
 }
 

@@ -256,7 +256,9 @@ final class BackupPhotoGroupTests: XCTestCase {
             "the newest revision stands for the photo; its older decision is no second row")
         XCTAssertEqual(snapshot.decisionCount, 2, "the bottom bar counts photos")
         XCTAssertEqual(snapshot.counts, [.notAvailable: 3, .other: 2, .deletedInProton: 2])
-        let unavailable = try XCTUnwrap(snapshot.page(for: .notAvailable, number: 0, size: 200))
+        let unavailable = try snapshot.causes.filter { $0.reason == .notAvailable }.flatMap {
+            try XCTUnwrap(snapshot.rows($0, range: 0..<snapshot.count($0)))
+        }
         XCTAssertEqual(
             unavailable.map(\.item.filename), ["missing.heic", "unsupported.heic", "unsupported-retry.heic"])
         XCTAssertTrue(unavailable.allSatisfy { !$0.item.isDismissable })
@@ -265,9 +267,13 @@ final class BackupPhotoGroupTests: XCTestCase {
             "a photo whose newest revision is a decision gets no second row for its older final revision")
         let final = try XCTUnwrap(snapshot.rows.first { $0.item.filename == "final.heic" }?.item)
         XCTAssertEqual(final.revision, UploadBackupRevision(rawValue: 5), "the newest revision stands for the photo")
-        XCTAssertEqual(
-            try snapshot.currentRevisions(of: final),
-            [UploadBackupRevision(rawValue: 4), UploadBackupRevision(rawValue: 5)])
+        let key = try XCTUnwrap(snapshot.rows.first { $0.item == final }?.key)
+        XCTAssertEqual(snapshot.targets(.hide, selected: [key])?.changeNotices(0..<1, hide: true), 1)
+        for revision in [4, 5] {
+            XCTAssertEqual(
+                try store.entry(for: XCTUnwrap(final.source), revision: .init(rawValue: Int64(revision)))?.state,
+                .dismissedFailure)
+        }
         XCTAssertEqual(final.section, .notPossible)
         let deleted = try XCTUnwrap(snapshot.rows.first { $0.item.filename == "deleted.heic" }?.item)
         XCTAssertEqual(deleted.section, .deletedInProton, "a calm choice, not an action")

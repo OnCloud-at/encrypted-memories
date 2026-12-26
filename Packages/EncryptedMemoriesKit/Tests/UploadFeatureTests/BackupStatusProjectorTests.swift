@@ -1219,6 +1219,8 @@ final class BackupStatusProjectorTests: XCTestCase {
         await projector.start(generation: generation, context: context) { _ in }
         let healthy = await projector.projectNow(context: context, generation: generation, revision: 1)
         XCTAssertEqual(healthy?.progress.remoteIndexPreparationIssue, stored)
+        XCTAssertEqual(healthy?.progress.outstanding.count, 0)
+        XCTAssertEqual(healthy?.status.hasPhotosNotBackedUp, false)
 
         var live = BackupSyncProgress()
         live.isRunning = true
