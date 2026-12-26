@@ -67,12 +67,17 @@ import Testing
         let cache = try cache()
         let id = PhotoUID(volumeID: "v", nodeID: "photo")
         var pulse = MetalGridPlaceholderPulse(reduceMotion: true)
-        func draw(_ mode: TileContentDisplayMode) throws -> (tile: MetalGridQuad, mark: MetalGridQuad, realCount: Int) {
+        func draw(
+            _ mode: TileContentDisplayMode, favorite: Bool = false
+        ) throws -> (
+            tile: MetalGridQuad, mark: MetalGridQuad, realCount: Int
+        ) {
             let result = MetalGridFrameComposer.buildGroups(
                 slots: [slot(0, side: 100)], flatUIDs: [id], cache: cache,
                 displayMode: mode, cornerRadius: 11,
                 decorations: MetalGridDecorations(
-                    accent: MetalGridAccent(.white), selectionMode: true, selected: [], favorites: [],
+                    accent: MetalGridAccent(.white), selectionMode: !favorite, selected: [],
+                    favorites: favorite ? [id] : [],
                     overlay: { _ in .empty }),
                 placeholderPulse: pulse)
             let quads = result.groups.flatMap(\.quads)
@@ -101,6 +106,10 @@ import Testing
         let narrow = try draw(.aspectFitInsideSquare)
         #expect(!narrow.tile.rect.contains(narrow.mark.rect))
         #expect(narrow.mark.color.x < photo.mark.color.x)
+        let croppedFavorite = try draw(.squareFillCrop, favorite: true)
+        let narrowFavorite = try draw(.aspectFitInsideSquare, favorite: true)
+        #expect(croppedFavorite.mark.color == SIMD4(repeating: 1))
+        #expect(narrowFavorite.mark.color == narrow.mark.color)
         pulse.setAppearance(dark: true, highContrast: true)
         #expect(try draw(.aspectFitInsideSquare).mark.color == photo.mark.color)
     }

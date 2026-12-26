@@ -19,7 +19,7 @@ import simd
 @MainActor
 final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     private let renderer: MetalGridRenderer
-    private var gridAccent = MetalGridAccent(.white)
+    private(set) var gridAccent = MetalGridAccent(.white)
     let cache: MetalGridTextureCache<PhotoUID>
     private var memoryPressureRegistration: MemoryPressureRegistration?
     private var dataSource: MetalGridDataSource

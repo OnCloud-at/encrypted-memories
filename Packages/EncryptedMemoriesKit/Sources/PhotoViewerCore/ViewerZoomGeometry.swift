@@ -8,10 +8,12 @@ public enum ViewerZoomGeometry {
     /// Returns the largest aspect-preserving media size contained by `viewportSize`.
     /// Invalid or non-finite input produces `.zero`.
     public static func aspectFitSize(mediaSize: CGSize, viewportSize: CGSize) -> CGSize {
-        guard isValidSize(mediaSize), isValidSize(viewportSize) else { return .zero }
-        let scale = min(viewportSize.width / mediaSize.width, viewportSize.height / mediaSize.height)
-        guard scale.isFinite, scale > 0 else { return .zero }
-        return CGSize(width: mediaSize.width * scale, height: mediaSize.height * scale)
+        scaledSize(mediaSize: mediaSize, viewportSize: viewportSize, chooseScale: min)
+    }
+
+    /// Returns the smallest aspect-preserving media size that covers the viewport.
+    public static func aspectFillSize(mediaSize: CGSize, viewportSize: CGSize) -> CGSize {
+        scaledSize(mediaSize: mediaSize, viewportSize: viewportSize, chooseScale: max)
     }
 
     /// Returns the centered aspect-fit media rectangle inside `viewport`.
@@ -97,6 +99,15 @@ public enum ViewerZoomGeometry {
             fitRect.width > 0, fitRect.height > 0, tolerance.isFinite, tolerance >= 0
         else { return false }
         return currentRect.width > fitRect.width + tolerance || currentRect.height > fitRect.height + tolerance
+    }
+
+    private static func scaledSize(
+        mediaSize: CGSize, viewportSize: CGSize, chooseScale: (CGFloat, CGFloat) -> CGFloat
+    ) -> CGSize {
+        guard isValidSize(mediaSize), isValidSize(viewportSize) else { return .zero }
+        let scale = chooseScale(viewportSize.width / mediaSize.width, viewportSize.height / mediaSize.height)
+        guard scale.isFinite, scale > 0 else { return .zero }
+        return CGSize(width: mediaSize.width * scale, height: mediaSize.height * scale)
     }
 
     private static func settledAxisOrigin(proposed: CGFloat, content: CGFloat, viewport: CGFloat) -> CGFloat {

@@ -1094,16 +1094,18 @@ struct MainView: View {
                 x: leadingObstructionInset, y: topBarInset,
                 width: max(0, geo.size.width - leadingObstructionInset),
                 height: max(0, geo.size.height - topBarInset))
-            let full = fitRect(z.image, in: contentRect)
+            let full = ViewerZoomGeometry.aspectFitRect(mediaSize: z.image.size, in: contentRect)
             let p = max(0, min(1, z.progress))
             let frame = Self.lerpRect(z.cellFrame, full, p)
+            let imageSize = ViewerZoomGeometry.aspectFillSize(mediaSize: z.image.size, viewportSize: frame.size)
             ZStack {
                 ProtonColor.libraryViewerSurface.opacity(p)  // Reveals the grid as the photo shrinks.
                     .padding(.leading, leadingObstructionInset)  // Covers only the detail area.
                 Image(nsImage: z.image)
                     .resizable()
-                    .aspectRatio(contentMode: .fit)
+                    .frame(width: imageSize.width, height: imageSize.height)
                     .frame(width: frame.width, height: frame.height)
+                    .clipped()
                     .position(x: frame.midX, y: frame.midY)
             }
         }
@@ -1372,17 +1374,6 @@ struct MainView: View {
             primaryAuthority: timelineModel.wholeLibraryInventoryAuthority,
             onPrimaryInventoryFailure: { timelineModel.reportInitialContentFailure() }
         )
-    }
-
-    /// Aspect-fit rect of `image` centred within `rect` (used to fit inside the media region below the top bar, not
-    /// the whole window).
-    private func fitRect(_ image: NSImage, in rect: CGRect) -> CGRect {
-        let ia = image.size.width / max(image.size.height, 1)
-        let ra = rect.width / max(rect.height, 1)
-        var w = rect.width
-        var h = rect.height
-        if ia > ra { h = w / ia } else { w = h * ia }
-        return CGRect(x: rect.minX + (rect.width - w) / 2, y: rect.minY + (rect.height - h) / 2, width: w, height: h)
     }
 
     // MARK: - Chrome

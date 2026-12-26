@@ -380,6 +380,10 @@ final class MetalGridScrollHost: NSView {
             self, selector: #selector(userDidEndScroll),
             name: NSScrollView.didEndLiveScrollNotification, object: scrollView
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateGridAppearance),
+            name: NSColor.systemColorsDidChangeNotification, object: nil
+        )
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(accessibilityDisplayOptionsChanged),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
@@ -1106,7 +1110,7 @@ final class MetalGridScrollHost: NSView {
         updateGridAppearance()
     }
 
-    private func updateGridAppearance() {
+    @objc private func updateGridAppearance() {
         let appearance = effectiveAppearance
         let (surface, dark) = ProtonColor.libraryAppearance(appearance)
         layer?.backgroundColor = surface.cgColor

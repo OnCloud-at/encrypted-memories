@@ -1,6 +1,7 @@
 import AppKit
 import GridCore
 import MetalGridComposeCore
+import MetalGridTextureCore
 import MetalKit
 import PhotosCore
 import Testing
@@ -16,11 +17,28 @@ struct MetalGridWindowVisibilityTests {
         defer { fixture.detach() }
         let drawable = try #require(fixture.host.subviews.compactMap { $0 as? MTKView }.first)
 
-        fixture.window.appearance = try #require(NSAppearance(named: .darkAqua))
+        fixture.window.appearance = NSAppearance(named: .darkAqua)
         #expect(abs(drawable.clearColor.red - 0.122) < 0.001)
 
-        fixture.window.appearance = try #require(NSAppearance(named: .aqua))
+        fixture.window.appearance = NSAppearance(named: .aqua)
         #expect(drawable.clearColor.red == 1)
+    }
+
+    @Test func systemColorChangeRefreshesTheGridAccentWithoutChangingAppearance() throws {
+        let fixture = try Fixture()
+        defer { fixture.detach() }
+        fixture.window.appearance = NSAppearance(named: .aqua)
+        let coordinator = fixture.host.coordinator
+        let currentAccent = coordinator.gridAccent.vector
+        let staleAccent = MetalGridAccent(MetalGridGlyphColor(red: 0, green: 0, blue: 0, alpha: 0))
+        coordinator.updateAppearance(clearColor: .init(), dark: false, highContrast: false, accent: staleAccent)
+        var redrawRequested = false
+        coordinator.onRequestRedraw = { redrawRequested = true }
+
+        NotificationCenter.default.post(name: NSColor.systemColorsDidChangeNotification, object: nil)
+
+        #expect(coordinator.gridAccent.vector == currentAccent)
+        #expect(redrawRequested)
     }
 
     @Test func becomingVisibleRequestsFrameWithoutScrolling() throws {

@@ -592,9 +592,16 @@ package enum MetalGridFrameComposer {
             }
         }
 
-        // Reserve the bottom-trailing badge area when placing a duration label.
+        func contrastingMark(in rect: CGRect) -> MetalGridQuad {
+            var mark = MetalGridQuad(rect: rect, radius: 0, alpha: drawAlpha)
+            if let exposedMarkTint, !hasThumbnail || !displayed.contains(rect) {
+                mark.color = exposedMarkTint
+            }
+            return mark
+        }
+
         if decorations.favorites.contains(uid), !decorations.selectionMode {
-            favorite.append(MetalGridQuad(rect: homeMark, radius: 0, alpha: drawAlpha))
+            favorite.append(contrastingMark(in: homeMark))
         }
         if decorations.selectionMode, !selectionMark.isNull {
             // Checkmark badge, bottom-right unless a reserved region covers it (filled+accent when selected, empty
@@ -602,12 +609,7 @@ package enum MetalGridFrameComposer {
             if isSelected {
                 checkFilled.append(MetalGridQuad(rect: selectionMark, radius: 0, alpha: drawAlpha))
             } else {
-                var mark = MetalGridQuad(rect: selectionMark, radius: 0, alpha: drawAlpha)
-                // A narrow photo or a fold can put the circle over the gap instead of the image.
-                if let exposedMarkTint, !hasThumbnail || !displayed.contains(selectionMark) {
-                    mark.color = exposedMarkTint
-                }
-                checkEmpty.append(mark)
+                checkEmpty.append(contrastingMark(in: selectionMark))
             }
         }
     }
