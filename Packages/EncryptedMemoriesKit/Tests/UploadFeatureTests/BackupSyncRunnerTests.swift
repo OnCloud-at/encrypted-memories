@@ -7788,7 +7788,15 @@ final class BackupSyncRunnerTests: XCTestCase {
         _ = await runner.runUntilDrained(mode: .eligibleOnly)
         XCTAssertNotNil(checker.linkVisibilityError)
         XCTAssertEqual(state(of: edited), .failed)
-        XCTAssertEqual(try storedRecord(of: edited).waitingSince, began)
+        let parked = try storedRecord(of: edited)
+        XCTAssertEqual(parked.waitingSince, began)
+        XCTAssertTrue(BackupItemOutcome.isWaitingForOriginal(parked.detail))
+        XCTAssertEqual(
+            BackupPhotoGroup.of(state: .failed, record: parked, sourceKind: .photoLibraryAsset), .incompleteInProton)
+        XCTAssertEqual(queueStore.requeueFailed(updatedAt: clock.now, attempts: 7), 0)
+        XCTAssertEqual(state(of: edited), .failed)
+        XCTAssertGreaterThan(queueStore.makeRetryableWorkEligible(updatedAt: clock.now), 0)
+        XCTAssertEqual(state(of: edited), .discovered)
         XCTAssertFalse(harness.journal.entry(for: edited.source).allSuperseded.isEmpty)
         XCTAssertTrue(harness.remote.trashCalls.isEmpty)
     }

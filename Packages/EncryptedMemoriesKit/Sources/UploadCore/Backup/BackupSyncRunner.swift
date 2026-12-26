@@ -2029,7 +2029,7 @@ public actor BackupSyncRunner {
                     let ended = now().timeIntervalSince(since) >= BackupItemOutcome.longWaitThreshold
                     let issue = BackupIssueRecord(
                         kind: .unknown, detail: detail, nextAttemptAt: ended ? nil : eligibleAt,
-                        automaticRetryAttempt: waits, waitingSince: since)
+                        automaticRetryAttempt: waits, waitingSince: since, remoteCopyUnavailable: ended ? true : nil)
                     persist(
                         entry, from: persistedState, to: ended ? .failed : .discovered, attempts: entry.attempts,
                         lastError: issue.persistedValue, updatedAt: ended ? now() : eligibleAt,
