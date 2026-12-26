@@ -228,7 +228,7 @@ extension SQLiteFaceStore {
     }
 
     @Test func aFailedBatchChangesNeitherTheFileNorTheGroups() throws {
-        try withStore { store, _ in
+        try withStore { store, url in
             let crowd = FaceAnalysis(uid: uid("crowd"), faces: Array(repeating: try face(anna), count: 65))
             try store.replaceFaces([crowd], version: version)
             let previous = Set(try store.persons(minimumPhotos: 1).map(\.id))
@@ -237,6 +237,10 @@ extension SQLiteFaceStore {
             let next = FaceAnalysis(uid: uid("next"), faces: [try face(anna)])
             #expect(try store.writeBatch([next], version: version) == nil)
             #expect(try store.analyzedPhotos() == [crowd.uid])
+            try execute("UPDATE faces SET payload=x'00' WHERE face_id=(SELECT MIN(face_id) FROM faces)", at: url)
+            store.releaseMemory()
+            // An unreadable assignment must defer immediately, without sampling other faces.
+            #expect(try store.writeBatch([crowd], version: version) == [crowd.uid])
             try store.removePhotos([crowd.uid])
             #expect(try store.writeBatch([next], version: version) == [])
             let fresh = try #require(try store.faces(in: next.uid).first)

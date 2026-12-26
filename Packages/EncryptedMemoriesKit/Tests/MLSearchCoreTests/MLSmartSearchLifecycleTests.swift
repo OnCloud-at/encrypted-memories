@@ -1831,6 +1831,7 @@ import Testing
         let (search, searchURL) = downloadableEntry(id: "search", payload: payload)
         let (face, faceURL) = faceEntry(payload: payload)
         let missing = uid("missing")
+        let attempts = CommitCounter()
         let gated = try makeHarness(
             catalog: .init(entries: [face]), payloads: [faceURL: payload], assets: [],
             makeFaceAnalyzer: {
@@ -1838,7 +1839,7 @@ import Testing
                 _ = try Data(contentsOf: weights)
                 return OneFaceAnalyzer(
                     version: .init(detectorRevision: "r", model: $0.entry.descriptor),
-                    failing: [missing], weights: weights)
+                    failing: [missing], weights: weights, duringAnalysis: { attempts.increment() })
             })
         defer { try? FileManager.default.removeItem(at: gated.layout.rootDirectory) }
         let index = try #require(gated.faces)
@@ -1894,7 +1895,17 @@ import Testing
 
         let more = MLAssetInventorySnapshot.authoritative(next.uids + [missing])
         await index.removeMissingPhotos(from: more, library: 0) { more }
+        let start = ContinuousClock.now
         #expect(try await step(more).deferred == 1)
+        guard
+            case .deferred(_, let idle) = await index.need(
+                model: face, allowsInstallation: true, permitsWork: false, library: 0, wake: 0,
+                inventory: more, now: start, installed: {})
+        else {
+            Issue.record("Only the known photo is outstanding")
+            return
+        }
+        #expect(idle.photos == 3 && idle.remaining == 1 && idle.deferred == 1)
         // Removing a completed marker makes a second full inventory scan observable.
         let firstID = uid("first")
         try await index.read { try $0.removePhotos([firstID]) }
@@ -1902,7 +1913,9 @@ import Testing
             Issue.record("The deferred photo must be retried at its deadline")
             return
         }
+        let beforeRetry = attempts.value
         #expect(try await step(more).deferred == 1)
+        #expect(attempts.value == beforeRetry + 1)
         #expect(try await index.read { try $0.analyzedPhotos() } == [uid("next")])
         await index.close()
 
