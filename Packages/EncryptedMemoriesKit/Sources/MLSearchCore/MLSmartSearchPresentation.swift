@@ -128,7 +128,8 @@ public struct MLSmartSearchPresentation: Sendable, Equatable {
             case .deleting:
                 status = L10n.string("mlsearch.status_deleting")
             case .failed(let failure):
-                status = Self.failureStatus(failure)
+                status =
+                    snapshot.isPurgePending ? L10n.string("mlsearch.purge_incomplete") : Self.failureStatus(failure)
                 detail = Self.failureDetail(failure)
                 retry = failure.isRetryable
             }

@@ -103,6 +103,11 @@ public final class AppleSmartSearchWorkGate: @unchecked Sendable {
         runtimeObservation?.cancel()
     }
 
+    func permitsAutomaticDownload() -> Bool {
+        let path = runtimeState.snapshot().network
+        return path.isDetermined && path.isReachable && !path.isConstrained && !path.isExpensive
+    }
+
     public func permitsIndexing() -> Bool {
         guard hostPermitsIndexing() else { return false }
 

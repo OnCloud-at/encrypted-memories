@@ -6,6 +6,10 @@ import Testing
 @Suite
 struct SmartSearchSettingsPresentationPolicyTests {
     @Test func theSwitchTurnsOnOnlyWithAVerifiedCatalogThatDoesNotPauseSmartSearch() {
+        #expect(
+            SmartSearchSettingsPolicy.content(
+                isSupported: true, isEnabled: false, hasSelectedModel: true, isStarting: false, isPurgePending: true
+            ) == .removing)
         let paused = MLFeatureAvailability.paused(notice: "Paused")
         #expect(blocksSwitchOn(hasVerifiedCatalog: false, mlFeature: .available))
         #expect(blocksSwitchOn(hasVerifiedCatalog: true, mlFeature: paused))

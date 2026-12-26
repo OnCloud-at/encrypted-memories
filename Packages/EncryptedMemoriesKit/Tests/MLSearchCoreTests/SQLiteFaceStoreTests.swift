@@ -5,6 +5,13 @@ import Testing
 
 @testable import MLSearchCore
 
+extension SQLiteFaceStore {
+    /// Finish all parts of a small fixture before the next assertion.
+    func replaceFaces(_ analyses: [FaceAnalysis], version: FaceAnalysisVersion) throws {
+        while try writeBatch(analyses, version: version) == nil { try Task.checkCancellation() }
+    }
+}
+
 @Suite struct SQLiteFaceStoreTests {
     private let version = FaceAnalysisVersion(
         detectorRevision: "r3", model: MLModelDescriptor(identifier: "faces", version: 1, embeddingDimension: 4))
@@ -68,19 +75,30 @@ import Testing
             #expect(try reopened.faces(of: persons[0].id).map(\.uid) == [uid("a2"), uid("a1")])
             #expect(try reopened.persons(minimumPhotos: 3).isEmpty)
         }
-    }
 
-    @Test func twoFacesOfOnePhotoNeverShareAPerson() throws {
         try withStore { store, _ in
             try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(anna)])], version: version)
             try store.replaceFaces(
                 [FaceAnalysis(uid: uid("a2"), faces: [face(anna, x: 0.1), face(anna, x: 0.6)])], version: version)
             #expect(try store.persons(minimumPhotos: 1).map(\.photoCount) == [2, 1])
         }
+
+        try withStore { store, _ in
+            try store.replaceFaces(
+                [
+                    FaceAnalysis(uid: uid("a"), faces: [face(anna)]),
+                    FaceAnalysis(uid: uid("b"), faces: [face(ben)]),
+                    FaceAnalysis(uid: uid("c"), faces: [face([0.4, 0, 0.9, 0])]),
+                ], version: version)
+            let people = try store.persons(minimumPhotos: 1)
+            let subject = try #require(people.first { $0.cover?.uid == uid("a") })
+            let candidates = try store.mergeCandidates(for: subject, among: people)
+            #expect(candidates.map { $0.cover?.uid } == [uid("c"), uid("b")])
+        }
     }
 
     @Test func aNewDetectorAndModelKeepTheNameOfAFaceAtTheSamePlace() throws {
-        try withStore { store, _ in
+        try withStore { store, url in
             try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(anna)])], version: version)
             let before = try #require(try store.persons(minimumPhotos: 1).first)
             try name("Anna", before.id, in: store)
@@ -95,30 +113,59 @@ import Testing
             #expect(named.cover?.box.x == 0.12)
             #expect(try store.analyzedPhotos(version: nextVersion) == [uid("a1")])
             #expect(try store.analyzedPhotos(version: version).isEmpty)
-        }
-    }
-
-    @Test func aNameStaysWhenItsFaceIsNotFoundAgainOrItsPhotoIsGone() throws {
-        try withStore { store, _ in
-            try store.replaceFaces(
+            // A separated face must not drift back when the next detector moves its box.
+            try store.replaceFaces([FaceAnalysis(uid: uid("b"), faces: [face(ben)])], version: nextVersion)
+            let separate = try store.separate([uid("b")], from: named, in: store.analyzedPhotos())
+            store.close()
+            let reopened = try #require(open(url))
+            defer { reopened.close() }
+            let changed = FaceAnalysisVersion(detectorRevision: "later", model: nextVersion.model)
+            try reopened.replaceFaces(
                 [
-                    FaceAnalysis(uid: uid("a1"), faces: [face(anna)]),
-                    FaceAnalysis(uid: uid("b1"), faces: [face(ben)]),
-                ], version: version)
-            for person in try store.persons(minimumPhotos: 1) {
-                try name(person.cover?.uid == uid("a1") ? "Anna" : "Ben", person.id, in: store)
-            }
-            try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [])], version: nextVersion)
-            try store.removePhotos([uid("b1")])
-
-            let persons = try store.persons(minimumPhotos: 3)
-            #expect(Set(persons.map(\.details.name)) == ["Anna", "Ben"])
-            #expect(persons.allSatisfy { $0.photoCount == 0 && $0.cover == nil })
-            #expect(try store.analyzedPhotos() == [uid("a1")])
+                    FaceAnalysis(uid: uid("a1"), faces: [face(ben, x: 0.12)]),
+                    FaceAnalysis(uid: uid("b"), faces: [face(ben, x: 0.5)]),
+                ], version: changed)
+            #expect(try reopened.faces(in: uid("b")).first?.person != named.id)
+            #expect(try reopened.photos(ofPeopleNamed: "Anna") == [uid("a1")])
+            #expect(separate.person != named.id)
+            let back = FaceAnalysis(uid: uid("b"), faces: [try face(ben)])
+            try reopened.replaceFaces([FaceAnalysis(uid: uid("b"), faces: [])], version: changed)
+            try reopened.replaceFaces([back], version: changed)
+            #expect(try reopened.faces(in: uid("b")).first?.person == separate.person)
+            let groups = try reopened.persons(minimumPhotos: 1).sorted { $0.id == named.id && $1.id != named.id }
+            let joined = try reopened.merge(groups, winner: named.id, choices: nil, in: reopened.analyzedPhotos())
+            try reopened.replaceFaces([back], version: changed)
+            #expect(try reopened.faces(in: uid("b")).first?.person == named.id)
+            try reopened.undo(joined)
+            try reopened.replaceFaces([back], version: changed)
+            #expect(try reopened.faces(in: uid("b")).first?.person == separate.person)
+            try execute("UPDATE face_constraints SET payload=x'00'", at: url)
+            let good = FaceAnalysis(uid: uid("healthy"), faces: [])
+            #expect(try reopened.writeBatch([back, good], version: nextVersion) == 1)
+            #expect(try reopened.analyzedPhotos(version: nextVersion) == [uid("healthy")])
+            #expect(try reopened.faces(in: uid("b")).first?.person == separate.person)
+            try reopened.removePhotos([uid("healthy")])
+            try reopened.removePhotos([uid("b")])
+            #expect(try reopened.analyzedPhotos() == [uid("a1")])
         }
     }
 
     @Test func aFailedBatchChangesNeitherTheFileNorTheGroups() throws {
+        try withStore { store, _ in
+            let crowd = FaceAnalysis(uid: uid("crowd"), faces: Array(repeating: try face(anna), count: 65))
+            try store.replaceFaces([crowd], version: version)
+            let previous = Set(try store.persons(minimumPhotos: 1).map(\.id))
+            #expect(previous.count == 65)
+            store.releaseMemory()
+            let next = FaceAnalysis(uid: uid("next"), faces: [try face(anna)])
+            #expect(try store.writeBatch([next], version: version) == nil)
+            #expect(try store.analyzedPhotos() == [crowd.uid])
+            try store.removePhotos([crowd.uid])
+            #expect(try store.writeBatch([next], version: version) == 0)
+            let fresh = try #require(try store.faces(in: next.uid).first)
+            #expect(!previous.contains(fresh.person))
+        }
+
         try withStore { store, _ in
             try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(anna)])], version: version)
             for invalid in [try face([0, 0, 0, 0]), try face(ben, quality: .nan)] {
@@ -156,7 +203,7 @@ import Testing
 
             #expect(merged.person == large)
             let split = try store.separate([uid("b1")], from: group(large, in: store), in: library)
-            #expect(try store.photos(of: split.person) == [uid("b1")])
+            #expect(try store.visiblePhotos(of: split.person, in: library) == [uid("b1")])
             #expect(throws: FaceStoreError.unavailable) { try store.undo(merged) }
             #expect(try store.persons(minimumPhotos: 1).map(\.details.name) == ["Anna", nil])
             // The groups in memory follow the merge: no new face takes the ID of the merged group.
@@ -178,34 +225,16 @@ import Testing
                 ], "the name of the target wins, and it takes the birth date that it lacks")
             try store.replaceFaces([FaceAnalysis(uid: uid("b3"), faces: [face([0.3, 1, 0, 0])])], version: version)
             #expect(try store.faces(of: other).isEmpty)
+            try store.apply(.update(group(large, in: store), []), in: all)
             try store.undo(joined)
-            #expect(try store.photos(of: other) == [uid("b1"), uid("b2")])
-            #expect(try store.photos(of: large) == [uid("a1"), uid("a2"), uid("b3")])
+            #expect(try store.visiblePhotos(of: other, in: all) == [uid("b1"), uid("b2")])
+            #expect(
+                try store.visiblePhotos(of: large, in: store.analyzedPhotos()) == [uid("a1"), uid("a2"), uid("b3")])
             #expect(try store.faces(in: uid("b1")).first?.details == .init(name: "Ben", birthDate: birthDate))
             #expect(try store.faces(in: uid("a1")).first?.details == .init(name: "Anna"))
             #expect(throws: FaceStoreError.unavailable) { try store.undo(joined) }
         }
-    }
 
-    @Test func anOldFormCannotReplaceAnEditOrRevealHiddenPhotos() throws {
-        try withStore { store, _ in
-            try store.replaceFaces([FaceAnalysis(uid: uid("a"), faces: [face(anna)])], version: version)
-            let person = try #require(try store.persons(minimumPhotos: 1).first)
-            let library = try store.analyzedPhotos()
-            try name("New", person.id, in: store)
-            #expect(throws: FaceStoreError.changed) { try store.apply(.update(person, [.name("Old")]), in: library) }
-            try store.apply(.update(person, [.cover(person.cover?.id)]), in: library)
-            #expect(throws: FaceStoreError.changed) { try store.apply(.update(person, [.cover(nil)]), in: library) }
-            #expect(try store.faces(in: uid("a")).first?.details.name == "New")
-            let latest = try group(person.id, in: store)
-            try store.apply(.hide(latest, true), in: library)
-            #expect(throws: FaceStoreError.changed) { try store.apply(.hide(latest, true), in: library) }
-            #expect(throws: FaceStoreError.changed) { _ = try store.separate(library, from: latest, in: library) }
-            #expect(try store.visiblePhotos(of: person.id, in: library).isEmpty)
-        }
-    }
-
-    @Test func aMergeUsesTheVisibleWinnerAndKeepsTheOnlyContact() throws {
         try withStore { store, _ in
             let all = ["a", "b", "c", "d", "e"]
             try store.replaceFaces(
@@ -223,21 +252,6 @@ import Testing
             let joined = try store.merge(expected, winner: groups[0].id, choices: nil, in: library)
             #expect(joined.person == groups[0].id)
             #expect(try store.persons().first?.details.contactIdentifier == "entry")
-        }
-    }
-
-    @Test func theClosestVisiblePersonComesFirst() throws {
-        try withStore { store, _ in
-            try store.replaceFaces(
-                [
-                    FaceAnalysis(uid: uid("a"), faces: [face(anna)]),
-                    FaceAnalysis(uid: uid("b"), faces: [face(ben)]),
-                    FaceAnalysis(uid: uid("c"), faces: [face([0.4, 0, 0.9, 0])]),
-                ], version: version)
-            let people = try store.persons(minimumPhotos: 1)
-            let subject = try #require(people.first { $0.cover?.uid == uid("a") })
-            let candidates = try store.mergeCandidates(for: subject, among: people)
-            #expect(candidates.map { $0.cover?.uid } == [uid("c"), uid("b")])
         }
     }
 
@@ -266,9 +280,12 @@ import Testing
             #expect(throws: FaceStoreError.invalidFace) {
                 _ = try store.separate([uid("b"), uid("missing")], from: edited, in: Set(library))
             }
-            #expect(try store.photos(of: person.id) == Set(library))
+            #expect(try store.visiblePhotos(of: person.id, in: Set(library)) == Set(library))
+            #expect(throws: FaceStoreError.invalidFace) {
+                _ = try store.separate([uid("b")], from: edited, in: [uid("a")])
+            }
             let split = try store.separate([uid("b"), uid("c")], from: edited, in: Set(library))
-            #expect(try store.photos(of: split.person) == [uid("b"), uid("c")])
+            #expect(try store.visiblePhotos(of: split.person, in: Set(library)) == [uid("b"), uid("c")])
             #expect(try store.faces(in: uid("a")).allSatisfy { $0.details.coverID == nil })
             try store.undo(split)
             #expect(try store.persons().first?.cover == chosen)
@@ -277,8 +294,24 @@ import Testing
             #expect(try store.persons().first?.photoCount == 3)
             try store.removePhotos([uid("b")])
             try store.undo(joined)
-            #expect(try store.photos(of: person.id) == [uid("a"), uid("c")])
+            #expect(try store.visiblePhotos(of: person.id, in: Set(library)) == [uid("a"), uid("c")])
             #expect(try store.persons(minimumPhotos: 1).first?.cover?.uid == uid("a"))
+        }
+
+        try withStore { store, _ in
+            try store.replaceFaces([FaceAnalysis(uid: uid("a"), faces: [face(anna)])], version: version)
+            let person = try #require(try store.persons(minimumPhotos: 1).first)
+            let library = try store.analyzedPhotos()
+            try name("New", person.id, in: store)
+            #expect(throws: FaceStoreError.changed) { try store.apply(.update(person, [.name("Old")]), in: library) }
+            try store.apply(.update(person, [.cover(person.cover?.id)]), in: library)
+            #expect(throws: FaceStoreError.changed) { try store.apply(.update(person, [.cover(nil)]), in: library) }
+            #expect(try store.faces(in: uid("a")).first?.details.name == "New")
+            let latest = try group(person.id, in: store)
+            try store.apply(.hide(latest, true), in: library)
+            #expect(throws: FaceStoreError.changed) { try store.apply(.hide(latest, true), in: library) }
+            #expect(throws: FaceStoreError.changed) { _ = try store.separate(library, from: latest, in: library) }
+            #expect(try store.visiblePhotos(of: person.id, in: library).isEmpty)
         }
     }
 
@@ -295,7 +328,7 @@ import Testing
                     .utf8)
             let hex = try cipher.seal(previous, context: context).map { String(format: "%02x", $0) }.joined()
             store.close()
-            try execute("INSERT INTO face_persons VALUES(\(person.id.rawValue), x'\(hex)', 0);", at: url)
+            try execute("INSERT INTO face_persons VALUES(\(person.id.rawValue), x'\(hex)');", at: url)
             let reopened = try #require(open(url))
             defer { reopened.close() }
             let birth = FaceBirthDate(year: 2000, month: 1, day: 3)
@@ -336,6 +369,38 @@ import Testing
             #expect((fields?["birthDate"] as? NSDictionary)?["calendar"] as? String == "later")
             #expect(fields?["future"] as? NSDictionary == ["list": [true, 2]] as NSDictionary)
         }
+
+        for other in [#"{"future":[1]}"#, #"{"birthDate":{"year":2001,"month":1,"day":3}}"#] {
+            try withStore { store, url in
+                try store.replaceFaces(
+                    [
+                        FaceAnalysis(uid: uid("a"), faces: [face(anna)]),
+                        FaceAnalysis(uid: uid("b"), faces: [face(ben)]),
+                    ], version: version)
+                let ids = try store.persons(minimumPhotos: 1).map(\.id)
+                store.close()
+                let first = #"{"future":[true],"birthDate":{"year":2000,"month":1,"day":3,"calendar":"later"}}"#
+                for (id, json) in zip(ids, [first, other]) {
+                    let context = MLDerivedDataCipherContext(
+                        accountIdentifier: "account", uid: PhotoUID(volumeID: "", nodeID: String(id.rawValue)),
+                        artifactNamespace: "face-person")
+                    let data = try TestDerivedCipher(key: 0x5A).seal(Data(json.utf8), context: context)
+                    let hex = data.map { String(format: "%02x", $0) }.joined()
+                    try execute("INSERT INTO face_persons VALUES(\(id.rawValue), x'\(hex)');", at: url)
+                }
+                let reopened = try #require(open(url))
+                defer { reopened.close() }
+                let people = try reopened.persons(minimumPhotos: 1)
+                #expect(throws: FaceStoreError.incompatibleDetails) {
+                    _ = try reopened.merge(
+                        people, winner: ids[0], choices: people[1].details, in: reopened.analyzedPhotos())
+                }
+                #expect(try reopened.persons(minimumPhotos: 1) == people)
+                #expect(throws: FaceStoreError.incompatibleDetails) {
+                    try reopened.apply(.update(people[0], [.birthday(nil)]), in: reopened.analyzedPhotos())
+                }
+            }
+        }
     }
 
     @Test func aNameFindsThePhotosOfAPersonAndMarksTheFaceOnAPhoto() throws {
@@ -358,23 +423,7 @@ import Testing
             let named = try store.faces(in: uid("both")).sorted { $0.face.box.x < $1.face.box.x }
             #expect(named.map(\.details.name) == ["Änna Muster"])
         }
-    }
 
-    @Test func anAgeCountsFullYearsOnTheDayOfThePhoto() throws {
-        let zone = try #require(TimeZone(identifier: "Europe/Vienna"))
-        let birth = FaceBirthDate(year: 2020, month: 5, day: 10)
-        // 2024-05-09 22:00 UTC is already the birthday in Vienna.
-        let birthday = Date(timeIntervalSince1970: 1_715_292_000)
-        #expect(birth.age(at: birthday, in: zone) == .years(4))
-        #expect(birth.age(at: birthday.addingTimeInterval(-1), in: zone) == .years(3))
-        let toddler = FaceBirthDate(year: 2022, month: 5, day: 10)
-        #expect(toddler.age(at: birthday.addingTimeInterval(-1), in: zone) == .months(23))
-        #expect(toddler.age(at: birthday, in: zone) == .years(2))
-        #expect(birth.age(at: Date(timeIntervalSince1970: 0), in: zone) == nil)
-        #expect(FaceBirthDate(year: 2020, month: 2, day: 30).age(at: birthday, in: zone) == nil)
-    }
-
-    @Test func namesAndFacesAreSealedAndHiddenPeopleAreMarked() throws {
         try withStore { store, url in
             try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(anna)])], version: version)
             let person = try #require(try store.persons(minimumPhotos: 1).first)
@@ -394,7 +443,21 @@ import Testing
         }
     }
 
-    @Test(arguments: ["", "00"])
+    @Test func anAgeCountsFullYearsOnTheDayOfThePhoto() throws {
+        let zone = try #require(TimeZone(identifier: "Europe/Vienna"))
+        let birth = FaceBirthDate(year: 2020, month: 5, day: 10)
+        // 2024-05-09 22:00 UTC is already the birthday in Vienna.
+        let birthday = Date(timeIntervalSince1970: 1_715_292_000)
+        #expect(birth.age(at: birthday, in: zone) == .years(4))
+        #expect(birth.age(at: birthday.addingTimeInterval(-1), in: zone) == .years(3))
+        let toddler = FaceBirthDate(year: 2022, month: 5, day: 10)
+        #expect(toddler.age(at: birthday.addingTimeInterval(-1), in: zone) == .months(23))
+        #expect(toddler.age(at: birthday, in: zone) == .years(2))
+        #expect(birth.age(at: Date(timeIntervalSince1970: 0), in: zone) == nil)
+        #expect(FaceBirthDate(year: 2020, month: 2, day: 30).age(at: birthday, in: zone) == nil)
+    }
+
+    @Test(.serialized, arguments: ["", "00"])
     func aDamagedNameAndADamagedFaceAreReported(bytes: String) throws {
         try withStore { store, url in
             try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(anna)])], version: version)
@@ -409,11 +472,14 @@ import Testing
             let damaged = try #require(try reopened.persons(minimumPhotos: 1).first)
             #expect(damaged.details.name == nil && damaged.areDetailsUnreadable)
             #expect(damaged.photoCount == 1 && damaged.cover == nil)
+            #expect(damaged.isHidden)
             #expect(reported() == before + 1)
+            #expect(try reopened.photos(ofPeopleNamed: "Anna").isEmpty)
+            #expect(PeopleDirectory([damaged], progress: nil).hidden.isEmpty)
             #expect(throws: FaceStoreError.unavailable) {
                 try reopened.apply(.update(person, [.name("New")]), in: [uid("a1")])
             }
-            // Loading the groups finds the damaged face and makes its photo due. The new analysis keeps the person.
+            // Loading the groups finds the damaged face and makes its photo due. The replacement has no proven link to that person.
             try reopened.replaceFaces([FaceAnalysis(uid: uid("b1"), faces: [face(ben)])], version: version)
             let other = try #require(try reopened.faces(in: uid("b1")).first?.person)
             #expect(throws: FaceStoreError.unavailable, "a merge must not replace a name that it cannot read") {
@@ -422,8 +488,13 @@ import Testing
             }
             #expect(try reopened.analyzedPhotos(version: version) == [uid("b1")])
             #expect(try reopened.analyzedPhotos() == [uid("a1"), uid("b1")], "a removal must still find the photo")
-            try reopened.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(anna)])], version: version)
-            #expect(try reopened.faces(of: person.id).map(\.uid) == [uid("a1")])
+            try reopened.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(ben, x: 0.6)])], version: version)
+            #expect(try reopened.faces(of: person.id).isEmpty)
+            #expect(try reopened.faces(in: uid("a1")).first?.person == other)
+            try name("Other", other, in: reopened)
+            try execute("UPDATE face_persons SET details=x'\(bytes)'", at: url)
+            #expect(try reopened.faces(in: uid("a1")).isEmpty)
+            #expect(try reopened.photos(ofPeopleNamed: "Other").isEmpty)
         }
     }
 
@@ -466,11 +537,31 @@ import Testing
             try execute("PRAGMA wal_checkpoint(TRUNCATE);", at: url)
             #expect(try Data(contentsOf: url).range(of: Data(marker.utf8)) != nil)
 
+            try execute("DELETE FROM face_photos", at: url)
             let reopened = try #require(open(url))
+            #expect(try reopened.analyzedPhotos() == [uid(marker)])
             try reopened.removePhotos([uid(marker)])
             reopened.close()
             try execute("PRAGMA wal_checkpoint(TRUNCATE);", at: url)
             #expect(try Data(contentsOf: url).range(of: Data(marker.utf8)) == nil)
+        }
+
+        try withStore { store, _ in
+            try store.replaceFaces(
+                [
+                    FaceAnalysis(uid: uid("a1"), faces: [face(anna)]),
+                    FaceAnalysis(uid: uid("b1"), faces: [face(ben)]),
+                ], version: version)
+            for person in try store.persons(minimumPhotos: 1) {
+                try name(person.cover?.uid == uid("a1") ? "Anna" : "Ben", person.id, in: store)
+            }
+            try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [])], version: nextVersion)
+            try store.removePhotos([uid("b1")])
+
+            let persons = try store.persons(minimumPhotos: 3)
+            #expect(Set(persons.map(\.details.name)) == ["Anna", "Ben"])
+            #expect(persons.allSatisfy { $0.photoCount == 0 && $0.cover == nil })
+            #expect(try store.analyzedPhotos() == [uid("a1")])
         }
     }
 

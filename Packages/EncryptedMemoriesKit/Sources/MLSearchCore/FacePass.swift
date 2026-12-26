@@ -18,7 +18,10 @@ public actor FacePass {
     private let store: SQLiteFaceStore
     private let analyzer: any FaceAnalyzer
     /// The photos without a current analysis, next one last.
-    private var due: [PhotoUID] = []
+    private var due: [PhotoUID] = [] {
+        didSet { revision &+= 1 }
+    }
+    private var revision: UInt64 = 0
     /// Photos of the library that wait for a step.
     var remaining: Int { due.count }
     /// A photo without an image or with an error waits for the next `prepare`.
@@ -38,35 +41,46 @@ public actor FacePass {
         deferredPhotos = 0
     }
 
-    /// Analyses at most `maximumPhotos` photos, each with its own commit. Returns false when no photo is left. Run one
-    /// step at a time.
-    ///
-    /// Each photo is tried at most once per `prepare`. A photo without an image, or with an error, waits for the next
-    /// `prepare` and never blocks the others. After an error the caller pauses and then goes on with the next step. A
-    /// cancelled step throws and keeps its photo. A locked library has no images: do not run a step then. Call
-    /// `releaseMemory` when the steps stop early or memory is low.
-    public func runStep(maximumPhotos: Int, shouldContinue: @Sendable () -> Bool) async throws -> Bool {
+    /// One bounded transaction per turn. Only an authoritative, unchanged inventory may start or commit work.
+    /// Deferred photos wait for the next sweep. Cancellation and a failed commit keep all uncommitted inputs.
+    public func runStep(
+        maximumPhotos: Int, isCurrent: @Sendable () async -> Bool = { true }, shouldContinue: @Sendable () -> Bool
+    ) async throws -> Bool {
+        let queue = revision
+        var batch: [FaceAnalysis] = []
+        var failure: (any Error)?
+        var tried = 0
         for _ in 0..<maximumPhotos {
-            guard shouldContinue(), let uid = due.last else { break }
+            guard tried < due.count, shouldContinue(), await isCurrent() else { break }
+            try Task.checkCancellation()
+            guard queue == revision else { return !due.isEmpty }
+            let uid = due[due.count - tried - 1]
             do {
-                let faces = try await analyzer.faces(in: uid)
-                // A cancelled read looks like a missing image.
+                let found = try await analyzer.faces(in: uid)
                 try Task.checkCancellation()
-                // `prepare` can run during the analysis: a photo that it dropped is not stored.
-                guard let index = due.lastIndex(of: uid) else { continue }
-                if let faces {
-                    try store.replaceFaces([FaceAnalysis(uid: uid, faces: faces)], version: analyzer.version)
-                } else {
-                    deferredPhotos += 1
-                }
-                due.remove(at: index)
+                guard queue == revision else { return !due.isEmpty }
+                if let found { batch.append(FaceAnalysis(uid: uid, faces: found)) }
             } catch {
                 try Task.checkCancellation()
-                due.removeAll { $0 == uid }
-                deferredPhotos += 1
-                throw error
+                failure = error
             }
+            tried += 1
+            if failure != nil { break }
         }
+        repeat {
+            guard await isCurrent(), queue == revision else { return !due.isEmpty }
+            try Task.checkCancellation()
+            if batch.isEmpty { break }
+            if let deferred = try store.writeBatch(batch, version: analyzer.version) {
+                deferredPhotos += deferred
+                break
+            }
+            guard shouldContinue() else { return true }
+            await Task.yield()
+        } while true
+        deferredPhotos += tried - batch.count
+        due.removeLast(tried)
+        if let failure { throw failure }
         if due.isEmpty { await releaseMemory() }
         return !due.isEmpty
     }

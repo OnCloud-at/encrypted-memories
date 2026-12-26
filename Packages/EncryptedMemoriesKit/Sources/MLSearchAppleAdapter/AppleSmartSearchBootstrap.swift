@@ -134,7 +134,12 @@ public enum AppleSmartSearchBootstrap {
         )
         let installer = MLModelInstaller(layout: layout, transport: URLSessionMLModelArtifactTransport())
         let faces = FaceIndex(
-            layout: layout, installer: installer,
+            layout: layout,
+            installer: MLModelInstaller(
+                layout: layout,
+                transport: URLSessionMLModelArtifactTransport(
+                    automaticWork: { workGate.permitsIndexing() && workGate.permitsAutomaticDownload() })),
+            permitsDownload: { workGate.permitsAutomaticDownload() },
             makeStore: {
                 SQLiteFaceStore(
                     url: layout.faceDatabaseURL, accountIdentifier: accountUID, policy: databasePolicy,

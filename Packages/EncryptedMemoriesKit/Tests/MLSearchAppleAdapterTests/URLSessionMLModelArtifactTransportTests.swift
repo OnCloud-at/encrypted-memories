@@ -5,6 +5,8 @@ import Testing
 
 @Suite(.serialized) struct URLSessionMLModelArtifactTransportTests {
     @Test func responseEndpointValidationRejectsEveryChangedComponent() {
+        let automatic = URLSessionMLModelArtifactTransport(automaticWork: { true }).downloadConfiguration
+        #expect(!automatic.allowsExpensiveNetworkAccess && !automatic.allowsConstrainedNetworkAccess)
         let expected = URL(string: "https://models.oncloud.at/models/test/weights.bin")!
         #expect(MLModelRequestIdentity.isExactEndpoint(expected, expected: expected))
         for changed in [
@@ -171,6 +173,15 @@ import Testing
         configuration.protocolClasses = [RangeProtocol.self]
         let transport = URLSessionMLModelArtifactTransport(session: URLSession(configuration: configuration))
 
+        let automatic = URLSessionMLModelArtifactTransport(
+            session: URLSession(configuration: configuration), automaticWork: { false })
+        await #expect(throws: CancellationError.self) {
+            try await automatic.download(
+                from: URL(string: "https://models.oncloud.at/models/test/weights.bin")!, to: destination,
+                expectedByteCount: Int64(payload.count), progress: { _, _ in })
+        }
+        #expect(RangeProtocol.requests.isEmpty)
+        #expect(try Data(contentsOf: destination) == payload.prefix(37))
         try await transport.download(
             from: URL(string: "https://models.oncloud.at/models/test/weights.bin")!,
             to: destination,

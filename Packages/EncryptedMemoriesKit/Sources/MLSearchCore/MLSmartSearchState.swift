@@ -110,6 +110,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public let isSupported: Bool
     /// Smart Search runs native Apple Vision analysis and the selected semantic model together.
     public let isEnabled: Bool
+    public let isPurgePending: Bool
     /// The semantic model. `nil` while enabled only when the selection must be made again, for
     /// example after the catalog dropped the selected model.
     public let selectedModelID: MLModelID?
@@ -138,6 +139,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public init(
         isSupported: Bool = true,
         isEnabled: Bool,
+        isPurgePending: Bool = false,
         selectedModelID: MLModelID?,
         phase: MLSmartSearchPhase,
         installedModelBytes: Int64,
@@ -152,6 +154,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     ) {
         self.isSupported = isSupported
         self.isEnabled = isEnabled
+        self.isPurgePending = isPurgePending
         self.selectedModelID = selectedModelID
         self.phase = phase
         self.installedModelBytes = installedModelBytes

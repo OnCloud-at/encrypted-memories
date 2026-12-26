@@ -24,8 +24,16 @@ public struct URLSessionMLModelArtifactTransport: MLModelArtifactTransport {
     #endif
     private let downloadClient: RangeDownloadClient
 
-    public init(session: URLSession = MLModelNetworkSession.shared) {
-        self.downloadClient = RangeDownloadClient(configuration: session.configuration)
+    private let automaticWork: (@Sendable () -> Bool)?
+
+    public init(session: URLSession = MLModelNetworkSession.shared, automaticWork: (@Sendable () -> Bool)? = nil) {
+        self.automaticWork = automaticWork
+        let configuration = session.configuration
+        if automaticWork != nil {
+            configuration.allowsConstrainedNetworkAccess = false
+            configuration.allowsExpensiveNetworkAccess = false
+        }
+        self.downloadClient = RangeDownloadClient(configuration: configuration, automaticWork: automaticWork)
     }
 
     /// The configuration of the session that performs the downloads.
@@ -63,10 +71,12 @@ public struct URLSessionMLModelArtifactTransport: MLModelArtifactTransport {
 
             let (chunk, start) = (request, offset)
             let (temporaryURL, response) = try await ConnectionLossWait.shared.read {
-                try await downloadClient.download(
+                if automaticWork?() == false { throw CancellationError() }
+                return try await downloadClient.download(
                     for: chunk, startingOffset: start, expectedByteCount: expectedByteCount, progress: progress)
             }
             defer { try? fm.removeItem(at: temporaryURL) }
+            if automaticWork?() == false { throw CancellationError() }
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             guard MLModelRequestIdentity.isExactEndpoint(http.url, expected: url) else {
                 throw MLArtifactTransportError.unexpectedResponseURL
@@ -221,8 +231,8 @@ private final class RangeDownloadClient: @unchecked Sendable {
     private let delegate: RangeDownloadSessionDelegate
     private let session: URLSession
 
-    init(configuration: URLSessionConfiguration) {
-        let delegate = RangeDownloadSessionDelegate()
+    init(configuration: URLSessionConfiguration, automaticWork: (@Sendable () -> Bool)?) {
+        let delegate = RangeDownloadSessionDelegate(automaticWork: automaticWork)
         let queue = OperationQueue()
         queue.name = "EncryptedMemories.MLModelRangeDownload"
         queue.maxConcurrentOperationCount = 1
@@ -262,6 +272,9 @@ private final class RangeDownloadClient: @unchecked Sendable {
 }
 
 private final class RangeDownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let automaticWork: (@Sendable () -> Bool)?
+    init(automaticWork: (@Sendable () -> Bool)?) { self.automaticWork = automaticWork }
+
     private final class PendingDownload: @unchecked Sendable {
         let continuation: CheckedContinuation<(URL, URLResponse), any Error>
         let reporter: RangeProgressReporter
@@ -307,6 +320,10 @@ private final class RangeDownloadSessionDelegate: NSObject, URLSessionDownloadDe
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
+        if automaticWork?() == false {
+            downloadTask.cancel()
+            return
+        }
         let download = lock.withLock { pending[downloadTask.taskIdentifier] }
         _ = download?.reporter.enqueue(responseByteCount: totalBytesWritten)
     }
