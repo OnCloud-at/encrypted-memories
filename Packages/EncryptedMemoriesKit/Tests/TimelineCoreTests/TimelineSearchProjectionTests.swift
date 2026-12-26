@@ -9,9 +9,6 @@ import Testing
         @Test func coordinatorDropsSupersededLargeLibraryResult() async throws {
             let items = (0..<30_000).map { item("item-\($0)", seconds: Double($0)) }
             let sections = [section(items)]
-            let gate = ProjectionGate()
-            defer { gate.release() }
-            let coordinator = TimelineSearchProjectionCoordinator(beforeProjection: { await gate.wait() })
             let staleKey = TimelineSearchProjectionKey(
                 sourceRevision: 1,
                 query: "does-not-exist",
@@ -25,55 +22,48 @@ import Testing
                 semanticMatches: nil
             )
 
+            let ordinary = PhotoSearchMatches(rankedUIDs: [items[1].uid])
+            let matches = ordinary.including(people: [items[0].uid, items[1].uid])
+            #expect(matches.nameOnly == [items[0].uid])
+            #expect(matches.rankedUIDs == [items[0].uid, items[1].uid])
             let byName = TimelineSearchProjectionKey(
                 sourceRevision: 1, query: newestKey.query, context: TimelineSearchContext(),
-                semanticMatches: nil, nameOnlyMatches: [items[0].uid])
-            let named = TimelineSearchProjection(key: byName, sections: [section([items[0], items[29999]])])
-            #expect(named.retained(for: byName).presentationItems.count == 2)
-            #expect(named.retained(for: newestKey).presentationItems.map { $0.uid } == [items[29999].uid])
-
+                semanticMatches: matches)
+            let started = AsyncStream<Void>.makeStream()
+            let release = AsyncStream<Void>.makeStream()
+            defer { release.continuation.finish() }
+            let coordinator = TimelineSearchProjectionCoordinator { key in
+                guard key == staleKey else { return }
+                started.continuation.finish()
+                for await _ in release.stream {}
+            }
+            let sample = [section([items[0], items[1], items[29999]])]
+            let named = try #require(await coordinator.resolve(sections: sample, key: byName))
             let staleTask = Task { await coordinator.resolve(sections: sections, key: staleKey) }
-            let deadline = ContinuousClock.now + .seconds(5)
-            while !gate.hasEntered, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
-            try #require(gate.hasEntered, "the stale request must own a pending projection before replacement")
+            for await _ in started.stream {}
+
+            #expect(named.retained(for: byName) === named)
+            #expect(named.presentationItems.count == 3)
+            let retained = named.retained(for: newestKey)
+            #expect(retained.presentationItems.map { $0.uid } == [items[29999].uid, items[1].uid])
+            #expect(named.revision != retained.revision)
+            #expect(named.revision % 4 == 1 && retained.revision % 4 == 1)
+            #expect(retained.retained(for: staleKey) === retained)
+            let refreshed = TimelineSearchProjectionKey(
+                sourceRevision: 1, query: newestKey.query, context: TimelineSearchContext(),
+                semanticMatches: ordinary.including(people: [items[0].uid, items[1].uid]))
+            #expect(byName != refreshed, "Each independently resolved query has its own revision")
+
             let newest = await coordinator.resolve(sections: sections, key: newestKey)
-            gate.release()
+            release.continuation.finish()
             let stale = await staleTask.value
 
             #expect(stale == nil)
             #expect(newest?.key == newestKey)
+            #expect(newest?.revision != retained.revision && newest?.revision != named.revision)
             #expect(newest?.snapshot.items.map(\.uid.nodeID) == ["item-29999"])
         }
     #endif
-
-    private final class ProjectionGate: @unchecked Sendable {
-        private let lock = NSLock()
-        private var entered = false
-        private var released = false
-        private var continuation: CheckedContinuation<Void, Never>?
-        var hasEntered: Bool { lock.withLock { entered } }
-
-        func wait() async {
-            await withCheckedContinuation { continuation in
-                let resumeNow = lock.withLock {
-                    if entered || released { return true }
-                    entered = true
-                    self.continuation = continuation
-                    return false
-                }
-                if resumeNow { continuation.resume() }
-            }
-        }
-
-        func release() {
-            let waiting = lock.withLock {
-                released = true
-                defer { continuation = nil }
-                return continuation
-            }
-            waiting?.resume()
-        }
-    }
 
     @Test func rawMIMEFamilyMatchesEveryFragmentAndRejectsJPEG() {
         for fragment in [

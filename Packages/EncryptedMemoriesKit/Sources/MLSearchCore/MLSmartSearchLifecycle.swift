@@ -1278,17 +1278,17 @@ public actor MLSmartSearchLifecycle {
         scope: MLSearchScope = .all,
         limit: Int = 50
     ) async throws -> [PhotoUID] {
-        try await queryMatches(text, scope: scope, limit: limit).uids
+        try await queryMatches(text, scope: scope, limit: limit).current.rankedUIDs
     }
 
-    func nameMatches(for text: String) async throws -> ([PhotoUID], MLNameRevision) {
+    func nameMatches(for text: String, ordinary: PhotoSearchMatches) async throws -> MLQueryMatches {
         let revision = peopleRevision
         let people = try await readPeople { store, inventory, _ in
             guard inventory.isAuthoritativeForFaces else { return [PhotoUID]() }
             let found = try store.photos(ofPeopleNamed: text)
             return inventory.uidsForFaces.filter(found.contains)
         }
-        return (people, revision)
+        return MLQueryMatches(matches: ordinary.including(people: people), names: revision)
     }
 
     func queryMatches(_ text: String, scope: MLSearchScope, limit: Int) async throws -> MLQueryMatches {
@@ -1355,8 +1355,8 @@ public actor MLSmartSearchLifecycle {
             : Array((semanticRequested ? semanticUIDs : nativeUIDs).prefix(limit))
         // A name finds every photo of its person, in library order and beyond the limit of the ranked candidates.
         let people = peopleUIDs.isEmpty ? [] : currentInventory.uidsForFaces.filter(peopleUIDs.contains)
-        return MLQueryMatches(
-            people: people, ordinary: ranked.filter(allowedUIDs.contains), names: people.isEmpty ? nil : revision)
+        let ordinary = PhotoSearchMatches(rankedUIDs: ranked.filter(allowedUIDs.contains))
+        return MLQueryMatches(matches: ordinary.including(people: people), names: people.isEmpty ? nil : revision)
     }
 
     // MARK: - Activation

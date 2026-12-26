@@ -4,8 +4,7 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
     public let sourceRevision: UInt64
     public let query: String
     public let context: TimelineSearchContext
-    public let semanticMatches: Set<PhotoUID>?
-    public let nameOnlyMatches: Set<PhotoUID>
+    public let semanticMatches: PhotoSearchMatches?
     public let refinement: TimelineRefinement
     /// Resolved result set of a selected structured suggestion; `nil` for ordinary text search.
     public let requiredUIDs: Set<PhotoUID>?
@@ -17,8 +16,7 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
         sourceRevision: UInt64,
         query: String,
         context: TimelineSearchContext,
-        semanticMatches: Set<PhotoUID>?,
-        nameOnlyMatches: Set<PhotoUID> = [],
+        semanticMatches: PhotoSearchMatches?,
         refinement: TimelineRefinement = .all,
         requiredUIDs: Set<PhotoUID>? = nil,
         collectionUIDs: Set<PhotoUID>? = nil,
@@ -27,9 +25,7 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
         self.sourceRevision = sourceRevision
         self.query = query
         self.context = context
-        self.semanticMatches =
-            nameOnlyMatches.isEmpty ? semanticMatches : (semanticMatches ?? []).union(nameOnlyMatches)
-        self.nameOnlyMatches = nameOnlyMatches
+        self.semanticMatches = semanticMatches
         self.refinement = refinement
         self.requiredUIDs = requiredUIDs
         self.collectionUIDs = collectionUIDs
@@ -43,7 +39,7 @@ public final class TimelineSearchProjection: Sendable {
     /// A grid awaiting its replacement may keep an ordinary result, never a revoked name match.
     public func retained(for request: TimelineSearchProjectionKey) -> TimelineSearchProjection {
         guard let ordinary else { return self }
-        return key.nameOnlyMatches.isSubset(of: request.nameOnlyMatches) ? self : ordinary
+        return key.semanticMatches === request.semanticMatches ? self : ordinary
     }
 
     private let ordinary: TimelineSearchProjection?
@@ -58,13 +54,13 @@ public final class TimelineSearchProjection: Sendable {
     public let isDateOrdered: Bool
     public let revision: UInt64
 
-    public init(key: TimelineSearchProjectionKey, sections: [TimelineSection], revision: UInt64 = 0) {
+    public init(key: TimelineSearchProjectionKey, sections: [TimelineSection], revision: UInt64 = 1) {
         self.key = key
         let filtered = TimelineSearch.filter(
             sections,
             query: key.query,
             context: key.context,
-            semanticMatches: key.semanticMatches,
+            semanticMatches: key.semanticMatches?.all,
             refinement: key.refinement,
             requiredUIDs: key.requiredUIDs,
             collectionUIDs: key.collectionUIDs,
@@ -83,15 +79,15 @@ public final class TimelineSearchProjection: Sendable {
             isDateOrdered = true
         }
         self.revision = revision
-        if key.nameOnlyMatches.isEmpty {
-            ordinary = nil
-        } else {
+        if let matches = key.semanticMatches, !matches.nameOnly.isEmpty {
             // Keep lexical and independently ranked matches ready while a changed name is resolved.
             let plain = TimelineSearchProjectionKey(
                 sourceRevision: key.sourceRevision, query: key.query, context: key.context,
-                semanticMatches: key.semanticMatches?.subtracting(key.nameOnlyMatches),
+                semanticMatches: matches.ordinary,
                 refinement: key.refinement, requiredUIDs: key.requiredUIDs)
-            ordinary = TimelineSearchProjection(key: plain, sections: filtered, revision: revision ^ (1 << 62))
+            ordinary = TimelineSearchProjection(key: plain, sections: filtered, revision: revision &+ 4)
+        } else {
+            ordinary = nil
         }
     }
 
@@ -129,10 +125,10 @@ public actor TimelineSearchProjectionCoordinator {
     public init() {}
 
     #if DEBUG
-        private var beforeProjection: (@Sendable () async -> Void)?
+        private var beforeProjection: (@Sendable (TimelineSearchProjectionKey) async -> Void)?
 
         /// Deterministic overlap seam; release builds retain the normal projection path only.
-        init(beforeProjection: @escaping @Sendable () async -> Void) {
+        init(beforeProjection: @escaping @Sendable (TimelineSearchProjectionKey) async -> Void) {
             self.beforeProjection = beforeProjection
         }
     #endif
@@ -155,9 +151,10 @@ public actor TimelineSearchProjectionCoordinator {
         #endif
         let task = Task.detached(priority: .userInitiated) {
             #if DEBUG
-                await beforeProjection?()
+                await beforeProjection?(key)
             #endif
-            return TimelineSearchProjection(key: key, sections: sections, revision: requestGeneration)
+            // Both grids reserve 4n + 1 for search. Each request owns two such revisions, including its fallback.
+            return TimelineSearchProjection(key: key, sections: sections, revision: requestGeneration &* 8 &+ 1)
         }
         pendingTask = task
         let projection = await withTaskCancellationHandler {

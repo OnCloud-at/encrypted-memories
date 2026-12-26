@@ -314,7 +314,7 @@ import Testing
 
         let coordinator = MLSmartSearchQueryCoordinator(
             lifecycle: lifecycle, initialScope: .text, debounce: .milliseconds(1))
-        #expect(coordinator.rankedMatches(forCommittedQuery: "invoice") == nil)
+        #expect(coordinator.matches(forCommittedQuery: "invoice") == nil)
         #expect(!coordinator.isResolving(committedQuery: "invoice"))
 
         coordinator.update(query: "  invoice ")
@@ -322,24 +322,25 @@ import Testing
         #expect(!coordinator.isResolving(committedQuery: "receipt"))
         #expect(await waitUntilMainActor { !coordinator.isSearching })
 
-        #expect(coordinator.rankedMatches(forCommittedQuery: "invoice") == [expected])
-        #expect(coordinator.rankedMatches(forCommittedQuery: "receipt") == nil, "another query never gets the result")
+        let result = try #require(coordinator.matches(forCommittedQuery: "invoice"))
+        #expect(result.all == [expected] && result.ordinary === result)
+        #expect(coordinator.matches(forCommittedQuery: "receipt") == nil, "another query never gets the result")
         #expect(!coordinator.isResolving(committedQuery: "invoice"))
 
         await lifecycle.noteLibraryChanged()
-        #expect(coordinator.rankedMatches(forCommittedQuery: "invoice") == [expected])
+        #expect(coordinator.matches(forCommittedQuery: "invoice") === result)
         #expect(!coordinator.isSearching)
 
         // A newer query is under way: the old result stays with the old query, and the new query has none yet.
         coordinator.update(query: "receipt")
         #expect(coordinator.isResolving(committedQuery: "receipt"))
-        #expect(coordinator.rankedMatches(forCommittedQuery: "invoice") == [expected], "the old result is still held")
-        #expect(coordinator.rankedMatches(forCommittedQuery: "receipt") == nil, "the new query has no result yet")
+        #expect(coordinator.matches(forCommittedQuery: "invoice") === result, "the old result is still held")
+        #expect(coordinator.matches(forCommittedQuery: "receipt") == nil, "the new query has no result yet")
 
         #expect(MLSmartSearchQueryCoordinator.normalized("  invoice \n") == "invoice")
 
         coordinator.clear()
-        #expect(coordinator.rankedMatches(forCommittedQuery: "invoice") == nil)
+        #expect(coordinator.matches(forCommittedQuery: "invoice") == nil)
 
         await catalogProvider.release()
         await lifecycle.shutdown()

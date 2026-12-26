@@ -1001,7 +1001,7 @@ private func settle(until condition: (() -> Bool)? = nil) async {
             key: TimelineSearchProjectionKey(
                 sourceRevision: 1, query: query,
                 context: TimelineSearchContext(photoNames: PhotoNameIndex(names: names, revision: 1)),
-                semanticMatches: semantic, refinement: .all),
+                semanticMatches: semantic.map { PhotoSearchMatches(rankedUIDs: Array($0)) }, refinement: .all),
             sections: [section])
     }
 

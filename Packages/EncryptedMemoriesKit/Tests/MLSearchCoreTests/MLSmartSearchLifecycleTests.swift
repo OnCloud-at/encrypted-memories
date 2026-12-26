@@ -1672,15 +1672,17 @@ import Testing
                         done.resume()
                     }
                 }
-                try #require(query.rankedMatches(forCommittedQuery: "anna") == [uid("a")])
-                #expect(query.rankedMatches(forCommittedQuery: "anna", includingPeople: false) == [])
-                #expect(query.nameOnlyMatches(for: "anna") == [uid("a")])
+                let matches = try #require(query.matches(forCommittedQuery: "anna"))
+                #expect(matches.all == [uid("a")])
+                #expect(matches.ordinary.all.isEmpty)
+                #expect(matches.nameOnly == [uid("a")])
+                #expect(query.matches(forCommittedQuery: "anna") === matches)
             }
         }
         try await resolveName()
         harness.assets.setHydrating([uid("a")])
         await harness.lifecycle.noteLibraryChanged()
-        #expect(await query.rankedMatches(forCommittedQuery: "anna") == [])
+        #expect(await query.matches(forCommittedQuery: "anna")?.all == [])
         harness.assets.setSnapshot(.init(uids: [uid("a")], isAuthoritative: false, isAuthoritativeForFaces: true))
         await harness.lifecycle.noteLibraryChanged()
         try await resolveName()
@@ -1688,7 +1690,7 @@ import Testing
         let beforeEdit = await holdSearch(hiding)
         let hidden = try #require(try await harness.lifecycle.editPerson(.hide(person, true)))
         hiding.release()
-        #expect(await query.rankedMatches(forCommittedQuery: "anna") == [])
+        #expect(await query.matches(forCommittedQuery: "anna")?.all == [])
         await #expect(throws: MLSmartSearchQueryError.staleEpoch) { _ = try await beforeEdit.value }
         try await harness.lifecycle.editPerson(.undo(hidden))
         try await resolveName()
@@ -1703,7 +1705,7 @@ import Testing
         await editing.waitForEntry()
         flaky.setFailing(true)
         await harness.lifecycle.disableAndPurge()
-        #expect(await query.rankedMatches(forCommittedQuery: "anna") == [])
+        #expect(await query.matches(forCommittedQuery: "anna")?.all == [])
         editing.release()
         searching.release()
         await #expect(throws: MLSmartSearchQueryError.staleEpoch) { _ = try await pendingSearch.value }
