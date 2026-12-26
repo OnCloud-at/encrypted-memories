@@ -1189,7 +1189,6 @@ struct MobilePhotoViewer: View {
             // Recently Deleted and shared albums only browse a series; "Keep Only Favorites" needs the own library.
             let canKeepOnlyFavorites =
                 inLibrary ? await libraryModel.canKeepOnlySeriesFavorites(seriesUIDs: seriesUIDs) : false
-            guard currentBaseItem?.uid == base.uid, seriesModel == nil else { return }
             let model = MobileSeriesFavoritesModel(
                 request: request,
                 canKeepOnlyFavorites: canKeepOnlyFavorites,

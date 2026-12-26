@@ -10,6 +10,8 @@ public struct SeriesFavoritesSelection: Equatable, Sendable {
     public enum Confirmation: Equatable, Sendable {
         /// No favorite is marked, or the series cannot change. Confirm only closes the mode.
         case close
+        /// The final choice is unavailable or some of its members are missing. Only Close remains available.
+        case unavailable
         /// Ask whether to keep only the marked favorites.
         case choose(favoriteCount: Int)
     }
@@ -37,9 +39,10 @@ public struct SeriesFavoritesSelection: Equatable, Sendable {
     }
 
     public var confirmation: Confirmation {
-        guard canKeepOnlyFavorites, !favoriteUIDs.isEmpty,
-            !favoritesLocked || orderedFavoriteUIDs.count == favoriteUIDs.count
-        else { return .close }
+        if favoritesLocked && (favoriteUIDs.isEmpty || orderedFavoriteUIDs.count != favoriteUIDs.count) {
+            return .unavailable
+        }
+        guard canKeepOnlyFavorites, !favoriteUIDs.isEmpty else { return .close }
         return .choose(favoriteCount: favoriteUIDs.count)
     }
 

@@ -106,6 +106,7 @@ final class MobileSeriesFavoritesModel: Identifiable {
     func confirm() {
         guard !isRunning else { return }
         switch selection.confirmation {
+        case .unavailable: return
         case .close: closeKeepingTheSeries()
         case .choose: showsKeepChoice = true
         }
@@ -276,7 +277,10 @@ struct MobileSeriesFavoritesScreen: View {
                 Button(role: .confirm) {
                     model.confirm()
                 }
-                .disabled(model.isRunning || model.isPresentingKeptMembersNotice)
+                .disabled(
+                    model.isRunning || model.isPresentingKeptMembersNotice
+                        || model.selection.confirmation == .unavailable
+                )
                 .accessibilityIdentifier("series.confirm")
                 // The choice is anchored to Confirm, so a regular-width window shows it as a popover there.
                 .confirmationDialog(

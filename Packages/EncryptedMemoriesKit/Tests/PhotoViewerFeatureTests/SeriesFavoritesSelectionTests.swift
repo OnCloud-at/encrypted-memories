@@ -42,7 +42,9 @@ final class SeriesFavoritesSelectionTests: XCTestCase {
         XCTAssertTrue(model.focus(index: 3))
         XCTAssertEqual(model.confirmation, .choose(favoriteCount: 1))
         model.lockFavorites([item("b").uid, item("missing").uid])
-        XCTAssertEqual(model.confirmation, .close)
+        XCTAssertEqual(model.confirmation, .unavailable)
+        model.lockFavorites([])
+        XCTAssertEqual(model.confirmation, .unavailable)
     }
 
     func testPhotoOutsideTheSeriesCannotBecomeAFavorite() {
