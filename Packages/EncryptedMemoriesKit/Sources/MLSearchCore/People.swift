@@ -6,7 +6,10 @@ public struct PeopleDirectory: Sendable {
     public let hidden: [FacePerson]
     public let named: [FacePerson]
     public let progress: Double?
-    public enum Availability: Sendable { case pending, offline, unavailable }
+    public enum Availability: Equatable, Sendable {
+        case pending, awaitingDownload, unavailable
+        case insufficientStorage(requiredBytes: Int64?)
+    }
     public let availability: Availability
 
     init(_ people: [FacePerson], progress: Double?, availability: Availability = .pending) {

@@ -29,6 +29,16 @@ final class MetalGridScrollHost: NSView {
     /// The event-handling document spacer - the view that owns a native drag-out session
     /// (`beginDraggingSession` must be invoked on the view receiving the mouse events).
     var documentSpacer: NSView { spacer }
+
+    func setPhotoContextMenu(_ makeMenu: @escaping (PhotoUID) -> NSMenu?) {
+        spacer.contextMenuAt = { [weak self] point in
+            guard let self else { return nil }
+            let content = CGPoint(x: point.x - coordinator.leadingObstructionInset, y: point.y)
+            guard let uid = coordinator.hitTestCell(contentPoint: content)?.uid else { return nil }
+            return makeMenu(uid)
+        }
+    }
+
     private weak var wiredImageAvailabilitySource: MetalGridDataSource?
 
     /// Production click routing (content point, click count, modifiers).

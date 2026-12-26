@@ -477,11 +477,13 @@ struct MainView: View {
             }
 
             if selection == .people {
-                PeopleScreen(model: people, thumbnail: portrait) { selection = .person($0.id.rawValue) }
-                    .padding(.top, topBarInset)
-                    .padding(.leading, leadingObstructionInset)
-                    .background(.background)
-                    .ignoresSafeArea()
+                PeopleScreen(model: people, thumbnail: portrait, openSettings: showPeopleSearchSettings) {
+                    selection = .person($0.id.rawValue)
+                }
+                .padding(.top, topBarInset)
+                .padding(.leading, leadingObstructionInset)
+                .background(.background)
+                .ignoresSafeArea()
             }
 
             if selection == .duplicates, let duplicates {
@@ -2397,6 +2399,11 @@ struct MainView: View {
                 Task { await NativePlaceNameResolver.shared.cancelPending() }
             }
         }
+    }
+
+    private func showPeopleSearchSettings() {
+        model.selectedSettingsTab = .smartSearch
+        openSettings()
     }
 
     private func peopleContextMenu(_ photos: Set<PhotoUID>) -> NSMenu? {

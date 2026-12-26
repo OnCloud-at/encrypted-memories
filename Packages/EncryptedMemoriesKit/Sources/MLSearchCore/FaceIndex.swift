@@ -41,11 +41,20 @@ public actor FaceIndex {
         return fraction
     }
 
-    private var missingInstallation: MLModelCatalogEntry? {
-        didSet { if missingInstallation != oldValue { notifyObservers() } }
+    private struct UnavailableInstallation: Equatable {
+        let model: MLModelCatalogEntry
+        var availability: PeopleDirectory.Availability
     }
 
-    func awaitsDownload(_ model: MLModelCatalogEntry) -> Bool { missingInstallation == model }
+    private var unavailableInstallation: UnavailableInstallation? {
+        didSet { if unavailableInstallation != oldValue { notifyObservers() } }
+    }
+
+    func availability(for model: MLModelCatalogEntry) -> PeopleDirectory.Availability {
+        guard model.downloadPlan != nil else { return .unavailable }
+        guard let status = unavailableInstallation, status.model == model else { return .pending }
+        return status.availability
+    }
 
     private let layout: MLModelInstallLayout
     private let installer: MLModelInstaller
@@ -136,7 +145,7 @@ public actor FaceIndex {
         await releaseMemory()
         active = nil
         verified = nil
-        missingInstallation = nil
+        unavailableInstallation = nil
         prepared = nil
         stopped = nil
         retryAt = nil
@@ -184,13 +193,15 @@ public actor FaceIndex {
             guard let record = installer.installedRecord(for: entry, revision: plan.revision) else {
                 active = nil
                 prepared = nil
-                missingInstallation = entry
+                if unavailableInstallation?.model != entry {
+                    unavailableInstallation = .init(model: entry, availability: .awaitingDownload)
+                }
                 if allowsInstallation, permitsDownload() {
                     install(entry, revision: plan.revision, admitted: admitted, installed)
                 }
                 return .rest(retry)
             }
-            missingInstallation = nil
+            unavailableInstallation = nil
             verified = (entry, record)
         }
         return .analysis
@@ -244,11 +255,20 @@ public actor FaceIndex {
             do {
                 let record = try await installer.install(entry) { _ in }
                 try Task.checkCancellation()
-                missingInstallation = nil
+                unavailableInstallation = nil
                 verified = (entry, record)
                 nextInstallation = nil
                 await installer.removeInstalledRevisions(of: entry.id, keeping: revision)
             } catch {
+                if case .insufficientStorage(let required, _) = error as? MLModelInstallError {
+                    unavailableInstallation = .init(
+                        model: entry, availability: .insufficientStorage(requiredBytes: required))
+                } else if DeviceStorage.isOutOfSpace(error) {
+                    unavailableInstallation = .init(
+                        model: entry, availability: .insufficientStorage(requiredBytes: nil))
+                } else if !Task.isCancelled {
+                    unavailableInstallation = .init(model: entry, availability: .awaitingDownload)
+                }
                 PhotoDiagnostics.shared.increment("ml.faces.modelInstallFailed")
             }
             installation = nil

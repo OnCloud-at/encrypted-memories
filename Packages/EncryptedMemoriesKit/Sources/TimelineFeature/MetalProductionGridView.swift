@@ -171,8 +171,8 @@ struct MetalProductionGridView: NSViewRepresentable {
             coord?.onSelectionChange?(set)
         }
         coord.selection = selection
-        host.documentSpacer.contextMenuAt = { [weak coord, weak host] point in
-            guard let coord, let uid = host?.coordinator.hitTestCell(contentPoint: point)?.uid else { return nil }
+        host.setPhotoContextMenu { [weak coord] uid in
+            guard let coord else { return nil }
             let selected = coord.selection?.selected ?? []
             return coord.contextMenuForPhotos?(selected.contains(uid) ? selected : [uid])
         }

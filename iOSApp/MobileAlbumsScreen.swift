@@ -163,8 +163,14 @@ struct MobileCollectionsScreen: View {
         case .albums, .sharedAlbums:
             MobileAlbumOverviewScreen(route: route, open: open)
         case .people:
-            PeopleScreen(model: people, thumbnail: portrait) { open(.person($0.id.rawValue)) }
-                .personSheets(people, thumbnail: portrait) { AnyView(PersonContactPicker(select: $0)) }
+            PeopleScreen(
+                model: people, thumbnail: portrait,
+                openSettings: {
+                    sceneContext.settingsPath = [.smartSearch]
+                    sceneContext.settingsPresented = true
+                }
+            ) { open(.person($0.id.rawValue)) }
+            .personSheets(people, thumbnail: portrait) { AnyView(PersonContactPicker(select: $0)) }
         case .person:
             MobileFilterGridScreen(filter: route, people: people)
                 .personSheets(people, thumbnail: portrait) { AnyView(PersonContactPicker(select: $0)) }

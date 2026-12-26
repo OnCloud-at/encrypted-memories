@@ -32,11 +32,17 @@ public struct PeopleScreen: View {
     @State private var selection: [FacePersonID] = []
     private let thumbnail: PeopleThumbnail
     private let open: (FacePerson) -> Void
+    private let openSettings: () -> Void
+    @State private var network = NetworkMonitor.shared
 
-    public init(model: PeopleModel, thumbnail: @escaping PeopleThumbnail, open: @escaping (FacePerson) -> Void) {
+    public init(
+        model: PeopleModel, thumbnail: @escaping PeopleThumbnail,
+        openSettings: @escaping () -> Void, open: @escaping (FacePerson) -> Void
+    ) {
         self.model = model
         self.thumbnail = thumbnail
         self.open = open
+        self.openSettings = openSettings
     }
 
     private var title: String { L10n.string("people.title") }
@@ -106,11 +112,23 @@ public struct PeopleScreen: View {
                     ContentUnavailableView {
                         Label(L10n.string("people.unavailable"), systemImage: "person.2")
                     }
-                } else if directory.availability == .offline && directory.visible.isEmpty {
+                } else if directory.availability == .awaitingDownload && !network.isOnline && directory.visible.isEmpty
+                {
                     ContentUnavailableView {
                         Label(L10n.string("people.offline"), systemImage: "wifi.slash")
                     } description: {
                         Text(L10n.string("people.offline_detail"))
+                    }
+                } else if case .insufficientStorage(let required) = directory.availability {
+                    ContentUnavailableView {
+                        Label(L10n.string("mlsearch.status_failed_space"), systemImage: "internaldrive")
+                    } description: {
+                        if let required {
+                            let size = ByteCountFormatter.string(fromByteCount: required, countStyle: .file)
+                            Text(L10n.string("mlsearch.space_required \(size)"))
+                        }
+                    } actions: {
+                        Button(MLSmartSearchPresentation.productName, action: openSettings)
                     }
                 } else if directory.visible.isEmpty && directory.progress != 1 {
                     progress(directory)
@@ -125,7 +143,9 @@ public struct PeopleScreen: View {
                     Text(L10n.string("people.first")).foregroundStyle(.secondary)
                 }
                 overviewGrid(directory.visible)
-                if !directory.visible.isEmpty && directory.availability == .pending && directory.progress != 1 {
+                if !directory.visible.isEmpty && directory.availability != .unavailable && directory.progress != 1,
+                    directory.availability == .pending || directory.availability == .awaitingDownload
+                {
                     progress(directory)
                 }
                 if !directory.hidden.isEmpty {

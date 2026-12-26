@@ -336,14 +336,11 @@ public actor MLSmartSearchLifecycle {
 
     public func peopleDirectory() async throws -> PeopleDirectory {
         let model = catalog.faceModel
-        let waitingForDownload = if let model { await deps.faces?.awaitsDownload(model) == true } else { false }
         let status: PeopleDirectory.Availability
-        if isCatalogVerified && model == nil {
-            status = .unavailable
-        } else if waitingForDownload && !deps.runtime.snapshot().network.isReachable {
-            status = .offline
+        if let model {
+            status = await deps.faces?.availability(for: model) ?? .unavailable
         } else {
-            status = .pending
+            status = .unavailable
         }
         guard model == catalog.faceModel else { throw FaceStoreError.changed }
         return try await readPeople(includeProgress: true) {
