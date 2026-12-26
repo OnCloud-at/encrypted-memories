@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// On This Day on the offline fixture account. The fixture holds three photos and one video of today's month and day
@@ -237,11 +238,14 @@ final class MobileOnThisDayPeekUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         app = UITestApplication.make()
+        // At accessibility XL the 11-inch iPad fits exactly three whole cards. One larger step leaves a strip.
+        let textSize: UIContentSizeCategory =
+            UIDevice.current.userInterfaceIdiom == .pad ? .accessibilityExtraExtraLarge : .accessibilityExtraLarge
         app.launchArguments += [
             "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesOnThisDayFixture",
             "-EncryptedMemoriesFixtureToday", "2026-11-28", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
             "-EncryptedMemoriesOnThisDayManyYearsFixture",
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL",
+            "-UIPreferredContentSizeCategoryName", textSize.rawValue,
         ]
         app.launch()
         XCTAssertTrue(app.firstPhoto.waitForHostedExistence(), "the fixture library did not load")
