@@ -76,6 +76,10 @@ public enum PhotoFilter: Equatable, Hashable, Sendable {
         return nil
     }
 
+    public func isUnavailableSmartCollection(in available: [SmartCollectionID]) -> Bool {
+        smartCollection.map { !available.contains($0) } ?? false
+    }
+
     /// Whether selecting this route should load timeline sections into the Metal grid.
     public var hasTimeline: Bool {
         switch self {

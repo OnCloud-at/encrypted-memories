@@ -3,24 +3,17 @@ import AlbumsFeature
 import AppKit
 import DesignSystem
 import DesignSystemCore
-import MLSearchCore
-import MLSearchFeature
 import MediaCache
 import PhotosCore
 import SwiftUI
 import TimelineFeature
 import UniformTypeIdentifiers
-import UploadCore
 
 /// Collapsible left sidebar - a native macOS sidebar `List` (Liquid-Glass vibrant material, native
 /// selection). Renders the shared `CollectionsCatalog`; each row selects its `PhotoFilter` route.
 struct SidebarView: View {
-    @AppStorage(AppSettingsKey.mapAndPlacesEnabled) private var mapAndPlacesEnabled =
-        AppSettingsDefault.mapAndPlacesEnabled
+    let catalog: CollectionsCatalog
     let coordinator: AlbumActionCoordinator
-    /// Nil while the account cannot merge duplicates.
-    let duplicates: ExactDuplicatesModel?
-    let smartSearch: MLSmartSearchSnapshot?
     let thumbnailFeed: ThumbnailFeed
     let sourceAnalysisRevision: UInt64
     @Binding var selection: PhotoFilter
@@ -32,17 +25,6 @@ struct SidebarView: View {
     /// Photos dragged from the grid onto an album.
     let onDropPhotos: (AlbumSummary, [PhotoUID]) -> Void
     @State private var pendingSharedAlbumLeave: SharedAlbumSummary?
-
-    private var catalog: CollectionsCatalog {
-        CollectionsCatalog(
-            showsAlbums: coordinator.showsAlbumsSection,
-            showsSharedAlbums: coordinator.showsSharedAlbumsSection,
-            smartCollections: smartSearch?.smartCollections ?? [],
-            offersSmartSearch: smartSearch?.canBeTurnedOn == true,
-            duplicateCount: duplicates?.collectionBadge,
-            showsLibrary: true,
-            showsMap: mapAndPlacesEnabled)
-    }
 
     var body: some View {
         List(selection: Binding(get: { selection }, set: { if let v = $0 { selection = v } })) {

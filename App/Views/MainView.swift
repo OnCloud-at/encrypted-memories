@@ -292,9 +292,10 @@ struct MainView: View {
             synchronizedToolbar {
                 NavigationSplitView(columnVisibility: $columnVisibility) {
                     SidebarView(
+                        catalog: CollectionsCatalog(
+                            albums: albumActions, search: model.smartSearch?.snapshot, duplicates: duplicates,
+                            showsLibrary: true, showsMap: mapAndPlacesEnabled),
                         coordinator: albumActions,
-                        duplicates: duplicates,
-                        smartSearch: model.smartSearch?.snapshot,
                         thumbnailFeed: feed,
                         sourceAnalysisRevision: model.sourceAnalysisRevision,
                         selection: $selection,
@@ -2346,7 +2347,7 @@ struct MainView: View {
                 await smartCollections.follow(selection.smartCollection, in: model.smartSearch)
             }
             .onChange(of: model.smartSearch?.snapshot.smartCollections ?? []) { _, available in
-                if let id = selection.smartCollection, !available.contains(id) { selection = .all }
+                if selection.isUnavailableSmartCollection(in: available) { selection = .all }
             }
     }
 

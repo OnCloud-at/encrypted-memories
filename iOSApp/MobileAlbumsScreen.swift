@@ -31,17 +31,9 @@ struct MobileCollectionsScreen: View {
         var revision: Int
     }
 
-    private var catalog: CollectionsCatalog {
-        CollectionsCatalog(
-            showsAlbums: model.albumActions?.showsAlbumsSection == true,
-            showsSharedAlbums: model.albumActions?.showsSharedAlbumsSection == true,
-            smartCollections: model.smartSearch?.snapshot.smartCollections ?? [],
-            offersSmartSearch: model.smartSearch?.snapshot.canBeTurnedOn == true,
-            duplicateCount: model.duplicates?.collectionBadge)
-    }
-
     var body: some View {
-        let catalog = catalog
+        let catalog = CollectionsCatalog(
+            albums: model.albumActions, search: model.smartSearch?.snapshot, duplicates: model.duplicates)
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
@@ -97,7 +89,7 @@ struct MobileCollectionsScreen: View {
                 if isEmpty { path.removeAll { $0 == .sharedAlbums } }
             }
             .onChange(of: model.smartSearch?.snapshot.smartCollections ?? []) { _, available in
-                path.removeAll { route in route.smartCollection.map { !available.contains($0) } ?? false }
+                path.removeAll { $0.isUnavailableSmartCollection(in: available) }
             }
             // A page with all albums shows the failures itself.
             .albumActionFailureAlert(
