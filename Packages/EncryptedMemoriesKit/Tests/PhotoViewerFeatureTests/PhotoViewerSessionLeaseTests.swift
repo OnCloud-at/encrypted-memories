@@ -93,14 +93,15 @@ final class PhotoViewerSessionLeaseTests: XCTestCase {
         model.previous()
         XCTAssertTrue(model.image === preview)
         model.requestOriginal()
-        for await sharp in Observations({ model.isSharp }) where sharp { break }
+        await model.loadTask?.value
+        XCTAssertTrue(model.isSharp)
         XCTAssertEqual(media.originalReads, 1)
         XCTAssertEqual(originals.diskData(for: model.current.uid), Self.onePixelPNG)
         model.stop()
 
         let reopened = makeModel(media: media, previewCache: nil, originalsCache: originals)
         reopened.requestOriginal()
-        for await ready in Observations({ reopened.isSharp || reopened.originalLoadFailed }) where ready { break }
+        await reopened.loadTask?.value
         XCTAssertTrue(reopened.isSharp)
         XCTAssertEqual(media.originalReads, 1, "the stored original opens without a second download")
         reopened.stop()

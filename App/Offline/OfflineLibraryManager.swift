@@ -345,26 +345,19 @@ final class OfflineLibraryManager {
     /// Erases all account media caches and streamed video blocks while retaining the account key. The grid
     /// repopulates them on its next crawl. Callers invoke this only from the explicit cache-delete action.
     func deleteOfflineCache() -> Task<Void, Never> {
-        removeInCurrentSession { [self] in
-            if let feed {
-                await feed.clearCacheAndRestartPrefetch()
-            } else {
-                await cache.clear()
-            }
-            await previewCache.clear()
-            await originalsCache.clear()
-            await VideoByteRangeCache.shared.clearAllAsync()
-        }
-    }
-
-    /// Binds a removal to the session of the request, before its task starts. Teardown joins a removal that
-    /// already runs; a later one does nothing.
-    private func removeInCurrentSession(
-        _ removal: @escaping @MainActor @Sendable () async -> Void
-    ) -> Task<Void, Never> {
+        // A queued removal belongs to its original session. Teardown closes admission and joins a running one.
         let gate = cacheRemovalGate
         return Task {
-            try? await gate.withAdmission(removal)
+            try? await gate.withAdmission { @MainActor [self] in
+                if let feed {
+                    await feed.clearCacheAndRestartPrefetch()
+                } else {
+                    await cache.clear()
+                }
+                await previewCache.clear()
+                await originalsCache.clear()
+                await VideoByteRangeCache.shared.clearAllAsync()
+            }
             markStatusDirty()
             await refreshStatus()
         }

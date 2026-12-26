@@ -881,10 +881,13 @@ public final class PhotoViewerModel {
         }
         do {
             let full: NSImage?
+            var persist: EncryptedOriginalProvider.Write?
             if useOfflineOriginalCache, !item.uid.isLocalPending, let originalProvider {
-                full = try await originalProvider.originalBytes(for: item.uid, onProgress: reportProgress) {
+                let result = try await originalProvider.originalBytes(for: item.uid, onProgress: reportProgress) {
                     Self.decodeFullImage($0, maxPixelSize: maxPixelSize)
-                }.decoded
+                }
+                full = result.decoded
+                persist = result.persist
             } else if let originalByteStreamer {
                 let cg = try await ViewerFullImageDecoder.decodeStreamedCGImage(
                     from: originalByteStreamer,
@@ -913,6 +916,7 @@ public final class PhotoViewerModel {
                 originalLoadFailed = false
                 video.reset()
                 Self.cacheFullImage(full, pixelSize: loadedSharpPixelSize, for: item.uid)
+                await persist?()
             } else {
                 requestedSharpPixelSize = loadedSharpPixelSize
                 originalLoadFailed = true
