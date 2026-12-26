@@ -1636,7 +1636,7 @@ import Testing
         #expect(try await harness.lifecycle.person(person.id) == nil)
         #expect(try await harness.lifecycle.people(in: uid("a")).isEmpty)
 
-        // Only a complete inventory of owned photos permits cleanup, even while indexing is paused.
+        // Cleanup needs a complete inventory of photos in the library, even when indexing is paused.
         harness.governor.set(false)
         harness.assets.setHydrating([uid("a")])
         await harness.lifecycle.noteLibraryChanged()
@@ -1781,7 +1781,7 @@ import Testing
             let deadline = try #require(await faces.retryAt)
             func next(_ inventory: MLAssetInventorySnapshot, offset: Duration = .zero) async -> FaceIndex.Need {
                 await faces.need(
-                    model: face, allowsInstallation: true, permitsWork: false, library: 0, wake: 0,
+                    model: face, allowsInstallation: true, permitsWork: false, library: 0,
                     inventory: inventory, now: deadline + offset, installed: {})
             }
             guard case .rest(let delay) = await next(empty, offset: .seconds(-1)), delay == .seconds(1) else {
@@ -1843,12 +1843,12 @@ import Testing
         await index.removeMissingPhotos(from: first, library: 0) { first }
         func request(_ assets: MLAssetInventorySnapshot, admitted: Bool = true) async -> FaceIndex.Need {
             await index.need(
-                model: face, allowsInstallation: true, permitsWork: true, library: 0, wake: 0,
+                model: face, allowsInstallation: true, permitsWork: true, library: 0,
                 inventory: assets, now: .now + .seconds(10), admitted: { admitted }, installed: {})
         }
         func step(_ assets: MLAssetInventorySnapshot) async throws -> FaceIndex.Step {
             try await index.runStep(
-                model: face, inventory: assets, libraryGeneration: 0, wake: 0,
+                model: face, inventory: assets, libraryGeneration: 0,
                 maximumPhotos: 2, isCurrent: { true }, shouldContinue: { true })
         }
         if case .rest = await request(first, admitted: false) {
@@ -1890,7 +1890,7 @@ import Testing
         #expect(try await step(more).deferred == 1)
         guard
             case .deferred(_, let idle) = await index.need(
-                model: face, allowsInstallation: true, permitsWork: false, library: 0, wake: 0,
+                model: face, allowsInstallation: true, permitsWork: false, library: 0,
                 inventory: more, now: start, installed: {})
         else {
             Issue.record("Only the known photo is outstanding")

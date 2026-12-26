@@ -148,7 +148,7 @@ public actor FaceIndex {
 
     /// Reconciliation never waits for a model or an indexing permit. A retry always has a deadline.
     func need(
-        model entry: MLModelCatalogEntry?, allowsInstallation: Bool, permitsWork: Bool, library: UInt64, wake: UInt64,
+        model entry: MLModelCatalogEntry?, allowsInstallation: Bool, permitsWork: Bool, library: UInt64,
         inventory: MLAssetInventorySnapshot, now: ContinuousClock.Instant = .now,
         admitted: @escaping @Sendable () -> Bool = { true }, installed: @escaping @Sendable () async -> Void
     ) -> Need {
@@ -248,7 +248,7 @@ public actor FaceIndex {
 
     /// Analyses at most `maximumPhotos` photos. Throws only when it is cancelled.
     func runStep(
-        model entry: MLModelCatalogEntry, inventory: MLAssetInventorySnapshot, libraryGeneration: UInt64, wake: UInt64,
+        model entry: MLModelCatalogEntry, inventory: MLAssetInventorySnapshot, libraryGeneration: UInt64,
         maximumPhotos: Int, isCurrent: @Sendable () async -> Bool, shouldContinue: @Sendable () -> Bool
     ) async throws -> Step {
         let work = Work(model: entry, library: libraryGeneration, inventory: inventory)

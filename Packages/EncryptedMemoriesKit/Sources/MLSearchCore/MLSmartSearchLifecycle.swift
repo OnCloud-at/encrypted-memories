@@ -1862,7 +1862,7 @@ public actor MLSmartSearchLifecycle {
             guard current() else { continue }
             let need = await deps.faces?.need(
                 model: faceModel, allowsInstallation: isNotPaused, permitsWork: indexingExecutionIsAllowed,
-                library: observedLibraryGeneration, wake: observedKickGeneration, inventory: faceInventory,
+                library: observedLibraryGeneration, inventory: faceInventory,
                 admitted: { [deps, indexTask] in
                     indexTask?.isCancelled == false && deps.governor.permitsPreparation(in: deps.runtime)
                 },
@@ -1887,7 +1887,7 @@ public actor MLSmartSearchLifecycle {
                 do {
                     try await runFaceStep(
                         model: faceModel, inventory: faceInventory, generation: generation,
-                        library: observedLibraryGeneration, wake: observedKickGeneration)
+                        library: observedLibraryGeneration)
                 } catch { return }
                 guard current() else { continue }
             }
@@ -2230,8 +2230,7 @@ public actor MLSmartSearchLifecycle {
 
     /// One turn of the face pass.
     private func runFaceStep(
-        model: MLModelCatalogEntry, inventory: MLAssetInventorySnapshot, generation: UInt64, library: UInt64,
-        wake: UInt64
+        model: MLModelCatalogEntry, inventory: MLAssetInventorySnapshot, generation: UInt64, library: UInt64
     ) async throws {
         guard let faces = deps.faces else { return }
         let governor = deps.governor
@@ -2247,7 +2246,7 @@ public actor MLSmartSearchLifecycle {
         ) { lease in
             let limit = min(maximumPhotos, lease.budget.maxItemsPerQuantum)
             return try await faces.runStep(
-                model: model, inventory: inventory, libraryGeneration: library, wake: wake, maximumPhotos: limit,
+                model: model, inventory: inventory, libraryGeneration: library, maximumPhotos: limit,
                 isCurrent: { [self] in
                     guard await current() == inventory else { return false }
                     return await faceTurnIsCurrent(generation, library, model)
