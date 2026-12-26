@@ -557,7 +557,6 @@ struct MainView: View {
                     extraInfo: { item in
                         AnyView(
                             PeoplePhotoSection(item: item, search: model.smartSearch, thumbnail: portrait) { id in
-                                closePhoto()
                                 selection = .person(id.rawValue)
                             })
                     }
@@ -851,6 +850,7 @@ struct MainView: View {
                     onDragOutFailed: { dragOutFailureMessage = $0.localizedMessage },
                     emptyLibraryBackupAction: emptyLibraryBackupAction,
                     onSelectionChange: { selectedUIDs = $0 },
+                    contextMenuForPhotos: selection.personID == nil ? nil : peopleContextMenu,
                     onOpen: { item, items in
                         openPhoto(item, items, proxy: nil, followsReplacements: showsUnfilteredLibrary)
                     }
@@ -2399,6 +2399,21 @@ struct MainView: View {
         }
     }
 
+    private func peopleContextMenu(_ photos: Set<PhotoUID>) -> NSMenu? {
+        let actions = people.actions(for: photos)
+        guard !actions.isEmpty else { return nil }
+        let menu = NSMenu()
+        for action in actions {
+            let item = NSMenuItem(title: action.title, action: #selector(PeopleMenuAction.perform), keyEquivalent: "")
+            let target = PeopleMenuAction(action)
+            item.target = target
+            item.representedObject = target
+            item.image = NSImage(systemSymbolName: action.systemImage, accessibilityDescription: nil)
+            menu.addItem(item)
+        }
+        return menu
+    }
+
     private var shownSmartCollection: ShownSmartCollection? {
         if let id = selection.personID { return people.collection(for: id) }
         return selection.smartCollection.map(smartCollections.collection)
@@ -2411,6 +2426,10 @@ struct MainView: View {
                 if selection.personID != nil { selection = .people }
             }
             .personSheets(people, thumbnail: portrait)
+            .focusedSceneValue(
+                \.peoplePhotoActions,
+                selection.personID != nil && viewerModel == nil ? people.actions(for: selectedUIDs) : nil
+            )
             .onChange(of: model.smartSearch?.snapshot.isEnabled) { _, enabled in
                 if enabled != true && selection.needsSmartSearch { selection = .all }
             }

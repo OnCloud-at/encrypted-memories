@@ -1,0 +1,40 @@
+import XCTest
+
+final class MobilePeopleUITests: XCTestCase {
+    func testNamesAPersonAndUndoesRemovingAPhoto() {
+        continueAfterFailure = false
+        let app = UITestApplication.launchEnglishFixture(["-EncryptedMemoriesPeopleFixture"])
+        defer { app.terminate() }
+        let collections = app.tab(titled: "Collections")
+        XCTAssertTrue(collections.waitForHostedExistence())
+        collections.tap()
+        app.openCollectionsRow(app.buttons["people.entry"], in: "Collections")
+        let person = app.buttons.matching(identifier: "people.person").firstMatch
+        XCTAssertTrue(person.waitForHostedExistence())
+        app.tapOnScreen(person)
+
+        let title = app.buttons["people.edit"]
+        XCTAssertTrue(title.waitForHostedExistence())
+        XCTAssertTrue(app.firstPhoto.waitForHostedExistence())
+        XCTAssertEqual(app.photos.count, 4)
+        title.tap()
+        let field = app.textFields["people.name"]
+        XCTAssertTrue(field.waitForHostedExistence())
+        field.tap()
+        field.typeText("Mila")
+        app.buttons["people.save"].tap()
+        XCTAssertTrue(title.waitForHostedExistence())
+        XCTAssertEqual(title.label, "Mila")
+
+        app.pressOnScreen(app.firstPhoto, forDuration: 1)
+        let correction = app.buttons["Not Mila"].firstMatch
+        XCTAssertTrue(correction.waitForHostedExistence())
+        correction.tap()
+        let undo = app.buttons["Undo"].firstMatch
+        XCTAssertTrue(undo.waitForHostedExistence())
+        XCTAssertEqual(app.photos.count, 3)
+        undo.tap()
+        XCTAssertTrue(app.photos.element(boundBy: 3).waitForHostedExistence())
+        XCTAssertEqual(app.photos.count, 4)
+    }
+}

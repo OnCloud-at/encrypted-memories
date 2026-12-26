@@ -105,12 +105,13 @@ private struct PersonForm: View {
             .navigationTitle(L10n.string(person.details.name == nil ? "people.add_name" : "people.rename"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.string("action.cancel")) { dismiss() }
+                    Button(L10n.string("action.cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L10n.string("action.done")) {
                         Task { await model.save(.update(person, fields)) }
                     }
+                    .keyboardShortcut(.defaultAction)
                     .disabled(fields.isEmpty || model.isSaving || person.areDetailsUnreadable)
                     .accessibilityIdentifier("people.save")
                 }
@@ -199,6 +200,7 @@ private struct PersonSheets: ViewModifier {
     @Bindable var model: PeopleModel
     let thumbnail: PeopleThumbnail
     let picker: PickPersonContact?
+    @Environment(\.undoManager) private var undoManager
 
     private var failure: String {
         switch model.editFailure {
@@ -226,6 +228,19 @@ private struct PersonSheets: ViewModifier {
         content
             .safeAreaInset(edge: .bottom) { if model.participants.isEmpty { mergeProgress } }
             .overlay { UndoNoticeOverlay(notice: $model.notice) }
+            .onChange(of: model.notice) { _, notice in
+                undoManager?.removeAllActions(withTarget: model)
+                if let notice {
+                    undoManager?.registerUndo(withTarget: model) { target in
+                        MainActor.assumeIsolated {
+                            guard target.notice == notice else { return }
+                            target.notice = nil
+                            notice.undo()
+                        }
+                    }
+                }
+            }
+            .onDisappear { undoManager?.removeAllActions(withTarget: model) }
             .sheet(isPresented: presented(\.editing)) {
                 if let person = model.editing {
                     PersonForm(person: person, model: model, thumbnail: thumbnail, picker: picker)

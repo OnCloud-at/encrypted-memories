@@ -89,6 +89,7 @@ struct MetalProductionGridView: NSViewRepresentable {
     var initialViewportPlacement: TimelineInitialViewportPlacement = .automatic
     let onOpen: (PhotoItem, [PhotoItem]) -> Void
     var proxy: GridProxy<PhotoUID>?
+    var contextMenuForPhotos: ((Set<PhotoUID>) -> NSMenu?)?
     var selectionMode: Bool = false
     var allowsPhotoActions: Bool = true
     var isProvisionalPresentation: Bool = false
@@ -143,6 +144,7 @@ struct MetalProductionGridView: NSViewRepresentable {
         coord.host = host
         coord.allItems = allItems
         coord.onOpen = allowsPhotoActions ? onOpen : nil
+        coord.contextMenuForPhotos = allowsPhotoActions ? contextMenuForPhotos : nil
         coord.onSelectionChange = allowsPhotoActions ? onSelectionChange : nil
         coord.onDragOutFailed = onDragOutFailed
         coord.dataRevision = dataRevision
@@ -169,6 +171,11 @@ struct MetalProductionGridView: NSViewRepresentable {
             coord?.onSelectionChange?(set)
         }
         coord.selection = selection
+        host.documentSpacer.contextMenuAt = { [weak coord, weak host] point in
+            guard let coord, let uid = host?.coordinator.hitTestCell(contentPoint: point)?.uid else { return nil }
+            let selected = coord.selection?.selected ?? []
+            return coord.contextMenuForPhotos?(selected.contains(uid) ? selected : [uid])
+        }
         coord.interaction = interaction
         // Drag-out: a threshold-crossing press on a tile starts a native NSFilePromiseProvider
         // dragging session; background presses fall through and the marquee behaves unchanged.
@@ -239,6 +246,7 @@ struct MetalProductionGridView: NSViewRepresentable {
         host.updateGridProfileResolver(gridProfileResolver)
         let coord = context.coordinator
         coord.onOpen = allowsPhotoActions ? onOpen : nil
+        coord.contextMenuForPhotos = allowsPhotoActions ? contextMenuForPhotos : nil
         coord.onSelectionChange = allowsPhotoActions ? onSelectionChange : nil
         coord.onDragOutFailed = onDragOutFailed
         coord.interaction?.selectionMode = selectionMode
@@ -367,6 +375,7 @@ struct MetalProductionGridView: NSViewRepresentable {
         var lastRevealSignal = 0
         var selection: MetalGridSelectionController?
         var interaction: MetalGridInteractionController?
+        var contextMenuForPhotos: ((Set<PhotoUID>) -> NSMenu?)?
         var header: MetalGridHeaderRenderer?
         var a11y: MetalGridAccessibilityProvider?
         var allItems: [PhotoItem] = []

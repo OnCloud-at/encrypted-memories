@@ -1655,6 +1655,19 @@ import Testing
         }
         // The limit is for the ranked candidates of the picture search. A name finds every photo of its person.
         #expect(Set(try await harness.lifecycle.searchUIDs("anna", limit: 1)).isSuperset(of: [uid("a"), uid("b")]))
+        let combined = try await harness.lifecycle.queryMatches("Anna receipt", scope: .all, limit: 20)
+        #expect(combined.person?.terms == "receipt")
+        #expect(combined.person?.photos == [uid("a"), uid("b")])
+        #expect(combined.current?.all.isSubset(of: [uid("a"), uid("b")]) == true)
+        let token = try await harness.lifecycle.queryMatches("", scope: .all, limit: 1, person: person.id)
+        #expect(token.current?.all == [uid("a"), uid("b")])
+        let updated = try #require(try await harness.lifecycle.person(person.id))
+        let hidden = try #require(try await harness.lifecycle.editPerson(.hide(updated, true)))
+        #expect(token.current == nil)
+        let afterHide = try await harness.lifecycle.queryMatches("receipt", scope: .all, limit: 20, person: person.id)
+        #expect(afterHide.person?.photos.isEmpty == true)
+        #expect(afterHide.current?.all.isEmpty == true)
+        try await harness.lifecycle.editPerson(.undo(hidden))
         try await FixedTextEncoder.$unavailable.withValue(true) { () async throws -> Void in
             #expect(Set(try await harness.lifecycle.searchUIDs("anna")) == [uid("a"), uid("b")])
             await #expect(throws: FaceStoreError.unavailable) {

@@ -29,7 +29,7 @@
                             vector[index] = 1
                             let face = DetectedFace(box: box, quality: 1, vector: vector)
                             let rows = photos.map { FaceAnalysis(uid: $0, faces: [face]) }
-                            guard try store.writeBatch(rows, version: version) == 0 else {
+                            guard try store.writeBatch(rows, version: version) == [] else {
                                 throw FaceStoreError.unavailable
                             }
                         }

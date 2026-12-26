@@ -30,6 +30,7 @@ public struct TimelineView: View {
     /// Resolved result set of a selected structured suggestion. `searchText` is then its display title only.
     private let requiredUIDs: Set<PhotoUID>?
     private let filtersPeople: Bool
+    private let contextMenuForPhotos: ((Set<PhotoUID>) -> NSMenu?)?
     private let collection: ShownSmartCollection?
     private let onRetryCollection: () -> Void
     /// Library filters (favorites, photos, videos). They narrow the same projection as a search query.
@@ -86,6 +87,7 @@ public struct TimelineView: View {
         onDragOutFailed: ((DragOutFailureKind) -> Void)? = nil,
         emptyLibraryBackupAction: LibraryEmptyBackupAction? = nil,
         onSelectionChange: @escaping (Set<PhotoUID>) -> Void = { _ in },
+        contextMenuForPhotos: ((Set<PhotoUID>) -> NSMenu?)? = nil,
         onOpen: @escaping (PhotoItem, [PhotoItem]) -> Void = { _, _ in }
     ) {
         _model = State(initialValue: model)
@@ -105,6 +107,7 @@ public struct TimelineView: View {
         self.semanticMatches = semanticMatches
         self.requiredUIDs = requiredUIDs
         self.filtersPeople = filtersPeople
+        self.contextMenuForPhotos = contextMenuForPhotos
         self.collection = collection
         self.onRetryCollection = onRetryCollection
         self.refinement = refinement
@@ -184,6 +187,7 @@ public struct TimelineView: View {
                             initialViewportPlacement: initialViewportPlacement,
                             onOpen: onOpen,
                             proxy: proxy,
+                            contextMenuForPhotos: contextMenuForPhotos,
                             selectionMode: selectionMode,
                             allowsPhotoActions: !model.isProvisionalPresentation,
                             isProvisionalPresentation: model.isProvisionalPresentation,

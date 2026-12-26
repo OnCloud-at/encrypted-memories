@@ -96,6 +96,23 @@ import Testing
             #expect(offer(0, off: false) == nil)
             #expect(offer(0, off: true) == .backup)
             #expect(
+                history.offersPeople(
+                    session: .usable, external: false, libraryReady: true,
+                    now: midnight, calendar: calendar))
+            #expect(
+                !history.offersPeople(
+                    session: .usable, external: false, libraryReady: true,
+                    now: midnight.addingTimeInterval(-1), calendar: calendar))
+            #expect(
+                !history.offersPeople(
+                    session: .usable, external: true, libraryReady: true,
+                    now: midnight, calendar: calendar))
+            #expect(
+                !history.offersPeople(
+                    session: .restoring, external: false, libraryReady: true,
+                    now: midnight, calendar: calendar))
+
+            #expect(
                 history.offer(
                     session: .usable, external: true, libraryReady: true, backupAvailableAndOff: true,
                     now: midnight, calendar: calendar) == nil)

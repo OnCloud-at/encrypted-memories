@@ -120,6 +120,7 @@ struct EncryptedMemoriesApp: App {
                 }
             }
             OpenLibraryWindowCommands()
+            PeoplePhotoCommands()
             if MacAppProtection.shared.gate.admits(.app) { PhotoViewerNavigationCommands() }
         }
 

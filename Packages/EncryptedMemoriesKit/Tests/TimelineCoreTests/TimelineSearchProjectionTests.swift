@@ -55,6 +55,18 @@ import Testing
                 semanticMatches: ordinary.including(people: [items[0].uid, items[1].uid]))
             #expect(byName != refreshed, "Each independently resolved query has its own revision")
 
+            let person = TimelineSearchProjectionKey(
+                sourceRevision: 1, query: "receipt", context: .init(),
+                semanticMatches: PhotoSearchMatches(rankedUIDs: [items[0].uid, items[1].uid]),
+                requiredUIDs: [items[0].uid], filtersPeople: true)
+            let scoped = TimelineSearchProjection(key: person, sections: sample)
+            #expect(scoped.snapshot.items.map(\.uid) == [items[0].uid])
+            let revoked = TimelineSearchProjectionKey(
+                sourceRevision: 1, query: "receipt", context: .init(),
+                semanticMatches: person.semanticMatches, requiredUIDs: [], filtersPeople: true)
+            #expect(scoped.retained(for: revoked).snapshot.isEmpty)
+            #expect(scoped.retained(for: newestKey).snapshot.isEmpty)
+
             let newest = await coordinator.resolve(sections: sections, key: newestKey)
             release.continuation.finish()
             let stale = await staleTask.value
