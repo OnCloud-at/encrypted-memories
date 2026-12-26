@@ -144,6 +144,7 @@ private struct DrawnScreen: View {
             }
             .padding(10)
         }
+        .font(.system(size: 12))
         .frame(width: desktop ? 400 : 152, height: desktop ? 248 : 296)
         .background(.background, in: .rect(cornerRadius: 18))
         .clipShape(.rect(cornerRadius: 18)).shadow(color: .black.opacity(0.18), radius: 10, y: 4)
@@ -160,7 +161,7 @@ private struct DrawnScreen: View {
 
     private func tiles(_ columns: Int, _ rows: Int, symbol: String? = nil, sameScene: Bool = false) -> some View {
         let colors: [Color] = [.blue, .mint, .orange, .purple, .teal]
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: columns), spacing: 3) {
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: columns), spacing: 3) {
             ForEach(0..<(columns * rows)) { index in
                 let color = colors[sameScene ? 1 : index % colors.count]
                 Rectangle().fill(color.gradient).aspectRatio(1, contentMode: .fit).overlay {
