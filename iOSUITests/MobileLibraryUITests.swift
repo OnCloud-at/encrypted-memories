@@ -554,7 +554,10 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(firstPhoto.waitForHostedExistence())
         XCTAssertTrue(edit.waitForHostedDisappearance(), "the edited photo is still in the library")
 
-        app.buttons["Collections"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Close"].firstMatch.waitForHostedDisappearance())
+        let collections = try app.verifiedTab(titled: "Collections")
+        collections.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.navigationBars["Collections"].waitForHostedExistence())
         app.openRecentlyDeleted()
         XCTAssertTrue(edit.waitForHostedExistence(), "the edited photo is missing from Recently Deleted")
         edit.tap()
