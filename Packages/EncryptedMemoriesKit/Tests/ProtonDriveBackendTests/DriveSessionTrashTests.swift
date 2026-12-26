@@ -542,6 +542,7 @@ extension DriveSessionStubSuite {
             #"{"Code":1000}"#,
             #"{"Code":1000,"Links":[{"LinkID":"photo"}]}"#,
             #"{"Code":1000,"Links":[{"LinkID":"photo","State":7}]}"#,
+            #"{"Code":1000,"Links":[{"LinkID":"photo","State":1,"Trashed":123}]}"#,
         ])
         func anUnprovenStateIsNoAnswerAboutActivePhotos(response: String) async throws {
             StubURLProtocol.reset()
@@ -614,15 +615,24 @@ extension DriveSessionStubSuite {
                 "POST /drive/shares/share1/links/fetch_metadata",
                 json: #"""
                     {"Code":1000,"Links":[
+                        {"LinkID":"valid","State":1},
+                        {"LinkID":"conflict","State":1,"Trashed":123,
+                         "FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":null}}}},
                         {"LinkID":"photo","Type":2,"State":99,
                          "FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":null}}}}
                     ]}
                     """#)
 
             let links = try await makeSession().fetchLinkVisibility(
-                shareID: "share1", linkIDs: ["photo"], requiresCompleteResponse: true)
+                shareID: "share1", linkIDs: ["photo", "conflict", "valid"], requiresCompleteResponse: true)
 
             #expect(links["photo"]?.hasExplicitPhotoState == false)
+            #expect(links["valid"]?.isActive == true)
+            let conflict = try #require(links["conflict"])
+            #expect(!conflict.isActive)
+            #expect(!conflict.hasExplicitPhotoState)
+            #expect(conflict.trashTime == nil)
+            #expect(conflict.rootCopyAnswer == .notFinal)
         }
 
         @Test func linkVisibilityWithoutAStateKeepsTheMainPhotoButNoExplicitState() async throws {

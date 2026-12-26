@@ -1539,6 +1539,12 @@ final class ExactDuplicateFinderTests: XCTestCase {
                 ExactDuplicateGroup(contentHash: hash("d"), hashKeyEpoch: epoch, members: large),
                 ExactDuplicateGroup(contentHash: hash("a"), hashKeyEpoch: epoch, members: [first, second]),
             ])
+
+        server.setVisibility(
+            .init(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 123), for: first.nodeID)
+        let outcome = try await finder.merge(try XCTUnwrap(scan.groups.last), keeping: first)
+        XCTAssertEqual(outcome, .skipped(.keptLeftLibrary))
+        XCTAssertTrue(trashCalls.isEmpty)
     }
 
     func testAnIndexThatIsNotBuiltOrIncompleteReportsItsStateAndStillFindsExactGroups() async throws {
