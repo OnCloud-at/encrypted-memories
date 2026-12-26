@@ -324,8 +324,7 @@ final class MobileLibraryModel {
     private(set) var thumbnailFeed: UIKitThumbnailFeed?
     /// Keep the launch activity pill until known missing thumbnails finish, as well as later new-asset batches.
     var isBackgroundLoading: Bool { isThumbnailPrefetchLoading || isNewAssetThumbnailLoading }
-    /// The library on screen is not confirmed as current yet; the shared timeline model decides it.
-    var isRefreshingAtLaunch: Bool { timeline?.isRefreshingAtLaunch == true }
+    var showsRefreshActivity: Bool { timeline?.showsRefreshActivity == true }
     private var isThumbnailPrefetchLoading = false
     private var isNewAssetThumbnailLoading = false
     /// Automatic suggestion scans must wait for the library's startup and thumbnail work.
@@ -1927,6 +1926,7 @@ final class MobileLibraryModel {
             await self.libraryChangeMonitor.restart(
                 provider: provider,
                 isActive: self.applicationIsActive,
+                returningFromBackground: personAwaitsLibrary,
                 resetBaseline: resetBaseline,
                 initialToken: initialToken,
                 holdRefresh: { [weak self] in await self?.isRunningOwnBulkLibraryWrite ?? false },
@@ -1939,7 +1939,10 @@ final class MobileLibraryModel {
                 onChange: { [weak self] in
                     guard let self else { return .retry }
                     return await self.libraryRefreshCoalescer.request { [weak self] in
-                        await self?.performLibraryRefresh(lease: refreshLease).outcome ?? .retry
+                        guard let self else { return .retry }
+                        return await self.performLibraryRefresh(
+                            lease: refreshLease, afterChangeFrom: self.libraryChangeMonitor
+                        ).outcome
                     }
                 }
             )
@@ -1947,7 +1950,7 @@ final class MobileLibraryModel {
     }
 
     private func performLibraryRefresh(
-        lease refreshLease: MobileLibraryMutationLease
+        lease refreshLease: MobileLibraryMutationLease, afterChangeFrom monitor: LibraryChangeMonitor? = nil
     ) async -> MobileLibraryRefreshResult {
         guard !isRecoveringScope,
             refreshLease.isCurrent(loadToken: loadToken, sessionUID: session?.uid),
@@ -1955,7 +1958,7 @@ final class MobileLibraryModel {
         else { return .init(outcome: .retry, failureReason: .cancelled) }
         isRefreshingLibrary = true
         defer { isRefreshingLibrary = false }
-        let result = await timeline.refreshLibraryInBackground()
+        let result = await timeline.refreshLibraryInBackground(afterChangeFrom: monitor)
         // A refresh that ends after sign-out, a retry or a scope recovery belongs to a retired runtime.
         guard refreshLease.isCurrent(loadToken: loadToken, sessionUID: session?.uid), self.timeline === timeline else {
             return .init(outcome: .retry, failureReason: .cancelled)

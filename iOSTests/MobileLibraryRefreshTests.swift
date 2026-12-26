@@ -170,7 +170,7 @@ import TimelineCore
                 try await pollUntil { !model.isBackgroundLoading },
                 "SETUP: no thumbnail work holds the pill")
             #expect(
-                try await pollUntil { model.isRefreshingAtLaunch },
+                try await pollUntil { model.showsRefreshActivity },
                 "A saved library on screen is not yet current")
             #expect(!model.isBackgroundLoading)
             #expect(await read.isHeld, "The listing still runs")
@@ -182,7 +182,7 @@ import TimelineCore
             await read.release()
             await loading.value
             #expect(Set(model.gridItems.map(\.uid)) == Set(fixture.items.map(\.uid)))
-            #expect(!model.isRefreshingAtLaunch, "The launch refresh ends with the listing")
+            #expect(!model.showsRefreshActivity, "The launch refresh ends with the listing")
             #expect(
                 try await pollUntil {
                     !MobileTimelineSurface.library.presentsActivityBanner(connectivity: .hidden, library: model)
