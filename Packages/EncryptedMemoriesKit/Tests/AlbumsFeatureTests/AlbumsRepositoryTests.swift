@@ -32,9 +32,10 @@ final class FakeAlbumBackend: AlbumCatalogBackend, AlbumWriteBackend, @unchecked
 
     func listAlbums() async throws -> [AlbumSummary] {
         listAlbumRequests += 1
+        let snapshot = albums
         await listHold?()
         if let listError { throw listError }
-        return albums
+        return snapshot
     }
     func listSharedWithMeAlbums() async throws -> [SharedAlbumSummary] {
         listSharedAlbumRequests += 1

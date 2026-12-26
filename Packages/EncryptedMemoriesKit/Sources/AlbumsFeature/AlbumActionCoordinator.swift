@@ -29,16 +29,18 @@ public enum AlbumCreationOutcome: Sendable, Equatable {
 public final class AlbumActionCoordinator {
     public static let membershipSelectionLimit = 20
 
-    public private(set) var albums: [AlbumSummary] = []
-    public private(set) var sharedAlbums: [SharedAlbumSummary] = []
-    public private(set) var isLoading = false
-    public private(set) var isLoadingShared = false
-    public private(set) var hasCompletedInitialAlbumLoad = false
-    public private(set) var hasCompletedInitialSharedAlbumLoad = false
+    private let owned = AlbumList<AlbumSummary>()
+    private let shared = AlbumList<SharedAlbumSummary>()
+    public var albums: [AlbumSummary] { owned.albums }
+    public var sharedAlbums: [SharedAlbumSummary] { shared.albums }
+    public var isLoading: Bool { owned.isLoading }
+    public var isLoadingShared: Bool { shared.isLoading }
+    public var hasCompletedInitialAlbumLoad: Bool { owned.hasLoaded }
+    public var hasCompletedInitialSharedAlbumLoad: Bool { shared.hasLoaded }
     public private(set) var isWorking = false
     public private(set) var leavingSharedAlbumIDs: Set<AlbumNodeIdentifier> = []
-    public private(set) var loadFailure: AlbumFailurePresentation?
-    public private(set) var sharedLoadFailure: AlbumFailurePresentation?
+    public var loadFailure: AlbumFailurePresentation? { isLoading ? nil : owned.failure }
+    public var sharedLoadFailure: AlbumFailurePresentation? { isLoadingShared ? nil : shared.failure }
     public var loadErrorMessage: String? { loadFailure?.message }
     public var sharedLoadErrorMessage: String? { sharedLoadFailure?.message }
     public var actionFailure: AlbumActionFailure?
@@ -69,11 +71,8 @@ public final class AlbumActionCoordinator {
     }
 
     private let repository: AlbumsRepository
-    /// Whether the last finished load failed. The error message clears when a retry starts; this does not.
-    private var lastAlbumLoadFailed = false
-    private var lastSharedAlbumLoadFailed = false
-    @ObservationIgnored private var albumReadWaiters: [CheckedContinuation<Bool, Never>] = []
-    @ObservationIgnored private var sharedAlbumReadWaiters: [CheckedContinuation<Bool, Never>] = []
+    private var lastAlbumLoadFailed: Bool { owned.failure != nil }
+    private var lastSharedAlbumLoadFailed: Bool { shared.failure != nil }
     private var membershipSelection: [PhotoUID] = []
     private var membershipsByPhoto: [PhotoUID: Set<AlbumNodeIdentifier>] = [:]
     private var membershipSelectionIsCovered = false
@@ -83,85 +82,25 @@ public final class AlbumActionCoordinator {
     }
 
     public func refresh() async {
-        await refreshOwned(allowReplacement: true)
-    }
-
-    private func refreshOwned(allowReplacement: Bool) async {
-        guard !Task.isCancelled else { return }
-        if isLoading {
-            let replaceCancelledRead = await withCheckedContinuation { albumReadWaiters.append($0) }
-            if replaceCancelledRead {
-                await refreshOwned(allowReplacement: false)
-            }
-            return
-        }
-        let previous = (loadFailure, lastAlbumLoadFailed, hasCompletedInitialAlbumLoad)
-        var wasCancelled = false
-        isLoading = true
-        loadFailure = nil
-        defer {
-            isLoading = false
-            let waiters = albumReadWaiters
-            albumReadWaiters.removeAll()
-            for waiter in waiters { waiter.resume(returning: wasCancelled && allowReplacement) }
-        }
-        do {
-            let loaded = try await repository.listAlbums()
-            try Task.checkCancellation()
-            albums = loaded
-            lastAlbumLoadFailed = false
-            hasCompletedInitialAlbumLoad = true
-        } catch {
-            if let failure = AlbumFailurePresentation.read(error) {
-                loadFailure = failure
-                lastAlbumLoadFailed = true
-                hasCompletedInitialAlbumLoad = true
-            } else {
-                wasCancelled = true
-                (loadFailure, lastAlbumLoadFailed, hasCompletedInitialAlbumLoad) = previous
-            }
-        }
+        _ = await refreshCatalog(shared: false)
     }
 
     public func refreshSharedAlbums() async {
-        await refreshShared(allowReplacement: true)
+        _ = await refreshCatalog(shared: true)
     }
 
-    private func refreshShared(allowReplacement: Bool) async {
-        guard canListSharedWithMe, !Task.isCancelled else { return }
-        if isLoadingShared {
-            let replaceCancelledRead = await withCheckedContinuation { sharedAlbumReadWaiters.append($0) }
-            if replaceCancelledRead {
-                await refreshShared(allowReplacement: false)
-            }
-            return
+    /// Only a fresh catalog may replace another screen's copy. A cancelled read keeps the previous rows.
+    public func refreshCatalog(shared: Bool) async -> Bool {
+        if shared {
+            guard canListSharedWithMe else { return false }
+            return await self.shared.refresh { try await repository.listSharedWithMeAlbums() }
         }
-        let previous = (sharedLoadFailure, lastSharedAlbumLoadFailed, hasCompletedInitialSharedAlbumLoad)
-        var wasCancelled = false
-        isLoadingShared = true
-        sharedLoadFailure = nil
-        defer {
-            isLoadingShared = false
-            let waiters = sharedAlbumReadWaiters
-            sharedAlbumReadWaiters.removeAll()
-            for waiter in waiters { waiter.resume(returning: wasCancelled && allowReplacement) }
-        }
-        do {
-            let loaded = try await repository.listSharedWithMeAlbums()
-            try Task.checkCancellation()
-            sharedAlbums = loaded
-            lastSharedAlbumLoadFailed = false
-            hasCompletedInitialSharedAlbumLoad = true
-        } catch {
-            if let failure = AlbumFailurePresentation.read(error) {
-                sharedLoadFailure = failure
-                lastSharedAlbumLoadFailed = true
-                hasCompletedInitialSharedAlbumLoad = true
-            } else {
-                wasCancelled = true
-                (sharedLoadFailure, lastSharedAlbumLoadFailed, hasCompletedInitialSharedAlbumLoad) = previous
-            }
-        }
+        return await owned.refresh { try await repository.listAlbums() }
+    }
+
+    /// Call after a direct write so the next refresh cannot join a pre-write snapshot.
+    public func ownedAlbumsDidChange() {
+        owned.supersedeRead()
     }
 
     public func leaveSharedAlbum(_ album: SharedAlbumSummary) async -> Bool {
@@ -171,7 +110,8 @@ public final class AlbumActionCoordinator {
         defer { leavingSharedAlbumIDs.remove(album.node) }
         do {
             try await repository.leaveSharedAlbum(album.node)
-            sharedAlbums.removeAll { $0.node == album.node }
+            shared.supersedeRead()
+            shared.albums.removeAll { $0.node == album.node }
             return true
         } catch {
             actionFailure = AlbumActionFailure(
@@ -282,18 +222,87 @@ public final class AlbumActionCoordinator {
         do {
             let loaded = try await repository.listAlbums()
             try Task.checkCancellation()
-            albums = loaded
-            loadFailure = nil
-            lastAlbumLoadFailed = false
+            ownedAlbumsDidChange()
+            owned.albums = loaded
+            owned.failure = nil
         } catch {
             // The write already succeeded. Keep the old list and let the owning screen's revision
             // refresh retry later instead of turning a successful mutation into a false failure.
-            loadFailure = AlbumFailurePresentation.read(error)
-            lastAlbumLoadFailed = loadFailure != nil
+            ownedAlbumsDidChange()
+            if let failure = AlbumFailurePresentation.read(error) {
+                owned.failure = failure
+            }
         }
     }
 
     private static func message(for error: Error) -> String {
         (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    }
+}
+
+@MainActor
+@Observable
+private final class AlbumList<Album: Sendable> {
+    var albums: [Album] = []
+    var isLoading = false
+    var hasLoaded = false
+    var failure: AlbumFailurePresentation?
+
+    private enum Resolution {
+        case replace
+        case finished(fresh: Bool)
+    }
+
+    @ObservationIgnored private var waiters: [CheckedContinuation<Resolution, Never>] = []
+    @ObservationIgnored private var generation = 0
+
+    /// A mutation owns the new rows or reload error, even if a previous read is still returning.
+    func supersedeRead() {
+        generation &+= 1
+        finish(.finished(fresh: false))
+    }
+
+    func refresh(_ read: () async throws -> [Album]) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        let started = generation
+        let replacing = isLoading
+        if replacing {
+            let resolution = await withCheckedContinuation { waiters.append($0) }
+            guard started == generation else { return false }
+            if case .finished(let fresh) = resolution { return fresh && !Task.isCancelled }
+            guard !Task.isCancelled else {
+                finish(.replace)
+                return false
+            }
+        }
+        isLoading = true
+        do {
+            let loaded = try await read()
+            guard started == generation else { return false }
+            try Task.checkCancellation()
+            albums = loaded
+            failure = nil
+        } catch {
+            guard started == generation else { return false }
+            guard let error = AlbumFailurePresentation.read(error) else {
+                finish(replacing ? .finished(fresh: false) : .replace)
+                return false
+            }
+            failure = error
+        }
+        hasLoaded = true
+        finish(.finished(fresh: failure == nil))
+        return failure == nil
+    }
+
+    private func finish(_ resolution: Resolution) {
+        // Keep ownership reserved until one live waiter takes over. The others join its result.
+        if case .replace = resolution, !waiters.isEmpty {
+            waiters.removeFirst().resume(returning: .replace)
+            return
+        }
+        isLoading = false
+        for waiter in waiters { waiter.resume(returning: resolution) }
+        waiters.removeAll()
     }
 }
