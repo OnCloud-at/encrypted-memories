@@ -345,12 +345,16 @@ enum UploadRemoteReplacementSafety {
         _ target: UploadRemoteCompound, with replacement: UploadRemoteCompound, originalHashes: Set<String>,
         owners: [String: [UploadSourceIdentity]], owns: (UploadSourceIdentity) -> Bool, undo: Bool, own: Bool
     ) -> Bool {
-        guard hasAnchor(target, originalHashes: originalHashes) else { return false }
+        // v1.0.5 could store just the recipe under its own edit and the original as a separate main.
+        let anchored = hasAnchor(target, originalHashes: originalHashes)
+        guard anchored || (own && !undo && target.externalIdentifier == nil && target.related.count == 1) else {
+            return false
+        }
         let wasEdit = !originalHashes.contains(target.main.contentHash)
         let files = [replacement.main] + replacement.related
         var used: Set<String> = []
         for file in target.related {
-            if contentTwin(of: file, among: files, used: &used) != nil { continue }
+            if anchored, contentTwin(of: file, among: files, used: &used) != nil { continue }
             // Undo deliberately removes the adjustment recipe of this edit, never an unknown attachment.
             if undo && wasEdit && owners[file.linkID]?.contains(where: { owns($0) && isEditRole($0.resource) }) == true
             {
@@ -360,7 +364,9 @@ enum UploadRemoteReplacementSafety {
             let derived = replacement.related.filter { candidate in
                 candidate.nameHash == file.nameHash && candidate.mimeType == file.mimeType
                     && owners[candidate.linkID]?.contains {
-                        owns($0) && (isEditRole($0.resource) || (own && $0.resource.hasPhotoKitRole(in: ["other"])))
+                        guard owns($0) else { return false }
+                        if !anchored { return $0.resource.hasPhotoKitRole(in: ["adjustmentData"]) }
+                        return isEditRole($0.resource) || (own && $0.resource.hasPhotoKitRole(in: ["other"]))
                     } == true
             }
             guard derived.count == 1, let match = derived.first, used.insert(match.linkID).inserted else {

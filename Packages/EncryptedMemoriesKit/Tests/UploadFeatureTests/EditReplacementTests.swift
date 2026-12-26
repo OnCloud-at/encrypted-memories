@@ -1246,6 +1246,19 @@ final class EditReplacementTests: XCTestCase {
 
         XCTAssertEqual(outcome, .kept)
         XCTAssertTrue(remote.trashCalls.isEmpty, "the trash would take the only copy of the earlier edit along")
+
+        // A v1.0.5 layout without the local receipt stays even with a matching adjustment successor.
+        try journal.addSuperseded(old, for: asset)
+        _ = row(.photoKit(role: "adjustmentData", ordinal: 0), at: "new-file")
+        let earlier = editedCompound("old", original: "original")
+        checker.compoundsByMainLinkID["old"] = .init(
+            main: earlier.main, related: [try XCTUnwrap(earlier.related.first)], tags: [],
+            externalIdentifier: nil, captureDate: nil, modificationDate: nil)
+        checker.compoundsByMainLinkID["new"] = editedCompound("new", original: "original")
+        let kept = try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["original"])
+        XCTAssertEqual(kept, .kept)
+        XCTAssertTrue(remote.trashCalls.isEmpty)
     }
 
     func testCancellationInEveryOptionalReplacementReadPreservesTheJournal() async throws {

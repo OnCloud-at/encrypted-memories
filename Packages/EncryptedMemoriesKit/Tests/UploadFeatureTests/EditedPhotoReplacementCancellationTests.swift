@@ -39,6 +39,7 @@ final class EditedPhotoReplacementCancellationTests: XCTestCase {
             let remote = FakeEditReplacementRemote()
             remote.active = [earlier, replacement]
             let checker = FakeChecker()
+            checker.linkActivityProvider = { id in remote.active.contains { $0.nodeID == id } }
             if route != .unproven {
                 checker.compoundsByMainLinkID[earlier.nodeID] = UploadRemoteCompound(
                     main: .init(
