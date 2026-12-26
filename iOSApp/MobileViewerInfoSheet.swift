@@ -31,7 +31,7 @@ struct MobileViewerInfoSheet<SimilarPhotos: View>: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 24) {
-                    captureSection
+                    ViewerInfoCaptureSection(item, metadata: metadata)
                     fileSection
                     locationSection
                     albumsSection
@@ -54,25 +54,6 @@ struct MobileViewerInfoSheet<SimilarPhotos: View>: View {
             }
             .presentationDragIndicator(.visible)
         }
-    }
-
-    private var captureSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(item.captureTime, format: ViewerInfoCaptureFormat.date)
-                .font(.headline)
-            Text(item.captureTime, format: ViewerInfoCaptureFormat.time)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-
-            if let device = metadata.flatMap({ ViewerInfoFileFields(metadata: $0, fallbackDuration: nil).device }) {
-                Label(device, systemImage: "camera")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 4)
-                    .accessibilityLabel(device)
-            }
-        }
-        .accessibilityElement(children: .combine)
     }
 
     private var fileSection: some View {

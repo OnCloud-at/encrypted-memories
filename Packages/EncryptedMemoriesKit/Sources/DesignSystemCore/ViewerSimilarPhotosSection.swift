@@ -2,13 +2,8 @@ import MediaFeedCore
 import PhotosCore
 import SwiftUI
 
-/// The photos that look like the open one, as a row in the viewer's Info on every platform. It shows nothing until there
-/// is a match, so a photo without similar photos and Smart Search that is off look the same.
+/// A row in the photo info that appears only when the on-device index finds a match.
 public struct ViewerSimilarPhotosSection: View {
-    private static let side: CGFloat = 84
-    /// Paging with the Info open starts a query only for a photo that stays on screen this long.
-    private static let settleTime = Duration.milliseconds(400)
-
     @Environment(\.protectedContentIsCovered) private var isCovered
     private let uid: PhotoUID
     private let feed: ThumbnailFeedCore
@@ -21,8 +16,7 @@ public struct ViewerSimilarPhotosSection: View {
         let session: UInt64
         let matches: [PhotoUID]
 
-        /// The matches of `uid` that `library` still holds; a photo that left it, also on another device, is gone. Another
-        /// session, or none, never shows the answer of an earlier one.
+        /// Only this photo's current session can show matches that are still in the library.
         func shown(for uid: PhotoUID, session: UInt64?, in library: TimelineSnapshot) -> [PhotoItem] {
             self.uid == uid && self.session == session ? matches.compactMap(library.item(for:)) : []
         }
@@ -38,6 +32,8 @@ public struct ViewerSimilarPhotosSection: View {
             self.session = covered || library.isEmpty ? nil : session
             isIndexComplete = complete
         }
+
+        func needsSearch(after old: Answer?) -> Bool { isIndexComplete || old?.uid != uid || old?.session != session }
     }
 
     @State private var answer: Answer?
@@ -72,7 +68,7 @@ public struct ViewerSimilarPhotosSection: View {
                             Button {
                                 onOpen(match, matches)
                             } label: {
-                                SquareThumbnail(uid: match.uid, feed: feed, side: Self.side)
+                                SquareThumbnail(uid: match.uid, feed: feed, side: 84)
                                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                     // A wide photo overflows its square, and a clip does not limit the touch area.
                                     .contentShape(.rect)
@@ -88,11 +84,9 @@ public struct ViewerSimilarPhotosSection: View {
             }
         }
         .task(id: query) {
-            guard let session = query.session else {
-                answer = nil
-                return
-            }
-            guard (try? await Task.sleep(for: Self.settleTime)) != nil else { return }
+            if query.session == nil { answer = nil }
+            guard let session = query.session, query.needsSearch(after: answer) else { return }
+            guard (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
             let matches = await search.similarPhotoUIDs(to: uid, in: library)
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.2)) { answer = Answer(uid: uid, session: session, matches: matches) }

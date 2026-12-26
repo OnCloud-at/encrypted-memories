@@ -24,7 +24,7 @@ struct InfoPanelView<SimilarPhotos: View>: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                captureSection
+                ViewerInfoCaptureSection(item, metadata: metadata)
                 locationSection
                 fileSection
                 if canLoadAlbumMemberships {
@@ -38,22 +38,6 @@ struct InfoPanelView<SimilarPhotos: View>: View {
     }
 
     // MARK: Sections
-
-    private var captureSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(item.captureTime, format: ViewerInfoCaptureFormat.date)
-                .font(.headline)
-            Text(item.captureTime, format: ViewerInfoCaptureFormat.time)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            if let device = metadata.flatMap({ ViewerInfoFileFields(metadata: $0, fallbackDuration: nil).device }) {
-                Label(device, systemImage: "camera")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 4)
-            }
-        }
-    }
 
     @ViewBuilder private var locationSection: some View {
         let location = ViewerInfoLocation(

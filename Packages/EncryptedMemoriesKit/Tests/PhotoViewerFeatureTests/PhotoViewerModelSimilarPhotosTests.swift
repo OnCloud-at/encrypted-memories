@@ -1,9 +1,10 @@
 import Foundation
 import MediaByteCache
 import MediaCache
-import PhotoViewerFeature
 import PhotosCore
 import XCTest
+
+@testable import PhotoViewerFeature
 
 @MainActor
 final class PhotoViewerModelSimilarPhotosTests: XCTestCase {
@@ -33,6 +34,7 @@ final class PhotoViewerModelSimilarPhotosTests: XCTestCase {
                 cache: ThumbnailCache(
                     namespace: UUID().uuidString, rootDirectory: FileManager.default.temporaryDirectory),
                 loader: source), media: source)
+        model.pageDwell = .zero
         model.start()
         for await _ in source.started.stream { break }
         model.stop()

@@ -167,15 +167,17 @@ struct MobilePhotoViewer: View {
             if showsMatches { Color.black.ignoresSafeArea() } else { viewer }
         }
         .onChange(of: libraryModel.pendingPresentation.revision) { _, _ in followLibraryReplacements() }
-        .fullScreenCover(isPresented: $showsMatches, onDismiss: clearMatches) {
-            if let matches {
-                MobilePhotoViewer(
-                    items: matches.items, startIndex: matches.index, context: matches.context,
-                    libraryModel: libraryModel, viewerRouter: viewerRouter, replaceMatches: { self.matches = $0 }
-                )
-                .id(matches.id)
-            }
-        }
+        .fullScreenCover(
+            isPresented: $showsMatches, onDismiss: { matches = nil },
+            content: {
+                if let matches {
+                    MobilePhotoViewer(
+                        items: matches.items, startIndex: matches.index, context: matches.context,
+                        libraryModel: libraryModel, viewerRouter: viewerRouter, replaceMatches: { self.matches = $0 }
+                    )
+                    .id(matches.id)
+                }
+            })
     }
 
     private var viewer: some View {
@@ -329,15 +331,18 @@ struct MobilePhotoViewer: View {
                     onRetry: retryCurrentMetadata,
                     onClose: { showInfo = false }
                 ) {
-                    // The index holds no original of an edited photo.
-                    if showInfo, context == .library, duplicateGroup == nil,
-                        !editedOriginal.isShowingOriginal(of: item.uid), let feed = libraryModel.thumbnailFeed,
-                        let timeline = libraryModel.timeline, let search = libraryModel.similarPhotoSearch
+                    if showInfo,
+                        context.allowsSimilarPhotos(
+                            inGroup: duplicateGroup != nil,
+                            showingOriginal: editedOriginal.isShowingOriginal(of: item.uid)),
+                        let feed = libraryModel.thumbnailFeed, let timeline = libraryModel.timeline,
+                        let search = libraryModel.similarPhotoSearch
                     {
                         ViewerSimilarPhotosSection(
                             uid: item.uid, feed: feed.feedCore, library: timeline.wholeLibraryGridTimeline,
-                            search: search,
-                            onOpen: openSimilarPhoto)
+                            search: search, onOpen: openSimilarPhoto
+                        )
+                        .disabled(selection.isBusy)
                     }
                 }
                 .inspectorColumnWidth(min: 300, ideal: 360, max: 480)
@@ -1114,28 +1119,22 @@ struct MobilePhotoViewer: View {
 
     @MainActor
     private func selectPage(_ uid: PhotoUID) {
-        guard let selected = pages.index(of: uid) else { return }
-        guard selected != index else { return }
+        guard let selected = pages.index(of: uid), selected != index else { return }
         index = selected
     }
 
     private func openSimilarPhoto(_ photo: PhotoItem, in row: [PhotoItem]) {
-        guard let selected = row.firstIndex(where: { $0.uid == photo.uid }) else { return }
+        guard let next = selection.similarPhotos(row, startingAt: photo) else { return }
         showInfo = false
-        matches = MobileViewerPresentation(index: selected, items: row, context: context)
+        matches = next
         if horizontalSizeClass != .compact { presentMatches() }
     }
 
-    private func clearMatches() { matches = nil }
-
     private func presentMatches() {
         guard let matches else { return }
-        if let replaceMatches {
-            replaceMatches(matches)
-        } else {
-            imageStore.keepCurrentImage()
-            showsMatches = true
-        }
+        if let replaceMatches { return replaceMatches(matches) }
+        imageStore.keepCurrentImage()
+        showsMatches = true
     }
 
     /// Swaps photos that the backup replaced for their replacement; see `ViewerReplacementFollow`.

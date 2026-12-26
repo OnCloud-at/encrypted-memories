@@ -21,6 +21,10 @@ public enum ViewerCollectionContext: Equatable, Sendable {
 
     /// Favorites are a tag on the account's own photos. Shared photos cannot carry it.
     public var allowsFavorites: Bool { self != .sharedAlbum }
+
+    public func allowsSimilarPhotos(inGroup: Bool, showingOriginal: Bool) -> Bool {
+        self == .library && !inGroup && !showingOriginal
+    }
 }
 
 public enum ViewerMutationAction: Equatable, Sendable {

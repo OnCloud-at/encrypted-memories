@@ -216,52 +216,44 @@ public final class SQLiteMLIndexStore: MLIndexStore, @unchecked Sendable {
     // MARK: - Membership / coverage
 
     public func indexedUIDs(for descriptor: MLModelDescriptor, from uids: [PhotoUID]) throws -> Set<PhotoUID> {
-        guard !uids.isEmpty else { return [] }
         var found: Set<PhotoUID> = []
-        try lock.withLock {
-            guard db != nil else { throw MLIndexStoreReadError.storageUnavailable }
-            // Chunked row-value IN so a 100k+ membership check never builds one giant
-            // statement and never loads vectors (index-only lookup).
-            var start = 0
-            while start < uids.count {
-                let end = min(start + Self.membershipChunkSize, uids.count)
-                let chunk = uids[start..<end]
-                start = end
+        try readMembership(
+            uids, for: descriptor,
+            query: """
+                SELECT volume_id, node_id FROM ml_embeddings
+                WHERE model_identifier=? AND model_version=? AND embedding_dimension=? AND embedding_precision=?
+                """,
+            firstUID: 5, bind: bindEpochRead
+        ) { uid, _ in found.insert(uid) }
+        return found
+    }
 
+    /// Keep a large library in bounded row-value IN queries. A failed block throws away the whole result.
+    private func readMembership(
+        _ uids: [PhotoUID], for descriptor: MLModelDescriptor, query: StaticString,
+        firstUID: Int32, bind: (OpaquePointer?, MLModelDescriptor) -> Bool,
+        visit: (PhotoUID, OpaquePointer?) throws -> Void
+    ) throws {
+        guard !uids.isEmpty else { return }
+        try lock.withLock {
+            guard let db else { throw MLIndexStoreReadError.storageUnavailable }
+            for start in stride(from: 0, to: uids.count, by: Self.membershipChunkSize) {
+                let chunk = uids[start...].prefix(Self.membershipChunkSize)
                 let placeholders = Array(repeating: "(?,?)", count: chunk.count).joined(separator: ",")
+                let sql = "\(query) AND (volume_id, node_id) IN (VALUES \(placeholders));"
                 var stmt: OpaquePointer?
-                guard
-                    sqlite3_prepare_v2(
-                        db,
-                        """
-                        SELECT volume_id, node_id FROM ml_embeddings
-                        WHERE model_identifier=? AND model_version=?
-                          AND embedding_dimension=? AND embedding_precision=?
-                          AND (volume_id, node_id) IN (VALUES \(placeholders));
-                        """,
-                        -1, &stmt, nil
-                    ) == SQLITE_OK
+                defer { sqlite3_finalize(stmt) }
+                guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK,
+                    bind(stmt, descriptor), bindUIDs(stmt, from: firstUID, chunk)
                 else { throw MLIndexStoreReadError.storageUnavailable }
-                defer {
-                    if let stmt { sqlite3_finalize(stmt) }
+                var step = sqlite3_step(stmt)
+                while step == SQLITE_ROW {
+                    try visit(PhotoUID(volumeID: columnText(stmt, 0), nodeID: columnText(stmt, 1)), stmt)
+                    step = sqlite3_step(stmt)
                 }
-                guard bindEpochRead(stmt, descriptor), bindUIDs(stmt, from: 5, chunk) else {
-                    throw MLIndexStoreReadError.storageUnavailable
-                }
-                var done = false
-                while !done {
-                    switch sqlite3_step(stmt) {
-                    case SQLITE_ROW:
-                        found.insert(PhotoUID(volumeID: columnText(stmt, 0), nodeID: columnText(stmt, 1)))
-                    case SQLITE_DONE:
-                        done = true
-                    default:
-                        throw MLIndexStoreReadError.storageUnavailable
-                    }
-                }
+                guard step == SQLITE_DONE else { throw MLIndexStoreReadError.storageUnavailable }
             }
         }
-        return found
     }
 
     @discardableResult
@@ -361,61 +353,25 @@ public final class SQLiteMLIndexStore: MLIndexStore, @unchecked Sendable {
         for descriptor: MLModelDescriptor,
         from uids: [PhotoUID]
     ) throws -> [PhotoUID: MLIndexFailureRecord] {
-        guard !uids.isEmpty else { return [:] }
-        return try lock.withLock {
-            guard db != nil else { throw MLIndexStoreReadError.storageUnavailable }
-            var found: [PhotoUID: MLIndexFailureRecord] = [:]
-            var start = 0
-            while start < uids.count {
-                let end = min(start + Self.membershipChunkSize, uids.count)
-                let chunk = uids[start..<end]
-                start = end
-                let placeholders = Array(repeating: "(?,?)", count: chunk.count).joined(separator: ",")
-                var stmt: OpaquePointer?
-                guard
-                    sqlite3_prepare_v2(
-                        db,
-                        """
-                        SELECT volume_id, node_id, kind, reason, attempts, updated_at
-                        FROM ml_failures
-                        WHERE model_identifier=? AND model_version=?
-                          AND (volume_id, node_id) IN (VALUES \(placeholders));
-                        """,
-                        -1, &stmt, nil
-                    ) == SQLITE_OK
-                else { throw MLIndexStoreReadError.storageUnavailable }
-                defer {
-                    if let stmt { sqlite3_finalize(stmt) }
-                }
-                guard bindDescriptor(stmt, descriptor), bindUIDs(stmt, from: 3, chunk) else {
-                    throw MLIndexStoreReadError.storageUnavailable
-                }
-                var done = false
-                while !done {
-                    switch sqlite3_step(stmt) {
-                    case SQLITE_ROW:
-                        let uid = PhotoUID(volumeID: columnText(stmt, 0), nodeID: columnText(stmt, 1))
-                        guard let kind = MLIndexFailureKind(rawValue: columnText(stmt, 2)) else {
-                            throw MLIndexStoreReadError.storageUnavailable
-                        }
-                        let reason = sqlite3_column_type(stmt, 3) == SQLITE_NULL ? nil : columnText(stmt, 3)
-                        found[uid] = MLIndexFailureRecord(
-                            uid: uid,
-                            descriptor: descriptor,
-                            kind: kind,
-                            reason: reason,
-                            attempts: Int(sqlite3_column_int64(stmt, 4)),
-                            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 5))
-                        )
-                    case SQLITE_DONE:
-                        done = true
-                    default:
-                        throw MLIndexStoreReadError.storageUnavailable
-                    }
-                }
+        var found: [PhotoUID: MLIndexFailureRecord] = [:]
+        try readMembership(
+            uids, for: descriptor,
+            query: """
+                SELECT volume_id, node_id, kind, reason, attempts, updated_at FROM ml_failures
+                WHERE model_identifier=? AND model_version=?
+                """,
+            firstUID: 3, bind: bindDescriptor
+        ) { uid, stmt in
+            guard let kind = MLIndexFailureKind(rawValue: columnText(stmt, 2)) else {
+                throw MLIndexStoreReadError.storageUnavailable
             }
-            return found
+            let reason = sqlite3_column_type(stmt, 3) == SQLITE_NULL ? nil : columnText(stmt, 3)
+            found[uid] = MLIndexFailureRecord(
+                uid: uid, descriptor: descriptor, kind: kind, reason: reason,
+                attempts: Int(sqlite3_column_int64(stmt, 4)),
+                updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 5)))
         }
+        return found
     }
 
     // MARK: - Reads

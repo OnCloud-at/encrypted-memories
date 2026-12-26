@@ -115,6 +115,7 @@ public final class PhotoViewerModel {
     package private(set) var albumMembershipTask: Task<Void, Never>?
     private var placeTask: Task<Void, Never>?
     package private(set) var burstTask: Task<Void, Never>?
+    var pageDwell = Duration.milliseconds(160)
     private var loadedSharpPixelSize = 0
     private var requestedSharpPixelSize = 0
     private var originalLoadGeneration: UInt64 = 0
@@ -481,9 +482,7 @@ public final class PhotoViewerModel {
     }
 
     /// The photo that a search for similar ones starts from: the shown frame when `library` holds it, or the page.
-    /// Nil while the original of an edited photo shows, because the index holds only the edit.
-    public func searchedPhoto(in library: TimelineSnapshot) -> PhotoUID? {
-        if isShowingOriginal { return nil }
+    public func searchedPhoto(in library: TimelineSnapshot) -> PhotoUID {
         return library.index(of: current.uid) == nil ? baseCurrent.uid : current.uid
     }
 
@@ -695,7 +694,7 @@ public final class PhotoViewerModel {
         startedLoadCount += 1
         loadTask = Task {
             defer { self.finishedLoadCount += 1 }
-            await self.navigationPause(.milliseconds(160))  // debounce: skip work for photos flicked past
+            if pageDwell > .zero { await self.navigationPause(pageDwell) }
             guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else { return }
 
             self.waitingMotionTask = nil

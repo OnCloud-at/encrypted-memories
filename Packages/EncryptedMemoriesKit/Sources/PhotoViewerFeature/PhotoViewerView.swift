@@ -243,11 +243,10 @@ public struct PhotoViewerView: View {
                 albumMembershipsLoadFailed: model.albumMembershipsLoadFailed,
                 onRetry: { model.retryMetadata() }
             ) {
-                if model.showInfo, let similarPhotos, let uid = model.searchedPhoto(in: similarPhotos.library) {
+                if model.showInfo, let similarPhotos {
                     ViewerSimilarPhotosSection(
-                        uid: uid, feed: model.thumbnailFeed.feedCore, library: similarPhotos.library,
-                        search: similarPhotos.search,
-                        onOpen: similarPhotos.open)
+                        uid: model.searchedPhoto(in: similarPhotos.library), feed: model.thumbnailFeed.feedCore,
+                        library: similarPhotos.library, search: similarPhotos.search, onOpen: similarPhotos.open)
                 }
             }
             .inspectorColumnWidth(min: 300, ideal: 340, max: 480)

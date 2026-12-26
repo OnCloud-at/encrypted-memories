@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import Observation
 import PhotoViewerCore
 import PhotosCore
 import Testing
@@ -9,6 +10,48 @@ import UniformTypeIdentifiers
 
 @Suite @MainActor
 struct MobileShareExportTests {
+    @Test(.hostedTimeLimit)
+    func aSimilarPhotoWaitsForDeletionAndSharingToFinish() async throws {
+        let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
+        defer { fixture.removeCache() }
+        let model = MobileLibraryModel()
+        let (entered, start) = AsyncStream.makeStream(of: Void.self)
+        let (hold, release) = AsyncStream.makeStream(of: Void.self)
+        var backend = fixture.backend
+        backend.trashWriter = { _ in
+            start.finish()
+            for await _ in hold {}
+            throw URLError(.notConnectedToInternet)
+        }
+        fixture.install(
+            into: model, backend: backend, sections: fixture.sections, thumbnailFeed: fixture.feed,
+            thumbnailCache: fixture.cache)
+        let selection = MobileGridSelectionController()
+        let match = item("match")
+        func jump() -> MobileViewerPresentation? { selection.similarPhotos([match], startingAt: match) }
+        let request = model.prepareTrash([fixture.items[0].uid])
+        selection.performTrash(request, in: model, failureMessage: "Deletion failed")
+        for await _ in entered {}
+        #expect(jump() == nil)
+        release.finish()
+        await selection.trashTask?.value
+        #expect(selection.actionError?.message == "Deletion failed")
+        selection.actionError = nil
+        #expect(jump()?.items == [match])
+
+        try await SharingLocationPreferenceLease.with(storedValue: false) {
+            let share = ShareExportTestBackend()
+            selection.startShare(items: [item("blocked")], backend: share)
+            await share.waitUntilBlocked()
+            #expect(jump() == nil)
+            await share.release()
+            for await exporting in Observations({ selection.isExporting }) where !exporting { break }
+            #expect(selection.sharePayload?.urls.count == 1)
+            selection.sharePayload = nil
+            #expect(jump()?.items == [match])
+        }
+    }
+
     @Test func discardedPresentationOwnerDoesNotRetainExportOrLeavePlaintext() async throws {
         let backend = ShareExportTestBackend()
         var owner: MobileGridSelectionController? = MobileGridSelectionController()

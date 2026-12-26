@@ -16,8 +16,10 @@ import Testing
 
         let library = TimelineSnapshot(orderedItems: photos)
         #expect(answer.shown(for: photos[2].uid, session: 1, in: library) == [photos[1], photos[0]])
-        func query(_ snapshot: TimelineSnapshot, covered: Bool = false) -> ViewerSimilarPhotosSection.Query {
-            .init(photos[2].uid, session: 1, complete: false, library: snapshot, covered: covered)
+        func query(
+            _ snapshot: TimelineSnapshot, covered: Bool = false, complete: Bool = false
+        ) -> ViewerSimilarPhotosSection.Query {
+            .init(photos[2].uid, session: 1, complete: complete, library: snapshot, covered: covered)
         }
         #expect(query(TimelineSnapshot()).session == nil)
         let locked = query(library, covered: true)
@@ -25,6 +27,9 @@ import Testing
         #expect(locked.session == nil)
         #expect(answer.shown(for: photos[2].uid, session: locked.session, in: library).isEmpty)
         #expect(query(library).session == 1, "unlocking starts a fresh query")
+        #expect(!query(library).needsSearch(after: answer), "new indexing work keeps the previous answer")
+        #expect(query(library, complete: true).needsSearch(after: answer), "completion refreshes the answer")
+        #expect(query(library).needsSearch(after: nil), "unlock has no earlier answer to reuse")
         let withoutB = TimelineSnapshot(orderedItems: [photos[0], photos[2]])
         #expect(query(library) == query(withoutB), "normal library edits do not restart the scan")
         #expect(answer.shown(for: photos[2].uid, session: 1, in: withoutB) == [photos[0]])

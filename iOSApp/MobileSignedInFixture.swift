@@ -937,6 +937,7 @@ import os
         var cachedTimelineLoader: (@Sendable () async -> CachedTimelineSnapshot?)? = nil
         var favoriteLoader: (@Sendable () async throws -> Set<PhotoUID>)? = nil
         var favoriteWriter: (@Sendable ([PhotoUID], Bool) async throws -> Void)? = nil
+        var trashWriter: (@Sendable ([PhotoUID]) async throws -> Void)? = nil
         var trashEmptier: (@Sendable () async throws -> Void)? = nil
         var streamingAssetLoader: (@Sendable (PhotoUID) async throws -> StreamingVideoAsset)? = nil
         /// Overrides the empty default burst-group answer, for viewer share/export wiring tests.
@@ -1086,7 +1087,7 @@ import os
         func saveToLibrary(_ uids: [PhotoUID]) async throws -> PhotoLibrarySaveResult {
             PhotoLibrarySaveResult(saved: Set(uids), failed: [])
         }
-        func trash(_ uids: [PhotoUID]) async throws {}
+        func trash(_ uids: [PhotoUID]) async throws { try await trashWriter?(uids) }
         func restore(_ uids: [PhotoUID]) async throws {}
         func emptyTrash() async throws {
             try await trashEmptier?()

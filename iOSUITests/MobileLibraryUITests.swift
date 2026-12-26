@@ -291,17 +291,17 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(opened.waitForHostedExistence(), "the filmstrip marks no photo")
         let first = try XCTUnwrap(opened.value as? String)
 
-        func match(_ index: Int) -> XCUIElement {
+        func match(_ index: Int, of count: Int) -> XCUIElement {
             app.buttons["Info"].firstMatch.tap()
             let details = app.scrollViews["viewer.info"]
             XCTAssertTrue(details.waitForHostedExistence())
             details.swipeUp()
             let photo = app.buttons.matching(identifier: "info.similarPhoto").element(boundBy: index)
             XCTAssertTrue(photo.waitForHostedExistence(), "the Info shows no similar photos")
-            XCTAssertEqual(photo.value as? String, "\(index + 1) of 3")
+            XCTAssertEqual(photo.value as? String, "\(index + 1) of \(count)")
             return photo
         }
-        let similar = match(1)
+        let similar = match(1, of: 3)
         attachScreen(named: "Similar Photos in Info")
         similar.tap()
 
@@ -312,8 +312,8 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(openPage("3 of 3").waitForHostedExistence(), "swiping did not show the next similar photo")
         attachScreen(named: "Next similar photo")
 
-        match(0).tap()
-        XCTAssertTrue(openPage("1 of 3").waitForHostedExistence(), "a second match opens in the same viewer")
+        match(0, of: 2).tap()
+        XCTAssertTrue(openPage("1 of 2").waitForHostedExistence(), "a second match opens in the same viewer")
         back.tap()
         XCTAssertTrue(openPage(first).waitForHostedExistence(), "Back did not return to the photo \(first)")
         close.tap()

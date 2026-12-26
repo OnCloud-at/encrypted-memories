@@ -748,6 +748,8 @@ struct MainView: View {
         // Keep the viewer mounted during interactive dismissal so its pinch gesture remains active.
         if let viewerModel, zoom == nil || zoom?.interactive == true {
             let isGroup = viewerGroup(of: viewerModel) != nil
+            let allowsSimilar = ViewerCollectionContext(filter: selection).allowsSimilarPhotos(
+                inGroup: isGroup, showingOriginal: viewerModel.isShowingOriginal)
             PhotoViewerView(
                 model: viewerModel,
                 onClose: { closePhoto() },
@@ -757,8 +759,10 @@ struct MainView: View {
                 isDismissing: zoom?.interactive == true,
                 // A group of duplicates shows its photos in the filmstrip of the viewer.
                 itemFilmstripLabel: viewerGroup(of: viewerModel)?.filmstripLabel,
-                similarPhotos: isGroup || ViewerCollectionContext(filter: selection) != .library
-                    ? nil : model.smartSearch.map { (timelineModel.wholeLibraryGridTimeline, $0, openSimilar) }
+                similarPhotos: allowsSimilar
+                    ? model.smartSearch.map { search in
+                        (timelineModel.wholeLibraryGridTimeline, search, { similarViewer = makeViewer($0, $1) })
+                    } : nil
             )
             .id(ObjectIdentifier(viewerModel))
             // Do not hide the view with opacity while dismissing. Keep it hit-testable so the gesture cannot
@@ -1167,10 +1171,6 @@ struct MainView: View {
 
     private var activeGridProxy: GridProxy<PhotoUID> {
         mapClusterPresentation == nil ? gridProxy : mapClusterGridProxy
-    }
-
-    private func openSimilar(_ photo: PhotoItem, _ matches: [PhotoItem]) {
-        similarViewer = makeViewer(photo, matches)
     }
 
     private func openPhoto(

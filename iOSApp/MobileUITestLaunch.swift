@@ -179,8 +179,8 @@ import TimelineCore
         let visualSession: UInt64? = 0
         let isVisualIndexComplete = true
         func similarPhotoUIDs(to uid: PhotoUID, in library: TimelineSnapshot) async -> [PhotoUID] {
-            let first = library.items.prefix(3).map(\.uid)
-            return first.contains(uid) ? library.items.dropFirst(3).prefix(3).map(\.uid) : first
+            let first = library.items.suffix(3).map(\.uid)
+            return first.contains(uid) ? library.items.prefix(2).map(\.uid) : first
         }
     }
 #endif

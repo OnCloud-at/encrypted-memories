@@ -99,9 +99,10 @@ final class PhotoViewerModelRevertWiringTests: XCTestCase {
             mutationAction: .moveToTrash, reverter: reverter,
             onReverted: { photo in await events.add("reverted \(photo.uid.nodeID)") })
         model.toggleOriginal()
-        XCTAssertNil(model.searchedPhoto(in: TimelineSnapshot()), "the search index holds no original")
+        let context = ViewerCollectionContext.library
+        XCTAssertFalse(context.allowsSimilarPhotos(inGroup: false, showingOriginal: model.isShowingOriginal))
         model.toggleOriginal()
-        XCTAssertEqual(model.searchedPhoto(in: TimelineSnapshot()), main.uid)
+        XCTAssertTrue(context.allowsSimilarPhotos(inGroup: false, showingOriginal: model.isShowingOriginal))
         model.requestRevertToOriginal()
         XCTAssertEqual(model.revert.phase, .confirming)
 
