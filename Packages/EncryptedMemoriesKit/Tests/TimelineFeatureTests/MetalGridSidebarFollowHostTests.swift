@@ -45,6 +45,8 @@ struct MetalGridSidebarFollowHostTests {
             for _ in 0..<MetalGridScrollHost.quietTicksBeforeSidebarSettle { host.step() }
             #expect(!host.followsSidebar, "the presentation ends when the sidebar rests")
             #expect(coordinator.sidebarObstructionInset == last)
+            let end = coordinator.contentSize().height - host.bounds.height
+            #expect(abs(coordinator.scrollOriginY - end) < 1, "a grid at the newest photos stays at the content's end")
             #expect(
                 MetalGridCoordinator.maxIndexedRectDelta(source: presented, target: fixture.settledSlots()) < 0.001,
                 "the settled grid is the last frame the presentation showed")

@@ -894,13 +894,10 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     /// Settled slots captured at gesture start for the height-only presentation.
     private var presentationSnapshotSlots: [GridRenderSlot] = []
     private var presentationSnapshotDisplayMode: TileContentDisplayMode = .initial
-    /// Item pinned to the viewport bottom during a resize at the newest end, or -1 when no item was captured.
-    private var presentationBottomAnchorIndex = -1
-    private var presentationBottomAnchorFracY: CGFloat = 1
     /// Item under the viewport center at resize start, or -1 when no item was captured.
     private var presentationCenterAnchorIndex = -1
     private var presentationCenterAnchorFracY: CGFloat = 0.5
-    /// Whether the resize began at the newest end and should keep the last row bottom-pinned.
+    /// Whether the resize began at the newest end and should stay there.
     private var presentationResizeBottomPinned = false
     /// The clip scroll captured at gesture start, which the vertical settle counter-scrolls from.
     private(set) var presentationStartScrollY: CGFloat = 0
@@ -946,30 +943,10 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
             scrollY: clip.bounds.origin.y,
             contentHeight: contentSize().height,
             viewportHeight: viewportSize.height)
-        captureBottomAnchor()
         captureCenterAnchor()
         captureSnapshot()
         presentationVerticalShift = 0
         presentationResizeActive = true
-    }
-
-    /// Captures the bottom item and its local position for bottom-pinned resizing.
-    private func captureBottomAnchor() {
-        guard let clip = clipView, let view = metalView else {
-            presentationBottomAnchorIndex = -1
-            return
-        }
-        let w = layoutWidth
-        let scrollY = clip.bounds.origin.y
-        if let a = engine.anchorItem(
-            nearContentPoint: CGPoint(x: w / 2, y: scrollY + view.bounds.height - 1),
-            level: level, width: w, columnPhase: currentPhase())
-        {
-            presentationBottomAnchorIndex = a.flatIndex
-            presentationBottomAnchorFracY = a.localFraction.y
-        } else {
-            presentationBottomAnchorIndex = -1
-        }
     }
 
     /// Capture the item under the viewport centre (+ its in-cell Y fraction) so a window resize keeps it pinned at
@@ -993,21 +970,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
         }
     }
 
-    /// The bottom-anchored scroll for the captured anchor at the current layout width (clamped). Falls back to the
-    /// gesture-start scroll when no anchor. Used by the sidebar settle so a toggle while scrolled to the newest end
-    /// keeps the bottom row pinned (no jump) instead of reusing the frozen start scroll.
-    private func bottomAnchoredScroll(width: CGFloat? = nil) -> CGFloat {
-        guard presentationBottomAnchorIndex >= 0, let view = metalView else { return presentationStartScrollY }
-        let viewportHeight = view.bounds.height
-        let resolvedWidth = width ?? layoutWidth
-        let y = engine.anchoredScrollOffsetY(
-            flatIndex: presentationBottomAnchorIndex, relInCellY: presentationBottomAnchorFracY,
-            contentFractionY: 1, viewportPointY: viewportHeight, level: level, width: resolvedWidth,
-            columnPhase: currentPhase())
-        return engine.clampScrollOffsetY(
-            y, level: level, width: resolvedWidth, viewportHeight: viewportHeight, columnPhase: currentPhase())
-    }
-
     /// Settled scroll that re-centers the captured center anchor at the current layout width.
     func centerAnchoredScroll(width: CGFloat? = nil) -> CGFloat {
         guard presentationCenterAnchorIndex >= 0, let view = metalView else { return presentationStartScrollY }
@@ -1021,10 +983,13 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
             y, level: level, width: resolvedWidth, viewportHeight: viewportHeight, columnPhase: currentPhase())
     }
 
-    /// Release scroll for a width or corner resize. Bottom-pinned resizes keep the last row at the bottom;
-    /// other resizes re-center the captured item.
+    /// Scroll of a width or corner resize at `width`. A resize that began at the newest end stays at the end of the
+    /// content; any other keeps the captured item in the center.
     func windowResizeReleaseScrollY(width: CGFloat? = nil) -> CGFloat {
-        presentationResizeBottomPinned ? bottomAnchoredScroll(width: width) : centerAnchoredScroll(width: width)
+        guard presentationResizeBottomPinned, let view = metalView else { return centerAnchoredScroll(width: width) }
+        return engine.clampScrollOffsetY(
+            .greatestFiniteMagnitude, level: level, width: width ?? layoutWidth, viewportHeight: view.bounds.height,
+            columnPhase: currentPhase())
     }
 
     /// End the presentation; the host syncs the clip to `centerAnchoredScroll()` and redraws the settled grid.
