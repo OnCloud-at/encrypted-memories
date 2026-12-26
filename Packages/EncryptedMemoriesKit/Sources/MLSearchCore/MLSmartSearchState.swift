@@ -164,7 +164,6 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         guard let failure else { return false }
         return failure.isRetryable && !offline && failure.kind != .insufficientStorage
     }
-    public var isPurgePending: Bool { removal == .pending }
     public var needsRemovalConfirmation: Bool { isEnabled || removal == .unknown }
     /// The semantic model. `nil` while enabled only when the selection must be made again, for
     /// example after the catalog dropped the selected model.
