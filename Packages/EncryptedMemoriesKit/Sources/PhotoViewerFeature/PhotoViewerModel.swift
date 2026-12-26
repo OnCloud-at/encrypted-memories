@@ -606,7 +606,7 @@ public final class PhotoViewerModel {
         loadBurstGroupIfNeeded(for: item)
     }
 
-    private func loadDisplayedItem(_ item: PhotoItem) {
+    private func loadDisplayedItem(_ item: PhotoItem, refreshInfo: Bool = true) {
         visibleThumbnail?.select(item.uid)
         originalLoadGeneration &+= 1
         loadTask?.cancel()
@@ -619,7 +619,7 @@ public final class PhotoViewerModel {
         originalLoadFailed = false
         loadedSharpPixelSize = 0
         requestedSharpPixelSize = 0
-        if showInfo {
+        if showInfo && refreshInfo {
             loadMetadata()
             loadAlbumMemberships()
         }  // keep the open panel in sync when navigating
@@ -933,7 +933,7 @@ public final class PhotoViewerModel {
     /// Re-runs resolution for the current item (the "Retry" button in the failure overlay).
     public func retry() {
         guard current.isVideo || videoState.error != nil else { return }
-        loadDisplayedItem(current)
+        loadDisplayedItem(current, refreshInfo: false)
     }
 
     /// Pushes real download progress into the state (used by the `@Sendable` progress callback via a

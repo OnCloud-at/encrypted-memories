@@ -3636,10 +3636,14 @@ extension DriveSDKBridge: PhotoUploading {
     /// waiting at once. Without a known quota the upload proceeds; Proton then decides.
     nonisolated func ensureRemoteCapacity(forBytes bytes: Int64, filename: String) async throws {
         guard bytes > 0, let available = await remainingDriveBytes(), bytes > available else { return }
-        await refreshQuotaIfDue()
-        guard let refreshed = await remainingDriveBytes(), bytes > refreshed else { return }
+        guard let refreshed = await refreshedDriveCapacity(), bytes > refreshed else { return }
         DebugLog.log("[Upload] storage full file=\(filename) needs=\(bytes) left=\(refreshed)")
         throw UploadError.accountStorageFull(filename, requiredBytes: bytes, availableBytes: max(0, refreshed))
+    }
+
+    func refreshedDriveCapacity() async -> Int64? {
+        await refreshQuotaIfDue()
+        return await remainingDriveBytes()
     }
 
     private func remainingDriveBytes() async -> Int64? {

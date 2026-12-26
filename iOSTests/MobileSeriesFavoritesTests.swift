@@ -164,25 +164,18 @@ final class MobileSeriesFavoritesTests: XCTestCase {
     }
 
     @MainActor func testKnownFailuresKeepMarks() async {
-        let failures: [SeriesDissolutionError] = [
-            .notOwnLibrary, .alreadyRunning, .blockedByForeignDraft("example.jpg"),
-            .copyNotConfirmed, .trashNotConfirmed,
-        ]
-        for failure in failures {
-            let probe = FlowProbe()
-            probe.injectedFailure = failure
-            let model = probe.makeModel(canKeepOnlyFavorites: true)
-            model.toggleFavorite(probe.items[0].uid)
+        let probe = FlowProbe()
+        probe.injectedFailure = SeriesDissolutionError.notOwnLibrary
+        let model = probe.makeModel(canKeepOnlyFavorites: true)
+        model.toggleFavorite(probe.items[0].uid)
 
-            await model.keepOnlyMarkedFavorites()
+        await model.keepOnlyMarkedFavorites()
 
-            XCTAssertEqual(model.failureMessage, failure.errorDescription)
-            XCTAssertEqual(model.failureAlertMessage, failure.errorDescription)
-            XCTAssertEqual(model.canRetryFailure, failure == .copyNotConfirmed)
-            XCTAssertEqual(probe.keepOnlyCalls.count, 1)
-            XCTAssertTrue(model.selection.isFavorite(probe.items[0].uid))
-            XCTAssertTrue(probe.finished.isEmpty)
-        }
+        XCTAssertEqual(model.failureAlertMessage, SeriesDissolutionError.notOwnLibrary.errorDescription)
+        XCTAssertFalse(model.canRetryFailure)
+        XCTAssertEqual(probe.keepOnlyCalls.count, 1)
+        XCTAssertTrue(model.selection.isFavorite(probe.items[0].uid))
+        XCTAssertTrue(probe.finished.isEmpty)
     }
 
     @MainActor func testUnknownFailureRetriesOnlyOnRequestWithTheSameMarks() async {

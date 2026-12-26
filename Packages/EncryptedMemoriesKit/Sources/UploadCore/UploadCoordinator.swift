@@ -283,6 +283,7 @@ public final class UploadCoordinator {
     public func pause(_ id: UploadQueueItemID) { Task { await manager.pause(id) } }
     public func resume(_ id: UploadQueueItemID) { Task { await manager.resume(id) } }
     public func cancel(_ id: UploadQueueItemID) { Task { await manager.cancel(id) } }
+    public func recheckBlockedUploads() async { await manager.recheckBlockedUploads() }
     public func retry(_ id: UploadQueueItemID) { Task { await manager.retry(id) } }
     public func clearFinished() { Task { await manager.clearFinished() } }
 }

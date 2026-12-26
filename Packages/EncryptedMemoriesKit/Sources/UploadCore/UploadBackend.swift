@@ -83,9 +83,11 @@ public protocol PhotoUploading: Sendable {
     /// asks after the duplicate check and before it copies an original for upload, so a file that cannot fit is
     /// neither copied for upload nor sent. An original that lives only in iCloud was already read for its identity.
     func ensureRemoteCapacity(forBytes bytes: Int64, filename: String) async throws
+    func refreshedDriveCapacity() async -> Int64?
 }
 
 public extension PhotoUploading {
+    func refreshedDriveCapacity() async -> Int64? { nil }
     func pause(token: UUID) async throws {}
     func resume(token: UUID) async throws {}
     func ensureRemoteCapacity(forBytes bytes: Int64, filename: String) async throws {}

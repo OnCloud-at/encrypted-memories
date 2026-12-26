@@ -175,6 +175,7 @@ public struct AlbumDestinationPicker: View {
             async let memberships: Void = coordinator.loadMemberships(for: photoUIDs)
             _ = await (catalog, memberships)
         }
+        .reloadWhenOnline { await coordinator.reloadFailedPickerReads(for: photoUIDs) }
         .albumActionFailureAlert(coordinator)
         #if os(iOS)
             // A compact width turns the popover into the native sheet; a regular width, an iPad or a large iPhone in
@@ -203,9 +204,6 @@ public struct AlbumDestinationPicker: View {
                 }
             }
             .remoteFailure(.compact, retryable: coordinator.loadFailure?.canRetry == true)
-            .onConnectionRestored {
-                if coordinator.loadFailure?.canRetry == true { Task { await coordinator.refresh() } }
-            }
         } else if coordinator.albums.isEmpty {
             Text(L10n.string("albums.none_available"))
                 .foregroundStyle(.secondary)

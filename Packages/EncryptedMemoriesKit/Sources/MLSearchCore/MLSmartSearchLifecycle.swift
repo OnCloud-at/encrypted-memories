@@ -963,26 +963,15 @@ public actor MLSmartSearchLifecycle {
     }
 
     /// Scheduling conditions changed (thermal recovered, power connected, app foregrounded).
-    public func noteConditionsChanged(foregrounded: Bool = false) async {
+    public func noteConditionsChanged() async {
         kick()
-        if foregrounded { await resumeDownload() }
         await refreshCatalogIfDue()
     }
 
     /// The Smart Search settings are visible. Smart Search that is off contacts the model server only then, at most
     /// once per refresh interval, so the switch can follow the gate of the signed catalog.
     public func noteSettingsVisible() async {
-        await resumeDownload()
         await refreshCatalogIfDue(whileOff: true)
-    }
-
-    /// Only a restored path resumes a failed request. The installer checks space before transferring bytes.
-    func resumeDownload(connectionRestored: Bool = false) async {
-        guard case .failed(let failure) = phase, failure.isRetryable, activationTasks.isEmpty,
-            failure.kind == .insufficientStorage || (connectionRestored && failure.needsNetwork),
-            LibraryRuntimeState.shared.snapshot().network.isReachable
-        else { return }
-        await retry()
     }
 
     /// Platform hosts grant execution time, not a second indexer. Closing the opportunity joins

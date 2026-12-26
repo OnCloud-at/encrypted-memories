@@ -2228,17 +2228,12 @@ import Testing
                 return failure.kind == .insufficientStorage && failure.isRetryable && failure.requiredBytes == required
             })
         #expect(harness.transport.downloadCount == 0)
-        let blocked = await harness.lifecycle.currentSnapshot()
-        #expect(!MLSmartSearchModelPresentation(snapshot: blocked).canRetry)
-        #expect(!MLSmartSearchPresentation(snapshot: blocked).canRetry)
         // Text search keeps working while the model waits for space.
         #expect(await waitUntil { await harness.lifecycle.currentSnapshot().isSearchAvailable })
         #expect(try await harness.lifecycle.searchUIDs("receipt", scope: .text, limit: 5) == [nativeOnly])
 
-        await harness.lifecycle.noteConditionsChanged(foregrounded: true)
-        #expect(await harness.lifecycle.currentSnapshot().phase == blocked.phase)
         freeSpace.value = required
-        await harness.lifecycle.noteSettingsVisible()
+        await harness.lifecycle.retry()
         #expect(await waitForCompleteIndex(harness, total: 1))
     }
 
@@ -2719,8 +2714,7 @@ import Testing
         #expect(nativeSearch.shutdownCount == 1)
     }
 
-    @Test(arguments: [false, true])
-    func failedDownloadIsRetryable(connectionRestored: Bool) async throws {
+    @Test func failedDownloadIsRetryable() async throws {
         let payload = Data("retry-bytes".utf8)
         let (entryA, urlA) = downloadableEntry(id: "model-retry", payload: payload)
         let assets = [uid("a"), uid("b")]
@@ -2742,11 +2736,7 @@ import Testing
         }
         #expect(failed)
 
-        if connectionRestored {
-            await harness.lifecycle.resumeDownload(connectionRestored: true)
-        } else {
-            await harness.lifecycle.retry()
-        }
+        await harness.lifecycle.retry()
         #expect(await waitForCompleteIndex(harness, total: assets.count))
         #expect(harness.transport.downloadCount == 2)
     }

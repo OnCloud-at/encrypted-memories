@@ -147,6 +147,7 @@ public struct UploadItem: Identifiable, Sendable, Equatable {
     public let byteCount: Int64
     public var state: UploadItemState
     public internal(set) var failureCause: FailureCause = .unknown
+    var obstructionCleared = false
     /// The uploaded photo's identifier once the library upload succeeds (set before album add).
     public var uploadedUID: PhotoUID?
     /// Set when the file uploaded to the library but a later step (album add / cover) failed - the
@@ -319,7 +320,7 @@ public enum UploadQueuePresentation {
             // Receipt settlement can be local. A byte retry reconciles with Proton before uploading again.
             if item.uploadedUID != nil && !item.partialSuccess { return [.retry] }
             let policy = FailurePolicy.resolve(item.failureCause, situation: .awaitedByPerson, safety: .mutation)
-            return isOnline && policy.retry == .afterReconciliation ? [.retry] : []
+            return isOnline && (item.obstructionCleared || policy.retry == .afterReconciliation) ? [.retry] : []
         case .queued, .preparing, .hashing, .uploading:
             return capabilities.supportsPauseResume ? [.pause, .cancel] : [.cancel]
         case .paused:

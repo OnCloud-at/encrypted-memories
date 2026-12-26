@@ -33,9 +33,8 @@ struct InfoPanelView: View {
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .onConnectionRestored {
-            if metadataLoadState == .failed || albumMembershipsLoadFailed { onRetry() }
-        }
+        .reloadViewerInfo(
+            item.uid, metadata: metadataLoadState == .failed, albums: albumMembershipsLoadFailed, retry: onRetry)
     }
 
     // MARK: Sections
@@ -124,7 +123,7 @@ struct InfoPanelView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.top, 8)
             } else if metadataLoadState == .failed {
-                ViewerInfoLoadFailedView(onRetry: onRetry)
+                ViewerInfoLoadFailedView(needsNetwork: !item.uid.isLocalPending, onRetry: onRetry)
             }
         }
     }

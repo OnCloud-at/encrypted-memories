@@ -112,7 +112,10 @@ public final class AppleLibraryRuntimeAdapter {
         let runtimeState = runtimeState
         networkMonitor.pathUpdateHandler = { path in
             let state = LibraryNetworkState(path: Self.networkPath(path))
-            runtimeState.update { $0.network = state }
+            runtimeState.update {
+                $0.network = state
+                $0.network.requiresConnection = path.status == .requiresConnection
+            }
         }
         networkMonitor.start(queue: networkQueue)
     }

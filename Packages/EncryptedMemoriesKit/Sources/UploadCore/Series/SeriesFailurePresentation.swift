@@ -1,4 +1,5 @@
 import Foundation
+import PhotosCore
 
 /// The reason and available action of a failed "Keep Only Favorites" attempt.
 public struct SeriesFailurePresentation: Equatable, Sendable {
@@ -10,8 +11,10 @@ public struct SeriesFailurePresentation: Equatable, Sendable {
             message = failure.errorDescription ?? ""
             canRetry = failure == .copyNotConfirmed
         } else {
-            message = ""
-            canRetry = true
+            let cause = (error as? any FailureClassifiable)?.failureCause ?? .unknown
+            let policy = FailurePolicy.resolve(cause, situation: .awaitedByPerson, safety: .mutation)
+            canRetry = policy.retry == .afterReconciliation
+            message = canRetry ? "" : (error as? LocalizedError)?.errorDescription ?? ""
         }
     }
 }

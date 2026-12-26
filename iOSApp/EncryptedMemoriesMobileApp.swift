@@ -537,7 +537,6 @@ private struct MobileMainTabView: View {
             ) { viewerRouter.clearRevertFailure() }
             .onChange(of: networkMonitor.didRecentlyRestoreConnection) { _, restored in
                 guard restored else { return }
-                libraryModel.smartSearch?.connectionRestored()
                 libraryModel.refreshLibrarySources()
             }
             // The brand tint sits outside the Settings sheet and viewer cover, so their content inherits it through

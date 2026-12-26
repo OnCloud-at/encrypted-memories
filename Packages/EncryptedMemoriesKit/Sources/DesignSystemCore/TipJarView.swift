@@ -27,6 +27,7 @@ public struct TipJarView: View {
             storeContent
         }
         .task { await loadProducts() }
+        .reloadWhenOnline { if case .unavailable = productLoadState { await loadProducts() } }
     }
 
     @ViewBuilder
@@ -52,6 +53,7 @@ public struct TipJarView: View {
                     .foregroundStyle(ProtonColor.textWeak)
                 RetryButton(.compact) { Task { await loadProducts() } }
             }
+            .remoteFailure(.compact)
         }
     }
 

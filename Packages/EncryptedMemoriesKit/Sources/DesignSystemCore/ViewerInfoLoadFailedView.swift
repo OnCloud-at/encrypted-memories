@@ -5,9 +5,11 @@ import SwiftUI
 /// the shared prominent Try again button. The Mac panel and the iOS sheet show the same content and place it
 /// themselves.
 public struct ViewerInfoLoadFailedView: View {
+    private let needsNetwork: Bool
     private let onRetry: () -> Void
 
-    public init(onRetry: @escaping () -> Void) {
+    public init(needsNetwork: Bool = true, onRetry: @escaping () -> Void) {
+        self.needsNetwork = needsNetwork
         self.onRetry = onRetry
     }
 
@@ -19,10 +21,16 @@ public struct ViewerInfoLoadFailedView: View {
         } actions: {
             RetryButton(.prominent, action: onRetry)
         }
-        .remoteFailure(.prominent)
+        .remoteFailure(.prominent, needsNetwork: needsNetwork)
     }
 
     nonisolated static var title: String { L10n.string("infopanel.load_failed_title") }
     nonisolated static var message: String { L10n.string("infopanel.load_failed_message") }
     nonisolated static let systemImage = "exclamationmark.triangle"
+}
+
+public extension View {
+    func reloadViewerInfo(_ uid: PhotoUID, metadata: Bool, albums: Bool, retry: @escaping () -> Void) -> some View {
+        reloadWhenOnline { if albums || (metadata && !uid.isLocalPending) { retry() } }
+    }
 }

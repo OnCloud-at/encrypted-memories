@@ -13,6 +13,8 @@ public enum LibraryMemoryHeadroom: Int, Sendable, Comparable, Equatable {
 
 public struct LibraryNetworkState: Sendable, Equatable {
     public var isReachable: Bool
+    public var requiresConnection = false
+    public var isOffline: Bool { isDetermined && !isReachable && !requiresConnection }
     public var isConstrained: Bool
     public var isExpensive: Bool
     /// False until the platform reported its first network path. The other values are then only defaults.
