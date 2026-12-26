@@ -583,6 +583,7 @@ public final class ExactDuplicatesModel {
     public private(set) var mergeAllProgress: ExactDuplicateScanProgress?
     /// The finished part of Merge All, with the files that the running group has copied.
     private var mergeAllFraction = 0.0
+    var completedFraction: Double { mergeAllReachedItsEnd ? 1 : mergeAllFraction }
     private var precedingMerged = 0
     private var precedingGroups = 0
     private var followingGroups = 0
@@ -590,11 +591,15 @@ public final class ExactDuplicatesModel {
     /// Merge All runs, from its ranking to its last batch.
     public private(set) var isMergingAll = false {
         didSet {
-            if isMergingAll, !oldValue { mergeAllReachedItsEnd = false }
+            if isMergingAll, !oldValue {
+                mergeID = UUID()
+                mergeAllReachedItsEnd = false
+                continuesInBackground = false
+            }
         }
     }
-    /// The person started a merge of more than one group. A platform that suspends apps asks here to go on in the
-    /// background.
+    public private(set) var mergeID = UUID()
+    /// A platform that suspends apps submits one continuation for each Merge All action.
     @ObservationIgnored public var mergeAllStarted: (@MainActor () -> Void)?
     /// A continued processing task carries Merge All, so the background does not pause it.
     @ObservationIgnored public internal(set) var continuesInBackground = false
@@ -1227,7 +1232,7 @@ public final class ExactDuplicatesModel {
         }
         isMerging = true
         isMergingAll = true
-        if precedingGroups == 0, requests.count > 1 { mergeAllStarted?() }
+        if precedingGroups == 0, states != nil || requests.count > 1 { mergeAllStarted?() }
         var moved: [PhotoUID] = []
         var unsettled: [KeepSuggestion] = []
         var staleGroups: [ExactDuplicateGroup] = []
@@ -2409,7 +2414,7 @@ public final class ExactDuplicatesModel {
             precedingGroups = 0
             precedingMerged = 0
         }
-        if all, requested.count + followingGroups > 1 { mergeAllStarted?() }
+        if all { mergeAllStarted?() }
         dismissMergeResult()
         retryMergeGroupIDs = []
         nonRetryableMergeGroupIDs = []

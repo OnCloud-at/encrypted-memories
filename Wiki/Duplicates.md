@@ -40,7 +40,7 @@ A bar at the bottom shows the current group and progress while copying a file. S
 
 If the connection drops briefly, the merge waits and continues. After about 20 seconds without a connection, it stops and shows **Connection interrupted.**
 
-On iPhone and iPad, Merge All can continue when you leave the app or lock the screen. You can stop it from the system progress display. The app waits if the device gets hot or runs short of memory. When background work is unavailable or you merge a single group, the merge continues when you return to the app. If the system ends the task or the app quits, start Merge All again for the remaining groups.
+On iPhone and iPad, Merge All can continue when you leave the app or lock the screen. You can stop it from the system progress display. The app waits if the device gets hot or runs short of memory. When background work is unavailable or you merge from an individual card, the merge continues when you return to the app. If the system ends the task or the app quits, start Merge All again for the remaining groups.
 
 ## Similar
 

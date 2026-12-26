@@ -1400,37 +1400,37 @@ final class ExactDuplicatesModelTests: XCTestCase {
     // MARK: - A continued processing task
 
     private func continuedMerge(
-        of model: ExactDuplicatesModel, isAppOpen: Bool = false
-    ) -> (session: ExactDuplicatesContinuedMerge, reported: ContinuedMergeReports) {
-        let reported = ContinuedMergeReports()
+        of model: ExactDuplicatesModel, reported: ContinuedMergeReports
+    ) -> ExactDuplicatesContinuedMerge {
         let completion = BackgroundWindowCompletion(
             kind: .duplicatesMerge, ledger: BackgroundWindowLedger(fileURL: nil, isPurgePending: { false })
         ) { reported.results.append($0) }
-        let session = ExactDuplicatesContinuedMerge(
-            model: model, completion: completion, isAppOpen: { isAppOpen }, settlementWait: {},
-            report: { reported.cards.append($0) })
-        return (session, reported)
+        return ExactDuplicatesContinuedMerge(
+            model: model, completion: completion, settlementWait: {}, report: { reported.cards.append($0) })
     }
 
-    /// Merge All with 60 groups, whose first batch waits at the merge gate, and the session of its task.
-    private func mergeAllWithATask(
-        isAppOpen: Bool
-    ) async throws -> (
+    private func mergeAllWithATask() async throws -> (
         model: ExactDuplicatesModel, finder: FakeDuplicateFinder, session: ExactDuplicatesContinuedMerge,
         run: Task<Void, Never>, merge: Task<Void, Never>, reported: ContinuedMergeReports
     ) {
         let (model, finder, _) = await loadedModel(groups: 60)
-        let (session, reported) = continuedMerge(of: model, isAppOpen: isAppOpen)
+        let reported = ContinuedMergeReports()
+        var session: ExactDuplicatesContinuedMerge?
         var run: Task<Void, Never>?
-        model.mergeAllStarted = { run = Task { await session.run() } }
+        model.mergeAllStarted = { [unowned model] in
+            let current = self.continuedMerge(of: model, reported: reported)
+            session = current
+            run = Task { await current.run() }
+        }
         finder.mergeGate.close()
         let merge = Task { await model.mergeAll() }
         await finder.mergeGate.waitForArrival()
-        return (model, finder, session, try XCTUnwrap(run), merge, reported)
+        model.mergeAllStarted = nil
+        return (model, finder, try XCTUnwrap(session), try XCTUnwrap(run), merge, reported)
     }
 
     func testATaskCarriesMergeAllThroughTheBackgroundToItsEnd() async throws {
-        let started = try await mergeAllWithATask(isAppOpen: false)
+        let started = try await mergeAllWithATask()
         started.model.pauseMerging()
         XCTAssertFalse(started.model.isMergePaused, "the background pauses nothing")
         started.model.resumeMerging()
@@ -1453,9 +1453,12 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let suggestions = model.keepSuggestions(in: .differing, item: libraryItem())
         finder.mergeErrors["B"] = URLError(.timedOut)
         finder.activeAfterFailedMerge = [b1]
-        let (session, reported) = continuedMerge(of: model)
+        let reported = ContinuedMergeReports()
         var runs: [Task<Void, Never>] = []
-        model.mergeAllStarted = { runs.append(Task { await session.run() }) }
+        model.mergeAllStarted = { [unowned model] in
+            let session = self.continuedMerge(of: model, reported: reported)
+            runs.append(Task { await session.run() })
+        }
 
         _ = await model.confirm(suggestions, in: .differing, item: libraryItem())
         await runs.first?.value
@@ -1467,17 +1470,26 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(runs.count, 1, "one group merges without a task")
     }
 
-    func testTheEndOfTheTaskStopsMergeAllOnlyWhileTheAppIsNotOpen() async throws {
-        for isAppOpen in [false, true] {
-            let started = try await mergeAllWithATask(isAppOpen: isAppOpen)
-            started.session.expire()
-            await started.run.value
-            XCTAssertEqual(started.reported.results, [false], "the system hears the end before the group finished")
-            started.finder.mergeGate.open()
-            await started.merge.value
-            XCTAssertEqual(
-                started.model.notice, isAppOpen ? nil : .stopped(merged: 25, total: 60), "app open: \(isAppOpen)")
-        }
+    func testTheEndOfTheTaskStopsOnlyItsOwnMergeAll() async throws {
+        let started = try await mergeAllWithATask()
+        started.session.expire()
+        await started.run.value
+        XCTAssertEqual(started.reported.results, [false], "the system hears the end before the group finished")
+        started.finder.mergeGate.open()
+        await started.merge.value
+        XCTAssertEqual(started.model.notice, .stopped(merged: 25, total: 60))
+        let late = ContinuedMergeReports()
+        let session = continuedMerge(of: started.model, reported: late)
+        started.finder.mergeGate.close()
+        let next = Task { await started.model.mergeAll() }
+        await started.finder.mergeGate.waitForArrival()
+        await session.run()
+        session.expire()
+        XCTAssertEqual(late.results, [false])
+        XCTAssertFalse(started.model.isStoppingMergeAll)
+        started.finder.mergeGate.open()
+        await next.value
+        XCTAssertEqual(started.finder.merges.count, 60)
     }
 
     // MARK: - A request that the suspension of the app ended

@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import PhotosCore
 
@@ -17,13 +18,13 @@ public final class ExactDuplicatesContinuedMerge: ContinuedTaskSession {
 
     private let model: ExactDuplicatesModel
     private let completion: BackgroundWindowCompletion
-    private let isAppOpen: @MainActor () -> Bool
+    private let mergeID: UUID
     private let settlementWait: @Sendable () async -> Void
     private let report: @MainActor (ContinuedTaskCard) -> Void
     private var watch: Task<Void, Never>?
 
     public init(
-        model: ExactDuplicatesModel, completion: BackgroundWindowCompletion, isAppOpen: @escaping @MainActor () -> Bool,
+        model: ExactDuplicatesModel, completion: BackgroundWindowCompletion,
         settlementWait: @escaping @Sendable () async -> Void = {
             try? await Task.sleep(for: ExactDuplicatesContinuedMerge.settlementWaitAfterExpiry)
         },
@@ -31,46 +32,46 @@ public final class ExactDuplicatesContinuedMerge: ContinuedTaskSession {
     ) {
         self.model = model
         self.completion = completion
-        self.isAppOpen = isAppOpen
+        mergeID = model.mergeID
         self.settlementWait = settlementWait
         self.report = report
     }
 
     public func run() async {
-        model.continuesInBackground = true
-        // The app can reach the background, and pause the merge, before the task starts.
-        model.resumeMerging()
-        let watch = Task { [model, report] in
-            // A confirmation of keep suggestions counts its result after the last group.
+        guard !completion.didExpire, mergeID == model.mergeID else { return await completion.finish(.failed) {} }
+        if model.isMergingAll {
+            model.continuesInBackground = true
+            model.resumeMerging()
+        }
+        let watch = Task { [model, mergeID, report] in
             let lines = Observations.untilFinished {
-                model.isMergingAll || model.isConfirmingKeepSuggestions ? .next(model.mergeProgressLine) : .finish
+                model.mergeID == mergeID && model.isMergingAll ? .next(model.mergeProgressLine) : .finish
             }
             for await case let line? in lines {
-                report(
-                    Self.card(line.fraction ?? 0, title: line.title, subtitle: line.detail ?? Self.preparingSubtitle))
+                report(Self.card(line.fraction ?? 0, title: line.title, subtitle: line.detail ?? Self.preparingSubtitle))
             }
         }
         self.watch = watch
         await watch.value
-        model.continuesInBackground = false
-        if let result = model.mergeResult {
-            let done = model.mergeAllReachedItsEnd ? 1 : 0.0
-            report(Self.card(done, title: result.title, subtitle: result.message))
+        let current = model.mergeID == mergeID
+        if current {
+            model.continuesInBackground = false
+            if let result = model.mergeResult {
+                report(Self.card(model.completedFraction, title: result.title, subtitle: result.message))
+            }
         }
         await completion.finish(
-            .afterWork(didExpire: completion.didExpire, didComplete: model.mergeAllReachedItsEnd)
+            .afterWork(didExpire: completion.didExpire, didComplete: current && model.mergeAllReachedItsEnd)
         ) {}
     }
 
-    /// A merge that the person watches in the open app goes on without the task. Otherwise it stops as with Stop: a
-    /// merge that moves photos must not go on by itself after the person stopped it on the card.
+    /// The system card belongs only to the action that submitted it, even after the app comes to the front.
     public func expire() {
         completion.markExpired()
+        guard model.mergeID == mergeID, model.isMergingAll else { return }
+        model.stopMergeAll()
         Task {
-            if !isAppOpen() {
-                model.stopMergeAll()
-                await settlementWait()
-            }
+            await settlementWait()
             watch?.cancel()
         }
     }
