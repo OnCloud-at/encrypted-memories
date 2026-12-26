@@ -345,7 +345,11 @@ import Testing
         #expect(retirementResult.error.contains("Retirement would remove the final V1 model"))
     }
 
-    @Test func onlyThePreviewChannelCanRetireAModelThatShippedAppsCanSelect() throws {
+    private static var strictReaders: [String: [[String: Any]]] {
+        ["production": [["apps": "Fixture", "recipes": ["siglip-dual-encoder-v1"]]], "preview": []]
+    }
+
+    @Test func retirementRespectsTheConfiguredReaders() throws {
         let first = try makeFixture()
         let retirement = try makeFixture()
         defer {
@@ -356,6 +360,22 @@ import Testing
         let firstResult = try runRelease(first)
         #expect(firstResult.status == 0, Comment(rawValue: firstResult.error))
 
+        let strictURL = retirement.root.appendingPathComponent("strict.json")
+        var file = try Self.loadJSON(
+            Self.repositoryRoot.appendingPathComponent("Tools/MLModels/catalog-compatibility.json"))
+        file["strictReaders"] = Self.strictReaders
+        try Self.writeJSON(file, to: strictURL)
+        let strict = try runRelease(
+            retirement,
+            sequence: 2,
+            previousOutput: first.output,
+            includeModel: false,
+            retiredModelIDs: ["siglip2-base-patch16-256"],
+            allowEmptyV1: true, compatibility: strictURL
+        )
+        #expect(strict.status != 0)
+        #expect(strict.error.contains("lose model siglip2-base-patch16-256"))
+
         let production = try runRelease(
             retirement,
             sequence: 2,
@@ -364,25 +384,13 @@ import Testing
             retiredModelIDs: ["siglip2-base-patch16-256"],
             allowEmptyV1: true
         )
-        #expect(production.status != 0)
-        #expect(production.error.contains("Apps 1.0.5 and earlier lose model siglip2-base-patch16-256"))
-
-        let preview = try runRelease(
-            retirement,
-            sequence: 2,
-            previousOutput: first.output,
-            includeModel: false,
-            retiredModelIDs: ["siglip2-base-patch16-256"],
-            channel: "preview",
-            allowEmptyV1: true
-        )
-        #expect(preview.status == 0, Comment(rawValue: preview.error))
+        #expect(production.status == 0, Comment(rawValue: production.error))
         let catalog = try Self.loadJSON(retirement.output.appendingPathComponent("catalog-v2.json"))
         let models = try #require(catalog["models"] as? [[String: Any]])
         #expect(models.first?["availability"] as? String == "retired")
     }
 
-    @Test func onlyThePreviewChannelCanPublishARecipeThatShippedAppsDoNotKnow() throws {
+    @Test func aNewRecipeRespectsTheConfiguredReaders() throws {
         let fixture = try makeFixture(modelID: "siglip-next", compatibilityKey: "siglip-dual-encoder-v2")
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         var compatibility = try Self.loadJSON(
@@ -396,17 +404,19 @@ import Testing
         let compatibilityURL = fixture.root.appendingPathComponent("catalog-compatibility.json")
         try Self.writeJSON(compatibility, to: compatibilityURL)
 
-        let production = try runRelease(fixture, allowEmptyV1: true, compatibility: compatibilityURL)
-        #expect(production.status != 0)
-        #expect(production.error.contains("model siglip-next uses unknown recipe siglip-dual-encoder-v2"))
+        let strictURL = fixture.root.appendingPathComponent("strict.json")
+        compatibility["strictReaders"] = Self.strictReaders
+        try Self.writeJSON(compatibility, to: strictURL)
+        let strict = try runRelease(fixture, allowEmptyV1: true, compatibility: strictURL)
+        #expect(strict.status != 0)
+        #expect(strict.error.contains("model siglip-next uses unknown recipe siglip-dual-encoder-v2"))
 
-        let preview = try runRelease(
+        let production = try runRelease(
             fixture,
-            channel: "preview",
             allowEmptyV1: true,
             compatibility: compatibilityURL
         )
-        #expect(preview.status == 0, Comment(rawValue: preview.error))
+        #expect(production.status == 0, Comment(rawValue: production.error))
         let catalog = try Self.loadJSON(fixture.output.appendingPathComponent("catalog-v2.json"))
         let models = try #require(catalog["models"] as? [[String: Any]])
         #expect(models.first?["compatibilityKey"] as? String == "siglip-dual-encoder-v2")

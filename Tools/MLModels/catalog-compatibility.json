@@ -42,12 +42,7 @@
     }
   ],
   "strictReaders": {
-    "production": [
-      {
-        "apps": "1.0.5 and earlier",
-        "recipes": ["clip-dual-encoder-v1", "siglip-dual-encoder-v1"]
-      }
-    ],
+    "production": [],
     "preview": []
   }
 }
