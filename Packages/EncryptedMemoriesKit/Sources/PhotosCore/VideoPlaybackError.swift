@@ -51,8 +51,8 @@ public enum VideoPlaybackError: Error, Equatable, Sendable {
         }
     }
 
-    /// Stable token for the `[VideoViewer]`/`[VideoPlayer]` diagnostic `error=` field.
-    public var token: String {
+    /// The stable cause, without diagnostics, for the failure card's accessibility identifier.
+    package var cause: String {
         switch self {
         case .notVideo: return "notVideo"
         case .metadataUnavailable: return "metadataUnavailable"
@@ -65,9 +65,17 @@ public enum VideoPlaybackError: Error, Equatable, Sendable {
         case .authExpired: return "authExpired"
         case .quotaOrRateLimited: return "quotaOrRateLimited"
         case .localFileError: return "localFileError"
-        case .playerItemFailed(let d): return "playerItemFailed(\(d ?? "-"))"
+        case .playerItemFailed: return "playerItemFailed"
         case .timedOut: return "timedOut"
-        case .unknown(let d): return "unknown(\(d ?? "-"))"
+        case .unknown: return "unknown"
+        }
+    }
+
+    /// Stable token for the `[VideoViewer]`/`[VideoPlayer]` diagnostic `error=` field.
+    public var token: String {
+        switch self {
+        case .playerItemFailed(let detail), .unknown(let detail): "\(cause)(\(detail ?? "-"))"
+        default: cause
         }
     }
 

@@ -108,7 +108,11 @@ public struct PlaybackFailedView: View {
 
     private var unavailableView: some View {
         ContentUnavailableView {
-            Label(Self.title, systemImage: Self.systemImage)
+            Label {
+                Text(Self.title).accessibilityIdentifier("viewer.playback.\(error.cause)")
+            } icon: {
+                Image(systemName: Self.systemImage)
+            }
         } description: {
             if let message = error.userMessage { Text(message) }
         } actions: {
