@@ -24,23 +24,18 @@ import VisionKit
 struct MobilePhotoViewer: View {
     @AppStorage(AppSettingsKey.mapAndPlacesEnabled) private var mapAndPlacesEnabled =
         AppSettingsDefault.mapAndPlacesEnabled
-    @State private var items: [PhotoItem]
-    /// Changes whenever `items` changes, so the pager compares one number instead of the whole collection.
-    @State private var itemsRevision = 0
-    let startIndex: Int
+    @State private var viewer: ViewerPages
+    private var items: [PhotoItem] { viewer.pages.items }
+    private var index: Int { viewer.index }
     let context: ViewerCollectionContext
     let libraryModel: MobileLibraryModel
     let viewerRouter: MobileViewerRouter
-    /// True for a library viewer: it follows a photo that the backup replaced, such as an edit in Apple Photos.
-    let followsLibraryReplacements: Bool
     let duplicateGroup: ExactDuplicatesModel.ViewerGroup?
-    @State private var pageIndex: ViewerPageIndex
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @State private var index: Int
     /// The chrome state a tap chooses.
     @State private var chromeVisible = true
     @State private var chromeActivity = MobileViewerChromeActivity()
@@ -89,7 +84,6 @@ struct MobilePhotoViewer: View {
     @State private var burstReread: Task<Void, Never>?
     /// The presented "Select Favorites" mode of the current series.
     @State private var seriesModel: MobileSeriesFavoritesModel?
-    @State private var returnTrail = ViewerReturnTrail()
     /// Bounded, shared image loader for the pages (thumbnail to screen-bounded preview, off-main and cached).
     /// the shared `PhotoViewerUIKitAdapter` store, wired to the feed's RAM tier via a closure so the
     /// adapter never depends on a concrete feed type.
@@ -104,22 +98,22 @@ struct MobilePhotoViewer: View {
         libraryModel: MobileLibraryModel,
         viewerRouter: MobileViewerRouter,
         showsInfoInitially: Bool = false,
-        followsLibraryReplacements: Bool = false,
+        followsLibraryReplacements: Bool = false, collection: ViewerCollection? = nil,
         duplicateGroup: ExactDuplicatesModel.ViewerGroup? = nil
     ) {
         _showInfo = State(initialValue: showsInfoInitially)
         _infoReshow = State(
             initialValue: MobileViewerInfoReshow(
                 isPhone: UIDevice.current.userInterfaceIdiom == .phone, showInfo: showsInfoInitially))
-        _items = State(initialValue: items)
-        self.startIndex = startIndex
         self.context = context
         self.libraryModel = libraryModel
         self.viewerRouter = viewerRouter
-        self.followsLibraryReplacements = followsLibraryReplacements
         self.duplicateGroup = duplicateGroup
-        _pageIndex = State(initialValue: ViewerPageIndex(orderedUIDs: items.map(\.uid)))
-        _index = State(initialValue: min(max(startIndex, 0), max(items.count - 1, 0)))
+        _viewer = State(
+            initialValue: ViewerPages(
+                items: items, index: min(max(startIndex, 0), max(items.count - 1, 0)),
+                library: { [weak libraryModel] in libraryModel?.timeline?.viewerLibraryChange },
+                follows: followsLibraryReplacements, collection: collection))
         _titleMetadataCoordinator = State(
             initialValue: ViewerTitleMetadataCoordinator(
                 metadataProvider: libraryModel.backend == nil ? nil : libraryModel.viewerMedia,
@@ -172,11 +166,12 @@ struct MobilePhotoViewer: View {
                 // `.id` was a hard cut instead). UIPageViewController participates in the size transition and keeps
                 // the current page centred through the whole rotation - the Photos-app behavior.
                 MobileViewerPager(
-                    count: items.count, revision: itemsRevision, id: { items[$0].uid }, position: pageIndex.index(of:),
-                    bottomInset: isDivided ? 0 : chromeLayoutProfile.stackedLowerPartHeight, index: $index
-                ) { i, isCurrent in
+                    pages: viewer.pages, revision: viewer.revision,
+                    bottomInset: isDivided ? 0 : chromeLayoutProfile.stackedLowerPartHeight,
+                    index: index, select: selectPage
+                ) { photo, isCurrent in
                     // The page of an edited photo shows its original while the person asks for it.
-                    let item = editedOriginal.displayed(items[i])
+                    let item = editedOriginal.displayed(photo)
                     MobileViewerPage(
                         item: item,
                         isCurrent: isCurrent,
@@ -291,7 +286,9 @@ struct MobilePhotoViewer: View {
             titleMetadataCoordinator.cancelAll()
             metadataRequestGeneration &+= 1
         }
-        .task(id: libraryModel.timeline?.viewerLibraryRevision) { await followLibrary() }
+        .onChange(of: libraryModel.timeline?.viewerLibraryRevision) {
+            if !viewer.follow(forget: imageStore.forget) { leave() }
+        }
         // A native inspector: a trailing column beside the media in regular iPad windows, the familiar sheet in
         // compact widths. The immersive viewer, its pager and its gestures stay mounted in both cases.
         .inspector(isPresented: $showInfo) {
@@ -518,7 +515,7 @@ struct MobilePhotoViewer: View {
     /// Close is the primary navigation control: it stays at the top of a vertical bar and never overflows. It is Back
     /// while the person looks at the similar photos of another photo.
     private var viewerCloseItem: some ToolbarContent {
-        let title = returnTrail.isEmpty ? String(localized: "viewer.close_a11y") : L10n.string("toolbar.back")
+        let title = viewer.showsSimilar ? L10n.string("toolbar.back") : String(localized: "viewer.close_a11y")
         return ToolbarItem(placement: .cancellationAction) {
             Button(action: leave) {
                 Label(title, systemImage: "chevron.left")
@@ -1089,45 +1086,22 @@ struct MobilePhotoViewer: View {
 
     @MainActor
     private func selectPage(_ uid: PhotoUID) {
-        guard let selected = pageIndex.index(of: uid) else { return }
+        guard let selected = viewer.pages.index(of: uid) else { return }
         guard selected != index else { return }
-        index = selected
+        viewer.select(selected, forget: imageStore.forget)
     }
 
     /// Shows `match` with all similar photos as pages, and keeps the way back to the shown photo. The Info covers the
     /// photo in a compact width, so it closes there.
     private func openSimilarPhoto(_ match: PhotoItem, in matches: [PhotoItem]) {
-        guard let opened = returnTrail.open(match, in: matches, leaving: items, pages: pageIndex, current: index)
-        else { return }
-        show(opened)
+        guard viewer.open(match, in: matches) else { return }
         if horizontalSizeClass == .compact { showInfo = false }
     }
 
-    /// Back to the photo that the person left for a similar one, or out of the viewer.
     private func leave() {
-        if let left = returnTrail.goBack() { show(left.pages) } else { dismiss() }
-    }
-
-    private func show(_ pages: ViewerReplacementFollow.Followed) {
-        // A returning UID, such as the tile of a second edit, must not show the image of its last showing.
-        imageStore.forget(pages.arrived)
-        items = pages.items
-        itemsRevision &+= 1
-        pageIndex = pages.pages
-        index = pages.current
-    }
-
-    /// Follows a library change; see `ViewerReturnTrail.follow`. Similar photos come from the library, so they follow it
-    /// also when the viewer opened with another collection.
-    private func followLibrary() async {
-        guard followsLibraryReplacements || returnTrail.showsSimilar, let timeline = libraryModel.timeline,
-            let followed = await ViewerReturnTrail.follow(
-                timeline.viewerLibraryChange,
-                viewer: { (items, pageIndex, index, returnTrail, itemsRevision) })
-        else { return }
-        returnTrail = followed.trail
-        guard let pages = followed.open?.pages else { return }
-        if pages.items.isEmpty { dismiss() } else { show(pages) }
+        Task {
+            if await !viewer.back(restore: { _ in imageStore.forgetAll() }) { dismiss() }
+        }
     }
 
     /// Hardware-keyboard parity with the macOS viewer: arrow keys page, Escape goes back or closes. The buttons render
@@ -1145,9 +1119,7 @@ struct MobilePhotoViewer: View {
     }
 
     private func stepPage(_ delta: Int) {
-        let next = index + delta
-        guard items.indices.contains(next) else { return }
-        index = next
+        viewer.select(index + delta, forget: imageStore.forget)
     }
 
     private var burstBelongsToCurrentPage: Bool {
@@ -1211,7 +1183,7 @@ struct MobilePhotoViewer: View {
         burstSelection.reset()
         burstSelection.seedKnownGroup(
             for: item,
-            knownItems: pageIndex.items(withUIDs: item.burstMemberUIDs, from: items)
+            knownItems: item.burstMemberUIDs.compactMap(viewer.pages.item(for:))
         )
         guard burstSelection.beginLoadingIfCandidate(item) else { return }
         guard let provider = libraryModel.backend else {
@@ -1238,18 +1210,17 @@ struct MobilePhotoViewer: View {
 /// Native horizontal photo pager: `UIPageViewController(.scroll)` hosting the SwiftUI pages. Chosen over
 /// SwiftUI's `TabView(.page)` because it participates in the device-rotation size transition - the current
 /// page stays centred and refits throughout the rotation animation instead of snapping afterwards. Selection
-/// syncs both ways via the `index` binding; `isCurrent` is re-injected into every live page on change, so
+/// syncs by photo UID; `isCurrent` is re-injected into every live page on change, so
 /// pages keep their bounded load/teardown behavior (current page only).
 private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
-    let count: Int
+    let pages: TimelineSnapshot
     /// Changes when the collection changes. A page keeps its controller while its photo stays in the collection.
     let revision: Int
-    let id: (Int) -> PhotoUID
-    let position: (PhotoUID) -> Int?
     /// The height of the filmstrip above the bottom bar. The card of a failed video stays clear of it.
     let bottomInset: CGFloat
-    @Binding var index: Int
-    @ViewBuilder let page: (Int, Bool) -> Page
+    let index: Int
+    let select: (PhotoUID) -> Void
+    @ViewBuilder let page: (PhotoItem, Bool) -> Page
 
     func makeUIViewController(context: Context) -> Pager {
         let pvc = Pager(
@@ -1269,11 +1240,10 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ pvc: Pager, context: Context) {
+        let collectionChanged = context.coordinator.parent.revision != revision
         context.coordinator.parent = self
         pvc.additionalSafeAreaInsets.bottom = bottomInset
-        // A page that left the collection shifts the later pages. Kept pages move to their new index with their state,
-        // such as zoom or playback; setting the visible page again makes the pager ask for fresh neighbours.
-        let collectionChanged = context.coordinator.remapPagesIfCollectionChanged()
+        // Setting the visible page again makes the pager ask for fresh neighbours.
         // An external index change jumps to that page; user swipes return through the delegate. The pager names the next
         // page when the finger lifts, before the delegate hears of it, so its page cannot tell the two apart.
         if collectionChanged || context.coordinator.shownIndex != index {
@@ -1297,12 +1267,10 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
         }
     }
 
-    /// Hosts one page and remembers which index it shows (the pager's data source is index-based).
+    /// A page keeps its photo identity through a change in the collection.
     final class HostedPage: UIHostingController<AnyView> {
-        var pageIndex: Int
         let pageID: PhotoUID
-        init(index: Int, id: PhotoUID, root: AnyView) {
-            self.pageIndex = index
+        init(id: PhotoUID, root: AnyView) {
             self.pageID = id
             super.init(rootView: root)
             view.backgroundColor = .clear  // never flash the hosting default background between pages
@@ -1313,18 +1281,16 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
 
     final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
         var parent: MobileViewerPager
-        /// Live pages by index, kept to a window around the requested page. Evicted pages are still retained
+        /// Live pages by photo, kept to a window around the requested page. Evicted pages are still retained
         /// by UIPageViewController while on screen; we only lose SwiftUI-state reuse, and the viewer store's
         /// cache makes a re-created page's image instant.
-        private var live: [Int: HostedPage] = [:]
-        private var revision: Int
+        private var live: [PhotoUID: HostedPage] = [:]
         /// The index that the viewer and the pager last agreed on.
         var shownIndex: Int
 
         init(parent: MobileViewerPager) {
             self.parent = parent
             shownIndex = parent.index
-            revision = parent.revision
         }
 
         func showSelectedPage(in pager: Pager) {
@@ -1338,40 +1304,32 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
             shownIndex = parent.index
         }
 
-        /// Moves each live page to the new index of its photo and drops the pages whose photo left; true when the
-        /// collection changed.
-        func remapPagesIfCollectionChanged() -> Bool {
-            guard parent.revision != revision else { return false }
-            revision = parent.revision
-            var remapped: [Int: HostedPage] = [:]
-            for page in live.values {
-                guard let i = parent.position(page.pageID) else { continue }
-                page.pageIndex = i
-                remapped[i] = page
-            }
-            live = remapped
-            return true
-        }
-
         func pageController(at i: Int) -> HostedPage {
-            if let vc = live[i] { return vc }
-            let vc = HostedPage(index: i, id: parent.id(i), root: AnyView(parent.page(i, i == parent.index)))
-            live[i] = vc
-            live = live.filter { abs($0.key - i) <= 2 }
+            let item = parent.pages.items[i]
+            live = live.filter { uid, _ in
+                guard let position = parent.pages.index(of: uid) else { return false }
+                return abs(position - i) <= 2
+            }
+            if let vc = live[item.uid] { return vc }
+            let vc = HostedPage(id: item.uid, root: AnyView(parent.page(item, i == parent.index)))
+            live[item.uid] = vc
             return vc
         }
 
         /// Re-inject `isCurrent` into every live page after a selection change, preserving the pages'
         /// current-only load/teardown gating.
         func refreshLivePages() {
-            for (i, vc) in live { vc.rootView = AnyView(parent.page(i, i == parent.index)) }
+            for (uid, vc) in live {
+                guard let item = parent.pages.item(for: uid) else { continue }
+                vc.rootView = AnyView(parent.page(item, uid == parent.pages.items[parent.index].uid))
+            }
         }
 
         func pageViewController(
             _ pageViewController: UIPageViewController,
             viewControllerBefore viewController: UIViewController
         ) -> UIViewController? {
-            guard let i = (viewController as? HostedPage)?.pageIndex, i > 0 else { return nil }
+            guard let i = position(of: viewController), i > 0 else { return nil }
             return pageController(at: i - 1)
         }
 
@@ -1379,7 +1337,7 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
             _ pageViewController: UIPageViewController,
             viewControllerAfter viewController: UIViewController
         ) -> UIViewController? {
-            guard let i = (viewController as? HostedPage)?.pageIndex, i < parent.count - 1 else { return nil }
+            guard let i = position(of: viewController), i < parent.pages.count - 1 else { return nil }
             return pageController(at: i + 1)
         }
 
@@ -1387,11 +1345,16 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
             _ pageViewController: UIPageViewController, didFinishAnimating finished: Bool,
             previousViewControllers: [UIViewController], transitionCompleted completed: Bool
         ) {
-            guard completed, let i = (pageViewController.viewControllers?.first as? HostedPage)?.pageIndex else {
-                return
-            }
+            guard completed, let page = pageViewController.viewControllers?.first as? HostedPage,
+                let i = position(of: page)
+            else { return }
             shownIndex = i
-            parent.index = i  // The binding update refreshes live pages and their current state.
+            parent.select(page.pageID)
+        }
+
+        private func position(of controller: UIViewController) -> Int? {
+            guard let page = controller as? HostedPage else { return nil }
+            return parent.pages.index(of: page.pageID)
         }
     }
 }

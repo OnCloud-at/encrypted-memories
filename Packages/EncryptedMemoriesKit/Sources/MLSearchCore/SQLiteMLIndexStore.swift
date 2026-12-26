@@ -452,13 +452,14 @@ public final class SQLiteMLIndexStore: MLIndexStore, @unchecked Sendable {
     /// make later pages skip rows. Only one page's widened vectors and invalid-row set exist at a time.
     public func forEachVectorBlock(
         for descriptor: MLModelDescriptor,
-        maximumRows: Int,
+        maximumRows: Int, shouldContinue: () -> Bool,
         _ body: (MLVectorBlock) throws -> Void
     ) throws {
         guard maximumRows > 0 else { return }
         var lastUID: PhotoUID?
         while true {
             if Task.isCancelled { return }
+            guard shouldContinue() else { throw CancellationError() }
             let page: (block: MLVectorBlock, rowCount: Int, lastUID: PhotoUID?) = try lock.withLock {
                 var stmt: OpaquePointer?
                 let sql: String

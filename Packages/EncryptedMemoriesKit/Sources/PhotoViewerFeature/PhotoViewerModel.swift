@@ -18,8 +18,9 @@ import VisionKit
 @MainActor
 @Observable
 public final class PhotoViewerModel {
-    public private(set) var items: [PhotoItem]
-    public private(set) var index: Int
+    private let viewer: ViewerPages
+    public var items: [PhotoItem] { viewer.pages.items }
+    public var index: Int { viewer.index }
 
     /// Best image available so far for the current item.
     public private(set) var image: NSImage?
@@ -84,7 +85,6 @@ public final class PhotoViewerModel {
     private let feed: ThumbnailFeed
     public let allowsVisibleDuplicateThumbnails: Bool
     private let visibleThumbnail: VisibleThumbnailSession?
-    private var pageIndex: ViewerPageIndex
     private let media: FullMediaProvider
     private let originalByteStreamer: (any OriginalByteStreamProvider)?
     private let streamer: VideoStreamProvider?
@@ -119,8 +119,6 @@ public final class PhotoViewerModel {
     private var requestedSharpPixelSize = 0
     private var originalLoadGeneration: UInt64 = 0
     private var burstSelection = BurstSelectionModel()
-    private var returnTrail = ViewerReturnTrail()
-    private var pagesRevision = 0
     private let editedOriginalProvider: (any EditedPhotoOriginalProviding)?
     /// The waits before the silent retries of a video failure; the failure shows only after the last retry fails too.
     private let silentRetryDelays: (VideoPlaybackError) -> [Duration]
@@ -153,6 +151,8 @@ public final class PhotoViewerModel {
         placeNameResolver: (any PlaceNameResolving)? = nil,
         hasKnownLocation: @escaping @MainActor (PhotoUID) -> Bool = { _ in false },
         burstProvider: BurstGroupProvider? = nil,
+        library: @escaping @MainActor () -> ViewerLibraryChange? = { nil },
+        follows: Bool = false, collection: ViewerCollection? = nil,
         previewCache: ThumbnailCache? = nil, originalsCache: ThumbnailCache? = nil,
         cacheOriginals: Bool = false,
         allowsVisibleDuplicateThumbnails: Bool = false,
@@ -169,11 +169,11 @@ public final class PhotoViewerModel {
         self.silentRetryDelays = silentRetryDelays
         self.silentRetryWait = silentRetryWait
         self.navigationPause = navigationPause
-        self.items = items
-        self.index = index
-        self.pageIndex = ViewerPageIndex(orderedUIDs: items.map(\.uid))
+        let initialViewer = ViewerPages(items: items, index: index, library: library, follows: follows, collection: collection)
+        viewer = initialViewer
         self.burstSelection = BurstSelectionModel(
-            isLoading: items.indices.contains(index) && items[index].isBurstCandidate)
+            isLoading: initialViewer.pages.items.indices.contains(initialViewer.index)
+                && initialViewer.pages.items[initialViewer.index].isBurstCandidate)
         self.feed = feed
         self.allowsVisibleDuplicateThumbnails = allowsVisibleDuplicateThumbnails
         self.visibleThumbnail = allowsVisibleDuplicateThumbnails ? VisibleThumbnailSession(feed: feed.feedCore) : nil
@@ -430,13 +430,13 @@ public final class PhotoViewerModel {
 
     public func next() {
         guard canGoNext else { return }
-        index += 1
+        viewer.select(index + 1)
         loadCurrent()
     }
 
     public func previous() {
         guard canGoPrevious else { return }
-        index -= 1
+        viewer.select(index - 1)
         loadCurrent()
     }
 
@@ -444,18 +444,14 @@ public final class PhotoViewerModel {
     /// selection stable without duplicating route-order lookup or falling back to a raw array offset.
     @discardableResult
     public func selectPage(uid: PhotoUID) -> Bool {
-        guard let resolved = pageIndex.index(of: uid) else { return false }
+        guard let resolved = viewer.pages.index(of: uid) else { return false }
         guard resolved != index else { return true }
-        index = resolved
+        viewer.select(resolved)
         loadCurrent()
         return true
     }
 
-    /// True while Back returns to a photo that the person left for a similar one.
-    public var canGoBack: Bool { !returnTrail.isEmpty }
-    /// True while the pages are similar photos.
-    public var showsSimilarPhotos: Bool { returnTrail.showsSimilar }
-    /// False while the series no longer holds the shown frame, so nothing acts on it.
+    public var canGoBack: Bool { viewer.showsSimilar }
     /// Only a confirmed series can make another frame an action target.
     public var canActOnCurrent: Bool {
         current.uid == baseCurrent.uid || (!isLoadingBurst && !burstSelection.loadFailed)
@@ -470,42 +466,17 @@ public final class PhotoViewerModel {
 
     /// Shows `match` with all similar photos as pages, and keeps the way back to the shown photo.
     public func openSimilarPhoto(_ match: PhotoItem, in matches: [PhotoItem]) {
-        guard
-            let opened = returnTrail.open(
-                match, in: matches, leaving: items, pages: pageIndex, current: index, series: burstSelection)
-        else { return }
-        show(opened)
-        loadCurrent()
+        if viewer.open(match, in: matches, frame: current.uid) { loadCurrent() }
     }
 
-    /// Returns to the photo that the person left for a similar one. False when there is none.
-    public func goBack() -> Bool {
-        guard let left = returnTrail.goBack() else { return false }
-        show(left.pages)
-        loadCurrent(series: left.series)
-        return true
+    public func goBack() async -> Bool {
+        await viewer.back(provider: burstProvider) { loadCurrent(series: $0) }
     }
 
-    private func show(_ pages: ViewerReplacementFollow.Followed) {
-        pagesRevision &+= 1
-        items = pages.items
-        pageIndex = pages.pages
-        index = pages.current
-    }
-
-    /// Follows a library change; see `ViewerReturnTrail.follow`. The open page reloads only when it shows another photo.
-    /// False when no photo is left to show.
-    public func followLibrary(_ change: ViewerLibraryChange) async -> Bool {
-        guard
-            let followed = await ViewerReturnTrail.follow(
-                change, viewer: { (items, pageIndex, index, returnTrail, pagesRevision) })
-        else { return true }
-        returnTrail = followed.trail
-        guard let open = followed.open else { return true }
-        guard !open.pages.items.isEmpty else { return false }
+    public func followLibrary() async -> Bool {
         let shown = baseCurrent.uid
-        show(open.pages)
-        if baseCurrent.uid != shown { loadCurrent(series: open.series) }
+        guard viewer.follow() else { return await goBack() }
+        if baseCurrent.uid != shown { loadCurrent() }
         return true
     }
 
@@ -665,7 +636,7 @@ public final class PhotoViewerModel {
         if !burstSelection.hasFilmstrip {
             burstSelection.seedKnownGroup(
                 for: item,
-                knownItems: pageIndex.items(withUIDs: item.burstMemberUIDs, from: items)
+                knownItems: item.burstMemberUIDs.compactMap(viewer.pages.item(for:))
             )
         }
         // A reload of the same page keeps its original on screen.

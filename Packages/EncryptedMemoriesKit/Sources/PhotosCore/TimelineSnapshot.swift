@@ -52,12 +52,12 @@ public struct TimelineSnapshot: Sendable {
     /// position of its local tile after upload, which can differ from `TimelineOrder` within one second, so
     /// this initializer never re-sorts. Duplicate uids keep their first occurrence.
     public init(trustingOrderOf items: [PhotoItem]) {
-        var unique: [PhotoItem] = []
-        unique.reserveCapacity(items.count)
+        var unique = items
         var map = [PhotoUID: Int](minimumCapacity: items.count)
-        for item in items where map[item.uid] == nil {
-            map[item.uid] = unique.count
-            unique.append(item)
+        unique.removeAll { item in
+            if map[item.uid] != nil { return true }
+            map[item.uid] = map.count
+            return false
         }
         self.init(items: unique, indexByUID: map)
     }
@@ -151,10 +151,11 @@ extension TimelineSnapshot: Equatable {
     }
 }
 
-/// What an open viewer follows: earlier photo -> the photo that shows in its place in `timeline`, and the complete
-/// library. `library` is nil while it is unknown, because a photo that it misses then did not leave it.
+public typealias ViewerCollection = @MainActor () -> (items: [PhotoItem], revision: UInt64)
+
+/// The current library grid. Only an authoritative inventory can prove removal.
 public typealias ViewerLibraryChange = (
-    replacements: [PhotoUID: PhotoUID], timeline: TimelineSnapshot, library: TimelineSnapshot?
+    replacements: [PhotoUID: PhotoUID], timeline: TimelineSnapshot, authoritative: Bool, revision: [UInt64]
 )
 
 /// Finds the photos of a library that look like a photo.

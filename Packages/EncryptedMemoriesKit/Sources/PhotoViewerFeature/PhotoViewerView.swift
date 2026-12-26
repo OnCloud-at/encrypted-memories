@@ -291,7 +291,7 @@ public struct PhotoViewerView: View {
     }
 
     private func leave() {
-        if !model.goBack() { onClose() }
+        Task { if await !model.goBack() { onClose() } }
     }
 
     private var infoPresented: Binding<Bool> {

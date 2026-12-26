@@ -1,5 +1,6 @@
 import Foundation
 import PhotosCore
+import SQLite3
 import Testing
 
 @testable import MLSearchCore
@@ -231,9 +232,10 @@ import Testing
         }
         func forEachVectorBlock(
             for descriptor: MLModelDescriptor,
-            maximumRows: Int,
+            maximumRows: Int, shouldContinue: () -> Bool,
             _ body: (MLVectorBlock) throws -> Void
         ) throws {
+            guard shouldContinue() else { throw CancellationError() }
             let shouldHeal = lock.withLock {
                 loads += 1
                 if didHeal { return false }
@@ -309,6 +311,28 @@ import Testing
                 to: uid("open"), descriptor: descriptor, limit: 50, isEligible: { _ in true },
                 shouldContinue: { false })
         }
+    }
+
+    @Test func aPausedScanLeavesTheNextCorruptPageUntouched() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = try #require(SQLiteMLIndexStore(url: url, cipher: TestMLVectorCipher()))
+        defer { store.close() }
+        store.upsert(["a", "b"].map { MLEmbeddingRecord(uid: uid($0), descriptor: descriptor, vector: [1, 0, 0]) })
+        var db: OpaquePointer?
+        try #require(sqlite3_open(url.path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let sql = "UPDATE ml_embeddings SET vector=X'00' WHERE node_id='b'"
+        try #require(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        let probe = PreemptionProbe()
+        let engine = MLSemanticSearchEngine(
+            store: store, encoder: Encoder(vector: []), scorer: probe, queryBlockRowLimit: 1)
+        await #expect(throws: CancellationError.self) {
+            try await engine.similarPhotoUIDs(
+                to: uid("a"), descriptor: descriptor, limit: 1, isEligible: { _ in true },
+                shouldContinue: { probe.scoredBlocks == 0 })
+        }
+        #expect(store.count(for: descriptor) == 2)
     }
 
     @Test func calibratedPolicyChoosesRelevantCountInsteadOfFillingCandidateLimit() async throws {

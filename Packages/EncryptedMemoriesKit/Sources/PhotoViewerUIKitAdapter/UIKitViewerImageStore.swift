@@ -114,11 +114,18 @@
             }
         }
 
-        /// Counts `forget` calls per photo, so a load can tell that its bytes may belong to an earlier content.
+        /// A tile can return with new content while another collection is open.
+        public func forgetAll() {
+            cache.invalidateAll()
+            forgottenGenerations.removeAll()
+            epoch &+= 1
+        }
+
+        private var epoch: UInt64 = 0
         private var forgottenGenerations: [PhotoUID: UInt64] = [:]
 
-        private func generation(of uid: PhotoUID) -> UInt64 {
-            forgottenGenerations[uid] ?? 0
+        private func generation(of uid: PhotoUID) -> (UInt64, UInt64) {
+            (epoch, forgottenGenerations[uid] ?? 0)
         }
 
         /// Loads a bounded display image from cache, preview bytes, or original bytes.
@@ -307,7 +314,7 @@
         /// bytes may belong to earlier content, so nothing is cached and the caller shows nothing.
         private func keep(
             _ image: UIImage, source: String, maxPixelSize: Int, key: NSString, uid: PhotoUID,
-            startGeneration: UInt64
+            startGeneration: (UInt64, UInt64)
         ) -> DisplayImage? {
             let px = Self.pixelSize(of: image)
             let cost = Int(px.width * px.height) * 4

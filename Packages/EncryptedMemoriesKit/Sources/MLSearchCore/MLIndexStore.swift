@@ -36,7 +36,7 @@ public protocol MLIndexStore: Sendable {
     /// A storage failure throws even if earlier blocks were delivered. Callers must discard partial results.
     func forEachVectorBlock(
         for descriptor: MLModelDescriptor,
-        maximumRows: Int,
+        maximumRows: Int, shouldContinue: () -> Bool,
         _ body: (MLVectorBlock) throws -> Void
     ) throws
 
@@ -64,6 +64,12 @@ public protocol MLIndexStore: Sendable {
 }
 
 extension MLIndexStore {
+    public func forEachVectorBlock(
+        for descriptor: MLModelDescriptor, maximumRows: Int, _ body: (MLVectorBlock) throws -> Void
+    ) throws {
+        try forEachVectorBlock(for: descriptor, maximumRows: maximumRows, shouldContinue: { true }, body)
+    }
+
     public func coverage(for descriptor: MLModelDescriptor, allAssets: [PhotoUID]) throws -> MLIndexCoverage {
         let uniqueAssets = Array(Set(allAssets))
         let indexed = try indexedUIDs(for: descriptor, from: uniqueAssets)

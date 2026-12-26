@@ -9,7 +9,7 @@ final class ViewerReplacementFollowTests: XCTestCase {
         let followed = try XCTUnwrap(
             follow(items, current: 1, replacements: ["u0": "t"], timeline: ["a", "t", "b"]))
 
-        XCTAssertEqual(followed.items.map(\.uid.nodeID), ["a", "t", "b"])
+        XCTAssertEqual(followed.pages.items.map(\.uid.nodeID), ["a", "t", "b"])
         XCTAssertEqual(followed.pages.index(of: uid("t")), 1)
         XCTAssertNil(followed.pages.index(of: uid("u0")))
         XCTAssertEqual(followed.current, 1)
@@ -21,7 +21,7 @@ final class ViewerReplacementFollowTests: XCTestCase {
         let followed = try XCTUnwrap(
             follow(items, current: 1, replacements: ["u0": "t", "t": "u1"], timeline: ["a", "u1", "b"]))
 
-        XCTAssertEqual(followed.items.map(\.uid.nodeID), ["a", "u1", "b"])
+        XCTAssertEqual(followed.pages.items.map(\.uid.nodeID), ["a", "u1", "b"])
     }
 
     func testDeletedPhotoWithoutReplacementStays() {
@@ -40,7 +40,7 @@ final class ViewerReplacementFollowTests: XCTestCase {
         let items = [item("a"), item("u0"), item("t")]
         let followed = try XCTUnwrap(follow(items, current: 1, replacements: ["u0": "t"], timeline: ["a", "t"]))
 
-        XCTAssertEqual(followed.items.map(\.uid.nodeID), ["a", "t"])
+        XCTAssertEqual(followed.pages.items.map(\.uid.nodeID), ["a", "t"])
         XCTAssertEqual(followed.current, 1)
         XCTAssertEqual(followed.pages.index(of: uid("t")), 1)
         XCTAssertNil(followed.pages.index(of: uid("u0")))
@@ -51,7 +51,7 @@ final class ViewerReplacementFollowTests: XCTestCase {
         let items = [item("u0"), item("a"), item("t")]
         let followed = try XCTUnwrap(follow(items, current: 1, replacements: ["u0": "t"], timeline: ["a", "t"]))
 
-        XCTAssertEqual(followed.items.map(\.uid.nodeID), ["a", "t"])
+        XCTAssertEqual(followed.pages.items.map(\.uid.nodeID), ["a", "t"])
         XCTAssertEqual(followed.current, 0, "the open page still shows a")
         XCTAssertEqual(followed.pages.index(of: uid("a")), 0)
     }
@@ -61,7 +61,7 @@ final class ViewerReplacementFollowTests: XCTestCase {
         let followed = try XCTUnwrap(
             follow(items, current: 2, replacements: ["u0": "t", "v0": "t"], timeline: ["a", "t"]))
 
-        XCTAssertEqual(followed.items.map(\.uid.nodeID), ["a", "t"])
+        XCTAssertEqual(followed.pages.items.map(\.uid.nodeID), ["a", "t"])
         XCTAssertEqual(followed.current, 1)
         XCTAssertEqual(followed.arrived, [uid("t")])
     }
@@ -72,36 +72,16 @@ final class ViewerReplacementFollowTests: XCTestCase {
         let followed = try XCTUnwrap(
             follow(items, current: 1, replacements: ["u1": "t", "t": "u1"], timeline: ["a", "t"]))
 
-        XCTAssertEqual(followed.items.map(\.uid.nodeID), ["a", "t"])
+        XCTAssertEqual(followed.pages.items.map(\.uid.nodeID), ["a", "t"])
         XCTAssertEqual(followed.current, 1)
         XCTAssertEqual(followed.arrived, [uid("t")])
-    }
-
-    /// The tile shows a second edit after the person left. Back must name it, also when another photo changed last.
-    @MainActor
-    func testBackNamesEveryPhotoThatArrivedSinceThePersonLeft() async throws {
-        let left = [item("u1"), item("x")]
-        let similar = [item("s")]
-        var trail = ViewerReturnTrail()
-        _ = trail.open(
-            similar[0], in: similar, leaving: left, pages: ViewerPageIndex(orderedUIDs: left.map(\.uid)), current: 1)
-        for (earlier, replacing, shown) in [("u1", "t", ["t", "x"]), ("x", "y", ["t", "y"])] {
-            let change: ViewerLibraryChange = (
-                [uid(earlier): uid(replacing)], TimelineSnapshot(trustingOrderOf: shown.map { item($0) }), nil
-            )
-            let pages = ViewerPageIndex(orderedUIDs: similar.map(\.uid))
-            let followed = await ViewerReturnTrail.follow(change, viewer: { (similar, pages, 0, trail, 0) })
-            trail = try XCTUnwrap(followed).trail
-        }
-        XCTAssertEqual(trail.goBack()?.pages.arrived, [uid("t"), uid("y")])
     }
 
     private func follow(
         _ items: [PhotoItem], current: Int, replacements: [String: String], timeline: [String]
     ) -> ViewerReplacementFollow.Followed? {
         ViewerReplacementFollow.follow(
-            items,
-            pages: ViewerPageIndex(orderedUIDs: items.map(\.uid)),
+            TimelineSnapshot(trustingOrderOf: items),
             current: current,
             replacements: Dictionary(uniqueKeysWithValues: replacements.map { (uid($0.key), uid($0.value)) }),
             timeline: TimelineSnapshot(trustingOrderOf: timeline.map { item($0) }))

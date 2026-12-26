@@ -23,14 +23,20 @@ public struct ViewerSimilarPhotosSection: View {
         /// The matches of `uid` that `library` still holds; a photo that left it, also on another device, is gone. Another
         /// session, or none, never shows the answer of an earlier one.
         func shown(for uid: PhotoUID, session: UInt64?, in library: TimelineSnapshot) -> [PhotoItem] {
-            self.uid == uid && self.session == session ? matches.filter { library.index(of: $0.uid) != nil } : []
+            self.uid == uid && self.session == session ? matches.compactMap { library.item(for: $0.uid) } : []
         }
     }
 
-    private struct Query: Equatable {
+    struct Query: Equatable {
         let uid: PhotoUID
         let session: UInt64?
         let isIndexComplete: Bool
+
+        init(_ uid: PhotoUID, session: UInt64?, complete: Bool, library: TimelineSnapshot) {
+            self.uid = uid
+            self.session = library.isEmpty ? nil : session
+            isIndexComplete = complete
+        }
     }
 
     @State private var answer: Answer?
@@ -48,7 +54,7 @@ public struct ViewerSimilarPhotosSection: View {
     }
 
     public var body: some View {
-        let query = Query(uid: uid, session: search.visualSession, isIndexComplete: search.isVisualIndexComplete)
+        let query = Query(uid, session: search.visualSession, complete: search.isVisualIndexComplete, library: library)
         let matches = answer?.shown(for: uid, session: query.session, in: library) ?? []
         VStack(alignment: .leading, spacing: 10) {
             if !matches.isEmpty {

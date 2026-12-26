@@ -780,10 +780,11 @@ public final class TimelineViewModel {
 
     public var viewerLibraryChange: ViewerLibraryChange {
         (
-            pendingPresentation.replacements, pendingPresentation.snapshot,
-            wholeLibraryInventoryAuthority == .authoritative ? wholeLibraryGridTimeline : nil
+            pendingPresentation.replacements, wholeLibraryGridTimeline,
+            wholeLibraryInventoryAuthority == .authoritative, viewerLibraryRevision
         )
     }
+
     /// Changes with everything in `viewerLibraryChange`.
     public var viewerLibraryRevision: [UInt64] {
         [pendingPresentation.revision, wholeLibraryContentRevision, wholeLibraryInventoryAuthorityRevision]

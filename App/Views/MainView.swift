@@ -44,8 +44,6 @@ struct MainView: View {
     @State private var viewerModel: PhotoViewerModel?
     /// A revert to original failed after the viewer closed. This window shows the failure once.
     @State private var revertFailedAfterViewerClosed = false
-    /// Set when the viewer opens: only a viewer of the whole library without search or filter follows replacements.
-    @State private var viewerFollowsReplacements = false
     /// The viewer opened from somewhere other than a grid tile, for example an On This Day card: it opens and
     /// closes without a zoom from or into a grid cell.
     @State private var viewerHasNoGridSource = false
@@ -729,8 +727,8 @@ struct MainView: View {
                 dragOutProvider: backend,
                 onDragOutFailed: { dragOutFailureMessage = $0.localizedMessage },
                 onSelectionChange: { selectedUIDs = $0 }
-            ) { item, items in
-                openPhoto(item, items, proxy: mapClusterGridProxy)
+            ) { item, items, collection in
+                openPhoto(item, items, proxy: mapClusterGridProxy, collection: collection)
             }
             .ignoresSafeArea(.container, edges: .vertical)
             .environment(\.gridTopBarInset, topBarInset)
@@ -805,8 +803,10 @@ struct MainView: View {
                     onDragOutFailed: { dragOutFailureMessage = $0.localizedMessage },
                     emptyLibraryBackupAction: emptyLibraryBackupAction,
                     onSelectionChange: { selectedUIDs = $0 },
-                    onOpen: { item, items in
-                        openPhoto(item, items, proxy: nil, followsReplacements: showsUnfilteredLibrary)
+                    onOpen: { item, items, collection in
+                        openPhoto(
+                            item, items, followsReplacements: showsUnfilteredLibrary,
+                            collection: showsUnfilteredLibrary ? nil : collection)
                     }
                 )
                 .environment(
@@ -1162,16 +1162,15 @@ struct MainView: View {
 
     private func openPhoto(
         _ item: PhotoItem, _ items: [PhotoItem], proxy: GridProxy<PhotoUID>? = nil, followsReplacements: Bool = false,
-        zoomsFromGrid: Bool = true
+        zoomsFromGrid: Bool = true, collection: ViewerCollection? = nil
     ) {
-        viewerFollowsReplacements = followsReplacements
         viewerHasNoGridSource = !zoomsFromGrid
         // Need the cell's on-screen frame and a thumbnail to fly; otherwise just open directly.
         let sourceProxy = proxy ?? activeGridProxy
         guard zoomsFromGrid, let cell = sourceProxy.windowFrameForItem?(item.uid),
             let img = feed.memoryImage(for: item.uid)
         else {
-            viewerModel = makeViewer(item, items)
+            viewerModel = makeViewer(item, items, follows: followsReplacements, collection: collection)
             return
         }
         zoom = ZoomTransition(item: item, image: img, cellFrame: cell, progress: 0, interactive: false)
@@ -1179,7 +1178,7 @@ struct MainView: View {
             withAnimation(.spring(response: zoomOpenSpring.response, dampingFraction: zoomOpenSpring.damping)) {
                 zoom?.progress = 1
             } completion: {
-                viewerModel = makeViewer(item, items)
+                viewerModel = makeViewer(item, items, follows: followsReplacements, collection: collection)
                 zoom = nil
             }
         }
@@ -1258,7 +1257,8 @@ struct MainView: View {
     }
 
     private func makeViewer(
-        _ item: PhotoItem, _ items: [PhotoItem], allowsVisibleDuplicateThumbnails: Bool = false
+        _ item: PhotoItem, _ items: [PhotoItem], allowsVisibleDuplicateThumbnails: Bool = false,
+        follows: Bool = false, collection: ViewerCollection? = nil
     ) -> PhotoViewerModel {
         let index = items.firstIndex(of: item) ?? 0
         let offline = OfflineLibraryManager.shared
@@ -1271,6 +1271,7 @@ struct MainView: View {
             placeNameResolver: NativePlaceNameResolver.shared,
             hasKnownLocation: offline.locationIndex.hasKnownLocation,
             burstProvider: backend,
+            library: { [timelineModel] in timelineModel.viewerLibraryChange }, follows: follows, collection: collection,
             previewCache: offline.previewCache,
             originalsCache: offline.originalsCache,
             cacheOriginals: offline.offlineEnabled,
@@ -1931,7 +1932,6 @@ struct MainView: View {
         else { return }
         let viewer = makeViewer(
             opened.items[opened.index], opened.items, allowsVisibleDuplicateThumbnails: opened.group != nil)
-        viewerFollowsReplacements = false
         viewerHasNoGridSource = false
         zoom = nil
         viewerModel = viewer
@@ -2348,9 +2348,9 @@ struct MainView: View {
     private func viewerFollowLifecycle<Content: View>(_ view: Content) -> some View {
         view.task(id: timelineModel.viewerLibraryRevision + [isTrashMutating ? 1 : 0]) {
             guard let viewer = viewerModel, !isTrashMutating,
-                viewer.showsSimilarPhotos || (viewerFollowsReplacements && selection == .all)
+                viewer.canGoBack || selection == .all
             else { return }
-            let hasPhoto = await viewer.followLibrary(timelineModel.viewerLibraryChange)
+            let hasPhoto = await viewer.followLibrary()
             if !hasPhoto, viewer === viewerModel { closePhoto() }
         }
         // Every path that closes or replaces the viewer of a group ends its group.
@@ -2569,7 +2569,7 @@ struct MainView: View {
         ToolbarItem(placement: .navigation) {
             Button {
                 if let viewerModel {
-                    if !viewerModel.goBack() { closePhoto() }
+                    Task { if await !viewerModel.goBack(), self.viewerModel === viewerModel { closePhoto() } }
                 } else {
                     closeMapCluster()
                 }

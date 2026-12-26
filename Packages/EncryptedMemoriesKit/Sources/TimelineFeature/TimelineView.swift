@@ -12,7 +12,7 @@ public struct TimelineView: View {
     private let feed: ThumbnailFeed
     @Binding private var level: Int
     private let emptyLibraryBackupAction: LibraryEmptyBackupAction?
-    private let onOpen: (PhotoItem, [PhotoItem]) -> Void
+    private let onOpen: (PhotoItem, [PhotoItem], @escaping ViewerCollection) -> Void
     private let proxy: GridProxy<PhotoUID>?
     private let routeScrollGeneration: Int
     private let routeInitialScrollAnchor: GridScrollAnchor<PhotoUID>?
@@ -77,7 +77,7 @@ public struct TimelineView: View {
         onDragOutFailed: ((DragOutFailureKind) -> Void)? = nil,
         emptyLibraryBackupAction: LibraryEmptyBackupAction? = nil,
         onSelectionChange: @escaping (Set<PhotoUID>) -> Void = { _ in },
-        onOpen: @escaping (PhotoItem, [PhotoItem]) -> Void = { _, _ in }
+        onOpen: @escaping (PhotoItem, [PhotoItem], @escaping ViewerCollection) -> Void = { _, _, _ in }
     ) {
         _model = State(initialValue: model)
         self.feed = feed
@@ -152,7 +152,9 @@ public struct TimelineView: View {
                             gridProfile: gridProfile,
                             gridFillOrder: gridFillOrder,
                             initialViewportPlacement: initialViewportPlacement,
-                            onOpen: onOpen,
+                            onOpen: { item, items in
+                                onOpen(item, items) { (displayedItems, UInt64(truncatingIfNeeded: gridDataRevision)) }
+                            },
                             proxy: proxy,
                             selectionMode: selectionMode,
                             allowsPhotoActions: !model.isProvisionalPresentation,

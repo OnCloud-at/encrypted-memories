@@ -100,7 +100,7 @@ public final class InMemoryMLIndexStore: MLIndexStore, @unchecked Sendable {
 
     public func forEachVectorBlock(
         for descriptor: MLModelDescriptor,
-        maximumRows: Int,
+        maximumRows: Int, shouldContinue: () -> Bool,
         _ body: (MLVectorBlock) throws -> Void
     ) throws {
         guard maximumRows > 0 else { return }
@@ -118,6 +118,7 @@ public final class InMemoryMLIndexStore: MLIndexStore, @unchecked Sendable {
                 block = MLVectorBlock(descriptor: descriptor)
                 block.reserveCapacity(maximumRows)
             }
+            if block.isEmpty, !shouldContinue() { throw CancellationError() }
             _ = block.append(uid: record.uid, vector: record.vector)
         }
         if !block.isEmpty { try body(block) }

@@ -173,8 +173,9 @@ public actor MLSemanticSearchEngine {
             let query = MLVectorNormalization.normalized(stored)
         else { return [] }
         var matches: [MLSearchResult] = []
-        try store.forEachVectorBlock(for: descriptor, maximumRows: queryBlockRowLimit) { block in
-            guard shouldContinue() else { throw CancellationError() }
+        try store.forEachVectorBlock(
+            for: descriptor, maximumRows: queryBlockRowLimit, shouldContinue: shouldContinue
+        ) { block in
             let blockMatches = scorer.rank(block: block, query: query, limit: limit) { candidate, score in
                 score >= Self.similarPhotosFloor && candidate != uid && isEligible(candidate)
             }

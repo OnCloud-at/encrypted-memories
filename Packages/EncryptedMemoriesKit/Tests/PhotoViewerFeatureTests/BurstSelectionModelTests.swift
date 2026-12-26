@@ -18,10 +18,10 @@ final class BurstSelectionModelTests: XCTestCase {
         ]
 
         let route = otherVolumeItems + activeVolumeItems
-        let pageIndex = ViewerPageIndex(orderedUIDs: route.map(\.uid))
+        let pageIndex = TimelineSnapshot(trustingOrderOf: route)
         selection.seedKnownGroup(
             for: activeVolumeItems[1],
-            knownItems: pageIndex.items(withUIDs: activeVolumeItems[1].burstMemberUIDs, from: route)
+            knownItems: activeVolumeItems[1].burstMemberUIDs.compactMap(pageIndex.item(for:))
         )
 
         XCTAssertEqual(selection.items.map(\.uid.volumeID), ["active", "active", "active"])
@@ -256,11 +256,15 @@ final class BurstSelectionModelTests: XCTestCase {
 
         selection.applyLoadedGroup([frames[0], frames[2]], containing: frames[0])
         XCTAssertEqual(selection.current(fallback: frames[0]), frames[1])
-        XCTAssertEqual(selection.missingFrame, frames[1].uid)
+        XCTAssertTrue(selection.loadFailed)
+
+        selection.applyLoadedGroup([], containing: frames[0])
+        XCTAssertTrue(selection.loadFailed)
+        XCTAssertEqual(selection.current(fallback: frames[0]), frames[1])
 
         selection.applyLoadedGroup(frames, containing: frames[0])
         XCTAssertEqual(selection.current(fallback: frames[0]), frames[1])
-        XCTAssertNil(selection.missingFrame)
+        XCTAssertFalse(selection.loadFailed)
     }
 
     func testPartialSeedWithoutAGroupReadIsNeverAPartialExport() {
@@ -331,14 +335,16 @@ final class BurstSelectionModelTests: XCTestCase {
             captureTime: Date(timeIntervalSince1970: 0),
             mediaType: "image/jpeg",
             tags: [.bursts])
-        var selection = BurstSelectionModel()
-        XCTAssertTrue(selection.beginLoadingIfCandidate(tagged))
-        selection.applyLoadedGroup([tagged], containing: tagged)
+        for answer in [[], [tagged]] {
+            var selection = BurstSelectionModel()
+            XCTAssertTrue(selection.beginLoadingIfCandidate(tagged))
+            selection.applyLoadedGroup(answer, containing: tagged)
 
-        XCTAssertFalse(selection.loadFailed)
-        XCTAssertEqual(
-            selection.viewerExportDecision(current: tagged, page: tagged, belongsToPage: true),
-            .success(items: [tagged], expandedSingleSeries: false))
+            XCTAssertFalse(selection.loadFailed)
+            XCTAssertEqual(
+                selection.viewerExportDecision(current: tagged, page: tagged, belongsToPage: true),
+                .success(items: [tagged], expandedSingleSeries: false))
+        }
     }
 
     private func item(_ id: String, volume: String = "v", members: [String] = []) -> PhotoItem {
