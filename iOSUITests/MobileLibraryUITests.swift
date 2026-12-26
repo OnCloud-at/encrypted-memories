@@ -507,7 +507,9 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(
             app.staticTexts["viewer.playback.unknown"].exists,
             "the card does not show the failure of the second attempt")
-        XCTAssertFalse(app.staticTexts["viewer.playback.networkUnavailable"].exists, "the network failure showed before the repeat")
+        XCTAssertFalse(
+            app.staticTexts["viewer.playback.networkUnavailable"].exists, "the network failure showed before the repeat"
+        )
     }
 
     func testTheAlbumButtonOfTheViewerAddsTheOpenPhotoToAnAlbum() throws {

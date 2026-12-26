@@ -55,11 +55,12 @@ public struct AppBuildInfo: Sendable, Equatable {
     public func bugReportURL(
         platform: Platform, system: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
     ) -> URL {
-        let name = switch platform {
-        case .macOS: "macOS"
-        case .iPhone: "iOS"
-        case .iPad: "iPadOS"
-        }
+        let name =
+            switch platform {
+            case .macOS: "macOS"
+            case .iPhone: "iOS"
+            case .iPad: "iPadOS"
+            }
         let os = "\(name) \(system.majorVersion).\(system.minorVersion).\(system.patchVersion)"
         return Self.sourceRepositoryURL.appending(path: "issues/new").appending(queryItems: [
             URLQueryItem(name: "template", value: "bug_report.yml"),

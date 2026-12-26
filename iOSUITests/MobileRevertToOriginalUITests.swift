@@ -88,7 +88,9 @@ final class MobileRevertToOriginalUITests: XCTestCase {
         command.tap()
         let alert = app.alerts[copy.title]
         XCTAssertTrue(alert.waitForHostedExistence(), "the confirmation did not appear")
-        XCTAssertTrue(alert.staticTexts.allElementsBoundByIndex.contains { $0.label == copy.message }, "the confirmation shows the frozen message")
+        XCTAssertTrue(
+            alert.staticTexts.allElementsBoundByIndex.contains { $0.label == copy.message },
+            "the confirmation shows the frozen message")
         XCTAssertEqual(
             Set(distinctButtons(of: alert)), [copy.confirm, copy.cancel], "the confirmation has these two buttons")
         return (more, alert)

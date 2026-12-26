@@ -8,9 +8,10 @@ extension View {
         _ prompt: Binding<RecentlyDeletedEmptying.Prompt?>, includesProtonTrash: Bool,
         duplicates: (any ExactDuplicateMerging)?, directory: URL?, empty: @escaping () -> Void
     ) -> some View {
-        modifier(EmptyTrashAlert(
-            prompt: prompt, includesProtonTrash: includesProtonTrash, duplicates: duplicates,
-            directory: directory, empty: empty))
+        modifier(
+            EmptyTrashAlert(
+                prompt: prompt, includesProtonTrash: includesProtonTrash, duplicates: duplicates,
+                directory: directory, empty: empty))
     }
 }
 

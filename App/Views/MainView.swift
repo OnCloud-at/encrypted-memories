@@ -554,7 +554,8 @@ struct MainView: View {
         }
         .emptyTrashAlert(
             $emptyPrompt, includesProtonTrash: !timelineModel.allItems.isEmpty,
-            duplicates: facade.exactDuplicates, directory: facade.accountDataDirectory, empty: emptyTrash)
+            duplicates: facade.exactDuplicates, directory: facade.accountDataDirectory, empty: emptyTrash
+        )
         .alert(L10n.string("albums.delete_title"), isPresented: $confirmDeleteAlbum) {
             Button(L10n.string("albums.delete_action"), role: .destructive) { deleteCurrentAlbum() }
             Button(L10n.string("action.cancel"), role: .cancel) {}
