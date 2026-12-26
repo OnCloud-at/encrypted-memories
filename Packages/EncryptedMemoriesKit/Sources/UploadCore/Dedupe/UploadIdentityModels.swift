@@ -455,13 +455,13 @@ public protocol UploadIdentityStore: Sendable {
     func sources(withRemoteLinkID linkID: String) -> [UploadSourceIdentity]?
     /// `sources(withRemoteLinkID:)` for many links at once. A link that no row names maps to an empty list. Nil when
     /// the store cannot tell for any link.
-    func sources(withRemoteLinkIDs linkIDs: Set<String>) -> [String: [UploadSourceIdentity]]?
+    func sources(withRemoteLinkIDs linkIDs: Set<String>, in volumeID: String?) -> [String: [UploadSourceIdentity]]?
     /// Forgets the remote links and outcomes of the rows of `source` (every resource) that name one of `linkIDs`,
     /// after the backup moved those photos to the trash. The rows keep their hashes, so the next check of such a
     /// resource asks the server again instead of taking a trashed photo as its backup. Rows of other sources stay:
     /// a photo restored from the trash can be their backup. False when the write fails.
     @discardableResult
-    func forgetRemoteLinks(_ linkIDs: Set<String>, of source: UploadSourceIdentity) -> Bool
+    func forgetRemoteLinks(_ linkIDs: Set<String>, of source: UploadSourceIdentity, in volumeID: String?) -> Bool
     /// Restores the old binding only while the row still matches the version that had its binding cleared.
     func restoreForgottenRemoteLink(_ record: UploadIdentityRecord) -> Bool
     /// Records deletion of a committed resource only while it has no newer identity or remote binding.
@@ -512,8 +512,19 @@ extension UploadIdentityStore {
         return upsert(record)
     }
 
-    public func sources(withRemoteLinkID linkID: String) -> [UploadSourceIdentity]? { nil }
+    @discardableResult
+    public func forgetRemoteLinks(_ linkIDs: Set<String>, of source: UploadSourceIdentity) -> Bool {
+        forgetRemoteLinks(linkIDs, of: source, in: nil)
+    }
+
     public func sources(withRemoteLinkIDs linkIDs: Set<String>) -> [String: [UploadSourceIdentity]]? {
+        sources(withRemoteLinkIDs: linkIDs, in: nil)
+    }
+
+    public func sources(withRemoteLinkID linkID: String) -> [UploadSourceIdentity]? { nil }
+    public func sources(
+        withRemoteLinkIDs linkIDs: Set<String>, in volumeID: String?
+    ) -> [String: [UploadSourceIdentity]]? {
         var sourcesByLink: [String: [UploadSourceIdentity]] = [:]
         for linkID in linkIDs {
             guard let sources = sources(withRemoteLinkID: linkID) else { return nil }
@@ -875,6 +886,7 @@ public struct UploadRemoteCompound: Sendable {
 /// Proton-keyed identity hashing + the remote duplicate lookup. Implemented in ProtonDriveBackend
 /// (the only layer that can reach the photos root hash key and the authenticated API).
 public protocol UploadDuplicateChecking: Sendable {
+    func ownPhotosVolumeID() async throws -> String
     /// HMAC-SHA256 over the corrected name, keyed with the photos root hash key. Lowercase hex.
     func nameHash(forCorrectedName name: String) async throws -> String
     /// Batch form used by large backup lookaheads. Implementations that own the key material can
@@ -996,6 +1008,8 @@ extension RemoteLinkVisibility {
 }
 
 public extension UploadDuplicateChecking {
+    func ownPhotosVolumeID() async throws -> String { throw SeriesDissolutionError.libraryUnavailable }
+
     func backupProofLinkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility] {
         try await linkVisibility(of: linkIDs)
     }

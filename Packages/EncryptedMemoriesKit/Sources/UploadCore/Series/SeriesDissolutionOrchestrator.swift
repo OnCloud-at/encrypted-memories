@@ -340,7 +340,7 @@ public actor SeriesDissolutionOrchestrator {
     private func assertOwnLibrary(_ seriesUIDs: [PhotoUID]) async throws {
         guard !seriesUIDs.isEmpty else { throw SeriesDissolutionError.notOwnLibrary }
         let own = try await remote.ownPhotosVolumeID()
-        guard seriesUIDs.allSatisfy({ $0.volumeID == own }) else {
+        guard !own.isEmpty, seriesUIDs.allSatisfy({ $0.volumeID == own }) else {
             throw SeriesDissolutionError.notOwnLibrary
         }
     }
@@ -399,7 +399,9 @@ public actor SeriesDissolutionOrchestrator {
         guard running.insert(mainUID).inserted else { throw SeriesDissolutionError.alreadyRunning }
         defer { running.remove(mainUID) }
 
-        try await assertOwnLibrary(journal.seriesUIDs)
+        try await assertOwnLibrary(
+            journal.seriesUIDs + [mainUID] + journal.favorites.map(\.memberUID)
+                + journal.favorites.compactMap(\.copyUID))
         // Another operation can finish or abandon a series while resume is processing an earlier journal.
         guard try journalStore.journal(forSeries: mainUID) == saved else {
             throw SeriesDissolutionError.invalidSelection

@@ -41,7 +41,7 @@ final class FakeIdentityStore: UploadIdentityStore, @unchecked Sendable {
         sources(withRemoteLinkIDs: [linkID])?[linkID]
     }
 
-    func sources(withRemoteLinkIDs linkIDs: Set<String>) -> [String: [UploadSourceIdentity]]? {
+    func sources(withRemoteLinkIDs linkIDs: Set<String>, in volumeID: String?) -> [String: [UploadSourceIdentity]]? {
         lock.withLock {
             ownershipReads.append(linkIDs)
             var owners = Dictionary(uniqueKeysWithValues: linkIDs.map { ($0, [UploadSourceIdentity]()) })
@@ -59,7 +59,7 @@ final class FakeIdentityStore: UploadIdentityStore, @unchecked Sendable {
     }
 
     @discardableResult
-    func forgetRemoteLinks(_ linkIDs: Set<String>, of owner: UploadSourceIdentity) -> Bool {
+    func forgetRemoteLinks(_ linkIDs: Set<String>, of owner: UploadSourceIdentity, in volumeID: String?) -> Bool {
         let forgotten = lock.withLock {
             if failNextForget {
                 failNextForget = false
@@ -140,6 +140,7 @@ final class FakeHasher: UploadHashing, @unchecked Sendable {
 /// Scripted duplicate checker: nameHash = "nh(<name>)", contentHash = "ch(<sha1>)"; canned remote
 /// items keyed by name hash; records every findDuplicates batch.
 final class FakeChecker: UploadDuplicateChecking, @unchecked Sendable {
+    func ownPhotosVolumeID() async throws -> String { "vol" }
     private let lock = NSLock()
     var epoch = "epoch-1"
     var epochError: (any Error)?
@@ -3530,7 +3531,7 @@ private final class RebindBeforeNextWriteStore: UploadIdentityStore, @unchecked 
         rebindIfPending()
         return base.upsert(record, keepingRemoteLinkChangedFrom: readLinkID)
     }
-    func forgetRemoteLinks(_ linkIDs: Set<String>, of source: UploadSourceIdentity) -> Bool {
+    func forgetRemoteLinks(_ linkIDs: Set<String>, of source: UploadSourceIdentity, in volumeID: String?) -> Bool {
         base.forgetRemoteLinks(linkIDs, of: source)
     }
     func rebindRemoteLinks(_ moves: [UploadRemoteLinkMove], hashKeyEpoch: String) -> Bool {
@@ -3629,6 +3630,7 @@ extension UploadDedupePipelineTests {
     private struct Restore829Checker: UploadDuplicateChecking {
         let inner: FakeChecker
         let omitted: Set<String>
+        func ownPhotosVolumeID() async throws -> String { try await inner.ownPhotosVolumeID() }
         func hashKeyEpoch() async throws -> String { try await inner.hashKeyEpoch() }
         func nameHash(forCorrectedName name: String) async throws -> String {
             try await inner.nameHash(forCorrectedName: name)

@@ -161,6 +161,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         ProtonPhotoHMAC.hex(message: sha1Hex, key: try await resolveMaterial().hashKey)
     }
 
+    func ownPhotosVolumeID() async throws -> String { try await resolveMaterial().context.volumeID }
+
     func hashKeyEpoch() async throws -> String {
         try await resolveMaterial().epoch
     }
@@ -373,7 +375,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         if skipsTrashedFiles { resources.removeAll { $0.state == 2 } }
         do {
             let compound = try decodeCompound(
-                of: linkID, resources: resources, photo: photo, related: related.intersection(resources.compactMap(\.linkID)),
+                of: linkID, resources: resources, photo: photo,
+                related: related.intersection(resources.compactMap(\.linkID)),
                 material: material,
                 expectedState: expectedState, strict: confirmsPhotosRole)
             return (compound, named)

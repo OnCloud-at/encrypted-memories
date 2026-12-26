@@ -7298,7 +7298,9 @@ private struct UnreadableIdentityStore: UploadIdentityStore {
     func trustedRecords(contentHash: String, hashKeyEpoch: String, limit: Int) -> [UploadIdentityRecord] { [] }
     func upsert(_ record: UploadIdentityRecord) -> Bool { false }
     func sources(withRemoteLinkID linkID: String) -> [UploadSourceIdentity]? { nil }
-    func forgetRemoteLinks(_ linkIDs: Set<String>, of source: UploadSourceIdentity) -> Bool { false }
+    func forgetRemoteLinks(_ linkIDs: Set<String>, of source: UploadSourceIdentity, in volumeID: String?) -> Bool {
+        false
+    }
 }
 
 private final class CountingPendingJournal: EditReplacementJournaling, @unchecked Sendable {

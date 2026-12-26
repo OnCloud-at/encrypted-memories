@@ -227,6 +227,15 @@ final class EditReplacementTests: XCTestCase {
         _ = try await pipeline.resolve(descriptor(adopted, filename: "IMG_2.JPG", bytes: "edited"))
         XCTAssertEqual(journal.entry(for: adopted).superseded, [PhotoUID(volumeID: "", nodeID: "theirs")])
 
+        let foreign = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "shared")
+        try await upload(descriptor(foreign, filename: "shared.HEIC", bytes: "before"), as: "foreign")
+        var saved = try XCTUnwrap(store.record(for: foreign))
+        saved.remoteVolumeID = "another"
+        XCTAssertTrue(store.upsert(saved))
+        _ = try await pipeline.resolve(descriptor(foreign, filename: "shared.JPG", bytes: "after"))
+        XCTAssertTrue(journal.entry(for: foreign).isEmpty)
+        XCTAssertNil(journal.entry(for: foreign).proven)
+
         // A trashed duplicate proves nothing that is still visible.
         let trashed = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "asset-trashed")
         checker.remoteItemsByNameHash["nh(IMG_4.HEIC)"] = [

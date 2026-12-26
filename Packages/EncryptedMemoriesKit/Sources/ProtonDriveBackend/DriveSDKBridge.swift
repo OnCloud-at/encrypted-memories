@@ -2927,7 +2927,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
 
     private func moveToTrashImpl(_ uids: [PhotoUID]) async throws {
         let root = try await resolvePhotosRoot()
-        guard uids.allSatisfy({ $0.volumeID == root.volumeID }) else { throw DriveBridgeError.noPhotosShare }
+        guard !root.volumeID.isEmpty, uids.allSatisfy({ $0.volumeID == root.volumeID }) else {
+            throw DriveBridgeError.noPhotosShare
+        }
         checkedSeriesRestoreCandidates = nil
         try await seriesRestoreReplay.forget(Set(uids))
         try await driveSession.trash(volumeID: root.volumeID, linkIDs: uids.map(\.nodeID))

@@ -193,7 +193,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         }
         let snapshot = try await checker.backupProofLinkStateSnapshot(of: [linkID])
         try Task.checkCancellation()
-        guard snapshot.complete, snapshot.states[linkID] == nil else { return nil }
+        guard snapshot.confirmsOmission(of: [linkID]) else { return nil }
         return .deleted
     }
 
@@ -223,7 +223,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         }
         let snapshot = try await checker.backupProofLinkStateSnapshot(of: [missingLink])
         try Task.checkCancellation()
-        guard snapshot.complete, snapshot.states[missingLink] == nil else {
+        guard snapshot.confirmsOmission(of: [missingLink]) else {
             throw UploadError.internalFailure(.remoteCopyNotFinal)
         }
         return rows.filter { $0.linkID != missingLink || $0.linkState != .active }
@@ -729,7 +729,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                 if let missingBoundLink {
                     let states = try await checker.backupProofLinkStateSnapshot(of: [missingBoundLink])
                     try Task.checkCancellation()
-                    guard states.complete, states.states[missingBoundLink] == nil else {
+                    guard states.confirmsOmission(of: [missingBoundLink]) else {
                         throw UploadError.internalFailure(.remoteCopyNotFinal)
                     }
                     if entry?.backUpAgainRevision != revision || entry?.keptDeleted == true {
@@ -811,7 +811,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         cached: UploadIdentityRecord?,
         sha1Hex: String, nameHash: String, contentHash: String
     ) async throws -> UploadReplacementScope {
-        var scope = try localReplacementScope(for: descriptor, cached: cached, sha1Hex: sha1Hex)
+        var scope = try await localReplacementScope(for: descriptor, cached: cached, sha1Hex: sha1Hex)
         guard let replacementJournal, descriptor.source.kind == .photoLibraryAsset,
             descriptor.source.resource == .primary, descriptor.mainRemoteLinkID == nil,
             let identifier = descriptor.externalIdentifier, !identifier.isEmpty
@@ -969,13 +969,23 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         for descriptor: UploadResourceDescriptor,
         cached: UploadIdentityRecord?,
         sha1Hex: String
-    ) throws -> UploadReplacementScope {
+    ) async throws -> UploadReplacementScope {
         guard let replacementJournal, descriptor.source.kind == .photoLibraryAsset,
             descriptor.source.resource == .primary, descriptor.mainRemoteLinkID == nil
         else {
             return UploadReplacementScope(superseded: [], retired: [], current: nil)
         }
         var entry = replacementJournal.entry(for: descriptor.source)
+        let changed = cached?.provesUpload == true && cached?.sha1Hex != sha1Hex
+        var cached = cached
+        if changed || !entry.allSuperseded.isEmpty
+            || (descriptor.isEditedPhoto && descriptor.externalIdentifierIsUnique)
+        {
+            let own = try await checker.ownPhotosVolumeID()
+            guard !own.isEmpty else { throw SeriesDissolutionError.notOwnLibrary }
+            if let volume = cached?.remoteVolumeID, !volume.isEmpty, volume != own { cached = nil }
+            try replacementJournal.excludeForeignTargets(&entry, in: own, for: descriptor.source)
+        }
         // The manifest names the last upload of this photo, also when its bytes did not change.
         var lastUpload: String?
         if let cached, cached.provesUpload,
@@ -1098,7 +1108,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                         if !absent.isEmpty {
                             let snapshot = try await checker.backupProofLinkStateSnapshot(of: absent.sorted())
                             try Task.checkCancellation()
-                            guard snapshot.complete, absent.allSatisfy({ snapshot.states[$0] == nil }) else {
+                            guard snapshot.confirmsOmission(of: absent) else {
                                 throw UploadError.internalFailure(.remoteCopyNotFinal)
                             }
                         }

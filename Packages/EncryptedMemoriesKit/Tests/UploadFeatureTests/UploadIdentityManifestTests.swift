@@ -311,7 +311,13 @@ final class UploadIdentityManifestTests: XCTestCase {
         adopted.outcome = UploadIdentityManifestStore.Outcome.duplicateActive.rawValue
         store.upsert(adopted)
 
-        XCTAssertTrue(store.forgetRemoteLinks(["link-trashed", ""], of: trashed.source))
+        var foreign = trashed
+        foreign.source = .init(kind: trashed.source.kind, identifier: "asset-a", resource: .livePairedVideo)
+        foreign.remoteVolumeID = "vol-2"
+        XCTAssertTrue(store.upsert(foreign))
+        XCTAssertEqual(store.sources(withRemoteLinkIDs: ["link-trashed"], in: "vol-2")?["link-trashed"]?.count, 2)
+        XCTAssertTrue(store.forgetRemoteLinks(["link-trashed", ""], of: trashed.source, in: "vol-1"))
+        XCTAssertEqual(store.record(for: foreign.source), foreign)
 
         let forgotten = try XCTUnwrap(store.record(for: trashed.source))
         XCTAssertNil(forgotten.remoteVolumeID)
@@ -319,7 +325,8 @@ final class UploadIdentityManifestTests: XCTestCase {
         XCTAssertNil(forgotten.outcome)
         XCTAssertEqual(forgotten.sha1Hex, trashed.sha1Hex, "the next check must not hash the file again")
         XCTAssertEqual(
-            store.sources(withRemoteLinkID: "link-trashed")?.map(\.identifier), ["asset-c"],
+            store.sources(withRemoteLinkIDs: ["link-trashed"], in: "vol-1")?["link-trashed"]?.map(\.identifier),
+            ["asset-c"],
             "another source may count a restored photo as its backup")
         XCTAssertEqual(store.record(for: active.source)?.remoteLinkID, "link-active")
     }

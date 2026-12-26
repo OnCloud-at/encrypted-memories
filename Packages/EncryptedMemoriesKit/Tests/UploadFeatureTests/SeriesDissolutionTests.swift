@@ -915,7 +915,8 @@ final class SeriesDissolutionTests: XCTestCase {
     func testEachBatchRequiresTheSavedSelectionAndEveryCopy() async throws {
         let photos = (1...51).map { member("p\($0)") }
         for photo in photos {
-            server.addRemoteRow(name: photo.nodeID, contentOf: "m2", state: .active, linkID: photo.nodeID, clientUID: nil)
+            server.addRemoteRow(
+                name: photo.nodeID, contentOf: "m2", state: .active, linkID: photo.nodeID, clientUID: nil)
         }
         let copy = member("m1")
         let saved = SeriesDissolutionJournal(
@@ -931,9 +932,10 @@ final class SeriesDissolutionTests: XCTestCase {
         server.restoreFromTrash(copy.nodeID)
         let other = member("other")
         server.addRemoteRow(name: "other", contentOf: "m2", state: .active, linkID: other.nodeID, clientUID: nil)
-        try journalStore.save(.init(
-            seriesMainUID: other, seriesUIDs: [other], favorites: [.init(memberUID: other, copyUID: copy)],
-            phase: .trashingSeries))
+        try journalStore.save(
+            .init(
+                seriesMainUID: other, seriesUIDs: [other], favorites: [.init(memberUID: other, copyUID: copy)],
+                phase: .trashingSeries))
         // While the first request is in flight, the other journal is abandoned.
         server.afterTrash = { [journalStore] batch in
             try journalStore?.remove(forSeries: batch.contains(other) ? photos[0] : other)
@@ -1033,6 +1035,21 @@ final class SeriesDissolutionTests: XCTestCase {
         let mixed = series + [PhotoUID(volumeID: "shared-volume", nodeID: "s1")]
         let canDissolve = await makeOrchestrator().canDissolve(seriesUIDs: mixed)
         XCTAssertFalse(canDissolve)
+
+        server.makeStandalone(["m2"])
+        let foreign = PhotoUID(volumeID: "other", nodeID: "m2")
+        try journalStore.save(
+            .init(
+                seriesMainUID: main, seriesUIDs: [main], favorites: [.init(memberUID: main, copyUID: foreign)],
+                phase: .trashingSeries))
+        let result = try await makeOrchestrator().resumePending()
+        XCTAssertThrowsError(try XCTUnwrap(result.first).result.get()) {
+            XCTAssertEqual($0 as? SeriesDissolutionError, .notOwnLibrary)
+        }
+        XCTAssertTrue(server.trashCalls.isEmpty)
+        server = FakeSeriesServer(ownVolumeID: "", seriesNodeIDs: ["m1"])
+        let empty = await makeOrchestrator().canDissolve(seriesUIDs: [PhotoUID(volumeID: "", nodeID: "m1")])
+        XCTAssertFalse(empty)
     }
 
     func testSelectionOutsideTheSeriesOrEmptyIsRefused() async throws {

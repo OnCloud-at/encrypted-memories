@@ -205,6 +205,8 @@ extension DriveSessionStubSuite {
                 "GET /drive/shares",
                 json: #"{"Code":1000,"Shares":[{"ShareID":"share","VolumeID":"","LinkID":"root","State":1}]}"#)
             #expect(await unknown.effects.trash(batch) == .retrying(batch))
+            await #expect(throws: DriveBridgeError.self) { try await unknown.bridge.trash([unanswered]) }
+            #expect(!StubURLProtocol.requests().contains { $0.path.contains("trash_multiple") })
 
             let fixture = try await RestoreWithoutTrashListingTests.Fixture(frameTrashTime: 1001)
             defer { fixture.close() }
@@ -569,8 +571,10 @@ extension DriveSessionStubSuite {
 
         @Test func undoRequiresOneUnambiguousNameRowForEachFile() async throws {
             let route = "POST /drive/shares/share1/links/fetch_metadata"
-            let main = #"{"LinkID":"main","Name":"edit","State":1,"FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":null}}}}"#
-            let file = #"{"LinkID":"file","Name":"original","State":1,"FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":"main"}}}}"#
+            let main =
+                #"{"LinkID":"main","Name":"edit","State":1,"FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":null}}}}"#
+            let file =
+                #"{"LinkID":"file","Name":"original","State":1,"FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":"main"}}}}"#
             let session = makeSession()
             StubURLProtocol.reset()
             for response in [

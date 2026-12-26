@@ -139,7 +139,7 @@ public struct EditedPhotoReplacement: Sendable {
             let links = children.union([id])
             let newIDs = Set(newer.related.map(\.linkID))
             guard links.isDisjoint(with: newIDs.union([replacement.nodeID])),
-                let owners = identities.sources(withRemoteLinkIDs: links.union(newIDs))
+                let owners = identities.sources(withRemoteLinkIDs: links.union(newIDs), in: volumeID)
             else { return .unresolved }
             func owns(_ row: UploadSourceIdentity) -> Bool {
                 row.kind == source.kind && row.identifier == source.identifier
@@ -273,7 +273,7 @@ public struct EditedPhotoReplacement: Sendable {
         if let outcome = checkKeeper(final) { return outcome }
         try Task.checkCancellation()
         let trashedLinks = retired.union(gone).union(related).union(entry.retired)
-        guard identities.forgetRemoteLinks(trashedLinks, of: source) else {
+        guard identities.forgetRemoteLinks(trashedLinks, of: source, in: volumeID) else {
             throw UploadError.internalFailure(.identityManifestNotUpdated)
         }
         try journal.settle(retired, related: related, trashed: true, for: source)

@@ -7716,13 +7716,13 @@ private final class CountingIdentityStore: UploadIdentityStore, @unchecked Senda
         lock.withLock { counted.single += 1 }
         return base.sources(withRemoteLinkID: linkID)
     }
-    func sources(withRemoteLinkIDs linkIDs: Set<String>) -> [String: [UploadSourceIdentity]]? {
+    func sources(withRemoteLinkIDs linkIDs: Set<String>, in volumeID: String?) -> [String: [UploadSourceIdentity]]? {
         lock.withLock { counted.batch += 1 }
         let snapshot = base.sources(withRemoteLinkIDs: linkIDs)
         afterOwnerSnapshot?()
         return ownersUnknown ? nil : snapshot
     }
-    func forgetRemoteLinks(_ linkIDs: Set<String>, of source: UploadSourceIdentity) -> Bool {
+    func forgetRemoteLinks(_ linkIDs: Set<String>, of source: UploadSourceIdentity, in volumeID: String?) -> Bool {
         base.forgetRemoteLinks(linkIDs, of: source)
     }
     func rebindRemoteLinks(_ moves: [UploadRemoteLinkMove], hashKeyEpoch: String) -> Bool {
