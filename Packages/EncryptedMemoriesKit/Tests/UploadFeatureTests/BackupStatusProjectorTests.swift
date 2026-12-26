@@ -1004,7 +1004,6 @@ final class BackupStatusProjectorTests: XCTestCase {
             return true
         }
         XCTAssertTrue(failures.isEmpty)
-        XCTAssertFalse(failures.offersUserRetry)
         for original in originals {
             XCTAssertEqual(try queue.entry(for: original.source, revision: original.revision), original)
         }
@@ -1068,7 +1067,6 @@ final class BackupStatusProjectorTests: XCTestCase {
         }
         XCTAssertEqual(failures.count, 1)
         XCTAssertEqual(failures.first?.issue, .remoteDraft)
-        XCTAssertFalse(failures.offersUserRetry)
         await projector.stop()
     }
 

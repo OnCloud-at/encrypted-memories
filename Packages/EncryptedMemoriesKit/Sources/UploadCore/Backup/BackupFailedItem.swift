@@ -23,8 +23,10 @@ public struct BackupFailedItem: Identifiable, Sendable, Equatable {
     /// Only the list distinguishes a hidden note from an actionable failure. Retry policy stays with the queue.
     public var isHidden: Bool { listReason == .hidden }
     private(set) var listReason: BackupProblemSnapshot.Reason?
+    private var canRestoreNotice = true
     public var isDismissable: Bool {
-        isPermanent && issue != .deletedElsewhere && (listReason == nil || listReason == .other)
+        canRestoreNotice && isPermanent && issue != .deletedElsewhere
+            && (listReason == nil || (listReason == .other && issue != .unknown && issue != .remoteDeletion))
     }
 
     /// The list shows the row's symbol in the warning color: a row that a retry can help. A copy at Proton that never
@@ -34,7 +36,7 @@ public struct BackupFailedItem: Identifiable, Sendable, Equatable {
         return !isPermanent && section != .incompleteInProton && section != .deletedInProton
     }
 
-    /// The backup list offers Keep Deleted for a photo that still waits for the question.
+    /// Only an open question offers Keep Deleted.
     public var offersKeepDeleted: Bool {
         (listReason == nil || listReason == .deletedInProton) && issue == .deletedElsewhere
     }
@@ -83,8 +85,13 @@ public struct BackupFailedItem: Identifiable, Sendable, Equatable {
 
     /// `now` decides whether a wait already lasted a week; tests that run on their own clock pass it.
     public init(entry: UploadBackupSyncQueueEntry, now: Date = Date(), forList: Bool = false) {
-        let record = BackupIssueRecord.decode(entry.lastError)
-        let outcome = BackupItemOutcome(state: entry.state, record: record, now: now)
+        self.init(entry: entry, record: BackupIssueRecord.decode(entry.lastError), now: now, forList: forList)
+    }
+
+    init(entry: UploadBackupSyncQueueEntry, record: BackupIssueRecord?, now: Date, forList: Bool) {
+        let restored = Self.noticeState(record)
+        let state = forList && entry.state == .dismissedFailure ? restored ?? entry.state : entry.state
+        let outcome = BackupItemOutcome(state: state, record: record, now: now)
         self.init(
             id: "\(entry.source.kind.rawValue)/\(entry.source.identifier)/\(entry.source.resource.rawValue)"
                 + "#\(entry.revision.rawValue)",
@@ -93,6 +100,7 @@ public struct BackupFailedItem: Identifiable, Sendable, Equatable {
             isRetryable: outcome.isRetryable, source: entry.source, revision: entry.revision,
             category: outcome.category, technicalDetail: record?.detail ?? entry.lastError, section: outcome.section)
         if forList {
+            canRestoreNotice = restored != nil && entry.state == .failedPermanent
             listReason = .init(
                 BackupPhotoGroup.of(state: entry.state, record: record, sourceKind: entry.source.kind),
                 state: entry.state)
@@ -106,6 +114,14 @@ public struct BackupFailedItem: Identifiable, Sendable, Equatable {
         else { return next }
         return min(next, entry.updatedAt)
     }
+
+    /// An obsolete edit also uses dismissedFailure, without a notice. Never turn it back into work.
+    static func noticeState(_ record: BackupIssueRecord?) -> UploadBackupSyncQueueState? {
+        guard let kind = record?.kind,
+            kind != .unknown, kind != .remoteDeletion, kind != .deletedElsewhere
+        else { return nil }
+        return kind == .sourceMissing ? .sourceMissing : .failedPermanent
+    }
 }
 
 extension BackupIssueSection {
@@ -118,9 +134,4 @@ extension BackupIssueSection {
         case .notPossible: L10n.string("backup.section_not_possible")
         }
     }
-}
-
-extension Collection where Element == BackupFailedItem {
-    /// The list offers Try again while it shows a photo that a retry can help.
-    public var offersUserRetry: Bool { contains { $0.category == .userResolvable } }
 }

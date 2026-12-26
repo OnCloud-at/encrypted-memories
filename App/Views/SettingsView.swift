@@ -719,7 +719,7 @@ private struct PhotoLibraryBackupSection: View {
                         .controlSize(.small)
                 }
                 .sheet(isPresented: $showFailedList) {
-                    MacFailedBackupSheet(controller: controller)
+                    MacFailedBackupSheet(source: .backup(controller))
                 }
             }
         }
@@ -824,171 +824,16 @@ private struct MacExcludedPhotosSheet: View {
     }
 }
 
-/// Native macOS presentation over the same shared failed-item and retry contracts as iOS/iPadOS.
-/// An album row opens the same sheet with its last-run photos and restores a trashed copy through the shared
-/// controller. Sync now on the album row retries the album.
 private struct MacFailedBackupSheet: View {
     let source: BackupProblemSheetSource
-    @Environment(\.dismiss) private var dismiss
-    @State private var pagedList: BackupProblemListSession
-    @State private var sessionSourceID: String
-    @State private var previews = BackupProblemPreviewModel(
-        load: PhotoKitLocalThumbnailLoader.problemListPreviews(
-            request: PhotoKitPlatformImages.request
-        ).listThumbnail(for:))
-    @State private var personReadTask: Task<Void, Never>?
-
-    init(controller: PhotoLibraryBackupController) {
-        self.init(source: .backup(controller))
-    }
-
-    init(albumSync: AlbumSyncController, albumID: String) {
-        self.init(source: .album(albumSync, albumID: albumID))
-    }
-
-    private init(source: BackupProblemSheetSource) {
-        self.source = source
-        _pagedList = State(initialValue: source.makeSession())
-        _sessionSourceID = State(initialValue: source.id)
-    }
-
-    private var controller: PhotoLibraryBackupController? { source.backupController }
-
-    private var sourceID: String { source.id }
-
-    private var items: [BackupFailedItem] { source.items(of: pagedList, madeFor: sessionSourceID) }
-
-    private var presentation: BackupProblemListPresentation {
-        source.presentation(of: pagedList, madeFor: sessionSourceID)
-    }
-
-    private func prepareSession() {
-        guard source.needsNewSession(pagedList, madeFor: sessionSourceID) else { return }
-        let previous = pagedList
-        pagedList = source.makeSession()
-        sessionSourceID = sourceID
-        personReadTask?.cancel()
-        Task { await previous.shutdown() }
-    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text(
-                    controller == nil
-                        ? AlbumSyncController.SelectedAlbum.localizedProblemSheetTitle(for: items)
-                        : L10n.string("backup.failed_sheet_title")
-                )
-                .font(.headline)
-                Spacer()
-                if let controller, items.offersUserRetry {
-                    RetryButton(.system) {
-                        Task {
-                            await controller.retryUserResolvableWork()
-                            dismiss()
-                        }
-                    }
-                    .accessibilityIdentifier("backup.retryUserResolvable.sheet")
-                }
-                Button(L10n.string("backup.failed_sheet_done")) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding()
-
-            Divider()
-
-            switch presentation {
-            case .loading, .unavailable, .empty:
-                BackupProblemListStateView(presentation) {
-                    pagedList.requestRefresh()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .list:
-                List {
-                    BackupProblemSections(rows: pagedList.rows) { item in
-                        BackupProblemRow(item: item, previews: previews) {
-                            if let controller, item.offersBackUpAgain {
-                                if item.offersKeepDeleted {
-                                    Button(L10n.string("backup.keep_deleted")) {
-                                        pagedList.resolveDecision(item) { _ in controller.keepDeleted(item) }
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .help(L10n.string("backup.keep_deleted"))
-                                }
-                                Button(L10n.string("backup.back_up_again")) {
-                                    pagedList.resolveDecision(item) { _ in controller.backUpAgain(item) }
-                                }
-                                .buttonStyle(.borderless)
-                                .help(L10n.string("backup.back_up_again"))
-                            } else if case .album(let albumSync, let albumID) = source, item.issue == .remoteDeletion {
-                                Button(L10n.string("contextmenu.restore")) {
-                                    personReadTask?.cancel()
-                                    personReadTask = Task {
-                                        await albumSync.restorePhotoFromProblemList(item, albumID: albumID)
-                                    }
-                                }
-                                .buttonStyle(.borderless)
-                                .help(L10n.string("contextmenu.restore"))
-                                .disabled(!albumSync.canRestorePhotos(albumID: albumID))
-                                .accessibilityIdentifier("albumsync.restore.\(item.id)")
-                            } else if let controller, item.isDismissable {
-                                Button {
-                                    pagedList.resolveDecision(item) {
-                                        controller.dismissFailedItem(
-                                            item, revisions: $0)
-                                    }
-                                } label: {
-                                    Image(systemName: "xmark.circle")
-                                }
-                                .buttonStyle(.borderless)
-                                .help(L10n.string("backup.failed_item_dismiss"))
-                            }
-                        }
-                        .onAppear { pagedList.requestNextPage(near: item) }
-                    }
-                }
-                if controller != nil {
-                    Text(L10n.string("backup.failed_sheet_footer"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                }
-            }
-            BackupProblemActionArea(message: source.owns(sessionSourceID) ? pagedList.fixedActionMessage : nil) {
-                if source.owns(sessionSourceID), let controller {
-                    BulkPhotoActionControls(
-                        runner: controller.bulkPhotoActions, count: pagedList.decisionCount,
-                        isAvailable: { controller.isBulkBackUpAgainAvailable },
-                        prepare: { await controller.prepareBackUpAgain() },
-                        start: { controller.startBackUpAgain($0) }
-                    )
-                    .id(ObjectIdentifier(controller))
-                } else if source.owns(sessionSourceID), case .album(let albumSync, let albumID) = source {
-                    BulkPhotoActionControls(
-                        runner: albumSync.bulkPhotoActions, action: .restore, count: pagedList.decisionCount,
-                        isAvailable: { albumSync.isBulkRestoreAvailable(albumID: albumID) },
-                        ownsActivity: { albumSync.bulkRestoreAlbumID == albumID },
-                        prepare: { await albumSync.prepareRestore(albumID: albumID) },
-                        start: { albumSync.startRestore($0, albumID: albumID) }
-                    )
-                    .id(sourceID)
-                }
-            }
-        }
-        .frame(width: 520, height: 380)
-        .task(id: source.followKey(for: pagedList)) {
-            await source.follow(pagedList, madeFor: sessionSourceID)
-        }
-        .onAppear { prepareSession() }
-        .onChange(of: sourceID) { _, _ in prepareSession() }
-        .backupProblemPreviews(previews)
-        .onDisappear {
-            personReadTask?.cancel()
-            let session = pagedList
-            Task { await session.shutdown() }
-        }
+        BackupProblemScreen(
+            source: source,
+            load: PhotoKitLocalThumbnailLoader.problemListPreviews(request: PhotoKitPlatformImages.request)
+                .listThumbnail(for:)
+        )
+        .frame(minWidth: 700, idealWidth: 800, minHeight: 420, idealHeight: 550)
     }
 }
 
@@ -1050,7 +895,7 @@ private struct AlbumSyncSection: View {
                     get: { problemListAlbumID != nil }, set: { if !$0 { problemListAlbumID = nil } })
             ) {
                 if let problemListAlbumID {
-                    MacFailedBackupSheet(albumSync: controller, albumID: problemListAlbumID)
+                    MacFailedBackupSheet(source: .album(controller, albumID: problemListAlbumID))
                 }
             }
             .alert(

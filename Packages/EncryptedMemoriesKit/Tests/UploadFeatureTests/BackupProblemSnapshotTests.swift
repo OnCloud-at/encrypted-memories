@@ -32,9 +32,10 @@ final class BackupProblemSnapshotTests: XCTestCase {
         try withQueue { queue, _ in
             queue.close()
             var beganRead = false
-            let captured = BackupProblemSnapshot.capture(in: queue) { event in
-                if event == .willRead { beganRead = true }
-            }
+            #if DEBUG
+                queue.onProblemReadEvent = { if $0 == .willLock { beganRead = true } }
+            #endif
+            let captured = BackupProblemSnapshot.listed(in: queue)
             XCTAssertNil(captured)
             XCTAssertFalse(beganRead, "Unavailable storage must refuse admission before starting a capture")
         }
@@ -58,7 +59,7 @@ final class BackupProblemSnapshotTests: XCTestCase {
     }
 
     #if DEBUG
-        func testCompleteSnapshotHasOneCursorScanAndPagesNeverReadTheStore() throws {
+        func testCompleteSnapshotHasOneCursorScanAndPagesNeverRescanTheStore() throws {
             try withQueue { queue, _ in
                 XCTAssertTrue(queue.upsertBatch((0..<1_000).map { entry($0) }))
                 var statements = 0
@@ -74,7 +75,7 @@ final class BackupProblemSnapshotTests: XCTestCase {
                     default: break
                     }
                 }
-                let snapshot = try XCTUnwrap(BackupProblemSnapshot.backup(in: queue))
+                let snapshot = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue))
                 XCTAssertEqual(statements, 1)
                 XCTAssertEqual(steps, 1_001)
                 XCTAssertEqual(rows, 1_000)
@@ -99,6 +100,18 @@ final class BackupProblemSnapshotTests: XCTestCase {
                         source: try XCTUnwrap(decision.source), revision: try XCTUnwrap(decision.revision),
                         state: .dismissedFailure, attempts: nil, lastError: nil, updatedAt: Date()))
                 XCTAssertNil(try listed.currentRevisions(of: decision))
+                let supersededList = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue))
+                XCTAssertNil(supersededList.counts[.hidden], "A superseded edit is not a hidden notice")
+                XCTAssertEqual(supersededList.total, 999)
+                for cause in [BackupIssueKind.unknown, .deletedElsewhere] {
+                    XCTAssertTrue(
+                        queue.updateState(
+                            source: try XCTUnwrap(decision.source), revision: try XCTUnwrap(decision.revision),
+                            state: .dismissedFailure, attempts: nil,
+                            lastError: BackupIssueRecord(kind: cause, detail: "Reason").persistedValue,
+                            updatedAt: Date()))
+                    XCTAssertNil(try XCTUnwrap(BackupProblemSnapshot.listed(in: queue)).counts[.hidden])
+                }
                 XCTAssertEqual(listed.page()?.rows.map(\.id), first.rows.dropFirst().map(\.id))
                 XCTAssertEqual(listed.page(for: .deletedInProton, number: 1, size: 200), second.rows)
                 let changed = try XCTUnwrap(second.rows[0].item.source)
@@ -159,7 +172,6 @@ final class BackupProblemSnapshotTests: XCTestCase {
                     db, "UPDATE backup_sync_queue SET source_kind='invalid' WHERE source_id='photo-1';", nil, nil, nil),
                 SQLITE_OK)
             XCTAssertNil(BackupProblemSnapshot.listed(in: queue))
-            XCTAssertNil(BackupProblemSnapshot.backup(in: queue))
         }
     }
 

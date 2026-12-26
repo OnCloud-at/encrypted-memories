@@ -453,9 +453,6 @@ public protocol UploadBackupSyncQueueStore: Sendable {
         lastError: String?,
         updatedAt: Date
     ) -> Bool
-    /// Acknowledges one permanent failure without claiming the item was backed up.
-    @discardableResult
-    func dismissPermanentFailure(source: UploadSourceIdentity, revision: UploadBackupRevision, updatedAt: Date) -> Bool
     /// Nil means the durable queue could not be read, not that it is empty (#1004).
     func summary() -> UploadBackupSyncQueueSummary?
     /// Photos per group, each counted once by its newest revision. Nil means the queue could not be read.
@@ -551,29 +548,5 @@ public extension UploadBackupSyncQueueStore {
     ) throws -> [UploadBackupSyncQueueEntry] {
         try decisionEntries(
             in: state, updatedBefore: updatedBefore, limit: limit, excludingSourcesOf: [], admittingFiles: nil)
-    }
-
-    /// Dismisses one permanent failure, never a deletion decision. The stored row itself must be dismissable by the
-    /// rule of the problem list, and it must be a row the list shows: not one that the runner holds now and not a
-    /// dismissed photo whose check runs again. The write applies only while the row still has the state and record
-    /// that this read saw and holds no upload receipt (#1583).
-    @discardableResult
-    func dismissPermanentFailure(
-        source: UploadSourceIdentity,
-        revision: UploadBackupRevision,
-        updatedAt: Date
-    ) -> Bool {
-        // The dismissed row keeps its record: a missing photo needs it to be checked again when its bytes return. A
-        // row that could not be read is not dismissed, so a failed read never writes an empty record (#1004 B2).
-        let lookup: StoreLookup<UploadBackupSyncQueueEntry>
-        do { lookup = try decisionEntry(for: source, revision: revision) } catch { return false }
-        guard case .found(let current) = lookup, !current.state.isActive, !current.isDismissedSourceRecheck,
-            BackupFailedItem(entry: current).isDismissable
-        else { return false }
-        var dismissed = current
-        dismissed.state = .dismissedFailure
-        dismissed.updatedAt = updatedAt
-        return updateDismissedSourceRecheck(
-            dismissed, matchingState: current.state, matchingLastError: current.lastError) == true
     }
 }

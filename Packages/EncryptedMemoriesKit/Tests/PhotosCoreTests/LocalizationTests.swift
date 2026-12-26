@@ -428,6 +428,9 @@ final class LocalizationTests: XCTestCase {
             let bundle = try XCTUnwrap(Bundle(path: path), language)
             XCTAssertEqual(String(localized: "backup.summary_waiting", bundle: bundle), waiting)
             XCTAssertEqual(String(localized: "backup.folder_incomplete", bundle: bundle), folder)
+            XCTAssertEqual(
+                String(localized: "upload.state_skipped_trashed", bundle: bundle),
+                language == "de" ? "Übersprungen (in „Zuletzt gelöscht“)" : "Skipped (in Recently Deleted)")
         }
     }
 

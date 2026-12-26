@@ -64,27 +64,28 @@ final class QueueTypedDecisionReadTests: XCTestCase {
     }
 
     func testDismissingAProblemRefusesAnUnknownRowAndKeepsItsRecord() throws {
-        let stored = row(state: .failedPermanent)
+        var stored = row(state: .failedPermanent)
+        stored.lastError = BackupIssueRecord(kind: .remoteDraftStale, detail: "kept reason").persistedValue
         XCTAssertTrue(queue.upsert(stored))
-        let wrapper = SpyQueueStore(inner: queue, log: BackupEventLog(), unknownEntryReads: 1)
-        let later = Date(timeIntervalSince1970: 1_720_000_100)
-        XCTAssertFalse(
-            wrapper.dismissPermanentFailure(source: source, revision: revision, updatedAt: later),
-            "an unread row is not dismissed")
+        let scope = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue)?.targets(.hide))
+        let fault = try SQLiteReadInterrupt(in: queue!, matching: "WHERE rowid IN (")
+        XCTAssertNil(scope.changeNotices(0..<1, hide: true))
+        fault.stop()
+        XCTAssertTrue(fault.fired)
+        XCTAssertTrue(queue.isOperational())
         XCTAssertEqual(try queue.entry(for: source, revision: revision), stored)
-        XCTAssertTrue(wrapper.dismissPermanentFailure(source: source, revision: revision, updatedAt: later))
+        XCTAssertEqual(scope.changeNotices(0..<1, hide: true), 1)
         let dismissed = try XCTUnwrap(try queue.entry(for: source, revision: revision))
         XCTAssertEqual(dismissed.state, .dismissedFailure)
-        XCTAssertEqual(dismissed.lastError, "kept reason", "the dismissed row keeps its record")
-        XCTAssertFalse(
-            wrapper.dismissPermanentFailure(source: missing, revision: revision, updatedAt: later),
-            "a missing row is not dismissed")
+        XCTAssertEqual(dismissed.lastError, stored.lastError)
+        XCTAssertEqual(scope.changeNotices(0..<1, hide: true), 0)
     }
 
     /// A row that moves on between the read and the write of a dismissal, here to a saved upload receipt, keeps the
     /// state it moved to and its receipt (#1583).
     func testADismissalThatRacesASavedReceiptLeavesTheReceipt() throws {
-        let stored = row(state: .failedPermanent)
+        var stored = row(state: .failedPermanent)
+        stored.lastError = BackupIssueRecord(kind: .remoteDraftStale, detail: "kept reason").persistedValue
         XCTAssertTrue(queue.upsert(stored))
         let receipt = UploadRemoteCommitReconciliation(
             source: source,
@@ -92,19 +93,12 @@ final class QueueTypedDecisionReadTests: XCTestCase {
                 correctedName: "photo.heic", nameHash: "name-hash", sha1Hex: String(repeating: "ab", count: 20),
                 sha1Digest: Data(repeating: 0xAB, count: 20), contentHash: "content-hash"),
             receipt: UploadRemoteCommitReceipt(remoteVolumeID: "volume", remoteLinkID: "link"))
-        let wrapper = SpyQueueStore(inner: queue, log: BackupEventLog())
-        let store = queue!
-        let source = source
-        let revision = revision
-        wrapper.beforeConditionalWrite = {
-            XCTAssertTrue(
-                store.markNeedsRemoteReconciliation(
-                    source: source, revision: revision, reconciliation: receipt, lastError: "manifest unavailable",
-                    updatedAt: Date(timeIntervalSince1970: 1_720_000_050)))
-        }
-        XCTAssertFalse(
-            wrapper.dismissPermanentFailure(
-                source: source, revision: revision, updatedAt: Date(timeIntervalSince1970: 1_720_000_100)))
+        let scope = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue)?.targets(.hide))
+        XCTAssertTrue(
+            queue.markNeedsRemoteReconciliation(
+                source: source, revision: revision, reconciliation: receipt, lastError: "manifest unavailable",
+                updatedAt: Date(timeIntervalSince1970: 1_720_000_050)))
+        XCTAssertEqual(scope.changeNotices(0..<1, hide: true), 0)
         let kept = try XCTUnwrap(try queue.entry(for: source, revision: revision))
         XCTAssertEqual(kept.state, .needsRemoteReconciliation)
         XCTAssertEqual(kept.remoteCommitReconciliation, receipt)

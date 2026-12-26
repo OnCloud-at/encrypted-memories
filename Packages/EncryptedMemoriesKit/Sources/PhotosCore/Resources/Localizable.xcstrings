@@ -759,6 +759,83 @@
         }
       }
     },
+    "backup.section_hidden": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Hidden notices" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ausgeblendete Hinweise" } }
+      }
+    },
+    "backup.section_unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Not available" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Nicht verfügbar" } }
+      }
+    },
+    "backup.hide_notice": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Hide Notice" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Hinweis ausblenden" } }
+      }
+    },
+    "backup.show_notice": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Show Again" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Wieder anzeigen" } }
+      }
+    },
+    "backup.keep_count %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep Deleted (%@)" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Gelöscht lassen (%@)" } }
+      }
+    },
+    "backup.hide_count %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Hide Notice (%@)" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Hinweis ausblenden (%@)" } }
+      }
+    },
+    "backup.show_count %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Show Again (%@)" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Wieder anzeigen (%@)" } }
+      }
+    },
+    "backup.keep_one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep this photo deleted?" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Dieses Foto gelöscht lassen?" } }
+      }
+    },
+    "backup.keep_many %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep %@ photos deleted?" } },
+        "de": { "stringUnit": { "state": "translated", "value": "%@ Fotos gelöscht lassen?" } }
+      }
+    },
+    "backup.keep_message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "These photos won’t be backed up again. They’ll stay in your photo library." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Diese Fotos werden nicht erneut gesichert. In deiner Fotomediathek bleiben sie erhalten." } }
+      }
+    },
+    "backup.keep_message_one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This photo won’t be backed up again. It’ll stay in your photo library." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Dieses Foto wird nicht erneut gesichert. In deiner Fotomediathek bleibt es erhalten." } }
+      }
+    },
     "backup.section_not_possible": {
       "localizations": {
         "en": {"stringUnit": {"state": "translated", "value": "No further attempts"}},
@@ -2069,24 +2146,6 @@
         }
       }
     },
-    "backup.error_retry_incomplete": {
-      "extractionState": "manual",
-      "comment": "Retry did not reopen every photo after a transient local queue failure. The failed photos keep Retry.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Some photos were not retried; try again."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nicht alle Fotos wurden erneut versucht; versuche es noch einmal."
-          }
-        }
-      }
-    },
     "backup.error_local_state_unavailable": {
       "extractionState": "manual",
       "comment": "Backup cannot continue safely because its local persistent queue is unavailable.",
@@ -2213,14 +2272,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Done" } },
         "de": { "stringUnit": { "state": "translated", "value": "Fertig" } }
-      }
-    },
-    "backup.failed_item_dismiss": {
-      "extractionState": "manual",
-      "comment": "Acknowledges a permanent backup warning without claiming that the item was backed up.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Hide" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Ausblenden" } }
       }
     },
     "backup.failed_sheet_unavailable": {
@@ -4560,13 +4611,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Skipped (in Proton trash)"
+            "value": "Skipped (in Recently Deleted)"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Übersprungen (im Proton-Papierkorb)"
+            "value": "Übersprungen (in „Zuletzt gelöscht“)"
           }
         }
       }

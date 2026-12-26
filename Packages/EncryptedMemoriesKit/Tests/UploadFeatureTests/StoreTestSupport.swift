@@ -22,6 +22,15 @@ func photoBackupProblemItems(
     return items
 }
 
+@MainActor
+func hideNotice(_ scope: BackupProblemSnapshot, on controller: PhotoLibraryBackupController) async throws -> Bool {
+    let runner = controller.bulkPhotoActions
+    let request = try XCTUnwrap(runner.prepare(scope, action: .hide))
+    XCTAssertTrue(controller.startProblemAction(request))
+    await runner.waitUntilFinished()
+    return runner.completed == 1
+}
+
 /// The SQLite connection of a store, read through reflection, so a fixture can act on the store's own connection.
 /// Pass the store itself: an implicitly unwrapped property passed as `Any` reflects as an Optional and has no
 /// `connection` child.

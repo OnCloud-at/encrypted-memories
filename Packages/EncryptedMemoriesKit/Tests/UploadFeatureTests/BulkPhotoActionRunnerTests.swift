@@ -65,7 +65,9 @@ final class BulkPhotoActionRunnerTests: XCTestCase {
                 db, "UPDATE backup_sync_queue SET source_kind='invalid-kind' WHERE source_id='broken';", nil, nil, nil),
             SQLITE_OK)
         let runner = BulkPhotoActionRunner()
-        let captured = await runner.prepareBackUpAgain(in: queue)
+        let captured = await runner.capture(in: queue)?.targets(.backUpAgain).flatMap {
+            runner.prepare($0, action: .backUpAgain)
+        }
         XCTAssertNil(captured, "a valid first row never turns an incomplete read into all photos")
         XCTAssertNil(runner.confirmation)
     }
@@ -105,11 +107,14 @@ final class BulkPhotoActionRunnerTests: XCTestCase {
                         updatedAt: Date())))
         }
         let runner = BulkPhotoActionRunner(sleep: { _ in })
-        let captured = await runner.prepareBackUpAgain(in: queue)
+        let captured = await runner.capture(in: queue)?.targets(.backUpAgain).flatMap {
+            runner.prepare($0, action: .backUpAgain)
+        }
         let confirmation = try XCTUnwrap(captured)
         XCTAssertEqual(confirmation.count, 1, "two revisions are one photo")
-        XCTAssertEqual(confirmation.items.first?.revision, .init(rawValue: 2), "consent names the newest version")
-        XCTAssertEqual(confirmation.revisionsBySource[source], [.init(rawValue: 1), .init(rawValue: 2)])
+        let item = try XCTUnwrap(confirmation.scope?.page()?.rows.first?.item)
+        XCTAssertEqual(item.revision, .init(rawValue: 2), "consent names the newest version")
+        XCTAssertEqual(confirmation.scope?.revisions(for: item), [.init(rawValue: 1), .init(rawValue: 2)])
         var calls = 0
         XCTAssertTrue(
             runner.start(confirmation) { _ in
@@ -145,10 +150,12 @@ final class BulkPhotoActionRunnerTests: XCTestCase {
                     lastError: BackupIssueRecord(kind: .permission, detail: "Permission").persistedValue,
                     updatedAt: Date())))
         let runner = BulkPhotoActionRunner(sleep: { _ in })
-        let captured = await runner.prepareBackUpAgain(in: queue)
+        let captured = await runner.capture(in: queue)?.targets(.backUpAgain).flatMap {
+            runner.prepare($0, action: .backUpAgain)
+        }
         let confirmation = try XCTUnwrap(captured)
         XCTAssertEqual(confirmation.count, 1_001)
-        XCTAssertTrue(confirmation.items.allSatisfy { $0.issue == .deletedElsewhere })
+        XCTAssertTrue(confirmation.items.isEmpty)
         // A newly arrived decision is outside the set that the person confirmed.
         XCTAssertTrue(
             queue.upsert(
@@ -160,6 +167,7 @@ final class BulkPhotoActionRunnerTests: XCTestCase {
         var touched: [String] = []
         XCTAssertTrue(
             runner.start(confirmation) {
+                XCTAssertEqual($0.issue, .deletedElsewhere)
                 touched.append($0.id)
                 return true
             })
@@ -175,7 +183,9 @@ final class BulkPhotoActionRunnerTests: XCTestCase {
         let queue = try XCTUnwrap(UploadBackupSyncQueueManifestStore(url: directory.appendingPathComponent("queue")))
         queue.close()
         let runner = BulkPhotoActionRunner()
-        let confirmation = await runner.prepareBackUpAgain(in: queue)
+        let confirmation = await runner.capture(in: queue)?.targets(.backUpAgain).flatMap {
+            runner.prepare($0, action: .backUpAgain)
+        }
         XCTAssertNil(confirmation)
         XCTAssertNil(runner.confirmation)
     }
@@ -348,11 +358,17 @@ final class BulkPhotoActionRunnerTests: XCTestCase {
                     }
                 }
                 let runner = BulkPhotoActionRunner()
-                let capture = Task { await runner.prepareBackUpAgain(in: queue) }
+                let capture = Task {
+                    await runner.capture(in: queue)?.targets(.backUpAgain).flatMap {
+                        runner.prepare($0, action: .backUpAgain)
+                    }
+                }
                 let deadline = ContinuousClock.now + .seconds(3)
                 while !gate.hasStarted, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
                 XCTAssertTrue(gate.hasStarted)
-                let overlapping = await runner.prepareBackUpAgain(in: queue)
+                let overlapping = await runner.capture(in: queue)?.targets(.backUpAgain).flatMap {
+                    runner.prepare($0, action: .backUpAgain)
+                }
                 XCTAssertNil(overlapping, "The runner owns one complete capture at a time")
                 var returned = false
                 let shutdown = Task {

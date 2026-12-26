@@ -16,16 +16,21 @@ struct MobileBackupScreen: View {
     @Environment(MobileLibraryModel.self) private var libraryModel
     let controller: PhotoLibraryBackupController
     let uploadCoordinator: UploadCoordinator?
+    @State private var showFailedList = false
 
     var body: some View {
         let excludedCount = libraryModel.excludedPendingTiles.count
         List {
-            MobilePhotoBackupSections(controller: controller, excludedCount: excludedCount)
+            MobilePhotoBackupSections(
+                controller: controller, excludedCount: excludedCount, showFailedList: $showFailedList)
             if let uploadCoordinator { ManualUploadSection(uploadCoordinator) }
         }
         .mobileNavigationTitle(String(localized: "settings.section_backup"))
         // The backup screen is shown in a sheet that covers the root; it asks itself while nothing covers it (#1108).
         .continuedBackupPrompt(controller: controller)
+        .navigationDestination(isPresented: $showFailedList) {
+            BackupProblemScreen(source: .backup(controller), load: problemPreviews)
+        }
     }
 }
 
@@ -114,7 +119,7 @@ private struct MobilePhotoBackupSections: View {
     @State var controller: PhotoLibraryBackupController
     let excludedCount: Int
     @State private var rowModel = BackupStatusRowModel()
-    @State private var showFailedList = false
+    @Binding var showFailedList: Bool
 
     var body: some View {
         if !controller.isAvailable {
@@ -347,9 +352,6 @@ private struct MobilePhotoBackupSections: View {
             controller.firstBackupScreenSeen()
             rowModel.cancel()
         }
-        .sheet(isPresented: $showFailedList) {
-            MobileFailedBackupSheet(controller: controller)
-        }
     }
 
     /// Scanning and terminal states stay compact. A known-total active pass expands once, then
@@ -438,277 +440,19 @@ private struct MobilePhotoBackupSections: View {
     }
 }
 
-/// Tapping "N nicht gesichert" opens this: a plain-language list of exactly which files failed and
-/// why. Deleted-from-device files are marked permanent (retrying can't help and no retry is offered
-/// for them); everything else can be retried here and is also auto-retried on the next app launch.
-/// An album row opens the same sheet with its last-run photos and restores a trashed copy through the shared
-/// controller. Sync now on the album row retries the album.
+private var problemPreviews: BackupProblemPreviewModel.Loader {
+    backupListThumbnail(using: .problemListPreviews(request: PhotoKitPlatformImages.request))
+}
+
 struct MobileFailedBackupSheet: View {
-    let source: BackupProblemSheetSource
-    @Environment(\.dismiss) private var dismiss
+    let albumSync: AlbumSyncController
+    let albumID: String
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var pagedList: BackupProblemListSession
-    @State private var sessionSourceID: String
-    @State private var previews = Self.makePreviews()
-    @State private var deletionItem: BackupFailedItem?
-    @State private var personReadTask: Task<Void, Never>?
-
-    init(controller: PhotoLibraryBackupController) {
-        self.init(source: .backup(controller))
-    }
-
-    init(albumSync: AlbumSyncController, albumID: String) {
-        self.init(source: .album(albumSync, albumID: albumID))
-    }
-
-    private init(source: BackupProblemSheetSource) {
-        self.source = source
-        _pagedList = State(initialValue: source.makeSession())
-        _sessionSourceID = State(initialValue: source.id)
-    }
-
-    private static func makePreviews() -> BackupProblemPreviewModel {
-        BackupProblemPreviewModel(
-            load: backupListThumbnail(using: .problemListPreviews(request: PhotoKitPlatformImages.request)))
-    }
-
-    private var controller: PhotoLibraryBackupController? { source.backupController }
-
-    private var sourceID: String { source.id }
-
-    private var items: [BackupFailedItem] { source.items(of: pagedList, madeFor: sessionSourceID) }
-
-    private var presentation: BackupProblemListPresentation {
-        source.presentation(of: pagedList, madeFor: sessionSourceID)
-    }
-
-    private func prepareSession() {
-        guard source.needsNewSession(pagedList, madeFor: sessionSourceID) else { return }
-        let previous = pagedList
-        pagedList = source.makeSession()
-        sessionSourceID = sourceID
-        personReadTask?.cancel()
-        Task { await previous.shutdown() }
-    }
 
     var body: some View {
         NavigationStack {
-            Group {
-                switch presentation {
-                case .loading, .unavailable, .empty:
-                    BackupProblemListStateView(presentation) {
-                        pagedList.requestRefresh()
-                    }
-                case .list:
-                    List {
-                        BackupProblemSections(rows: pagedList.rows) { item in
-                            BackupProblemRow(item: item, previews: previews)
-                                .onAppear { pagedList.requestNextPage(near: item) }
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    if offersDecision(item) { deletionItem = item }
-                                }
-                                .accessibilityElement(children: .combine)
-                                .accessibilityAddTraits(offersDecision(item) ? .isButton : [])
-                                .accessibilityIdentifier("backup.failedItem.\(item.filename)")
-                                .contextMenu {
-                                    if offersDecision(item) {
-                                        deletionActions(for: item, place: "menu")
-                                    }
-                                }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: fullSwipeIsSafe(item)) {
-                                    if offersDecision(item) {
-                                        deletionActions(for: item, place: "swipe")
-                                    } else if item.isDismissable, let controller {
-                                        Button(L10n.string("backup.failed_item_dismiss")) {
-                                            pagedList.resolveDecision(item) {
-                                                controller.dismissFailedItem(
-                                                    item, revisions: $0)
-                                            }
-                                        }
-                                        .tint(ProtonColor.textWeak)
-                                        .accessibilityIdentifier(
-                                            "backup.dismissFailedItem.swipe.\(item.filename)")
-                                    }
-                                }
-                        }
-                    }
-                    #if DEBUG
-                        .modifier(PagingFixtureDriver(session: pagedList))
-                    #endif
-                }
-            }
-            // Inside the stack, so the List insets its last rows above the fixed area instead of under it.
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                BackupProblemActionArea(message: source.owns(sessionSourceID) ? pagedList.fixedActionMessage : nil) {
-                    if source.owns(sessionSourceID), let controller {
-                        BulkPhotoActionControls(
-                            runner: controller.bulkPhotoActions, count: pagedList.decisionCount,
-                            isAvailable: { controller.isBulkBackUpAgainAvailable },
-                            prepare: { await controller.prepareBackUpAgain() },
-                            start: { controller.startBackUpAgain($0) }
-                        )
-                        .id(ObjectIdentifier(controller))
-                    } else if source.owns(sessionSourceID), case .album(let albumSync, let albumID) = source {
-                        BulkPhotoActionControls(
-                            runner: albumSync.bulkPhotoActions, action: .restore, count: pagedList.decisionCount,
-                            isAvailable: { albumSync.isBulkRestoreAvailable(albumID: albumID) },
-                            ownsActivity: { albumSync.bulkRestoreAlbumID == albumID },
-                            prepare: { await albumSync.prepareRestore(albumID: albumID) },
-                            start: { albumSync.startRestore($0, albumID: albumID) }
-                        )
-                        .id(sourceID)
-                    }
-                }
-                // One container frame that starts at the bar background; the inner elements keep their identifiers.
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("backup.problemList.actionArea")
-            }
-            .mobileNavigationTitle(
-                controller == nil
-                    ? AlbumSyncController.SelectedAlbum.localizedProblemSheetTitle(for: items)
-                    : L10n.string("backup.failed_sheet_title")
-            )
-            .toolbar {
-                ProminentToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Label(L10n.string("backup.failed_sheet_done"), systemImage: "checkmark").textBarItem()
-                    }
-                }
-                .mobileVisibilityPriority(.high)
-                if let controller, items.offersUserRetry {
-                    ToolbarItem(placement: .confirmationAction) {
-                        RetryButton(.system) {
-                            Task {
-                                await controller.retryUserResolvableWork()
-                                dismiss()
-                            }
-                        }
-                        .accessibilityIdentifier("backup.retryUserResolvable.sheet")
-                    }
-                }
-            }
-        }
-        .confirmationDialog(
-            deletionItem.map(isAlbumRestore) == true
-                ? L10n.string("contextmenu.restore") : L10n.string("backup.issue_deleted_elsewhere"),
-            isPresented: Binding(
-                get: { deletionItem != nil }, set: { if !$0 { deletionItem = nil } }),
-            titleVisibility: .visible
-        ) {
-            if let deletionItem { deletionActions(for: deletionItem, place: "dialog") }
-            Button(L10n.string("action.cancel"), role: .cancel) { deletionItem = nil }
+            BackupProblemScreen(source: .album(albumSync, albumID: albumID), load: problemPreviews)
         }
         .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
-        .task(id: source.followKey(for: pagedList)) {
-            await source.follow(pagedList, madeFor: sessionSourceID)
-        }
-        .onAppear { prepareSession() }
-        .onChange(of: sourceID) { _, _ in prepareSession() }
-        .backupProblemPreviews(previews)
-        .onDisappear {
-            personReadTask?.cancel()
-            let session = pagedList
-            Task { await session.shutdown() }
-        }
-    }
-
-    #if DEBUG
-        /// The smoke test jumps through the same pager instead of synthesizing thousands of scroll gestures.
-        private struct PagingFixtureDriver: ViewModifier {
-            let session: BackupProblemListSession
-
-            private var isRequested: Bool {
-                MobileUITestLaunch.isRequested
-                    && ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesProblemListSmoke")
-            }
-
-            func body(content: Content) -> some View {
-                if isRequested {
-                    ScrollViewReader { scroll in
-                        content
-                            .accessibilityIdentifier("backup.problemList.fixture")
-                            .accessibilityValue(Text(verbatim: "loaded=\(session.rows.count);total=\(session.total)"))
-                            .task(id: session.total) {
-                                await session.waitUntilIdle()
-                                while !Task.isCancelled, session.rows.count < session.total {
-                                    let previousCount = session.rows.count
-                                    session.requestNextPage()
-                                    await session.waitUntilIdle()
-                                    guard session.rows.count > previousCount else { return }
-                                }
-                                guard !Task.isCancelled, session.rows.count == session.total else { return }
-                                let filename =
-                                    session.total == 5_000
-                                    ? "Deleted 0250 fixture.heic" : "Deleted 5000 fixture.heic"
-                                guard let row = session.rows.first(where: { $0.item.filename == filename }) else {
-                                    return
-                                }
-                                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-                                guard !Task.isCancelled else { return }
-                                scroll.scrollTo(row.id, anchor: .top)
-                            }
-                    }
-                } else {
-                    content
-                }
-            }
-        }
-    #endif
-
-    /// The album list also stores `remoteDeletion` rows; there the one action is Restore.
-    private func isAlbumRestore(_ item: BackupFailedItem) -> Bool {
-        if case .album = source { item.issue == .remoteDeletion } else { false }
-    }
-
-    /// A full swipe runs the first action. A photo that ended deleted in Proton offers only Back Up Again, which needs
-    /// its dialog or a deliberate tap on the button.
-    private func fullSwipeIsSafe(_ item: BackupFailedItem) -> Bool {
-        guard case .backup = source else { return true }
-        return !offersDecision(item) || item.offersKeepDeleted
-    }
-
-    private func offersDecision(_ item: BackupFailedItem) -> Bool {
-        switch source {
-        case .backup: item.offersBackUpAgain
-        case .album: item.issue == .remoteDeletion
-        }
-    }
-
-    @ViewBuilder
-    /// `place` keeps the identifiers of the dialog, swipe, and menu copies of the actions distinct.
-    private func deletionActions(for item: BackupFailedItem, place: String) -> some View {
-        if let controller {
-            if item.offersKeepDeleted {
-                Button(L10n.string("backup.keep_deleted")) {
-                    pagedList.resolveDecision(item) { _ in controller.keepDeleted(item) }
-                    refreshAfterDecision()
-                }
-                .keyboardShortcut(.defaultAction)
-                .accessibilityIdentifier("backup.keepDeleted.\(place)")
-            }
-            Button(L10n.string("backup.back_up_again")) {
-                pagedList.resolveDecision(item) { _ in controller.backUpAgain(item) }
-                refreshAfterDecision()
-            }
-            .accessibilityIdentifier("backup.backUpAgain.\(place)")
-        } else if case .album(let albumSync, let albumID) = source {
-            Button(L10n.string("contextmenu.restore")) {
-                deletionItem = nil
-                personReadTask?.cancel()
-                personReadTask = Task { await albumSync.restorePhotoFromProblemList(item, albumID: albumID) }
-            }
-            .disabled(
-                (place != "dialog" && !albumSync.canRestorePhotos(albumID: albumID))
-                    || albumSync.bulkPhotoActions.isRunning
-            )
-            .accessibilityIdentifier("albumsync.restore.\(place)")
-        }
-    }
-
-    private func refreshAfterDecision() {
-        deletionItem = nil
     }
 }

@@ -371,7 +371,11 @@ let package = Package(
         .target(
             name: "UploadTestSupport", dependencies: ["UploadCore"], path: "Tests/UploadTestSupport"),
         .target(
-            name: "UploadFeature", dependencies: ["UploadCore", "PhotosCore", "DesignSystemCore", "MediaFeedCore"]),
+            name: "UploadFeature",
+            dependencies: [
+                "UploadCore", "PhotosCore", "DesignSystemCore", "MediaFeedCore", "AlbumsFeature",
+                "PhotoLibraryBackupAdapter",
+            ]),
         // PhotoLibraryBackupAdapter is the package boundary for PhotoKit.
         .target(
             name: "PhotoLibraryBackupAdapter",

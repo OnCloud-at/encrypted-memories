@@ -152,7 +152,7 @@ final class BackupProblemListSessionTests: XCTestCase {
         await session.shutdown()
     }
 
-    func testDismissalRemovesOnlyItsLoadedRowAndRefreshKeepsTheLoadedPrefix() async throws {
+    func testRefreshRemovesOnlyTheMissingRowAndKeepsTheLoadedPrefix() async throws {
         var captured = snapshot(1_000)
         let session = BackupProblemListSession(now: { 10 }, sleep: { _ in }, read: { captured })
         session.requestRefresh()
@@ -161,14 +161,11 @@ final class BackupProblemListSessionTests: XCTestCase {
         await session.waitUntilIdle()
         let removed = session.rows[249].item
         let before = session.rows.map(\.id)
-        session.dismissItem(id: removed.id)
-        XCTAssertEqual(session.rows.map(\.id), before.filter { $0 != before[249] })
-        XCTAssertEqual(session.total, 999)
         captured = BackupProblemSnapshot(items: captured.rows.map(\.item).filter { $0.id != removed.id })
         session.requestRefresh()
         await session.waitUntilIdle()
-        XCTAssertEqual(session.rows.count, 399)
-        XCTAssertEqual(session.rows.map(\.id), before.filter { $0 != before[249] })
+        XCTAssertEqual(session.rows.count, 400)
+        XCTAssertEqual(session.rows.prefix(399).map(\.id), before.filter { $0 != before[249] })
         XCTAssertEqual(session.total, 999)
         await session.shutdown()
         XCTAssertTrue(session.isRetired)
@@ -213,7 +210,7 @@ final class BackupProblemListSessionTests: XCTestCase {
         session.requestRefresh()
         await session.waitUntilIdle()
         let before = session.rows
-        XCTAssertFalse(session.resolveDecision(try XCTUnwrap(before.first).item, using: { _ in false }))
+        XCTAssertNil(session.prepare(.keepDeleted, selected: [], with: BulkPhotoActionRunner()))
         XCTAssertEqual(session.rows, before)
         XCTAssertEqual(session.total, 1_000)
         await session.waitUntilIdle()
@@ -224,15 +221,10 @@ final class BackupProblemListSessionTests: XCTestCase {
         let session = BackupProblemListSession(read: { self.snapshot(1) })
         session.requestRefresh()
         await session.waitUntilIdle()
-        let item = session.rows[0].item
         await session.shutdown()
-        var calls = 0
-        XCTAssertFalse(
-            session.resolveDecision(item) { _ in
-                calls += 1
-                return true
-            })
-        XCTAssertEqual(calls, 0)
+        let runner = BulkPhotoActionRunner()
+        XCTAssertNil(session.prepare(.keepDeleted, selected: nil, with: runner))
+        XCTAssertNil(runner.confirmation)
     }
 
     private func snapshot(_ count: Int) -> BackupProblemSnapshot {

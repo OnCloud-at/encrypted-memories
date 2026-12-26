@@ -76,7 +76,10 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         }
         let refreshedItems1 = try await photoBackupProblemItems(fixture.controller)
         let final = try XCTUnwrap(refreshedItems1.first { $0.issue == .remoteDraftStale })
-        fixture.controller.dismissFailedItem(final)
+        let visible = await fixture.controller.problemSnapshot()
+        let scope = try XCTUnwrap(visible?.targets(.hide))
+        let hidden = try await hideNotice(scope, on: fixture.controller)
+        XCTAssertTrue(hidden)
         XCTAssertEqual(
             try queue.entry(for: try XCTUnwrap(final.source), revision: try XCTUnwrap(final.revision))?.state,
             .dismissedFailure)
@@ -111,7 +114,10 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                 XCTAssertNotNil(captured)
                 let items = captured?.rows.map(\.item) ?? []
                 // The person dismisses the row while the first read is under way.
-                if reads == 1 { controller.dismissFailedItem(item) }
+                if reads == 1, let scope = captured?.targets(.hide) {
+                    let hidden = try? await hideNotice(scope, on: controller)
+                    XCTAssertEqual(hidden, true)
+                }
                 return items
             },
             { shown.append($0) })
@@ -137,8 +143,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         }
         let capturedItems = try await photoBackupProblemItems(fixture.controller)
         XCTAssertEqual(Set(capturedItems.map(\.filename)), ["fresh", "queued"])
-        let refreshedItems1 = try await photoBackupProblemItems(fixture.controller)
-        XCTAssertFalse(refreshedItems1.offersUserRetry)
         for key in [
             "error.upload_source_not_ready", "backup.issue_waiting_original",
             "The edited photo is waiting for its original resources. Backup will retry automatically.",
@@ -167,60 +171,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         XCTAssertTrue(
             items.filter { $0.nextAttemptAt != nil && $0.filename != "error.upload_source_not_ready" }
                 .allSatisfy { $0.reason == L10n.string("backup.issue_waiting_original") })
-        let refreshedItems2 = try await photoBackupProblemItems(fixture.controller)
-        XCTAssertFalse(refreshedItems2.offersUserRetry)
-        await fixture.controller.shutdown()
-    }
-
-    func testUserResolvableRetryPreservesAutomaticDatesAndEveryIssueRecord() async throws {
-        let fixture = try makeControllerFixture(prefix: "backup-scoped-retry")
-        defer { fixture.cleanup() }
-        let queue = try XCTUnwrap(
-            UploadBackupSyncQueueManifestStore(
-                url: fixture.directory.appendingPathComponent(PhotoLibraryBackupController.queueDatabaseFileName)))
-        let future = Date().addingTimeInterval(3_600)
-        let cases: [(String, BackupIssueKind, UploadBackupSyncQueueState)] = [
-            ("network", .network, .discovered), ("draft", .remoteDraft, .blockedByDraft),
-            ("quota", .accountStorage, .discovered), ("permission", .permission, .failed),
-            ("terminal-service", .remoteService, .failed), ("unsupported", .unsupported, .failed),
-            ("decision", .deletedElsewhere, .failedPermanent),
-        ]
-        var entries: [UploadBackupSyncQueueEntry] = []
-        for (id, kind, state) in cases {
-            let entry = UploadBackupSyncQueueEntry(
-                source: .init(kind: .photoLibraryAsset, identifier: id), revision: .init(rawValue: 1),
-                originalFilename: id, state: state, attempts: 8,
-                lastError: BackupIssueRecord(kind: kind, detail: "detail", nextAttemptAt: future).persistedValue,
-                updatedAt: future)
-            XCTAssertTrue(queue.upsert(entry))
-            entries.append(entry)
-        }
-        let capturedItems = try await photoBackupProblemItems(fixture.controller)
-        XCTAssertTrue(capturedItems.offersUserRetry)
-        let beforeRetry = Date()
-        await fixture.controller.retryUserResolvableWork()
-        let afterRetry = Date()
-        for entry in entries {
-            let row = try XCTUnwrap(queue.entry(for: entry.source, revision: entry.revision))
-            XCTAssertEqual(row.lastError, entry.lastError, entry.originalFilename)
-            let isClassB = ["quota", "permission", "terminal-service"].contains(entry.originalFilename)
-            if isClassB {
-                XCTAssertEqual(row.state, .discovered)
-                XCTAssertEqual(row.attempts, entry.state == .failed ? 0 : entry.attempts)
-                // SQLite keeps the date as a double, which can round it a fraction of a microsecond earlier.
-                XCTAssertGreaterThanOrEqual(
-                    row.updatedAt.timeIntervalSince1970, beforeRetry.timeIntervalSince1970 - 0.001)
-                XCTAssertLessThanOrEqual(row.updatedAt.timeIntervalSince1970, afterRetry.timeIntervalSince1970 + 0.001)
-            } else {
-                // SQLite keeps the date as a double, so compare it within a millisecond.
-                XCTAssertEqual(
-                    row.updatedAt.timeIntervalSince1970, entry.updatedAt.timeIntervalSince1970, accuracy: 0.001)
-                var unchanged = row
-                unchanged.updatedAt = entry.updatedAt
-                XCTAssertEqual(
-                    unchanged, entry, "a scoped retry must not change automatic, decision, or permanent work")
-            }
-        }
         await fixture.controller.shutdown()
     }
 
@@ -268,8 +218,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         XCTAssertEqual(items.count, 751)
         XCTAssertEqual(Set(items.map(\.id)).count, items.count)
         XCTAssertEqual(items.first?.filename, "quota.heic", "a photo the person can fix leads the list")
-        XCTAssertTrue(items.offersUserRetry)
-        await fixture.controller.retryUserResolvableWork()
+        await fixture.controller.retryFailedAndSync()
         let reopened = try XCTUnwrap(queue.entry(for: quota.source, revision: quota.revision))
         XCTAssertLessThan(reopened.updatedAt, now.addingTimeInterval(60))
         // The reason stays, but the date the list and the scheduler use is the row's own, earlier date.
@@ -277,122 +226,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         let item = try XCTUnwrap(capturedItems.first { $0.filename == "quota.heic" })
         XCTAssertLessThan(try XCTUnwrap(item.nextAttemptAt), now.addingTimeInterval(60))
         await fixture.controller.shutdown()
-    }
-
-    /// A transient reopen failure keeps the row retryable and tells the person to try again (#1239).
-    func testUserResolvableRetryReportsAReopenThatFailed() async throws {
-        let (fixture, queue, entry) = try await makeRetryFailureFixture(prefix: "backup-retry-reopen-failure")
-        defer { fixture.cleanup() }
-        let controllerQueue = try photoBackupQueueStore(fixture.controller)
-        let interrupt = try SQLiteReadInterrupt(
-            in: controllerQueue, matching: "UPDATE backup_sync_queue SET state = 'discovered', attempts = ?")
-        defer { interrupt.stop() }
-
-        await fixture.controller.retryUserResolvableWork()
-
-        XCTAssertTrue(interrupt.fired, "The armed interrupt really failed the reopen")
-        XCTAssertEqual(
-            fixture.controller.lastMessage, L10n.string("backup.error_retry_incomplete"),
-            "A transient reopen failure asks for Retry, without requiring a restart")
-        XCTAssertTrue(controllerQueue.isOperational(), "The one-shot interrupt permits recovery")
-        XCTAssertEqual(try queue.entry(for: entry.source, revision: entry.revision), entry)
-        let retryItems = try await photoBackupProblemItems(fixture.controller)
-        XCTAssertTrue(retryItems.offersUserRetry, "The failed photo keeps Retry")
-        XCTAssertFalse(fixture.controller.isSyncing, "An incomplete retry starts no sync")
-        await fixture.controller.shutdown()
-    }
-
-    func testUserResolvableRetryKeepsRestartTextForALastingReopenFailure() async throws {
-        let (fixture, queue, entry) = try await makeRetryFailureFixture(
-            prefix: "backup-retry-lasting-reopen", identifier: String(repeating: "x", count: 300))
-        defer { fixture.cleanup() }
-        let controllerQueue = try photoBackupQueueStore(fixture.controller)
-        let connection = try storeConnection(controllerQueue)
-        let fault = BindFailureUntilStep(
-            on: connection, statement: "UPDATE backup_sync_queue SET state = 'discovered', attempts = ?",
-            after: "WHERE state IN ('failed', 'failedPermanent', 'sourceMissing', 'blockedByDraft')", limit: 128)
-        defer { fault.remove() }
-        let failuresBefore = controllerQueue.recordedFailureCount()
-
-        await fixture.controller.retryUserResolvableWork()
-
-        XCTAssertEqual(fault.effectiveLimit, 128, "The reopen's bind limit stayed active")
-        XCTAssertGreaterThan(entry.source.identifier.utf8.count, Int(fault.effectiveLimit))
-        fault.remove()
-        XCTAssertTrue(fault.lowered, "The complete problem read armed the reopen fault")
-        XCTAssertFalse(fault.stepped, "A reopen whose bind failed must not step")
-        XCTAssertGreaterThan(controllerQueue.recordedFailureCount(), failuresBefore, "The reopen really failed")
-        assertRecordedBindFailure(on: connection)
-        XCTAssertFalse(controllerQueue.isOperational(), "Removing the fault cannot heal a lasting failure")
-        XCTAssertEqual(fixture.controller.lastMessage, L10n.string("backup.error_local_state_unavailable"))
-        XCTAssertEqual(try queue.entry(for: entry.source, revision: entry.revision), entry)
-        XCTAssertFalse(fixture.controller.isSyncing, "A lasting failure starts no sync")
-        await fixture.controller.shutdown()
-    }
-
-    func testUserResolvableRetryKeepsRestartTextForAnInterruptedProblemRead() async throws {
-        let (fixture, queue, entry) = try await makeRetryFailureFixture(prefix: "backup-retry-read-failure")
-        defer { fixture.cleanup() }
-        let controllerQueue = try photoBackupQueueStore(fixture.controller)
-        let interrupt = try SQLiteReadInterrupt(
-            in: controllerQueue,
-            matching: "WHERE state IN ('failed', 'failedPermanent', 'sourceMissing', 'blockedByDraft')")
-        defer { interrupt.stop() }
-
-        await fixture.controller.retryUserResolvableWork()
-
-        XCTAssertTrue(interrupt.fired, "The fault failed the problem-list read before any reopen")
-        XCTAssertTrue(controllerQueue.isOperational(), "The read failure is transient too")
-        XCTAssertEqual(fixture.controller.lastMessage, L10n.string("backup.error_local_state_unavailable"))
-        XCTAssertEqual(try queue.entry(for: entry.source, revision: entry.revision), entry)
-        let retryItems = try await photoBackupProblemItems(fixture.controller)
-        XCTAssertTrue(retryItems.offersUserRetry)
-        XCTAssertFalse(fixture.controller.isSyncing, "An unreadable list starts no sync")
-        await fixture.controller.shutdown()
-    }
-
-    func testUserResolvableRetryDoesNotCountTheHealthProbesFailureAsAReopenFailure() async throws {
-        let (fixture, queue, entry) = try await makeRetryFailureFixture(prefix: "backup-retry-probe-count")
-        defer { fixture.cleanup() }
-        let controllerQueue = try photoBackupQueueStore(fixture.controller)
-        // The retry compares the recorded failure counts around its reopen writes, then probes the database itself
-        // (run 45096416748): the probe statement is shared with the status projection, which runs off the main actor.
-        // Main-thread-only injection keeps the projection's probe from spending the fault between the two counts.
-        let fault = try SQLiteStatementStartAction.recordedFailure(
-            in: controllerQueue, matching: "SELECT count(*) FROM sqlite_schema;", mainThreadOnly: true)
-        defer { fault.stop() }
-
-        await fixture.controller.retryUserResolvableWork()
-
-        XCTAssertTrue(fault.fired, "The health probe recorded the unrelated transient failure")
-        XCTAssertTrue(controllerQueue.isOperational())
-        XCTAssertNil(fixture.controller.lastMessage, "The reopen succeeded before the health probe ran")
-        let row = try XCTUnwrap(queue.entry(for: entry.source, revision: entry.revision))
-        XCTAssertEqual(row.state, .discovered)
-        XCTAssertEqual(row.attempts, 0)
-        XCTAssertEqual(row.lastError, entry.lastError)
-        await fixture.controller.shutdown()
-    }
-
-    private func makeRetryFailureFixture(
-        prefix: String, identifier: String = "quota"
-    ) async throws
-        -> (ControllerFixture, UploadBackupSyncQueueManifestStore, UploadBackupSyncQueueEntry)
-    {
-        let fixture = try makeControllerFixture(prefix: prefix)
-        let queue = try XCTUnwrap(
-            UploadBackupSyncQueueManifestStore(
-                url: fixture.directory.appendingPathComponent(PhotoLibraryBackupController.queueDatabaseFileName)))
-        let future = Date(timeIntervalSince1970: 2_000_000_000)
-        let entry = UploadBackupSyncQueueEntry(
-            source: .init(kind: .photoLibraryAsset, identifier: identifier), revision: .init(rawValue: 1),
-            originalFilename: "quota", state: .failed, attempts: 8,
-            lastError: BackupIssueRecord(kind: .accountStorage, detail: "detail", nextAttemptAt: future).persistedValue,
-            updatedAt: future)
-        XCTAssertTrue(queue.upsert(entry))
-        let retryItems = try await photoBackupProblemItems(fixture.controller)
-        XCTAssertTrue(retryItems.offersUserRetry)
-        return (fixture, queue, entry)
     }
 
     #if DEBUG
@@ -807,7 +640,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             pendingStore.close()
         }
 
-        func testUserResolvableRetryStartsAManualPassWithoutClearingTheSystemIssue() async throws {
+        func testManualAdmissionStartsAPassWithoutClearingTheSystemIssue() async throws {
             let fixture = try makeControllerFixture(
                 prefix: "backup-manual-retry", enabled: true, identityResolver: FakeIdentityResolver(),
                 runtimeSignals: .wiFiWithMobileDataOff)
@@ -828,7 +661,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                         originalFilename: "quota", state: .discovered,
                         lastError: BackupIssueRecord(kind: .accountStorage, detail: "quota").persistedValue,
                         updatedAt: Date().addingTimeInterval(3_600))))
-            await fixture.controller.retryUserResolvableWork()
+            fixture.controller.startManualPass()
             XCTAssertTrue(fixture.controller.isSyncing, "manual intent starts despite the system issue's future date")
             XCTAssertNotNil(fixture.controller.activeExecutionRunID)
             XCTAssertEqual(queue.runtimeIssueForTesting(for: .remoteIndexPreparation), issue)
@@ -1688,7 +1521,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                 }
             }
 
-            await controller.retryUserResolvableWork()
+            controller.startManualPass()
             signals.resetReads()
 
             let waiting = await waitUntil {
@@ -1781,7 +1614,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                 _ = scans.increment()
                 owners.record(await MainActor.run { controller.executionOwnerForTesting })
             }
-            await controller.retryUserResolvableWork()
+            controller.startManualPass()
             XCTAssertFalse(controller.isSyncing)
 
             // Publish the snapshot without notifying the observer, as the real main-actor hop can lag the path.
@@ -1821,7 +1654,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                 _ = scans.increment()
                 owners.record(await MainActor.run { controller.executionOwnerForTesting })
             }
-            await controller.retryUserResolvableWork()
+            controller.startManualPass()
             signals.setNetworkDetermined(true)
             signals.setWaitsForWiFi(false)
             // This foreground entry consumes the known snapshot before the observer, but cannot acquire the lock.
@@ -1874,7 +1707,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                 owners.record(await MainActor.run { controller.executionOwnerForTesting })
             }
 
-            await controller.retryUserResolvableWork()
+            controller.startManualPass()
             // No main-actor yield: the admitted task has not evaluated the runner's policy yet.
             signals.setNetworkAvailable(false)
             if deferred {
@@ -1953,7 +1786,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let latch = StatusIngestionLatch()
             await controller.holdStatusProjectionIngestionForTesting { await latch.waitUntilOpen() }
             await controller.observeStatusProjectionIngestionForTesting { await latch.noteConsumed() }
-            await controller.retryUserResolvableWork()
+            controller.startManualPass()
             let passEnded = await waitUntil { !controller.isSyncing }
             XCTAssertTrue(passEnded, "The Wi-Fi pass must finish its work")
             await latch.openGate()
@@ -1990,7 +1823,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                     }
                 }
             }
-            await controller.retryUserResolvableWork()
+            controller.startManualPass()
             let waiting = await waitUntil { scans.count == 1 && !controller.isSyncing }
             XCTAssertTrue(waiting)
             await controller.waitForSyncRunCompletionForTesting()
@@ -2003,7 +1836,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let offlineObserved = await waitUntil { signals.hasBeenRead }
             XCTAssertTrue(offlineObserved, "The observer consumes the offline snapshot before another retry")
             if retryWhileOffline {
-                await controller.retryUserResolvableWork()
+                controller.startManualPass()
             } else {
                 await controller.backgroundCatchUp(owner: .iOSBackgroundTask)
             }
@@ -2117,7 +1950,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertTrue(queue.setRuntimeIssue(issue, for: .remoteIndexPreparation))
 
             // This explicit action keeps the system issue, unlike "Back up now".
-            await controller.retryUserResolvableWork()
+            controller.startManualPass()
             _ = await waitUntil { firstPathWait.isWaiting }
             XCTAssertEqual(scans.count, 0, "the explicit pass waits for the first path")
 
@@ -2309,7 +2142,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                     while !releaseCarriedScan.value, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
                 }
             }
-            await controller.retryUserResolvableWork()
+            controller.startManualPass()
             let waiting = await waitUntil { controller.status.phase == .waitingForWiFi && !controller.isSyncing }
             XCTAssertTrue(waiting)
             XCTAssertTrue(controller.isManualWiFiRetryPendingForTesting)
@@ -2336,7 +2169,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let controller = fixture.controller
             try holdAutomaticPasses(in: fixture)
             controller.replaceScanForTesting {}
-            await controller.retryUserResolvableWork()
+            controller.startManualPass()
             let waiting = await waitUntil { controller.status.phase == .waitingForWiFi && !controller.isSyncing }
             XCTAssertTrue(waiting)
             let lock = try XCTUnwrap(
@@ -2430,7 +2263,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                 while !released.value, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
             }
             if retryPending {
-                await controller.retryUserResolvableWork()
+                controller.startManualPass()
                 let waiting = await waitUntil { controller.status.phase == .waitingForWiFi && !controller.isSyncing }
                 XCTAssertTrue(waiting, "the manual pass reaches the Wi-Fi wait")
                 XCTAssertTrue(controller.isManualWiFiRetryPendingForTesting)
@@ -3086,7 +2919,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let scan = HeldScan()
             scan.open.value = true
             scan.install(on: controller)
-            await controller.retryUserResolvableWork()
+            controller.startManualPass()
             let window = startWindow(controller, scan: scan)
             _ = await waitUntil { controller.deferredStartWaiterCountForTesting == 1 }
 
@@ -3111,7 +2944,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let scan = HeldScan()
             scan.open.value = true
             scan.install(on: controller)
-            await controller.retryUserResolvableWork()
+            controller.startManualPass()
             XCTAssertEqual(controller.deferredStartOwnerForTesting, .manual)
 
             signals.setNetworkDetermined(true)
@@ -3699,7 +3532,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                     url: fixture.directory.appendingPathComponent(PhotoLibraryBackupController.lockDatabaseFileName)))
             defer { lock.close() }
             XCTAssertTrue(lock.acquire(owner: .background, runID: "other-live-run").didAcquire)
-            await controller.retryUserResolvableWork()
+            controller.startManualPass()
             XCTAssertEqual(controller.deferredStartOwnerForTesting, .manual, "the retry waits for the first path")
             // The path becomes known while the other run still holds the lock; the retry keeps waiting.
             signals.setAppInBackground(true)
@@ -3791,7 +3624,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                 }
                 owners.record(owner)
             }
-            await controller.retryUserResolvableWork()
+            controller.startManualPass()
             let waiting = await waitUntil { controller.status.phase == .waitingForWiFi && !controller.isSyncing }
             XCTAssertTrue(waiting, "the manual pass waits for Wi-Fi")
             // Publish the snapshot without notifying the observer: the retry could resume now.
@@ -4256,18 +4089,18 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         }
     #endif
 
-    func testTryAgainLeavesAStoppedRefusalAlone() async throws {
+    func testBackUpNowLeavesAStoppedRefusalAlone() async throws {
         let (fixture, queue) = try reopenFixture(prefix: "refusal-try-again", build: nil)
         defer { fixture.cleanup() }
         let stopped = try seedRefusal(queue, "stopped")
         let parked = try seedRefusal(queue, "parked", state: .failed, rounds: 2)
 
-        await fixture.controller.retryUserResolvableWork()
+        await fixture.controller.retryFailedAndSync()
 
         XCTAssertEqual(try queue.entry(for: stopped.source, revision: stopped.revision)?.state, .failedPermanent)
         XCTAssertNotEqual(
             try queue.entry(for: parked.source, revision: parked.revision)?.state, .failed,
-            "Try again reopens a parked refusal that has not stopped yet")
+            "Back Up Now reopens a parked refusal that has not stopped yet")
         await fixture.controller.shutdown()
     }
 
@@ -6183,48 +6016,6 @@ final class RecordedLogLines: @unchecked Sendable {
 
     func append(_ line: String) { lock.withLock { lines.append(line) } }
 }
-
-// MARK: - #1004 B2: the person's retry decides from the complete problem list
-
-#if DEBUG
-    extension PhotoLibraryBackupControllerStateTests {
-        /// A retry whose problem list a failed read cut short reopens nothing, also after the failure is forgotten:
-        /// the photos missing from the cut-short list would stay parked although the retry reported success.
-        func testARetryWithACutShortProblemListReopensNothingAfterRecovery() async throws {
-            let fixture = try makeControllerFixture(prefix: "backup-retry-cut-short")
-            defer { fixture.cleanup() }
-            let queue = try XCTUnwrap(fixture.controller.queueStoreForTesting)
-            let rows = (1...3).map { index in
-                UploadBackupSyncQueueEntry(
-                    source: .init(kind: .photoLibraryAsset, identifier: "permission-\(index)"),
-                    revision: .init(rawValue: Int64(index)), originalFilename: "permission-\(index)", state: .failed,
-                    attempts: 8,
-                    lastError: BackupIssueRecord(kind: .permission, detail: "denied").persistedValue,
-                    updatedAt: Date(timeIntervalSince1970: 1_720_000_000))
-            }
-            for row in rows { XCTAssertTrue(queue.upsert(row)) }
-            let capturedItems = try await photoBackupProblemItems(fixture.controller)
-            XCTAssertTrue(capturedItems.offersUserRetry)
-            let fault = try SQLiteReadInterrupt(
-                in: queue, matching: "WHERE state IN ('failed', 'failedPermanent', 'sourceMissing', 'blockedByDraft')",
-                afterRows: 2)
-            await fixture.controller.retryUserResolvableWork()
-            fault.stop()
-            XCTAssertTrue(fault.fired)
-            let observer = try XCTUnwrap(
-                UploadBackupSyncQueueManifestStore(
-                    url: fixture.directory.appendingPathComponent(PhotoLibraryBackupController.queueDatabaseFileName)))
-            defer { observer.close() }
-            for row in rows {
-                XCTAssertEqual(
-                    try observer.entry(for: row.source, revision: row.revision), row,
-                    "\(row.originalFilename): a cut-short list reopens no photo")
-            }
-            XCTAssertEqual(fixture.controller.lastMessage, L10n.string("backup.error_local_state_unavailable"))
-            await fixture.controller.shutdown()
-        }
-    }
-#endif
 
 // MARK: - #1004 B2c: a removal for an exclusion is proven by the queue, not by a later health check
 

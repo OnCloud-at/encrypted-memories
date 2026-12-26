@@ -1,12 +1,12 @@
 import Foundation
 
-/// A backup keeps only the queue keys grouped by reason. Album reports and explicit bulk confirmations own their rows.
+/// A backup keeps compact queue keys grouped by cause. Album reports own their rows.
 public struct BackupProblemSnapshot: Sendable {
     public enum Reason: Int, CaseIterable, Sendable {
         case actionNeeded, deletedInProton, incompleteInProton, waiting, notAvailable, other, hidden
 
         init(_ group: BackupPhotoGroup, state: UploadBackupSyncQueueState) {
-            if state == .dismissedFailure || (group == .notAvailable && (state == .discovered || state == .checking)) {
+            if state == .dismissedFailure {
                 self = .hidden
                 return
             }
@@ -21,22 +21,70 @@ public struct BackupProblemSnapshot: Sendable {
         }
     }
 
-    struct Index: Sendable {
-        var keys: [Reason: [Int64]] = [:]
-        var decisions = 0
+    public struct Cause: Hashable, Sendable {
+        public let reason: Reason
+        public let text: String
+        public let actions: [BulkPhotoActionRunner.Action]
 
-        func page(
-            in queue: UploadBackupSyncQueueManifestStore, range: Range<Int>, reason filter: Reason? = nil
-        ) -> [Row]? {
-            var ids: [(Int64, Reason)] = []
+        init(_ item: BackupFailedItem, reason: Reason) {
+            self.reason = reason
+            text = item.reason
+            if item.offersKeepDeleted {
+                actions = [.backUpAgain, .keepDeleted]
+            } else if item.offersBackUpAgain {
+                actions = [.backUpAgain]
+            } else if item.isHidden {
+                actions = [.show]
+            } else if item.isDismissable {
+                actions = [.hide]
+            } else {
+                actions = []
+            }
+        }
+    }
+
+    /// SQLite can reuse a row ID. Verify its source, revision and outcome before displaying or acting on a page.
+    public struct Key: Hashable, Sendable {
+        let row: Int64
+        let version: Int
+        init(
+            _ row: Int64, source: UploadSourceIdentity, revision: Int64, state: UploadBackupSyncQueueState,
+            error: String?
+        ) {
+            self.row = row
+            var hash = Hasher()
+            hash.combine(source)
+            hash.combine(revision)
+            hash.combine(state.rawValue)
+            hash.combine(error)
+            version = hash.finalize()
+        }
+    }
+
+    struct Index: Sendable {
+        var keys: [Cause: [Key]] = [:]
+        var retry: [Cause: Date] = [:]
+        var siblings: [UploadSourceIdentity: Set<UploadBackupRevision>] = [:]
+        var causes: [Cause] {
+            keys.keys.sorted {
+                if $0.reason != $1.reason { return $0.reason.rawValue < $1.reason.rawValue }
+                let a = keys[$0]?.count ?? 0
+                let b = keys[$1]?.count ?? 0
+                if a != b { return a < b }
+                return $0.text < $1.text
+            }
+        }
+
+        func slice(_ range: Range<Int>, reason filter: Reason? = nil) -> [Key] {
+            var ids: [Key] = []
             var offset = 0
-            for reason in Reason.allCases where filter == nil || reason == filter {
-                guard let group = keys[reason] else { continue }
+            for cause in causes where filter == nil || cause.reason == filter {
+                guard let group = keys[cause] else { continue }
                 let bounds = range.clamped(to: offset..<(offset + group.count))
-                ids += group[(bounds.lowerBound - offset)..<(bounds.upperBound - offset)].map { ($0, reason) }
+                ids += group[(bounds.lowerBound - offset)..<(bounds.upperBound - offset)]
                 offset += group.count
             }
-            return queue.problemRows(ids)
+            return ids
         }
     }
 
@@ -47,6 +95,7 @@ public struct BackupProblemSnapshot: Sendable {
         }
         public let id: ID
         public let item: BackupFailedItem
+        public internal(set) var key: Key?
     }
 
     public struct Cursor: Equatable, Sendable {
@@ -61,29 +110,73 @@ public struct BackupProblemSnapshot: Sendable {
 
     private var queue: UploadBackupSyncQueueManifestStore?
     private var index: Index?
-    public var counts: [Reason: Int] { index?.keys.mapValues(\.count) ?? [:] }
+    public var counts: [Reason: Int] {
+        causes.reduce(into: [:]) { $0[$1.reason, default: 0] += count($1) }
+    }
+    public var causes: [Cause] { index?.causes ?? [] }
+    public func remaining(_ selection: [Key: Cause]) -> [Key: Cause] {
+        guard !selection.isEmpty, let index else { return [:] }
+        var result: [Key: Cause] = [:]
+        for (cause, keys) in index.keys {
+            for key in keys where selection[key] == cause { result[key] = cause }
+        }
+        return result
+    }
+    public func count(_ cause: Cause) -> Int { index?.keys[cause]?.count ?? 0 }
+    public func nextAttempt(_ cause: Cause) -> Date? { index?.retry[cause] }
+
+    public func rows(_ cause: Cause, range: Range<Int>) -> [Row]? {
+        guard let queue, let keys = index?.keys[cause], range.lowerBound >= 0, range.upperBound <= keys.count,
+            range.count <= 200
+        else { return nil }
+        return queue.problemRows(Array(keys[range]))
+    }
+
+    public func targets(_ action: BulkPhotoActionRunner.Action, selected: Set<Key>? = nil) -> Self? {
+        guard var index else { return nil }
+        index.keys = index.keys.filter { $0.key.actions.contains(action) }
+        if let selected {
+            index.keys = index.keys.mapValues { $0.filter(selected.contains) }.filter { !$0.value.isEmpty }
+        }
+        guard !index.keys.isEmpty else { return nil }
+        var result = self
+        result.index = index
+        return result
+    }
+
+    package func belongs(to store: (any UploadBackupSyncQueueStore & AnyObject)?) -> Bool { queue === store }
+
+    func changeNotices(_ range: Range<Int>, hide: Bool) -> Int? {
+        guard let queue, let index else { return nil }
+        return queue.changeNotices(index.slice(range), hide: hide)
+    }
+
+    public func revisions(for item: BackupFailedItem) -> Set<UploadBackupRevision>? {
+        guard let revision = item.revision, let source = item.source else { return nil }
+        return index?.siblings[source] ?? [revision]
+    }
     public var total: Int { index == nil ? rows.count : counts.values.reduce(0, +) }
 
     public static func listed(in queue: UploadBackupSyncQueueManifestStore) -> Self? {
-        guard let index = queue.problemIndex(), let first = index.page(in: queue, range: 0..<200) else { return nil }
-        var snapshot = Self(items: first.map(\.item))
+        guard let index = queue.problemIndex(), let first = queue.problemRows(index.slice(0..<200)) else { return nil }
+        var snapshot = Self(items: [])
+        snapshot.rows = first
         snapshot.index = index
         snapshot.queue = queue
         return snapshot
     }
 
     public let id = UUID()
-    public let rows: [Row]
-    public let revisionsBySource: [UploadSourceIdentity: Set<UploadBackupRevision>]
+    public private(set) var rows: [Row]
     /// Re-read the current photo on a tap. A newer edit, a different outcome or an unreadable row refuses the action.
-    func currentRevisions(of item: BackupFailedItem) throws -> Set<UploadBackupRevision>? {
+    public func currentRevisions(of item: BackupFailedItem) throws -> Set<UploadBackupRevision>? {
         guard let queue else { return [] }
         guard let source = item.source, let revision = item.revision else { return nil }
         let rows = try queue.decisionRows(kind: source.kind, identifiers: [source.identifier])
         guard rows.map(\.revision).max() == revision,
             case .found(let current) = try queue.decisionEntry(for: source, revision: revision),
             !current.state.isBackedUp, !current.state.isActive,
-            !item.isHidden, BackupFailedItem(entry: current, forList: true) == item
+            current.remoteCommitReconciliation == nil, BackupFailedItem(entry: current, forList: true) == item
         else { return nil }
         return Set(
             rows.filter { $0.source == source && [.failedPermanent, .sourceMissing, .failed].contains($0.state) }
@@ -92,7 +185,9 @@ public struct BackupProblemSnapshot: Sendable {
 
     public let decisionIssue: BackupIssueKind
     private let decisions: Int
-    public var decisionCount: Int { index?.decisions ?? decisions }
+    public var decisionCount: Int {
+        index == nil ? decisions : causes.filter { $0.actions.contains(.keepDeleted) }.reduce(0) { $0 + count($1) }
+    }
 
     public init(
         items: [BackupFailedItem], decisionIssue: BackupIssueKind = .deletedElsewhere
@@ -100,7 +195,6 @@ public struct BackupProblemSnapshot: Sendable {
         let selection = BackupProblemPhotoSelection(items, decisionIssue: decisionIssue)
         self.decisionIssue = decisionIssue
         decisions = selection.items.filter { $0.issue == decisionIssue }.count
-        revisionsBySource = selection.revisionsBySource
         rows = selection.items.map { item in
             let identity: Row.ID
             if item.issue == decisionIssue, let source = item.source {
@@ -118,62 +212,13 @@ public struct BackupProblemSnapshot: Sendable {
         return snapshot
     }
 
-    enum CaptureEvent: String { case willRead, didRead, willBuild, didBuild }
-
-    public static func backup(in queue: UploadBackupSyncQueueManifestStore) -> BackupProblemSnapshot? {
-        capture(in: queue, onEvent: nil)
-    }
-
-    static func capture(
-        in queue: UploadBackupSyncQueueManifestStore,
-        onEvent: ((CaptureEvent) -> Void)?
-    ) -> BackupProblemSnapshot? {
-        guard queue.isOperational() else { return nil }
-        // Bulk confirmation owns all sibling decisions but never the paged display or its transient row IDs.
-        var decisions: [BackupFailedItem] = []
-        var newerProblems = Set<UploadSourceIdentity>()
-        var listedDecisions = Set<UploadSourceIdentity>()
-        func collect(_ entry: UploadBackupSyncQueueEntry) {
-            guard !newerProblems.contains(entry.source) else { return }
-            if entry.waitsForDeletionQuestion {
-                decisions.append(BackupFailedItem(entry: entry))
-                listedDecisions.insert(entry.source)
-            } else if !listedDecisions.contains(entry.source),
-                BackupPhotoGroup.of(
-                    state: entry.state, record: BackupIssueRecord.decode(entry.lastError),
-                    sourceKind: entry.source.kind) != .notAvailable
-            {
-                newerProblems.insert(entry.source)
-            }
-        }
-        onEvent?(.willRead)
-        do {
-            // A list that a failed read cut short is no snapshot: a bulk action would miss the rest (#1004 B2).
-            try queue.decisionForEachListedEntry { entry in
-                #if canImport(ObjectiveC)
-                    autoreleasepool { collect(entry) }
-                #else
-                    collect(entry)
-                #endif
-                return true
-            }
-        } catch {
-            return nil
-        }
-        onEvent?(.didRead)
-        guard queue.isOperational() else { return nil }
-        onEvent?(.willBuild)
-        defer { onEvent?(.didBuild) }
-        return BackupProblemSnapshot(items: decisions)
-    }
-
     /// A page of one reason always starts at the same queue key, even if an earlier photo has finished.
     func page(for reason: Reason, number: Int, size: Int) -> [Row]? {
         guard let queue, let index, (1...200).contains(size), let count = counts[reason],
             number >= 0, number <= (count - 1) / size
         else { return nil }
         let start = number * size
-        return index.page(in: queue, range: start..<min(count, start + size), reason: reason)
+        return queue.problemRows(index.slice(start..<min(count, start + size), reason: reason))
     }
 
     /// The initial read already included the first page, including its check for an unexpectedly empty result.
@@ -191,7 +236,7 @@ public struct BackupProblemSnapshot: Sendable {
         let end = offset + min(index == nil ? size : min(size, 200), total - offset)
         let page: [Row]
         if let queue, let index {
-            guard let loaded = index.page(in: queue, range: offset..<end) else { return nil }
+            guard let loaded = queue.problemRows(index.slice(offset..<end)) else { return nil }
             page = loaded
         } else {
             page = Array(rows[offset..<end])

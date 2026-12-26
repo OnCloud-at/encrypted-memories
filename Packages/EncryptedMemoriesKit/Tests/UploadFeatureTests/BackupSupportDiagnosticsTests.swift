@@ -332,7 +332,7 @@ final class BackupSupportDiagnosticsTests: XCTestCase {
             UploadBackupSyncQueueManifestStore(
                 url: directory.appendingPathComponent("queue.sqlite"), supportTrail: trail))
         defer { queue.close() }
-        let issue = BackupIssueRecord(kind: .unsupported, detail: "private detail").persistedValue
+        let issue = BackupIssueRecord(kind: .remoteDraftStale, detail: "private detail").persistedValue
         let final = UploadBackupSyncQueueEntry(
             source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "final"),
             revision: UploadBackupRevision(rawValue: 1), originalFilename: "final.jpg", state: .failedPermanent,
@@ -343,17 +343,15 @@ final class BackupSupportDiagnosticsTests: XCTestCase {
         done.lastError = nil
         XCTAssertTrue(queue.upsertBatch([final, done]))
 
-        XCTAssertFalse(
-            queue.dismissPermanentFailure(
-                source: done.source, revision: done.revision, updatedAt: Date(timeIntervalSince1970: 200)))
+        let list = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue))
+        XCTAssertNil(
+            list.targets(.hide, selected: Set(list.rows.filter { $0.item.source == done.source }.compactMap(\.key))))
         XCTAssertTrue(trail.export(hashingWith: SupportReportIdentifierHasher()).events.isEmpty)
-        XCTAssertTrue(
-            queue.dismissPermanentFailure(
-                source: final.source, revision: final.revision, updatedAt: Date(timeIntervalSince1970: 200)))
+        XCTAssertEqual(list.targets(.hide)?.changeNotices(0..<1, hide: true), 1)
         let hasher = SupportReportIdentifierHasher()
         let events = trail.export(hashingWith: hasher).events
         XCTAssertEqual(events.map(\.kind), [.backupRowParked])
-        XCTAssertEqual(events.map(\.reason), [.unsupported])
+        XCTAssertEqual(events.map(\.reason), [.remoteDraftStale])
         XCTAssertEqual(events.map(\.subject), [hasher.hash("final")])
     }
 

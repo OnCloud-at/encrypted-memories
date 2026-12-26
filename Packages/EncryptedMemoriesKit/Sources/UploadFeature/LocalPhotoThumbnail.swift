@@ -6,15 +6,17 @@ import SwiftUI
 /// The same decorative thumbnail in excluded-photo and backup-problem rows.
 public struct LocalPhotoThumbnail: View {
     private let uid: PhotoUID?
+    private let side: CGFloat
     private let retainsImageOnDisappear: Bool
     private let reloadID: ObjectIdentifier?
     private let load: @Sendable (PhotoUID) async -> CGImage?
     @State private var state = LocalPhotoThumbnailState()
 
     public init(
-        uid: PhotoUID?, retainsImageOnDisappear: Bool = false, reloadID: ObjectIdentifier? = nil,
+        uid: PhotoUID?, side: CGFloat = 40, retainsImageOnDisappear: Bool = false, reloadID: ObjectIdentifier? = nil,
         load: @escaping @Sendable (PhotoUID) async -> CGImage?
     ) {
+        self.side = side
         self.uid = uid
         self.retainsImageOnDisappear = retainsImageOnDisappear
         self.reloadID = reloadID
@@ -33,7 +35,7 @@ public struct LocalPhotoThumbnail: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .frame(width: 40, height: 40)
+        .frame(width: side, height: side)
         .clipShape(.rect(cornerRadius: 7))
         .accessibilityHidden(true)
         .task(id: TaskID(uid: uid, reloadID: reloadID)) {

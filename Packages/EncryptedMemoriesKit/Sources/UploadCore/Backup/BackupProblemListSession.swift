@@ -24,7 +24,7 @@ public final class BackupProblemListSession {
     @ObservationIgnored private let now: @MainActor () -> TimeInterval
     @ObservationIgnored private let sleep: @MainActor (TimeInterval) async throws -> Void
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var snapshot: BackupProblemSnapshot?
+    public private(set) var snapshot: BackupProblemSnapshot?
     @ObservationIgnored private var next: BackupProblemSnapshot.Cursor?
     @ObservationIgnored private var dirty = false
     @ObservationIgnored private var retired = false
@@ -125,26 +125,12 @@ public final class BackupProblemListSession {
         requestNextPage()
     }
 
-    public func dismissItem(id: String) {
-        let before = rows.count
-        let removedDecisions = rows.filter { $0.item.id == id && $0.item.issue == snapshot?.decisionIssue }.count
-        rows.removeAll { $0.item.id == id }
-        decisionCount -= removedDecisions
-        total -= before - rows.count
-    }
-
-    @discardableResult
-    public func resolveDecision(_ item: BackupFailedItem, using resolve: (Set<UploadBackupRevision>) -> Bool) -> Bool {
-        guard !retired else { return false }
-        defer { requestRefresh() }
-        do {
-            guard let revisions = try snapshot?.currentRevisions(of: item), resolve(revisions) else { return false }
-            dismissItem(id: item.id)
-            return true
-        } catch {
-            isUnavailable = true
-            return false
-        }
+    public func prepare(
+        _ action: BulkPhotoActionRunner.Action, selected: Set<BackupProblemSnapshot.Key>?,
+        with runner: BulkPhotoActionRunner
+    ) -> BulkPhotoActionRunner.Confirmation? {
+        guard !retired, !isUnavailable, let scope = snapshot?.targets(action, selected: selected) else { return nil }
+        return runner.prepare(scope, action: action)
     }
 
     @discardableResult

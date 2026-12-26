@@ -15,22 +15,24 @@ final class MobilePagedBackupUITests: XCTestCase {
         app.openBackupScreen()
         XCTAssertTrue(app.openBackupProblemList())
         let list = app.descendants(matching: .any).matching(identifier: "backup.problemList.fixture").firstMatch
-        assertLoaded("loaded=5000;total=5000", list: list)
+        assertLoaded("indexed=5000;resident=200", list: list)
 
         let decision = row(250, in: app)
         assertHittable(decision)
         decision.tap()
         XCTAssertTrue(
-            app.buttons["backup.keepDeleted.dialog"].firstMatch.waitForHostedExistence(
+            app.buttons["backup.bulk.keepDeleted"].firstMatch.waitForHostedExistence(
                 timeout: XCUIApplication.dialogWaitTimeout))
-        XCTAssertTrue(app.buttons["backup.backUpAgain.dialog"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["backup.bulk.backUpAgain"].firstMatch.exists)
         // Keep Deleted leaves the photo in the group "Deleted in Proton", so Back Up Again takes the row out of the list.
-        try app.tapDialogButton("backup.backUpAgain.dialog")
+        try app.tapDialogButton("backup.bulk.backUpAgain")
+        let deleted = app.buttons["backup.issueSection.deletedInProton"]
+        if deleted.waitForExistence(timeout: 4) { deleted.tap() }
         XCTAssertEqual(decision.waitUntilGone(timeout: 20), .completed)
-        assertLoaded("loaded=4999;total=4999", list: list)
+        assertLoaded("indexed=4999;resident=200", list: list)
 
         let last = row(5_000, in: app)
-        // Native lists can clamp the direct jump before the final row in a medium sheet.
+        // A direct jump can land just before the final row.
         if !last.isHittable { list.swipeUp() }
         assertHittable(last)
         // The jump lands on estimated row heights; only the real end of the list proves the bar placement.
@@ -38,16 +40,16 @@ final class MobilePagedBackupUITests: XCTestCase {
         let area = app.otherElements["backup.problemList.actionArea"]
         XCTAssertTrue(area.exists, "The fixed action area must show at the end of the list")
         XCTAssertTrue(area.buttons["backup.bulk.backUpAgain"].exists, "The area must keep the bulk action")
-        XCTAssertTrue(area.staticTexts["backup.bulk.count"].exists, "The area must keep the bulk count")
+        XCTAssertEqual(area.buttons["backup.bulk.backUpAgain"].label, "Back Up Again (4,999)")
         // The area frame starts at the bar background, which `isHittable` cannot see covering a row.
         let barTop = area.frame.minY
         XCTAssertLessThanOrEqual(
             end.maxY, barTop, "At the end of the list, the last row \(end) must stay above the bar (top \(barTop))")
         last.tap()
         XCTAssertTrue(
-            app.buttons["backup.keepDeleted.dialog"].firstMatch.waitForHostedExistence(
+            app.buttons["backup.bulk.keepDeleted"].firstMatch.waitForHostedExistence(
                 timeout: XCUIApplication.dialogWaitTimeout))
-        XCTAssertTrue(app.buttons["backup.backUpAgain.dialog"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["backup.bulk.backUpAgain"].firstMatch.exists)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "Last page decision"
         screenshot.lifetime = .keepAlways

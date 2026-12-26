@@ -641,11 +641,8 @@ final class DeletedPhotoTests: XCTestCase {
         XCTAssertEqual(item.issue, .deletedElsewhere)
         XCTAssertTrue(item.isPermanent)
         XCTAssertFalse(item.isRetryable)
-        controller.dismissFailedItem(item)
-        let stale = BackupFailedItem(
-            id: item.id, filename: item.filename, reason: item.reason, isPermanent: true,
-            issue: .remoteDraftStale, source: source, revision: revision)
-        controller.dismissFailedItem(stale)
+        let list = await controller.problemSnapshot()
+        XCTAssertNil(list?.targets(.hide))
         XCTAssertEqual(try queue.entry(for: source, revision: revision)?.state, .failedPermanent)
         controller.keepDeleted(item)
         XCTAssertTrue(journal.entry(for: source).keptDeleted == true)
@@ -730,16 +727,25 @@ final class DeletedPhotoTests: XCTestCase {
                 lastError: BackupIssueRecord(kind: .deletedElsewhere, detail: "Removed").persistedValue,
                 updatedAt: date)
             XCTAssertTrue(queue.upsert(row))
-            let stale = BackupFailedItem(
-                id: "stale", filename: "photo.heic", reason: "stale", isPermanent: true,
-                issue: .remoteDraftStale, source: source, revision: row.revision)
-            let fault = try SQLiteReadInterrupt(in: queue, matching: "SELECT original_filename, byte_count, state")
-            defer { fault.stop() }
-            controller.dismissFailedItem(stale)
+            XCTAssertTrue(
+                queue.updateState(
+                    source: source, revision: row.revision, state: .failedPermanent, attempts: nil,
+                    lastError: BackupIssueRecord(kind: .remoteDraftStale, detail: "stale").persistedValue,
+                    updatedAt: date))
+            let scope = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue)?.targets(.hide))
+            XCTAssertTrue(
+                queue.updateState(
+                    source: source, revision: row.revision, state: row.state,
+                    attempts: nil, lastError: row.lastError, updatedAt: date))
+            let fault = try SQLiteReadInterrupt(in: queue, matching: "WHERE rowid IN (")
+            XCTAssertNil(scope.changeNotices(0..<1, hide: true))
+            fault.stop()
             XCTAssertTrue(fault.fired)
             XCTAssertEqual(
                 try queue.entry(for: row.source, revision: row.revision), row,
                 "An unknown reason must not dismiss a deletion decision")
+            XCTAssertTrue(queue.isOperational())
+            XCTAssertEqual(scope.changeNotices(0..<1, hide: true), 0, "A changed reason invalidates consent")
             await controller.shutdown()
         }
     #endif
@@ -798,32 +804,22 @@ final class DeletedPhotoTests: XCTestCase {
                 lastError: BackupIssueRecord(kind: .remoteDraftStale, detail: "Stale").persistedValue,
                 updatedAt: date)
             XCTAssertTrue(queue.upsert(row))
-            let item = BackupFailedItem(
-                id: "stale", filename: "photo.heic", reason: "stale", isPermanent: true,
-                issue: .remoteDraftStale, source: source, revision: row.revision)
-
-            let gone = BackupFailedItem(
-                id: "gone", filename: "photo.heic", reason: "stale", isPermanent: true, issue: .remoteDraftStale,
-                source: source, revision: UploadBackupRevision(date: date.addingTimeInterval(900)))
-            controller.dismissFailedItem(gone)
-            XCTAssertNil(controller.lastMessage, "a row that is gone is no failure")
-
+            let session = controller.makeProblemListSession()
+            let scope = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue)?.targets(.hide))
             var other = row
             other.revision = UploadBackupRevision(date: date.addingTimeInterval(60))
             XCTAssertTrue(queue.upsert(other))
-            let working = BackupFailedItem(
-                id: "working", filename: "photo.heic", reason: "stale", isPermanent: true, issue: .remoteDraftStale,
-                source: source, revision: other.revision)
-            controller.dismissFailedItem(working)
-            XCTAssertNil(controller.lastMessage, "a dismissal that works shows no message")
-            XCTAssertEqual(try queue.entry(for: other.source, revision: other.revision)?.state, .dismissedFailure)
-
-            for _ in 0..<5 { await Task.yield() }  // let the refresh of the earlier dismissal finish before the fault
-            let fault = try SQLiteReadInterrupt(in: queue, matching: "SELECT original_filename, byte_count, state")
-            controller.dismissFailedItem(item)
+            let obsolete = try await hideNotice(scope, on: controller)
+            XCTAssertFalse(obsolete)
+            XCTAssertNil(session.fixedActionMessage, "A superseded row is no failure")
+            let current = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue)?.targets(.hide))
+            let fault = try SQLiteReadInterrupt(in: queue, matching: "WHERE rowid IN (")
+            let refused = try await hideNotice(current, on: controller)
             fault.stop()
+            XCTAssertFalse(refused)
             XCTAssertTrue(fault.fired)
-            XCTAssertEqual(controller.lastMessage, UploadError.InternalFailure.localStateMessage)
+            XCTAssertEqual(session.fixedActionMessage, UploadError.InternalFailure.localStateMessage)
+            await session.shutdown()
             XCTAssertEqual(try queue.entry(for: row.source, revision: row.revision), row, "the row stays as it was")
             await controller.shutdown()
         }
@@ -854,20 +850,24 @@ final class DeletedPhotoTests: XCTestCase {
             session.requestRefresh()
             await session.waitUntilIdle()
             XCTAssertEqual(session.rows.count, 2)
-            let unreadable = try XCTUnwrap(session.rows.first { $0.item.revision == rows[0].revision }).item
-            let readable = try XCTUnwrap(session.rows.first { $0.item.revision == rows[1].revision }).item
-
-            let fault = try SQLiteReadInterrupt(in: queue, matching: "SELECT original_filename, byte_count, state")
-            let refused = session.resolveDecision(unreadable) { _ in controller.dismissFailedItem(unreadable) }
+            let unreadable = try XCTUnwrap(session.rows.first { $0.item.revision == rows[0].revision }?.key)
+            let readable = try XCTUnwrap(session.rows.first { $0.item.revision == rows[1].revision }?.key)
+            let scope = try XCTUnwrap(session.snapshot?.targets(.hide, selected: [unreadable]))
+            let fault = try SQLiteReadInterrupt(in: queue, matching: "WHERE rowid IN (")
+            let refused = try await hideNotice(scope, on: controller)
             fault.stop()
             XCTAssertTrue(fault.fired)
-            XCTAssertFalse(refused, "an unreadable row is not dismissed")
-            XCTAssertTrue(session.rows.contains { $0.item.id == unreadable.id }, "the row stays in the open list")
-            await session.waitUntilIdle()
-            XCTAssertTrue(session.rows.contains { $0.item.id == unreadable.id })
-
-            XCTAssertTrue(session.resolveDecision(readable) { _ in controller.dismissFailedItem(readable) })
-            XCTAssertFalse(session.rows.contains { $0.item.id == readable.id }, "a dismissed row leaves the list")
+            XCTAssertFalse(refused)
+            XCTAssertTrue(session.rows.contains { $0.key == unreadable })
+            XCTAssertTrue(queue.isOperational())
+            let other = try XCTUnwrap(session.snapshot?.targets(.hide, selected: [readable]))
+            let hidden = try await hideNotice(other, on: controller)
+            XCTAssertTrue(hidden)
+            XCTAssertNil(session.fixedActionMessage)
+            let refreshed = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue))
+            XCTAssertTrue(refreshed.rows.contains { $0.key == unreadable })
+            XCTAssertFalse(refreshed.rows.contains { $0.key == readable })
+            XCTAssertEqual(refreshed.counts[.hidden], 1)
             await session.shutdown()
             await controller.shutdown()
         }
@@ -899,11 +899,9 @@ final class DeletedPhotoTests: XCTestCase {
             let item = try XCTUnwrap(session.rows.first?.item)
             XCTAssertEqual(item.revision, rows[2].revision)
 
-            XCTAssertTrue(
-                session.resolveDecision(item) { revisions in
-                    XCTAssertEqual(revisions, Set(rows.map(\.revision)))
-                    return controller.dismissFailedItem(item, revisions: revisions)
-                })
+            let scope = try XCTUnwrap(session.snapshot?.targets(.hide))
+            let hidden = try await hideNotice(scope, on: controller)
+            XCTAssertTrue(hidden)
             for row in rows {
                 XCTAssertEqual(try queue.entry(for: row.source, revision: row.revision)?.state, .dismissedFailure)
             }

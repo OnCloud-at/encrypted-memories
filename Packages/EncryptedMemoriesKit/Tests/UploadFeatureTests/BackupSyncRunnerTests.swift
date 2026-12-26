@@ -707,8 +707,6 @@ final class SpyQueueStore: UploadBackupSyncQueueStore, @unchecked Sendable {
     /// operational and records no store failure, so a test can tell an unknown read from a broken store.
     private var unknownContainsAnyReads: Int
     var refusesMissingRemoval = false
-    /// Runs before a conditional write reaches the store, so a test can change the row between a read and the write.
-    var beforeConditionalWrite: (() -> Void)?
     /// True: the removal of the settled earlier revisions of a replaced photo fails, as a failed write does.
     var refusesSettledRevisionRemoval = false
     /// The bounded row reads of these states answer unknown, as a failed statement does.
@@ -876,7 +874,6 @@ final class SpyQueueStore: UploadBackupSyncQueueStore, @unchecked Sendable {
     func updateDismissedSourceRecheck(
         _ entry: UploadBackupSyncQueueEntry, matchingState: UploadBackupSyncQueueState, matchingLastError: String?
     ) -> Bool? {
-        beforeConditionalWrite?()
         return inner.updateDismissedSourceRecheck(
             entry, matchingState: matchingState, matchingLastError: matchingLastError)
     }
@@ -5193,22 +5190,6 @@ final class BackupSyncRunnerTests: XCTestCase {
             XCTAssertNil(persisted.waitingSince)
             XCTAssertNil(progress.remoteIndexPreparationIssue?.waitingSince)
         }
-    }
-
-    func testScopedUserRetryInvalidatesTheRemoteViewWithoutChangingEligibility() async throws {
-        let entry = seedEntry("future-network.jpg")
-        let future = clock.now.addingTimeInterval(600)
-        XCTAssertTrue(
-            queueStore.updateState(
-                source: entry.source, revision: entry.revision, state: .discovered, attempts: 3,
-                lastError: BackupIssueRecord(kind: .network, detail: "offline", nextAttemptAt: future).persistedValue,
-                updatedAt: future))
-        let before = try XCTUnwrap(queueStore.entry(for: entry.source, revision: entry.revision))
-        let log = BackupEventLog()
-        let runner = makeRunner(identityResolver: SpyIdentityResolver(inner: makePipeline(), log: log))
-        await runner.invalidateRemoteStateForUserRetry()
-        XCTAssertEqual(log.events, ["manifest.invalidateCachedRemoteState"])
-        XCTAssertEqual(try queueStore.entry(for: entry.source, revision: entry.revision), before)
     }
 
     func testManualRetryClearsPersistedRemoteIndexBackoff() async throws {

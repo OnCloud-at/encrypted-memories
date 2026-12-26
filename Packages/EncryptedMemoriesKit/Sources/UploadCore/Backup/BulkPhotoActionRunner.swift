@@ -5,14 +5,15 @@ import Observation
 @MainActor
 @Observable
 public final class BulkPhotoActionRunner {
-    public enum Action: Sendable { case backUpAgain, restore }
+    public enum Action: Hashable, Sendable { case backUpAgain, keepDeleted, hide, show, restore }
 
     public struct Confirmation: Equatable, Sendable {
         public let id: UUID
         public let action: Action
         public let items: [BackupFailedItem]
-        public let revisionsBySource: [UploadSourceIdentity: Set<UploadBackupRevision>]
-        public var count: Int { items.count }
+        public internal(set) var scope: BackupProblemSnapshot?
+        public var count: Int { scope?.total ?? items.count }
+        public static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
     }
 
     public struct Summary: Equatable, Sendable {
@@ -24,6 +25,8 @@ public final class BulkPhotoActionRunner {
     }
 
     public private(set) var confirmation: Confirmation?
+    public private(set) var action: Action?
+    public var showsResult: Bool { summary != nil && (action == .restore || (action == .backUpAgain && total > 1)) }
     public private(set) var summary: Summary?
     public private(set) var isRunning = false
     public private(set) var processed = 0
@@ -49,14 +52,7 @@ public final class BulkPhotoActionRunner {
         guard !retired, !isRunning, confirmation == nil, !items.isEmpty else { return nil }
         let selection = BackupProblemPhotoSelection(
             items, decisionIssue: action == .backUpAgain ? .deletedElsewhere : .remoteDeletion)
-        return storeConfirmation(selection.items, revisions: selection.revisionsBySource, action: action)
-    }
-
-    private func storeConfirmation(
-        _ photos: [BackupFailedItem], revisions: [UploadSourceIdentity: Set<UploadBackupRevision>], action: Action
-    ) -> Confirmation? {
-        guard !retired, !isRunning, confirmation == nil, !photos.isEmpty else { return nil }
-        let snapshot = Confirmation(id: UUID(), action: action, items: photos, revisionsBySource: revisions)
+        let snapshot = Confirmation(id: UUID(), action: action, items: selection.items)
         confirmation = snapshot
         return snapshot
     }
@@ -70,10 +66,19 @@ public final class BulkPhotoActionRunner {
         total = 0
     }
 
-    /// Reads the whole reason group, independently of the problem sheet's presentation limit. No row changes here.
-    public func prepareBackUpAgain(in queue: UploadBackupSyncQueueManifestStore) async -> Confirmation? {
-        guard !retired, !isRunning, confirmation == nil, captureTask == nil else { return nil }
-        let capture = Task.detached(priority: .utility) { BackupProblemSnapshot.backup(in: queue) }
+    public func prepare(_ scope: BackupProblemSnapshot, action: Action) -> Confirmation? {
+        guard !retired, !isRunning, confirmation == nil, scope.total > 0, !scope.causes.isEmpty,
+            scope.causes.allSatisfy({ $0.actions.contains(action) })
+        else { return nil }
+        let request = Confirmation(id: UUID(), action: action, items: [], scope: scope)
+        confirmation = request
+        return request
+    }
+
+    /// Sign-out joins the same off-main read that supplies the visible list and its action scope.
+    package func capture(in queue: UploadBackupSyncQueueManifestStore) async -> BackupProblemSnapshot? {
+        guard !retired, captureTask == nil else { return nil }
+        let capture = Task.detached(priority: .utility) { BackupProblemSnapshot.listed(in: queue) }
         captureTask = capture
         let captured = await withTaskCancellationHandler {
             await capture.value
@@ -81,19 +86,19 @@ public final class BulkPhotoActionRunner {
             capture.cancel()
         }
         captureTask = nil
-        guard !Task.isCancelled, let captured else { return nil }
-        let targets = captured.rows.map(\.item).filter { $0.issue == .deletedElsewhere }
-        return storeConfirmation(targets, revisions: captured.revisionsBySource, action: .backUpAgain)
+        return retired || Task.isCancelled ? nil : captured
     }
 
     /// Call only from the visible confirmation's affirmative action. A successful row means queued or restored,
     /// according to `action`, never that an upload finished. The operation keeps each failed row's reason.
     @discardableResult
     public func start(
-        _ confirmation: Confirmation, perform: @escaping @MainActor (BackupFailedItem) async -> Bool
+        _ confirmation: Confirmation, didChange: @escaping @MainActor () -> Void = {},
+        perform: @escaping @MainActor (BackupFailedItem) async -> Bool
     ) -> Bool {
         guard !retired, !isRunning, self.confirmation == confirmation else { return false }
         self.confirmation = nil
+        action = confirmation.action
         summary = nil
         isRunning = true
         processed = 0
@@ -101,15 +106,47 @@ public final class BulkPhotoActionRunner {
         stopRequested = false
         total = confirmation.count
         task = Task {
-            for item in confirmation.items {
-                guard !Task.isCancelled, !stopRequested else { break }
-                if processed > 0 {
-                    do { try await sleep(0.25) } catch { break }
+            if let scope = confirmation.scope, confirmation.action == .hide || confirmation.action == .show {
+                while processed < total, !Task.isCancelled, !stopRequested {
+                    let range = processed..<min(total, processed + 200)
+                    let write = Task.detached {
+                        scope.changeNotices(range, hide: confirmation.action == .hide)
+                    }
+                    guard let changed = await write.value else { break }
+                    completed += changed
+                    processed = range.upperBound
                 }
-                guard !Task.isCancelled, !stopRequested else { break }
-                if await perform(item) { completed += 1 }
-                processed += 1
+            } else {
+                var cursor: BackupProblemSnapshot.Cursor?
+                repeat {
+                    guard !Task.isCancelled, !stopRequested else { break }
+                    let items: [BackupFailedItem]
+                    if let scope = confirmation.scope {
+                        let start = cursor
+                        guard let page = await Task.detached(operation: { scope.page(after: start) }).value else {
+                            break
+                        }
+                        items = page.rows.map(\.item)
+                        cursor = page.next
+                    } else {
+                        items = confirmation.items
+                    }
+                    for item in items {
+                        guard !Task.isCancelled, !stopRequested else { break }
+                        if processed > 0, confirmation.action == .backUpAgain || confirmation.action == .restore {
+                            do { try await sleep(0.25) } catch {
+                                stopRequested = true
+                                break
+                            }
+                        }
+                        guard !Task.isCancelled, !stopRequested else { break }
+                        if await perform(item) { completed += 1 }
+                        processed += 1
+                        await Task.yield()
+                    }
+                } while cursor != nil
             }
+            if completed > 0 { didChange() }
             summary = Summary(
                 action: confirmation.action, total: confirmation.count, completed: completed,
                 stayed: confirmation.count - completed, cancelled: Task.isCancelled || stopRequested)
