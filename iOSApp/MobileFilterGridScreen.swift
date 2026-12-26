@@ -5,7 +5,6 @@ import GridCore
 import MLSearchFeature
 import PhotoViewerCore
 import PhotosCore
-import ProtonDriveBackend
 import SwiftUI
 import TimelineCore
 import TimelineUIKitFeature
@@ -50,7 +49,7 @@ struct MobileFilterGridScreen: View {
     private enum Phase: Equatable {
         case loading, loaded
         case collectionFailed
-        case failed(LibraryOpenFailurePresentation)
+        case failed(message: String, retryable: Bool)
     }
 
     /// The open smart collection; nil on every other route.
@@ -94,7 +93,7 @@ struct MobileFilterGridScreen: View {
                 reconcileCompletedViewerMutation(mutation)
             }
             .onChange(of: networkMonitor.didRecentlyRestoreConnection) { _, restored in
-                guard restored, case .failed(let failure) = phase, failure.isRetryable else { return }
+                guard restored, case .failed(_, true) = phase else { return }
                 Task { await load() }
             }
             .onDisappear {
@@ -144,12 +143,11 @@ struct MobileFilterGridScreen: View {
                 guard let id = filter.smartCollection else { return }
                 Task { await smartCollections.refresh(id, in: model.smartSearch) }
             }
-        case .failed(let failure):
+        case .failed(let message, let retryable):
             LibraryLoadErrorView(
-                title: L10n.string("error.load_photos_title"), message: failure.message,
-                retryable: failure.isRetryable
+                title: L10n.string("error.load_photos_title"), message: message, retryable: retryable
             ) { Task { await load() } }
-            .remoteFailure(.prominent, retryable: failure.isRetryable)
+            .remoteFailure(.prominent, retryable: retryable)
         case .loaded:
             if isRouteEmpty {
                 LibraryEmptyView(copy: emptyCopy)
@@ -414,7 +412,8 @@ struct MobileFilterGridScreen: View {
             phase = .loaded
         } catch {
             guard !Task.isCancelled, snapshotReconciler.isCurrent(token) else { return }
-            phase = .failed(LibraryOpenFailurePresentation(for: error))
+            let failure = MobileLibraryModel.loadFailure(for: error)
+            phase = .failed(message: failure.message, retryable: failure.retryable)
         }
     }
 

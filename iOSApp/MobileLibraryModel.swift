@@ -1803,13 +1803,18 @@ final class MobileLibraryModel {
         }
     }
 
+    static func loadFailure(for error: any Error) -> (message: String, retryable: Bool) {
+        let failure = LibraryOpenFailurePresentation(for: error)
+        return (failure.message, failure.isRetryable)
+    }
+
     /// Opening the account failed before a timeline model existed, so this model shows the failure itself.
     private func handleAccountOpenFailure(_ error: Error, session: ProtonSession, loadGeneration: Int) {
         guard !Task.isCancelled, loadGeneration == loadToken, self.session == session else { return }
         if isRecoveringScope { isRecoveringScope = false }
-        let failure = LibraryOpenFailurePresentation(for: error)
+        let failure = Self.loadFailure(for: error)
         hostLoadState = LibraryLoadPolicy.reduce(
-            hostLoadState, .failed(message: failure.message, retryable: failure.isRetryable))
+            hostLoadState, .failed(message: failure.message, retryable: failure.retryable))
         initialLibraryLoadSettled = true
     }
 
