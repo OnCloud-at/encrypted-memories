@@ -7840,13 +7840,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Eine Kopie konnte nicht gelesen werden." } }
       }
     },
-    "duplicates.member_suggested": {
-      "comment": "Spoken after the position of the copy that the rule suggests keeping.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "suggested to keep" } },
-        "de": { "stringUnit": { "state": "translated", "value": "zum Behalten vorgeschlagen" } }
-      }
-    },
     "duplicates.badge_shared": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Shared with others" } },

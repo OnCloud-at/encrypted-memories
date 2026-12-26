@@ -72,13 +72,16 @@ struct CheckedReviewList {
         }
     }
 
-    /// The list without the copies in `trashed`, without a new check, or nil when it holds none of them. The other
-    /// copies of a group form their groups again by the same rule, so a group whose first copy left follows its next
-    /// copy.
-    func without(_ trashed: Set<PhotoUID>) -> CheckedReviewList? {
-        guard groups.contains(where: { $0.members.contains(where: trashed.contains) }) else { return nil }
-        let left = policy.groups(
-            of: groups.map { $0.members.filter { !trashed.contains($0) } }, fingerprints: scan.fingerprints)
+    /// Recheck only affected groups. Without the reference picture the survivors need a new comparison.
+    func without(_ trashed: Set<PhotoUID>, needsPicture: Bool) -> CheckedReviewList? {
+        guard !trashed.isEmpty, groups.contains(where: { $0.members.contains(where: trashed.contains) }) else {
+            return nil
+        }
+        let left = scan.groups.flatMap { group -> [PossibleDuplicateGroup] in
+            guard group.members.contains(where: trashed.contains) else { return [group] }
+            if needsPicture, let first = group.members.first, trashed.contains(first) { return [] }
+            return policy.groups(of: [group.members.filter { !trashed.contains($0) }], fingerprints: scan.fingerprints)
+        }
         let members = Set(left.flatMap(\.members))
         return CheckedReviewList(
             scan: PossibleDuplicateScan(

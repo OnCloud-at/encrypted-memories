@@ -302,7 +302,8 @@ public final class ExactDuplicatesModel {
         ) {
             let current = Set(members)
             let ranked = order.filter(current.contains)
-            members = ranked + members.filter { !ranked.contains($0) }
+            let placed = Set(ranked)
+            members = ranked + members.filter { !placed.contains($0) }
             memberFacts = facts.filter { current.contains($0.key) }
             memberByteSizes.merge(sizes.filter { current.contains($0.key) }) { _, new in new }
             isRanked = true
@@ -946,7 +947,7 @@ public final class ExactDuplicatesModel {
             parts.append("\(L10n.string("duplicates.detail_file_type")) \(type)")
         }
         if list == .differing { parts += badges(of: member).map(\.title) }
-        if suggested { parts.append(L10n.string("duplicates.member_suggested")) }
+        if suggested { parts.append(L10n.string("duplicates.member_kept")) }
         return Self.spokenLabel(parts)
     }
 
@@ -1562,25 +1563,32 @@ public final class ExactDuplicatesModel {
         leaveDerivedLists(trashed)
     }
 
-    /// Checks the library for the different files of `list`. The copies of the groups of the last scan after their
-    /// first copy count as one file, and in `moments` the copies of a possible group, too, so no list repeats a pair.
-    /// Possibly identical photos also need the same picture. A check that cannot read the library, or that was
-    /// cancelled, keeps the last groups. A copy that leaves the library during the check is not listed.
-    func check(_ list: ExactDuplicateReviewList) async {
-        guard !isRetired, let policy = list.policy else { return }
+    public private(set) var possibleCheckFailed = false
+
+    /// Publish one snapshot. If a read failed, keep only groups that still agree with the newer exclusions.
+    func checkSimilar() async {
+        var next = checkedLists
         var known = scannedGroups.map(\.members)
-        if list == .moments { known += reviewGroups(.possible).map(\.members) }
-        // A cancelled check may have read only a part of the candidates.
-        guard var scan = await finder.possibleDuplicates(excluding: known, policy: policy), !Task.isCancelled
-        else { return }
-        if list == .possible, let picture {
-            scan = PossibleDuplicateScan(
-                groups: await policy.groupsOfSamePictures(in: scan, picture: picture), byteSizes: scan.byteSizes,
-                fingerprints: scan.fingerprints)
+        var failed = false
+        for list in [ExactDuplicateReviewList.possible, .moments] {
+            guard let policy = list.policy, !isRetired, !Task.isCancelled else { return }
+            if var scan = await finder.possibleDuplicates(excluding: known, policy: policy) {
+                if list == .possible, let picture {
+                    scan = PossibleDuplicateScan(
+                        groups: await policy.groupsOfSamePictures(in: scan, picture: picture),
+                        byteSizes: scan.byteSizes, fingerprints: scan.fingerprints)
+                }
+                next[list] = CheckedReviewList(scan: scan, policy: policy)
+            } else {
+                failed = true
+                let excluded = Set(known.flatMap { $0.dropFirst() })
+                if let left = next[list]?.without(excluded, needsPicture: true) { next[list] = left }
+            }
+            if list == .possible { known += next[list]?.groups.map(\.members) ?? [] }
         }
-        guard !Task.isCancelled else { return }
-        let checked = CheckedReviewList(scan: scan, policy: policy)
-        checkedLists[list] = checked.without(trashedSinceLoad) ?? checked
+        guard !isRetired, !Task.isCancelled else { return }
+        possibleCheckFailed = failed
+        checkedLists = next.mapValues { $0.without(trashedSinceLoad, needsPicture: picture != nil) ?? $0 }
     }
 
     private func stopDifferentFileChecks() {
@@ -1630,7 +1638,7 @@ public final class ExactDuplicatesModel {
         // An open screen checks for different files once the identical copies are known.
         guard checksAllGroups, checksDifferentFiles, generation == loadGeneration, !Task.isCancelled else { return }
         differentFileChecks = Task(priority: .utility) { [weak self] in
-            for list in ExactDuplicateReviewList.allCases where !Task.isCancelled { await self?.check(list) }
+            await self?.checkSimilar()
         }
     }
 
@@ -2151,7 +2159,7 @@ public final class ExactDuplicatesModel {
         trashedSinceLoad.formUnion(trashed)
         // Only a list that changes is assigned, because each assignment draws the screen again.
         for (list, checked) in checkedLists {
-            if let left = checked.without(trashed) { checkedLists[list] = left }
+            if let left = checked.without(trashed, needsPicture: picture != nil) { checkedLists[list] = left }
         }
     }
 

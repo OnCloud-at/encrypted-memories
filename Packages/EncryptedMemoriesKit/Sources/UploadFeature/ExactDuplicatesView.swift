@@ -53,7 +53,7 @@ public struct ExactDuplicatesView: View {
                 VStack(spacing: 0) { ExactDuplicatesMergeBar(model: model) }
             }
             .onChange(of: route.hasSimilar(in: model)) {
-                if !route.hasSimilar(in: model) { route.similar = false }
+                route.update(in: model)
             }
             .onChange(of: confirmsMergeAll) {
                 guard confirmsMergeAll else { return }
@@ -328,6 +328,9 @@ private struct DuplicateCards: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
+                if model.possibleCheckFailed {
+                    Text(L10n.string("duplicates.check_failed")).foregroundStyle(.secondary)
+                }
                 if similar {
                     section(.possible)
                     section(.moments)
@@ -477,7 +480,7 @@ private struct DuplicateCard: View, Equatable {
             .disabled(!enabled)
             .accessibilityIdentifier("\(card.identifier).keepSuggested.\(card.index)")
         }
-        if card.offersComparison, let first = card.members.first {
+        if card.offersComparison, let first = card.members.first(where: { item($0) != nil }) ?? card.members.first {
             Button {
                 onOpen(first, card.id, card.list)
             } label: {
@@ -537,6 +540,7 @@ private struct DuplicateCard: View, Equatable {
                 }
         }
         .buttonStyle(.plain)
+        .disabled(!ready)
         .accessibilityLabel(label(uid, marked: marked, rotated: rotated))
         .accessibilityAddTraits(marked ? .isSelected : [])
         .accessibilityIdentifier("\(card.identifier).member.\(card.index).\(index)")

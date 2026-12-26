@@ -10,6 +10,10 @@ public struct ExactDuplicatesRoute {
         model.isListed(.possible) || model.isListed(.moments)
     }
 
+    public mutating func update(in model: ExactDuplicatesModel) {
+        if !hasSimilar(in: model) { similar = false }
+    }
+
     public func offersMergeAll(of model: ExactDuplicatesModel) -> Bool {
         !similar || !hasSimilar(in: model)
     }

@@ -48,10 +48,10 @@ The size and file type appear on each photo. Select **Compare Copies** to open t
 
 ### Possibly the Same Photo
 
-These files can show the same picture in another size, format or quality. The app compares capture time, camera, shape and the thumbnails already on your device. A second shot from a camera that hardly moved can also appear.
+These files can show the same picture in another size, format or quality. The app compares capture time, camera, shape and the thumbnails already on your device. A second shot from a camera that hardly moved can also appear. This check has no fixed limit on the number of files it reads or lists. Large imports with the same capture time can take longer.
 
 ### Taken Seconds Apart
 
-These photos were taken with the same camera within 10 seconds and 200 meters of each other. Photos without a place are left out.
+Each photo was taken with the same camera, within 10 seconds and 200 meters of the first photo in the group. Photos without a place are left out.
 
 For a large library, the app checks the newest photos first and continues each time you open Duplicates. It pauses when the device is hot or short of memory. The list holds about 10,000 photos. Older ones follow when listed photos leave your library.

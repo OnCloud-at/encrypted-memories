@@ -495,7 +495,9 @@ final class MobileDuplicatesUITests: XCTestCase {
         let header = app.staticTexts["duplicates.possible.count"]
         XCTAssertTrue(header.waitForHostedExistence())
 
+        XCTAssertFalse(app.buttons["duplicates.mergeAll"].exists)
         showList(0)
+        XCTAssertTrue(app.buttons["duplicates.mergeAll"].waitForHostedExistence())
 
         waitUntilGone(header, "the switch shows the identical copies")
         XCTAssertTrue(group(0).waitForHostedExistence(), "the identical copies stay")
