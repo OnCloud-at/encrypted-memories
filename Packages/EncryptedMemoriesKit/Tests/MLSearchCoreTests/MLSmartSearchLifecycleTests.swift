@@ -1507,7 +1507,7 @@ import Testing
             assets: [uid("a"), uid("b")],
             makeFaceAnalyzer: { OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) })
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
-        let faces = try #require(harness.faces)
+        let faces = try #require(harness.lifecycle.people)
         harness.assets.setSnapshot(
             .init(uids: [uid("a"), uid("b"), uid("other")], uidsWithoutFaces: [uid("other")], isAuthoritative: true))
         await harness.lifecycle.start()
@@ -1516,14 +1516,20 @@ import Testing
         await harness.lifecycle.enable(with: search.id)
         #expect(await waitUntil { (try? await faces.read { try $0.analyzedPhotos().count }) == 2 })
         #expect(try await faces.read { try $0.analyzedPhotos() } == [uid("a"), uid("b")])
-        let person = try #require(try await faces.read { try $0.persons(minimumFaces: 2) }?.first)
-        try await faces.edit { try $0.setDetails(FacePersonDetails(name: "Anna"), of: person.id) }
+        let person = try #require(try await faces.read { try $0.persons(minimumPhotos: 2) }?.first)
+        #expect(await waitUntil { await faces.progress == 1 })
+        let details = FacePersonDetails(
+            name: "Anna", birthDate: .init(year: 2000, month: 3, day: 1), contactIdentifier: "entry",
+            coverID: person.cover?.id)
+        try await faces.edit { try $0.setDetails(details, of: person.id) }
+        #expect(try await harness.lifecycle.readPeople { try $0.persons(in: $1).first?.details } == details)
         // The limit is for the ranked candidates of the picture search. A name finds every photo of its person.
         #expect(Set(try await harness.lifecycle.searchUIDs("anna", limit: 1)).isSuperset(of: [uid("a"), uid("b")]))
         // Photos that only another source still lists belong to no person, also before their faces are gone.
         harness.assets.setSnapshot(
             .init(uids: [uid("a"), uid("b")], uidsWithoutFaces: [uid("a"), uid("b")], isAuthoritative: false))
         #expect(try await harness.lifecycle.searchUIDs("anna", limit: 1).count <= 1)
+        #expect(try await harness.lifecycle.readPeople { try $0.persons(in: $1).first?.photoCount } == 0)
 
         // An incomplete library removes nothing. A complete own one does, also while indexing must rest.
         harness.governor.set(false)
@@ -1542,7 +1548,8 @@ import Testing
         #expect(await waitUntil { (try? await faces.read { try $0.analyzedPhotos() }) == [uid("a")] })
 
         await harness.lifecycle.disableAndPurge()
-        #expect(try await faces.read { try $0.persons(minimumFaces: 1) } == nil)
+        #expect(await faces.progress == nil)
+        #expect(try await faces.read { try $0.persons(minimumPhotos: 1) } == nil)
         #expect(!FileManager.default.fileExists(atPath: harness.layout.faceDatabaseURL.path))
     }
 
