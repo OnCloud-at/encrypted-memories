@@ -863,10 +863,9 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let groups = (0..<4).map { index in (0..<2).map { _ in server.seedLink(digest: digest("group \(index)")) } }
         indexServer()
         let scanned = try await finder.duplicateGroups().groups
-        let request = { (copies: [PhotoUID]) in
+        let requests = try groups.map { copies in
             ExactDuplicateMergeRequest(
-                group: try XCTUnwrap(scanned.first { $0.members.contains(copies[0]) }), kept: copies[0],
-                isKeptChosen: true)
+                group: try XCTUnwrap(scanned.first { $0.members.contains(copies[0]) }), kept: copies[0])
         }
         let device = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
         let remote = CopyingDuplicateRemote(base: server)
@@ -879,18 +878,27 @@ final class ExactDuplicateFinderTests: XCTestCase {
         }
         let (finished, reports) = AsyncStream.makeStream(of: Int.self)
         run.beginBatch { reports.yield($0.groups) }
-        let requests = try groups.prefix(3).map(request)
-        let merge = Task { [real] in await real.merge(requests, in: run) }
+        let merge = Task { [real] in await real.merge(Array(requests.prefix(3)), in: run) }
         for await count in finished where count == 1 { break }
 
-        // Another merge takes as long as the next group would need.
-        _ = try await finder.merge([request(groups[3])]).first?.get()
+        _ = try await finder.merge([requests[3]]).first?.get()
         XCTAssertEqual(remote.trashes, [[groups[0][1]]], "the next group waits on a hot device")
         device.update { $0.thermalLevel = .nominal }
-
         let results = await merge.value
-        XCTAssertEqual(remote.trashes, [[groups[0][1]], [groups[1][1]]], "the group after the stop does not start")
+        XCTAssertEqual(remote.trashes, [[groups[0][1]], [groups[1][1]]])
         XCTAssertEqual(results.count, 2, "a group that did not run has no result")
+
+        device.update { $0.memoryPressure = .critical }
+        let idle = ExactDuplicateMergeRun(members: groups[2])
+        let waiting = Task { [real] in await real.merge([requests[2]], in: idle) }
+        while !idle.waitingForDevice { await Task.yield() }
+        let empty = Task { [real] in try await real.excludingMerges {} }
+        while real.mergeTurns.waiting == 0 { await Task.yield() }
+        idle.stopCopies()
+        try await empty.value
+        let unstarted = await waiting.value
+        XCTAssertTrue(unstarted.isEmpty)
+        XCTAssertEqual(state(of: groups[2][1]), .active)
     }
 
     @MainActor

@@ -1172,11 +1172,12 @@ public struct ExactDuplicateFinder: Sendable {
                 // One group after the other, so each one is finished, and counted, before the next one starts.
                 var results: [Result<ExactDuplicateMergeOutcome, any Error>] = []
                 for request in requests {
-                    for await state in runtimeState.updates()
-                    where state.executionOpportunity < .backgroundPermitted
-                        || state.thermalLevel < .serious && state.memoryPressure == .normal
-                    { break }
-                    if run.copiesStopped { break }
+                    if !Self.permitsMerge(runtimeState.snapshot()) {
+                        await run.waitForDevice {
+                            for await state in runtimeState.updates() where Self.permitsMerge(state) { break }
+                        }
+                    }
+                    guard !run.copiesStopped else { break }
                     results += await mergeInTurn([request], in: run)
                     run.finishGroup()
                     // Every later group would fail the same way, so it is not tried.
@@ -1187,6 +1188,11 @@ public struct ExactDuplicateFinder: Sendable {
         } catch {
             return requests.map { _ in .failure(error) }
         }
+    }
+
+    private static func permitsMerge(_ state: LibraryRuntimeSnapshot) -> Bool {
+        state.executionOpportunity < .backgroundPermitted
+            || state.thermalLevel < .serious && state.memoryPressure == .normal
     }
 
     /// Runs `body`, which empties Recently Deleted, while no merge of this finder runs, and holds new merges until it
@@ -3341,6 +3347,27 @@ public final class ExactDuplicateMergeRun: @unchecked Sendable {
         lock.withLock { unchangedFailures.contains(groupID) }
     }
 
+    private var deviceWait: Task<Void, Never>?
+    var waitingForDevice: Bool { lock.withLock { deviceWait != nil } }
+
+    /// Stop cancels a wait for cooling or memory without taking ownership of another file transfer.
+    fileprivate func waitForDevice(_ wait: @escaping @Sendable () async -> Void) async {
+        guard
+            let task = lock.withLock({ () -> Task<Void, Never>? in
+                guard !copyAdmissionRevoked else { return nil }
+                let task = Task { await wait() }
+                deviceWait = task
+                return task
+            })
+        else { return }
+        defer { lock.withLock { deviceWait = nil } }
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
     private var copyAdmissionRevoked = false
     private var copyCancellations: [UUID: @Sendable () -> Void] = [:]
 
@@ -3350,10 +3377,11 @@ public final class ExactDuplicateMergeRun: @unchecked Sendable {
 
     /// Revoke admission atomically with registration. Cancel outside the lock; the caller joins each copy.
     func stopCopies() {
-        let cancellations = lock.withLock {
+        let (idle, cancellations) = lock.withLock {
             copyAdmissionRevoked = true
-            return Array(copyCancellations.values)
+            return (deviceWait, Array(copyCancellations.values))
         }
+        idle?.cancel()
         cancellations.forEach { $0() }
     }
 
