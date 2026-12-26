@@ -1998,6 +1998,8 @@ public actor BackupSyncRunner {
                         throw UploadError.internalFailure(.queueNotUpdated)
                     }
                 }
+                let earlier = BackupIssueRecord.decode(entry.lastError)
+                let sameWait = BackupItemOutcome.isWaitingForOriginal(earlier?.detail)
                 let outcome = try await editReplacement.replaceSuperseded(
                     of: entry.source,
                     with: primaryUID,
@@ -2007,7 +2009,8 @@ public actor BackupSyncRunner {
                     localEditTime: resolved.photoLibraryEditTime,
                     localCreationDate: resolved.descriptor.photoLibraryCreationDate,
                     externalIdentifierIsUnique: resolved.descriptor.externalIdentifierIsUnique,
-                    originalSHA1Hex: resolved.descriptor.originalSHA1Hex
+                    originalSHA1Hex: resolved.descriptor.originalSHA1Hex,
+                    originalWait: sameWait ? earlier?.waitingSince.map { now().timeIntervalSince($0) } ?? 0 : 0
                 )
                 SupportEventTrail.shared.record(
                     Self.supportEventKind(of: outcome), subject: entry.source.identifier)
@@ -2020,10 +2023,7 @@ public actor BackupSyncRunner {
                     try await preflight.markPending(resolved.candidate.snapshot)
                     // The key, not a sentence: a new language or new copy keeps the same count.
                     let detail = "backup.issue_waiting_original"
-                    let earlier = BackupIssueRecord.decode(entry.lastError)
-                    let waits =
-                        BackupItemOutcome.isWaitingForOriginal(earlier?.detail)
-                        ? (earlier?.automaticRetryAttempt ?? 0) + 1 : 0
+                    let waits = sameWait ? (earlier?.automaticRetryAttempt ?? 0) + 1 : 0
                     let eligibleAt = now().addingTimeInterval(
                         Self.waitingReplacementDelay(afterWaits: waits, first: min(180, longestRegularRetryWait)))
                     deferSource(
@@ -3306,9 +3306,9 @@ public actor BackupSyncRunner {
             previousAttempt = 0
         }
         let attempt = min(32, previousAttempt + 1)
-        // Only a temporary Proton wait keeps its start; a lost connection has its own waiting line.
+        // A lost connection ends a Proton wait. Only another temporary Proton error continues it.
         let continuesProtonWait = previous?.kind == .remoteService && previous?.isUnprovenServiceWait == false
-        return BackupIssueRecord(
+        var retry = BackupIssueRecord(
             kind: kind,
             detail: detail,
             nextAttemptAt: now().addingTimeInterval(configuration.retry.delay(afterAttempts: attempt)),
@@ -3316,6 +3316,14 @@ public actor BackupSyncRunner {
             waitingSince: kind == .remoteService
                 ? BackupItemOutcome.waitStart(continuing: previous, sameWait: continuesProtonWait, now: now()) : nil
         )
+        // A temporary outage interrupts the original check. Keep its deadline while the outage sets the backoff.
+        if isEnvironmental(kind), let previous, let since = previous.waitingSince,
+            BackupItemOutcome.isWaitingForOriginal(previous.detail)
+        {
+            retry.detail = previous.detail
+            retry.waitingSince = since
+        }
+        return retry
     }
 
     /// Transport-level failures that are the network's fault, not the item's: a dropped/reset

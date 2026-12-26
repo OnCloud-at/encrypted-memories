@@ -112,16 +112,56 @@ import Testing
                 }
             }
 
+            @Test func aShortPageIsReadAgainBeforeTheHistoryIsDiscarded() async throws {
+                try await Self.run { bridge, _, _ in
+                    let route = "GET /drive/volumes/vol1/events/event-1"
+                    let removal =
+                        #"{"EventType":2,"ContextShareID":"share1","Link":{"LinkID":"p1","Type":2,"State":2}}"#
+                    let good = #"{"Code":1000,"EventID":"event-2","More":0,"Refresh":0,"Events":[]}"#
+                    for invalid in [
+                        #"{"Code":1000,"EventID":"event-2","Events":[\#(removal)]}"#,
+                        #"{"Code":1000}"#,
+                        #"{"Code":2000,"EventID":"wrong","More":0,"Refresh":0,"Events":[]}"#,
+                        #"{"Code":1000,"EventID":"wrong","More":0,"Refresh":2,"Events":[]}"#,
+                        #"{"Code":1000,"EventID":"event-1","More":1,"Refresh":0,"Events":[]}"#,
+                    ] {
+                        StubURLProtocol.routeSequence(route, responses: [(200, invalid), (200, good)])
+                        let changes = try await bridge.remoteEventChanges(
+                            since: "event-1", currentEventToken: "event-2", volumeID: "vol1")
+                        #expect(changes?.isWholeRange == true)
+                        #expect(changes?.removed.isEmpty == true)
+                        #expect(changes?.pages.map(\.eventID) == ["event-2"])
+                    }
+
+                    let short = #"{"Code":1000,"EventID":"event-3"}"#
+                    let more = #"{"Code":1000,"EventID":"event-2","More":1,"Refresh":0,"Events":[]}"#
+                    StubURLProtocol.routeSequence(route, responses: [(200, short), (200, more)])
+                    StubURLProtocol.routeSequence(
+                        "GET /drive/volumes/vol1/events/event-2",
+                        responses: [(200, short), (200, good.replacingOccurrences(of: "event-2", with: "event-3"))])
+                    let twice = try await bridge.remoteEventChanges(
+                        since: "event-1", currentEventToken: "event-3", volumeID: "vol1")
+                    #expect(twice == nil, "one retry covers the whole range")
+
+                    let reset = #"{"Code":1000,"EventID":"event-2","More":0,"Refresh":1,"Events":[]}"#
+                    StubURLProtocol.routeSequence(route, responses: [(200, reset), (200, good)])
+                    let lost = try await bridge.remoteEventChanges(
+                        since: "event-1", currentEventToken: "event-2", volumeID: "vol1")
+                    #expect(lost == nil, "a server reset is final")
+                }
+            }
+
             @Test func aCycleInTheEventPagesCannotValidateTheSavedInventory() async throws {
                 try await Self.run { bridge, store, _ in
                     StubbedLibrary.routeEvents(from: 1)
                     StubURLProtocol.route(
                         "GET /drive/volumes/vol1/events/event-1",
                         json: #"{"Code":1000,"EventID":"other","More":1,"Refresh":0,"Events":[]}"#)
-                    // The last answer lets a caller that repeats a cursor finish without hanging the run.
+                    // Repeating the cycle after the retry still requires a listing.
                     StubURLProtocol.routeSequence(
                         "GET /drive/volumes/vol1/events/other",
                         responses: [
+                            (200, #"{"Code":1000,"EventID":"event-1","More":1,"Refresh":0,"Events":[]}"#),
                             (200, #"{"Code":1000,"EventID":"event-1","More":1,"Refresh":0,"Events":[]}"#),
                             (200, #"{"Code":1000,"EventID":"event-2","More":0,"Refresh":0,"Events":[]}"#),
                         ])

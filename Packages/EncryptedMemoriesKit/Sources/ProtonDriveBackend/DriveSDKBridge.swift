@@ -1719,15 +1719,31 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         var retainedEventCount = 0
         var canCompare = true
         var changes = TimelineRemoteEventChanges()
-        // Visibility can depend on events after the comparison buffer fills.
-        while true {
+        var retried = false
+        func readPage() async throws -> VolumeEventPage? {
             try Task.checkCancellation()
-            let page = try await driveSession.fetchVolumeEvents(volumeID: volumeID, since: eventID)
-            guard page.isComplete, !page.requiresRefresh else { return nil }
+            let page: VolumeEventPage
+            do {
+                page = try await driveSession.fetchVolumeEvents(volumeID: volumeID, since: eventID)
+            } catch is DecodingError where !retried {
+                return nil
+            }
+            if page.requiresRefresh { return page }
             // Without a newer cursor to reach, a last empty page may repeat the cursor that it was asked for.
             let endsWhereItStarted =
                 currentEventToken == nil && page.eventID == eventID && page.events.isEmpty && !page.hasMore
-            guard visited.insert(page.eventID).inserted || endsWhereItStarted else { return nil }
+            guard page.isComplete, !visited.contains(page.eventID) || endsWhereItStarted else { return nil }
+            return page
+        }
+        // One rejected answer per range can be transient. Never advance the cursor from it.
+        while true {
+            var answer = try await readPage()
+            if answer == nil, !retried {
+                retried = true
+                answer = try await readPage()
+            }
+            guard let page = answer, !page.requiresRefresh else { return nil }
+            visited.insert(page.eventID)
             TimelineRemoteEventVisibilityPolicy.apply(
                 page.events,
                 photosShareID: photosShareID,
@@ -2434,28 +2450,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         return result.succeeded
     }
 
-    /// Evidence-only active links are completed uploads still converging into the Photos listing.
-    /// Deleted links and Live Photo resources already represented by their main item may be pruned.
-    private func activeNodeIDs(_ nodeIDs: Set<String>) async throws -> Set<String> {
-        let context = try await photosShareContext()
-        let ordered = nodeIDs.sorted()
-        var active = Set<String>()
-        let batchSize = UploadDedupePipeline.protonDuplicateBatchSize
-        for start in stride(from: 0, to: ordered.count, by: batchSize) {
-            let batch = Array(ordered[start..<min(start + batchSize, ordered.count)])
-            let links = try await driveSession.fetchPhotoLinksMetadata(
-                shareID: context.shareID,
-                linkIDs: batch
-            )
-            active.formUnion(
-                links.compactMap { link in
-                    guard let linkID = link.linkID, link.state == nil || link.state == 1 else { return nil }
-                    return linkID
-                })
-        }
-        return active
-    }
-
     // MARK: - PhotoNameSearchProvider
 
     nonisolated func photoNameIndex() async -> PhotoNameIndex {
@@ -2934,9 +2928,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     }
 
     private func moveToTrashImpl(_ uids: [PhotoUID]) async throws {
+        let root = try await resolvePhotosRoot()
+        guard uids.allSatisfy({ $0.volumeID == root.volumeID }) else { throw DriveBridgeError.noPhotosShare }
         checkedSeriesRestoreCandidates = nil
         try await seriesRestoreReplay.forget(Set(uids))
-        let root = try await resolvePhotosRoot()
         try await driveSession.trash(volumeID: root.volumeID, linkIDs: uids.map(\.nodeID))
         // The next library refresh drops these photos; they keep their thumbnails in Recently Deleted. They
         // join the stored listing at once, so a relaunch before the next listing keeps them too.
@@ -4042,7 +4037,9 @@ extension DriveSDKBridge: SeriesDissolutionRemote {
 
     func activeUIDs(among uids: [PhotoUID]) async throws -> Set<PhotoUID> {
         try await withOpenSession(cause: .carryOver) { bridge in
-            let active = try await bridge.activeNodeIDs(Set(uids.map(\.nodeID)))
+            let context = try await bridge.photosShareContext()
+            let active = try await bridge.driveSession.fetchActiveLinkIDs(
+                shareID: context.shareID, among: Set(uids.map(\.nodeID)))
             return Set(uids.filter { active.contains($0.nodeID) })
         }
     }

@@ -310,6 +310,7 @@ struct VolumeEventPage: Decodable, Equatable {
     let isComplete: Bool
 
     enum CodingKeys: String, CodingKey {
+        case code = "Code"
         case events = "Events"
         case eventID = "EventID"
         case more = "More"
@@ -326,14 +327,17 @@ struct VolumeEventPage: Decodable, Equatable {
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        let code = try values.decodeIfPresent(Int.self, forKey: .code)
         let listed = try values.decodeIfPresent([Item].self, forKey: .events)
         let more = try values.decodeIfPresent(Int.self, forKey: .more)
         let refresh = try values.decodeIfPresent(Int.self, forKey: .refresh)
         eventID = try values.decode(String.self, forKey: .eventID)
         events = listed ?? []
         hasMore = more.map { $0 != 0 } ?? false
-        requiresRefresh = refresh.map { $0 != 0 } ?? false
-        isComplete = listed != nil && (more == 0 || more == 1) && (refresh == 0 || refresh == 1) && !eventID.isEmpty
+        requiresRefresh = code == 1000 && refresh == 1
+        isComplete =
+            code == 1000 && listed != nil && (more == 0 || more == 1)
+            && (refresh == 0 || refresh == 1) && !eventID.isEmpty
     }
 }
 
@@ -532,6 +536,17 @@ extension DriveSession {
             }
         }
         return result
+    }
+
+    /// The links among `linkIDs` that are active now. An incomplete answer or a link without a state throws: it proves
+    /// neither a photo in the library nor a deletion.
+    func fetchActiveLinkIDs(shareID: String, among linkIDs: Set<String>) async throws -> Set<String> {
+        let links = try await fetchLinkVisibility(
+            shareID: shareID, linkIDs: linkIDs.sorted(), requiresCompleteResponse: true)
+        guard links.values.allSatisfy(\.hasExplicitState) else {
+            throw UploadError.internalFailure(.linkVisibilityIncomplete)
+        }
+        return Set(links.filter(\.value.isActive).keys)
     }
 
     private func linkVisibilityResponse(

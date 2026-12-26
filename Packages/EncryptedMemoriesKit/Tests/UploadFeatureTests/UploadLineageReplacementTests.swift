@@ -77,6 +77,17 @@ final class UploadLineageReplacementTests: XCTestCase {
             original, identity: result.identity, remoteVolumeID: uid.volumeID, remoteLinkID: uid.nodeID)
     }
 
+    /// The manifest row of this photo's Live Photo video names `link`.
+    private func recordVideo(at link: PhotoUID) {
+        _ = identities.upsert(
+            UploadIdentityRecord(
+                source: .init(kind: source.kind, identifier: source.identifier, resource: .livePairedVideo),
+                filename: "IMG_1.MOV", correctedName: "IMG_1.MOV", fileSize: 6,
+                modificationDate: .distantPast, sha1Hex: "motion", nameHash: "nh", contentHash: "ch",
+                hashKeyEpoch: "epoch", remoteVolumeID: link.volumeID, remoteLinkID: link.nodeID,
+                outcome: UploadIdentityManifestStore.Outcome.uploaded.rawValue, updatedAt: .distantPast))
+    }
+
     private func superseded() -> Set<String> { Set(journal.entry(for: source).allSuperseded.map(\.nodeID)) }
 
     func testLineageHeadReplacesMissingLastUpload() async throws {
@@ -264,9 +275,10 @@ final class UploadLineageReplacementTests: XCTestCase {
         let head = try seed("head")
         _ = try await pipeline.resolve(descriptor("next"))
 
+        try journal.addRemoteSuperseded(PhotoUID(volumeID: "vol", nodeID: "another"), for: source)
         // Earlier versions read only `superseded` and lack the guards that prove a remote target.
         XCTAssertTrue(journal.entry(for: source).superseded.isEmpty)
-        XCTAssertEqual(journal.entry(for: source).remoteSuperseded, [head.nodeID])
+        XCTAssertEqual(journal.entry(for: source).remoteSuperseded, [head.nodeID, "another"])
     }
 
     func testLocallyAdoptedMainOfAnotherAssetIsNotAReplacementTarget() async throws {
@@ -513,6 +525,9 @@ final class UploadLineageReplacementTests: XCTestCase {
         let related = try seed("unique-motion", filename: "Motion.MOV", main: head)
         let replacement = try await uploadAfterResolving("next")
         _ = try seed("original", filename: "Original.HEIC", main: replacement)
+        // This photo's own video has the same name, but only an edit file can take the place of other bytes.
+        let video = try seed("other-motion", filename: "Motion.MOV", main: replacement)
+        recordVideo(at: video)
 
         _ = try await settle(replacement)
 
@@ -933,26 +948,14 @@ final class UploadLineageReplacementTests: XCTestCase {
         let earlier = try seed("original", filename: "IMG_1.HEIC")
         let video = try seed("motion", filename: "IMG_1.MOV", main: earlier, mimeType: "video/quicktime")
         try await rememberOriginal(earlier)
-        let livePairedVideo = UploadSourceIdentity(
-            kind: source.kind, identifier: source.identifier, resource: .livePairedVideo)
-        func recordVideo(at link: PhotoUID) {
-            _ = identities.upsert(
-                UploadIdentityRecord(
-                    source: livePairedVideo, filename: "IMG_1.MOV", correctedName: "IMG_1.MOV", fileSize: 6,
-                    modificationDate: .distantPast, sha1Hex: "motion", nameHash: "nh", contentHash: "ch",
-                    hashKeyEpoch: "epoch", remoteVolumeID: link.volumeID, remoteLinkID: link.nodeID,
-                    outcome: UploadIdentityManifestStore.Outcome.uploaded.rawValue, updatedAt: .distantPast))
-        }
         recordVideo(at: video)
         let replacement = try await uploadAfterResolving("next")
         // The edit uploaded the video again under the new photo.
         let copy = try seed("motion", filename: "IMG_1.MOV", main: replacement, mimeType: "video/quicktime")
         recordVideo(at: copy)
 
-        let reads = server.readCounts.compound
         let outcome = try await settle(replacement)
 
-        XCTAssertEqual(server.readCounts.compound, reads, "a proven earlier upload needs no compound read")
         XCTAssertEqual(outcome, .replaced(retiredAny: true))
         XCTAssertEqual(server.links.first { $0.uid == earlier }?.state, .trashed)
         XCTAssertTrue(server.steps.contains { $0.trashedByBackup == [earlier.nodeID] })

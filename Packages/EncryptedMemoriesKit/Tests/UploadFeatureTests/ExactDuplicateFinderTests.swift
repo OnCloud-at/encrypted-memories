@@ -3847,8 +3847,87 @@ final class ExactDuplicateFinderTests: XCTestCase {
         _ = try await finder.duplicateGroups()
 
         XCTAssertEqual(state(of: kept), .trashed, "the person's deletion stays")
-        XCTAssertEqual(state(of: duplicate), .active)
-        XCTAssertEqual(restores, ["person restore \(duplicate.nodeID)"])
+        XCTAssertEqual(state(of: duplicate), .trashed)
+        XCTAssertEqual(restores, [])
+        XCTAssertEqual(mergeJournal.pendingMerges(), [])
+    }
+
+    /// The person's later deletion stands only when the kept photo provably held everything of the deleted copies.
+    func testALaterDeletionWithoutCompleteProofBringsACopyBack() async throws {
+        let detail = StoredDetail(section: "Camera", field: "Later", value: Data("[6]".utf8))
+        for name in [
+            "missing file", "late file", "given-up detail", "incomplete evidence", "unknown trash time",
+            "late key change", "late unreadable details",
+        ] {
+            let base = EditScenarioServer()
+            server = base
+            let kept = base.seedLink(digest: digest("a"))
+            let donor = base.seedLink(digest: digest("a"))
+            let undated = name == "unknown trash time" ? base.seedLink(digest: digest("a")) : nil
+            for copy in [donor, undated].compactMap({ $0 }) { base.personTrash(copy) }
+            base.serverTime += 7200
+            base.personTrash(kept)
+            let changed = CopyEvidenceSwitch()
+            var checker = CopyBoundaryChecker(base: base, epoch: { changed.isSet ? "new-epoch" : "scenario-epoch" })
+            var intent = pendingIntent(kept: kept, duplicate: donor, and: undated, seed: "a", trashedAt: nil)
+            let video = digest("video")
+            var beforeTheLastRead: (@Sendable () -> Void)?
+            switch name {
+            case "missing file": _ = base.seedLink(digest: video, main: donor)
+            case "late file": beforeTheLastRead = { _ = base.seedLink(digest: video, main: donor) }
+            case "given-up detail":
+                base.setStoredDetails([detail], of: donor)
+                intent.waivedDetails = try ExactDuplicateMergeIntent.RecoveryRequirements.detailDigests([detail])
+            case "incomplete evidence":
+                intent.recoveryRequirements = [:]
+                intent.recoveryRequiresOriginals = true
+            case "late key change": beforeTheLastRead = { changed.set() }
+            case "late unreadable details": beforeTheLastRead = { base.makeDetailsUnreadable(of: donor) }
+            default:
+                checker.visibilityRewrite = { _, answer in
+                    var answer = answer
+                    if let undated, answer[undated.nodeID]?.isActive == false {
+                        answer[undated.nodeID]?.trashTime = nil
+                    }
+                    return answer
+                }
+            }
+            if let beforeTheLastRead {
+                base.afterNextVisibilityRead { base.afterNextVisibilityRead(beforeTheLastRead) }
+            }
+            XCTAssertTrue(mergeJournal.record([intent]), name)
+            await finder(checker: checker).resolvePendingMerges()
+            XCTAssertEqual(state(of: donor), .active, name)
+            XCTAssertEqual(state(of: kept), .trashed, name)
+            XCTAssertEqual(mergeJournal.pendingMerges(), [], name)
+        }
+    }
+
+    func testTheLastOfTwoOppositeMergesRestoresACopyAfterRestart() async throws {
+        let first = server.seedLink(digest: digest("a"))
+        let second = server.seedLink(digest: digest("a"))
+        indexServer()
+        let group = try await onlyGroup()
+        let folder = directory.appendingPathComponent("other")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let otherJournal = ExactDuplicateMergeJournalFileStore(accountDataDirectory: folder)
+        let other = finder(mergeJournal: otherJournal)
+        let base = try XCTUnwrap(server)
+        let delayed = BeforeTrashRemote(base: base) { _ in
+            do {
+                _ = try await other.merge(group, keeping: first)
+                XCTAssertEqual(otherJournal.pendingMerges(), [])
+            } catch { XCTFail("\(error)") }
+            base.serverTime += ExactDuplicateFinder.concurrentTrashWindow
+            base.failingVisibilityReadsAfterDuplicateTrash = ExactDuplicateFinder.keptReadAttempts
+        }
+        var device = finder(remote: delayed)
+        device.keptReadRetryDelay = .zero
+        _ = await device.merge(chosen([(group, second)]))
+        XCTAssertEqual(state(of: first), .trashed)
+        XCTAssertEqual(state(of: second), .trashed)
+        await finder.resolvePendingMerges()
+        XCTAssertEqual(state(of: first), .active)
         XCTAssertEqual(mergeJournal.pendingMerges(), [])
     }
 
@@ -4027,15 +4106,13 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
     /// A pending merge of `kept` and `duplicate`, recorded at the device time `trashedAt`.
     private func pendingIntent(
-        kept: PhotoUID, duplicate: PhotoUID, seed: String, trashedAt: Int64?
+        kept: PhotoUID, duplicate: PhotoUID, and other: PhotoUID? = nil, seed: String, trashedAt: Int64?
     ) -> ExactDuplicateMergeIntent {
         ExactDuplicateMergeIntent(
             volumeID: "vol", kept: kept.nodeID, contentHash: hash(seed), hashKeyEpoch: epoch,
-            members: [
-                .init(
-                    link: duplicate.nodeID,
-                    moves: [.init(from: duplicate.nodeID, to: kept.nodeID, contentHash: hash(seed))])
-            ],
+            members: [duplicate, other].compactMap { $0 }.map {
+                .init(link: $0.nodeID, moves: [.init(from: $0.nodeID, to: kept.nodeID, contentHash: hash(seed))])
+            },
             trashedAt: trashedAt)
     }
 

@@ -242,6 +242,10 @@ final class FakeChecker: UploadDuplicateChecking, @unchecked Sendable {
     private(set) var relatedLookups: [String] = []
     /// Compounds by main link. Other links have none.
     var compoundsByMainLinkID: [String: UploadRemoteCompound] = [:]
+    /// Compounds whose related files are partly in the trash: only `libraryCompound` answers for them.
+    var partlyTrashedCompounds: [String: UploadRemoteCompound] = [:]
+    /// Answers for other links like the server from state outside the checker, for example the uploads a test made.
+    var compoundProvider: (@Sendable (String) -> UploadRemoteCompound?)?
     var externalMainLinks: [String: (links: Set<String>, complete: Bool)] = [:]
     var replacedLinks: [String: (links: Set<String>, complete: Bool)] = [:]
     var replacingLinks: [String: (links: Set<String>, complete: Bool)] = [:]
@@ -261,6 +265,11 @@ final class FakeChecker: UploadDuplicateChecking, @unchecked Sendable {
     /// Runs before a compound read can fail.
     var onCompoundRead: (@Sendable (String) -> Void)?
 
+    func libraryCompound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
+        if let compound = lock.withLock({ partlyTrashedCompounds[linkID] }) { return compound }
+        return try await compound(ofMainLink: linkID)
+    }
+
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
         lock.withLock { onCompoundRead }?(linkID)
         return try lock.withLock {
@@ -268,7 +277,7 @@ final class FakeChecker: UploadDuplicateChecking, @unchecked Sendable {
                 compoundErrorsByMainLinkID[linkID]?.removeFirst()
                 throw error
             }
-            return compoundsByMainLinkID[linkID]
+            return compoundsByMainLinkID[linkID] ?? compoundProvider?(linkID)
         }
     }
 
