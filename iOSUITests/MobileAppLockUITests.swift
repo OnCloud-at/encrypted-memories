@@ -65,7 +65,8 @@ final class MobileAppLockUITests: XCTestCase {
                 "Widgets show photos from your library, also while the app is locked. Small copies are stored on this "
                     + "device outside the end-to-end encryption. They are deleted when you turn this off.")
             let notices = app.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS[c] %@", "while the app is locked"))
+                NSPredicate(
+                    format: "label CONTAINS[c] %@ AND label CONTAINS[c] %@", "Widgets", "while the app is locked"))
             XCTAssertEqual(notices.count, 1)
         }
         checkNotice()
