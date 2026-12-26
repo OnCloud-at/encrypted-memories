@@ -204,19 +204,28 @@ extension SQLiteFaceStore {
             try reopened.replaceFaces([FaceAnalysis(uid: uid("b"), faces: [])], version: changed)
             try reopened.replaceFaces([back], version: changed)
             #expect(try reopened.faces(in: uid("b")).first?.person == separate.person)
-            let groups = try reopened.persons(minimumPhotos: 1).sorted { $0.id == named.id && $1.id != named.id }
-            let joined = try reopened.merge(groups, winner: named.id, choices: nil, in: reopened.analyzedPhotos())
+            try name("Ben", separate.person, in: reopened)
+            let groups = try [group(named.id, in: reopened), group(separate.person, in: reopened)]
+            let library = try reopened.analyzedPhotos()
+            let joined = try reopened.merge(groups, winner: named.id, choices: named.details, in: library)
             try reopened.replaceFaces([back], version: changed)
             #expect(try reopened.faces(in: uid("b")).first?.person == named.id)
-            try reopened.apply(.undo(joined), in: reopened.analyzedPhotos())
+            try execute("UPDATE faces SET person_id=\(separate.person.rawValue) WHERE node_id='b'", at: url)
+            #expect(throws: FaceStoreError.unavailable) { try reopened.apply(.undo(joined), in: library) }
+            #expect(try reopened.persons().map(\.details.name) == ["Anna"])
             try reopened.replaceFaces([back], version: changed)
+            #expect(try reopened.photos(ofPeopleNamed: "Anna") == library)
+            try reopened.apply(.undo(joined), in: library)
+            try reopened.replaceFaces([back], version: changed)
+            #expect(try reopened.photos(ofPeopleNamed: "Anna") == [uid("a1")])
+            #expect(try reopened.photos(ofPeopleNamed: "Ben") == [back.uid])
             #expect(try reopened.faces(in: uid("b")).first?.person == separate.person)
             // The assignment is part of the sealed face, even after moving it and undoing the move.
             try execute("UPDATE faces SET person_id=\(named.id.rawValue) WHERE node_id='b'", at: url)
             #expect(try reopened.faces(in: uid("b")).isEmpty)
             #expect(try reopened.photos(ofPeopleNamed: "Anna") == [uid("a1")])
-            try name("Ann", named.id, in: reopened)
-            #expect(try reopened.photos(ofPeopleNamed: "Ann") == [uid("a1")])
+            try name("Clara", named.id, in: reopened)
+            #expect(try reopened.photos(ofPeopleNamed: "Clara") == [uid("a1")])
             let good = FaceAnalysis(uid: uid("healthy"), faces: [])
             while try reopened.writeBatch([back, good], version: nextVersion) == nil { try Task.checkCancellation() }
             #expect(try reopened.analyzedPhotos(version: nextVersion) == [uid("healthy"), back.uid])
@@ -444,19 +453,61 @@ extension SQLiteFaceStore {
             try store.replaceFaces([FaceAnalysis(uid: uid("a"), faces: [face(anna)])], version: version)
             let person = try #require(try store.persons(minimumPhotos: 1).first)
             let cipher = TestDerivedCipher(key: 0x5A)
-            let context = MLDerivedDataCipherContext(
-                accountIdentifier: "account", uid: PhotoUID(volumeID: "", nodeID: String(person.id.rawValue)),
-                artifactNamespace: "face-person")
+            func context(_ id: FacePersonID) -> MLDerivedDataCipherContext {
+                MLDerivedDataCipherContext(
+                    accountIdentifier: "account", uid: PhotoUID(volumeID: "", nodeID: String(id.rawValue)),
+                    artifactNamespace: "face-person")
+            }
             let previous = Data(
                 #"{"name":"Anna","birthDate":{"year":2000,"month":1,"day":3,"calendar":"later"},"future":{"list":[true,2]}}"#
                     .utf8)
-            let hex = try cipher.seal(previous, context: context).map { String(format: "%02x", $0) }.joined()
+            func seed(_ data: Data) throws -> Data {
+                let sealed = try cipher.seal(data, context: context(person.id))
+                let hex = sealed.map { String(format: "%02x", $0) }.joined()
+                try execute("INSERT OR REPLACE INTO face_persons VALUES(\(person.id.rawValue), x'\(hex)');", at: url)
+                return sealed
+            }
             store.close()
-            try execute("INSERT INTO face_persons VALUES(\(person.id.rawValue), x'\(hex)');", at: url)
+            _ = try seed(previous)
             let reopened = try #require(open(url))
             defer { reopened.close() }
+            var database: OpaquePointer?
+            defer { sqlite3_close(database) }
+            try #require(sqlite3_open(url.path, &database) == SQLITE_OK)
+            func record(_ id: FacePersonID) throws -> Data? {
+                var statement: OpaquePointer?
+                defer { sqlite3_finalize(statement) }
+                let sql = "SELECT details FROM face_persons WHERE person_id=\(id.rawValue)"
+                try #require(sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK)
+                let result = sqlite3_step(statement)
+                if result == SQLITE_DONE { return nil }
+                try #require(result == SQLITE_ROW)
+                let blob = try #require(sqlite3_column_blob(statement, 0))
+                return Data(bytes: blob, count: Int(sqlite3_column_bytes(statement, 0)))
+            }
+            func edited(_ id: FacePersonID) throws -> NSDictionary? {
+                let data = try record(id).map { try cipher.open($0, context: context(id)) }
+                let fields = try data.flatMap { try JSONSerialization.jsonObject(with: $0) as? NSDictionary }
+                #expect((fields?["userEditedAt"] as? Double ?? 0) > 1)
+                return fields
+            }
             let birth = FaceBirthDate(year: 2000, month: 1, day: 3)
-            #expect(try reopened.persons().first?.details == .init(name: "Anna", birthDate: birth))
+            let original = try #require(try reopened.persons().first)
+            #expect(original.details == .init(name: "Anna", birthDate: birth))
+            var known = try #require(try JSONSerialization.jsonObject(with: previous) as? [String: Any])
+            known["userEditedAt"] = 1
+            let old = try seed(JSONSerialization.data(withJSONObject: known))
+            let one: Set<PhotoUID> = [uid("a")]
+            let hide = try #require(try reopened.apply(.hide(original, true), in: one))
+            _ = try edited(person.id)
+            try reopened.apply(.undo(hide), in: one)
+            #expect(try record(person.id) == old)
+            let split = try reopened.separate(one, from: original, in: one)
+            _ = try edited(person.id)
+            _ = try edited(split.person)
+            try reopened.apply(.undo(split), in: one)
+            #expect(try record(person.id) == old)
+            #expect(try record(split.person) == nil)
             let updated = FacePersonDetails(
                 name: "Ann", birthDate: birth, contactIdentifier: "private-contact", coverID: person.cover?.id)
             try reopened.apply(
@@ -473,33 +524,9 @@ extension SQLiteFaceStore {
             let winner = people[0].id
             _ = try reopened.merge(people, winner: winner, choices: nil, in: reopened.analyzedPhotos())
             #expect(try reopened.persons().first?.details == updated)
-            let destination = MLDerivedDataCipherContext(
-                accountIdentifier: "account", uid: PhotoUID(volumeID: "", nodeID: String(winner.rawValue)),
-                artifactNamespace: "face-person")
-            var database: OpaquePointer?
-            var statement: OpaquePointer?
-            defer {
-                sqlite3_finalize(statement)
-                sqlite3_close(database)
-            }
-            try #require(sqlite3_open(url.path, &database) == SQLITE_OK)
-            try #require(
-                sqlite3_prepare_v2(database, "SELECT details FROM face_persons", -1, &statement, nil) == SQLITE_OK)
-            try #require(sqlite3_step(statement) == SQLITE_ROW)
-            let blob = try #require(sqlite3_column_blob(statement, 0))
-            let data = Data(bytes: blob, count: Int(sqlite3_column_bytes(statement, 0)))
-            let fields =
-                try JSONSerialization.jsonObject(with: cipher.open(data, context: destination)) as? NSDictionary
+            let fields = try edited(winner)
             #expect((fields?["birthDate"] as? NSDictionary)?["calendar"] as? String == "later")
-            #expect((fields?["userEditedAt"] as? Double ?? 0) > 0)
             #expect(fields?["future"] as? NSDictionary == ["list": [true, 2]] as NSDictionary)
-            try #require(sqlite3_reset(statement) == SQLITE_OK)
-            let library = try reopened.analyzedPhotos()
-            let hide = try #require(try reopened.apply(.hide(group(winner, in: reopened), true), in: library))
-            try reopened.apply(.undo(hide), in: library)
-            try #require(sqlite3_step(statement) == SQLITE_ROW)
-            let restored = try #require(sqlite3_column_blob(statement, 0))
-            #expect(Data(bytes: restored, count: Int(sqlite3_column_bytes(statement, 0))) == data)
         }
 
         for other in [#"{"future":[1]}"#, #"{"birthDate":{"year":2001,"month":1,"day":3}}"#] {
