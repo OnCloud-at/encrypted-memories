@@ -203,8 +203,21 @@ public final class AppleLibraryRuntimeAdapter {
                 ) { [weak self] _ in
                     Task { @MainActor in self?.latchMemoryWarning() }
                 })
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            publishPowerSource()
+            notificationTokens.append(
+                center.addObserver(forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main) {
+                    [weak self] _ in MainActor.assumeIsolated { self?.publishPowerSource() }
+                })
         #endif
     }
+
+    #if canImport(UIKit) && !os(watchOS)
+        private func publishPowerSource() {
+            let isOnExternalPower = UIDevice.current.batteryState != .unplugged
+            runtimeState.update { $0.isOnExternalPower = isOnExternalPower }
+        }
+    #endif
 
     /// A drag out of the grid leaves decrypted copies in the temporary directory until its grace cleanup. The launch
     /// removes the sessions that an earlier run left behind. On the Mac, quitting ends every session of this run,

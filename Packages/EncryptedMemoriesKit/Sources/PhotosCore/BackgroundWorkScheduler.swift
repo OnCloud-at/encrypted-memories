@@ -168,7 +168,11 @@ public final class BackgroundWorkScheduler {
 
     /// Replaces the pending requests with the ones that the work needs now. Call it when the app enters the background.
     public func requestWindows() {
-        for (kind, date) in requests() { submit(kind, date) }
+        let wanted = requests()
+        for kind in Self.requestedKinds {
+            // Nobody needs this window any more, for example after the person turned the backup off.
+            if let date = wanted[kind] { submit(kind, date) } else { requester?.cancel(kind) }
+        }
     }
 
     /// Requests the windows that have no pending request, so that a window never moves the next one of another kind.
@@ -245,7 +249,9 @@ public final class BackgroundWorkScheduler {
         var libraryIsLoaded = false
         var didWork = false
         var isOwed = false
-        while !isStopped, !Task.isCancelled, let index = open.firstIndex(where: { $0.isReady(in: kind) }) {
+        // A window without a request of the OS, as on macOS, ends with its account.
+        while self.account === account, !Task.isCancelled, let index = open.firstIndex(where: { $0.isReady(in: kind) })
+        {
             if open[index].needsLibrary, !libraryIsLoaded {
                 try? await Task { await account.libraryLoaded() }.valueUntilCancelled()
                 libraryIsLoaded = true

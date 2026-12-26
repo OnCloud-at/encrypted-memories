@@ -330,6 +330,9 @@ public final class PhotoLibraryBackupController {
     /// The owner that started the active run. A background window may take over only an automatic foreground pass.
     private var activeRunOwner: BackupExecutionOwner?
     private var pendingSyncAfterStop = false
+    /// True from the start of a continued task until its end or expiry: large files upload in the background, too. It
+    /// belongs to the backup of this account, and it changes at once, so no upload starts on an ended task.
+    @ObservationIgnored nonisolated let continuedTaskRuns = Mutex(false)
     @ObservationIgnored private nonisolated let backupRecheckGeneration = Mutex<UInt64>(0)
     private var isShuttingDown = false {
         didSet {
@@ -496,6 +499,10 @@ public final class PhotoLibraryBackupController {
                 estimatedBytes: { source in
                     PhotoLibraryContinuedBackupVolume.bytes(
                         of: catalogStore.presence(for: [source.identifier]).present[source.identifier])
+                },
+                backgroundUploadLimit: { [weak self] in
+                    self?.continuedTaskRuns.withLock { $0 } == true
+                        ? nil : PhotoLibraryContinuedBackupPrompt.backgroundUploadLimit
                 }
             )
             self.runner = runner
@@ -1748,9 +1755,7 @@ public final class PhotoLibraryBackupController {
     /// The settings of the photo library backup's runner: unlike an album backup, it leaves out a Live Photo video
     /// and an edit recipe that Photos reports missing, each as the runner allows.
     nonisolated static func runnerConfiguration(retry: BackupRetryPolicy) -> BackupSyncRunner.Configuration {
-        .init(
-            retry: retry, leavesOutMissingLivePhotoVideos: true, leavesOutMissingEditRecipes: true,
-            backgroundUploadLimit: PhotoLibraryContinuedBackupPrompt.backgroundUploadLimit)
+        .init(retry: retry, leavesOutMissingLivePhotoVideos: true, leavesOutMissingEditRecipes: true)
     }
 
     /// The one-time passes that each scan pass runs before the catalog scan. A failed write fails the scan.
@@ -3166,10 +3171,14 @@ public final class PhotoLibraryBackupController {
         }
         // A refresh scan uploads nothing, so it never counts as a pass without progress. In the background it plans and
         // starts no pass. A scene that came to the foreground during the scan found the pass busy: its pass starts now.
+        // The same holds for a pass that still held large files back when the app came to the foreground.
+        if scannedOnly || holdsLargeFiles, !runtimeSignals.current().isAppInBackground {
+            logNext(.foregroundPassAfterScan)
+            syncNow()
+            return
+        }
         if scannedOnly {
-            let inForeground = !runtimeSignals.current().isAppInBackground
-            logNext(inForeground ? .foregroundPassAfterScan : .none)
-            if inForeground { syncNow() }
+            logNext(.none)
             return
         }
         let currentBackedUp = finalProgress.backedUp
@@ -3217,7 +3226,8 @@ public final class PhotoLibraryBackupController {
         let failedRowsWake = BackupAutomaticRetryPlanner.nextFailedRowRetry(
             relaunchRetries: p.relaunchRetries, lastRun: lastAutomaticFailedRequeueAt ?? currentTime,
             jitter: .random(in: 0...1))
-        guard p.hasOutstandingWork else {
+        // Large files that wait for the app on the screen or a continued task have no date, and neither needs a timer.
+        guard p.hasOutstandingWork, !(holdsLargeFiles && p.outstanding.nextAttemptAt == nil) else {
             scheduleFailedRowRetry(at: failedRowsWake)
             return
         }

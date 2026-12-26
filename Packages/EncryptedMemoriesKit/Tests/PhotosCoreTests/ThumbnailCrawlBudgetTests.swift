@@ -58,5 +58,17 @@ struct ThumbnailCrawlBudgetTests {
         #expect(index(LibraryRuntimeSnapshot(isLowPowerMode: true)) == 0)
         #expect(index(LibraryRuntimeSnapshot(hasVisibleMediaDemand: true)) == 0)
         #expect(index(LibraryRuntimeSnapshot(activeUserTransferCount: 1)) == 0)
+        #expect(index(LibraryRuntimeSnapshot(isOnExternalPower: false)) == 1)
+        // In the background the analysis, its model and the suggestions stop when the person unplugs the device.
+        for work in [LibraryLaneWork.searchIndex, .modelDownload, .searchSuggestions] {
+            for isCharging in [true, false] {
+                let snapshot = LibraryRuntimeSnapshot(
+                    isOnExternalPower: isCharging, network: LibraryNetworkState(usedInterfaces: [.wifi]),
+                    executionOpportunity: .backgroundPermitted)
+                #expect(
+                    LibraryResourcePolicy.lanes(for: work, snapshot, hasWindow: true) == (isCharging ? 1 : 0),
+                    "\(work)")
+            }
+        }
     }
 }

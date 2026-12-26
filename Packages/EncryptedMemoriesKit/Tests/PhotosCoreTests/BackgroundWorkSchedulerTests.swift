@@ -239,6 +239,10 @@ struct BackgroundWorkSchedulerTests {
         #expect(Set(system.pending.keys) == [.photoBackup, .smartSearch, .libraryRefresh])
         #expect(system.pending[.libraryRefresh] == later, "the end of a window asks for the time that the work needs")
 
+        scheduler.accountStarted([backup.unit(requests: [.libraryRefresh: later])])
+        scheduler.requestWindows()
+        #expect(Set(system.pending.keys) == [.libraryRefresh], "work that is off now takes its requests back")
+
         scheduler.stop()
         #expect(system.pending.isEmpty)
         let submissions = system.submissions.count

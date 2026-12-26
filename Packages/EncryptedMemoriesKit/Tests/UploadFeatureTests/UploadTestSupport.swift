@@ -383,6 +383,9 @@ extension UploadBackupSyncQueueStore {
     func loadLocalReadFailureHints(_ sources: [UploadSourceIdentity]) -> Bool { false }
     func addLocalReadFailureHints(_ sources: [UploadSourceIdentity]) -> Bool { false }
     func dropLocalReadFailureHints() {}
+    func holdUpload(of source: UploadSourceIdentity, revision: UploadBackupRevision) -> Bool { false }
+    func releaseHeldUploads() {}
+    var holdsUploads: Bool { false }
 
     func upsertBatch(_ entries: [UploadBackupSyncQueueEntry]) -> Bool {
         entries.allSatisfy(upsert)

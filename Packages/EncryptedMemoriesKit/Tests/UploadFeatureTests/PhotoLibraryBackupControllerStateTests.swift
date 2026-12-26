@@ -2751,9 +2751,11 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             _ = await waitUntil { probe.protection.isProtected(owner: controller, runID: manual.runID) }
 
             manual.runtime.update { $0.executionOpportunity = .backgroundPermitted }
+            XCTAssertTrue(controller.continuedTaskRuns.withLock { $0 })
             probe.session.expire()
             probe.session.expire()
             XCTAssertTrue(controller.isRunnerStopPendingForTesting, "the expiry stops the pass in the background")
+            XCTAssertFalse(controller.continuedTaskRuns.withLock { $0 }, "no large file starts after the expiry")
             XCTAssertFalse(probe.protection.isProtected(owner: controller, runID: manual.runID))
 
             manual.fixture.scan.open.value = true
@@ -3665,6 +3667,62 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let outcome = await runRefreshWindow(fixture.controller)
             XCTAssertEqual(outcome, .deferred)
             await fixture.controller.shutdown()
+        }
+
+        /// A held file asks for no wake in the background. When the app comes to the front just as the pass ends, the
+        /// pass that uploads the file starts by itself.
+        func testAPassThatHeldALargeFileBackOwesWorkSetsNoWakeAndRunsAgainInFront() async throws {
+            let signals = FakeBackupRuntimeSignals(waitsForWiFi: false)
+            signals.setAppInBackground(true)
+            let comesToTheFront = LockedFlag(false)
+            let fixture = try makeControllerFixture(
+                prefix: "backup-held-file", identityResolver: FakeIdentityResolver(), runtimeSignals: signals.source,
+                backgroundLog: BackgroundWorkLog { _, line in
+                    if line.hasPrefix("pass.end"), comesToTheFront.value { signals.setAppInBackground(false) }
+                })
+            defer { fixture.cleanup() }
+            let controller = fixture.controller
+            controller.setEnabledForTesting()
+            controller.setAccessStateForTesting(.full)
+            let video = PhotoBackupAssetInfo(
+                localIdentifier: "long-video", creationDate: nil, modificationDate: Date(timeIntervalSince1970: 200),
+                pixelWidth: 3_840, pixelHeight: 2_160, durationSeconds: 7_200, isLivePhoto: false, isVideo: true,
+                resources: [.init(role: .originalVideo, originalFilename: "long.mov", mimeType: "video/quicktime")])
+            let catalog = try XCTUnwrap(
+                PhotoLibraryCatalogManifestStore(
+                    url: fixture.directory.appendingPathComponent(
+                        PhotoLibraryBackupController.catalogDatabaseFileName)))
+            XCTAssertTrue(catalog.upsertBatch([PhotoLibraryCatalogMapper.entry(for: video, observedAt: Date())]))
+            catalog.close()
+            let queue = try XCTUnwrap(
+                UploadBackupSyncQueueManifestStore(
+                    url: fixture.directory.appendingPathComponent(PhotoLibraryBackupController.queueDatabaseFileName)))
+            XCTAssertTrue(
+                queue.upsert(
+                    .init(
+                        source: .init(kind: .photoLibraryAsset, identifier: "long-video"),
+                        revision: .init(rawValue: 200_000_000), originalFilename: "long.mov", state: .discovered,
+                        updatedAt: Date().addingTimeInterval(-60))))
+            queue.close()
+            let scans = PassCounter()
+            controller.replaceScanForTesting { _ = scans.increment() }
+            let scheduler = BackgroundWorkScheduler(runtimeState: LibraryRuntimeState())
+            scheduler.accountStarted([controller.backgroundWorkUnit(owner: .iOSBackgroundTask)])
+
+            let outcome = await scheduler.run(.photoBackup)
+            await controller.waitForSyncRunCompletionForTesting()
+            XCTAssertEqual(outcome, .deferred, "the file still waits")
+            XCTAssertTrue(controller.holdsLargeFiles)
+            XCTAssertEqual(controller.status.progress.outstanding.count, 1)
+            XCTAssertNil(controller.nextAutomaticAttemptAt)
+            XCTAssertFalse(controller.isAutoResumeScheduledForTesting)
+
+            comesToTheFront.value = true
+            _ = await scheduler.run(.photoBackup)
+            let ranInFront = await waitUntil { scans.count == 3 && !controller.isSyncing }
+            XCTAssertTrue(ranInFront)
+            XCTAssertFalse(controller.holdsLargeFiles)
+            await controller.shutdown()
         }
 
         func testTheEndOfAWindowStopsThePassItCarries() async throws {
@@ -4754,7 +4812,7 @@ private final class FollowUpPassGate: @unchecked Sendable {
     }
 }
 
-private final class LockedFlag: @unchecked Sendable {
+final class LockedFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: Bool
 

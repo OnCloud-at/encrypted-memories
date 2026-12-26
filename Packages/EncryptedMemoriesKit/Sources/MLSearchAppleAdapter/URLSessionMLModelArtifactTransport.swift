@@ -67,10 +67,6 @@ public struct URLSessionMLModelArtifactTransport: MLModelArtifactTransport {
 
         while offset < expectedByteCount {
             try Task.checkCancellation()
-            // A stop at a saved range is no failure: the download continues with the next activation.
-            guard LibraryResourcePolicy.lanes(for: .modelDownload, runtimeState.snapshot()) > 0 else {
-                throw CancellationError()
-            }
             let end = min(expectedByteCount - 1, offset + Self.chunkByteCount - 1)
             var request = URLRequest(url: url)
             request.timeoutInterval = 120

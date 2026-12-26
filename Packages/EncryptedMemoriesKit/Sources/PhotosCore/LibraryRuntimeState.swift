@@ -120,6 +120,8 @@ public struct LibraryRuntimeSnapshot: Sendable, Equatable {
     public var memoryHeadroom: LibraryMemoryHeadroom
     public var storagePressure: LibraryStoragePressure
     public var isLowPowerMode: Bool
+    /// The device charges, or it has no battery. Only iPhone and iPad report the change.
+    public var isOnExternalPower: Bool
     public var network: LibraryNetworkState
     public var executionOpportunity: LibraryExecutionOpportunity
     public var hasVisibleMediaDemand: Bool
@@ -137,6 +139,7 @@ public struct LibraryRuntimeSnapshot: Sendable, Equatable {
         memoryHeadroom: LibraryMemoryHeadroom = .unknown,
         storagePressure: LibraryStoragePressure = .normal,
         isLowPowerMode: Bool = false,
+        isOnExternalPower: Bool = true,
         network: LibraryNetworkState = LibraryNetworkState(),
         executionOpportunity: LibraryExecutionOpportunity = .foregroundActive,
         hasVisibleMediaDemand: Bool = false,
@@ -153,6 +156,7 @@ public struct LibraryRuntimeSnapshot: Sendable, Equatable {
         self.memoryHeadroom = memoryHeadroom
         self.storagePressure = storagePressure
         self.isLowPowerMode = isLowPowerMode
+        self.isOnExternalPower = isOnExternalPower
         self.network = network
         self.executionOpportunity = executionOpportunity
         self.hasVisibleMediaDemand = hasVisibleMediaDemand

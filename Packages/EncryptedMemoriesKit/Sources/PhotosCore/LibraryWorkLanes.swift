@@ -70,15 +70,20 @@ extension LibraryResourcePolicy {
 
         case .searchIndex:
             // Serious heat keeps the single lane moving.
-            return isInUse(snapshot) || snapshot.isLowPowerMode || snapshot.thermalLevel == .critical ? 0 : base
+            return isInUse(snapshot) || !mayAnalyze(snapshot) || snapshot.isLowPowerMode
+                || snapshot.thermalLevel == .critical ? 0 : base
 
         case .modelDownload:
-            // Nobody sees the data use of the background, so this one large download waits there for Wi-Fi.
+            // Nobody sees the data use of the background, so this one large download waits there for Wi-Fi. A VPN hides
+            // the interface below it, and then the download waits, too.
             return snapshot.executionOpportunity < .backgroundPermitted
-                || (network.isDetermined && network.isReachable && !network.isExpensive) ? base : 0
+                || (mayAnalyze(snapshot) && network.isReachable && !network.isExpensive
+                    && network.usedInterfaces.contains(.wifi))
+                ? base : 0
 
         case .searchSuggestions:
-            return (hasWindow || snapshot.executionOpportunity < .backgroundPermitted) && !snapshot.isLowPowerMode
+            return (hasWindow || snapshot.executionOpportunity < .backgroundPermitted) && mayAnalyze(snapshot)
+                && !snapshot.isLowPowerMode
                 && snapshot.thermalLevel < .serious && snapshot.memoryPressure == .normal
                 && snapshot.memoryHeadroom < .constrained && !snapshot.hasActiveUserInteraction
                 && !isInUse(snapshot) ? base : 0
@@ -90,6 +95,11 @@ extension LibraryResourcePolicy {
         _ work: LibraryLaneWork, _ request: LibraryWorkRequest, _ snapshot: LibraryRuntimeSnapshot
     ) -> Bool {
         lanes(for: work, snapshot) > 0 && Self().budget(for: request, snapshot: snapshot).isAdmitted
+    }
+
+    /// The analysis of the library uses much energy, so in the background it runs only while the device charges.
+    private static func mayAnalyze(_ snapshot: LibraryRuntimeSnapshot) -> Bool {
+        snapshot.executionOpportunity < .backgroundPermitted || snapshot.isOnExternalPower
     }
 
     /// Something that the person waits for uses the device now: photos on screen, a video, a search or a transfer.

@@ -318,11 +318,15 @@ final class UploadBackupClaimOrderTests: XCTestCase {
                 originalFilename: "big.heic", state: .discovered, updatedAt: Date(timeIntervalSince1970: 1))
         }
         XCTAssertTrue(store.upsertBatch(entries))
+        XCTAssertTrue(store.holdUpload(of: entries[299].source, revision: entries[299].revision))
         func assertPlan() {
             let walked = store.runnableReadPlan(of: "discovered", walking: true)
             XCTAssertFalse(walked.contains("USE TEMP B-TREE FOR ORDER BY"), "no full sort: \(walked)")
             // Only the tie-break is sorted ("LAST TERM OF ORDER BY", in an older SQLite "RIGHT PART OF ORDER BY").
             XCTAssertTrue(walked.contains("OF ORDER BY"), "only the tie-break is sorted: \(walked)")
+            XCTAssertTrue(
+                walked.contains("SEARCH h USING PRIMARY KEY (source_kind=? AND source_id=? AND revision_us=?)"),
+                "one lookup for each row, whatever number of files is held: \(walked)")
         }
         assertPlan()
         var handle: OpaquePointer?

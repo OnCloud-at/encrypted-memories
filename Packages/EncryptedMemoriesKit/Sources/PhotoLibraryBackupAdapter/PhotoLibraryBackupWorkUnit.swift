@@ -41,8 +41,9 @@ extension PhotoLibraryBackupController {
                     case .stopped, .failed, .couldNotStart, nil: return .deferred
                     }
                 }
-                // Without a pass, for example while the service asks for a pause, the queued photos still wait.
-                return attempt.lastRunID == nil && status.hasOutstandingWork ? .deferred : .finished
+                // Without a pass, for example while the service asks for a pause, the queued photos still wait. So do the
+                // files that are too large for a window.
+                return holdsLargeFiles || attempt.lastRunID == nil && status.hasOutstandingWork ? .deferred : .finished
             })
     }
 }

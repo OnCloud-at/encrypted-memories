@@ -41,6 +41,8 @@ import Testing
         nonisolated(unsafe) static var contentRangeStartDelta = 0
         /// When set, the first answer is a 302 redirect to this URL instead of the payload.
         nonisolated(unsafe) static var redirectTarget: URL?
+        /// When set, runs once and the connection of that request breaks.
+        nonisolated(unsafe) static var breaksNextRequest: (() -> Void)?
         private var loadingTask: Task<Void, Never>?
 
         override class func canInit(with request: URLRequest) -> Bool { true }
@@ -48,6 +50,12 @@ import Testing
 
         override func startLoading() {
             Self.requests.append(request)
+            if let breaks = Self.breaksNextRequest {
+                Self.breaksNextRequest = nil
+                breaks()
+                client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                return
+            }
             // Only the original host redirects. A followed redirect asks the target host without a Range header, so
             // this stub answers it with a bad server response. The list of requested hosts tells a followed
             // redirect from a refused one.
@@ -360,7 +368,17 @@ import Testing
         }
 
         await #expect(throws: CancellationError.self) { try await download() }
+        // An Ethernet or VPN path can be free of cost and is still no Wi-Fi.
+        runtime.update { $0.network = LibraryNetworkState(usedInterfaces: [.other]) }
+        await #expect(throws: CancellationError.self) { try await download() }
         #expect(!FileManager.default.fileExists(atPath: destination.path))
+
+        // Wi-Fi goes away while the request runs. The request is not sent again on the next network.
+        runtime.update { $0.network = LibraryNetworkState(usedInterfaces: [.wifi]) }
+        RangeProtocol.breaksNextRequest = {
+            runtime.update { $0.network = LibraryNetworkState(isExpensive: true, usedInterfaces: [.cellular]) }
+        }
+        await #expect(throws: CancellationError.self) { try await download() }
 
         runtime.update { $0.executionOpportunity = .foregroundActive }
         try await download()

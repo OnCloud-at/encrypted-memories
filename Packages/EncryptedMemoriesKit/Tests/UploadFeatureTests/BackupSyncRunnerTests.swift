@@ -119,6 +119,7 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
     private var modifiedOverrides: [String: Date] = [:]
     /// Secondary filenames per source id - resolved entries become Live-Photo-style compounds.
     private var secondaryNames: [String: [String]] = [:]
+    private var secondaryFileSizes: [String: Int64] = [:]
     private var metadataByIdentifier: [String: [PhotoUploadAdditionalMetadata]] = [:]
     private var deferredIdentifiers: Set<String> = []
     private var preparationProgressIdentifiers: Set<String> = []
@@ -165,6 +166,10 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
 
     func setSecondaries(_ names: [String], for identifier: String) {
         lock.withLock { secondaryNames[identifier] = names }
+    }
+
+    func setSecondaryFileSize(_ bytes: Int64, forName name: String) {
+        lock.withLock { secondaryFileSizes[name] = bytes }
     }
 
     /// Secondary resources other than the Live Photo video, by filename, for example the original of an edit.
@@ -472,7 +477,7 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
                         ),
                         fileURL: URL(fileURLWithPath: key),
                         filename: name,
-                        fileSize: 2,
+                        fileSize: lock.withLock { secondaryFileSizes[name] } ?? 2,
                         modificationDate: modified,
                         precomputedSHA1Digest: isDeferredSecondary ? Self.digest(seed: key) : nil
                     )
@@ -3949,10 +3954,11 @@ final class BackupSyncRunnerTests: XCTestCase {
     func testRunningWaveFinishesThenNoNewUploadStartsOnExpensiveNetwork() async throws {
         let first = seedEntry("a-first.jpg")
         let second = seedEntry("b-second.jpg")
-        // Samples: the pass start, the first wave, the first transfer, the check after its wait for the network, then
-        // the next wave on cellular data.
+        // Samples: the pass start, the first wave, the check before the copy, the first transfer, the check after its
+        // wait for the network, then the next wave on cellular data.
         let inputs = BackupThrottleSequence([
             .unconstrained,
+            BackupThrottleInputs(),
             BackupThrottleInputs(),
             BackupThrottleInputs(),
             BackupThrottleInputs(),
@@ -4498,7 +4504,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         leavesOutMissingLivePhotoVideos: Bool = false,
         leavesOutMissingEditRecipes: Bool = false,
         localReadFailureHints: BackupLocalReadFailureHintStore? = nil,
-        backgroundUploadLimit: Int64? = nil,
+        backgroundUploadLimit: @Sendable @escaping () -> Int64? = { nil },
         estimatedBytes: (@Sendable (UploadSourceIdentity) -> Int64)? = nil,
         remoteCopyWaitJitter: @Sendable @escaping () -> Double = { 0 },
         primeLookahead: (window: Int, cadence: Int)? = nil
@@ -4509,8 +4515,7 @@ final class BackupSyncRunnerTests: XCTestCase {
             retry: retry,
             throttle: throttle,
             leavesOutMissingLivePhotoVideos: leavesOutMissingLivePhotoVideos,
-            leavesOutMissingEditRecipes: leavesOutMissingEditRecipes,
-            backgroundUploadLimit: backgroundUploadLimit
+            leavesOutMissingEditRecipes: leavesOutMissingEditRecipes
         )
         if let primeLookahead {
             configuration.primeWindow = primeLookahead.window
@@ -4532,6 +4537,7 @@ final class BackupSyncRunnerTests: XCTestCase {
             events: events,
             localReadFailureHints: localReadFailureHints,
             estimatedBytes: estimatedBytes,
+            backgroundUploadLimit: backgroundUploadLimit,
             now: { [clock] in clock!.now },
             remoteCopyWaitJitter: remoteCopyWaitJitter
         )
@@ -9970,40 +9976,77 @@ extension BackupSyncRunnerTests {
     }
 
     /// More large videos than one pass sets aside for other reasons come before the photo in claim order. A window
-    /// uploads the photo and leaves the videos as they were; the app on the screen or a continued task uploads them.
+    /// uploads what fits and leaves the rest as it was; the app on the screen or a continued task uploads it.
     func testABackgroundPassLeavesFilesThatAWindowCannotFinishAndStillBacksUpThePhotos() async throws {
-        let known = (0..<65).map { seedEntry("known-\($0).mov", ageSeconds: 100) }
-        var underestimated = seedEntry("underestimated.mov", ageSeconds: 90)
-        underestimated.byteCount = 1_000
-        XCTAssertTrue(queueStore.upsert(underestimated))
-        let photo = seedEntry("photo.heic", ageSeconds: 10)
+        func seed(
+            _ name: String, bytes: Int64, ageSeconds: TimeInterval = 90, revisionOffset: Int64 = 0
+        )
+            -> UploadBackupSyncQueueEntry
+        {
+            var entry = seedEntry(name, ageSeconds: ageSeconds, revisionOffset: revisionOffset)
+            entry.byteCount = bytes
+            XCTAssertTrue(queueStore.upsert(entry))
+            return entry
+        }
+        // The estimate of a "known" file is twice the limit, of every other file one byte less.
+        let known = (0..<65).map { seed("known-\($0).mov", bytes: 100, ageSeconds: 100) }
+        let measured = seed("measured.mov", bytes: 100)
+        let compound = seed("compound.heic", bytes: 99)
+        resolver.setSecondaries(["compound.mov"], for: compound.source.identifier)
+        resolver.setSecondaryFileSize(100, forName: "compound.mov")
+        let photo = seed("photo.heic", bytes: 99, ageSeconds: 10)
+        let committed = seed("known-committed.mov", bytes: 100)
+        let receipt = UploadRemoteCommitReconciliation(
+            source: committed.source,
+            identity: UploadIdentity(
+                correctedName: "known-committed.mov", nameHash: "nh", sha1Hex: String(repeating: "0", count: 40),
+                sha1Digest: Data(repeating: 0, count: 20), contentHash: "ch"),
+            receipt: UploadRemoteCommitReceipt(remoteVolumeID: "vol", remoteLinkID: "committed"))
+        checker.linkVisibilityByID["committed"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
+        XCTAssertTrue(
+            queueStore.markNeedsRemoteReconciliation(
+                source: committed.source, revision: committed.revision, reconciliation: receipt, lastError: nil,
+                updatedAt: clock.now.addingTimeInterval(-90)))
         let runtime = BackupNetworkBox(Self.inBackground())
+        let limit = LockedFlag(true)
         let runner = makeRunner(
             throttleInputs: { runtime.current },
-            backgroundUploadLimit: 100,
-            estimatedBytes: { $0.identifier.contains("known") ? 1_000 : 4 })
+            backgroundUploadLimit: { limit.value ? 100 : nil },
+            estimatedBytes: { $0.identifier.contains("known") ? 200 : 199 })
 
         for _ in 0..<2 {
             let progress = await runner.runUntilDrained(mode: .eligibleOnly)
-            XCTAssertEqual(uploadOrder(), ["photo.heic"])
-            XCTAssertEqual(progress.waiting, 66)
+            XCTAssertEqual(Set(uploadOrder()), ["photo.heic", "compound.heic"], "the main file of the pair fits")
+            XCTAssertEqual(progress.waiting, 67)
             XCTAssertEqual(progress.failed, 0)
             XCTAssertFalse(progress.leavesNoUploadWork)
+            XCTAssertNil(try queueStore.decisionNextRunnableDate(excludingSourcesOf: []), "no wake for held files")
+            XCTAssertNil(try queueStore.decisionEarliestRunnableEntry(admittingFiles: nil))
         }
         XCTAssertEqual(state(of: photo), .completed)
+        XCTAssertEqual(state(of: committed), .completed, "a file that is at Proton already needs no upload")
         XCTAssertEqual(resolver.resolveCount(for: known[0].source.identifier), 0, "a known size needs no read")
-        XCTAssertEqual(resolver.resolveCount(for: underestimated.source.identifier), 1, "read only once")
-        let waiting = try XCTUnwrap(queueStore.entry(for: underestimated.source, revision: underestimated.revision))
+        XCTAssertEqual(resolver.resolveCount(for: measured.source.identifier), 1, "read only once")
+        let waiting = try XCTUnwrap(queueStore.entry(for: measured.source, revision: measured.revision))
         XCTAssertEqual(waiting.attempts, 0)
         XCTAssertNil(waiting.lastError)
 
+        // The person cut the video: the new revision fits.
+        resolver.setModified(resolver.defaultModified.addingTimeInterval(1), for: measured.source.identifier)
+        let cut = seed("measured.mov", bytes: 99, revisionOffset: 1_000_000)
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+        XCTAssertEqual(state(of: cut), .completed)
+
         runtime.set(.unconstrained)
         _ = await runner.runUntilDrained(mode: .eligibleOnly)
-        assertEveryPhotoBackedUpOnce(known + [underestimated, photo])
+        assertEveryPhotoBackedUpOnce(known + [photo])
+        XCTAssertEqual(state(of: compound), .alreadyBackedUp, "its main file is at Proton since the background pass")
+        XCTAssertEqual(uploadOrder().filter { $0.hasPrefix("compound") }, ["compound.heic", "compound.mov"])
 
         runtime.set(Self.inBackground())
-        await runner.setCarriedByContinuedTask(true)
-        let carried = seedEntry("known-carried.mov")
+        limit.value = false
+        let carried = seed("known-carried.mov", bytes: 100)
         _ = await runner.runUntilDrained(mode: .eligibleOnly)
         XCTAssertEqual(state(of: carried), .completed)
     }
