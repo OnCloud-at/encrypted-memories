@@ -44,6 +44,7 @@ public struct PrivacySettingsContent: View {
                 .accessibilityIdentifier("settings.privacy.widgets")
         } footer: {
             Text(L10n.string("settings.privacy_widgets_footer"))
+                .accessibilityIdentifier("settings.privacy.widgets.footer")
         }
         Section {
             Toggle(AppLockCopy.switchTitle(for: gate.availability), isOn: protection.enabled)
