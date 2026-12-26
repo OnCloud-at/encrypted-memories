@@ -25,7 +25,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     private var dataSource: MetalGridDataSource
     private let budget: MetalGridBudget
     let gridProfile: GridLevelProfile
-    /// The level each grid profile last showed, so window resizes across a profile width keep the density.
     private var fillOrder: GridFillOrder = .newestBottomTrailing
 
     /// Fired once for each installed data source when a frame draws its first resident visible thumbnail.

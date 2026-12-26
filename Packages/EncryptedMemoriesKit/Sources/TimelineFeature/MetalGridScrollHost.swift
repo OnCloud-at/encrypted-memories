@@ -1183,7 +1183,7 @@ final class MetalGridScrollHost: NSView {
         // Live resize presentation scales and slides captured slot geometry about the stationary edge.
         // Skip engine resolution and content-size rebasing until `didEndLiveResize`.
         if coordinator.presentationResizeActive, liveResizeStartFrame != .zero {
-            coordinator.presentationSidebarInset = safeAreaInsets.left  // a narrow window can narrow the sidebar
+            coordinator.presentationSidebarInset = safeAreaInsets.left  // a sidebar can still be on its way
             // The presentation scales horizontally and slides vertically. Present synchronously during live
             // resize so the frame follows the window border. The vertical counter-scroll applies only to a height-only drag, where the tiles
             // keep their size. A corner drag also changes width, so the tiles scale and the resize anchor (centre /

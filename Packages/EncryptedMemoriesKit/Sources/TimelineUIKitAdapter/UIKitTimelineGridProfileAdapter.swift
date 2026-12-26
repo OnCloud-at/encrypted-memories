@@ -34,9 +34,8 @@
                 safeAreaInsets: safeAreaInsets,
                 additionalInsets: additionalInsets
             )
-            // UIKit surfaces are finger-driven, so use the touch profile ladder with the same level semantics.
-            let viewport = TimelineGridViewport(
-                layoutWidth: size.width, layoutHeight: size.height, inputAffinity: .touch)
+            // The selection rules hold the touch ladders; the Mac shows the default profile and asks for none.
+            let viewport = TimelineGridViewport(layoutWidth: size.width, layoutHeight: size.height)
             return resolver.profile(for: viewport)
         }
 

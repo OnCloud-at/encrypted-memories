@@ -11,14 +11,10 @@
 			<string>touchCompactTimeline</string>
 			<key>maxLayoutWidth</key>
 			<real>820</real>
-			<key>inputAffinity</key>
-			<string>touch</string>
 		</dict>
 		<dict>
 			<key>profileID</key>
 			<string>touchRegularTimeline</string>
-			<key>inputAffinity</key>
-			<string>touch</string>
 		</dict>
 	</array>
 	<key>profiles</key>

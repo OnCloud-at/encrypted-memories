@@ -11,9 +11,6 @@ public struct TimelineView: View {
     /// The AppKit thumbnail feed that wraps `model.feed`; the Metal grid draws its images.
     private let feed: ThumbnailFeed
     @Binding private var level: Int
-    /// Leading overlap of the floating sidebar (0 when collapsed). The grid lays its tiles out past this inset
-    /// itself, but the SwiftUI placeholder/empty/error states are plain centered views - without this they'd
-    /// center over the full detail width (which runs under the sidebar) and read as shifted too far left.
     private let emptyLibraryBackupAction: LibraryEmptyBackupAction?
     private let onOpen: (PhotoItem, [PhotoItem]) -> Void
     private let proxy: GridProxy<PhotoUID>?

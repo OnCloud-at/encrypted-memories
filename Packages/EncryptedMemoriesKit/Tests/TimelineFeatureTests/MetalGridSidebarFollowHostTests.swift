@@ -101,7 +101,7 @@ struct MetalGridSidebarFollowHostTests {
         NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: fixture.window)
         #expect(!host.followsSidebar)
         #expect(host.coordinator.sidebarObstructionInset == 148)
-        fixture.setSidebar(180)  // a window that gets narrow can change the sidebar as well
+        fixture.setSidebar(180)  // the sidebar is still on its way
         #expect(!host.followsSidebar)
         #expect(host.coordinator.presentationSidebarInset == 180)
         NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: fixture.window)

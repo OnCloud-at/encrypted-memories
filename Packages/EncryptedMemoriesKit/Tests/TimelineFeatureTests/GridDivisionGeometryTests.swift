@@ -10,7 +10,7 @@ import TimelineCore
     func verticalDivisionsUseTheOrdinaryFullWidthAtEveryZoomStep(width: CGFloat) throws {
         let size = CGSize(width: width, height: viewport.height)
         let profile = TimelineGridProfileConfiguration.production.resolver.profile(
-            for: TimelineGridViewport(layoutWidth: width, inputAffinity: .touch))
+            for: TimelineGridViewport(layoutWidth: width))
         #expect(profile.id == "touchRegularTimeline")
         #expect(profile.defaultLevel == 1)
         let engine = SquareTileGridEngine(sectionCounts: [3_000], profile: profile)
