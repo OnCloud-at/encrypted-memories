@@ -5,18 +5,20 @@ import UploadCore
 
 extension View {
     public func emptyTrashAlert(
-        _ prompt: Binding<RecentlyDeletedEmptying.Prompt?>, includesProtonTrash: Bool,
+        _ prompt: Binding<RecentlyDeletedEmptying.Prompt?>, lifetime: ExactDuplicatesAccountLifetime,
+        includesProtonTrash: Bool,
         duplicates: (any ExactDuplicateMerging)?, directory: URL?, empty: @escaping () -> Void
     ) -> some View {
         modifier(
             EmptyTrashAlert(
-                prompt: prompt, includesProtonTrash: includesProtonTrash, duplicates: duplicates,
+                prompt: prompt, lifetime: lifetime, includesProtonTrash: includesProtonTrash, duplicates: duplicates,
                 directory: directory, empty: empty))
     }
 }
 
 private struct EmptyTrashAlert: ViewModifier {
     @Binding var prompt: RecentlyDeletedEmptying.Prompt?
+    let lifetime: ExactDuplicatesAccountLifetime
     let includesProtonTrash: Bool
     let duplicates: (any ExactDuplicateMerging)?
     let directory: URL?
@@ -28,10 +30,17 @@ private struct EmptyTrashAlert: ViewModifier {
         content
             .task(id: prompt) {
                 guard prompt == .checking else { return }
+                let account = lifetime.token
                 let result = await RecentlyDeletedEmptying.Prompt.prepare(
                     includesProtonTrash: includesProtonTrash, checkingMergesWith: duplicates,
                     accountDataDirectory: directory)
-                if !Task.isCancelled { prompt = result }
+                guard !Task.isCancelled, prompt == .checking else { return }
+                guard lifetime.isCurrent(account) else {
+                    prompt = nil
+                    return
+                }
+                prompt = result
+                lifetime.recoverAfterRefusal(result, with: duplicates)
             }
             .alert(
                 L10n.string(prompt == .confirm ? "trash.empty_title" : "trash.empty_failed_title"),

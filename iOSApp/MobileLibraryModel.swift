@@ -367,7 +367,7 @@ final class MobileLibraryModel {
     }
     /// The Duplicates screen of this account. Nil while the account cannot merge duplicates.
     private(set) var duplicates: ExactDuplicatesModel?
-    @ObservationIgnored private let duplicatesLifetime = ExactDuplicatesAccountLifetime()
+    @ObservationIgnored let duplicatesLifetime = ExactDuplicatesAccountLifetime()
     /// Merge All goes on in the background, with the progress on a system card (#1991).
     @ObservationIgnored private var mergeTask: ContinuedProcessingTask?
 

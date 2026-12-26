@@ -5562,6 +5562,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(mergeJournal.pendingMerges(), [])
     }
 
+    @MainActor
     func testEmptyingTheTrashWaitsWhileAnOpenMergeCannotBeChecked() async throws {
         let kept = server.seedLink(digest: digest("a"))
         let duplicate = server.seedLink(digest: digest("a"))
@@ -5576,6 +5577,21 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
         XCTAssertFalse(confirmed, "the trash can hold the last copy of the group")
         XCTAssertEqual(mergeJournal.pendingMerges(), [intent], "the merge waits for its next check")
+
+        // Connectivity returns after the failed check. Only a refusal can start recovery outside the question.
+        server.configureOptionalReads()
+        let lifetime = ExactDuplicatesAccountLifetime()
+        XCTAssertNil(lifetime.recoverAfterRefusal(.confirm, with: finder))
+        XCTAssertNil(lifetime.recoverAfterRefusal(.failed(.journalUnreadable), with: finder))
+        let refused = await RecentlyDeletedEmptying.Prompt.prepare(
+            includesProtonTrash: true, checkingMergesWith: finder, accountDataDirectory: directory)
+        XCTAssertEqual(refused, .failed(.mergeWaits))
+        XCTAssertEqual(mergeJournal.pendingMerges(), [intent])
+        await lifetime.recoverAfterRefusal(refused, with: finder)?.value
+        XCTAssertEqual(mergeJournal.pendingMerges(), [])
+        let next = await RecentlyDeletedEmptying.Prompt.prepare(
+            includesProtonTrash: true, checkingMergesWith: finder, accountDataDirectory: directory)
+        XCTAssertEqual(next, .confirm)
     }
 
     func testEmptyingTheTrashReadsNothingWithoutAnOpenMerge() async {

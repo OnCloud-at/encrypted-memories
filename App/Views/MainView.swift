@@ -554,7 +554,7 @@ struct MainView: View {
             Text(L10n.string("albums.remove_photos_message"))
         }
         .emptyTrashAlert(
-            $emptyPrompt, includesProtonTrash: !timelineModel.allItems.isEmpty,
+            $emptyPrompt, lifetime: model.duplicatesLifetime, includesProtonTrash: !timelineModel.allItems.isEmpty,
             duplicates: facade.exactDuplicates, directory: facade.accountDataDirectory, empty: emptyTrash
         )
         .alert(L10n.string("albums.delete_title"), isPresented: $confirmDeleteAlbum) {

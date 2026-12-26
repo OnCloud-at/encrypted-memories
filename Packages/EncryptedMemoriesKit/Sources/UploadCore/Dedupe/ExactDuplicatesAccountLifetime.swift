@@ -8,7 +8,7 @@ public final class ExactDuplicatesAccountLifetime {
         fileprivate let id: UUID
     }
 
-    private var token = Token(id: UUID())
+    package private(set) var token = Token(id: UUID())
     private weak var model: ExactDuplicatesModel?
     private var pendingMergeCheck: Task<Void, Never>?
 
@@ -23,6 +23,15 @@ public final class ExactDuplicatesAccountLifetime {
         pendingMergeCheck?.cancel()
         pendingMergeCheck = finder.map { finder in Task { await finder.resolvePendingMerges() } }
         return pendingMergeCheck
+    }
+
+    /// Recovery is independent of emptying. The refusal stays on screen until dismissed.
+    @discardableResult
+    package func recoverAfterRefusal(
+        _ prompt: RecentlyDeletedEmptying.Prompt, with finder: (any ExactDuplicateMerging)?
+    ) -> Task<Void, Never>? {
+        guard prompt == .failed(.mergeWaits), let finder else { return nil }
+        return checkPendingMerges(of: finder)
     }
 
     public func isCurrent(_ token: Token) -> Bool { self.token == token }

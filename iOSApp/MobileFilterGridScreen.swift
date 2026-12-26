@@ -209,7 +209,7 @@ struct MobileFilterGridScreen: View {
                 grid: addPhotosGrid
             )
             .emptyTrashAlert(
-                $emptyPrompt, includesProtonTrash: !snapshot.isEmpty,
+                $emptyPrompt, lifetime: model.duplicatesLifetime, includesProtonTrash: !snapshot.isEmpty,
                 duplicates: model.duplicateFinder, directory: model.facade?.accountDataDirectory
             ) { Task { await emptyTrash() } }
             .alert(L10n.string("albums.delete_title"), isPresented: $confirmDeleteAlbum) {
