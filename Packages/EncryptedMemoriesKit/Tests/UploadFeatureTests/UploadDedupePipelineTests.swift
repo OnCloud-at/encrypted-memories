@@ -695,7 +695,9 @@ final class UploadDedupePipelineTests: XCTestCase {
     }
 
     func testSuccessfulAwaitedReadsCannotSettleACancelledCaller() async throws {
-        for route in ["epoch", "candidate-role", "fallback-role", "revalidation-name", "revalidation-content"] {
+        for route in [
+            "epoch", "candidate-role", "fallback-role", "revalidation-name", "revalidation-content", "omission",
+        ] {
             let localStore = FakeIdentityStore()
             let localChecker = FakeChecker()
             let localPipeline = UploadDedupePipeline(store: localStore, checker: localChecker)
@@ -708,6 +710,7 @@ final class UploadDedupePipelineTests: XCTestCase {
             }
             await localPipeline.invalidateCachedRemoteState()
             switch route {
+            case "omission": localChecker.onBackupSnapshotLookup = { _ in withUnsafeCurrentTask { $0?.cancel() } }
             case "epoch": localChecker.onEpochLookup = { withUnsafeCurrentTask { $0?.cancel() } }
             case "candidate-role":
                 localChecker.remoteItemsByNameHash["nh(IMG_1.HEIC)"] = [
@@ -732,6 +735,11 @@ final class UploadDedupePipelineTests: XCTestCase {
             let before = localStore.record(for: d.source)
             let task = Task {
                 if route.hasPrefix("revalidation") { return try await localPipeline.revalidateKnownRemote(d) }
+                if route == "omission" {
+                    _ = try await localPipeline.remoteCommitObsolescence(
+                        linkID: "omitted", expectedMainLinkID: nil, isSecondary: false)
+                    return nil
+                }
                 return try await localPipeline.resolve(d).decision
             }
             do {

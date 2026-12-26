@@ -171,6 +171,12 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         return Self.confirmsCurrentBackup(mainLinkID: mainLinkID, relatedLinkIDs: relatedLinkIDs, reads: reads)
     }
 
+    private func confirmsOmission(of ids: [String]) async throws -> Bool {
+        let snapshot = try await checker.backupProofLinkStateSnapshot(of: ids)
+        try Task.checkCancellation()
+        return snapshot.confirmsOmission(of: ids)
+    }
+
     public func remoteCommitObsolescence(
         linkID: String, expectedMainLinkID: String?, isSecondary: Bool
     ) async throws
@@ -190,9 +196,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
             case .active, .notFinal: return nil
             }
         }
-        let snapshot = try await checker.backupProofLinkStateSnapshot(of: [linkID])
-        try Task.checkCancellation()
-        guard snapshot.confirmsOmission(of: [linkID]) else { return nil }
+        guard try await confirmsOmission(of: [linkID]) else { return nil }
         return .deleted
     }
 
@@ -220,9 +224,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         guard let missingLink, rows.contains(where: { $0.linkID == missingLink && $0.linkState == .active }) else {
             return rows
         }
-        let snapshot = try await checker.backupProofLinkStateSnapshot(of: [missingLink])
-        try Task.checkCancellation()
-        guard snapshot.confirmsOmission(of: [missingLink]) else {
+        guard try await confirmsOmission(of: [missingLink]) else {
             throw UploadError.internalFailure(.remoteCopyNotFinal)
         }
         return rows.filter { $0.linkID != missingLink || $0.linkState != .active }
@@ -726,9 +728,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                     ? replacementJournal?.entry(for: consentSource) : nil
                 let revision = descriptor.backupRevision ?? UploadBackupRevision(date: descriptor.modificationDate)
                 if let missingBoundLink {
-                    let states = try await checker.backupProofLinkStateSnapshot(of: [missingBoundLink])
-                    try Task.checkCancellation()
-                    guard states.confirmsOmission(of: [missingBoundLink]) else {
+                    guard try await confirmsOmission(of: [missingBoundLink]) else {
                         throw UploadError.internalFailure(.remoteCopyNotFinal)
                     }
                     if entry?.backUpAgainRevision != revision || entry?.keptDeleted == true {
@@ -1105,9 +1105,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                         try await readInThisCheck(unlisted, reads: &relatedReads, backupProof: true)
                         let absent = unlisted.filter { relatedReads.visibility[$0] == nil }
                         if !absent.isEmpty {
-                            let snapshot = try await checker.backupProofLinkStateSnapshot(of: absent.sorted())
-                            try Task.checkCancellation()
-                            guard snapshot.confirmsOmission(of: absent) else {
+                            guard try await confirmsOmission(of: absent.sorted()) else {
                                 throw UploadError.internalFailure(.remoteCopyNotFinal)
                             }
                         }
