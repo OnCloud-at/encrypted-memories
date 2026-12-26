@@ -411,11 +411,10 @@ import Testing
         #expect(strict.status != 0)
         #expect(strict.error.contains("model siglip-next uses unknown recipe siglip-dual-encoder-v2"))
 
-        let production = try runRelease(
-            fixture,
-            allowEmptyV1: true,
-            compatibility: compatibilityURL
-        )
+        let preview = try runRelease(fixture, channel: "preview", allowEmptyV1: true, compatibility: strictURL)
+        #expect(preview.status == 0, Comment(rawValue: preview.error))
+        try FileManager.default.removeItem(at: fixture.output)
+        let production = try runRelease(fixture, allowEmptyV1: true, compatibility: compatibilityURL)
         #expect(production.status == 0, Comment(rawValue: production.error))
         let catalog = try Self.loadJSON(fixture.output.appendingPathComponent("catalog-v2.json"))
         let models = try #require(catalog["models"] as? [[String: Any]])
