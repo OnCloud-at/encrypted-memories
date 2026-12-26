@@ -150,7 +150,7 @@ public actor FaceIndex {
     func need(
         model entry: MLModelCatalogEntry?, allowsInstallation: Bool, permitsWork: Bool, library: UInt64, wake: UInt64,
         inventory: MLAssetInventorySnapshot, now: ContinuousClock.Instant = .now,
-        installed: @escaping @Sendable () async -> Void
+        admitted: @escaping @Sendable () -> Bool = { true }, installed: @escaping @Sendable () async -> Void
     ) -> Need {
         guard !Task.isCancelled else { return .nothing }
         let retry = max(retryDelay, .seconds(1))
@@ -168,11 +168,13 @@ public actor FaceIndex {
             guard stopped.leftPhotosBehind else { return .nothing }
             if now < nextSweep, stopped.wake == wake { return .rest(now.duration(to: nextSweep)) }
         }
-        guard permitsWork else { return .rest(retry) }
+        guard permitsWork, admitted(), !Task.isCancelled else { return .rest(retry) }
         if verified?.entry != entry {
             if let nextInstallation, now < nextInstallation { return .rest(now.duration(to: nextInstallation)) }
             guard let record = installer.installedRecord(for: entry, revision: plan.revision) else {
-                if allowsInstallation, permitsDownload() { install(entry, revision: plan.revision, installed) }
+                if allowsInstallation, permitsDownload() {
+                    install(entry, revision: plan.revision, admitted: admitted, installed)
+                }
                 return .rest(retry)
             }
             verified = (entry, record)
@@ -212,11 +214,17 @@ public actor FaceIndex {
     }
 
     private func install(
-        _ entry: MLModelCatalogEntry, revision: String, _ installed: @escaping @Sendable () async -> Void
+        _ entry: MLModelCatalogEntry, revision: String, admitted: @escaping @Sendable () -> Bool,
+        _ installed: @escaping @Sendable () async -> Void
     ) {
-        guard installation == nil, nextInstallation.map({ $0 <= .now }) ?? true else { return }
+        guard installation == nil else { return }
         nextInstallation = .now + retryDelay
         installation = Task {
+            guard !Task.isCancelled, admitted(), permitsDownload() else {
+                installation = nil
+                nextInstallation = nil
+                return
+            }
             do {
                 let record = try await installer.install(entry) { _ in }
                 try Task.checkCancellation()

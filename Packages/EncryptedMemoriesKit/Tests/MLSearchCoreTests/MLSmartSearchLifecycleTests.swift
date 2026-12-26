@@ -1755,6 +1755,21 @@ import Testing
         let payload = Data("model".utf8)
         let (search, searchURL) = downloadableEntry(id: "search", payload: payload)
         let (face, faceURL) = faceEntry(payload: payload)
+        // An existing installation does not authorize even its verification under pressure.
+        let gated = try makeHarness(
+            catalog: .init(entries: [face]), payloads: [faceURL: payload], assets: [],
+            makeFaceAnalyzer: { _ in throw FaceStoreError.unavailable })
+        defer { try? FileManager.default.removeItem(at: gated.layout.rootDirectory) }
+        let index = try #require(gated.faces)
+        let installer = MLModelInstaller(layout: gated.layout, transport: gated.transport)
+        _ = try await installer.install(face) { _ in }
+        await index.open()
+        await index.removeMissingPhotos(from: .authoritative([]), library: 0) { .authoritative([]) }
+        let denied = await index.need(
+            model: face, allowsInstallation: true, permitsWork: true,
+            library: 0, wake: 0, inventory: .authoritative([]), admitted: { false }, installed: {})
+        if case .rest = denied {} else { Issue.record("Resource pressure must postpone verification") }
+        await index.close()
         let failing = Set(["x", "y", "z"].map(uid))
         let isFirstLoad = Atomic(true)
         let catalog = RecordingCatalogProvider(MLModelCatalog(entries: [face, search]))
