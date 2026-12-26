@@ -6,9 +6,7 @@ final class MobileEmptyTrashUITests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = false
-        app = XCUIApplication()
-        app.launchArguments += ["-EncryptedMemoriesUITestFixture", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launch()
+        app = UITestApplication.launchEnglishFixture(["-EncryptedMemoriesDuplicatesFixture"])
     }
 
     override func tearDown() { app.terminate() }

@@ -5543,15 +5543,21 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let kept = server.seedLink(digest: digest("a"))
         let duplicate = server.seedLink(digest: digest("a"))
         indexServer()
-        // The app ended between the trash and its check, and another device trashed the kept photo meanwhile.
         server.personTrash(duplicate)
-        server.personTrash(kept)
         let intent = pendingIntent(kept: kept, duplicate: duplicate, seed: "a", trashedAt: server.serverTime)
         XCTAssertTrue(mergeJournal.record([intent]))
+        let reads = server.readCounts
+        let question = await RecentlyDeletedEmptying.Prompt.prepare(
+            includesProtonTrash: true, checkingMergesWith: finder, accountDataDirectory: directory)
+        XCTAssertEqual(question, .failed(.mergeWaits))
+        XCTAssertEqual(server.readCounts, reads)
+        XCTAssertEqual(mergeJournal.pendingMerges(), [intent])
 
-        let confirmed = await finder.confirmNoPendingMerges()
-
-        XCTAssertTrue(confirmed)
+        // Even a late confirmation from another window must recheck after the kept photo left the library.
+        server.personTrash(kept)
+        let trash = CountingTrash()
+        try await RecentlyDeletedEmptying.empty(trash, checkingMergesWith: finder, accountDataDirectory: directory)
+        XCTAssertEqual(trash.emptied, 1)
         XCTAssertEqual(state(of: duplicate), .active, "one copy is back before the trash is emptied")
         XCTAssertEqual(mergeJournal.pendingMerges(), [])
     }

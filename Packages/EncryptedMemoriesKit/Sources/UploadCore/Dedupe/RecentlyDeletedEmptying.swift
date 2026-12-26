@@ -17,12 +17,9 @@ public enum RecentlyDeletedEmptying {
             accountDataDirectory: URL?
         ) async -> Self {
             guard includesProtonTrash else { return .confirm }
-            do {
-                try await checkingMerges(duplicates, accountDataDirectory: accountDataDirectory) {}
-                return .confirm
-            } catch {
-                return failure(error)
-            }
+            // Recovery may clear the only record needed if the kept copy disappears before confirmation.
+            if let error = blocker(duplicates, accountDataDirectory) { return .failed(error.reason) }
+            return .confirm
         }
 
         public static func failure(_ error: any Error) -> Self {
@@ -34,32 +31,37 @@ public enum RecentlyDeletedEmptying {
         _ trash: any TrashProvider, checkingMergesWith duplicates: (any ExactDuplicateMerging)?,
         accountDataDirectory: URL?, beforeEmpty: @MainActor () async throws -> Void = {}
     ) async throws {
-        try await checkingMerges(duplicates, accountDataDirectory: accountDataDirectory) {
+        func perform() async throws {
             try Task.checkCancellation()
             try await beforeEmpty()
             try Task.checkCancellation()
             try await trash.emptyTrash()
         }
-    }
 
-    /// The question releases the merge lock. Confirmation must acquire it and check again before either removal.
-    private static func checkingMerges(
-        _ duplicates: (any ExactDuplicateMerging)?, accountDataDirectory: URL?, perform: () async throws -> Void
-    ) async throws {
-        func blocker() -> PendingMergeCheck? {
-            guard let accountDataDirectory else { return nil }
-            let journal = ExactDuplicateMergeJournalFileStore(accountDataDirectory: accountDataDirectory)
-            guard let pending = journal.pendingMerges() else { return PendingMergeCheck(reason: .journalUnreadable) }
-            return pending.isEmpty ? nil : PendingMergeCheck(reason: .mergeWaits)
-        }
+        // Only confirmation can resolve outstanding merges. Hold exclusion through both removals.
         if let duplicates {
             try await duplicates.excludingMerges {
-                guard await duplicates.confirmNoPendingMerges() else { throw blocker() ?? PendingMergeCheck() }
+                guard await duplicates.confirmNoPendingMerges() else {
+                    throw blocker(duplicates, accountDataDirectory) ?? PendingMergeCheck()
+                }
                 try await perform()
             }
         } else {
-            if let error = blocker() { throw error }
+            if let error = blocker(nil, accountDataDirectory) { throw error }
             try await perform()
         }
+    }
+
+    private static func blocker(_ duplicates: (any ExactDuplicateMerging)?, _ directory: URL?) -> PendingMergeCheck? {
+        let count: Int?
+        if let duplicates {
+            count = duplicates.pendingMergeCount()
+        } else if let directory {
+            count = ExactDuplicateMergeJournalFileStore(accountDataDirectory: directory).pendingMerges()?.count
+        } else {
+            return PendingMergeCheck()
+        }
+        guard let count else { return PendingMergeCheck(reason: .journalUnreadable) }
+        return count == 0 ? nil : PendingMergeCheck(reason: .mergeWaits)
     }
 }

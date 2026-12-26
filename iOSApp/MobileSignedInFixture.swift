@@ -669,6 +669,8 @@ import os
             .checked(policy == .moments ? PossibleDuplicateScan() : possible)
         }
 
+        func pendingMergeCount() -> Int? { confirmsNoPendingMerges ? 0 : 1 }
+
         func confirmNoPendingMerges() async -> Bool {
             onConfirmNoPendingMerges?()
             return confirmsNoPendingMerges
