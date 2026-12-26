@@ -171,7 +171,7 @@ public enum AppleSmartSearchBootstrap {
                 assetsProvider: assetsProvider,
                 nativeSearchFactory: nativeSearchFactory,
                 advertisedNativeSearchBackends: [.recognizedText, .documentText],
-                governor: MLClosureIndexingGovernor({ workGate.permitsIndexing() }),
+                governor: workGate,
                 allowsDeveloperModels: allowsDeveloperModels,
                 featureAvailability: featureAvailability(),
                 indexingCapacityProfile: indexingCapacityProfile,

@@ -164,7 +164,6 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         guard let failure else { return false }
         return failure.isRetryable && !offline && failure.kind != .insufficientStorage
     }
-    public var isPurgePending: Bool { removal == .pending }
     public var needsRemovalConfirmation: Bool { isEnabled || removal == .unknown }
     /// The saved state was read. Before that, `isEnabled` false means unknown, not off.
     public let hasRestoredState: Bool

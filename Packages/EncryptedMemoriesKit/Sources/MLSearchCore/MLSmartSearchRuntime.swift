@@ -230,24 +230,22 @@ public protocol MLIndexStoreProvider: Sendable {
 /// thermal state, low power, visible thumbnail demand and lifecycle phase into one answer.
 public protocol MLIndexingGovernor: Sendable {
     func permitsIndexing() -> Bool
+    /// The runtime whose preparation budget is already checked by the live indexing gate.
+    var preparationRuntime: LibraryRuntimeState? { get }
+}
+
+extension MLIndexingGovernor {
+    public var preparationRuntime: LibraryRuntimeState? { nil }
+
+    func permitsPreparation(in runtime: LibraryRuntimeState) -> Bool {
+        permitsIndexing() && (preparationRuntime === runtime || runtime.snapshot().permitsAutomaticModelPreparation)
+    }
 }
 
 /// Trivially permissive governor for tests and previews.
 public struct MLAlwaysPermitsIndexing: MLIndexingGovernor {
     public init() {}
     public func permitsIndexing() -> Bool { true }
-}
-
-/// Closure-backed governor so hosts can compose existing workload signals (thermal, low
-/// power, visible thumbnail demand, app lifecycle) without a new type per platform.
-public struct MLClosureIndexingGovernor: MLIndexingGovernor {
-    private let permits: @Sendable () -> Bool
-
-    public init(_ permits: @escaping @Sendable () -> Bool) {
-        self.permits = permits
-    }
-
-    public func permitsIndexing() -> Bool { permits() }
 }
 
 // Search and indexing are satisfied by MLSearchService's existing API; only shutdown is new.

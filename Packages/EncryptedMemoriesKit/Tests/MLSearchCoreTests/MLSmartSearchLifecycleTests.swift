@@ -554,14 +554,7 @@ import Testing
     private final class ToggleGovernor: MLIndexingGovernor, @unchecked Sendable {
         private let lock = NSLock()
         private var permitted = true
-        private var checks = 0
-        var checkCount: Int { lock.withLock { checks } }
-        func permitsIndexing() -> Bool {
-            lock.withLock {
-                checks += 1
-                return permitted
-            }
-        }
+        func permitsIndexing() -> Bool { lock.withLock { permitted } }
         func set(_ value: Bool) { lock.withLock { permitted = value } }
     }
 
@@ -1557,6 +1550,7 @@ import Testing
         #expect(!status.presentsAsReady)
         #expect(status.progressFraction != 1)
         #expect(!snapshot.permitsAutomaticSuggestionGeneration)
+        #expect(!snapshot.permitsAutomaticSuggestionMetadata)
         await harness.lifecycle.shutdown()
     }
 
@@ -1642,21 +1636,16 @@ import Testing
         #expect(try await harness.lifecycle.person(person.id) == nil)
         #expect(try await harness.lifecycle.people(in: uid("a")).isEmpty)
 
-        // An incomplete library removes nothing. A complete own one does, also while indexing must rest.
+        // Only a complete inventory of owned photos permits cleanup, even while indexing is paused.
         harness.governor.set(false)
         harness.assets.setHydrating([uid("a")])
         await harness.lifecycle.noteLibraryChanged()
-        // The loop reads a closed gate once in each turn, so the second read follows a full turn with this library.
-        let reads = harness.governor.checkCount
-        #expect(
-            await waitUntil {
-                await harness.lifecycle.noteConditionsChanged()
-                return harness.governor.checkCount >= reads + 2
-            })
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
         harness.assets.setSnapshot(.init(uids: [uid("a")], isAuthoritative: false, isAuthoritativeForFaces: true))
         #expect(try await faces.read { try $0.analyzedPhotos().count } == 2)
         await harness.lifecycle.noteLibraryChanged()
-        #expect(await waitUntil { (try? await faces.read { try $0.analyzedPhotos() }) == [uid("a")] })
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
+        #expect(try await faces.read { try $0.analyzedPhotos() } == [uid("a")])
 
         let calls = CommitCounter()
         _ = try await MutableAssets.$beforeRead.withValue(
@@ -1720,7 +1709,7 @@ import Testing
         await #expect(throws: MLSmartSearchQueryError.staleEpoch) { _ = try await pendingSearch.value }
         await #expect(throws: FaceStoreError.unavailable) { _ = try await pendingEdit.value }
         let failed = await harness.lifecycle.currentSnapshot()
-        #expect(!failed.isEnabled && failed.isPurgePending)
+        #expect(!failed.isEnabled && failed.removal == .pending)
         #expect(MLSmartSearchPresentation(snapshot: failed).canRetry)
         if case .failed(let reason) = failed.phase {
             #expect(reason.kind == .storage && reason.isRetryable)
@@ -1943,7 +1932,10 @@ import Testing
         await harness.lifecycle.noteLibraryChanged()
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
         #expect(try await faces.read { try $0.analyzedPhotos() } == [uid("a"), uid("b")])
-        if case .waiting(let progress) = await harness.lifecycle.currentSnapshot().indexingState {
+        let waiting = await harness.lifecycle.currentSnapshot()
+        #expect(waiting.permitsAutomaticSuggestionGeneration)
+        if case .waiting(let progress) = waiting.indexingState {
+            #expect(!progress.hasUnknownWork)
             #expect(progress.deferredWorkUnits == 3 && !progress.isComplete)
         } else {
             Issue.record("Failed photos are still waiting")
@@ -2832,6 +2824,36 @@ import Testing
         #expect(await waitUntil { nativeSearch.indexCount == 2 })
         try await Task.sleep(for: .milliseconds(100))
         #expect(Set(nativeSearch.indexedUIDs) == [kept, removed])
+    }
+
+    @Test(arguments: [false, true])
+    func savedSearchWaitsForAdmissionAndResumesNativeWork(selected: Bool) async throws {
+        let photo = uid("existing")
+        let native = RecordingNativeSearch(results: [photo])
+        let payload = Data("model".utf8)
+        let (entry, url) = downloadableEntry(id: "model", payload: payload)
+        let harness = try makeHarness(
+            catalog: .init(entries: [entry]), payloads: [url: payload], assets: [photo], nativeSearch: native,
+            makeFaceAnalyzer: { OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) })
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        try harness.stateStore.save(.init(isEnabled: true, selectedModelID: selected ? entry.id : nil))
+        harness.governor.set(false)
+        await harness.lifecycle.start()
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
+        let snapshot = await harness.lifecycle.currentSnapshot()
+        #expect(!MLSmartSearchPresentation(snapshot: snapshot).presentsAsReady)
+        if case .waiting(let progress) = snapshot.indexingState {
+            #expect(progress.hasUnknownWork)
+        } else {
+            Issue.record("Native indexing has not started yet")
+        }
+        #expect(native.indexCount == 0)
+        harness.governor.set(true)
+        await harness.lifecycle.noteConditionsChanged()
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
+        #expect(native.indexedUIDs == [photo])
+        #expect(try await harness.lifecycle.searchUIDs("receipt", scope: .text) == [photo])
+        await harness.lifecycle.shutdown()
     }
 
     @Test func completedNativeBackendIndexesHydratingScopeWithoutReconcilingStoredRows() async throws {
@@ -4772,11 +4794,11 @@ import Testing
             flaky.setFailing(true, error: error)
             await harness.lifecycle.disableAndPurge()
             let pending = await harness.lifecycle.currentSnapshot()
-            #expect(pending.isPurgePending && !MLSmartSearchPresentation(snapshot: pending).canRetry)
+            #expect(pending.removal == .pending && !MLSmartSearchPresentation(snapshot: pending).canRetry)
             #expect(try flaky.load()?.isEnabled == true)
             #expect(FileManager.default.fileExists(atPath: harness.layout.modelDirectory(for: entryA.id).path))
             await harness.lifecycle.noteSettingsVisible()
-            #expect(await harness.lifecycle.currentSnapshot().isPurgePending)
+            #expect(await harness.lifecycle.currentSnapshot().removal == .pending)
         }
         flaky.setFailing(false)
         await harness.lifecycle.noteConditionsChanged()

@@ -7,7 +7,7 @@ import PhotosCore
 ///
 /// Combines current system pressure with active and recent viewport demand. The grace period keeps indexing
 /// suspended until newly visible thumbnails have had time to arrive.
-public final class AppleSmartSearchWorkGate: @unchecked Sendable {
+public final class AppleSmartSearchWorkGate: MLIndexingGovernor, @unchecked Sendable {
     typealias DemandRefreshScheduler = @Sendable (@escaping @Sendable () -> Void) -> Void
 
     private static let demandRefreshDelay: Duration = .seconds(2)
@@ -106,6 +106,8 @@ public final class AppleSmartSearchWorkGate: @unchecked Sendable {
     func permitsAutomaticDownload() -> Bool {
         runtimeState.snapshot().network.permitsAutomaticModelTransfer
     }
+
+    public var preparationRuntime: LibraryRuntimeState? { runtimeState }
 
     public func permitsIndexing() -> Bool {
         guard hostPermitsIndexing() else { return false }

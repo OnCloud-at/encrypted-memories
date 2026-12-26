@@ -77,9 +77,6 @@ public actor MLSmartSearchLifecycle {
         /// from the live runtime so the shared UI doesn't flicker or hide OCR while the native
         /// index is being opened behind the resource coordinator.
         public var advertisedNativeSearchBackends: Set<MLSearchBackend>
-        func admitsPreparation() -> Bool {
-            governor.permitsIndexing() && runtime.snapshot().permitsAutomaticModelPreparation
-        }
 
         public var runtime: LibraryRuntimeState
         public var governor: any MLIndexingGovernor
@@ -160,6 +157,7 @@ public actor MLSmartSearchLifecycle {
     private var indexingState: MLSmartSearchIndexingState = .idle
     private var session: (any MLSmartSearchSession)?
     private var nativeSearch: (any MLNativeSearchServing)?
+    private var openingNative = false
     /// The collections confirmed by the current native runtime.
     private var smartCollections: [SmartCollectionID] = []
     private var nativeParallelismRamp: MLNativeParallelismRamp
@@ -537,7 +535,7 @@ public actor MLSmartSearchLifecycle {
             state = .idle
         } else if let failure = nativeRetry?.failure ?? semanticRetry?.failure {
             state = .failed(failure)
-        } else if case .ready = indexingState, !inventoryKnown || (deps.faces != nil && faceWorkPending) {
+        } else if case .ready = indexingState, hasUnknownWork {
             state = .waiting(aggregateProgress())
         } else {
             state = indexingState
@@ -587,11 +585,8 @@ public actor MLSmartSearchLifecycle {
 
     private func restoreAndResume() async {
         do {
-            if let stored = try deps.stateStore.load() {
-                persistent = stored
-            } else {
-                persistent = MLSmartSearchPersistentState()
-            }
+            let stored = try deps.stateStore.load()
+            persistent = stored ?? .init()
             operation = nil
             resumeStateRestoreWaiters()
         } catch {
@@ -608,7 +603,7 @@ public actor MLSmartSearchLifecycle {
         }
         // Publish the saved choice before any work can suspend.
         phase = persistent.isEnabled ? .selectingModel : .disabled
-        indexingState = .idle
+        indexingState = persistent.isEnabled && nativeStartPending ? .waiting(aggregateProgress()) : .idle
         emit()
         let generation = begin(.catalog)
         if persistent.isEnabled {
@@ -1059,6 +1054,11 @@ public actor MLSmartSearchLifecycle {
             await resume(intent: .automatic)
             return
         }
+        if nativeStartPending, persistent.isEnabled, persistent.pendingOperation == nil, activationTasks.isEmpty,
+            canPrepare(.automatic)
+        {
+            await activateNativeSearch()
+        }
         guard deps.featureAvailability == .available, catalogRead == nil else { return }
         if case .failed(let failure) = phase, failure.isRetryable || failure.kind == .storage {
             emit()
@@ -1428,44 +1428,37 @@ public actor MLSmartSearchLifecycle {
         // Names are readable at once, also before a model or an indexing permit exists.
         let generation = activationGeneration
         await deps.faces?.open()
-        guard !isShutDown, !Task.isCancelled, persistent.isEnabled, nativeSearch == nil,
-            selectionIsCurrent(generation), canPrepare(intent),
-            let nativeSearchFactory = deps.nativeSearchFactory
+        guard selectionIsCurrent(generation), !Task.isCancelled, nativeSearch == nil, !openingNative,
+            let nativeSearchFactory = deps.nativeSearchFactory, canPrepare(intent)
         else { return }
+        openingNative = true
+        defer { openingNative = false }
         let created: (any MLNativeSearchServing)?
         do {
             created = try await deps.resourceCoordinator.withHeavyPermit(
                 LibraryWorkRequest(workload: .mlModelLoading, intent: intent, memoryClass: .medium)
-            ) { _ in
-                await nativeSearchFactory()
-            }
-        } catch {
-            return
-        }
-        guard !isShutDown, !Task.isCancelled, persistent.isEnabled, activationGeneration == generation else {
+            ) { _ in await nativeSearchFactory() }
+        } catch { return }
+        guard selectionIsCurrent(generation), !Task.isCancelled else {
             await created?.shutdown()
             return
         }
-        let createdProgress = await created?.progress()
-        let createdCeiling = await created?.maximumConcurrentAssets() ?? 1
-        let createdCollections = await created?.smartCollections() ?? []
-        guard !isShutDown, !Task.isCancelled, persistent.isEnabled, activationGeneration == generation else {
-            await created?.shutdown()
+        guard let created else { return }
+        let createdProgress = await created.progress()
+        let createdCeiling = await created.maximumConcurrentAssets()
+        let createdCollections = await created.smartCollections()
+        guard selectionIsCurrent(generation), !Task.isCancelled else {
+            await created.shutdown()
             return
         }
         nativeSearch = created
         smartCollections = createdCollections
         lastNativeProgress = createdProgress
+        nativeParallelismRamp = MLNativeParallelismRamp(ceiling: createdCeiling, profile: deps.indexingCapacityProfile)
         nativeIndexedLibraryGeneration = nil
         enqueuedInventory = nil
-        if nativeSearch != nil {
-            nativeParallelismRamp = MLNativeParallelismRamp(
-                ceiling: createdCeiling,
-                profile: deps.indexingCapacityProfile
-            )
-            indexingState = .indexing(aggregateProgress())
-        }
-        // Publish the confirmed capabilities, including an empty result, before semantic startup.
+        indexingState = .indexing(aggregateProgress())
+        // Publish restored OCR availability before catalog or semantic startup can suspend.
         emit()
     }
 
@@ -1490,7 +1483,7 @@ public actor MLSmartSearchLifecycle {
     }
 
     private func canPrepare(_ intent: LibraryWorkIntent) -> Bool {
-        intent == .userInitiated || (indexingExecutionIsAllowed && deps.admitsPreparation())
+        intent == .userInitiated || (indexingExecutionIsAllowed && deps.governor.permitsPreparation(in: deps.runtime))
     }
 
     private func deferPreparation() {
@@ -1514,11 +1507,6 @@ public actor MLSmartSearchLifecycle {
         intent: LibraryWorkIntent = .automatic, localOnly: Bool = false, generation: UInt64
     ) async {
         guard selectionIsCurrent(generation), !Task.isCancelled, persistent.pendingOperation == nil else { return }
-        guard canPrepare(intent) else {
-            if !localOnly { deferPreparation() }
-            return
-        }
-
         await prepareNativeSearch(intent: intent)
         guard selectionIsCurrent(generation), !Task.isCancelled else { return }
         guard let selectedID = persistent.selectedModelID, let entry = catalog.entry(for: selectedID),
@@ -1530,7 +1518,7 @@ public actor MLSmartSearchLifecycle {
         let token = ActivationToken(generation: generation, entry: entry)
         let previousModel = activeModel?.entry.id == selectedID ? activeModel : nil
         guard canPrepare(intent) else {
-            deferPreparation()
+            if !localOnly { deferPreparation() }
             return
         }
         var record = installedRecord(for: entry)
@@ -1898,22 +1886,29 @@ public actor MLSmartSearchLifecycle {
                 faceTurnIsCurrent(generation, observedLibraryGeneration, faceModel)
             }
             guard current() else { continue }
-            switch await deps.faces?.need(
-                model: faceModel, allowsInstallation: isNotPaused, permitsWork: deps.governor.permitsIndexing(),
+            let need = await deps.faces?.need(
+                model: faceModel, allowsInstallation: isNotPaused, permitsWork: indexingExecutionIsAllowed,
                 library: observedLibraryGeneration, wake: observedKickGeneration, inventory: faceInventory,
-                admitted: { [deps, indexTask] in indexTask?.isCancelled == false && deps.admitsPreparation() },
+                admitted: { [deps, indexTask] in
+                    indexTask?.isCancelled == false && deps.governor.permitsPreparation(in: deps.runtime)
+                },
                 installed: { [weak self] in await self?.kick() })
-            {
+            guard current() else { continue }
+            faceWorkPending = true
+            switch need {
             case .analysis: analyzeFaces = true
-            case .rest(let rest), .deferred(let rest, _): faceRest = rest
+            case .rest(let rest): faceRest = rest
+            case .deferred(let rest, let step):
+                faceRest = rest
+                lastFaceStep = step
+                faceWorkPending = false
             case .removal:
                 await deps.faces?.removeMissingPhotos(
                     from: faceInventory, library: observedLibraryGeneration, current: deps.assetsProvider)
+                guard current() else { continue }
                 faceRest = .zero
-            case .nothing, nil: break
+            case .nothing, nil: faceWorkPending = false
             }
-            guard current() else { continue }
-            faceWorkPending = faceRest != nil || analyzeFaces
             if analyzeFaces, let faceModel {
                 do {
                     try await runFaceStep(
@@ -2396,6 +2391,13 @@ public actor MLSmartSearchLifecycle {
         emit()
     }
 
+    private var nativeStartPending: Bool { nativeSearch == nil && deps.nativeSearchFactory != nil }
+
+    private var hasUnknownWork: Bool {
+        !inventoryKnown || nativeStartPending || (deps.faces != nil && faceWorkPending)
+            || (session == nil && nativeSearch == nil && lastFaceStep == nil)
+    }
+
     private func aggregateProgress() -> MLSmartSearchAggregateProgress {
         let semanticIsActive = persistent.selectedModelID != nil && session != nil
         let semanticTotal = semanticIsActive ? lastCoverage.total : 0
@@ -2419,7 +2421,7 @@ public actor MLSmartSearchLifecycle {
             ),
             deferredWorkUnits: (nativeSearch == nil ? 0 : (lastNativeProgress?.retryPending ?? 0))
                 + (lastFaceStep?.deferred ?? 0),
-            hasUnknownWork: !inventoryKnown || (deps.faces != nil && faceWorkPending)
+            hasUnknownWork: hasUnknownWork
         )
     }
 
@@ -2565,9 +2567,7 @@ public actor MLSmartSearchLifecycle {
         sessionGeneration &+= 1
         activeIndexPassID = nil
         acceptedIndexProgressSettled = 0
-        if let session {
-            await session.shutdown()
-        }
+        await session?.shutdown()
         session = nil
         activeModel = nil
         resetSemanticState()
@@ -2581,10 +2581,7 @@ public actor MLSmartSearchLifecycle {
         nativeSearch = nil
         smartCollections = []
         enqueuedInventory = nil
-        nativeParallelismRamp = MLNativeParallelismRamp(
-            ceiling: 1,
-            profile: deps.indexingCapacityProfile
-        )
+        nativeParallelismRamp = MLNativeParallelismRamp(ceiling: 1, profile: deps.indexingCapacityProfile)
         lastNativeProgress = nil
         nativeUnavailableAssetUIDs = []
         nativeIndexedLibraryGeneration = nil
