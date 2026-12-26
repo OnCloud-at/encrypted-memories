@@ -396,10 +396,12 @@ enum TimelineRemoteVisibilityRequirement {
     static func awaited(
         _ missing: Set<String>, links: [String: Link], mainPhotos: [String: Link]
     ) -> Set<String> {
-        missing.filter { id in
-            guard let link = links[id], link.isActive else { return false }
+        // An unresolved state cannot release the listing or let it discard upload evidence.
+        func mayAppear(_ link: Link) -> Bool { link.isActive || !link.hasExplicitState }
+        return missing.filter { id in
+            guard let link = links[id], mayAppear(link) else { return false }
             guard let main = link.mainPhotoLinkID else { return true }
-            return mainPhotos[main]?.isActive == true
+            return mainPhotos[main].map(mayAppear) == true
         }
     }
 }
