@@ -53,6 +53,8 @@ If the backup of a photo was removed from Proton Drive, select the photo in the 
 
 On iPhone and iPad, background processing is scheduled with the operating system. iOS decides when background work runs, so backup is not guaranteed to be continuous after the app closes.
 
+A very large video, from about 600 MB, does not start in the background, because the system can end that time after a few minutes. It waits while smaller photos and videos back up. It uploads while the app is open, or while the system shows the progress of the continued backup.
+
 ## Excluded from Backup
 
 Deleting a photo in the app before it was backed up takes it out of the backup for good on this device.

@@ -3055,20 +3055,24 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
 
     /// Rows of these sources (same kind and identifier, any resource or revision) stay out of a runnable-set query.
     private struct SourceExclusion {
-        var keys: [(kind: String, identifier: String)] = []
+        /// One entry per kind with its identifiers as a JSON array, so the statement stays short for any number.
+        var identifiers: [(kind: String, json: String)] = []
         /// Nil admits every folder row.
         var files: BackupFileClaimFilter?
 
         init(_ sources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter? = nil) {
-            var seen: Set<String> = []
-            for source in sources where seen.insert(source.kind.rawValue + "|" + source.identifier).inserted {
-                keys.append((source.kind.rawValue, source.identifier))
+            for (kind, sources) in Dictionary(grouping: sources, by: \.kind.rawValue) {
+                // Encoding an array of strings cannot fail.
+                let json = (try? JSONEncoder().encode(Set(sources.map(\.identifier)))) ?? Data("[]".utf8)
+                identifiers.append((kind, String(decoding: json, as: UTF8.self)))
             }
             self.files = files
         }
 
         var clause: String {
-            String(repeating: "\n  AND NOT (source_kind=? AND source_id=?)", count: keys.count) + fileClause
+            String(
+                repeating: "\n  AND NOT (source_kind=? AND source_id IN (SELECT value FROM json_each(?)))",
+                count: identifiers.count) + fileClause
         }
 
         /// The rule of `BackupFileClaimFilter.admits(path:)`: a folder row in a present readable folder, or one that no
@@ -3099,9 +3103,9 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     /// throws; the caller must not step the statement (#1194).
     private func bind(_ exclusion: SourceExclusion, to stmt: OpaquePointer?, from first: Int32) throws -> Int32 {
         var parameter = first
-        for key in exclusion.keys {
-            try connection.bindText(stmt, parameter, key.kind)
-            try connection.bindText(stmt, parameter + 1, key.identifier)
+        for excluded in exclusion.identifiers {
+            try connection.bindText(stmt, parameter, excluded.kind)
+            try connection.bindText(stmt, parameter + 1, excluded.json)
             parameter += 2
         }
         guard exclusion.files != nil else { return parameter }

@@ -56,6 +56,9 @@ public actor BackupSyncRunner {
         /// It does so on the first check when the read on the device reports the recipe missing, and otherwise on the
         /// last check. Off, every such photo keeps the end of a missing photo, as for an album backup.
         public var leavesOutMissingEditRecipes: Bool
+        /// The largest file that a background window starts to upload. A larger one waits, untouched, for the app on the
+        /// screen or a continued task, so that it never takes the window from the photos that fit. Nil: no limit.
+        public var backgroundUploadLimit: Int64?
         /// How many runnable rows to prewarm per batch, and how many items to start before re-warming. The window
         /// stays above the cadence, so the next batch is warmed before the current one is exhausted; a window below
         /// the cadence would leave rows unprimed and cost one request each. Tests shrink both to run a small queue.
@@ -72,7 +75,8 @@ public actor BackupSyncRunner {
             throttle: BackupThrottlePolicy = BackupThrottlePolicy(),
             oneShotSourceRecheckInterval: TimeInterval = 30,
             leavesOutMissingLivePhotoVideos: Bool = false,
-            leavesOutMissingEditRecipes: Bool = false
+            leavesOutMissingEditRecipes: Bool = false,
+            backgroundUploadLimit: Int64? = nil
         ) {
             self.batchSize = max(1, batchSize)
             self.staleActiveGrace = max(0, staleActiveGrace)
@@ -84,6 +88,7 @@ public actor BackupSyncRunner {
             self.oneShotSourceRecheckInterval = max(0, oneShotSourceRecheckInterval)
             self.leavesOutMissingLivePhotoVideos = leavesOutMissingLivePhotoVideos
             self.leavesOutMissingEditRecipes = leavesOutMissingEditRecipes
+            self.backgroundUploadLimit = backgroundUploadLimit
         }
     }
 
@@ -149,6 +154,12 @@ public actor BackupSyncRunner {
     private var roundFileClaimFilter: BackupFileClaimFilter?
     /// At most 128 deferred-source SQL parameters, plus the current upload pool, before the next drain.
     private static let maxDeferredSourcesPerDrain = 64
+    /// Keyed by `sourceKey`: sources above `backgroundUploadLimit`, kept across passes, so no later window starts them
+    /// again. Claims leave them out only while the limit applies.
+    private var largeSources: [String: UploadSourceIdentity] = [:]
+    /// The size of a source before its file is read. The exact size decides again before the transfer.
+    private let estimatedBytes: (@Sendable (UploadSourceIdentity) -> Int64)?
+    private var isCarriedByContinuedTask = false
     /// Photos whose local read failed in a background pass (#274). Nil: every claim keeps the normal order.
     private let localReadFailureHints: BackupLocalReadFailureHintStore?
     /// Keyed by `sourceKey`: sources that this pass deferred after a failed local read. A source defers at most once
@@ -243,6 +254,7 @@ public actor BackupSyncRunner {
         events: (any BackupItemEventSink)? = nil,
         exclusions: (any UploadBackupExclusionFiltering)? = nil,
         localReadFailureHints: BackupLocalReadFailureHintStore? = nil,
+        estimatedBytes: (@Sendable (UploadSourceIdentity) -> Int64)? = nil,
         now: @Sendable @escaping () -> Date = { Date() },
         remoteCopyWaitJitter: @Sendable @escaping () -> Double = { Double.random(in: 0..<1) }
     ) {
@@ -250,6 +262,7 @@ public actor BackupSyncRunner {
         self.events = events
         self.exclusions = exclusions
         self.localReadFailureHints = localReadFailureHints
+        self.estimatedBytes = estimatedBytes
         self.preflight = preflight
         self.resolver = resolver
         self.identityResolver = identityResolver
@@ -445,7 +458,7 @@ public actor BackupSyncRunner {
             do {
                 // Only the photo library drains in this mode, and its resolver gives no folder filter, so this read
                 // takes none.
-                nextRunnableDate = try queue.decisionNextRunnableDate(excludingSourcesOf: [])
+                nextRunnableDate = try queue.decisionNextRunnableDate(excludingSourcesOf: waitingLargeSources)
             } catch {
                 // An unknown date proves neither due work nor an empty queue.
                 queueReadUnknown = true
@@ -459,7 +472,8 @@ public actor BackupSyncRunner {
                 // The draft read is typed, so an unreadable queue answers unknown. Unknown never reads as absent:
                 // it refuses the claim that no upload work is left. `nil` marks the read that found no draft row.
                 progress.leavesNoUploadWork =
-                    StoreLookup(catching: { try queue.containsAny(in: [.blockedByDraft]) ? true : nil }) == .absent
+                    waitingLargeSources.isEmpty
+                    && StoreLookup(catching: { try queue.containsAny(in: [.blockedByDraft]) ? true : nil }) == .absent
                     && isQueueOperational()
                 return progress
             }
@@ -781,7 +795,33 @@ public actor BackupSyncRunner {
 
     /// The sources that a claim takes no row of: the photos that run now and the sources that this pass set aside.
     private var sourcesAClaimLeavesOut: [UploadSourceIdentity] {
-        runningSources.values.map(\.source) + Array(deferredSources.values)
+        runningSources.values.map(\.source) + sourcesSetAside
+    }
+
+    private var sourcesSetAside: [UploadSourceIdentity] { Array(deferredSources.values) + waitingLargeSources }
+
+    private var waitingLargeSources: [UploadSourceIdentity] {
+        backgroundUploadLimit == nil ? [] : Array(largeSources.values)
+    }
+
+    /// The limit that applies now: only while the app is in the background without a continued task.
+    private var backgroundUploadLimit: Int64? {
+        guard let limit = configuration.backgroundUploadLimit, !isCarriedByContinuedTask,
+            throttleInputs().isAppInBackground
+        else { return nil }
+        return limit
+    }
+
+    /// A continued task, which the person accepted and the system shows, may upload large files in the background.
+    public func setCarriedByContinuedTask(_ isCarried: Bool) {
+        isCarriedByContinuedTask = isCarried
+    }
+
+    /// Whether `source` is too large to upload now, and remembers it for the next claims.
+    private func isTooLargeNow(_ source: UploadSourceIdentity, bytes: @autoclosure () -> Int64?) -> Bool {
+        let isTooLarge = backgroundUploadLimit.map { bytes() ?? 0 > $0 } ?? false
+        largeSources[Self.sourceKey(kind: source.kind, identifier: source.identifier)] = isTooLarge ? source : nil
+        return isTooLarge
     }
 
     /// `files`: a folder file whose folder the app cannot reach now stays unclaimed and unchanged (#1583).
@@ -962,7 +1002,7 @@ public actor BackupSyncRunner {
         let currentTime = now()
         var dates = [
             try queue.decisionNextRunnableDate(
-                excludingSourcesOf: excludedSources + Array(deferredSources.values), admittingFiles: files)
+                excludingSourcesOf: excludedSources + sourcesSetAside, admittingFiles: files)
         ]
         if policy == .freeUploadSlots {
             dates.append(try queue.decisionEarliestEntry(in: .blockedByDraft)?.updatedAt)
@@ -1139,6 +1179,14 @@ public actor BackupSyncRunner {
             } else {
                 deferInterruptedSource(checkingEntry, from: persistedState)
             }
+            return
+        }
+
+        // The bytes of a row with a receipt are at Proton already, and a recheck sends none.
+        if !isSourceRecheck, checkingEntry.remoteCommitReconciliation == nil,
+            isTooLargeNow(checkingEntry.source, bytes: estimatedBytes?(checkingEntry.source))
+        {
+            revert(checkingEntry, from: persistedState)
             return
         }
 
@@ -1632,6 +1680,7 @@ public actor BackupSyncRunner {
         workIntent: LibraryWorkIntent,
         preparationProgress: @escaping BackupResourcePreparationHandler
     ) async throws -> UploadDecisionOperationResult<PrimaryScopedOutcome> {
+        guard !isTooLargeNow(entry.source, bytes: resolved.descriptor.fileSize) else { throw BackupWorkDeferredError() }
         let descriptor = try await uploadDescriptor(
             for: resolved, checked: preflightResult, workIntent: workIntent,
             preparationProgress: { preparationProgress })

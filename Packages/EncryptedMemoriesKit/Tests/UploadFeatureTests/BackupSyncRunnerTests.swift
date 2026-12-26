@@ -4498,6 +4498,8 @@ final class BackupSyncRunnerTests: XCTestCase {
         leavesOutMissingLivePhotoVideos: Bool = false,
         leavesOutMissingEditRecipes: Bool = false,
         localReadFailureHints: BackupLocalReadFailureHintStore? = nil,
+        backgroundUploadLimit: Int64? = nil,
+        estimatedBytes: (@Sendable (UploadSourceIdentity) -> Int64)? = nil,
         remoteCopyWaitJitter: @Sendable @escaping () -> Double = { 0 },
         primeLookahead: (window: Int, cadence: Int)? = nil
     ) -> BackupSyncRunner {
@@ -4507,7 +4509,8 @@ final class BackupSyncRunnerTests: XCTestCase {
             retry: retry,
             throttle: throttle,
             leavesOutMissingLivePhotoVideos: leavesOutMissingLivePhotoVideos,
-            leavesOutMissingEditRecipes: leavesOutMissingEditRecipes
+            leavesOutMissingEditRecipes: leavesOutMissingEditRecipes,
+            backgroundUploadLimit: backgroundUploadLimit
         )
         if let primeLookahead {
             configuration.primeWindow = primeLookahead.window
@@ -4528,6 +4531,7 @@ final class BackupSyncRunnerTests: XCTestCase {
             clock: schedulerClock ?? clock,
             events: events,
             localReadFailureHints: localReadFailureHints,
+            estimatedBytes: estimatedBytes,
             now: { [clock] in clock!.now },
             remoteCopyWaitJitter: remoteCopyWaitJitter
         )
@@ -9963,6 +9967,45 @@ extension BackupSyncRunnerTests {
 
         _ = await runner.runUntilDrained(mode: .eligibleOnly)
         XCTAssertEqual(try hintedNames(in: hints), [], "the next pass removes the hints of backed-up photos")
+    }
+
+    /// More large videos than one pass sets aside for other reasons come before the photo in claim order. A window
+    /// uploads the photo and leaves the videos as they were; the app on the screen or a continued task uploads them.
+    func testABackgroundPassLeavesFilesThatAWindowCannotFinishAndStillBacksUpThePhotos() async throws {
+        let known = (0..<65).map { seedEntry("known-\($0).mov", ageSeconds: 100) }
+        var underestimated = seedEntry("underestimated.mov", ageSeconds: 90)
+        underestimated.byteCount = 1_000
+        XCTAssertTrue(queueStore.upsert(underestimated))
+        let photo = seedEntry("photo.heic", ageSeconds: 10)
+        let runtime = BackupNetworkBox(Self.inBackground())
+        let runner = makeRunner(
+            throttleInputs: { runtime.current },
+            backgroundUploadLimit: 100,
+            estimatedBytes: { $0.identifier.contains("known") ? 1_000 : 4 })
+
+        for _ in 0..<2 {
+            let progress = await runner.runUntilDrained(mode: .eligibleOnly)
+            XCTAssertEqual(uploadOrder(), ["photo.heic"])
+            XCTAssertEqual(progress.waiting, 66)
+            XCTAssertEqual(progress.failed, 0)
+            XCTAssertFalse(progress.leavesNoUploadWork)
+        }
+        XCTAssertEqual(state(of: photo), .completed)
+        XCTAssertEqual(resolver.resolveCount(for: known[0].source.identifier), 0, "a known size needs no read")
+        XCTAssertEqual(resolver.resolveCount(for: underestimated.source.identifier), 1, "read only once")
+        let waiting = try XCTUnwrap(queueStore.entry(for: underestimated.source, revision: underestimated.revision))
+        XCTAssertEqual(waiting.attempts, 0)
+        XCTAssertNil(waiting.lastError)
+
+        runtime.set(.unconstrained)
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+        assertEveryPhotoBackedUpOnce(known + [underestimated, photo])
+
+        runtime.set(Self.inBackground())
+        await runner.setCarriedByContinuedTask(true)
+        let carried = seedEntry("known-carried.mov")
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+        XCTAssertEqual(state(of: carried), .completed)
     }
 
     /// A hint from an earlier background pass does not move its photo in the foreground, and no new hint is written.

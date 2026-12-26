@@ -58,6 +58,7 @@ public final class PhotoLibraryContinuedBackupSession: ContinuedTaskSession {
         let reporter = Task { [weak self] in await self?.reportProgress() }
         let worker = Task { [weak self] in
             await self?.carryPasses()
+            await controller.setCarriedByContinuedTask(false)
             self?.endWait()
         }
         await withCheckedContinuation { continuation in

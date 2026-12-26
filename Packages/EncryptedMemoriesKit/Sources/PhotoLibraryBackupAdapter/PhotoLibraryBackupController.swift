@@ -32,11 +32,30 @@ private struct StartedBackupRun: Sendable {
     let task: Task<Void, Never>
 }
 
-/// The refresh scan's attempt and its cancellation-safe observer.
+/// How the scan of a refresh window ended.
+public enum BackgroundRefreshScanEnd: Equatable, Sendable {
+    /// The scan ran to its end.
+    case scanned
+    /// Another pass runs, waits to start, or holds the lock; it scans too.
+    case notNeeded
+    /// The pass of a long background window took the lock over; it scans and uploads.
+    case yielded
+    /// No scan could start: the local state, the lock, the photo access, a shutdown, or a stop still in progress.
+    case couldNotStart
+    /// The scan was stopped, for example at the end of the window; the next pass continues from what it saved.
+    case stopped
+    /// The scan failed.
+    case failed
+}
+
+/// How a refresh scan ended, kept by the scan's task for its window.
 @MainActor
 private final class RefreshScanResult {
-    let completion = WorkCompletion()
-    var end = BackgroundWorkUnit.End.interrupted
+    var end = BackgroundRefreshScanEnd.stopped
+    /// A long background window took the lock over.
+    var yielded = false
+    /// The scan could not start because another run holds the lock.
+    var lockWasBusy = false
 }
 
 /// Coordinates shared Photo Library backup behavior across Apple platforms.
@@ -110,7 +129,7 @@ public final class PhotoLibraryBackupController {
     /// crashed/expired owner is recoverable while a healthy owner (heartbeat every 30s) never is.
     private static let lockLease: TimeInterval = BackupExecutionLockManifestStore.defaultLeaseInterval
     private static let liveChangeDebounceNanoseconds: UInt64 = 750_000_000
-    @ObservationIgnored var instantWorkRetirementTimeout: Duration = .milliseconds(250)
+    static let instantWorkRetirementTimeout: Duration = .milliseconds(250)
 
     public private(set) var accessState: PhotoBackupAccessState
     public private(set) var isEnabled: Bool
@@ -277,6 +296,8 @@ public final class PhotoLibraryBackupController {
     /// The admission of each waiting window. It runs while the window's run starts, before the run is reported active,
     /// because a waiting window resumes only later and another callback of the app can run before that.
     private var deferredStartAdmissions: [UUID: @MainActor (String) -> Void] = [:]
+    /// Background windows that hold a run they took over. Each wait ends with that run or with its window.
+    private var adoptedRunWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     /// The last `startSync` call deferred its pass to the first network path.
     private var lastStartWasDeferred = false
     let backgroundLog: BackgroundWorkLog
@@ -297,7 +318,6 @@ public final class PhotoLibraryBackupController {
     ]
     /// The result of the active run when it only scans, for a refresh window.
     private var activeRefreshScan: RefreshScanResult?
-    private var reconcileWake: BackupWorkWake?
     private let firstNetworkPathWait: Duration
     private let heartbeatInterval: TimeInterval
     private var firstNetworkPathWaitTask: Task<Void, Never>?
@@ -450,14 +470,13 @@ public final class PhotoLibraryBackupController {
                     _ = try Self.reserveCatalogReplay(catalogStore: catalogStore, queueStore: queueStore)
                 }
             )
-            let resolver = PhotoLibraryResourceResolver(
-                tempStore: tempStore,
-                cloudIdentifierProvider: { catalogStore.cachedCloudIdentifier(for: $0) }
-            )
             let runner = BackupSyncRunner(
                 queue: queueStore,
                 preflight: preflight,
-                resolver: resolver,
+                resolver: PhotoLibraryResourceResolver(
+                    tempStore: tempStore,
+                    cloudIdentifierProvider: { catalogStore.cachedCloudIdentifier(for: $0) }
+                ),
                 identityResolver: identityResolver,
                 uploader: uploader,
                 tagAdder: tagAdder,
@@ -465,7 +484,6 @@ public final class PhotoLibraryBackupController {
                 configuration: Self.runnerConfiguration(retry: retryPolicy),
                 throttleInputs: runtimeSignals.current,
                 runtimeChanges: runtimeSignals.updates,
-                isStandaloneVideo: resolver.isStandaloneVideo,
                 markSourceUnavailable: { source in
                     guard PhotoLibraryResourceResolver.photosNoLongerLists(source.identifier) else { return false }
                     return catalogStore.recordUnavailableSource(source, at: Date())
@@ -474,7 +492,11 @@ public final class PhotoLibraryBackupController {
                 // A missing or failed hint file keeps the normal order; it never stops the backup.
                 localReadFailureHints: BackupLocalReadFailureHintStore(
                     url: directory.appendingPathComponent(BackupLocalReadFailureHintStore.databaseFileName),
-                    policy: configuration.databasePolicy)
+                    policy: configuration.databasePolicy),
+                estimatedBytes: { source in
+                    PhotoLibraryContinuedBackupVolume.bytes(
+                        of: catalogStore.presence(for: [source.identifier]).present[source.identifier])
+                }
             )
             self.runner = runner
             catalogSync = PhotoLibraryCatalogSync(
@@ -918,7 +940,6 @@ public final class PhotoLibraryBackupController {
     /// the app without a change notification; the pass reads the persistent change history since its last run.
     /// The person may have changed the Photos access in the system settings meanwhile; returned access starts the pass.
     public func applicationDidBecomeActive() {
-        if let reconcileWake { Task { await reconcileWake.signal() } }
         onLibraryChange?()
         refreshAccessState()
         guard isEnabled, !isUserPaused, !isSyncing else { return }
@@ -1280,8 +1301,8 @@ public final class PhotoLibraryBackupController {
             // A stop already ends the active pass, for example at the end of its short grace before iOS suspended the
             // app. The window does not take that pass over: it waits for its end, or for its own expiry, and then
             // runs its own pass.
-            try? await stopping.valueUntilCancelled()
-            guard !Task.isCancelled else { return .interrupted }
+            await waitForAdoptedRun(StartedBackupRun(runID: stoppingRunID, task: stopping))
+            guard !Task.isCancelled else { return }
         }
         var started = runID == nil ? startSync(owner: owner, onAdmitted: onRunAdmitted) : nil
         if runID == nil, started == nil, lastStartWasDeferred {
@@ -1297,19 +1318,17 @@ public final class PhotoLibraryBackupController {
             // The pass runs on the window's time until it ends or the window ends.
             backgroundLog.notice(.photoBackup, "window.tookOver", [(.init("owner"), Self.logValue(owner))])
             onRunStarted?(run.runID)
-            await runner?.backgroundOpportunityChanged()
-            await reconcileWake?.signal()
-            try? await run.task.valueUntilCancelled()
+            await waitForAdoptedRun(run)
             // The person's retry waited for Wi-Fi while the taken-over pass ran, and that pass does not carry it. The
             // window still has time, so it runs the retry as its own pass instead of leaving it to a later window.
             guard !Task.isCancelled, manualWiFiRetryPending, runtimeSignals.current().canEndWiFiWait,
                 let retry = startSync(owner: owner, onAdmitted: onRunAdmitted)
-            else { return Task.isCancelled ? .interrupted : .ran }
+            else { return }
             backgroundLog.notice(
                 .photoBackup, "window.carriesRetryAfterTakeover", [(.init("owner"), Self.logValue(owner))])
             onRunStarted?(retry.runID)
-            try? await retry.task.valueUntilCancelled()
-            return Task.isCancelled ? .interrupted : .ran
+            await retry.task.value
+            return
         }
         guard let run = started else {
             backgroundLog.notice(
@@ -1319,38 +1338,18 @@ public final class PhotoLibraryBackupController {
                     (.init("enabled"), .flag(isEnabled)), (.init("userPaused"), .flag(isUserPaused)),
                     (.init("accessAllowed"), .flag(accessState.allowsBackup)),
                 ])
-            return Task.isCancelled ? .interrupted : .notNeeded
+            return
         }
         onRunStarted?(run.runID)
-        try? await run.task.valueUntilCancelled()
-        return Task.isCancelled ? .interrupted : .ran
-    }
-
-    private func isInShortGrace(runID: String) -> Bool {
-        #if os(iOS)
-            activeRunID == runID && runtimeSignals.current().isAppInBackground
-                && !BackgroundBackupRunProtection.shared.isProtected(owner: self, runID: runID)
-        #else
-            false
-        #endif
+        await run.task.value
     }
 
     /// What a window can do for the backup now. Only a long window needs a network that permits uploads. Before the
     /// first network path arrived, the pass itself waits for that path, bounded.
     func windowState(isShort: Bool) -> BackgroundWorkUnit.State {
-        guard isEnabled else { return .idle }
-        guard !isUserPaused, accessState.allowsBackup else { return .blocked }
-        if isShort, isSyncing { return .idle }
-        let runtime = LibraryRuntimeState.shared.snapshot()
-        if !isShort, runtime.executionOpportunity >= .backgroundPermitted,
-            !LibraryResourcePolicy().budget(
-                for: .init(workload: .backupMaterialization, intent: .automatic, memoryClass: .large), snapshot: runtime
-            ).isAdmitted
-        {
-            return .blocked
-        }
+        guard isEnabled, !isUserPaused, accessState.allowsBackup else { return .idle }
         if isShort || waitsForFirstNetworkPath || bulkReadPolicyAllowsWork { return .ready }
-        return .blocked
+        return status.hasOutstandingWork ? .blocked : .idle
     }
 
     /// The scan of a refresh window: it puts new and changed photos into the queue and uploads nothing. It does not wait
@@ -1358,7 +1357,7 @@ public final class PhotoLibraryBackupController {
     /// scan leaves it waiting. A running pass, a waiting long window, or the person's own retry keeps its priority.
     public func backgroundRefreshScan(
         onRunStarted: (@MainActor (String) -> Void)? = nil
-    ) async -> BackgroundWorkUnit.End {
+    ) async -> BackgroundRefreshScanEnd {
         // A refresh scan needs no network. It may scan next to the automatic deferral without taking it over. A long
         // window and the person's own retry can upload in the background, so the scan keeps the lock free for them.
         guard !isSyncing, deferredStartOwner == nil || deferredStartOwner == .foreground,
@@ -1366,7 +1365,7 @@ public final class PhotoLibraryBackupController {
         else { return .notNeeded }
         let result = RefreshScanResult()
         guard let run = startSync(owner: .iOSRefreshTask, refreshScan: result) else {
-            return .notNeeded
+            return result.lockWasBusy ? .notNeeded : .couldNotStart
         }
         onRunStarted?(run.runID)
         await run.task.value
@@ -1476,6 +1475,7 @@ public final class PhotoLibraryBackupController {
         case .busy:
             // Another live run owns the queue (e.g. a foreground pass while a BG window fires).
             // Stand down: its own drain covers the work; a second drainer is never allowed.
+            refreshScan?.lockWasBusy = true
             return nil
         case .unavailable:
             lastMessage = L10n.string("backup.error_execution_lock_unavailable")
@@ -1535,22 +1535,25 @@ public final class PhotoLibraryBackupController {
             let task = Task {
                 [
                     weak self, monitor, engine, queueStore, catalogStore, catalogRetryRows, statusSetupTask,
-                    scanBody, displayCycleID, refreshScan
+                    scanBody, displayCycleID
                 ] in
                 await self?.joinDeletionReplay()
                 await statusSetupTask?.value
                 self?.refreshFromQueue()
                 self?.beginScanPhase()
+                var end = BackgroundRefreshScanEnd.stopped
                 do {
                     try await Self.scanLibrary(
                         by: self, scanBody: scanBody, monitor: monitor, engine: engine,
                         queueStore: queueStore, catalogStore: catalogStore, retryRows: catalogRetryRows)
-                    refreshScan.end = .ran
+                    end = .scanned
                 } catch is CancellationError {
                 } catch {
+                    end = .failed
                     self?.reportScanFailure(error)
                 }
-                self?.finishScanPhase(scanFinished: refreshScan.end == .ran, displayCycleID: displayCycleID)
+                self?.finishScanPhase(scanFinished: end == .scanned, displayCycleID: displayCycleID)
+                refreshScan.end = end == .stopped && refreshScan.yielded ? .yielded : end
                 await self?.finishSync(runID: runID)
             }
             syncTask = task
@@ -1582,9 +1585,8 @@ public final class PhotoLibraryBackupController {
             // items, and it is the only runner caller. A slow scan cannot block uploads.
             self?.beginScanPhase()
             let scanDone = BackupScanSignal()
-            self?.reconcileWake = scanDone.wake
-            let workIntent = Self.workIntent(for: owner)
             var scanFinished = false
+            let workIntent = Self.workIntent(for: owner)
             #if DEBUG
                 self?.reconcileStartsForTesting += 1
             #endif
@@ -1592,8 +1594,7 @@ public final class PhotoLibraryBackupController {
                 runner: runner,
                 scanDone: scanDone,
                 workIntent: workIntent,
-                queue: queueStore,
-                isInShortGrace: { [weak self] in await self?.isInShortGrace(runID: runID) == true }
+                queue: queueStore
             )
             do {
                 try await Self.scanLibrary(
@@ -1640,7 +1641,6 @@ public final class PhotoLibraryBackupController {
         queueStore: UploadBackupSyncQueueManifestStore, catalogStore: PhotoLibraryCatalogManifestStore,
         retryRows: PhotoLibraryCatalogRetryRows
     ) async throws {
-        try Task.checkCancellation()
         if let scanBody {
             try await scanBody()
             return
@@ -1737,7 +1737,6 @@ public final class PhotoLibraryBackupController {
         _ sync: PhotoLibraryCatalogSync, engine: UploadBackupSyncEngine
     ) async throws {
         do {
-            try Task.checkCancellation()
             try await sync.reconcileMissingSources(engine: engine)
         } catch is CancellationError {
             throw CancellationError()
@@ -1749,7 +1748,9 @@ public final class PhotoLibraryBackupController {
     /// The settings of the photo library backup's runner: unlike an album backup, it leaves out a Live Photo video
     /// and an edit recipe that Photos reports missing, each as the runner allows.
     nonisolated static func runnerConfiguration(retry: BackupRetryPolicy) -> BackupSyncRunner.Configuration {
-        .init(retry: retry, leavesOutMissingLivePhotoVideos: true, leavesOutMissingEditRecipes: true)
+        .init(
+            retry: retry, leavesOutMissingLivePhotoVideos: true, leavesOutMissingEditRecipes: true,
+            backgroundUploadLimit: PhotoLibraryContinuedBackupPrompt.backgroundUploadLimit)
     }
 
     /// The one-time passes that each scan pass runs before the catalog scan. A failed write fails the scan.
@@ -1788,21 +1789,14 @@ public final class PhotoLibraryBackupController {
         scanDone: BackupScanSignal,
         workIntent: LibraryWorkIntent,
         queue: UploadBackupSyncQueueManifestStore,
-        isInShortGrace: @escaping @Sendable () async -> Bool = { false },
         coalescing: TimeInterval = 1,
         clock: any BackupSchedulerClock = BackupContinuousClock(),
         now: @escaping @Sendable () -> Date = { Date() }
     ) async -> BackupSyncProgress {
-        await runner.resetGraceVideoDeferrals()
-        return await reconcileWhileScanning(
-            drain: {
-                await runner.runUntilDrained(
-                    mode: .eligibleOnly, workIntent: workIntent, isInShortGrace: isInShortGrace)
-            },
+        await reconcileWhileScanning(
+            drain: { await runner.runUntilDrained(mode: .eligibleOnly, workIntent: workIntent) },
             isQueueOperational: { await runner.isQueueOperational() },
-            scanDone: scanDone, queue: queue,
-            deferringGraceVideos: { await runner.videosDeferredInCurrentGrace() },
-            coalescing: coalescing, clock: clock, now: now)
+            scanDone: scanDone, queue: queue, coalescing: coalescing, clock: clock, now: now)
     }
 
     /// The same loop over any drain, so a test can count the drains of a row that stays due.
@@ -1811,7 +1805,6 @@ public final class PhotoLibraryBackupController {
         isQueueOperational: @escaping @Sendable () async -> Bool,
         scanDone: BackupScanSignal,
         queue: UploadBackupSyncQueueManifestStore,
-        deferringGraceVideos: @escaping @Sendable () async -> UUID? = { nil },
         coalescing: TimeInterval,
         clock: any BackupSchedulerClock,
         now: @escaping @Sendable () -> Date
@@ -1835,8 +1828,7 @@ public final class PhotoLibraryBackupController {
             }
             // A row that is already due (its date passed after the drain's last claim) wakes the next drain at once;
             // the pause below keeps that to one drain per `coalescing` seconds. Cancellation wakes the wait.
-            let delay = nextDueDelay(in: queue, now: now(), deferringGraceVideos: await deferringGraceVideos())
-            await scanDone.wake.wait(atMost: delay, clock: clock)
+            await scanDone.wake.wait(atMost: nextDueDelay(in: queue, now: now()), clock: clock)
             // Writes of the same scan chunk drain together. A scan that ended before the pause drains at once; one that
             // ends during it, and a stored date, drain at most `coalescing` seconds later.
             if await !scanDone.isDone() { try? await clock.sleep(for: coalescing) }
@@ -1868,15 +1860,12 @@ public final class PhotoLibraryBackupController {
 
     /// Seconds until the earliest persisted retry date or draft re-check, 0 when one is already due, or nil when
     /// nothing waits for a date. A due date counts: as the minimum it would otherwise hide every later date.
-    nonisolated static func nextDueDelay(
-        in queue: UploadBackupSyncQueueManifestStore, now: Date, deferringGraceVideos pass: UUID? = nil
-    ) -> TimeInterval? {
+    nonisolated static func nextDueDelay(in queue: UploadBackupSyncQueueManifestStore, now: Date) -> TimeInterval? {
         // A blocked draft stores its re-check date as `updatedAt`, as the runner's own wait reads it.
         let dates: [Date?]
         do {
             dates = [
-                try queue.decisionNextRunnableDate(
-                    excludingSourcesOf: [], admittingFiles: nil, deferringGraceVideos: pass),
+                try queue.decisionNextRunnableDate(excludingSourcesOf: []),
                 try queue.decisionEarliestEntry(in: .blockedByDraft)?.updatedAt,
             ]
         } catch {
@@ -1969,13 +1958,13 @@ public final class PhotoLibraryBackupController {
         stopCurrentSync()
     }
 
-    /// The foreground takes over the processing window's upload pass, including during scene activation.
-    /// A refresh scan still belongs to its short window.
+    /// Stops the run of an expired OS background window of `owner`. While a scene is in the foreground, the person
+    /// watches the backup: a window keeps a run that it took over from an automatic pass, and a continued processing
+    /// task keeps every run it carries, because the person accepted it for that backup (#1108).
     public func stopBackgroundWindowRun(runID: String, for owner: BackupExecutionOwner = .iOSBackgroundTask) {
         guard activeRunID == runID else { return }
-        if !runtimeSignals.current().isAppInBackground {
-            if activeRunOwner == .iOSBackgroundTask { activeRunOwner = .foreground }
-            if owner == .iOSContinuedTask || activeRunOwner == .foreground { return }
+        if !runtimeSignals.current().isAppInBackground, owner == .iOSContinuedTask || activeRunOwner == .foreground {
+            return
         }
         stopCurrentSync()
     }
@@ -2333,7 +2322,6 @@ public final class PhotoLibraryBackupController {
         }
 
         internal var isRetiringInstantWorkForTesting: Bool { isRetiringInstantWork }
-        var refreshScanCompletionForTesting: WorkCompletion? { activeRefreshScan?.completion }
 
         /// Sets the flag that a shutdown sets first, without closing a store: the stores close only after several awaits.
         internal func markShuttingDownForTesting() { isShuttingDown = true }
@@ -2607,6 +2595,31 @@ public final class PhotoLibraryBackupController {
         guard activeRunOwner == .foreground, let activeRunID, let syncTask, runtimeSignals.current().isAppInBackground
         else { return nil }
         return StartedBackupRun(runID: activeRunID, task: syncTask)
+    }
+
+    /// Waits for a run that a background window took over. The cancellation of the window ends the wait at once; the
+    /// run then belongs to the app again, and the window's expiration decides whether it stops.
+    private func waitForAdoptedRun(_ run: StartedBackupRun) async {
+        let id = UUID()
+        Task { @MainActor [weak self] in
+            await run.task.value
+            self?.endAdoptedRunWait(id)
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume()
+                    return
+                }
+                adoptedRunWaiters[id] = continuation
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.endAdoptedRunWait(id) }
+        }
+    }
+
+    private func endAdoptedRunWait(_ id: UUID) {
+        adoptedRunWaiters.removeValue(forKey: id)?.resume()
     }
 
     private func cancelDeferredStartWait(_ id: UUID) {
@@ -3090,13 +3103,10 @@ public final class PhotoLibraryBackupController {
         heartbeatTask?.cancel()
         heartbeatTask = nil
         lockStore?.release(runID: runID)
-        // A cancelled catalog writer can outlive the scan task and keep its lock until this run settles.
-        let refreshScan = activeRefreshScan
-        defer { refreshScan?.completion.finish() }
+        let scannedOnly = activeRefreshScan != nil
         activeRunID = nil
         activeRunOwner = nil
         activeRefreshScan = nil
-        reconcileWake = nil
         isSyncing = false
         settlingRunIDs.insert(runID)
         var settledStatus: BackupStatus?
@@ -3156,7 +3166,7 @@ public final class PhotoLibraryBackupController {
         }
         // A refresh scan uploads nothing, so it never counts as a pass without progress. In the background it plans and
         // starts no pass. A scene that came to the foreground during the scan found the pass busy: its pass starts now.
-        if refreshScan != nil {
+        if scannedOnly {
             let inForeground = !runtimeSignals.current().isAppInBackground
             logNext(inForeground ? .foregroundPassAfterScan : .none)
             if inForeground { syncNow() }
