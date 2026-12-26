@@ -17,8 +17,10 @@ struct DeviceRootSDKListedDevice: Sendable {
 
 enum DeviceRootSDKMarkerStatus: Equatable, Sendable {
     case missing
-    case verified(name: String)
+    case verified(incarnation: String)
     case unverified
+    /// The app root has a sign that this build does not know.
+    case newer
 }
 
 protocol DeviceRootSDKTransport: Sendable {
@@ -26,13 +28,12 @@ protocol DeviceRootSDKTransport: Sendable {
     func myFilesFolders() async throws -> [DeviceRootSDKListedDevice]
     func createDevice(name: String) async throws -> DeviceRootSDKListedDevice
     func createMyFilesFolder(name: String) async throws -> DeviceRootSDKListedDevice
-    func marker(for device: DeviceRootSDKListedDevice) async throws -> DeviceRootSDKMarkerStatus
+    func marker(for device: DeviceRootSDKListedDevice, isCandidate: Bool) async throws -> DeviceRootSDKMarkerStatus
     func createMarker(for device: DeviceRootSDKListedDevice, name: String) async throws
 }
 
 /// Accepts only an owner-signed marker in the exact SDK container being inventoried.
 struct SDKDeviceRootEnrollmentBackend: DeviceRootEnrollmentBackend {
-    private static let deviceName = "Encrypted Memories"
     private let transport: any DeviceRootSDKTransport
 
     init(transport: any DeviceRootSDKTransport) {
@@ -82,27 +83,24 @@ struct SDKDeviceRootEnrollmentBackend: DeviceRootEnrollmentBackend {
         var verified: [DeviceRootIdentity] = []
         var unclaimed: [DeviceRootUnclaimedDevice] = []
         var hasUnverified = false
+        var hasNewerSign = false
 
         for device in computers + fallbackFolders {
             guard let name = device.name, !device.deviceUID.isEmpty, !device.rootFolderUID.isEmpty else {
                 hasUnverified = true
                 continue
             }
-            switch try await transport.marker(for: device) {
+            let candidate = DeviceRootUnclaimedDevice(
+                deviceUID: device.deviceUID, rootFolderUID: device.rootFolderUID, location: device.location)
+            let isCandidate = name == DeviceRootMarker.rootName || knownUnclaimed == candidate
+            switch try await transport.marker(for: device, isCandidate: isCandidate) {
             case .missing:
-                let candidate = DeviceRootUnclaimedDevice(
-                    deviceUID: device.deviceUID, rootFolderUID: device.rootFolderUID,
-                    location: device.location)
-                if name == Self.deviceName || knownUnclaimed == candidate {
-                    unclaimed.append(candidate)
-                }
+                if isCandidate { unclaimed.append(candidate) }
             case .unverified:
                 hasUnverified = true
-            case .verified(let markerName):
-                guard let incarnation = DeviceRootMarker.incarnation(from: markerName, for: device) else {
-                    hasUnverified = true
-                    continue
-                }
+            case .newer:
+                hasNewerSign = true
+            case .verified(let incarnation):
                 verified.append(
                     .init(
                         deviceUID: device.deviceUID, rootFolderUID: device.rootFolderUID,
@@ -111,18 +109,18 @@ struct SDKDeviceRootEnrollmentBackend: DeviceRootEnrollmentBackend {
         }
         return DeviceRootCandidateInventory(
             verifiedCandidates: verified, unclaimedCandidates: unclaimed,
-            isComplete: true, hasUnverifiedCandidate: hasUnverified)
+            isComplete: true, hasUnverifiedCandidate: hasUnverified, hasNewerSign: hasNewerSign)
     }
 
     func createDevice() async throws -> DeviceRootUnclaimedDevice {
-        let created = try await transport.createDevice(name: Self.deviceName)
+        let created = try await transport.createDevice(name: DeviceRootMarker.rootName)
         guard !created.deviceUID.isEmpty, !created.rootFolderUID.isEmpty
         else { throw DeviceRootOperationError.verificationFailed }
         return .init(deviceUID: created.deviceUID, rootFolderUID: created.rootFolderUID)
     }
 
     func createFallbackFolder() async throws -> DeviceRootUnclaimedDevice {
-        let created = try await transport.createMyFilesFolder(name: Self.deviceName)
+        let created = try await transport.createMyFilesFolder(name: DeviceRootMarker.rootName)
         guard !created.deviceUID.isEmpty, !created.rootFolderUID.isEmpty, created.location == .myFiles
         else { throw DeviceRootOperationError.verificationFailed }
         return .init(deviceUID: created.deviceUID, rootFolderUID: created.rootFolderUID, location: .myFiles)
@@ -133,15 +131,14 @@ struct SDKDeviceRootEnrollmentBackend: DeviceRootEnrollmentBackend {
     ) async throws -> DeviceRootIdentity {
         let listed = DeviceRootSDKListedDevice(
             deviceUID: device.deviceUID, rootFolderUID: device.rootFolderUID,
-            name: Self.deviceName, location: device.location)
+            name: DeviceRootMarker.rootName, location: device.location)
         guard let markerName = DeviceRootMarker.name(for: listed, incarnation: incarnation)
         else { throw DeviceRootOperationError.verificationFailed }
         let expected = DeviceRootIdentity(
             deviceUID: device.deviceUID, rootFolderUID: device.rootFolderUID,
             incarnation: incarnation, location: device.location)
         let before = try await inventoryIncludingKnown(device)
-        guard before.isComplete, !before.hasUnverifiedCandidate
-        else { throw DeviceRootOperationError.ambiguousRoot }
+        guard before.refusal == nil else { throw DeviceRootOperationError.ambiguousRoot }
         if before.verifiedCandidates == [expected], before.unclaimedCandidates.isEmpty {
             return expected
         }
@@ -149,8 +146,8 @@ struct SDKDeviceRootEnrollmentBackend: DeviceRootEnrollmentBackend {
         else { throw DeviceRootOperationError.ambiguousRoot }
         try Task.checkCancellation()
         try await transport.createMarker(for: listed, name: markerName)
-        let after = try await (device.location == .myFiles ? inventoryForExplicitFallback() : inventory())
-        guard after.isComplete, !after.hasUnverifiedCandidate,
+        let after = try await inventoryIncludingKnown(device)
+        guard after.refusal == nil,
             after.verifiedCandidates == [expected], after.unclaimedCandidates.isEmpty
         else { throw DeviceRootOperationError.unknownOutcome }
         return expected

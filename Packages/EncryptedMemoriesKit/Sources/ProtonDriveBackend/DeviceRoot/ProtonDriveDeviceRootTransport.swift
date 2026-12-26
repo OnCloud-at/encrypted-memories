@@ -133,9 +133,11 @@ struct ProtonDriveDeviceRootTransport: DeviceRootSDKTransport {
         }
     }
 
-    func marker(for device: DeviceRootSDKListedDevice) async throws -> DeviceRootSDKMarkerStatus {
+    func marker(
+        for device: DeviceRootSDKListedDevice, isCandidate: Bool
+    ) async throws -> DeviceRootSDKMarkerStatus {
         try await DeviceRootMarkerVerifier.verify(
-            device: device, ownerAddresses: ownerAddresses,
+            device: device, isCandidate: isCandidate, ownerAddresses: ownerAddresses,
             node: { try await node($0) },
             folderChildren: { try await folderChildren($0) })
     }
@@ -170,7 +172,7 @@ struct ProtonDriveDeviceRootTransport: DeviceRootSDKTransport {
 /// Verifies the exact SDK node shape that the transport reads from the server.
 enum DeviceRootMarkerVerifier {
     static func verify(
-        device: DeviceRootSDKListedDevice, ownerAddresses: Set<String>,
+        device: DeviceRootSDKListedDevice, isCandidate: Bool, ownerAddresses: Set<String>,
         node: @Sendable (SDKNodeUid) async throws -> DriveNode?,
         folderChildren: @Sendable (SDKNodeUid) async throws -> [SDKNodeUid]
     ) async throws -> DeviceRootSDKMarkerStatus {
@@ -182,49 +184,43 @@ enum DeviceRootMarkerVerifier {
         else { return .unverified }
 
         var markerName: String?
+        var hasNewerSign = false
         for uid in try await folderChildren(folderUID) {
-            guard let child = try await node(uid) else { return .unverified }
-            let name: String
-            switch child {
-            case .folder(let marker):
-                guard let verifiedName = try? marker.name.get() else { return .unverified }
-                name = verifiedName
-                if name.hasPrefix(DeviceRootMarker.prefix) {
-                    guard markerName == nil,
-                        marker.parentUid?.sdkCompatibleIdentifier == device.rootFolderUID,
-                        marker.trashTime == nil, marker.errors.isEmpty,
-                        DeviceRootClaimAuthorPolicy.accepts(marker.nameAuthor, ownerAddresses: ownerAddresses),
-                        DeviceRootClaimAuthorPolicy.accepts(marker.keyAuthor, ownerAddresses: ownerAddresses)
-                    else { return .unverified }
-                    markerName = name
-                }
-            case .file(let file):
-                guard let verifiedName = try? file.name.get() else { return .unverified }
-                name = verifiedName
-                if name.hasPrefix(DeviceRootMarker.prefix) { return .unverified }
-            case .album(let album):
-                guard let verifiedName = try? album.name.get() else { return .unverified }
-                name = verifiedName
-                if name.hasPrefix(DeviceRootMarker.prefix) { return .unverified }
-            case .photo(let photo):
-                guard let verifiedName = try? photo.name.get() else { return .unverified }
-                name = verifiedName
-                if name.hasPrefix(DeviceRootMarker.prefix) { return .unverified }
+            guard let child = try await node(uid), let name = verifiedName(of: child) else { return .unverified }
+            // Outside a known target, a short personal name cannot contain a claim ID.
+            guard name.hasPrefix(DeviceRootMarker.prefix),
+                isCandidate || name.count >= DeviceRootMarker.prefix.count + DeviceRootMarker.incarnationLength
+            else {
+                hasNewerSign = hasNewerSign || name.hasPrefix(DeviceRootMarker.signPrefix)
+                continue
             }
-            if name.hasPrefix(DeviceRootMarker.prefix), markerName != name { return .unverified }
+            guard markerName == nil, case .folder(let marker) = child,
+                marker.parentUid?.sdkCompatibleIdentifier == device.rootFolderUID,
+                marker.trashTime == nil, marker.errors.isEmpty,
+                DeviceRootClaimAuthorPolicy.accepts(marker.nameAuthor, ownerAddresses: ownerAddresses),
+                DeviceRootClaimAuthorPolicy.accepts(marker.keyAuthor, ownerAddresses: ownerAddresses)
+            else { return .unverified }
+            markerName = name
         }
         switch DeviceRootClaimFolderPolicy.disposition(
             hasClaim: markerName != nil, nameAuthor: folder.nameAuthor,
             keyAuthor: folder.keyAuthor, ownerAddresses: ownerAddresses)
         {
-        case .missing: return .missing
+        case .missing: return isCandidate && hasNewerSign ? .newer : .missing
         case .unverified: return .unverified
         case .eligible: break
         }
-        guard let markerName else { return .unverified }
-        guard DeviceRootMarker.incarnation(from: markerName, for: device) != nil
-        else { return .unverified }
-        return .verified(name: markerName)
+        guard let incarnation = DeviceRootMarker.incarnation(from: markerName, for: device) else { return .unverified }
+        return hasNewerSign ? .newer : .verified(incarnation: incarnation)
+    }
+
+    private static func verifiedName(of node: DriveNode) -> String? {
+        switch node {
+        case .folder(let folder): try? folder.name.get()
+        case .file(let file): try? file.name.get()
+        case .album(let album): try? album.name.get()
+        case .photo(let photo): try? photo.name.get()
+        }
     }
 }
 
