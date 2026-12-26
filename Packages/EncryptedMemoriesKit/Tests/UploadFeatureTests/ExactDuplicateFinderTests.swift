@@ -2480,7 +2480,6 @@ final class ExactDuplicateFinderTests: XCTestCase {
         }
     }
 
-    @MainActor
     func testLateStoredOrientationReturnsTheTrashedSource() async throws {
         let base = try XCTUnwrap(server)
         let kept = base.seedLink(digest: digest("still"))

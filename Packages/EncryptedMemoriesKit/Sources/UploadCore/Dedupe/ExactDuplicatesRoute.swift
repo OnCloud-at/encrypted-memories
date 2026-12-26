@@ -21,7 +21,7 @@ public struct ExactDuplicatesRoute {
 
 extension ExactDuplicatesModel {
     /// Each content hash appears once, even when some copies also form an equal subset.
-    public struct Card: Identifiable, Equatable {
+    public struct Card: Identifiable, Equatable, Sendable {
         public internal(set) var index: Int
         public let exact: Group?
         public let review: ExactDuplicateReviewGroup?
