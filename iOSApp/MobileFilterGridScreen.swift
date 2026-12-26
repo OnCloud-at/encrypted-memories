@@ -466,10 +466,7 @@ struct MobileFilterGridScreen: View {
         viewerRouter.presentation = MobileViewerPresentation(
             index: index,
             items: items,
-            context: ViewerCollectionContext(filter: filter),
-            collection: { [snapshotReconciler] in
-                (snapshotReconciler.presentationItems, snapshotReconciler.snapshotRevision)
-            }
+            context: ViewerCollectionContext(filter: filter)
         )
     }
 

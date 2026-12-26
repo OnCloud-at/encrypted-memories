@@ -143,9 +143,8 @@ extension MLSmartSearchController: SimilarPhotoSearching {
 
     /// The photos of `library` that look like `uid`, most similar first. Empty while Smart Search is off or its index
     /// cannot answer.
-    public func similarPhotos(to uid: PhotoUID, in library: TimelineSnapshot) async -> [PhotoItem] {
-        let uids = try? await lifecycle.similarPhotoUIDs(to: uid, isEligible: { library.index(of: $0) != nil })
-        return (uids ?? []).compactMap(library.item(for:))
+    public func similarPhotoUIDs(to uid: PhotoUID, in library: TimelineSnapshot) async -> [PhotoUID] {
+        (try? await lifecycle.similarPhotoUIDs(to: uid, isEligible: { library.index(of: $0) != nil })) ?? []
     }
 }
 

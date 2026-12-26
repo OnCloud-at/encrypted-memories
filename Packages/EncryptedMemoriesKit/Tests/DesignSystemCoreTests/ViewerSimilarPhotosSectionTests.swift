@@ -11,7 +11,8 @@ import Testing
                 uid: PhotoUID(volumeID: "own", nodeID: $0), captureTime: Date(timeIntervalSince1970: 1),
                 mediaType: "image/jpeg")
         }
-        let answer = ViewerSimilarPhotosSection.Answer(uid: photos[2].uid, session: 1, matches: [photos[1], photos[0]])
+        let answer = ViewerSimilarPhotosSection.Answer(
+            uid: photos[2].uid, session: 1, matches: [photos[1].uid, photos[0].uid])
 
         let library = TimelineSnapshot(orderedItems: photos)
         #expect(answer.shown(for: photos[2].uid, session: 1, in: library) == [photos[1], photos[0]])

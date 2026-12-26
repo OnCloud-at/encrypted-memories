@@ -178,8 +178,8 @@ import TimelineCore
     struct SimilarPhotosFixture: SimilarPhotoSearching {
         let visualSession: UInt64? = 0
         let isVisualIndexComplete = true
-        func similarPhotos(to uid: PhotoUID, in library: TimelineSnapshot) async -> [PhotoItem] {
-            Array(library.items.lazy.filter { $0.uid != uid }.prefix(3))
+        func similarPhotoUIDs(to uid: PhotoUID, in library: TimelineSnapshot) async -> [PhotoUID] {
+            Array(library.items.lazy.map(\.uid).filter { $0 != uid }.prefix(3))
         }
     }
 #endif

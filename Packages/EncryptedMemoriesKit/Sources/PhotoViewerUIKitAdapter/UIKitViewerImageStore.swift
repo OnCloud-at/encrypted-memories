@@ -87,12 +87,7 @@
             let clamped = min(1, max(0, scale))
             let scaledLimit = Int(Double(cache.nominalCostLimitBytes) * clamped)
             if purge {
-                let keptKey = currentPageUID.map(\.cacheKey)
-                let keptCost = keptKey.flatMap { cache.image(forKey: $0)?.cost } ?? 0
-                // Floor the shrunken limit at the kept page's cost so the on-screen entry survives its own
-                // re-insert even at scale 0 - "keep only what is currently essential", which this page IS.
-                cache.setCostLimit(max(scaledLimit, keptCost))
-                cache.purge(keeping: keptKey, keptCost: keptCost)  // drop all non-visible pages
+                keepCurrentImage(limit: scaledLimit)
             } else {
                 cache.setCostLimit(scaledLimit)
             }
@@ -102,6 +97,14 @@
                 purge=\(purge) keptCurrent=\(self.currentPageUID != nil) \
                 limitMB=\(self.cache.currentCostLimitBytes / 1_048_576)
                 """)
+        }
+
+        /// A covered viewer only needs its current page. Preserve the memory budget unless it just changed.
+        public func keepCurrentImage(limit: Int? = nil) {
+            let key = currentPageUID.map(\.cacheKey)
+            let cost = key.flatMap { cache.image(forKey: $0)?.cost } ?? 0
+            if let limit { cache.setCostLimit(max(limit, cost)) }
+            cache.purge(keeping: key, keptCost: cost)
         }
 
         /// Drops the kept images of photos whose content can differ from their last showing, such as the tile of
@@ -114,18 +117,11 @@
             }
         }
 
-        /// A tile can return with new content while another collection is open.
-        public func forgetAll() {
-            cache.invalidateAll()
-            forgottenGenerations.removeAll()
-            epoch &+= 1
-        }
-
-        private var epoch: UInt64 = 0
+        /// Counts `forget` calls per photo, so a load can tell that its bytes may belong to an earlier content.
         private var forgottenGenerations: [PhotoUID: UInt64] = [:]
 
-        private func generation(of uid: PhotoUID) -> (UInt64, UInt64) {
-            (epoch, forgottenGenerations[uid] ?? 0)
+        private func generation(of uid: PhotoUID) -> UInt64 {
+            forgottenGenerations[uid] ?? 0
         }
 
         /// Loads a bounded display image from cache, preview bytes, or original bytes.
@@ -314,7 +310,7 @@
         /// bytes may belong to earlier content, so nothing is cached and the caller shows nothing.
         private func keep(
             _ image: UIImage, source: String, maxPixelSize: Int, key: NSString, uid: PhotoUID,
-            startGeneration: (UInt64, UInt64)
+            startGeneration: UInt64
         ) -> DisplayImage? {
             let px = Self.pixelSize(of: image)
             let cost = Int(px.width * px.height) * 4

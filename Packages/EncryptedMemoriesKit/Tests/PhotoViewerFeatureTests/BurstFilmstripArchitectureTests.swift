@@ -30,8 +30,6 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
             ),
             media: FailingMediaProvider(),
             burstProvider: StaticBurstProvider(items: burst),
-            library: { ([:], TimelineSnapshot(trustingOrderOf: [title, nextLibraryItem]), true, [0]) },
-            follows: true,
             isLibraryPage: { $0 == libraryPage }
         )
         model.start()
@@ -59,11 +57,6 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
         XCTAssertEqual(requests, [[burst[2]]], "A library page outside the filter stays independent")
         XCTAssertNil(model.mutations.burstMessage)
         requests.removeAll()
-
-        model.openSimilarPhoto(nextLibraryItem, in: [nextLibraryItem])
-        let returned = await model.goBack()
-        XCTAssertTrue(returned)
-        XCTAssertEqual(model.current, burst[2], "a frame outside the grid comes from its series")
 
         model.nextInContext()
         XCTAssertEqual(model.current.uid.nodeID, "d")

@@ -475,7 +475,7 @@ private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async 
 
     /// A second edit can reuse the UID of the first one's tile. A load that started before `forget` must neither
     /// return nor keep the first edit's picture.
-    @Test(arguments: [true, false]) func aLoadThatStartedBeforeForgetKeepsNoImage(all: Bool) async throws {
+    @Test func aLoadThatStartedBeforeForgetKeepsNoImage() async throws {
         let first = try #require(makeViewerImage(size: CGSize(width: 120, height: 80), color: .red).pngData())
         let second = try #require(makeViewerImage(size: CGSize(width: 120, height: 80), color: .blue).pngData())
         let provider = HeldPreviewProbe(previews: [first, second])
@@ -484,7 +484,7 @@ private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async 
 
         let early = Task { await store.displayImage(for: tile, maxPixelSize: 512) }
         try await waitUntil { await provider.requests == 1 }
-        if all { store.forgetAll() } else { store.forget([tile]) }
+        store.forget([tile])
         await provider.release()
         let earlyImage = await early.value
         #expect(earlyImage == nil, "a load from before forget must not show the earlier picture")

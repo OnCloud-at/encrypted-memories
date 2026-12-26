@@ -151,18 +151,11 @@ extension TimelineSnapshot: Equatable {
     }
 }
 
-public typealias ViewerCollection = @MainActor () -> (items: [PhotoItem], revision: UInt64)
-
-/// The current library grid. Only an authoritative inventory can prove removal.
-public typealias ViewerLibraryChange = (
-    replacements: [PhotoUID: PhotoUID], timeline: TimelineSnapshot, authoritative: Bool, revision: [UInt64]
-)
-
 /// Finds the photos of a library that look like a photo.
 @MainActor
 public protocol SimilarPhotoSearching {
     /// The session that answers now. Nil while none can; another number after a restart or a new model.
     var visualSession: UInt64? { get }
     var isVisualIndexComplete: Bool { get }
-    func similarPhotos(to uid: PhotoUID, in library: TimelineSnapshot) async -> [PhotoItem]
+    func similarPhotoUIDs(to uid: PhotoUID, in library: TimelineSnapshot) async -> [PhotoUID]
 }

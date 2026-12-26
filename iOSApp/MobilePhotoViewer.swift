@@ -24,18 +24,26 @@ import VisionKit
 struct MobilePhotoViewer: View {
     @AppStorage(AppSettingsKey.mapAndPlacesEnabled) private var mapAndPlacesEnabled =
         AppSettingsDefault.mapAndPlacesEnabled
-    @State private var viewer: ViewerPages
-    private var items: [PhotoItem] { viewer.pages.items }
-    private var index: Int { viewer.index }
+    private var items: [PhotoItem] { pages.items }
+    /// Changes whenever `items` changes, so the pager compares one number instead of the whole collection.
+    @State private var itemsRevision = 0
+    private let isSimilar: Bool
+    @State private var matches: MobileViewerPresentation?
+    @State private var showsMatches = false
     let context: ViewerCollectionContext
     let libraryModel: MobileLibraryModel
     let viewerRouter: MobileViewerRouter
+    /// True for a library viewer: it follows a photo that the backup replaced, such as an edit in Apple Photos.
+    let followsLibraryReplacements: Bool
+    /// A group of duplicates: the bottom bar keeps a copy and merges the group instead of the library actions.
     let duplicateGroup: ExactDuplicatesModel.ViewerGroup?
+    @State private var pages: TimelineSnapshot
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var index: Int
     /// The chrome state a tap chooses.
     @State private var chromeVisible = true
     @State private var chromeActivity = MobileViewerChromeActivity()
@@ -98,22 +106,23 @@ struct MobilePhotoViewer: View {
         libraryModel: MobileLibraryModel,
         viewerRouter: MobileViewerRouter,
         showsInfoInitially: Bool = false,
-        followsLibraryReplacements: Bool = false, collection: ViewerCollection? = nil,
+        followsLibraryReplacements: Bool = false, isSimilar: Bool = false,
         duplicateGroup: ExactDuplicatesModel.ViewerGroup? = nil
     ) {
         _showInfo = State(initialValue: showsInfoInitially)
         _infoReshow = State(
             initialValue: MobileViewerInfoReshow(
                 isPhone: UIDevice.current.userInterfaceIdiom == .phone, showInfo: showsInfoInitially))
+        self.isSimilar = isSimilar
         self.context = context
         self.libraryModel = libraryModel
         self.viewerRouter = viewerRouter
+        self.followsLibraryReplacements = followsLibraryReplacements
         self.duplicateGroup = duplicateGroup
-        _viewer = State(
-            initialValue: ViewerPages(
-                items: items, index: min(max(startIndex, 0), max(items.count - 1, 0)),
-                library: { [weak libraryModel] in libraryModel?.timeline?.viewerLibraryChange },
-                follows: followsLibraryReplacements, collection: collection))
+        let pages = TimelineSnapshot(trustingOrderOf: items)
+        _pages = State(initialValue: pages)
+        let start = min(max(startIndex, 0), max(items.count - 1, 0))
+        _index = State(initialValue: items.isEmpty ? 0 : pages.index(of: items[start].uid) ?? 0)
         _titleMetadataCoordinator = State(
             initialValue: ViewerTitleMetadataCoordinator(
                 metadataProvider: libraryModel.backend == nil ? nil : libraryModel.viewerMedia,
@@ -153,6 +162,21 @@ struct MobilePhotoViewer: View {
     }
 
     var body: some View {
+        ZStack {
+            // Keep the start selection, unmount its pager and cancel its media work while covered.
+            if showsMatches { Color.black.ignoresSafeArea() } else { viewer }
+        }
+        .onChange(of: libraryModel.pendingPresentation.revision) { _, _ in followLibraryReplacements() }
+        .fullScreenCover(isPresented: $showsMatches, onDismiss: { matches = nil }) {
+            if let matches {
+                MobilePhotoViewer(
+                    items: matches.items, startIndex: matches.index, context: context,
+                    libraryModel: libraryModel, viewerRouter: viewerRouter, isSimilar: true)
+            }
+        }
+    }
+
+    private var viewer: some View {
         // Native bars inside the cover: the system owns the bar axis, edge, overflow and Liquid Glass, so the
         // viewer receives the iPhone Duo vertical layout and the iPad top-bar placement without app geometry.
         NavigationStack {
@@ -166,7 +190,7 @@ struct MobilePhotoViewer: View {
                 // `.id` was a hard cut instead). UIPageViewController participates in the size transition and keeps
                 // the current page centred through the whole rotation - the Photos-app behavior.
                 MobileViewerPager(
-                    pages: viewer.pages, revision: viewer.revision,
+                    pages: pages, revision: itemsRevision,
                     bottomInset: isDivided ? 0 : chromeLayoutProfile.stackedLowerPartHeight,
                     index: index, select: selectPage
                 ) { photo, isCurrent in
@@ -195,7 +219,9 @@ struct MobilePhotoViewer: View {
                                 videoTransport = .current(videoTransport, after: transport, isShown: isShown)
                             }
                         },
-                        onCloseRequested: { dismiss() }
+                        onCloseRequested: {
+                            if isSimilar { viewerRouter.presentation = nil } else { dismiss() }
+                        }
                     )
                     .id(item.uid)
                 }
@@ -286,9 +312,6 @@ struct MobilePhotoViewer: View {
             titleMetadataCoordinator.cancelAll()
             metadataRequestGeneration &+= 1
         }
-        .onChange(of: libraryModel.timeline?.viewerLibraryRevision) {
-            if !viewer.follow(forget: imageStore.forget) { leave() }
-        }
         // A native inspector: a trailing column beside the media in regular iPad windows, the familiar sheet in
         // compact widths. The immersive viewer, its pager and its gestures stay mounted in both cases.
         .inspector(isPresented: $showInfo) {
@@ -316,6 +339,10 @@ struct MobilePhotoViewer: View {
                     }
                 }
                 .inspectorColumnWidth(min: 300, ideal: 360, max: 480)
+                .onDisappear {
+                    // A compact inspector is itself a sheet. Let it leave before presenting the viewer.
+                    if matches != nil { showsMatches = true }
+                }
             }
         }
         .fullScreenCover(item: $seriesModel) { model in
@@ -512,12 +539,13 @@ struct MobilePhotoViewer: View {
         .accessibilityIdentifier("duplicates.viewer.merge")
     }
 
-    /// Close is the primary navigation control: it stays at the top of a vertical bar and never overflows. It is Back
-    /// while the person looks at the similar photos of another photo.
+    /// Close is the primary navigation control: it stays at the top of a vertical bar and never overflows.
     private var viewerCloseItem: some ToolbarContent {
-        let title = viewer.showsSimilar ? L10n.string("toolbar.back") : String(localized: "viewer.close_a11y")
+        let title = isSimilar ? L10n.string("toolbar.back") : String(localized: "viewer.close_a11y")
         return ToolbarItem(placement: .cancellationAction) {
-            Button(action: leave) {
+            Button {
+                dismiss()
+            } label: {
                 Label(title, systemImage: "chevron.left")
             }
             .accessibilityLabel(title)
@@ -1086,31 +1114,48 @@ struct MobilePhotoViewer: View {
 
     @MainActor
     private func selectPage(_ uid: PhotoUID) {
-        guard let selected = viewer.pages.index(of: uid) else { return }
+        guard let selected = pages.index(of: uid) else { return }
         guard selected != index else { return }
-        viewer.select(selected, forget: imageStore.forget)
+        index = selected
     }
 
-    /// Shows `match` with all similar photos as pages, and keeps the way back to the shown photo. The Info covers the
-    /// photo in a compact width, so it closes there.
-    private func openSimilarPhoto(_ match: PhotoItem, in matches: [PhotoItem]) {
-        guard viewer.open(match, in: matches) else { return }
-        if horizontalSizeClass == .compact { showInfo = false }
-    }
-
-    private func leave() {
-        Task {
-            if await !viewer.back(restore: { _ in imageStore.forgetAll() }) { dismiss() }
+    private func openSimilarPhoto(_ photo: PhotoItem, in row: [PhotoItem]) {
+        guard let selected = row.firstIndex(where: { $0.uid == photo.uid }) else { return }
+        showInfo = false
+        if isSimilar {
+            pages = TimelineSnapshot(trustingOrderOf: row)
+            itemsRevision &+= 1
+            index = selected
+        } else {
+            imageStore.keepCurrentImage()
+            matches = MobileViewerPresentation(index: selected, items: row, context: context)
+            if horizontalSizeClass != .compact { showsMatches = true }
         }
     }
 
-    /// Hardware-keyboard parity with the macOS viewer: arrow keys page, Escape goes back or closes. The buttons render
+    /// Swaps photos that the backup replaced for their replacement; see `ViewerReplacementFollow`.
+    private func followLibraryReplacements() {
+        guard followsLibraryReplacements else { return }
+        let presentation = libraryModel.pendingPresentation
+        guard
+            let followed = ViewerReplacementFollow.follow(
+                pages, current: index, replacements: presentation.replacements,
+                timeline: presentation.snapshot)
+        else { return }
+        // A returning UID, such as the tile of a second edit, must not show the image of its last showing.
+        imageStore.forget(followed.arrived)
+        pages = followed.pages
+        itemsRevision &+= 1
+        index = followed.current
+    }
+
+    /// Hardware-keyboard parity with the macOS viewer: arrow keys page, Escape closes. The buttons render
     /// nothing; they only register shortcuts for the presented viewer.
     private var keyboardCommands: some View {
         Group {
             Button("") { stepPage(-1) }.keyboardShortcut(.leftArrow, modifiers: [])
             Button("") { stepPage(1) }.keyboardShortcut(.rightArrow, modifiers: [])
-            Button("", action: leave).keyboardShortcut(.cancelAction)
+            Button("") { dismiss() }.keyboardShortcut(.cancelAction)
             Button("") { videoTransport?.togglePlayback() }.keyboardShortcut(.space, modifiers: [])
         }
         .frame(width: 0, height: 0)
@@ -1119,7 +1164,9 @@ struct MobilePhotoViewer: View {
     }
 
     private func stepPage(_ delta: Int) {
-        viewer.select(index + delta, forget: imageStore.forget)
+        let next = index + delta
+        guard items.indices.contains(next) else { return }
+        index = next
     }
 
     private var burstBelongsToCurrentPage: Bool {
@@ -1183,7 +1230,7 @@ struct MobilePhotoViewer: View {
         burstSelection.reset()
         burstSelection.seedKnownGroup(
             for: item,
-            knownItems: item.burstMemberUIDs.compactMap(viewer.pages.item(for:))
+            knownItems: item.burstMemberUIDs.compactMap(pages.item(for:))
         )
         guard burstSelection.beginLoadingIfCandidate(item) else { return }
         guard let provider = libraryModel.backend else {

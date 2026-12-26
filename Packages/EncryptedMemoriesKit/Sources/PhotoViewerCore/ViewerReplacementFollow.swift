@@ -64,7 +64,7 @@ public enum ViewerReplacementFollow {
     }
 
     /// The last photo of the replacement chain that the timeline shows.
-    static func newestReplacement(
+    private static func newestReplacement(
         of earlier: PhotoUID, replacements: [PhotoUID: PhotoUID], timeline: TimelineSnapshot
     ) -> PhotoItem? {
         var uid = earlier

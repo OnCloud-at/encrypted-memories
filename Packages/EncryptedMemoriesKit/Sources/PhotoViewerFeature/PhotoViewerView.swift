@@ -191,8 +191,11 @@ public struct PhotoViewerView: View {
     /// The spoken name of a filmstrip of the photos of this viewer, for a small set of photos such as a group of
     /// duplicates. Nil shows no such filmstrip.
     private let itemFilmstripLabel: String?
-    /// Nil in a viewer that offers no similar photos.
-    private let similarPhotos: (library: TimelineSnapshot, search: any SimilarPhotoSearching)?
+    public typealias SimilarPhotos = (
+        library: TimelineSnapshot, search: any SimilarPhotoSearching, open: (PhotoItem, [PhotoItem]) -> Void
+    )
+
+    private let similarPhotos: SimilarPhotos?
 
     private let mediaTransition = ViewerMediaTransitionStyle.standard
 
@@ -204,7 +207,7 @@ public struct PhotoViewerView: View {
         onPinchDismissEnded: @escaping (Bool) -> Void = { _ in },
         isDismissing: Bool = false,
         itemFilmstripLabel: String? = nil,
-        similarPhotos: (library: TimelineSnapshot, search: any SimilarPhotoSearching)? = nil
+        similarPhotos: SimilarPhotos? = nil
     ) {
         _model = State(initialValue: model)
         self.onClose = onClose
@@ -244,7 +247,7 @@ public struct PhotoViewerView: View {
                     ViewerSimilarPhotosSection(
                         uid: uid, feed: model.thumbnailFeed.feedCore, library: similarPhotos.library,
                         search: similarPhotos.search,
-                        onOpen: { model.openSimilarPhoto($0, in: $1) })
+                        onOpen: similarPhotos.open)
                 }
             }
             .inspectorColumnWidth(min: 300, ideal: 340, max: 480)
@@ -261,7 +264,7 @@ public struct PhotoViewerView: View {
                     canGoNext: model.canNavigateNext,
                     goPrevious: { model.previousInContext() },
                     goNext: { model.nextInContext() },
-                    close: leave,
+                    close: onClose,
                     canShowOriginal: model.canShowOriginal,
                     isShowingOriginal: model.isShowingOriginal,
                     toggleOriginal: { model.toggleOriginal() },
@@ -287,11 +290,7 @@ public struct PhotoViewerView: View {
         }
         .onDisappear { model.stop() }  // closing cancels in-flight work + stops playback
         .onChange(of: scenePhase, initial: true) { _, phase in model.video.setSceneActive(phase == .active) }
-        .onExitCommand { leave() }  // Esc goes back to the photo left for a similar one, or closes the photo
-    }
-
-    private func leave() {
-        Task { if await !model.goBack() { onClose() } }
+        .onExitCommand { onClose() }  // Esc closes the photo
     }
 
     private var infoPresented: Binding<Bool> {

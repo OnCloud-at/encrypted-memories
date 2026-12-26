@@ -41,9 +41,19 @@ struct MainView: View {
 
     @State private var timelineModel: TimelineViewModel
     @State private var mapClusterModel: TimelineViewModel
-    @State private var viewerModel: PhotoViewerModel?
+    @State private var startViewer: PhotoViewerModel?
+    @State private var similarViewer: PhotoViewerModel?
+    private var viewerModel: PhotoViewerModel? {
+        get { similarViewer ?? startViewer }
+        nonmutating set {
+            similarViewer = nil
+            startViewer = newValue
+        }
+    }
     /// A revert to original failed after the viewer closed. This window shows the failure once.
     @State private var revertFailedAfterViewerClosed = false
+    /// Set when the viewer opens: only a viewer of the whole library without search or filter follows replacements.
+    @State private var viewerFollowsReplacements = false
     /// The viewer opened from somewhere other than a grid tile, for example an On This Day card: it opens and
     /// closes without a zoom from or into a grid cell.
     @State private var viewerHasNoGridSource = false
@@ -727,8 +737,8 @@ struct MainView: View {
                 dragOutProvider: backend,
                 onDragOutFailed: { dragOutFailureMessage = $0.localizedMessage },
                 onSelectionChange: { selectedUIDs = $0 }
-            ) { item, items, collection in
-                openPhoto(item, items, proxy: mapClusterGridProxy, collection: collection)
+            ) { item, items in
+                openPhoto(item, items, proxy: mapClusterGridProxy)
             }
             .ignoresSafeArea(.container, edges: .vertical)
             .environment(\.gridTopBarInset, topBarInset)
@@ -748,8 +758,9 @@ struct MainView: View {
                 // A group of duplicates shows its photos in the filmstrip of the viewer.
                 itemFilmstripLabel: viewerGroup(of: viewerModel)?.filmstripLabel,
                 similarPhotos: isGroup || ViewerCollectionContext(filter: selection) != .library
-                    ? nil : model.smartSearch.map { (timelineModel.wholeLibraryGridTimeline, $0) }
+                    ? nil : model.smartSearch.map { (timelineModel.wholeLibraryGridTimeline, $0, openSimilar) }
             )
+            .id(ObjectIdentifier(viewerModel))
             // Do not hide the view with opacity while dismissing. Keep it hit-testable so the gesture cannot
             // reach the grid behind it.
         }
@@ -803,10 +814,8 @@ struct MainView: View {
                     onDragOutFailed: { dragOutFailureMessage = $0.localizedMessage },
                     emptyLibraryBackupAction: emptyLibraryBackupAction,
                     onSelectionChange: { selectedUIDs = $0 },
-                    onOpen: { item, items, collection in
-                        openPhoto(
-                            item, items, followsReplacements: showsUnfilteredLibrary,
-                            collection: showsUnfilteredLibrary ? nil : collection)
+                    onOpen: { item, items in
+                        openPhoto(item, items, proxy: nil, followsReplacements: showsUnfilteredLibrary)
                     }
                 )
                 .environment(
@@ -1160,17 +1169,22 @@ struct MainView: View {
         mapClusterPresentation == nil ? gridProxy : mapClusterGridProxy
     }
 
+    private func openSimilar(_ photo: PhotoItem, _ matches: [PhotoItem]) {
+        similarViewer = makeViewer(photo, matches)
+    }
+
     private func openPhoto(
         _ item: PhotoItem, _ items: [PhotoItem], proxy: GridProxy<PhotoUID>? = nil, followsReplacements: Bool = false,
-        zoomsFromGrid: Bool = true, collection: ViewerCollection? = nil
+        zoomsFromGrid: Bool = true
     ) {
+        viewerFollowsReplacements = followsReplacements
         viewerHasNoGridSource = !zoomsFromGrid
         // Need the cell's on-screen frame and a thumbnail to fly; otherwise just open directly.
         let sourceProxy = proxy ?? activeGridProxy
         guard zoomsFromGrid, let cell = sourceProxy.windowFrameForItem?(item.uid),
             let img = feed.memoryImage(for: item.uid)
         else {
-            viewerModel = makeViewer(item, items, follows: followsReplacements, collection: collection)
+            viewerModel = makeViewer(item, items)
             return
         }
         zoom = ZoomTransition(item: item, image: img, cellFrame: cell, progress: 0, interactive: false)
@@ -1178,7 +1192,7 @@ struct MainView: View {
             withAnimation(.spring(response: zoomOpenSpring.response, dampingFraction: zoomOpenSpring.damping)) {
                 zoom?.progress = 1
             } completion: {
-                viewerModel = makeViewer(item, items, follows: followsReplacements, collection: collection)
+                viewerModel = makeViewer(item, items)
                 zoom = nil
             }
         }
@@ -1257,8 +1271,7 @@ struct MainView: View {
     }
 
     private func makeViewer(
-        _ item: PhotoItem, _ items: [PhotoItem], allowsVisibleDuplicateThumbnails: Bool = false,
-        follows: Bool = false, collection: ViewerCollection? = nil
+        _ item: PhotoItem, _ items: [PhotoItem], allowsVisibleDuplicateThumbnails: Bool = false
     ) -> PhotoViewerModel {
         let index = items.firstIndex(of: item) ?? 0
         let offline = OfflineLibraryManager.shared
@@ -1271,7 +1284,6 @@ struct MainView: View {
             placeNameResolver: NativePlaceNameResolver.shared,
             hasKnownLocation: offline.locationIndex.hasKnownLocation,
             burstProvider: backend,
-            library: { [timelineModel] in timelineModel.viewerLibraryChange }, follows: follows, collection: collection,
             previewCache: offline.previewCache,
             originalsCache: offline.originalsCache,
             cacheOriginals: offline.offlineEnabled,
@@ -1932,6 +1944,7 @@ struct MainView: View {
         else { return }
         let viewer = makeViewer(
             opened.items[opened.index], opened.items, allowsVisibleDuplicateThumbnails: opened.group != nil)
+        viewerFollowsReplacements = false
         viewerHasNoGridSource = false
         zoom = nil
         viewerModel = viewer
@@ -2343,15 +2356,12 @@ struct MainView: View {
 
     /// An open library viewer follows a photo that the backup replaced, such as an edit in Apple Photos. Other
     /// routes keep their collection: the trash must never turn a deleted photo into its live edit, and a
-    /// replacement need not match a search or a filter. Similar photos come from the library, so they follow it on
-    /// every route. A photo that moves to the trash here keeps its page until the viewer closes.
+    /// replacement need not match a search or a filter.
     private func viewerFollowLifecycle<Content: View>(_ view: Content) -> some View {
-        view.task(id: timelineModel.viewerLibraryRevision + [isTrashMutating ? 1 : 0]) {
-            guard let viewer = viewerModel, !isTrashMutating,
-                viewer.canGoBack || selection == .all
-            else { return }
-            let hasPhoto = await viewer.followLibrary()
-            if !hasPhoto, viewer === viewerModel { closePhoto() }
+        view.onChange(of: timelineModel.pendingPresentation.revision) { _, _ in
+            guard viewerFollowsReplacements, selection == .all else { return }
+            let presentation = timelineModel.pendingPresentation
+            startViewer?.followReplacements(presentation.replacements, in: presentation.snapshot)
         }
         // Every path that closes or replaces the viewer of a group ends its group.
         .onChange(of: viewerModel.map(ObjectIdentifier.init)) { _, _ in
@@ -2568,8 +2578,10 @@ struct MainView: View {
 
         ToolbarItem(placement: .navigation) {
             Button {
-                if let viewerModel {
-                    Task { if await !viewerModel.goBack(), self.viewerModel === viewerModel { closePhoto() } }
+                if similarViewer != nil {
+                    similarViewer = nil
+                } else if viewerModel != nil {
+                    closePhoto()
                 } else {
                     closeMapCluster()
                 }
@@ -2577,7 +2589,7 @@ struct MainView: View {
                 Label(L10n.string("toolbar.back"), systemImage: "chevron.left")
             }
             .help(
-                viewerModel?.canGoBack == true
+                similarViewer != nil
                     ? L10n.string("toolbar.back") : String(localized: "toolbar.back_to_library"))
         }
         .hidden(viewerModel == nil && !(selection == .map && mapClusterPresentation != nil))
@@ -2633,7 +2645,7 @@ struct MainView: View {
                 }
 
                 if viewerMutationAction == .saveToLibrary {
-                    saveToLibraryButton(uids: [viewerModel.current.uid])
+                    saveToLibraryButton(uids: [viewerModel.current.uid]).disabled(!viewerModel.canActOnCurrent)
                 } else {
                     let uid = viewerModel.mutations.libraryItem.uid
                     let _ = model.pendingFavoriteRevision

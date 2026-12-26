@@ -530,7 +530,6 @@ private struct MobileMainTabView: View {
                     viewerRouter: viewerRouter,
                     showsInfoInitially: presentation.showsInfoInitially,
                     followsLibraryReplacements: presentation.followsLibraryReplacements,
-                    collection: presentation.collection,
                     duplicateGroup: presentation.duplicateGroup
                 )
             }

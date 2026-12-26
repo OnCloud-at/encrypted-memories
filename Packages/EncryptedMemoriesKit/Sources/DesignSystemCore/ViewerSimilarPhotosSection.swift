@@ -18,12 +18,12 @@ public struct ViewerSimilarPhotosSection: View {
     struct Answer {
         let uid: PhotoUID
         let session: UInt64
-        let matches: [PhotoItem]
+        let matches: [PhotoUID]
 
         /// The matches of `uid` that `library` still holds; a photo that left it, also on another device, is gone. Another
         /// session, or none, never shows the answer of an earlier one.
         func shown(for uid: PhotoUID, session: UInt64?, in library: TimelineSnapshot) -> [PhotoItem] {
-            self.uid == uid && self.session == session ? matches.compactMap { library.item(for: $0.uid) } : []
+            self.uid == uid && self.session == session ? matches.compactMap(library.item(for:)) : []
         }
     }
 
@@ -89,7 +89,7 @@ public struct ViewerSimilarPhotosSection: View {
                 answer?.uid != uid || answer?.session != session || query.isIndexComplete
             else { return }
             guard (try? await Task.sleep(for: Self.settleTime)) != nil else { return }
-            let matches = await search.similarPhotos(to: uid, in: library)
+            let matches = await search.similarPhotoUIDs(to: uid, in: library)
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.2)) { answer = Answer(uid: uid, session: session, matches: matches) }
         }

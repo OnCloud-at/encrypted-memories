@@ -778,18 +778,6 @@ public final class TimelineViewModel {
     }
     public var wholeLibraryGridItems: [PhotoItem] { wholeLibraryGridTimeline.items }
 
-    public var viewerLibraryChange: ViewerLibraryChange {
-        (
-            pendingPresentation.replacements, wholeLibraryGridTimeline,
-            wholeLibraryInventoryAuthority == .authoritative, viewerLibraryRevision
-        )
-    }
-
-    /// Changes with everything in `viewerLibraryChange`.
-    public var viewerLibraryRevision: [UInt64] {
-        [pendingPresentation.revision, wholeLibraryContentRevision, wholeLibraryInventoryAuthorityRevision]
-    }
-
     /// The whole library for location work, or nil until a whole-library load succeeded. Unlike
     /// `wholeLibraryItemsForViewer`, it never falls back to the open route or to a cached snapshot.
     public var wholeLibraryItemsForLocations: [PhotoItem]? {

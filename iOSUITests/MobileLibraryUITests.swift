@@ -303,6 +303,12 @@ final class MobileLibraryUITests: XCTestCase {
         app.swipeLeft()
         XCTAssertTrue(openPage("3 of 3").waitForHostedExistence(), "swiping did not show the next similar photo")
         attachScreen(named: "Next similar photo")
+
+        app.buttons["Info"].firstMatch.tap()
+        let again = app.buttons.matching(identifier: "info.similarPhoto").firstMatch
+        XCTAssertTrue(again.waitForHostedExistence())
+        again.tap()
+        XCTAssertTrue(openPage("1 of 3").waitForHostedExistence(), "a second match opens in the same viewer")
         back.tap()
         XCTAssertTrue(openPage(first).waitForHostedExistence(), "Back did not return to the photo \(first)")
         close.tap()

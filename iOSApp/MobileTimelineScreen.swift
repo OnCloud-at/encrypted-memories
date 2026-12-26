@@ -780,8 +780,7 @@ struct MobileTimelineScreen: View {
             let items = visibleItems
             guard let index = items.firstIndex(where: { $0.uid == item.uid }) else { return }
             viewerRouter.presentation = MobileViewerPresentation(
-                index: index, items: items, context: ViewerCollectionContext(filter: .all),
-                collection: { (visibleItems, visibleContentRevision) }
+                index: index, items: items, context: ViewerCollectionContext(filter: .all)
             )
         }
     }
@@ -960,7 +959,6 @@ struct MobileViewerPresentation: Identifiable {
     var showsInfoInitially = false
     /// The whole-library viewer follows photos that the backup replaced; other collections keep their photos.
     var followsLibraryReplacements = false
-    var collection: ViewerCollection?
     var duplicateGroup: ExactDuplicatesModel.ViewerGroup?
 }
 
