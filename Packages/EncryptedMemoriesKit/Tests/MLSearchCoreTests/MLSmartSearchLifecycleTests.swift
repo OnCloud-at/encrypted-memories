@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Observation
 import PhotosCore
 import SQLite3
 import Synchronization
@@ -1634,12 +1635,37 @@ import Testing
             await gate.waitForEntry()
             return pending
         }
+        let query = await MLSmartSearchQueryCoordinator(lifecycle: harness.lifecycle, debounce: .zero)
+        @MainActor func resolveName() async throws {
+            try await FixedTextEncoder.$unavailable.withValue(true) {
+                query.update(query: "anna")
+                await withCheckedContinuation { done in
+                    withObservationTracking {
+                        _ = query.isSearching
+                    } onChange: {
+                        done.resume()
+                    }
+                }
+                try #require(query.rankedMatches(forCommittedQuery: "anna") == [uid("a")])
+                #expect(query.rankedMatches(forCommittedQuery: "anna", includingPeople: false) == [])
+                #expect(query.nameOnlyMatches(for: "anna") == [uid("a")])
+            }
+        }
+        try await resolveName()
+        harness.assets.setHydrating([uid("a")])
+        await harness.lifecycle.noteLibraryChanged()
+        #expect(await query.rankedMatches(forCommittedQuery: "anna") == [])
+        harness.assets.setSnapshot(.init(uids: [uid("a")], isAuthoritative: false, isAuthoritativeForFaces: true))
+        await harness.lifecycle.noteLibraryChanged()
+        try await resolveName()
         let hiding = ContinuationGate()
         let beforeEdit = await holdSearch(hiding)
         let hidden = try #require(try await harness.lifecycle.editPerson(.hide(person, true)))
         hiding.release()
+        #expect(await query.rankedMatches(forCommittedQuery: "anna") == [])
         await #expect(throws: MLSmartSearchQueryError.staleEpoch) { _ = try await beforeEdit.value }
         try await harness.lifecycle.editPerson(.undo(hidden))
+        try await resolveName()
         let searching = ContinuationGate()
         let pendingSearch = await holdSearch(searching)
         let editing = ContinuationGate()
@@ -1651,6 +1677,7 @@ import Testing
         await editing.waitForEntry()
         flaky.setFailing(true)
         await harness.lifecycle.disableAndPurge()
+        #expect(await query.rankedMatches(forCommittedQuery: "anna") == [])
         editing.release()
         searching.release()
         await #expect(throws: MLSmartSearchQueryError.staleEpoch) { _ = try await pendingSearch.value }

@@ -26,6 +26,7 @@ public struct TimelineView: View {
     private let isSearchPending: Bool
     /// UIDs the on-device Smart Search ranked for `searchText` (nil = semantic search inactive).
     private let semanticMatches: Set<PhotoUID>?
+    private let nameOnlyMatches: Set<PhotoUID>
     /// Resolved result set of a selected structured suggestion. `searchText` is then its display title only.
     private let requiredUIDs: Set<PhotoUID>?
     private let collection: ShownSmartCollection?
@@ -68,6 +69,7 @@ public struct TimelineView: View {
         searchText: String = "",
         isSearchPending: Bool = false,
         semanticMatches: Set<PhotoUID>? = nil,
+        nameOnlyMatches: Set<PhotoUID> = [],
         requiredUIDs: Set<PhotoUID>? = nil,
         collection: ShownSmartCollection? = nil,
         onRetryCollection: @escaping () -> Void = {},
@@ -98,6 +100,7 @@ public struct TimelineView: View {
         self.searchText = searchText
         self.isSearchPending = isSearchPending
         self.semanticMatches = semanticMatches
+        self.nameOnlyMatches = nameOnlyMatches
         self.requiredUIDs = requiredUIDs
         self.collection = collection
         self.onRetryCollection = onRetryCollection
@@ -295,6 +298,7 @@ public struct TimelineView: View {
             context: TimelineSearchContext(
                 activeFilter: model.filter, favoriteUIDs: favoriteUIDs, photoNames: photoNames),
             semanticMatches: requiredUIDs == nil ? semanticMatches : nil,
+            nameOnlyMatches: requiredUIDs == nil ? nameOnlyMatches : [],
             refinement: refinement,
             requiredUIDs: requiredUIDs,
             collectionUIDs: collection?.photos,
@@ -320,12 +324,12 @@ public struct TimelineView: View {
             return [TimelineSection(id: "grid-presentation", date: first.captureTime, title: "", items: items)]
         }
         guard hasSearchQuery else { return model.gridSections }
-        return (resolvedSearchProjection ?? searchProjection)?.sections ?? model.currentSections
+        return searchProjection?.retained(for: searchKey).sections ?? model.currentSections
     }
 
     private var displayedItems: [PhotoItem] {
         guard hasSearchQuery else { return model.gridItems }
-        return (resolvedSearchProjection ?? searchProjection)?.presentationItems ?? model.presentationItems
+        return searchProjection?.retained(for: searchKey).presentationItems ?? model.presentationItems
     }
 
     /// The result on screen. While an open smart collection grows, its last result stays until the next one is ready.
@@ -344,7 +348,7 @@ public struct TimelineView: View {
     }
 
     private var gridDataRevision: Int {
-        if hasSearchQuery, let projection = resolvedSearchProjection ?? searchProjection {
+        if hasSearchQuery, let projection = searchProjection?.retained(for: searchKey) {
             return Int(truncatingIfNeeded: projection.revision &* 2 &+ 1)
         }
         return Int(truncatingIfNeeded: model.gridSourceRevision &* 2)

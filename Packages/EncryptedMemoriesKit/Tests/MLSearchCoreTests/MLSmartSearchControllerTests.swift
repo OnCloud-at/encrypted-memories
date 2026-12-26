@@ -326,6 +326,10 @@ import Testing
         #expect(coordinator.rankedMatches(forCommittedQuery: "receipt") == nil, "another query never gets the result")
         #expect(!coordinator.isResolving(committedQuery: "invoice"))
 
+        await lifecycle.noteLibraryChanged()
+        #expect(coordinator.rankedMatches(forCommittedQuery: "invoice") == [expected])
+        #expect(!coordinator.isSearching)
+
         // A newer query is under way: the old result stays with the old query, and the new query has none yet.
         coordinator.update(query: "receipt")
         #expect(coordinator.isResolving(committedQuery: "receipt"))

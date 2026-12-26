@@ -502,7 +502,7 @@ struct MobileTimelineScreen: View {
     /// filter/flatten work runs once in TimelineCore, never synchronously from `body`.
     private var visibleItems: [PhotoItem] {
         guard hasProjectionCriteria else { return model.gridItems }
-        return (resolvedSearchProjection ?? searchProjection)?.presentationItems ?? model.items
+        return searchProjection?.retained(for: searchKey).presentationItems ?? model.items
     }
 
     private var usesTopLeadingProjection: Bool {
@@ -512,7 +512,7 @@ struct MobileTimelineScreen: View {
     /// Separates full-library and projected identities by parity. The UIKit host can then distinguish a real
     /// content replacement from selection, toolbar and presentation updates without scanning every photo UID.
     private var visibleContentRevision: UInt64 {
-        if hasProjectionCriteria, let projection = resolvedSearchProjection ?? searchProjection {
+        if hasProjectionCriteria, let projection = searchProjection?.retained(for: searchKey) {
             return projection.revision &* 4 &+ 1
         }
         return model.gridRevision
@@ -810,7 +810,7 @@ struct MobileTimelineScreen: View {
     }
 
     private var committedSemanticMatches: Set<PhotoUID>? {
-        semanticQuery?.rankedMatches(forCommittedQuery: normalizedCommittedSearchText)
+        semanticQuery?.rankedMatches(forCommittedQuery: normalizedCommittedSearchText, includingPeople: false)
     }
 
     /// The text query that file names can match; a structured suggestion has none.
@@ -835,6 +835,7 @@ struct MobileTimelineScreen: View {
             query: normalizedCommittedSearchText,
             context: TimelineSearchContext(favoriteUIDs: model.favoriteUIDs, photoNames: photoNames),
             semanticMatches: committedSemanticMatches,
+            nameOnlyMatches: semanticQuery?.nameOnlyMatches(for: normalizedCommittedSearchText) ?? [],
             refinement: refinement
         )
     }

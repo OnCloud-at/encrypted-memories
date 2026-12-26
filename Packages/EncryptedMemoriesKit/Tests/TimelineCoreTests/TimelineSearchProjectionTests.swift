@@ -25,6 +25,13 @@ import Testing
                 semanticMatches: nil
             )
 
+            let byName = TimelineSearchProjectionKey(
+                sourceRevision: 1, query: newestKey.query, context: TimelineSearchContext(),
+                semanticMatches: nil, nameOnlyMatches: [items[0].uid])
+            let named = TimelineSearchProjection(key: byName, sections: [section([items[0], items[29999]])])
+            #expect(named.retained(for: byName).presentationItems.count == 2)
+            #expect(named.retained(for: newestKey).presentationItems.map { $0.uid } == [items[29999].uid])
+
             let staleTask = Task { await coordinator.resolve(sections: sections, key: staleKey) }
             let deadline = ContinuousClock.now + .seconds(5)
             while !gate.hasEntered, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }

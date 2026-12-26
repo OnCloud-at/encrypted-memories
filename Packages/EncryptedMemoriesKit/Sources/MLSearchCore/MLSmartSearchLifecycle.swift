@@ -185,7 +185,9 @@ public actor MLSmartSearchLifecycle {
     private var semanticUnavailableLibraryGeneration: UInt64?
     private var nativeUnavailableAssetUIDs: Set<PhotoUID> = []
     private var libraryGeneration: UInt64 = 0
-    private var peopleRevision: UInt64 = 0
+    private var peopleRevision = MLNameRevision() {
+        didSet { oldValue.invalidate() }
+    }
     private var semanticIndexedLibraryGeneration: UInt64?
     private var nativeIndexedLibraryGeneration: UInt64?
     /// The last authoritative inventory whose native work was enqueued, even while other stages still run.
@@ -314,7 +316,7 @@ public actor MLSmartSearchLifecycle {
         else { throw FaceStoreError.unavailable }
         let current = await deps.assetsProvider()
         guard allowsPeople, session == sessionGeneration, library == libraryGeneration,
-            revision == peopleRevision, model == catalog.faceModel, inventory == current
+            revision === peopleRevision, model == catalog.faceModel, inventory == current
         else { throw FaceStoreError.changed }
         return result
     }
@@ -345,7 +347,8 @@ public actor MLSmartSearchLifecycle {
 
     public func mergeCandidates(for person: FacePerson) async throws -> [FacePerson] {
         try await readPeople { store, inventory, _ in
-            try store.mergeCandidates(for: person, among: store.persons(in: Set(inventory.uidsForFaces)))
+            try store.mergeCandidates(
+                for: person, among: store.persons(minimumPhotos: 1, in: Set(inventory.uidsForFaces)))
         }
     }
 
@@ -362,7 +365,7 @@ public actor MLSmartSearchLifecycle {
         else { throw FaceStoreError.unavailable }
         // No suspension between validating this library and committing the edit.
         let result = try store.apply(edit, in: Set(inventory.uidsForFaces))
-        peopleRevision &+= 1
+        peopleRevision = MLNameRevision()
         notifyPeople()
         return result
     }
@@ -638,6 +641,7 @@ public actor MLSmartSearchLifecycle {
     public func shutdown() async {
         guard !isShutDown else { return }
         isShutDown = true
+        peopleRevision.invalidate()
         resumeStateRestoreWaiters()
         begin(nil)
         recommendedStartTask?.cancel()
@@ -992,6 +996,7 @@ public actor MLSmartSearchLifecycle {
     /// The host's library changed (new or deleted assets): schedule an indexing catch-up.
     public func noteLibraryChanged() {
         libraryGeneration &+= 1
+        peopleRevision = MLNameRevision()
         lastFaceStep = nil
         notifyPeople()
         enqueuedInventory = nil
@@ -1256,6 +1261,20 @@ public actor MLSmartSearchLifecycle {
         scope: MLSearchScope = .all,
         limit: Int = 50
     ) async throws -> [PhotoUID] {
+        try await queryMatches(text, scope: scope, limit: limit).uids
+    }
+
+    func nameMatches(for text: String) async throws -> ([PhotoUID], MLNameRevision) {
+        let revision = peopleRevision
+        let people = try await readPeople { store, inventory, _ in
+            guard inventory.isAuthoritativeForFaces else { return [PhotoUID]() }
+            let found = try store.photos(ofPeopleNamed: text)
+            return inventory.uidsForFaces.filter(found.contains)
+        }
+        return (people, revision)
+    }
+
+    func queryMatches(_ text: String, scope: MLSearchScope, limit: Int) async throws -> MLQueryMatches {
         guard !isShutDown, persistent.isEnabled, limit > 0 else {
             throw MLSmartSearchQueryError.unavailable
         }
@@ -1306,7 +1325,7 @@ public actor MLSmartSearchLifecycle {
             hasBackend = hasBackend || !found.isEmpty
         }
         let currentInventory = await deps.assetsProvider()
-        guard generation == sessionGeneration, allowsPeople, scope != .all || revision == peopleRevision,
+        guard generation == sessionGeneration, allowsPeople, scope != .all || revision === peopleRevision,
             currentInventory.sourceEpoch == initialInventory.sourceEpoch
         else { throw MLSmartSearchQueryError.staleEpoch }
         try Task.checkCancellation()
@@ -1319,8 +1338,8 @@ public actor MLSmartSearchLifecycle {
             : Array((semanticRequested ? semanticUIDs : nativeUIDs).prefix(limit))
         // A name finds every photo of its person, in library order and beyond the limit of the ranked candidates.
         let people = peopleUIDs.isEmpty ? [] : currentInventory.uidsForFaces.filter(peopleUIDs.contains)
-        let listed = Set(people)
-        return people + ranked.lazy.filter { allowedUIDs.contains($0) && !listed.contains($0) }.prefix(limit)
+        return MLQueryMatches(
+            people: people, ordinary: ranked.filter(allowedUIDs.contains), names: people.isEmpty ? nil : revision)
     }
 
     // MARK: - Activation
@@ -2703,6 +2722,7 @@ public actor MLSmartSearchLifecycle {
         begin(operation)
         recommendedStartTask?.cancel()
         pendingRecommendedEnable = nil
+        peopleRevision = MLNameRevision()
         persistent.pendingOperation = .purge
         persistent.isEnabled = false
         let journal = Result {
