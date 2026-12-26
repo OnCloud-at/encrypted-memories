@@ -64,7 +64,7 @@ import TimelineCore
             ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesDuplicatesLargeFixture")
         }
 
-        /// The fixture account has no Smart Search index. With this argument every photo has three similar photos.
+        /// The fixture account has no Smart Search index. This argument supplies matches from its still photos.
         nonisolated static var usesSimilarPhotosFixture: Bool {
             isRequested && ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesSimilarPhotosFixture")
         }
@@ -179,8 +179,9 @@ import TimelineCore
         let visualSession: UInt64? = 0
         let isVisualIndexComplete = true
         func similarPhotoUIDs(to uid: PhotoUID, in library: TimelineSnapshot) async -> [PhotoUID] {
-            let first = library.items.suffix(3).map(\.uid)
-            return first.contains(uid) ? library.items.prefix(2).map(\.uid) : first
+            let photos = library.items.filter { !$0.isVideo }
+            let first = photos.suffix(3).map(\.uid)
+            return first.contains(uid) ? photos.prefix(2).map(\.uid) : first
         }
     }
 #endif

@@ -310,6 +310,10 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(openPage("2 of 3").waitForHostedExistence(), "another photo than the chosen one opened")
         app.swipeLeft()
         XCTAssertTrue(openPage("3 of 3").waitForHostedExistence(), "swiping did not show the next similar photo")
+        // The zoom view in the pager contains the loaded still. The filmstrip has its own thumbnails.
+        let still = app.scrollViews.scrollViews.images.firstMatch
+        XCTAssertTrue(still.waitForHostedExistence(), "the next photo did not load")
+        XCTAssertTrue(still.frame.contains(CGPoint(x: app.frame.midX, y: app.frame.midY)))
         attachScreen(named: "Next similar photo")
 
         match(0, of: 2).tap()
