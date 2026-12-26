@@ -135,16 +135,17 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
         let pair = seedPossiblePair("one")
         setLibrary([pair])
         publishIndex(eventID: "event-1")
-        let first = await finder(cache: try openCache()).possibleDuplicates(excluding: [], policy: shape)
+        let first = await finder(cache: try openCache()).possibleDuplicates(excluding: [], policy: shape).scan
         XCTAssertEqual(first?.groups.map(\.members), [pair])
         XCTAssertEqual(nodeReads, 2)
 
-        let again = await finder(cache: try openCache()).possibleDuplicates(excluding: [], policy: shape)
+        let again = await finder(cache: try openCache()).possibleDuplicates(excluding: [], policy: shape).scan
 
         XCTAssertEqual(again, first, "the saved details and sizes give the same result")
         XCTAssertEqual(nodeReads, 2, "no photo is read again")
     }
 
+    @MainActor
     func testMomentsReadTheNewestRunsUpToTheirLimitAndOnlyWhatACoolDeviceCanSave() async throws {
         let (old, new) = (seedPossiblePair("old"), seedPossiblePair("new", second: 60))
         for uid in old + new {
@@ -161,27 +162,49 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
             var waiting = finder
             waiting.runtimeState = LibraryRuntimeState(initial: device)
             let paused = await waiting.possibleDuplicates(excluding: [], policy: moments)
-            XCTAssertNil(paused, "a hot device, or one short of memory, keeps the last list")
+            XCTAssertEqual(paused, .deferred, "a hot device, or one short of memory, keeps the last list")
         }
         XCTAssertEqual(nodeReads, 0)
 
-        let first = await finder.possibleDuplicates(excluding: [], policy: moments)
+        let first = await finder.possibleDuplicates(excluding: [], policy: moments).scan
         XCTAssertEqual(first?.groups.map(\.members), [new], "the older run does not fit the limit")
-        let second = await finder.possibleDuplicates(excluding: [], policy: moments)
+        let second = await finder.possibleDuplicates(excluding: [], policy: moments).scan
         XCTAssertEqual(second?.groups.map(\.members), [new, old], "the next check reads the rest")
         // The older run is in the next part, or in the same one.
         for readLimit in [3, 4] {
             let short = PossibleDuplicatePolicy(
                 rule: .sameMoment, includesVideos: true, readLimit: readLimit, listLimit: 1)
-            let limited = await finder.possibleDuplicates(excluding: [], policy: short)
+            let limited = await finder.possibleDuplicates(excluding: [], policy: short).scan
             XCTAssertEqual(limited?.groups.map(\.members), [new], "a full list takes no older run")
         }
         XCTAssertEqual(nodeReads, 4)
 
         publishIndex(eventID: "event-2")
         let moved = await finder.possibleDuplicates(excluding: [], policy: moments)
-        XCTAssertNil(moved, "nothing could be saved for the old cursor")
+        XCTAssertEqual(moved, .deferred, "nothing could be saved for the old cursor")
         XCTAssertEqual(nodeReads, 4)
+
+        let times = old.enumerated().map { index, uid in
+            PhotoItem(uid: uid, captureTime: Date(timeIntervalSince1970: Double(index)), mediaType: "image/jpeg")
+        }
+        server.setLibraryItems(times)
+        let unavailable = ExactDuplicatesModel(finder: self.finder(cache: nil))
+        await unavailable.checkSimilar()
+        XCTAssertFalse(unavailable.possibleCheckFailed, "no cache means a deferred check")
+        var current = self.finder(cache: try openCache())
+        let state = LibraryRuntimeState(initial: LibraryRuntimeSnapshot())
+        current.runtimeState = state
+        let model = ExactDuplicatesModel(finder: current)
+        await model.checkSimilar()
+        XCTAssertEqual(model.reviewGroups(.moments).first?.members, old)
+        state.update { $0.thermalLevel = .serious }
+        await model.checkSimilar()
+        XCTAssertFalse(model.possibleCheckFailed)
+        XCTAssertEqual(model.reviewGroups(.moments).first?.members, old)
+        server.setLibraryItems(nil)
+        await model.checkSimilar()
+        XCTAssertTrue(model.possibleCheckFailed && model.canRetryRead)
+        XCTAssertEqual(model.reviewGroups(.moments).first?.members, old)
     }
 
     func testAnEventDropsTheSavedFactsOfTheChangedPhotoOnly() async throws {
@@ -225,7 +248,7 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
 
         let scan = await finder(cache: try openCache()).possibleDuplicates(excluding: [], policy: shape)
 
-        XCTAssertNil(scan, "a partial result would hide photos without a word")
+        XCTAssertEqual(scan, .failed, "a partial result would hide photos without a word")
         XCTAssertLessThan(nodeReads, 20, "the check does not try every pair")
 
         let groups = (0..<ExactDuplicateFinder.rankingPageSize + 1).map { index in
@@ -254,7 +277,7 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
         }
         XCTAssertTrue(cache.store.store(Dictionary(uniqueKeysWithValues: details), for: snapshot))
 
-        let scan = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape)
+        let scan = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape).scan
 
         XCTAssertEqual(scan?.byteSizes, [pair[0]: 300, pair[1]: 200])
         XCTAssertEqual(nodeReads, 2)
@@ -286,7 +309,7 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
         let cache = try openCache()
         _ = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape)
 
-        let again = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape)
+        let again = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape).scan
 
         XCTAssertEqual(nodeReads, 2, "the node was read once; its missing size is saved as known")
         XCTAssertEqual(again?.byteSizes, [pair[0]: 300], "a size of zero is never shown")
@@ -302,10 +325,10 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
             })
         publishIndex(eventID: "event-1")
         let cache = try openCache()
-        let first = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape)
+        let first = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape).scan
         XCTAssertEqual(nodeReads, 3)
 
-        let again = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape)
+        let again = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape).scan
 
         XCTAssertEqual(again, first)
         XCTAssertEqual(nodeReads, 3, "a file without photo details is read once; it never matches another copy")
@@ -317,7 +340,7 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
         setLibrary([pair])
         publishIndex(eventID: "event-1")
 
-        let scan = await finder(cache: try openCache()).possibleDuplicates(excluding: [], policy: shape)
+        let scan = await finder(cache: try openCache()).possibleDuplicates(excluding: [], policy: shape).scan
 
         XCTAssertEqual(scan?.byteSizes, [pair[0]: 300])
     }
@@ -327,11 +350,11 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
         setLibrary([pair])
         publishIndex(eventID: "event-1")
         let cache = try openCache()
-        let first = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape)
+        let first = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape).scan
         let fault = try SQLiteReadInterrupt(in: cache.store, matching: "SELECT payload FROM fingerprint WHERE")
         defer { fault.stop() }
 
-        let again = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape)
+        let again = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape).scan
 
         XCTAssertTrue(fault.fired)
         XCTAssertEqual(again, first, "the nodes give the same groups and sizes")
@@ -345,7 +368,7 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
         publishIndex(eventID: "event-1")
         server.loseNode(failing[0])
         let cache = try openCache()
-        let partial = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape)
+        let partial = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape).scan
         XCTAssertEqual(partial?.groups.map(\.members), [done])
         let readsOfThePass = nodeReads
 

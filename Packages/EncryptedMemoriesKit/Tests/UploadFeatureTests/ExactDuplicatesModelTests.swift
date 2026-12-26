@@ -1717,6 +1717,27 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let part = try XCTUnwrap(model.group(containing: a3))
         await model.merge(groupID: "A")
         XCTAssertTrue(finder.merges.isEmpty, "the group requires a single decision")
+        let split = FakeDuplicateFinder(scans: [.init(groups: [four], coverage: .complete)])
+        split.fingerprints = finder.fingerprints
+        let (pair, _) = makeModel(split)
+        await pair.load()
+        pair.didTrashElsewhere([a1, a2])
+        await pair.reranking?.value
+        let id = try XCTUnwrap(pair.group(containing: a3)?.id)
+        XCTAssertNotEqual(id, "A")
+        split.replaceScans([.init(groups: [four.keeping([a3, a4])], coverage: .complete)])
+        split.outcomes[id] = .merged(kept: a3, trashed: [], keptDuplicates: [a4: .pendingEditReplacement])
+        await pair.merge(groupID: id)
+        XCTAssertEqual(pair.refusals["A"], .refused(.pendingEditReplacement))
+        split.eligibleKeepRetries = [id]
+        split.rankError = URLError(.timedOut)
+        await pair.load()
+        XCTAssertFalse(pair.canMerge(containing: a3))
+        split.rankError = nil
+        await pair.load()
+        XCTAssertTrue(pair.canMerge(containing: a3))
+        XCTAssertNil(pair.refusals["A"])
+
         let ranks = finder.rankCalls
         finder.ranked = [:]
         let remaining = ExactDuplicateGroup(contentHash: "A", hashKeyEpoch: "e", members: [a1, a3, a4])
@@ -2164,6 +2185,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertTrue(model.possibleCheckFailed)
         // An unreadable library keeps the last checked copies and their details.
         XCTAssertTrue(model.isListed(.possible))
+        XCTAssertTrue(model.canRetryRead)
         XCTAssertNotEqual(L10n.string("duplicates.possible_title"), "duplicates.possible_title")
         let group = try XCTUnwrap(model.reviewGroups(.possible).first)
         XCTAssertEqual(
@@ -3280,15 +3302,15 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
 
     func possibleDuplicates(
         excluding known: [[PhotoUID]], policy: PossibleDuplicatePolicy
-    ) async -> PossibleDuplicateScan? {
+    ) async -> PossibleDuplicateCheck {
         if policy == .moments {
             return lock.withLock {
                 _momentsKnown = known
-                return moments
+                return moments.map(PossibleDuplicateCheck.checked) ?? .failed
             }
         }
         await possibleGate.pass()
-        return lock.withLock { possible }
+        return lock.withLock { possible.map(PossibleDuplicateCheck.checked) ?? .failed }
     }
     /// Holds the merge while it is closed.
     let mergeGate = BuildGate()

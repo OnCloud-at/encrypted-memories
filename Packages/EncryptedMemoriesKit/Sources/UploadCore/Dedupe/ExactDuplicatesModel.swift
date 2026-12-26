@@ -55,10 +55,10 @@ public protocol ExactDuplicateMerging: Sendable {
     /// Checks the current server and local facts of a refused suggestion without writing.
     func canRetryKeepSuggestion(_ request: ExactDuplicateMergeRequest) async -> Bool
     /// Different files of the library that belong together by `policy`. The copies of each group in `known` after their
-    /// first copy count as one file. Nil while the library cannot be read, and after a lost connection.
+    /// first copy count as one file. A deferred check keeps the prior list without offering Retry.
     func possibleDuplicates(
         excluding known: [[PhotoUID]], policy: PossibleDuplicatePolicy
-    ) async -> PossibleDuplicateScan?
+    ) async -> PossibleDuplicateCheck
     /// Checks the merges that an earlier failure or the end of the process left open, and restores a copy of a group
     /// that has none in the library. Reads nothing from the server while no merge is open.
     func resolvePendingMerges() async
@@ -82,7 +82,7 @@ extension ExactDuplicateMerging {
     /// Mergers without a library read know nothing about different files.
     public func possibleDuplicates(
         excluding known: [[PhotoUID]], policy: PossibleDuplicatePolicy
-    ) async -> PossibleDuplicateScan? { nil }
+    ) async -> PossibleDuplicateCheck { .deferred }
 
     public func currentKeepSuggestionItems() async -> [PhotoItem]? { nil }
 
@@ -156,6 +156,7 @@ public enum ExactDuplicateMergeNotice: Equatable, Sendable {
     public var message: String {
         switch self {
         case .keptDuplicates(_, .relatedFileWithoutTwin): L10n.string("duplicates.kept_reason_related_file")
+        case .keptDuplicates(_, .copyStopped): ""
         case .keptDuplicates(_, .copyFailed), .keptDuplicates(_, .albumRefusesFile):
             L10n.string("duplicates.kept_reason_copy_failed")
         case .keptDuplicates(_, .waitingForWiFi): L10n.string("duplicates.kept_reason_waiting_for_wifi")
@@ -978,18 +979,22 @@ public final class ExactDuplicatesModel {
         keepSuggestionRevision &+= 1
     }
 
-    private func freeze(
-        _ request: ExactDuplicateMergeRequest, exact: Group? = nil, suggested: KeepSuggestion? = nil,
-        item: (PhotoUID) -> PhotoItem?
-    ) -> Entry {
+    private func withShownDetails(_ request: ExactDuplicateMergeRequest) -> ExactDuplicateMergeRequest {
         var frozen = request
         frozen.shownDetails = request.group.members.reduce(into: [:]) { shown, member in
             if let fingerprint = reviewFingerprint(of: member), let fields = knownStoredDetails[member] {
                 shown[member] = (fingerprint, fields)
             }
         }
-        return Entry(
-            request: frozen, exact: exact, suggested: suggested,
+        return frozen
+    }
+
+    private func freeze(
+        _ request: ExactDuplicateMergeRequest, exact: Group? = nil, suggested: KeepSuggestion? = nil,
+        item: (PhotoUID) -> PhotoItem?
+    ) -> Entry {
+        Entry(
+            request: withShownDetails(request), exact: exact, suggested: suggested,
             copies: copyStates(of: request.group.members, item: item))
     }
 
@@ -1011,6 +1016,14 @@ public final class ExactDuplicatesModel {
         exactAbsence(group) == nil && group.rotated.isEmpty && Self.keepToConfirm(of: group) == nil
     }
 
+    /// The remaining part of a split can have a different ID from its content hash.
+    private func rankedGroup(for hash: String) -> Group? {
+        guard let slot = groupSlotsByHash[hash]?.first(where: { !groupSlots[$0].isEmpty }),
+            let group = groupSlots[slot].first, group.isRanked
+        else { return nil }
+        return group
+    }
+
     private func decide(_ hash: String, at index: Int, item: (PhotoUID) -> PhotoItem?) -> Card? {
         let rotation = L10n.string("duplicates.orientation")
         if let group = differingByHash[hash] {
@@ -1022,9 +1035,7 @@ public final class ExactDuplicatesModel {
                 suggestion: choice.suggestion, rotated: rotated,
                 reason: reason ?? (rotated.isEmpty ? nil : rotation), canMerge: false)
         }
-        guard let slot = groupSlotsByHash[hash]?.first(where: { !groupSlots[$0].isEmpty }),
-            let group = groupSlots[slot].first, group.isRanked
-        else { return nil }
+        guard let group = rankedGroup(for: hash) else { return nil }
         let absence = exactAbsence(group)
         let suggestion = absence == nil ? Self.keepToConfirm(of: group) : nil
         return Card(
@@ -1088,9 +1099,10 @@ public final class ExactDuplicatesModel {
     }
 
     public func reviewed(_ card: Card) {
-        guard pendingReasons[card.id] == L10n.string("duplicates.group_changed") else { return }
-        pendingReasons[card.id] = nil
-        invalidateKeepSuggestions(for: [card.id])
+        let hash = card.exact?.scanGroup.contentHash ?? card.id
+        guard pendingReasons[hash] == L10n.string("duplicates.group_changed") else { return }
+        pendingReasons[hash] = nil
+        invalidateKeepSuggestions(for: [hash])
     }
 
     public func hasMergeCandidates(libraryRevision: UInt64, item: (PhotoUID) -> PhotoItem?) -> Bool {
@@ -1430,7 +1442,8 @@ public final class ExactDuplicatesModel {
         var failed = false
         for list in [ExactDuplicateReviewList.possible, .moments] {
             guard let policy = list.policy, !isRetired, !Task.isCancelled else { return }
-            if var scan = await finder.possibleDuplicates(excluding: known, policy: policy) {
+            let check = await finder.possibleDuplicates(excluding: known, policy: policy)
+            if var scan = check.scan {
                 if list == .possible, let picture {
                     scan = PossibleDuplicateScan(
                         groups: await policy.groupsOfSamePictures(in: scan, picture: picture),
@@ -1438,7 +1451,7 @@ public final class ExactDuplicatesModel {
                 }
                 next[list] = CheckedReviewList(scan: scan, policy: policy)
             } else {
-                failed = true
+                if case .failed = check { failed = true }
                 let excluded = Set(known.flatMap { $0.dropFirst() })
                 if let left = next[list]?.without(excluded, needsPicture: picture != nil) { next[list] = left }
             }
@@ -1509,7 +1522,7 @@ public final class ExactDuplicatesModel {
         Set(
             scannedByHash.values.lazy.filter { group in
                 group.members.count - 1 <= ExactDuplicateFinder.maximumTrashRequestSize
-                    && (self.differingByHash[group.id] != nil || self.group(withID: group.id)?.isRanked == true)
+                    && (self.differingByHash[group.id] != nil || self.rankedGroup(for: group.contentHash) != nil)
                     && group.members.contains {
                         self.knownStoredDetails[$0] == nil || self.reviewFacts[$0]?.fileLoss == nil
                     }
@@ -1537,10 +1550,14 @@ public final class ExactDuplicatesModel {
                 await self?.takeRefreshedRefusals(page, generation: generation, revision: revision)
             }
         }
-        guard !refusedIDs.isEmpty, let items = await finder.currentKeepSuggestionItems(),
-            !isRetired, !isMerging, generation == loadGeneration, !Task.isCancelled
+        var byID: [PhotoUID: PhotoItem] = [:]
+        if refusedIDs.contains(where: { differingByHash[$0] != nil }),
+            let items = await finder.currentKeepSuggestionItems()
+        {
+            byID = Dictionary(items.lazy.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+        guard !isRetired, !isMerging, generation == loadGeneration, revision == scanRevision, !Task.isCancelled
         else { return }
-        let byID = Dictionary(items.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
         for id in refusedIDs {
             guard let scanned = scannedByHash[id], freshlyRankedGroups[id] == scanned.members else { continue }
             let request: ExactDuplicateMergeRequest
@@ -1549,12 +1566,12 @@ public final class ExactDuplicatesModel {
                 let fingerprint = reviewFingerprint(of: choice.keep)
             {
                 request = Self.request(for: choice, in: scanned, fingerprint: fingerprint)
-            } else if let exact = group(withID: id), exactAbsence(exact, checkingRefusal: false) == nil {
+            } else if let exact = rankedGroup(for: id), exactAbsence(exact, checkingRefusal: false) == nil {
                 request = Self.request(for: exact, confirmed: Self.keepToConfirm(of: exact))
             } else {
                 continue
             }
-            let eligible = await finder.canRetryKeepSuggestion(freeze(request, item: { byID[$0] }).request)
+            let eligible = await finder.canRetryKeepSuggestion(withShownDetails(request))
             guard !isRetired, !isMerging, generation == loadGeneration, revision == scanRevision, !Task.isCancelled
             else { return }
             if eligible {
@@ -2320,9 +2337,7 @@ public final class ExactDuplicatesModel {
                 case .success(.merged(let keeper, let copies, let kept)):
                     tally.count(moved: copies, keptDuplicates: kept, others: entry.others)
                     trashed += copies
-                    let reasons = kept.values.filter {
-                        !run.copiesStopped || ($0 != .copyFailed && $0 != .keptWithItsGroup)
-                    }
+                    let reasons = kept.values.filter { $0 != .copyStopped && $0 != .keptWithItsGroup }
                     if let reason = Self.firstReason(in: reasons), reason != .differentDetails {
                         refusals[hash] = .refused(reason)
                     }

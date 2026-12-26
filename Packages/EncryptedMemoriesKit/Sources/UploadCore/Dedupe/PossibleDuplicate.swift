@@ -213,6 +213,18 @@ public struct PossibleDuplicateScan: Sendable, Equatable {
     }
 }
 
+/// Missing prerequisites defer the check. Only a failed read offers another attempt.
+public enum PossibleDuplicateCheck: Sendable, Equatable {
+    case checked(PossibleDuplicateScan)
+    case deferred
+    case failed
+
+    var scan: PossibleDuplicateScan? {
+        if case .checked(let scan) = self { return scan }
+        return nil
+    }
+}
+
 /// The candidates of the check of possibly identical photos, from the library alone, without a request.
 public enum PossibleDuplicateCandidates {
     /// Groups of two or more library items with the same capture second and the same kind, in the order of `items`.

@@ -974,28 +974,35 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
     @MainActor
     func testMergeAllResumesWithFreshCopyOwnershipAfterStop() async throws {
-        let setup = try copyingScenario(downloads: 2, uploads: 2)
-        _ = try setup.remote.seed(Data("kept original".utf8), under: setup.kept, in: directory)
+        let remote = CopyingDuplicateRemote(base: server)
+        copyRemotes.append((remote, 3, 3))
+        for name in ["first", "second"] {
+            for index in 0..<2 {
+                let uid = server.seedLink(digest: digest(name))
+                _ = try remote.seed(Data("\(name) \(index)".utf8), under: uid, in: directory)
+            }
+        }
         indexServer()
-        let gate = FinderGate()
-        setup.remote.beforeUpload = { _ in await gate.pass() }
-        defer { gate.open() }
-        let model = ExactDuplicatesModel(finder: copyingFinder(setup.remote))
+        let model = ExactDuplicatesModel(finder: copyingFinder(remote))
+        remote.beforeUpload = { [unowned remote, unowned model] _ in
+            if remote.requests.count == 1 { throw ExactDuplicateRelatedFileTransferError.copyFailed(.transfer) }
+            if remote.requests.count == 2 { await model.stopMergeAll() }
+        }
         await model.load(checkAllGroups: true)
-        let first = Task { await model.mergeAll() }
-        await gate.waitForArrival()
-        model.stopMergeAll()
-        gate.open()
-        await first.value
-        XCTAssertEqual(setup.remote.trashes, [])
-        XCTAssertTrue(model.canMerge)
+        let groups = model.groups
+        await model.mergeAll()
+        XCTAssertEqual(remote.trashes, [])
+        XCTAssertEqual(model.refusals[groups[0].id], .refused(.copyFailed))
+        XCTAssertFalse(model.canMerge(containing: groups[0].kept))
+        XCTAssertTrue(model.canMerge(containing: groups[1].kept))
 
         await model.mergeAll()
 
+        let source = try XCTUnwrap(groups[1].members.last)
         XCTAssertEqual(server.uploadRequestCount, 1)
-        XCTAssertEqual(setup.remote.trashes, [[setup.source]])
-        XCTAssertEqual(state(of: setup.source), .trashed)
-        XCTAssertTrue(setup.remote.downloads.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        XCTAssertEqual(remote.trashes, [[source]])
+        XCTAssertEqual(state(of: source), .trashed)
+        XCTAssertTrue(remote.downloads.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
     }
 
     @MainActor
@@ -1041,7 +1048,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
         XCTAssertEqual(
             try results.first?.result.get(),
-            .merged(kept: setup.kept, trashed: [], keptDuplicates: [setup.source: .copyFailed]))
+            .merged(kept: setup.kept, trashed: [], keptDuplicates: [setup.source: .copyStopped]))
         XCTAssertEqual(server.uploadRequestCount, 1)
         XCTAssertEqual(setup.remote.trashes, [])
         XCTAssertEqual(state(of: setup.source), .active)
@@ -7489,7 +7496,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
                 Task {
                     await finder.possibleDuplicates(
                         excluding: [sameBytes.members],
-                        policy: PossibleDuplicatePolicy(rule: .strict, includesVideos: true))
+                        policy: PossibleDuplicatePolicy(rule: .strict, includesVideos: true)
+                    ).scan
                 })
             let waits = await pollUntil { finder.mergeTurns.waiting == 1 }
             XCTAssertTrue(waits, "the check waits while a merge holds the turn")
@@ -7521,7 +7529,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
         server.loseNode(early[1].uid)
 
         let scan = await finder.possibleDuplicates(
-            excluding: [], policy: PossibleDuplicatePolicy(rule: .sameShape, includesVideos: true))
+            excluding: [], policy: PossibleDuplicatePolicy(rule: .sameShape, includesVideos: true)
+        ).scan
 
         XCTAssertEqual(scan?.groups, [PossibleDuplicateGroup(members: late.map(\.uid), differences: [.fileType])])
     }
@@ -7532,7 +7541,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let scan = await finder.possibleDuplicates(
             excluding: [], policy: PossibleDuplicatePolicy(rule: .sameSecond, includesVideos: true))
 
-        XCTAssertEqual(scan, PossibleDuplicateScan())
+        XCTAssertEqual(scan, .checked(PossibleDuplicateScan()))
         XCTAssertEqual(server.readCounts.sharingMembers, 0)
     }
 
@@ -7542,7 +7551,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let scan = await finder.possibleDuplicates(
             excluding: [], policy: PossibleDuplicatePolicy(rule: .sameSecond, includesVideos: true))
 
-        XCTAssertNil(scan, "an unknown library must not read as a library without possible duplicates")
+        XCTAssertEqual(scan, .failed, "an unknown library must not read as a library without possible duplicates")
         XCTAssertEqual(server.readCounts.sharingMembers, 0)
     }
 }
