@@ -69,7 +69,7 @@ public final class TimelineSearchProjection: Sendable {
             isDateOrdered = true
         }
         self.revision = revision
-        if let matches = key.semanticMatches, !matches.nameOnly.isEmpty {
+        if let matches = key.semanticMatches, matches.hasNameOnly {
             // Keep lexical and independently ranked matches ready while a changed name is resolved.
             let plain = TimelineSearchProjectionKey(
                 sourceRevision: key.sourceRevision, query: key.query, context: key.context,
