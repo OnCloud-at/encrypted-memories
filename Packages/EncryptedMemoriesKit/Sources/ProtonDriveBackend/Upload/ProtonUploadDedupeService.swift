@@ -1250,24 +1250,25 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         var endpointFailureIDs: Set<String> = []
         var conflicts: Set<String> = []
 
-        @Sendable func read(_ chunk: [String]) async throws -> [AlbumPhotoLinkBody]? {
+        typealias Reply = (rows: [AlbumPhotoLinkBody], complete: Bool)
+        @Sendable func read(_ chunk: [String]) async throws -> Reply {
             try Task.checkCancellation()
             do {
-                let links = try await session.fetchPhotoLinksMetadata(shareID: shareID, linkIDs: chunk)
+                let reply = try await session.readPhotoLinksMetadata(shareID: shareID, linkIDs: chunk)
                 try Task.checkCancellation()
-                return links
+                return (reply.links ?? [], reply.isComplete)
             } catch {
                 try UploadError.rethrowIfCancelled(error, nativeCancellation: .preserveOriginal)
-                return nil
+                return ([], false)
             }
         }
-        func record(_ reply: [AlbumPhotoLinkBody]?, for chunk: [String]) {
-            guard let reply else {
-                endpointFailureIDs.formUnion(chunk)
-                return
-            }
+        func record(_ reply: Reply, for chunk: [String]) {
             let requested = Set(chunk)
-            for link in reply {
+            // Usable rows stand on their own. Only a complete, attributable reply can prove an omission.
+            if !reply.complete || reply.rows.contains(where: { !requested.contains($0.linkID ?? "") }) {
+                endpointFailureIDs.formUnion(chunk)
+            }
+            for link in reply.rows {
                 guard let id = link.linkID, requested.contains(id), !conflicts.contains(id) else { continue }
                 if let first = links[id] {
                     guard !sameIndexMetadata(first, link) else { continue }
