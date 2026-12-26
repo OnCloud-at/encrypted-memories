@@ -1211,10 +1211,10 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             return
         }
         let lineage = rows.lineageRows
-        let endpointFailures = Set(ids).intersection(fetched.endpointFailureIDs)
+        let endpointFailures = fetched.endpointFailureIDs
         let omitted = Set(ids.filter { fetched.links[$0] == nil }).subtracting(endpointFailures)
         let gone = store.linksOmittedTwice(
-            omitted: omitted, returned: Set(fetched.links.keys).intersection(ids), hashKeyEpoch: material.epoch,
+            omitted: omitted, returned: fetched.conflicts.union(fetched.links.keys), hashKeyEpoch: material.epoch,
             interval: lineageRepairSweepInterval)
         let unresolved = lineage.unresolvedLinkIDs.subtracting(gone)
         guard
@@ -1235,6 +1235,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
     private struct RemoteMetadataFetch {
         var links: [String: AlbumPhotoLinkBody]
         var endpointFailureIDs: Set<String>
+        var conflicts: Set<String> = []
     }
 
     private static func fetchLinks(
@@ -1290,7 +1291,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         if links.count < ids.count {
             DebugLog.log("[Dedupe] metadata re-fetch unresolved=\(ids.count - links.count)")
         }
-        return RemoteMetadataFetch(links: links, endpointFailureIDs: endpointFailureIDs.union(conflicts))
+        return RemoteMetadataFetch(
+            links: links, endpointFailureIDs: endpointFailureIDs.union(conflicts), conflicts: conflicts)
     }
 
     private static func sameIndexMetadata(_ lhs: AlbumPhotoLinkBody, _ rhs: AlbumPhotoLinkBody) -> Bool {

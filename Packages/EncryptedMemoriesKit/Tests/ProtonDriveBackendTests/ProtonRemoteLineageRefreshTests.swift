@@ -621,10 +621,7 @@ extension DriveSessionStubSuite {
             StubURLProtocol.reset()
             let (directory, content) = try IndexStores.makeContent()
             defer { IndexStores.closeContent(content, in: directory) }
-            #expect(
-                content.seedRemoteContentIndex(
-                    [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                    unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            #expect(seedMain(in: content))
             routeEmptyEvents(from: "one", to: "two")
             let service = makeService(content: content, lineage: nil)
             try await service.prepareRemoteIndex { _ in }
@@ -678,10 +675,7 @@ extension DriveSessionStubSuite {
                             ],
                             lineage: [], hashKeyEpoch: "epoch", eventID: "one", unresolvedRemoteLinkIDs: []) == false)
                 }
-                #expect(
-                    content.seedRemoteContentIndex(
-                        [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                        unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+                #expect(seedMain(in: content))
                 routeEmptyEvents(from: "one", to: "two")
                 try await refresh(content: content, lineage: lineage)
                 #expect(content.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch")?.eventID == "two")
@@ -725,10 +719,7 @@ extension DriveSessionStubSuite {
                             lineage: [], hashKeyEpoch: "epoch", eventID: "one", unresolvedRemoteLinkIDs: []))
                     #expect(!lineage.acceptsWrites)
                 }
-                #expect(
-                    content.seedRemoteContentIndex(
-                        [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                        unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+                #expect(seedMain(in: content))
                 StubURLProtocol.reset()
                 routeEmptyEvents(from: "one", to: "two")
                 StubURLProtocol.route("GET /drive/volumes/vol1/events/latest", json: #"{"Code":1000,"EventID":"two"}"#)
@@ -758,10 +749,7 @@ extension DriveSessionStubSuite {
             let stores = try IndexStores()
             defer { stores.close() }
             let (content, lineage) = (stores.content, stores.lineage)
-            #expect(
-                content.seedRemoteContentIndex(
-                    [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                    unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            #expect(seedMain(in: content))
             StubURLProtocol.reset()
             routeEmptyEvents(from: "one", to: "two")
             StubURLProtocol.route("GET /drive/volumes/vol1/events/latest", json: #"{"Code":1000,"EventID":"two"}"#)
@@ -798,10 +786,7 @@ extension DriveSessionStubSuite {
             let stores = try IndexStores()
             defer { stores.close() }
             let (content, lineage) = (stores.content, stores.lineage)
-            #expect(
-                content.seedRemoteContentIndex(
-                    [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                    unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            #expect(seedMain(in: content))
             StubURLProtocol.reset()
             routeEmptyEvents(from: "one", to: "two")
             StubURLProtocol.route("GET /drive/volumes/vol1/events/latest", json: #"{"Code":1000,"EventID":"two"}"#)
@@ -875,10 +860,7 @@ extension DriveSessionStubSuite {
             let stores = try IndexStores()
             defer { stores.close() }
             let (content, lineage) = (stores.content, stores.lineage)
-            #expect(
-                content.seedRemoteContentIndex(
-                    [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                    unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            #expect(seedMain(in: content))
             StubURLProtocol.reset()
             routeEmptyEvents(from: "one", to: "two")
             StubURLProtocol.route("GET /drive/volumes/vol1/events/latest", json: #"{"Code":1000,"EventID":"two"}"#)
@@ -936,10 +918,7 @@ extension DriveSessionStubSuite {
             let stores = try IndexStores()
             defer { stores.close() }
             let (content, lineage) = (stores.content, stores.lineage)
-            #expect(
-                content.seedRemoteContentIndex(
-                    [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                    unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            #expect(seedMain(in: content))
             StubURLProtocol.reset()
             routeEmptyEvents(from: "one", to: "two")
             StubURLProtocol.route("GET /drive/volumes/vol1/events/latest", json: #"{"Code":1000,"EventID":"two"}"#)
@@ -967,10 +946,7 @@ extension DriveSessionStubSuite {
             let stores = try IndexStores()
             defer { stores.close() }
             let (content, lineage) = (stores.content, stores.lineage)
-            #expect(
-                content.seedRemoteContentIndex(
-                    [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                    unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            #expect(seedMain(in: content))
             StubURLProtocol.reset()
             StubURLProtocol.hang("GET /drive/volumes/vol1/events/one")
             let gate = TimelineMetadataStartGate(startLimit: .seconds(60), limit: .seconds(60), sleep: Self.neverFires)
@@ -1076,10 +1052,7 @@ extension DriveSessionStubSuite {
             let stores = try IndexStores()
             defer { stores.close() }
             let (content, lineage) = (stores.content, stores.lineage)
-            #expect(
-                content.seedRemoteContentIndex(
-                    [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                    unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            #expect(seedMain(in: content))
             StubURLProtocol.reset()
             StubURLProtocol.route("GET /drive/volumes/vol1/events/latest", json: #"{"Code":1000,"EventID":"one"}"#)
             StubURLProtocol.hang("GET /drive/volumes/vol1/photos")
@@ -1138,10 +1111,7 @@ extension DriveSessionStubSuite {
             let stores = try IndexStores()
             defer { stores.close() }
             let (content, lineage) = (stores.content, stores.lineage)
-            #expect(
-                content.seedRemoteContentIndex(
-                    [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                    unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            #expect(seedMain(in: content))
             StubURLProtocol.reset()
             routeEmptyEvents(from: "one", to: "two")
             routeEmptyEvents(from: "two", to: "two")
@@ -1219,10 +1189,7 @@ extension DriveSessionStubSuite {
             let url = directory.appendingPathComponent("lineage.sqlite")
             let lineage = try #require(UploadRemoteLineageIndexStore(url: url))
             defer { lineage.close() }
-            #expect(
-                content.seedRemoteContentIndex(
-                    [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                    unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            #expect(seedMain(in: content))
             #expect(
                 lineage.replaceRows(
                     identities: [], lineage: [], hashKeyEpoch: "epoch", eventID: "one", unresolvedRemoteLinkIDs: []))
@@ -1262,10 +1229,7 @@ extension DriveSessionStubSuite {
             let stores = try IndexStores()
             defer { stores.close() }
             let (content, lineage) = (stores.content, stores.lineage)
-            #expect(
-                content.seedRemoteContentIndex(
-                    [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                    unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            #expect(seedMain(in: content))
             #expect(
                 lineage.replaceRows(
                     identities: [], lineage: [], hashKeyEpoch: "epoch", eventID: "one", unresolvedRemoteLinkIDs: []))
@@ -1301,10 +1265,7 @@ extension DriveSessionStubSuite {
                 UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
             let lineage = try #require(
                 UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            #expect(
-                content.seedRemoteContentIndex(
-                    [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                    unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            #expect(seedMain(in: content))
             #expect(
                 lineage.replaceRows(
                     identities: [], lineage: [], hashKeyEpoch: "epoch", eventID: "one", unresolvedRemoteLinkIDs: []))
@@ -1423,10 +1384,7 @@ extension DriveSessionStubSuite {
             let stores = try IndexStores()
             defer { stores.close() }
             let (content, lineage) = (stores.content, stores.lineage)
-            #expect(
-                content.seedRemoteContentIndex(
-                    [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                    unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            #expect(seedMain(in: content))
             #expect(
                 lineage.replaceRows(
                     identities: [], lineage: [], hashKeyEpoch: "epoch", eventID: "one", unresolvedRemoteLinkIDs: []))
@@ -1958,7 +1916,8 @@ extension DriveSessionStubSuite {
 
         /// A failed request proves nothing about a link: it neither counts as an omission nor settles one.
         @Test func aFailedRequestNeverSettlesALink() async throws {
-            let fixture = try RepairFixture(unresolved: ["photo"])
+            let disputed: Set<String> = ["direct", "reversed", "photo", "retry"]
+            let fixture = try RepairFixture(unresolved: disputed.union(["healthy"]))
             defer { fixture.close() }
             try routeMetadata([])
             try await fixture.refresh(to: "two")
@@ -1972,12 +1931,30 @@ extension DriveSessionStubSuite {
                     fixture.lineage.health(hashKeyEpoch: "epoch", contentCheckpoint: checkpoint(next)) == .incomplete)
             }
             #expect(try metadataRequestLinkIDs().filter { $0 == "photo" }.count == 6)
-            // A conflict on the retry cannot confirm an earlier omission.
-            fixture.clock.advance(ProtonUploadDedupeService.lineageRepairSweepInterval)
-            try routeMetadata([], retry: [["LinkID": "photo", "State": 1], ["LinkID": "photo", "State": 2]])
-            try await fixture.refresh(to: "five")
-            #expect(fixture.lineage.health(hashKeyEpoch: "epoch", contentCheckpoint: checkpoint("five")) == .incomplete)
-            #expect(try metadataRequestLinkIDs().filter { $0 == "photo" }.count == 8)
+            // A conflicting return resets the first omission in either order, even on the retry.
+            func pair(_ id: String, _ state: Int) -> [[String: Any]] {
+                [state, 3 - state].map { ["LinkID": id, "State": $0] }
+            }
+            let healthy = try fixture.keys.activePhoto("healthy", attributes: #"{"iOS.photos":{"ICloudID":"cloud"}}"#)
+            try routeMetadata(
+                [healthy] + pair("direct", 2) + pair("reversed", 1), retry: pair("photo", 1) + pair("retry", 2))
+            for next in ["five", "six", "seven"] {
+                fixture.clock.advance(ProtonUploadDedupeService.lineageRepairSweepInterval)
+                try await fixture.refresh(to: next)
+                let health = fixture.lineage.health(hashKeyEpoch: "epoch", contentCheckpoint: checkpoint(next))
+                #expect(health == (next == "seven" ? .complete : .incomplete))
+                #expect(
+                    fixture.lineage.activeMainLinkIDs(forExternalIdentifier: "cloud", hashKeyEpoch: "epoch") == [
+                        "healthy"
+                    ])
+                if next == "five" {
+                    #expect(try metadataRequestLinkIDs().filter { $0 == "photo" }.count == 8)
+                } else {
+                    #expect(Set(try metadataRequestLinkIDs()) == disputed)
+                }
+                StubURLProtocol.reset()
+                try routeMetadata([])
+            }
         }
 
         /// The repair runs after the events, so a hanging or failing repair read never holds them back.
@@ -2015,10 +1992,7 @@ extension DriveSessionStubSuite {
             let lineage = try #require(
                 UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
             defer { lineage.close() }
-            #expect(
-                content.seedRemoteContentIndex(
-                    [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                    unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            #expect(seedMain(in: content))
             #expect(
                 lineage.replaceRows(
                     identities: [
@@ -2091,10 +2065,7 @@ extension DriveSessionStubSuite {
             let stores = try IndexStores()
             defer { stores.close() }
             let (content, lineage) = (stores.content, stores.lineage)
-            #expect(
-                content.seedRemoteContentIndex(
-                    [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                    unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            #expect(seedMain(in: content))
             StubURLProtocol.reset()
             routeEmptyEvents(from: "one", to: "two")
             StubURLProtocol.route("GET /drive/volumes/vol1/events/latest", json: #"{"Code":1000,"EventID":"two"}"#)
@@ -2131,10 +2102,7 @@ extension DriveSessionStubSuite {
             let stores = try IndexStores()
             defer { stores.close() }
             let (content, lineage) = (stores.content, stores.lineage)
-            #expect(
-                content.seedRemoteContentIndex(
-                    [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                    unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            #expect(seedMain(in: content))
             StubURLProtocol.reset()
             routeEmptyEvents(from: "one", to: "two")
             StubURLProtocol.route("GET /drive/volumes/vol1/events/latest", json: #"{"Code":1000,"EventID":"two"}"#)
@@ -2452,6 +2420,12 @@ extension DriveSessionStubSuite {
                     ? [HeldRequestGate.self, StubURLProtocol.self] : [StubURLProtocol.self])
         }
 
+        private func seedMain(in content: UploadIdentityManifestStore) -> Bool {
+            content.seedRemoteContentIndex(
+                [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
+                unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one"))
+        }
+
         private func checkpoint(_ eventID: String) -> UploadRemoteContentIndexCheckpoint {
             .init(eventID: eventID, refreshedAt: Date())
         }
@@ -2746,17 +2720,15 @@ extension DriveSessionStubSuite {
 
         /// A content and a lineage index at event "one" with unresolved lineage links, and a clock for the sweeps.
         private struct RepairFixture: Sendable {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let directory: URL
             let clock = ManualClock()
             let keys: LineageKeys
             let content: UploadIdentityManifestStore
             let lineage: UploadRemoteLineageIndexStore
 
             init(unresolved: Set<String>) throws {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                (directory, content) = try IndexStores.makeContent()
                 keys = try LineageKeys()
-                content = try #require(
-                    UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
                 let clock = clock
                 lineage = try #require(
                     UploadRemoteLineageIndexStore(
@@ -2785,9 +2757,8 @@ extension DriveSessionStubSuite {
             }
 
             func close() {
-                content.close()
                 lineage.close()
-                try? FileManager.default.removeItem(at: directory)
+                IndexStores.closeContent(content, in: directory)
             }
         }
 
