@@ -2354,14 +2354,14 @@ public actor ThumbnailFeedCore {
         if crawlLaneIsFree(crawlGate.lanes(snapshot)) { wakeWorkers(.lane) }
     }
 
-    /// In a background window every batch waits for the coordinator's single heavy permit, so a waiting backup item
-    /// goes first and batches run one at a time. Nil in the foreground, where the crawl runs as before, and when the
-    /// window ends during the wait.
+    /// In the background every batch waits for the crawl's turn and the coordinator's single heavy permit, so a waiting
+    /// backup item goes first and batches run one at a time. Nil in the foreground, where the crawl runs as before, and
+    /// when the window ends during the wait.
     private func backgroundWindowPermit() async -> LibraryBackgroundWindowPermit? {
         let id = UUID()
         let wait = Task { [resourceCoordinator, cache] in
             await LibraryBackgroundWindowPermit.acquire(
-                LibraryBackgroundWorkTuning.crawlBatch, coordinator: resourceCoordinator,
+                .thumbnails, LibraryBackgroundWorkTuning.crawlBatch, coordinator: resourceCoordinator,
                 runtimeState: cache.runtimeState)
         }
         windowPermitWaits[id] = wait

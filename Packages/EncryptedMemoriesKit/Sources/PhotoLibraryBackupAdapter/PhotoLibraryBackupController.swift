@@ -58,6 +58,23 @@ private final class RefreshScanResult {
     var lockWasBusy = false
 }
 
+/// What the background gives the backup of one account now. The runner reads it before each upload.
+final class BackupBackgroundGrant: Sendable {
+    enum Kind {
+        /// The continued task, from its start until its end or expiry: large files upload in the background, too.
+        case continuedTask
+        case window
+        /// Other work waits for the window, so no new upload starts.
+        case turnIsOver
+    }
+
+    private let kind = Mutex(Kind.window)
+    var now: Kind {
+        get { kind.withLock { $0 } }
+        set { kind.withLock { $0 = newValue } }
+    }
+}
+
 /// Coordinates shared Photo Library backup behavior across Apple platforms.
 ///
 /// Consent contract: backup never enables itself. `enableBackup()` is the only entry point that
@@ -330,9 +347,7 @@ public final class PhotoLibraryBackupController {
     /// The owner that started the active run. A background window may take over only an automatic foreground pass.
     private var activeRunOwner: BackupExecutionOwner?
     private var pendingSyncAfterStop = false
-    /// True from the start of a continued task until its end or expiry: large files upload in the background, too. It
-    /// belongs to the backup of this account, and it changes at once, so no upload starts on an ended task.
-    @ObservationIgnored nonisolated let continuedTaskRuns = Mutex(false)
+    @ObservationIgnored let backgroundGrant = BackupBackgroundGrant()
     @ObservationIgnored private nonisolated let backupRecheckGeneration = Mutex<UInt64>(0)
     private var isShuttingDown = false {
         didSet {
@@ -485,7 +500,11 @@ public final class PhotoLibraryBackupController {
                 tagAdder: tagAdder,
                 editReplacement: editReplacement,
                 configuration: Self.runnerConfiguration(retry: retryPolicy),
-                throttleInputs: runtimeSignals.current,
+                throttleInputs: { [backgroundGrant, current = runtimeSignals.current] in
+                    var inputs = current()
+                    inputs.isBackgroundTurnOver = backgroundGrant.now == .turnIsOver
+                    return inputs
+                },
                 runtimeChanges: runtimeSignals.updates,
                 markSourceUnavailable: { source in
                     guard PhotoLibraryResourceResolver.photosNoLongerLists(source.identifier) else { return false }
@@ -500,8 +519,8 @@ public final class PhotoLibraryBackupController {
                     PhotoLibraryContinuedBackupVolume.bytes(
                         of: catalogStore.presence(for: [source.identifier]).present[source.identifier])
                 },
-                backgroundUploadLimit: { [weak self] in
-                    self?.continuedTaskRuns.withLock { $0 } == true
+                backgroundUploadLimit: { [backgroundGrant] in
+                    backgroundGrant.now == .continuedTask
                         ? nil : PhotoLibraryContinuedBackupPrompt.backgroundUploadLimit
                 }
             )
@@ -3173,6 +3192,8 @@ public final class PhotoLibraryBackupController {
         // starts no pass. A scene that came to the foreground during the scan found the pass busy: its pass starts now.
         // The same holds for a pass that still held large files back when the app came to the foreground.
         if scannedOnly || holdsLargeFiles, !runtimeSignals.current().isAppInBackground {
+            // Once per pass that held files back: the next pass can end before it releases them itself.
+            queueStore?.releaseHeldUploads()
             logNext(.foregroundPassAfterScan)
             syncNow()
             return

@@ -64,9 +64,9 @@ struct ThumbnailCrawlBudgetTests {
             for isCharging in [true, false] {
                 let snapshot = LibraryRuntimeSnapshot(
                     isOnExternalPower: isCharging, network: LibraryNetworkState(usedInterfaces: [.wifi]),
-                    executionOpportunity: .backgroundPermitted)
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.searchIndex, .suggestions])
                 #expect(
-                    LibraryResourcePolicy.lanes(for: work, snapshot, hasWindow: true) == (isCharging ? 1 : 0),
+                    LibraryResourcePolicy.lanes(for: work, snapshot) == (isCharging ? 1 : 0),
                     "\(work)")
             }
         }

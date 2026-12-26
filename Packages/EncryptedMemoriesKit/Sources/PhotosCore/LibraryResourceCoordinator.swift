@@ -8,7 +8,7 @@ public enum LibraryHeavyWorkload: String, Sendable, Equatable {
     case backupHashing
     case cryptoPreparation
     case videoDerivative
-    /// The timeline order pass, the thumbnail crawl and the library metadata ask for admission only in an iOS background window.
+    /// The timeline order pass, the thumbnail crawl and the library metadata ask only in an iOS background window.
     case timelineOrderPass
     case thumbnailCrawl
     /// One request of file names or of places, in an iOS background window.

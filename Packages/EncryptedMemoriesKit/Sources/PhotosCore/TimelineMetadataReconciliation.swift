@@ -77,14 +77,8 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
             task = Task(priority: taskPriority) { [self] in
                 await startGate?.wait()
                 // Only an owed pass waits: after the last pass, the task ends instead of waiting untracked.
-                while hasOwedInput(generation: runGeneration), let opportunity = await waitUntilAPassMayRun() {
-                    if opportunity == .backgroundPermitted {
-                        await runInBackgroundWindow(generation: runGeneration, operation: operation)
-                    } else {
-                        guard let pass = takeInput(generation: runGeneration) else { break }
-                        await operation(pass)
-                        finish(pass)
-                    }
+                while hasOwedInput(generation: runGeneration), await waitUntilAPassMayRun() {
+                    await runPass(generation: runGeneration, operation: operation)
                 }
             }
             return replacedTask
@@ -117,36 +111,41 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
     /// A pass waits while the app is suspended and while the device is critically hot. A foreground app runs it,
     /// also when inactive; a background window of iOS runs it under the coordinator's permit. The runtime state
     /// yields its current snapshot first, so a change between the check and the subscription cannot be missed.
-    /// The state never interrupts a running foreground pass, and an owed inventory stays for the pass that follows.
-    /// Returns the opportunity, or nil after cancellation.
-    private func waitUntilAPassMayRun() async -> LibraryExecutionOpportunity? {
+    /// False after cancellation.
+    private func waitUntilAPassMayRun() async -> Bool {
         for await snapshot in runtimeState.updates() {
             if LibraryResourcePolicy.lanes(for: .timelineOrderPass, snapshot) > 0 {
-                return snapshot.executionOpportunity
+                return true
             }
             lock.withLock { heldSnapshots += 1 }
         }
-        return nil
+        return false
     }
 
-    /// In a background window a pass runs only under the coordinator's single heavy permit, so a waiting backup item
-    /// goes first. When the permit yields or the window ends, the pass is cancelled; the operation stops at its next
-    /// page and keeps the pages it saved. The pass stays owed and runs again in the next window or in the foreground.
-    private func runInBackgroundWindow(
+    /// In the background a pass runs only in its turn and under the coordinator's single heavy permit, so a waiting
+    /// backup item goes first. When the permit yields, the turn ends or a foreground pass meets the background, the pass
+    /// is cancelled; the operation stops at its next page and keeps the pages it saved. The pass stays owed and runs
+    /// again in the next turn or in the foreground.
+    private func runPass(
         generation: UInt64, operation: @escaping @Sendable (Pass) async -> Void
     ) async {
-        guard
-            let permit = await LibraryBackgroundWindowPermit.acquire(
-                LibraryBackgroundWorkTuning.orderPass, coordinator: coordinator, runtimeState: runtimeState)
+        let permit = await LibraryBackgroundWindowPermit.acquire(
+            .timeline, LibraryBackgroundWorkTuning.orderPass, coordinator: coordinator, runtimeState: runtimeState)
+        defer { permit?.release() }
+        guard permit != nil || runtimeState.snapshot().executionOpportunity < .backgroundPermitted,
+            let pass = takeInput(generation: generation)
         else { return }
-        defer { permit.release() }
-        guard let pass = takeInput(generation: generation) else { return }
         let stopped = await withTaskGroup(of: Bool.self) { group in
             group.addTask {
                 await operation(pass)
                 return false
             }
-            group.addTask { await permit.nextStop() != nil }
+            group.addTask { [runtimeState] in
+                if let permit { return await permit.nextStop() != nil }
+                for await snapshot in runtimeState.updates()
+                where snapshot.executionOpportunity >= .backgroundPermitted { return true }
+                return false
+            }
             // The first child that ends decides: the pass, or a stop that cancels it.
             let first = await group.next() ?? false
             group.cancelAll()

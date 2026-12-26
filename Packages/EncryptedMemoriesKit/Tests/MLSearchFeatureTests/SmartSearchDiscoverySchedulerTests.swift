@@ -631,6 +631,7 @@ import TimelineCore
             cacheAccess: { await cache.access() })
         #expect(await cache.saves == 0)
 
+        runtime.update { $0.backgroundTurns = [.suggestions] }
         await scheduler.runWindow()
 
         #expect(await cache.saves == 1)

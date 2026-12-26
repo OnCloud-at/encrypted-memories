@@ -1445,8 +1445,8 @@ final class MobileLibraryModel {
         let units = [
             photoBackup.backgroundWorkUnit(
                 owner: .iOSBackgroundTask, endShortGrace: { PhotoBackupBackgroundGrace.shared.end() }),
-            // The order pass, the file names and the thumbnail crawl run in every window by themselves, one step at a
-            // time behind the backup. These units keep the window open until they ended.
+            // The order pass, the file names and the thumbnail crawl run by themselves, in the background only while the
+            // scheduler gives them a turn. These units keep the turn until they ended.
             BackgroundWorkUnit(
                 .timeline,
                 state: { [weak self] in
@@ -1476,7 +1476,7 @@ final class MobileLibraryModel {
                 .suggestions,
                 state: { kind in
                     let snapshot = LibraryRuntimeState.shared.snapshot()
-                    let hasLane = LibraryResourcePolicy.lanes(for: .searchSuggestions, snapshot, hasWindow: true) > 0
+                    let hasLane = LibraryResourcePolicy.lanes(for: .searchSuggestions, snapshot, hasTurn: true) > 0
                     return kind == .smartSearch && hasLane ? .ready : .idle
                 },
                 run: { [weak self] _ in

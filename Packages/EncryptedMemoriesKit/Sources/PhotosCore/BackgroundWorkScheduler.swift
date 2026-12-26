@@ -40,18 +40,22 @@ public struct BackgroundWorkUnit {
     let state: @MainActor (BackgroundWindowKind) -> State
     /// Works until nothing is left, until the device state stops it, or until the task is cancelled.
     let run: @MainActor (BackgroundWindowKind) async -> End
+    /// Lets `run` return at its next boundary, because other work waits for the window. False: `run` is cancelled.
+    let endTurn: @MainActor (BackgroundWindowKind) -> Bool
 
     public init(
         _ rank: BackgroundWorkRank, needsLibrary: Bool = true,
         requests: @escaping @MainActor () -> [BackgroundWindowKind: Date] = { [:] },
         state: @escaping @MainActor (BackgroundWindowKind) -> State,
-        run: @escaping @MainActor (BackgroundWindowKind) async -> End
+        run: @escaping @MainActor (BackgroundWindowKind) async -> End,
+        endTurn: @escaping @MainActor (BackgroundWindowKind) -> Bool = { _ in false }
     ) {
         self.rank = rank
         self.needsLibrary = needsLibrary
         self.requests = requests
         self.state = state
         self.run = run
+        self.endTurn = endTurn
     }
 
     func isReady(in kind: BackgroundWindowKind) -> Bool { state(kind) == .ready }
@@ -71,6 +75,8 @@ public protocol BackgroundWindowRequesting: AnyObject, Sendable {
 
 /// Gives the time of every background window to the work of the account, by rank. Work that cannot run now does not
 /// hold the next one back; when it can run again, the lower work stops at its boundary and gives the window back.
+/// Work that used its turn (`LibraryBackgroundWorkTuning`) while other work is ready waits for the next round, which
+/// starts with the backup again. The scheduler gives one unit of a window the turn at a time.
 /// The scheduler stores nothing: each unit knows from its own saved state what is left.
 @MainActor
 public final class BackgroundWorkScheduler {
@@ -92,16 +98,23 @@ public final class BackgroundWorkScheduler {
         }
     }
 
-    /// Two long windows that are open together share a running unit. A short window runs its own small step.
+    /// Windows that are open together share a running unit. Only the backup does a small step of its own in a short one.
     private struct RunKey: Hashable {
         let rank: BackgroundWorkRank
         let isShort: Bool
+
+        init(_ rank: BackgroundWorkRank, in kind: BackgroundWindowKind) {
+            self.rank = rank
+            isShort = rank == .backup && kind == .libraryRefresh
+        }
     }
 
     /// The running work of one unit. It stops when its last window leaves.
     private final class SharedRun {
         let work: Task<BackgroundWorkUnit.End, Never>
         var windows = 0
+        var turn: Task<Void, Never>?
+        var isTurnOver = false
 
         init(_ work: Task<BackgroundWorkUnit.End, Never>) { self.work = work }
     }
@@ -115,6 +128,7 @@ public final class BackgroundWorkScheduler {
     private let ledger: BackgroundWindowLedger
     private let log: BackgroundWorkLog
     private let expiryDeadline: @Sendable () async -> Void
+    private let turnEnd: @Sendable (Duration) async -> Void
     private let accountReference = WeakAsyncReference<Account>()
     private var account: Account?
     private var windows: [UUID: Task<Void, Never>] = [:]
@@ -127,7 +141,8 @@ public final class BackgroundWorkScheduler {
         log: BackgroundWorkLog = .system,
         expiryDeadline: @escaping @Sendable () async -> Void = {
             try? await Task.sleep(for: BackgroundWorkScheduler.expiryLimit)
-        }
+        },
+        turnEnd: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
         self.runtimeState = runtimeState
         self.readiness = readiness
@@ -135,6 +150,7 @@ public final class BackgroundWorkScheduler {
         self.ledger = ledger
         self.log = log
         self.expiryDeadline = expiryDeadline
+        self.turnEnd = turnEnd
     }
 
     // MARK: - Account
@@ -161,6 +177,7 @@ public final class BackgroundWorkScheduler {
         // The next account never joins the work of this one.
         for run in running.values { run.work.cancel() }
         running = [:]
+        publishTurns()
         for kind in Self.requestedKinds { requester?.cancel(kind) }
     }
 
@@ -246,38 +263,52 @@ public final class BackgroundWorkScheduler {
         guard case .ready(let account) = wait else { return wait.outcomeWithoutService(didExpire: didExpire()) }
 
         var open = account.units
+        var nextRound: [BackgroundWorkUnit] = []
         var libraryIsLoaded = false
         var didWork = false
         var isOwed = false
         // A window without a request of the OS, as on macOS, ends with its account.
-        while self.account === account, !Task.isCancelled, let index = open.firstIndex(where: { $0.isReady(in: kind) })
-        {
+        while self.account === account, !Task.isCancelled {
+            guard let index = open.firstIndex(where: { $0.isReady(in: kind) }) else {
+                guard nextRound.contains(where: { $0.isReady(in: kind) }) else { break }
+                open = (open + nextRound).sorted { $0.rank.order < $1.rank.order }
+                nextRound = []
+                continue
+            }
             if open[index].needsLibrary, !libraryIsLoaded {
                 try? await Task { await account.libraryLoaded() }.valueUntilCancelled()
                 libraryIsLoaded = true
                 continue
             }
-            let end = await run(open[index], in: kind, yieldingTo: open[..<index])
+            let unit = open[index]
+            let (end, isTurnOver) = await run(
+                unit, in: kind, yieldingTo: open[..<index], others: open.filter { $0.rank != unit.rank } + nextRound)
             didWork = true
+            if isTurnOver {
+                nextRound.append(open.remove(at: index))
+                continue
+            }
             // Work that the device state stopped stays open and continues when the state lets it.
             guard let end, open[index].isReady(in: kind) else { continue }
             open.remove(at: index)
             if end == .deferred { isOwed = true }
         }
         guard !Task.isCancelled else { return .afterWork(didExpire: didExpire(), didComplete: false) }
-        guard isOwed || open.contains(where: { $0.state(kind) == .blocked }) else { return didWork ? .ran : .notNeeded }
+        guard isOwed || (open + nextRound).contains(where: { $0.state(kind) == .blocked }) else {
+            return didWork ? .ran : .notNeeded
+        }
         return didWork || runtimeState.snapshot().network.isReachable ? .deferred : .noNetwork
     }
 
     /// Runs one unit, or waits for it when another window runs it already. Nil when the unit was stopped: by the end of
     /// a window, by the state of the device, or because work of a higher rank can run again.
     private func run(
-        _ unit: BackgroundWorkUnit, in kind: BackgroundWindowKind, yieldingTo higher: ArraySlice<BackgroundWorkUnit>
-    ) async -> BackgroundWorkUnit.End? {
-        let key = RunKey(rank: unit.rank, isShort: kind == .libraryRefresh)
+        _ unit: BackgroundWorkUnit, in kind: BackgroundWindowKind, yieldingTo higher: ArraySlice<BackgroundWorkUnit>,
+        others: [BackgroundWorkUnit]
+    ) async -> (end: BackgroundWorkUnit.End?, isTurnOver: Bool) {
+        let key = RunKey(unit.rank, in: kind)
         let start = ContinuousClock.now
-        let shared = running[key] ?? SharedRun(Task { await unit.run(kind) })
-        running[key] = shared
+        let shared = running[key] ?? startTurn(of: unit, in: kind, others: others)
         shared.windows += 1
         let wait = Task { try await shared.work.valueUntilCancelled() }
         // The backup decides itself when to give up: a pass outlasts a short network change.
@@ -291,8 +322,12 @@ public final class BackgroundWorkScheduler {
         let end = try? await wait.valueUntilCancelled()
         watch.cancel()
         wait.cancel()
+        let isTurnOver = shared.isTurnOver
         shared.windows -= 1
         if shared.windows == 0 {
+            shared.turn?.cancel()
+            shared.isTurnOver = true
+            publishTurns()
             if end == nil { shared.work.cancel() }
             // Other work starts only after this work stopped.
             _ = await shared.work.value
@@ -309,6 +344,32 @@ public final class BackgroundWorkScheduler {
                 ),
                 (.init("ms"), .milliseconds(.now - start)),
             ])
-        return wasStopped ? nil : end
+        return (wasStopped ? nil : end, isTurnOver)
+    }
+
+    /// Starts the work and gives it the window. On macOS the app is never in the background, so no turn is limited there.
+    private func startTurn(
+        of unit: BackgroundWorkUnit, in kind: BackgroundWindowKind, others: [BackgroundWorkUnit]
+    ) -> SharedRun {
+        let shared = SharedRun(Task { await unit.run(kind) })
+        running[RunKey(unit.rank, in: kind)] = shared
+        publishTurns()
+        let limit = LibraryBackgroundWorkTuning.turn(of: unit.rank, isShort: kind == .libraryRefresh)
+        shared.turn = Task { [weak self, weak shared, runtimeState, turnEnd] in
+            repeat {
+                await turnEnd(limit)
+                guard !Task.isCancelled else { return }
+            } while runtimeState.snapshot().executionOpportunity < .backgroundPermitted
+                || !others.contains { $0.isReady(in: kind) }
+            shared?.isTurnOver = true
+            self?.publishTurns()
+            if !unit.endTurn(kind) { shared?.work.cancel() }
+        }
+        return shared
+    }
+
+    private func publishTurns() {
+        let turns = Set(running.filter { !$0.value.isTurnOver }.keys.map(\.rank))
+        runtimeState.update { $0.backgroundTurns = turns }
     }
 }

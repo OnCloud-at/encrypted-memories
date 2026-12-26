@@ -358,7 +358,8 @@ import Testing
         configuration.protocolClasses = [RangeProtocol.self]
         let runtime = LibraryRuntimeState(
             initial: LibraryRuntimeSnapshot(
-                network: LibraryNetworkState(isExpensive: true), executionOpportunity: .backgroundPermitted))
+                network: LibraryNetworkState(isExpensive: true), executionOpportunity: .backgroundPermitted,
+                backgroundTurns: [.searchIndex]))
         let transport = URLSessionMLModelArtifactTransport(
             session: URLSession(configuration: configuration), runtimeState: runtime)
         func download() async throws {
@@ -373,8 +374,14 @@ import Testing
         await #expect(throws: CancellationError.self) { try await download() }
         #expect(!FileManager.default.fileExists(atPath: destination.path))
 
+        runtime.update {
+            $0.network = LibraryNetworkState(usedInterfaces: [.wifi])
+            $0.backgroundTurns = [.backup]
+        }
+        await #expect(throws: CancellationError.self, "the turn belongs to other work") { try await download() }
+        runtime.update { $0.backgroundTurns = [.searchIndex] }
+
         // Wi-Fi goes away while the request runs. The request is not sent again on the next network.
-        runtime.update { $0.network = LibraryNetworkState(usedInterfaces: [.wifi]) }
         RangeProtocol.breaksNextRequest = {
             runtime.update { $0.network = LibraryNetworkState(isExpensive: true, usedInterfaces: [.cellular]) }
         }

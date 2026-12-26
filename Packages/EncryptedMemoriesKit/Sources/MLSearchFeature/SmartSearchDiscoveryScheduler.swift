@@ -87,7 +87,6 @@ public final class SmartSearchDiscoveryScheduler {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var eligible = false
-    @ObservationIgnored private var windowIsOpen = false
     @ObservationIgnored private var evidenceKey: String?
     @ObservationIgnored private var evidence: MLSearchBatchResults?
     @ObservationIgnored private var cacheTask: Task<Void, Never>?
@@ -640,22 +639,16 @@ public final class SmartSearchDiscoveryScheduler {
     }
 
     private func permitsRefresh(_ snapshot: LibraryRuntimeSnapshot) -> Bool {
-        LibraryResourcePolicy.lanes(for: .searchSuggestions, snapshot, hasWindow: windowIsOpen) > 0
+        LibraryResourcePolicy.lanes(for: .searchSuggestions, snapshot) > 0
     }
 
     /// Prepares the suggestions of the last `update` in a background window. Returns when no refresh is left, or at once
     /// when the caller is cancelled; the refresh then stops.
     public func runWindow() async {
-        setWindowOpen(true)
-        defer { setWindowOpen(false) }
+        conditionsChanged(runtimeState.snapshot())
         while let work = cacheTask ?? task {
             guard (try? await work.valueUntilCancelled()) != nil, work != (cacheTask ?? task) else { return }
         }
-    }
-
-    private func setWindowOpen(_ isOpen: Bool) {
-        windowIsOpen = isOpen
-        conditionsChanged(runtimeState.snapshot())
     }
 
     /// One line, at most every 10 seconds per distinct state, that names which gate keeps the refresh from

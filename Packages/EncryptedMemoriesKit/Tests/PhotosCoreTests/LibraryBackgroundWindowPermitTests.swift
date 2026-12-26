@@ -5,7 +5,8 @@ import XCTest
 
 final class LibraryBackgroundWindowPermitTests: XCTestCase {
     private func window(_ opportunity: LibraryExecutionOpportunity = .backgroundPermitted) -> LibraryRuntimeState {
-        LibraryRuntimeState(initial: LibraryRuntimeSnapshot(executionOpportunity: opportunity))
+        LibraryRuntimeState(
+            initial: LibraryRuntimeSnapshot(executionOpportunity: opportunity, backgroundTurns: [.thumbnails, .places]))
     }
 
     private func acquire(
@@ -13,7 +14,7 @@ final class LibraryBackgroundWindowPermitTests: XCTestCase {
     ) -> Task<LibraryBackgroundWindowPermit?, Never> {
         Task {
             await LibraryBackgroundWindowPermit.acquire(
-                LibraryBackgroundWorkTuning.crawlBatch, coordinator: coordinator, runtimeState: state)
+                .thumbnails, LibraryBackgroundWorkTuning.crawlBatch, coordinator: coordinator, runtimeState: state)
         }
     }
 
@@ -69,7 +70,7 @@ final class LibraryBackgroundWindowPermitTests: XCTestCase {
         await awaitWindowEvent(backup.entered, "the backup item")
         let step = Task<Bool, Never> {
             let ran = try? await LibraryBackgroundWindowPermit.step(
-                LibraryBackgroundWorkTuning.metadataRequest, coordinator: coordinator, runtimeState: state
+                .places, LibraryBackgroundWorkTuning.metadataRequest, coordinator: coordinator, runtimeState: state
             ) { state.snapshot().executionOpportunity == .foregroundActive }
             return ran == true
         }
@@ -82,16 +83,33 @@ final class LibraryBackgroundWindowPermitTests: XCTestCase {
         await backup.release()
     }
 
-    func testAPermitStopsAtTheEndOfTheWindow() async throws {
+    func testAPermitStopsAtTheEndOfItsTurnAndTheNextOneWaitsForTheNextTurn() async throws {
         let state = window()
         let coordinator = LibraryResourceCoordinator(runtimeState: state)
         let acquired = await boundedValue(of: acquire(state, coordinator))
         let permit = try XCTUnwrap(acquired ?? nil)
         defer { permit.release() }
         let stop = Task { await permit.nextStop() }
-        state.update { $0.executionOpportunity = .foregroundActive }
+        state.update { $0.backgroundTurns = [.backup] }
         let reason = await boundedValue(of: stop)
         XCTAssertEqual(reason, .some(.windowEnded))
+        XCTAssertTrue(permit.mustStop)
+        permit.release()
+
+        // The turn ends while the next batch waits behind a backup item: the free permit does not start it.
+        let backup = HeldPermit(coordinator)
+        await awaitWindowEvent(backup.entered, "the backup item")
+        state.update { $0.backgroundTurns = [.thumbnails] }
+        let next = acquire(state, coordinator)
+        let queued = await waitFor { await coordinator.waitingPermitCount == 1 }
+        XCTAssertTrue(queued)
+        state.update { $0.backgroundTurns = [.backup] }
+        await backup.release()
+        let refused = await waitFor { await coordinator.metrics().permitsReleased == 3 }
+        XCTAssertTrue(refused, "the batch gives the permit back at once")
+        state.update { $0.backgroundTurns = [.thumbnails] }
+        let admitted = await boundedValue(of: next)
+        try XCTUnwrap(admitted ?? nil).release()
     }
 
     func testAStepCheckSeesTheEndOfTheWindow() async throws {

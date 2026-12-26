@@ -1534,7 +1534,7 @@ struct ThumbnailFeedCoreTests {
         }
         // The backup window of iOS runs the app in the background.
         let runtimeState = LibraryRuntimeState(
-            initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+            initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
         let coordinator = await Self.coordinator(runtimeState)
         // Two downloaders from the start: only the permit can keep the second batch out.
         let feed = ThumbnailFeedCore(
@@ -1910,7 +1910,8 @@ struct ThumbnailFeedCoreTests {
         let crawled = [Self.uid("low-power-crawl-a"), Self.uid("low-power-crawl-b")]
         let loader = PriorityRecordingLoader(payload: Self.pngData(width: 24, height: 24))
         let runtimeState = LibraryRuntimeState(
-            initial: LibraryRuntimeSnapshot(isLowPowerMode: true, executionOpportunity: .backgroundPermitted))
+            initial: LibraryRuntimeSnapshot(
+                isLowPowerMode: true, executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
         let coordinator = await Self.coordinator(runtimeState)
         let feed = ThumbnailFeedCore(
             cache: Self.cache("low-power-crawl", runtimeState: runtimeState),
@@ -1946,7 +1947,8 @@ struct ThumbnailFeedCoreTests {
             await firstLoad.wait()
         }
         let runtimeState = LibraryRuntimeState(
-            initial: LibraryRuntimeSnapshot(isLowPowerMode: true, executionOpportunity: .backgroundPermitted))
+            initial: LibraryRuntimeSnapshot(
+                isLowPowerMode: true, executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
         let coordinator = await Self.coordinator(runtimeState)
         // One worker: after the first photo, the second one is already queued when the worker asks again.
         let feed = ThumbnailFeedCore(
@@ -1977,7 +1979,7 @@ struct ThumbnailFeedCoreTests {
             if index == 0 { await firstBatch.wait() }
         }
         let runtimeState = LibraryRuntimeState(
-            initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+            initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
         let coordinator = await Self.coordinator(runtimeState)
         let feed = ThumbnailFeedCore(
             cache: Self.cache("backup-first", runtimeState: runtimeState),
@@ -2006,7 +2008,7 @@ struct ThumbnailFeedCoreTests {
         let crawled = [Self.uid("window-end-a"), Self.uid("window-end-b")]
         let loader = PriorityRecordingLoader(payload: Self.pngData(width: 24, height: 24))
         let runtimeState = LibraryRuntimeState(
-            initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+            initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
         let coordinator = await Self.coordinator(runtimeState)
         let backupEntered = OneShotGate()
         let backupRelease = OneShotGate()
@@ -2045,7 +2047,8 @@ struct ThumbnailFeedCoreTests {
             let crawled = [Self.uid("new-window-a"), Self.uid("new-window-b")]
             let loader = PriorityRecordingLoader(payload: Self.pngData(width: 24, height: 24))
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             let coordinator = await Self.coordinator(runtimeState)
             let backupEntered = OneShotGate()
             let backupRelease = OneShotGate()
@@ -2094,7 +2097,8 @@ struct ThumbnailFeedCoreTests {
         @Test func aSessionChangeDuringTheCoverageRefreshReleasesThePermitAndEndsTheWorker() async throws {
             let uid = Self.uid("refresh-session-change")
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             let coordinator = await Self.coordinator(runtimeState)
             let cache = Self.cache("refresh-session-change", runtimeState: runtimeState)
             // Nothing arrives, so the coverage stays incomplete and the end-of-crawl refresh scans the disk.
@@ -2159,7 +2163,8 @@ struct ThumbnailFeedCoreTests {
         @Test func aWindowWithoutAPermitRunsNoCoverageStep() async throws {
             let clock = MutableClock(Date(timeIntervalSince1970: 10_000))
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             let coordinator = await Self.coordinator(runtimeState)
             let cache = Self.cache("coverage-no-permit", runtimeState: runtimeState)
             let visible = Self.uid("coverage-no-permit-visible")
@@ -2216,7 +2221,8 @@ struct ThumbnailFeedCoreTests {
             let a = Self.uid("slot-first-a")
             let b = Self.uid("slot-first-b")
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             let coordinator = await Self.coordinator(runtimeState)
             let steps = Counter()
             let stepsBeforeSecondPhoto = ValueBox<Int>()
@@ -2259,7 +2265,8 @@ struct ThumbnailFeedCoreTests {
 
         @Test func twoWorkersInAWindowNeverExceedTheDownloadSlots() async throws {
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             let coordinator = await Self.coordinator(runtimeState)
             let loader = GatedLoader(payload: Self.pngData(width: 24, height: 24), gatedCalls: [0, 1])
             // Two workers, one slot.
@@ -2291,7 +2298,8 @@ struct ThumbnailFeedCoreTests {
             let clock = MutableClock(Date(timeIntervalSince1970: 50_000))
             let visible = Self.uid("slot-at-permit-visible")
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             // The photo on screen is the first load and stays open until the gate opens.
             let loader = GatedLoader(payload: Self.pngData(width: 24, height: 24), gatedCalls: [0])
             let feed = ThumbnailFeedCore(
@@ -2332,7 +2340,8 @@ struct ThumbnailFeedCoreTests {
 
         @Test func aStopWhileTheCrawlWaitsForThePermitStartsNoLoad() async throws {
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             let coordinator = await Self.coordinator(runtimeState)
             let loader = GatedLoader(payload: Self.pngData(width: 24, height: 24), gatedCalls: [0])
             let feed = ThumbnailFeedCore(
@@ -2383,7 +2392,8 @@ struct ThumbnailFeedCoreTests {
         @Test func aPhotoProbeThatEndsInAWindowRunsNoCoverageStepWithoutThePermit() async throws {
             let clock = MutableClock(Date(timeIntervalSince1970: 20_000))
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .foregroundActive))
+                initial: LibraryRuntimeSnapshot(executionOpportunity: .foregroundActive, backgroundTurns: [.thumbnails])
+            )
             let coordinator = await Self.coordinator(runtimeState)
             let cache = Self.cache("probe-into-window", runtimeState: runtimeState)
             let visible = Self.uid("probe-into-window-visible")
@@ -2508,7 +2518,8 @@ struct ThumbnailFeedCoreTests {
         @Test func aPhotoOnScreenDuringTheSlotWaitLoadsWithoutAPermitInLowPowerMode() async throws {
             let visible = Self.uid("slot-wait-visible")
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             let coordinator = await Self.coordinator(runtimeState)
             // The first crawl load ignores cancellation and keeps the only slot after its timeout until the gate opens.
             let loader = GatedLoader(payload: Self.pngData(width: 24, height: 24), gatedCalls: [0])
@@ -2587,7 +2598,8 @@ struct ThumbnailFeedCoreTests {
             let saved = Self.uid("empty-batch-saved")
             let next = Self.uid("empty-batch-next")
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             let cache = Self.cache("empty-batch", runtimeState: runtimeState)
             cache.storeToDisk(Self.pngData(width: 8, height: 8), for: saved)
             let loader = PriorityRecordingLoader(payload: Self.pngData(width: 24, height: 24))
@@ -2679,7 +2691,7 @@ struct ThumbnailFeedCoreTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let namespace = "killed-crawl-\(UUID().uuidString)"
         let runtimeState = LibraryRuntimeState(
-            initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+            initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
         func cache() -> ThumbnailCache {
             let cache = ThumbnailCache(namespace: namespace, rootDirectory: root, runtimeState: runtimeState)
             cache.configure(accountUID: "acct-A", key: feedCacheTestKey)

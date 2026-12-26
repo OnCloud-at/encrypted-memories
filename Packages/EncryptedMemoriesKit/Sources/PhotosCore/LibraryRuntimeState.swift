@@ -124,6 +124,9 @@ public struct LibraryRuntimeSnapshot: Sendable, Equatable {
     public var isOnExternalPower: Bool
     public var network: LibraryNetworkState
     public var executionOpportunity: LibraryExecutionOpportunity
+    /// The work that a background window runs now. Only `BackgroundWorkScheduler` writes it. In the background, work of
+    /// the library runs only while its rank is in this set.
+    public var backgroundTurns: Set<BackgroundWorkRank>
     public var hasVisibleMediaDemand: Bool
     public var hasActiveUserInteraction: Bool
     public var activeUserTransferCount: Int
@@ -142,6 +145,7 @@ public struct LibraryRuntimeSnapshot: Sendable, Equatable {
         isOnExternalPower: Bool = true,
         network: LibraryNetworkState = LibraryNetworkState(),
         executionOpportunity: LibraryExecutionOpportunity = .foregroundActive,
+        backgroundTurns: Set<BackgroundWorkRank> = [],
         hasVisibleMediaDemand: Bool = false,
         hasActiveUserInteraction: Bool = false,
         activeUserTransferCount: Int = 0,
@@ -159,6 +163,7 @@ public struct LibraryRuntimeSnapshot: Sendable, Equatable {
         self.isOnExternalPower = isOnExternalPower
         self.network = network
         self.executionOpportunity = executionOpportunity
+        self.backgroundTurns = backgroundTurns
         self.hasVisibleMediaDemand = hasVisibleMediaDemand
         self.hasActiveUserInteraction = hasActiveUserInteraction
         self.activeUserTransferCount = max(0, activeUserTransferCount)

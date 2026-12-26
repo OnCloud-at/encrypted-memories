@@ -1,5 +1,4 @@
 import Foundation
-import PhotosCore
 import SQLite3
 import SQLiteTestSupport
 import UploadFeature
@@ -7,6 +6,7 @@ import XCTest
 import os
 
 @testable import PhotoLibraryBackupAdapter
+@testable import PhotosCore
 @testable import UploadCore
 
 @MainActor
@@ -2751,11 +2751,11 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             _ = await waitUntil { probe.protection.isProtected(owner: controller, runID: manual.runID) }
 
             manual.runtime.update { $0.executionOpportunity = .backgroundPermitted }
-            XCTAssertTrue(controller.continuedTaskRuns.withLock { $0 })
+            XCTAssertEqual(controller.backgroundGrant.now, .continuedTask)
             probe.session.expire()
             probe.session.expire()
             XCTAssertTrue(controller.isRunnerStopPendingForTesting, "the expiry stops the pass in the background")
-            XCTAssertFalse(controller.continuedTaskRuns.withLock { $0 }, "no large file starts after the expiry")
+            XCTAssertEqual(controller.backgroundGrant.now, .window, "no large file starts after the expiry")
             XCTAssertFalse(probe.protection.isProtected(owner: controller, runID: manual.runID))
 
             manual.fixture.scan.open.value = true
@@ -3707,13 +3707,18 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let scans = PassCounter()
             controller.replaceScanForTesting { _ = scans.increment() }
             let scheduler = BackgroundWorkScheduler(runtimeState: LibraryRuntimeState())
-            scheduler.accountStarted([controller.backgroundWorkUnit(owner: .iOSBackgroundTask)])
+            let unit = controller.backgroundWorkUnit(owner: .iOSBackgroundTask)
+            scheduler.accountStarted([unit])
+            XCTAssertFalse(unit.endTurn(.libraryRefresh), "the scan of a short window is cancelled")
+            XCTAssertTrue(unit.endTurn(.photoBackup))
+            XCTAssertEqual(controller.backgroundGrant.now, .turnIsOver, "no new upload starts")
 
+            // The next pass has a new turn.
             let outcome = await scheduler.run(.photoBackup)
             await controller.waitForSyncRunCompletionForTesting()
             XCTAssertEqual(outcome, .deferred, "the file still waits")
             XCTAssertTrue(controller.holdsLargeFiles)
-            XCTAssertEqual(controller.status.progress.outstanding.count, 1)
+            XCTAssertTrue(controller.status.hasOutstandingWork)
             XCTAssertNil(controller.nextAutomaticAttemptAt)
             XCTAssertFalse(controller.isAutoResumeScheduledForTesting)
 

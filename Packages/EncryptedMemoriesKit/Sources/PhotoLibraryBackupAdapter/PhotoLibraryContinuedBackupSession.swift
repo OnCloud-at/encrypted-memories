@@ -58,7 +58,7 @@ public final class PhotoLibraryContinuedBackupSession: ContinuedTaskSession {
         let reporter = Task { [weak self] in await self?.reportProgress() }
         let worker = Task { [weak self] in
             await self?.carryPasses()
-            controller.continuedTaskRuns.withLock { $0 = false }
+            controller.backgroundGrant.now = .window
             self?.endWait()
         }
         await withCheckedContinuation { continuation in
@@ -98,7 +98,7 @@ public final class PhotoLibraryContinuedBackupSession: ContinuedTaskSession {
     public func expire() {
         guard expiredAt == nil else { return }
         expiredAt = .now
-        controller.continuedTaskRuns.withLock { $0 = false }
+        controller.backgroundGrant.now = .window
         completion.markExpired()
         attempt.expire()
         Task { [weak self, settlementWait] in

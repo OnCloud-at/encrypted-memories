@@ -362,7 +362,9 @@ public extension LocationCrawl {
     ) -> @Sendable (PhotoUID) async -> LocationProbeResult {
         { uid in
             do {
-                let m = try await LibraryBackgroundWindowPermit.step(LibraryBackgroundWorkTuning.metadataRequest) {
+                let m = try await LibraryBackgroundWindowPermit.step(
+                    .places, LibraryBackgroundWorkTuning.metadataRequest
+                ) {
                     try await metadata.metadata(for: uid)
                 }
                 if m.hasLocation, let latitude = m.latitude, let longitude = m.longitude {

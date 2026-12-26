@@ -27,12 +27,14 @@ public enum LibraryLaneWork: Sendable {
 
 extension LibraryResourcePolicy {
     /// How many steps of `work` may run at once in this state of the device. Zero means: wait until the state changes.
-    /// The "Use Cellular Data" switch is not part of this rule: only the backup reads it.
+    /// The "Use Cellular Data" switch is not part of this rule: only the backup reads it. With `hasTurn`, the answer is
+    /// the one for a turn in a background window that the scheduler has not given yet.
     public static func lanes(
         for work: LibraryLaneWork, _ snapshot: LibraryRuntimeSnapshot, hasRunningUpload: Bool = false,
-        hasWindow: Bool = false, base: Int = 1
+        hasTurn: Bool = false, base: Int = 1
     ) -> Int {
         let base = max(1, base)
+        let isInForeground = snapshot.executionOpportunity < .backgroundPermitted
         let network = snapshot.network
         switch work {
         case .backup:
@@ -76,13 +78,15 @@ extension LibraryResourcePolicy {
         case .modelDownload:
             // Nobody sees the data use of the background, so this one large download waits there for Wi-Fi. A VPN hides
             // the interface below it, and then the download waits, too.
-            return snapshot.executionOpportunity < .backgroundPermitted
-                || (mayAnalyze(snapshot) && network.isReachable && !network.isExpensive
+            return isInForeground
+                || (snapshot.backgroundTurns.contains(.searchIndex) && mayAnalyze(snapshot) && network.isReachable
+                    && !network.isExpensive
                     && network.usedInterfaces.contains(.wifi))
                 ? base : 0
 
         case .searchSuggestions:
-            return (hasWindow || snapshot.executionOpportunity < .backgroundPermitted) && mayAnalyze(snapshot)
+            return (hasTurn || isInForeground || snapshot.backgroundTurns.contains(.suggestions))
+                && mayAnalyze(snapshot)
                 && !snapshot.isLowPowerMode
                 && snapshot.thermalLevel < .serious && snapshot.memoryPressure == .normal
                 && snapshot.memoryHeadroom < .constrained && !snapshot.hasActiveUserInteraction

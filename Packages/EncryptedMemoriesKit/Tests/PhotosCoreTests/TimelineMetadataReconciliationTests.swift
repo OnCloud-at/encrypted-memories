@@ -24,7 +24,8 @@ final class TimelineMetadataReconciliationTests: XCTestCase {
     // MARK: - Background window
 
     private func runtimeState(_ opportunity: LibraryExecutionOpportunity) -> LibraryRuntimeState {
-        LibraryRuntimeState(initial: LibraryRuntimeSnapshot(executionOpportunity: opportunity))
+        LibraryRuntimeState(
+            initial: LibraryRuntimeSnapshot(executionOpportunity: opportunity, backgroundTurns: [.timeline]))
     }
 
     /// A coordinator of its own per test, which follows the runtime state as the app's shared one does.
@@ -140,20 +141,22 @@ final class TimelineMetadataReconciliationTests: XCTestCase {
             runtimeState: state, coordinator: coordinator, taskPriority: .userInitiated)
         let log = PassLog()
         let firstRunning = AsyncTestSignal()
-        let releaseFirst = AsyncTestSignal()
+        let firstStopped = AsyncTestSignal()
         let operation: @Sendable (TimelineMetadataReconciliation.Pass) async -> Void = { pass in
             await log.start(pass)
             if pass.inventory.items.count == 2 {
                 firstRunning.fire()
-                _ = await releaseFirst.wait(limit: Self.hangLimit)
+                // The page loop of the bridge stops when the app enters the background.
+                _ = await AsyncTestSignal().wait(limit: Self.hangLimit)
+                if Task.isCancelled { firstStopped.fire() }
             }
         }
         reconciliation.schedule(inventory(2), operation: operation)
         await awaitWindowEvent(firstRunning, "the first pass")
-        state.update { $0.executionOpportunity = .backgroundPermitted }
         reconciliation.schedule(inventory(3), operation: operation)
-        releaseFirst.fire()
+        state.update { $0.executionOpportunity = .backgroundPermitted }
         await joinCurrentPass(reconciliation)
+        XCTAssertTrue(firstStopped.hasFired)
         let started = await log.count
         XCTAssertEqual(started, 2)
         let acquired = await coordinator.metrics().permitsAcquired
@@ -628,7 +631,7 @@ private actor OrderLog {
 }
 
 /// Returns when the awaiting task is cancelled.
-private func waitUntilCancelled() async {
+func waitUntilCancelled() async {
     await AsyncTestSignal().wait()
 }
 

@@ -20,6 +20,7 @@ extension PhotoLibraryBackupController {
             state: { [weak self] in self?.windowState(isShort: $0 == .libraryRefresh) ?? .idle },
             run: { [weak self] kind in
                 guard let self else { return .finished }
+                if kind != .libraryRefresh { setTurnIsOver(false) }
                 let attempt = PhotoLibraryBackupWindowAttempt(owner: owner, endShortGrace: endShortGrace)
                 let work = Task {
                     if kind == .libraryRefresh {
@@ -44,6 +45,17 @@ extension PhotoLibraryBackupController {
                 // Without a pass, for example while the service asks for a pause, the queued photos still wait. So do the
                 // files that are too large for a window.
                 return holdsLargeFiles || attempt.lastRunID == nil && status.hasOutstandingWork ? .deferred : .finished
+            },
+            endTurn: { [weak self] kind in
+                // The running uploads end, so no byte is sent twice for a turn. The scan of a short window stops.
+                guard let self, kind != .libraryRefresh else { return false }
+                setTurnIsOver(true)
+                return true
             })
+    }
+
+    /// A continued task carries the backup beside the windows, so their turns do not hold it.
+    private func setTurnIsOver(_ isOver: Bool) {
+        if backgroundGrant.now != .continuedTask { backgroundGrant.now = isOver ? .turnIsOver : .window }
     }
 }

@@ -2510,7 +2510,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     return { try? crypto.decryptName($0, parent: key) }
                 },
                 fetch: { linkIDs in
-                    try await LibraryBackgroundWindowPermit.step(LibraryBackgroundWorkTuning.metadataRequest) {
+                    try await LibraryBackgroundWindowPermit.step(.timeline, LibraryBackgroundWorkTuning.metadataRequest)
+                    {
                         try await self.driveSession.fetchPhotoLinksMetadata(shareID: context.shareID, linkIDs: linkIDs)
                     }
                 })
