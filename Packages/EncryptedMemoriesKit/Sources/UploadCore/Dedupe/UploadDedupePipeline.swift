@@ -179,17 +179,16 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         let links = try await checker.backupProofLinkVisibility(of: [linkID])
         try Task.checkCancellation()
         if let link = links[linkID] {
-            guard link.hasExplicitState, link.hasExplicitPhotoState, !link.isExplicitDraft else { return nil }
             if isSecondary, expectedMainLinkID == nil {
-                return link.isActive == (link.trashTime == nil) ? .presentWithoutMainBinding : nil
+                // A receipt without a parent can prove presence but cannot prove a move or deletion.
+                return link.copyAnswer(expectedMainLinkID: link.mainPhotoLinkID) == .notFinal
+                    ? nil : .presentWithoutMainBinding
             }
-            if !link.isActive, link.trashTime != nil, link.mainPhotoLinkID == expectedMainLinkID {
-                return .deleted
+            switch link.copyAnswer(expectedMainLinkID: expectedMainLinkID) {
+            case .trashed: return .deleted
+            case .elsewhere: return .moved
+            case .active, .notFinal: return nil
             }
-            if link.isActive, link.trashTime == nil, link.mainPhotoLinkID != expectedMainLinkID {
-                return .moved
-            }
-            return nil
         }
         let snapshot = try await checker.backupProofLinkStateSnapshot(of: [linkID])
         try Task.checkCancellation()
@@ -310,7 +309,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                 try await readInThisCheck(related.union([expectedMain]), reads: &reads, backupProof: true)
                 if Self.omittedStateAnswer(
                     reads.visibility[remoteLink], isRoot: isRoot, mainRemoteLinkID: descriptor.mainRemoteLinkID
-                ) == .proven(.trashed) {
+                ) == .trashed {
                     try validateRestoredCheck(restoring, for: descriptor)
                     var record = cached
                     try persist(.skip(.trashedDuplicate, remoteLinkID: remoteLink), in: &record, readFrom: cached)
@@ -1443,7 +1442,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
             requiresActiveMain
             ? linkIDs.filter { linkID in
                 rootVisibilityAsked.contains(linkID) && !reads.askedLinks.contains(linkID)
-                    && rootVisibility[linkID].map(Self.provesActiveMain) != true
+                    && rootVisibility[linkID]?.rootCopyAnswer != .activeMain
             } : []
         let unasked = linkIDs.subtracting(rootVisibilityAsked).union(staleNegatives)
         if !unasked.isEmpty {
@@ -1476,7 +1475,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         }
         return linkIDs.filter {
             if requiresActiveMain {
-                return known[$0].map(Self.provesActiveMain) != true
+                return known[$0]?.rootCopyAnswer != .activeMain
             }
             return known[$0]?.mainPhotoLinkID != nil
         }
@@ -1581,12 +1580,6 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         return age >= 0 && age <= Self.primedStateLifetime
     }
 
-    /// Whether a state answer explicitly proves an active main photo. An answer without the photo role data
-    /// never proves a root backup (#876). See `countsAsBackup`.
-    private static func provesActiveMain(_ state: RemoteLinkVisibility) -> Bool {
-        state.rootCopyAnswer == .activeMain
-    }
-
     /// Whether the read of this check proves that `linkID` backs up this resource. The copy must be active; a copy
     /// that the answer leaves out is no active copy. A root photo is backed up only by a main photo, not by another
     /// photo's related file, and only by an answer that explicitly carries the photo state: an answer without role
@@ -1595,7 +1588,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
     private func countsAsBackup(_ linkID: String, isRoot: Bool, reads: RelatedProofReads) -> Bool {
         guard let state = reads.visibility[linkID], state.isActive else { return false }
         guard isRoot else { return true }
-        return Self.provesActiveMain(state)
+        return state.rootCopyAnswer == .activeMain
     }
 
     /// The decision of the name rows. A name row can outlive its copy like an index row: an active duplicate counts
@@ -1724,11 +1717,12 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                         return item
                     }
                     switch answer {
-                    case .proven(.trashed) where trashIsEarlierVersion:
+                    case .trashed where trashIsEarlierVersion:
                         return nil
-                    case .proven(let state):
+                    case .active, .trashed:
                         return RemotePhotoDuplicate(
-                            nameHash: item.nameHash, contentHash: item.contentHash, linkState: state,
+                            nameHash: item.nameHash, contentHash: item.contentHash,
+                            linkState: answer == .active ? .active : .trashed,
                             linkID: item.linkID, clientUID: item.clientUID)
                     case .elsewhere:
                         return nil
@@ -1785,8 +1779,10 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         of items: [RemotePhotoDuplicate], primary: UploadDuplicateDecisionPolicy.Resource, isRoot: Bool,
         mainRemoteLinkID: String?, omittedStates: Set<String>, listedUnder: String?, requiresCurrentState: Bool,
         reads: inout RelatedProofReads
-    ) async throws -> (answers: [String: OmittedStateAnswer], failure: String?, roleConflict: Bool, readRan: Bool) {
-        var answers: [String: OmittedStateAnswer] = [:]
+    ) async throws -> (
+        answers: [String: RemoteLinkVisibility.CopyAnswer], failure: String?, roleConflict: Bool, readRan: Bool
+    ) {
+        var answers: [String: RemoteLinkVisibility.CopyAnswer] = [:]
         var failure: String?
         var roleConflict = false
         var readRan = false
@@ -1823,46 +1819,12 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         return (answers, failure, roleConflict, readRan)
     }
 
-    /// What one completed read says about a copy whose state the duplicate answer left out.
-    private enum OmittedStateAnswer: Equatable {
-        /// The read proves the copy's backup or its deletion by the person.
-        case proven(RemotePhotoDuplicate.LinkState)
-        /// The copy may still become final: the read leaves the link out, or its answer states no State, no role, a
-        /// state that is neither active nor in the trash, or a trash under another main photo.
-        case notFinal
-        /// The copy is active and final but belongs elsewhere: a related file of another photo for a root, a copy
-        /// under another main photo or a standalone photo for a paired video or a series photo. The same answer with
-        /// an explicit LinkState leaves the rows (`rootEligible`, `candidates`, `burstMemberCandidates`), so this row
-        /// leaves them too, and the resource uploads as itself.
-        case elsewhere
-    }
-
-    /// Only an answer that states the link's State proves anything. A root counts an active main photo with its photo
-    /// state (#876), and an explicit trash stays the person's deletion. Every other resource (a paired video, a burst
-    /// member) counts only a copy whose stated role names its own main photo. An active copy elsewhere is no copy of
-    /// this resource. A trashed copy elsewhere keeps the row waiting, a narrower rule than for an explicit LinkState:
-    /// the wait ends when the trash is emptied and the row leaves the answer, when a restore makes the copy active
-    /// elsewhere, or after a week. A link that a complete read leaves out proves nothing either: it can be invisible
-    /// for a short time, so it waits too.
+    /// Without a known main, a related file cannot prove a backup. A missing row may still appear.
     private static func omittedStateAnswer(
         _ state: RemoteLinkVisibility?, isRoot: Bool, mainRemoteLinkID: String?
-    ) -> OmittedStateAnswer {
-        guard let state else { return .notFinal }
-        guard state.hasExplicitState, !state.isExplicitDraft else { return .notFinal }
-        if isRoot {
-            switch state.rootCopyAnswer {
-            case .activeMain: return .proven(.active)
-            case .trashed: return .proven(.trashed)
-            case .elsewhere: return .elsewhere
-            case .notFinal: return .notFinal
-            }
-        }
-        guard let mainRemoteLinkID, state.hasExplicitPhotoState, !state.isActive || state.trashTime == nil else {
-            return .notFinal
-        }
-        guard state.mainPhotoLinkID == mainRemoteLinkID else { return state.isActive ? .elsewhere : .notFinal }
-        guard state.isActive else { return state.trashTime == nil ? .notFinal : .proven(.trashed) }
-        return .proven(.active)
+    ) -> RemoteLinkVisibility.CopyAnswer {
+        guard isRoot || mainRemoteLinkID != nil else { return .notFinal }
+        return state?.copyAnswer(expectedMainLinkID: isRoot ? nil : mainRemoteLinkID) ?? .notFinal
     }
 
     /// What the draft rule needs to know about the upload that the check decides.
