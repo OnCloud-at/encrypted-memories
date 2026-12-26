@@ -421,10 +421,7 @@ public actor SeriesDissolutionOrchestrator {
             }
             try await carryOverFavoriteAndAlbums(&journal)
             try await addServerMembers(to: &journal)
-            // The last chance to stop before the series leaves the library.
             try Task.checkCancellation()
-            journal.phase = .trashingSeries
-            try journalStore.save(journal)
         }
 
         onProgress(.init(step: .movingSeriesToTrash, fraction: 0.9))
@@ -455,6 +452,11 @@ public actor SeriesDissolutionOrchestrator {
         try Task.checkCancellation()
         guard try journalStore.journal(forSeries: journal.seriesMainUID) == journal else {
             throw SeriesDissolutionError.invalidSelection
+        }
+        // Until the first request can leave, Keep Everything can still abandon the operation.
+        if journal.phase == .copyingFavorites {
+            journal.phase = .trashingSeries
+            try journalStore.save(journal)
         }
         try await remote.trashSeries(batch)
         guard try await remote.activeUIDs(among: batch).isEmpty else {

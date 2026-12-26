@@ -696,8 +696,18 @@ final class SeriesDissolutionTests: XCTestCase {
             seriesMainUID: main, seriesUIDs: series + [member("m5")], favoriteUIDs: [member("m2")])
         XCTAssertTrue(server.trashCalls.isEmpty)
         server.omitPhotoState([])
+        try await makeOrchestrator().abandon(seriesMainUID: main)
         let resumed = try await makeOrchestrator().resumePending()
-        let outcome = try XCTUnwrap(resumed.first).result.get()
+        XCTAssertTrue(resumed.isEmpty)
+        XCTAssertTrue(try journalStore.pendingJournals().isEmpty)
+        XCTAssertTrue(server.trashCalls.isEmpty)
+        server.omitPhotoState(["m4"])
+        _ = try? await makeOrchestrator().keepOnlyFavorites(
+            seriesMainUID: main, seriesUIDs: series + [member("m5")], favoriteUIDs: [member("m2")])
+        server.omitPhotoState([])
+        let outcome = try await makeOrchestrator().keepOnlyFavorites(
+            seriesMainUID: main, seriesUIDs: series + [member("m5")], favoriteUIDs: [member("m2"), member("m4")])
+        XCTAssertEqual(outcome.copyUIDs.count, 2)
 
         XCTAssertEqual(
             outcome.keptWithoutReportedRoleUIDs, [member("m5")],
@@ -851,10 +861,10 @@ final class SeriesDissolutionTests: XCTestCase {
         // The answer names the outside main photo but carries no State. `isActive` keeps its client default
         // (true) for such a link, and that default is not a report from the server.
         server.relate(["m2"], toMain: "outside")
-        server.omitPhotoState(["m2"])
-
+        server.failNextTrash()
         _ = try? await makeOrchestrator().keepOnlyFavorites(
             seriesMainUID: main, seriesUIDs: series, favoriteUIDs: [member("m3")])
+        server.omitPhotoState(["m2"])
         server.markTrashed([main.nodeID])
         let outcomes = try await makeOrchestrator().resumePending()
         XCTAssertThrowsError(try XCTUnwrap(outcomes.first).result.get())
