@@ -1897,6 +1897,19 @@ extension DriveSessionStubSuite {
             try await fixture.refresh(to: "three")
             #expect(try metadataRequestLinkIDs().filter { $0 == "gone" }.count == 4, "two reads with one retry each")
             #expect(fixture.lineage.health(hashKeyEpoch: "epoch", contentCheckpoint: checkpoint("three")) == .complete)
+
+            for body in [#"{"Code":2000,"Links":[]}"#, #"{"Code":1000}"#, #"{"Code":1000,"Links":[{}]}"#] {
+                let pending = try RepairFixture(unresolved: ["gone"])
+                defer { pending.close() }
+                StubURLProtocol.route("POST /drive/shares/share1/links/fetch_metadata", json: body)
+                for next in ["two", "three"] {
+                    try await pending.refresh(to: next)
+                    #expect(
+                        pending.lineage.health(hashKeyEpoch: "epoch", contentCheckpoint: checkpoint(next))
+                            == .incomplete, "\(body)")
+                    pending.clock.advance(ProtonUploadDedupeService.lineageRepairSweepInterval)
+                }
+            }
         }
 
         @Test func aLinkLeftOutOnceAndThenReturnedGetsItsRows() async throws {
@@ -1937,7 +1950,7 @@ extension DriveSessionStubSuite {
             }
             let healthy = try fixture.keys.activePhoto("healthy", attributes: #"{"iOS.photos":{"ICloudID":"cloud"}}"#)
             try routeMetadata(
-                [healthy] + pair("direct", 2) + pair("reversed", 1), retry: pair("photo", 1) + pair("retry", 2))
+                [healthy, [:]] + pair("direct", 2) + pair("reversed", 1), retry: pair("photo", 1) + pair("retry", 2))
             for next in ["five", "six", "seven"] {
                 fixture.clock.advance(ProtonUploadDedupeService.lineageRepairSweepInterval)
                 try await fixture.refresh(to: next)
