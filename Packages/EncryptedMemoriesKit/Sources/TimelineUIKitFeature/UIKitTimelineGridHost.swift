@@ -1257,8 +1257,8 @@
         private func configureSubviews() {
             registerForTraitChanges(UITraitCollection.systemTraitsAffectingColorAppearance) {
                 (view: UIKitTimelineGridHostView, _: UITraitCollection) in
+                view.contentReplacementSnapshot?.removeFromSuperview()
                 view.updateGridSurface()
-                view.requestRender()
             }
             isAccessibilityElement = false
             shouldGroupAccessibilityChildren = true
@@ -1354,16 +1354,17 @@
 
         private func updateGridSurface() {
             let surface = ProtonColor.librarySurfaceColor.resolvedColor(with: traitCollection)
-            backgroundColor = surface
-            metalView.backgroundColor = surface
-            var red: CGFloat = 0
-            var green: CGFloat = 0
-            var blue: CGFloat = 0
-            surface.getRed(&red, green: &green, blue: &blue, alpha: nil)
-            renderer?.clearColor = MTLClearColor(red: red, green: green, blue: blue, alpha: 1)
+            let previousColors = placeholderPulse.colors
             placeholderPulse.setAppearance(
                 dark: traitCollection.userInterfaceStyle == .dark,
                 highContrast: traitCollection.accessibilityContrast == .high)
+            guard metalView.backgroundColor != surface || previousColors != placeholderPulse.colors else { return }
+            backgroundColor = surface
+            metalView.backgroundColor = surface
+            let color = MetalGridGlyphColor(surface)
+            renderer?.clearColor = MTLClearColor(
+                red: color.red, green: color.green, blue: color.blue, alpha: color.alpha)
+            requestRender()
         }
 
         private func configureMetal() {

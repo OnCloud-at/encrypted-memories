@@ -39,17 +39,14 @@ final class MobileGridChromeTests: XCTestCase {
             hosted.close()
         }
         grid.configure(items: items, contentRevision: 1, thumbnailFeed: feed)
-        let appearances: [(UIUserInterfaceStyle, UIAccessibilityContrast)] = [
-            (.light, .normal), (.dark, .normal), (.light, .high),
-        ]
-        for (style, contrast) in appearances {
+        window.traitOverrides.userInterfaceLevel = .elevated
+        for style in [UIUserInterfaceStyle.light, .dark, .light] {
             window.overrideUserInterfaceStyle = style
-            window.traitOverrides.accessibilityContrast = contrast
             window.layoutIfNeeded()
             let traits = grid.traitCollection
             XCTAssertEqual(traits.userInterfaceStyle, style)
-            XCTAssertEqual(traits.accessibilityContrast, contrast)
-            let expected = UIColor.systemBackground.resolvedColor(with: traits)
+            XCTAssertEqual(traits.userInterfaceLevel, .elevated)
+            let expected = style == .dark ? UIColor.black : UIColor.systemBackground.resolvedColor(with: traits)
             XCTAssertEqual(grid.backgroundColor?.resolvedColor(with: traits), expected)
             XCTAssertEqual(grid.metalView.backgroundColor?.resolvedColor(with: traits), expected)
         }

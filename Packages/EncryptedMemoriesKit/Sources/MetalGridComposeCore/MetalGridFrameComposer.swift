@@ -369,6 +369,7 @@ package enum MetalGridFrameComposer {
                     uid: pending.uid,
                     displayed: pending.frame,
                     hasThumbnail: pending.resident,
+                    exposedMarkTint: placeholderPulse.exposedMarkTint,
                     cardRadius: pending.radius,
                     drawAlpha: pending.alpha,
                     neighboringTiles: neighboringTiles,
@@ -463,6 +464,7 @@ package enum MetalGridFrameComposer {
         uid: ID,
         displayed: CGRect,
         hasThumbnail: Bool,
+        exposedMarkTint: SIMD4<Float>?,
         cardRadius: Float,
         drawAlpha: Float,
         neighboringTiles: [CGRect],
@@ -600,7 +602,12 @@ package enum MetalGridFrameComposer {
             if isSelected {
                 checkFilled.append(MetalGridQuad(rect: selectionMark, radius: 0, alpha: drawAlpha))
             } else {
-                checkEmpty.append(MetalGridQuad(rect: selectionMark, radius: 0, alpha: drawAlpha))
+                var mark = MetalGridQuad(rect: selectionMark, radius: 0, alpha: drawAlpha)
+                // A narrow photo or a fold can put the circle over the gap instead of the image.
+                if let exposedMarkTint, !hasThumbnail || !displayed.contains(selectionMark) {
+                    mark.color = exposedMarkTint
+                }
+                checkEmpty.append(mark)
             }
         }
     }

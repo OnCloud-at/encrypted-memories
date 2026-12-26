@@ -9,12 +9,15 @@ package struct MetalGridPlaceholderPulse {
     /// The existing quad carries the beam, tile and outline gray levels and the beam opacity.
     private static let darkColors = SIMD4<Float>(1, 0.16, 0.48, 0.8)
     package private(set) var colors = Self.darkColors
+    private(set) var exposedMarkTint: SIMD4<Float>?
 
     package mutating func setAppearance(dark: Bool, highContrast: Bool) {
         colors = Self.darkColors
+        exposedMarkTint = nil
         if !dark {
             colors.y = 0.9
             colors.z = highContrast ? 0.2 : 0.45
+            exposedMarkTint = SIMD4(colors.z, colors.z, colors.z, 1)
         }
     }
 
