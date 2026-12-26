@@ -51,7 +51,8 @@ final class MobileAlbumNarrowWindowTests: XCTestCase {
         window.traitOverrides.horizontalSizeClass = horizontal
         window.traitOverrides.verticalSizeClass = vertical
         let root = UIHostingController(
-            rootView: AlbumAddButton(coordinator: coordinator, photoUIDs: [photo], isPresented: .constant(true))
+            rootView: AlbumAddButton(
+                coordinator: coordinator, photoUIDs: [photo], request: .constant(AlbumAddRequest([photo])))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
         root.traitOverrides.horizontalSizeClass = horizontal
         root.traitOverrides.verticalSizeClass = vertical
@@ -97,8 +98,10 @@ final class MobileAlbumNarrowWindowTests: XCTestCase {
         window.frame = CGRect(x: 0, y: 0, width: 320, height: 700)
         window.traitOverrides.horizontalSizeClass = .compact
         window.traitOverrides.verticalSizeClass = .regular
+        var picking: AlbumAddRequest? = AlbumAddRequest([photo])
+        let request = Binding(get: { picking }, set: { picking = $0 })
         let root = UIHostingController(
-            rootView: AlbumAddButton(coordinator: coordinator, photoUIDs: [photo], isPresented: .constant(true)))
+            rootView: AlbumAddButton(coordinator: coordinator, photoUIDs: [photo], request: request))
         root.traitOverrides.horizontalSizeClass = .compact
         root.traitOverrides.verticalSizeClass = .regular
         window.rootViewController = root
@@ -121,6 +124,10 @@ final class MobileAlbumNarrowWindowTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(frame.minX, window.bounds.minX - 1)
         XCTAssertLessThanOrEqual(frame.maxX, window.bounds.maxX + 1)
 
+        let replacement = PhotoUID(volumeID: "fixture", nodeID: "replacement")
+        root.rootView = AlbumAddButton(coordinator: coordinator, photoUIDs: [replacement], request: request)
+        let closed = await yieldUntil { picking == nil }
+        XCTAssertTrue(closed, "An open album picker must close when its photo changes")
         root.presentedViewController?.dismiss(animated: false)
         window.isHidden = true
         let regularHosted = HostedTestWindow(scene: scene)
@@ -128,7 +135,8 @@ final class MobileAlbumNarrowWindowTests: XCTestCase {
         regularWindow.frame = CGRect(x: 0, y: 0, width: 400, height: 1000)
         regularWindow.traitOverrides.horizontalSizeClass = .regular
         let regularRoot = UIHostingController(
-            rootView: AlbumAddButton(coordinator: coordinator, photoUIDs: [photo], isPresented: .constant(true))
+            rootView: AlbumAddButton(
+                coordinator: coordinator, photoUIDs: [photo], request: .constant(AlbumAddRequest([photo])))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
         regularRoot.traitOverrides.horizontalSizeClass = .regular
         regularWindow.rootViewController = regularRoot

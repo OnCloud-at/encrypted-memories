@@ -74,7 +74,7 @@ struct MobilePhotoViewer: View {
     @State private var infoReshow: MobileViewerInfoReshow
     @State private var metadataLoadState: PhotoMetadataLoadState = .idle
     @State private var metadataRequestGeneration: UInt64 = 0
-    @State private var showAlbumPicker = false
+    @State private var albumAddRequest: AlbumAddRequest?
     @State private var albumTitles: [String] = []
     @State private var isLoadingAlbumMemberships = false
     @State private var albumMembershipsLoadFailed = false
@@ -706,7 +706,7 @@ struct MobilePhotoViewer: View {
             AlbumAddButton(
                 coordinator: coordinator,
                 photoUIDs: mutations.map { [$0.libraryItem.uid] } ?? [],
-                isPresented: $showAlbumPicker,
+                request: $albumAddRequest,
                 arrowEdge: .bottom,
                 onAlbumsChanged: { libraryModel.noteAlbumsChanged() },
                 // The more-actions menu lists the photo's albums; read them again after adding.
@@ -808,24 +808,11 @@ struct MobilePhotoViewer: View {
 
         Divider()
 
-        switch viewerMutationAction {
-        case .restore, .saveToLibrary:
-            Button {
-                requestViewerMutation()
-            } label: {
-                Label(
-                    viewerMutationTitle(viewerMutationAction),
-                    systemImage: viewerMutationSystemImage(viewerMutationAction))
-            }
-            .disabled(currentBaseItem == nil || isRestoring || isSavingToLibrary || selection.isBusy)
-        case .moveToTrash:
-            Button(role: .destructive) {
-                requestViewerMutation()
-            } label: {
-                Label(String(localized: "viewer.move_to_trash_action"), systemImage: "trash")
-            }
-            .disabled(currentBaseItem == nil || isRestoring || selection.isBusy)
+        let action = viewerMutationAction
+        Button(role: action == .moveToTrash ? .destructive : nil, action: requestViewerMutation) {
+            Label(viewerMutationTitle(action), systemImage: viewerMutationSystemImage(action))
         }
+        .disabled(currentBaseItem == nil || isRestoring || isSavingToLibrary || selection.isBusy)
     }
 
     private var viewerMutationAction: ViewerMutationAction {

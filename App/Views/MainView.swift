@@ -69,7 +69,7 @@ struct MainView: View {
     @State private var albumLoadGeneration: UInt64 = 0
     @State private var albumActions: AlbumActionCoordinator
     @State private var showCreateAlbum = false
-    @State private var showAlbumDestination = false
+    @State private var albumAddRequest: AlbumAddRequest?
     @State private var selection: PhotoFilter = .all
     /// Identifies this window for the shared route inbox.
     @State private var routeWindow = UUID()
@@ -2655,7 +2655,7 @@ struct MainView: View {
                     AlbumAddButton(
                         coordinator: albumActions,
                         photoUIDs: [uid],
-                        isPresented: $showAlbumDestination,
+                        request: $albumAddRequest,
                         onAlbumsChanged: { Task { await loadAlbums() } },
                         onCompleted: { _ in viewerModel.loadAlbumMemberships(for: uid) }
                     )
@@ -2766,7 +2766,7 @@ struct MainView: View {
                 AlbumAddButton(
                     coordinator: albumActions,
                     photoUIDs: Array(selectedUIDs),
-                    isPresented: $showAlbumDestination,
+                    request: $albumAddRequest,
                     onAlbumsChanged: { Task { await loadAlbums() } },
                     onCompleted: { _ in endSelection() }
                 )

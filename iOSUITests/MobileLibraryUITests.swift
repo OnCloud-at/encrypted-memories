@@ -517,12 +517,12 @@ final class MobileLibraryUITests: XCTestCase {
     }
 
     /// Every fixture photo is an edit with an original. The More menu shows the original, marks it with a badge, and
-    /// returns to the edited version. Trashing from the original removes the edit from the grid.
+    /// returns to the edit. Move and Restore from the original each remove the edit from the source grid.
     func testTheViewerShowsTheOriginalOfAnEditedPhotoAndTheEditAgain() throws {
         launch()
         XCTAssertTrue(firstPhoto.waitForHostedExistence())
         let photo = try app.visiblePhoto(beside: app.verticalTabColumn())
-        let edit = app.buttons[photo.label]
+        let edit = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", photo.label)).firstMatch
         XCTAssertTrue(edit.exists)
         photo.tap()
         XCTAssertTrue(app.buttons["Close"].waitForHostedExistence(), "the viewer did not open")
@@ -545,13 +545,28 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(showOriginal.waitForHostedExistence())
         showOriginal.tap()
         XCTAssertTrue(badge.waitForHostedExistence())
-        attachScreen(named: "Original before moving the photo to Trash")
-        app.buttons["Move to Trash"].firstMatch.tap()
+        let trash = app.buttons["Move to Trash"].firstMatch
+        XCTAssertTrue(trash.waitForHostedExistence())
+        trash.tap()
         let confirm = app.alerts.buttons["Move to Trash"].firstMatch
         XCTAssertTrue(confirm.waitForHostedExistence(timeout: XCUIApplication.dialogWaitTimeout))
         confirm.tap()
         XCTAssertTrue(firstPhoto.waitForHostedExistence())
         XCTAssertTrue(edit.waitForHostedDisappearance(), "the edited photo is still in the library")
+
+        app.buttons["Collections"].firstMatch.tap()
+        app.openRecentlyDeleted()
+        XCTAssertTrue(edit.waitForHostedExistence(), "the edited photo is missing from Recently Deleted")
+        edit.tap()
+        _ = app.openEditedPhotoMenu()
+        XCTAssertTrue(showOriginal.waitForHostedExistence())
+        showOriginal.tap()
+        XCTAssertTrue(badge.waitForHostedExistence())
+        let restore = app.buttons["Restore"].firstMatch
+        XCTAssertTrue(restore.waitForHostedExistence())
+        restore.tap()
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        XCTAssertTrue(edit.waitForHostedDisappearance(), "the edit is still in Recently Deleted after Restore")
     }
 
     func testSelectingPhotosShowsTheirActionsAndDoneEndsTheSelection() throws {

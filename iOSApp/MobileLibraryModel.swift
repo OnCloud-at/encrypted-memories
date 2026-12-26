@@ -871,7 +871,10 @@ final class MobileLibraryModel {
             guard let pendingGrid, await pendingGrid.restore(local.map(\.uid)) else { throw CancellationError() }
         }
         let items = items.filter { !$0.uid.isLocalPending }
-        guard let backend, let mutationLease = currentMutationLease(), !items.isEmpty else { return }
+        guard !items.isEmpty else { return }
+        guard let backend, let mutationLease = currentMutationLease() else {
+            throw UploadError.backend(String(localized: "alert.restore_failed_message"))
+        }
         try Task.checkCancellation()
         let locationStoreLease = locationStore.captureSessionLease()
         let uids = Set(items.map(\.uid))
