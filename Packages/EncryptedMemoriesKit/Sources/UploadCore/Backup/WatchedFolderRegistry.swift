@@ -435,6 +435,18 @@ public struct WatchedFolderRegistry: Sendable, Equatable {
         return true
     }
 
+    /// A renewed grant changes neither the drive nor the paths that own pending backup rows.
+    public mutating func renew(_ id: WatchedFolder.ID, bookmark: Data, path: String, volume: String?) -> Bool {
+        guard isKnown, let volume, let index = folders.firstIndex(where: { $0.id == id }),
+            folders[index].notice == .mustBeAddedAgain, folders[index].path == path,
+            folders[index].volume == volume
+        else { return false }
+        folders[index].bookmark = bookmark
+        folders[index].recordedPath = path
+        folders[index].needsRenewal = false
+        return true
+    }
+
     /// Adds the folder at `path`. It replaces a registered folder with the same path, and a folder whose bookmark does
     /// not resolve but recorded the same path (`lastKnownPath`), so a folder that the person adds again leaves no "?"
     /// entry behind. The replaced folders' earlier paths stay registered. The saved list is known from now on.

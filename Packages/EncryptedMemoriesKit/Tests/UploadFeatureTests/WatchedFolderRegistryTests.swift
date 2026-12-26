@@ -85,6 +85,35 @@ final class WatchedFolderRegistryTests: XCTestCase {
         XCTAssertFalse(admits(registry, file(in: drive)))
     }
 
+    func testRenewalKeepsTheFolderAndItsQueueOnTheRecordedDrive() throws {
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark]) { _ in
+            .resolved(path: self.disk, isStale: false)
+        }
+        let id = try XCTUnwrap(registry.folders.first?.id)
+        XCTAssertTrue(registry.admit(volume: "A", of: id))
+        registry.apply(.resolved(path: drive, isStale: true), to: id)
+        let before = registry
+        for (path, volume) in [(drive, "B"), (disk, "A"), (drive, nil)] {
+            XCTAssertFalse(registry.renew(id, bookmark: diskBookmark, path: path, volume: volume))
+            XCTAssertEqual(registry, before)
+        }
+        XCTAssertTrue(registry.renew(id, bookmark: diskBookmark, path: drive, volume: "A"))
+        XCTAssertEqual(registry.folders.first?.id, id)
+        XCTAssertEqual(registry.folders.first?.formerPaths, [disk])
+        XCTAssertEqual(registry.folders.first?.bookmark, diskBookmark)
+        let restored = WatchedFolderRegistry(
+            savedBookmarks: [diskBookmark], savedPaths: registry.pathsToSave, savedVolumes: registry.volumesToSave,
+            resolve: { _ in .resolved(path: self.drive, isStale: false) })
+        XCTAssertEqual(restored.folders.first?.volume, "A")
+        XCTAssertEqual(restored.folders.first?.formerPaths, [disk])
+        let pending = file(in: drive)
+        XCTAssertEqual(
+            scope(restored).location(ofPath: pending, rootExists: { _ in true }, volumeAt: { _ in "B" }), .unavailable)
+        XCTAssertEqual(
+            scope(restored).location(ofPath: pending, rootExists: { _ in true }, volumeAt: { _ in "A" }),
+            .readable(URL(fileURLWithPath: pending)))
+    }
+
     /// The person adds a folder again whose bookmark does not resolve: the new entry replaces the "?" entry with the same
     /// recorded path, so no entry is left that hides every other folder's rows. A "?" entry of another folder stays.
     func testAddingAFolderAgainReplacesItsQuestionMarkEntry() {

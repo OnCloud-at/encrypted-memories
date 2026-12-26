@@ -151,14 +151,29 @@ final class FolderBackupController {
 
     // MARK: - Folder registry (bookmarks are the App-side boundary)
 
-    func addFolder(_ url: URL) {
+    func addFolder(_ url: URL, renewing id: WatchedFolder.ID? = nil) {
         let registered = BackupFolderRegistration.bookmark(for: url) {
             try $0.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)
         }
         switch registered {
         case .success(let bookmark):
-            // The same folder added again replaces its entry, also a "?" entry of a drive that was away.
-            registry.add(bookmark: bookmark, path: url.path, lastKnownPath: Self.lastKnownPath(of:))
+            if let id {
+                var stale = false
+                guard !isSyncing, let grant = Self.resolveURL(bookmark, stale: &stale),
+                    !stale, grant.path == url.path, grant.startAccessingSecurityScopedResource()
+                else {
+                    lastMessage = BackupFolderRegistration.failureMessage
+                    return
+                }
+                defer { grant.stopAccessingSecurityScopedResource() }
+                guard registry.renew(id, bookmark: bookmark, path: grant.path, volume: Self.volume(atPath: grant.path))
+                else {
+                    lastMessage = BackupFolderRegistration.failureMessage
+                    return
+                }
+            } else {
+                registry.add(bookmark: bookmark, path: url.path, lastKnownPath: Self.lastKnownPath(of:))
+            }
             persistFolders()
             refreshFolderAccess()
             lastMessage = BackupFolderRegistration.messageAfterSuccessfulAdd(current: lastMessage)
@@ -245,16 +260,15 @@ final class FolderBackupController {
         refreshFolderAccess()
     }
 
+    private nonisolated static func resolveURL(_ bookmark: Data, stale: inout Bool) -> URL? {
+        try? URL(
+            resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI],
+            relativeTo: nil, bookmarkDataIsStale: &stale)
+    }
+
     private nonisolated static func resolve(bookmark: Data) -> WatchedFolderBookmarkResolution {
         var stale = false
-        guard
-            let url = try? URL(
-                resolvingBookmarkData: bookmark,
-                options: [.withSecurityScope, .withoutUI],
-                relativeTo: nil,
-                bookmarkDataIsStale: &stale
-            )
-        else { return .unresolved }
+        guard let url = resolveURL(bookmark, stale: &stale) else { return .unresolved }
         return .resolved(path: url.path, isStale: stale)
     }
 
@@ -281,13 +295,7 @@ final class FolderBackupController {
         }
         for folder in changes.start {
             var stale = false
-            guard
-                let url = try? URL(
-                    resolvingBookmarkData: folder.bookmark,
-                    options: [.withSecurityScope, .withoutUI],
-                    relativeTo: nil,
-                    bookmarkDataIsStale: &stale
-                ), url.startAccessingSecurityScopedResource()
+            guard let url = Self.resolveURL(folder.bookmark, stale: &stale), url.startAccessingSecurityScopedResource()
             else { continue }
             // The folder records its volume now, or another drive at its path is not read (#1628). The row says why at
             // once, as after a pass: the offer of another drive, or "Drive not connected" (#1643).
@@ -392,12 +400,7 @@ final class FolderBackupController {
                     return
                 }
                 var stale = false
-                let resolved = try? URL(
-                    resolvingBookmarkData: folder.bookmark,
-                    options: [.withSecurityScope, .withoutUI],
-                    relativeTo: nil,
-                    bookmarkDataIsStale: &stale
-                )
+                let resolved = Self.resolveURL(folder.bookmark, stale: &stale)
                 guard let url = resolved, !stale, url.startAccessingSecurityScopedResource() else {
                     self?.applyResolution(.afterFailedAccess(resolvedPath: resolved?.path), to: folder.id)
                     self?.recordFolderEnumerationFailure(
