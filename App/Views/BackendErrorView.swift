@@ -26,7 +26,7 @@ struct BackendErrorView: View {
                 RetryButton(.prominent, action: retry).frame(minWidth: 120)
             }
         }
-        .remoteFailure(.prominent, retryable: isRetryable) { retry() }
+        .remoteFailure(.prominent, retryable: isRetryable)
         .safeAreaInset(edge: .bottom) {
             Button(L10n.string("action.sign_out")) { confirmSignOut = true }
                 .buttonStyle(.plain)

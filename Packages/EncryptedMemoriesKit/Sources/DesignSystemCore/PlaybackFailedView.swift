@@ -60,7 +60,6 @@ public struct PlaybackFailedView: View {
             // a pan on a card that scrolls only scrolls it.
             .preference(key: ScrollsKey.self, value: scrolls)
             // Both viewer pages are dark in every appearance, so the card uses the dark scheme too.
-            .remoteFailure(.prominent, retryable: error.isRetryable, needsNetwork: needsNetwork) { retry() }
             .environment(\.colorScheme, .dark)
     }
 
@@ -118,6 +117,7 @@ public struct PlaybackFailedView: View {
                 RetryButton(.prominent, action: retry)
             }
         }
+        .remoteFailure(.prominent, retryable: error.isRetryable, needsNetwork: needsNetwork)
     }
 
     /// The card's content at a readable width and only as tall as it needs, with its inner padding.

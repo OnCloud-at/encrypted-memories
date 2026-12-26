@@ -386,37 +386,6 @@ final class UploadManagerTests: XCTestCase {
         XCTAssertEqual(albums.addedSnapshot.first?.1, "new-album-1")
     }
 
-    func testDeferredAlbumIsCreatedOnceAndAnUnconfirmedCreationCannotSendPhotos() async throws {
-        for losesResponse in [false, true] {
-            let (directory, urls) = try jpegs(["a", "b"])
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let runtime = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(network: .init(isReachable: false)))
-            let albums = MockAlbumAttaching(loseCreationResponse: losesResponse)
-            let uploader = MockUploader(workDuration: .zero, deliverProgress: false)
-            let manager = UploadManager(uploader: uploader, albums: albums, runtimeState: runtime)
-            let ids = await manager.enqueueFiles(urls, destination: .init(target: .newAlbum(name: "Trip")))
-            await manager.retry(ids[0])
-            XCTAssertTrue(albums.createdNames.isEmpty)
-            XCTAssertTrue(uploader.requests.isEmpty)
-            runtime.update { $0.network.isReachable = true }
-            for id in ids { await manager.retry(id) }
-            let items = await waitForAllTerminal(manager)
-            XCTAssertEqual(albums.createdNames, ["Trip"])
-            if losesResponse {
-                XCTAssertTrue(uploader.requests.isEmpty)
-                for item in items {
-                    let actions = UploadQueuePresentation.rowActions(for: item, capabilities: uploader.capabilities)
-                    XCTAssertEqual(actions, [])
-                    XCTAssertEqual(item.state, .failed(message: URLError(.timedOut).localizedDescription))
-                }
-            } else {
-                XCTAssertEqual(items.map(\.state), [.completed, .completed])
-                XCTAssertEqual(albums.addedSnapshot.map { $0.1 }, ["new-album-1", "new-album-1"])
-            }
-            await manager.shutdown()
-        }
-    }
-
     func testUnsupportedNewAlbumFailsEveryFileWithTheResolverMessage() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let urls = try makeTempFiles(["a.jpg", "note.txt"], in: dir)
@@ -428,7 +397,8 @@ final class UploadManagerTests: XCTestCase {
 
         let message = try XCTUnwrap(UploadError.albumStep("create unsupported").errorDescription)
         XCTAssertEqual(ids.count, 2)
-        XCTAssertEqual(snapshot.map(\.state), [.failed(message: message), .failed(message: message)])
+        let unsupported = try XCTUnwrap(UploadError.unsupportedFile("note.txt").errorDescription)
+        XCTAssertEqual(snapshot.map(\.state), [.failed(message: message), .failed(message: unsupported)])
         XCTAssertTrue(uploader.startedOrder.isEmpty)
         XCTAssertEqual(UploadQueuePresentation.rowActions(for: snapshot[0], capabilities: uploader.capabilities), [])
         await manager.retry(ids[0])
@@ -448,7 +418,8 @@ final class UploadManagerTests: XCTestCase {
 
         let message = try XCTUnwrap(UploadError.albumStep("no album backend is wired").errorDescription)
         XCTAssertEqual(ids.count, 2)
-        XCTAssertEqual(snapshot.map(\.state), [.failed(message: message), .failed(message: message)])
+        let unsupported = try XCTUnwrap(UploadError.unsupportedFile("note.txt").errorDescription)
+        XCTAssertEqual(snapshot.map(\.state), [.failed(message: message), .failed(message: unsupported)])
         XCTAssertTrue(uploader.startedOrder.isEmpty)
     }
 
@@ -465,7 +436,8 @@ final class UploadManagerTests: XCTestCase {
 
         let message = try settlementUnavailableMessage()
         XCTAssertEqual(ids.count, 2)
-        XCTAssertEqual(snapshot.map(\.state), [.failed(message: message), .failed(message: message)])
+        let unsupported = try XCTUnwrap(UploadError.unsupportedFile("note.txt").errorDescription)
+        XCTAssertEqual(snapshot.map(\.state), [.failed(message: message), .failed(message: unsupported)])
         XCTAssertEqual(albums.createdNames, [], "no album is created while every item fails")
         XCTAssertTrue(uploader.startedOrder.isEmpty)
     }

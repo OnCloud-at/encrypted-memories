@@ -18,6 +18,7 @@ final class FakeIdentityResolver: UploadIdentityResolving, @unchecked Sendable {
     }
     var errorsByFilename: [String: Error] = [:]
     var recordErrorsByFilename: [String: Error] = [:]
+    var afterResolve: (@Sendable (URL) throws -> Void)?
     var resolveDelay: Duration?
     var primeGate: DedupePrimeGate?
     /// Called after each recorded prime, so a test can await the fire-and-forget prime instead of sleeping.
@@ -47,6 +48,7 @@ final class FakeIdentityResolver: UploadIdentityResolving, @unchecked Sendable {
             sha1Digest: Data(repeating: 0xAB, count: 20),
             contentHash: "ch"
         )
+        try afterResolve?(descriptor.fileURL)
         return UploadPreflightResult(identity: identity, decision: decision)
     }
 

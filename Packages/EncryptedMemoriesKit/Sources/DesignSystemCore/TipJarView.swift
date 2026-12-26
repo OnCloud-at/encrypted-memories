@@ -27,7 +27,6 @@ public struct TipJarView: View {
             storeContent
         }
         .task { await loadProducts() }
-        .reloadWhenOnline { if case .unavailable = productLoadState { await loadProducts() } }
     }
 
     @ViewBuilder

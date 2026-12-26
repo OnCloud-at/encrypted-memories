@@ -130,6 +130,7 @@ public struct UploadQueuePanel: View {
                 accessibilityName: item.displayName)
         } else {
             Text(item.state.label)
+                .remoteFailure(.compact, retryable: item.offersRemoteRetry && item.state != .cancelled)
                 .font(.caption)
                 .foregroundStyle(color(for: item.state))
                 .lineLimit(2)

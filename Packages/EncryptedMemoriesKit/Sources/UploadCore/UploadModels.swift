@@ -147,7 +147,12 @@ public struct UploadItem: Identifiable, Sendable, Equatable {
     public let byteCount: Int64
     public var state: UploadItemState
     public internal(set) var failureCause: FailureCause = .unknown
-    var obstructionCleared = false
+    var canRetryBytes = true
+    public var offersRemoteRetry: Bool {
+        guard !hasTerminalSettlement, canRetryBytes else { return false }
+        if case .failed = state { return uploadedUID == nil ? SupportedMedia.isSupported(fileURL) : partialSuccess }
+        return state == .cancelled && uploadedUID == nil
+    }
     /// The uploaded photo's identifier once the library upload succeeds (set before album add).
     public var uploadedUID: PhotoUID?
     /// Set when the file uploaded to the library but a later step (album add / cover) failed - the
@@ -314,13 +319,10 @@ public enum UploadQueuePresentation {
         switch item.state {
         case .failed where item.hasTerminalSettlement, .cancelled where item.hasTerminalSettlement:
             return []
-        case .failed where item.uploadedUID == nil && !SupportedMedia.isSupported(item.fileURL):
-            return []
         case .failed, .cancelled:
             // Receipt settlement can be local. A byte retry reconciles with Proton before uploading again.
             if item.uploadedUID != nil && !item.partialSuccess { return [.retry] }
-            let policy = FailurePolicy.resolve(item.failureCause, situation: .awaitedByPerson, safety: .mutation)
-            return isOnline && (item.obstructionCleared || policy.retry == .afterReconciliation) ? [.retry] : []
+            return isOnline && item.offersRemoteRetry ? [.retry] : []
         case .queued, .preparing, .hashing, .uploading:
             return capabilities.supportsPauseResume ? [.pause, .cancel] : [.cancel]
         case .paused:

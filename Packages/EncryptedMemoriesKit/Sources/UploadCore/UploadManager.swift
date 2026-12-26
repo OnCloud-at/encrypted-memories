@@ -16,17 +16,6 @@ public actor UploadManager {
         case settlementUnavailable
     }
 
-    private enum AlbumResolutionOutcome: Sendable {
-        case resolved(String?)
-        case failed(String)
-    }
-
-    /// Only a creation known not to have started can be retried. All files of one selection share its answer.
-    private final class DeferredAlbum {
-        var started = false
-        var result: AlbumResolutionOutcome?
-    }
-
     private enum DurableSettlementReplayStart {
         case skipped
         case storeUnavailable
@@ -75,9 +64,31 @@ public actor UploadManager {
         /// receipt then exists only in memory. The receipt catch of `run`, Retry and shutdown write
         /// this row again.
         var unwrittenReceiptRecord: UploadManualSettlementRecord? = nil
-        var fileNumber: NSNumber?
+        typealias Source = (volume: NSNumber, file: NSNumber, size: Int64, modified: Date)
+        var source: Source?
+
+        static func revision(_ url: URL) -> Source? {
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                let volume = attrs[.systemNumber] as? NSNumber, let file = attrs[.systemFileNumber] as? NSNumber,
+                let size = attrs[.size] as? NSNumber, let date = attrs[.modificationDate] as? Date
+            else { return nil }
+            return (volume, file, size.int64Value, date)
+        }
+
+        func canRetryBytes(available: Int64?) -> Bool {
+            guard !destination.usesAlbum || resolvedAlbumID != nil, let source,
+                let current = Self.revision(item.fileURL), current == source,
+                FileManager.default.isReadableFile(atPath: item.fileURL.path)
+            else { return false }
+            switch item.failureCause {
+            case .sourceGone, .permission: return true
+            case .accountStorage: return (available ?? -1) >= source.size
+            case .deviceStorage: return (DeviceStorage.availableCapacity(at: .temporaryDirectory) ?? -1) >= source.size
+            default: return item.failureCause.allowsManualRetry
+            }
+        }
+
         var resolvedAlbumID: String?
-        var deferredAlbum: DeferredAlbum?
         var task: Task<Void, Never>?
         var controlTask: Task<Void, Never>? = nil
         var controlID: UUID? = nil
@@ -98,17 +109,13 @@ public actor UploadManager {
         /// relaunch while the byte gate refuses every byte upload (#1228).
         func snapshot(retryWaitsForRelaunch: Bool) -> UploadItem {
             var snapshot = item
-            if destination.usesAlbum, resolvedAlbumID == nil, item.uploadedUID == nil {
-                if deferredAlbum?.started != false { snapshot.failureCause = .permanent }
-                if case .resolved = deferredAlbum?.result { snapshot.failureCause = .unknown }
-                if case .failed(let message) = deferredAlbum?.result { snapshot.state = .failed(message: message) }
-            }
             snapshot.hasTerminalSettlement =
                 (settlementRecord?.isProvenTerminal ?? false) || retryWaitsForRelaunch
             return snapshot
         }
     }
 
+    private var checkedCapacity: Int64?
     private var jobs: [UploadQueueItemID: Job] = [:]
     private var order: [UploadQueueItemID] = []  // enqueue order - the stable display order
     private var activeIDs: Set<UploadQueueItemID> = []
@@ -117,7 +124,7 @@ public actor UploadManager {
     private var settlementTasks: [UploadQueueItemID: Task<Void, Never>] = [:]
     private var dedupePrimeTasks: [UUID: Task<Void, Never>] = [:]
     private var emittedCompletionIDs: Set<UploadQueueItemID> = []
-    private var albumResolutionTasks: [UUID: Task<AlbumResolutionOutcome, Never>] = [:]
+    private var albumResolutionTasks: [UUID: Task<Preflight, Never>] = [:]
     private let shutdownGate = JoinedShutdownGate()
     private var lifecycleGeneration: UInt64 = 0
     private var isShuttingDown = false
@@ -170,29 +177,35 @@ public actor UploadManager {
 
     /// The checks before an enqueue adds items, in this order: shutdown, the durable settlement, then the album. Nil
     /// means that the enqueue adds nothing. A `failure` means that every item is added as failed with that message.
-    private typealias Preflight = (generation: UInt64, albumID: String?, failure: String?, deferred: DeferredAlbum?)
-
-    private var canSettleUploads: Bool {
-        settlementStore?.isOperationalAllowingTransientRecovery() ?? !requiresDurableSettlement
-    }
+    private typealias Preflight = (generation: UInt64, albumID: String?, failure: String?)
 
     private func enqueuePreflight(destination: UploadDestination) async -> Preflight? {
         guard !isShuttingDown else { return nil }
         let generation = lifecycleGeneration
         ensureDurableSettlementReplay()
         guard lifecycleIsCurrent(generation) else { return nil }
-        guard canSettleUploads else {
-            let error = UploadError.internalFailure(.manualSettlementUnavailable)
-            return (generation, nil, error.errorDescription!, nil)
+        guard settlementStore?.isOperationalAllowingTransientRecovery() ?? !requiresDurableSettlement else {
+            return (generation, nil, UploadError.internalFailure(.manualSettlementUnavailable).errorDescription!)
         }
-        if case .newAlbum = destination.target, albums != nil, runtimeState.snapshot().network.isOffline {
-            return (generation, nil, L10n.string("offline.content_title"), DeferredAlbum())
+        guard destination.usesAlbum else { return (generation, nil, nil) }
+        guard let albums else {
+            return (generation, nil, UploadError.albumStep("no album backend is wired").errorDescription!)
         }
-        guard let resolution = await resolveAlbum(for: destination, generation: generation) else { return nil }
-        switch resolution {
-        case .resolved(let albumID): return (generation, albumID, nil, nil)
-        case .failed(let message): return (generation, nil, message, nil)
+        let resolutionID = UUID()
+        let resolution = Task<Preflight, Never> {
+            do {
+                guard let id = try await albums.resolveAlbum(for: destination.target), !id.isEmpty else {
+                    return (generation, nil, L10n.string("albums.create_failed_title"))
+                }
+                return (generation, id, nil)
+            } catch {
+                return (generation, nil, Self.message(error))
+            }
         }
+        albumResolutionTasks[resolutionID] = resolution
+        let outcome = await resolution.value
+        albumResolutionTasks[resolutionID] = nil
+        return lifecycleIsCurrent(generation) ? outcome : nil
     }
 
     @discardableResult
@@ -204,36 +217,6 @@ public actor UploadManager {
         pump()
         primeDedupe(for: ids)
         return ids
-    }
-
-    /// Resolves the destination album for one enqueue. The task is registered, so `shutdown` cancels and
-    /// joins it. Returns nil when the lifecycle ended during the await; the caller then adds no work.
-    private func resolveAlbum(
-        for destination: UploadDestination,
-        generation: UInt64
-    ) async -> AlbumResolutionOutcome? {
-        let resolutionID = UUID()
-        let resolution = Task { [albums] in
-            do {
-                guard destination.usesAlbum else { return AlbumResolutionOutcome.resolved(nil) }
-                guard let albums else {
-                    return .failed(
-                        UploadError.albumStep("no album backend is wired").errorDescription
-                            ?? "Album backend unavailable.")
-                }
-                guard let id = try await albums.resolveAlbum(for: destination.target), !id.isEmpty else {
-                    return .failed(L10n.string("albums.create_failed_title"))
-                }
-                return .resolved(id)
-            } catch {
-                return .failed(Self.message(error))
-            }
-        }
-        albumResolutionTasks[resolutionID] = resolution
-        let outcome = await resolution.value
-        albumResolutionTasks[resolutionID] = nil
-        guard lifecycleIsCurrent(generation) else { return nil }
-        return outcome
     }
 
     /// Kick the pipeline's batched duplicate prefetch for a fresh enqueue (Proton-sized chunks of
@@ -336,24 +319,19 @@ public actor UploadManager {
 
     private func addItem(url: URL, destination: UploadDestination, preflight: Preflight) -> UploadQueueItemID {
         let id = UUID()
-        let unsupported = SupportedMedia.isSupported(url) ? nil : UploadError.unsupportedFile(url.lastPathComponent)
-        let failure = preflight.failure ?? unsupported?.errorDescription
-        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-        let item = UploadItem(
-            id: id,
-            ordinal: nextOrdinal,
-            fileURL: url,
-            displayName: url.lastPathComponent,
-            mediaType: SupportedMedia.mimeType(for: url) ?? "application/octet-stream",
-            byteCount: size,
-            state: failure.map { .failed(message: $0) } ?? .queued
-        )
+        let mime = SupportedMedia.mimeType(for: url)
+        let name = url.lastPathComponent
+        let failure = mime == nil ? UploadError.unsupportedFile(name).errorDescription : preflight.failure
+        let source = Job.revision(url)
+        var item = UploadItem(
+            id: id, ordinal: nextOrdinal, fileURL: url, displayName: name,
+            mediaType: mime ?? "application/octet-stream", byteCount: source?.size ?? 0,
+            state: failure.map { .failed(message: $0) } ?? .queued)
+        item.canRetryBytes = source != nil && (!destination.usesAlbum || preflight.albumID != nil)
         nextOrdinal += 1
         jobs[id] = Job(
             item: item, destination: destination, cancellationToken: UUID(),
-            fileNumber: attrs?[.systemFileNumber] as? NSNumber, resolvedAlbumID: preflight.albumID,
-            deferredAlbum: preflight.deferred)
+            source: source, resolvedAlbumID: preflight.albumID)
         order.append(id)
         return id
     }
@@ -796,7 +774,7 @@ public actor UploadManager {
     }
 
     private func nextQueuedID() -> UploadQueueItemID? {
-        order.first { jobs[$0]?.item.state == .queued && !activeIDs.contains($0) }
+        order.first { jobs[$0]?.item.state == .queued && jobs[$0]?.retryRequested == false && !activeIDs.contains($0) }
     }
 
     private func start(_ id: UploadQueueItemID) {
@@ -819,7 +797,7 @@ public actor UploadManager {
             fileURL: url,
             name: job.item.displayName,
             mediaType: job.item.mediaType,
-            fileSize: (attrs?[.size] as? NSNumber)?.int64Value ?? job.item.byteCount,
+            fileSize: job.item.byteCount,
             captureTime: captureDate,
             modificationDate: modified,
             tags: []
@@ -981,7 +959,9 @@ public actor UploadManager {
             if currentState(id) == .cancelled || currentState(id) == .paused {
                 // already handled by cancel()/pause()
             } else {
-                jobs[id]?.item.failureCause = Self.uploadFailureCause(error, file: request.fileURL)
+                let cause = Self.uploadFailureCause(error, file: request.fileURL)
+                jobs[id]?.item.failureCause = cause
+                jobs[id]?.item.canRetryBytes = cause.allowsManualRetry && job.source != nil
                 transition(id, to: .failed(message: Self.message(error)))
             }
         }
@@ -1085,10 +1065,13 @@ public actor UploadManager {
     private func upload(
         _ request: PhotoUploadRequest, reportingProgressFor id: UploadQueueItemID
     ) async throws -> PhotoUID {
-        try await uploader.ensureRemoteCapacity(forBytes: request.fileSize, filename: request.name)
         // The item keeps its current state while it waits for a running backup transfer to end.
+        try await uploader.ensureRemoteCapacity(forBytes: request.fileSize, filename: request.name)
         let reservation = try await uploader.reserveNetwork(allowsExpensiveNetwork: request.allowsExpensiveNetwork)
         defer { reservation.release() }
+        if let job = jobs[id], job.generation > 0, !job.canRetryBytes(available: checkedCapacity) {
+            throw UploadError.fileMissing(job.item.displayName)
+        }
         var request = request
         request.networkReservation = reservation
         let (stream, continuation) = AsyncStream.makeStream(
@@ -1100,9 +1083,7 @@ public actor UploadManager {
             }
         }
         do {
-            let uid = try await uploader.upload(request) { progress in
-                continuation.yield(progress)
-            }
+            let uid = try await uploader.upload(request) { continuation.yield($0) }
             continuation.finish()
             await consumer.value
             return uid
@@ -1348,28 +1329,20 @@ public actor UploadManager {
         didShutDown = true
     }
 
-    /// Only re-enable the original action. Retry still goes through settlement and a fresh duplicate check.
     public func recheckBlockedUploads() async {
         let needsQuota = jobs.values.contains { $0.item.failureCause == .accountStorage }
-        let available = needsQuota ? await uploader.refreshedDriveCapacity() : nil
-        guard !isShuttingDown, !Task.isCancelled else { return }
-        lazy var free = DeviceStorage.availableCapacity(at: .temporaryDirectory) ?? -1
+        if needsQuota { checkedCapacity = await uploader.remainingDriveBytes(refresh: true) }
+        var changed = false
         for id in order {
-            guard let item = jobs[id]?.item, case .failed = item.state, item.uploadedUID == nil,
-                [.sourceGone, .permission, .accountStorage, .deviceStorage].contains(item.failureCause)
-            else { continue }
-            let attrs = try? FileManager.default.attributesOfItem(atPath: item.fileURL.path)
-            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
-            let original = jobs[id]?.fileNumber
-            let readable = size > 0 && FileManager.default.isReadableFile(atPath: item.fileURL.path)
-            jobs[id]?.item.obstructionCleared =
-                readable
-                && (original == nil || original == (attrs?[.systemFileNumber] as? NSNumber))
-                && (item.byteCount == 0 || size == item.byteCount)
-                && (item.failureCause != .accountStorage || (available ?? -1) >= size)
-                && (item.failureCause != .deviceStorage || free >= size)
+            guard !isShuttingDown, !Task.isCancelled else { break }
+            guard let job = jobs[id], case .failed = job.item.state, job.item.uploadedUID == nil else { continue }
+            let allowed = job.canRetryBytes(available: checkedCapacity)
+            if allowed != job.item.canRetryBytes {
+                jobs[id]?.item.canRetryBytes = allowed
+                changed = true
+            }
         }
-        notify()
+        if changed { notify() }
     }
 
     public func retry(_ id: UploadQueueItemID) async {
@@ -1448,21 +1421,11 @@ public actor UploadManager {
             await task.value
             return
         }
-        // Unsupported files can't be retried into success.
-        if case .failed = job.item.state, !SupportedMedia.isSupported(job.item.fileURL) { return }
-        if job.destination.usesAlbum, job.resolvedAlbumID == nil {
-            guard let album = job.deferredAlbum, !runtimeState.snapshot().network.isOffline else { return }
-            if !album.started {
-                // Refuse a second tap before suspending. A lost response must never repeat creation.
-                guard canSettleUploads else { return }
-                album.started = true
-                notify()
-                album.result = await resolveAlbum(for: job.destination, generation: lifecycleGeneration)
-                guard !isShuttingDown else { return }
-                notify()
-            }
-            guard jobs[id] != nil, case .resolved(let albumID?) = album.result else { return }
-            jobs[id]?.resolvedAlbumID = albumID
+        guard job.item.canRetryBytes, SupportedMedia.isSupported(job.item.fileURL) else { return }
+        guard job.canRetryBytes(available: checkedCapacity) else {
+            jobs[id]?.item.canRetryBytes = false
+            notify()
+            return
         }
         // The failed attempt may have committed server-side (lost response). Re-resolve against
         // fresh remote state so the retry skips as a duplicate instead of uploading twice.
@@ -1472,8 +1435,6 @@ public actor UploadManager {
         jobs[id]?.cancellationToken = UUID()
         jobs[id]?.cancellationRequested = false
         jobs[id]?.item.state = .queued
-        jobs[id]?.item.failureCause = .unknown
-        jobs[id]?.item.obstructionCleared = false
         jobs[id]?.item.uploadedUID = nil
         notify()
         let controlID = UUID()

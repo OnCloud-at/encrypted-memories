@@ -51,8 +51,6 @@ struct MobileViewerInfoSheet: View {
             }
             .presentationDragIndicator(.visible)
         }
-        .reloadViewerInfo(
-            item.uid, metadata: metadataLoadState == .failed, albums: albumMembershipsLoadFailed, retry: onRetry)
     }
 
     private var captureSection: some View {
@@ -104,9 +102,11 @@ struct MobileViewerInfoSheet: View {
         case .unavailable:
             EmptyView()
 
-        case .failed:
-            ViewerInfoLoadFailedView(needsNetwork: !item.uid.isLocalPending, onRetry: onRetry)
-                .frame(maxWidth: .infinity)
+        case .failed, .blocked:
+            ViewerInfoLoadFailedView(
+                needsNetwork: !item.uid.isLocalPending, onRetry: metadataLoadState == .failed ? onRetry : nil
+            )
+            .frame(maxWidth: .infinity)
         }
     }
 

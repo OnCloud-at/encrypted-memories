@@ -241,7 +241,9 @@ struct MobileSeriesFavoritesScreen: View {
                 Button(L10n.string("action.ok"), role: .cancel) {}
             }
         } message: {
-            Text(model.failureAlertMessage)
+            Text(
+                model.canRetryFailure && !NetworkMonitor.shared.isOnline
+                    ? L10n.string("offline.content_title") : model.failureAlertMessage)
         }
     }
 

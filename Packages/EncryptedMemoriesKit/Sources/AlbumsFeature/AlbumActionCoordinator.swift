@@ -95,14 +95,6 @@ public final class AlbumActionCoordinator {
         self.repository = repository
     }
 
-    public func refreshLists(failedOnly: Bool = false) async {
-        let readOwned = !failedOnly || loadFailure?.canRetry == true
-        let readShared = !failedOnly || sharedLoadFailure?.canRetry == true
-        async let owned: Void = readOwned ? refresh() : ()
-        async let shared: Void = readShared ? refreshSharedAlbums() : ()
-        _ = await (owned, shared)
-    }
-
     public func refresh() async {
         await refreshOwned(allowReplacement: true)
     }
@@ -201,11 +193,6 @@ public final class AlbumActionCoordinator {
             )
             return false
         }
-    }
-
-    func reloadFailedPickerReads(for photoUIDs: [PhotoUID]) async {
-        if loadFailure?.canRetry == true { await refresh() }
-        if !Task.isCancelled && !membershipSelectionIsCovered { await loadMemberships(for: photoUIDs) }
     }
 
     /// Loads exact SDK memberships only for small interactive selections. Large selections keep the
