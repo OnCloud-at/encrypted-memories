@@ -642,6 +642,22 @@ public final class SmartSearchDiscoveryScheduler {
         LibraryResourcePolicy.lanes(for: .searchSuggestions, snapshot) > 0
     }
 
+    /// Suggestions share the charging window with Smart Search.
+    public func backgroundWorkUnit(prepare: @escaping @MainActor () -> Void) -> BackgroundWorkUnit {
+        BackgroundWorkUnit(
+            .suggestions,
+            state: { [runtimeState] kind in
+                let hasLane =
+                    LibraryResourcePolicy.lanes(for: .searchSuggestions, runtimeState.snapshot(), hasTurn: true) > 0
+                return kind == .smartSearch && hasLane ? .ready : .idle
+            },
+            run: { [weak self] _ in
+                prepare()
+                await self?.runWindow()
+                return .finished
+            })
+    }
+
     /// Prepares the suggestions of the last `update` in a background window. Returns when no refresh is left, or at once
     /// when the caller is cancelled; the refresh then stops.
     public func runWindow() async {

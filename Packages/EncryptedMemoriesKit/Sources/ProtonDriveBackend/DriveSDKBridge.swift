@@ -620,10 +620,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
 
     func libraryCompletionEnded() async {
         // The pass schedules the names before it ends.
-        try? await Task { [metadataReconciliation, photoNameBackfill] in
-            await metadataReconciliation.waitForCurrentPass()
-            await photoNameBackfill.wait()
-        }.valueUntilCancelled()
+        await metadataReconciliation.waitForCurrentPassOrCancellation()
+        if !Task.isCancelled { await photoNameBackfill.waitOrCancellation() }
     }
 
     func loadTimeline() async throws -> [TimelineSection] {

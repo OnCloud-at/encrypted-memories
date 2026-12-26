@@ -76,7 +76,7 @@ public final class OnThisDayWidgetExporter {
     private let calendar: () -> Calendar
     private let windowDeadline: @Sendable () async -> Void
     /// Runs after each export while a background window waits for one.
-    private var onExportEnd: (() -> Void)?
+    private var exportWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
     private let defaults: UserDefaults
     private let thumbnail: CachedThumbnail
     private let reloadTimelines: () -> Void
@@ -516,7 +516,7 @@ public final class OnThisDayWidgetExporter {
 
     private func finish(_ result: ExportResult, of request: ExportRequest, run: Int, tries: Int) {
         if result.changed { folderChanged() }
-        onExportEnd?()
+        for waiter in exportWaiters.values { waiter.yield() }
         // A replaced export ends here, also one with the same request; only what it wrote counts, and the reload above
         // told the widget.
         guard run == exportRun, request == lastRequest else { return }
@@ -557,17 +557,19 @@ public final class OnThisDayWidgetExporter {
     }
 
     private func exportNewDay() async -> BackgroundWorkUnit.End {
-        let (ends, end) = AsyncStream<Void>.makeStream()
-        onExportEnd = { end.yield() }
+        let id = UUID()
+        let (ends, end) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let startsExport = exportWaiters.isEmpty
+        exportWaiters[id] = end
         let deadline = Task { [windowDeadline] in
             await windowDeadline()
             end.finish()
         }
         defer {
             deadline.cancel()
-            onExportEnd = nil
+            exportWaiters[id] = nil
         }
-        sceneDidBecomeActive()
+        if startsExport { sceneDidBecomeActive() }
         for await _ in ends where storedDayEnd != nil { return .finished }
         return .deferred
     }

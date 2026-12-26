@@ -29,6 +29,7 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
             inventory: Inventory, signature: TimelineOrderMetadataStore.InventorySignature
         )?
     private var task: Task<Void, Never>?
+    private var completion: WorkCompletion?
     private var retired = false
     private let startGate: TimelineMetadataStartGate?
     private let runtimeState: LibraryRuntimeState
@@ -74,7 +75,10 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
             activeSignature = signature
             input = inventory
             let runGeneration = generation
+            let completion = WorkCompletion()
+            self.completion = completion
             task = Task(priority: taskPriority) { [self] in
+                defer { completion.finish() }
                 await startGate?.wait()
                 // Only an owed pass waits: after the last pass, the task ends instead of waiting untracked.
                 while hasOwedInput(generation: runGeneration), await waitUntilAPassMayRun() {
@@ -106,6 +110,11 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
     public func waitForCurrentPass() async {
         let current = lock.withLock { task }
         await current?.value
+    }
+
+    package func waitForCurrentPassOrCancellation() async {
+        let current = lock.withLock { completion }
+        await current?.wait()
     }
 
     /// A pass waits while the app is suspended and while the device is critically hot. A foreground app runs it,

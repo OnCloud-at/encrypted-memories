@@ -46,6 +46,7 @@ public enum LocationProbeResult: Equatable, Sendable {
 /// Platform adapters provide only the inventory, metadata probe, and lifecycle demand signal.
 public actor LocationCrawl {
     private var task: Task<Void, Never>?
+    private var runCompletion: WorkCompletion?
     private var taskToken: UInt64 = 0
     private var lifecycleGeneration: UInt64 = 0
     private var generation: UInt64 = 0
@@ -115,7 +116,10 @@ public actor LocationCrawl {
             return await self.isCurrent(generation: runGeneration, accountUID: accountUID)
         }
         taskToken &+= 1
+        let completion = WorkCompletion()
+        runCompletion = completion
         task = Task {
+            defer { completion.finish() }
             func current() async -> Bool {
                 guard !Task.isCancelled else { return false }
                 return await isCurrent()
@@ -331,7 +335,11 @@ public actor LocationCrawl {
     }
 
     /// Returns when the running crawl ended.
-    func waitForRun() async { await task?.value }
+    func waitForRun() async { await runCompletion?.wait() }
+
+    #if DEBUG
+        var runWaiterCount: Int { runCompletion?.waiterCount ?? 0 }
+    #endif
 
     public func cancel() async {
         lifecycleGeneration &+= 1
@@ -351,6 +359,7 @@ public actor LocationCrawl {
         await activeTask?.value
         if taskToken == activeTaskToken {
             task = nil
+            runCompletion = nil
         }
     }
 }

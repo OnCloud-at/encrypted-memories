@@ -9,6 +9,8 @@ final class BackgroundGrace {
     private let beginTask: (@escaping @MainActor @Sendable () -> Void) -> UIBackgroundTaskIdentifier
     private let endTask: (UIBackgroundTaskIdentifier) -> Void
 
+    var isHolding: Bool { generation != nil }
+
     init(
         beginTask: @escaping (@escaping @MainActor @Sendable () -> Void) -> UIBackgroundTaskIdentifier,
         endTask: @escaping (UIBackgroundTaskIdentifier) -> Void = { UIApplication.shared.endBackgroundTask($0) }

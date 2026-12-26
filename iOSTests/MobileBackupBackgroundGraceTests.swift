@@ -54,10 +54,7 @@ import UploadCore
     @Test func aFinishedProcessingWindowReleasesItsProtection() async throws {
         let fixture = try Fixture()
         let protection = BackgroundBackupRunProtection()
-        let attempt = PhotoLibraryBackupWindowAttempt(protection: protection)
-        attempt.work = Task { _ = await attempt.run(controller: fixture.controller) }
-        try await fixture.waitUntil { fixture.scan.started && attempt.runID != nil }
-        let runID = try #require(attempt.runID)
+        let (attempt, runID) = try await fixture.startWindow(protection: protection)
         #expect(protection.isProtected(owner: fixture.controller, runID: runID))
         fixture.scan.release()
         await attempt.work?.value
@@ -69,10 +66,7 @@ import UploadCore
     @Test func anExpiredProcessingWindowReleasesProtectionBeforeItsHeldScanEnds() async throws {
         let fixture = try Fixture()
         let protection = BackgroundBackupRunProtection()
-        let attempt = PhotoLibraryBackupWindowAttempt(protection: protection)
-        attempt.work = Task { _ = await attempt.run(controller: fixture.controller) }
-        try await fixture.waitUntil { fixture.scan.started && attempt.runID != nil }
-        let runID = try #require(attempt.runID)
+        let (attempt, runID) = try await fixture.startWindow(protection: protection)
         attempt.expire()
         #expect(!protection.isProtected(owner: fixture.controller, runID: runID))
         #expect(fixture.controller.runnerStopRunIDForTesting == runID)
@@ -84,10 +78,7 @@ import UploadCore
     @Test func aCancelledProcessingWaitReleasesProtectionBeforeItsHeldScanEnds() async throws {
         let fixture = try Fixture()
         let protection = BackgroundBackupRunProtection()
-        let attempt = PhotoLibraryBackupWindowAttempt(protection: protection)
-        attempt.work = Task { _ = await attempt.run(controller: fixture.controller) }
-        try await fixture.waitUntil { fixture.scan.started && attempt.runID != nil }
-        let runID = try #require(attempt.runID)
+        let (attempt, runID) = try await fixture.startWindow(protection: protection)
         attempt.work?.cancel()
         _ = await fixture.waitFor { !protection.isProtected(owner: fixture.controller, runID: runID) }
         #expect(!protection.isProtected(owner: fixture.controller, runID: runID))
@@ -657,16 +648,18 @@ import UploadCore
         var expiration: (@MainActor @Sendable () -> Void)?
         var ended: [UIBackgroundTaskIdentifier] = []
 
+        func makeSharedGrace() -> BackgroundGrace {
+            BackgroundGrace(
+                beginTask: {
+                    self.starts += 1
+                    self.expiration = $0
+                    return self.identifier
+                },
+                endTask: { self.ended.append($0) })
+        }
+
         func makeGrace(protection: BackgroundBackupRunProtection) -> PhotoBackupBackgroundGrace {
-            PhotoBackupBackgroundGrace(
-                protection: protection,
-                grace: BackgroundGrace(
-                    beginTask: {
-                        self.starts += 1
-                        self.expiration = $0
-                        return self.identifier
-                    },
-                    endTask: { self.ended.append($0) }))
+            PhotoBackupBackgroundGrace(protection: protection, grace: makeSharedGrace())
         }
 
         func expire() { expiration?() }
@@ -748,6 +741,17 @@ import UploadCore
             try #require(ready, "fixture must reach the held pass")
         }
 
+        func startWindow(
+            protection: BackgroundBackupRunProtection
+        ) async throws -> (
+            PhotoLibraryBackupWindowAttempt, String
+        ) {
+            let attempt = PhotoLibraryBackupWindowAttempt(protection: protection)
+            attempt.work = Task { await attempt.run(controller: controller) }
+            try await waitUntil { scan.started && attempt.runID != nil }
+            return (attempt, try #require(attempt.runID))
+        }
+
         func waitFor(_ condition: () -> Bool) async -> Bool { await yieldUntil(condition) }
 
         func close() async {
@@ -770,5 +774,28 @@ import UploadCore
         fixture.scan.release()
         await attempt.work?.value
         await fixture.close()
+    }
+
+    @Test func finishingAnEarlierHoldLeavesTheNewAssertionActive() async {
+        let system = GraceSystem()
+        let grace = system.makeSharedGrace()
+        let first = system.identifier
+        let (held, release) = AsyncStream<Void>.makeStream()
+        let (ended, end) = AsyncStream<Void>.makeStream()
+        grace.hold {
+            for await _ in held {}
+            end.yield()
+        }
+        grace.end()
+        system.identifier = UIBackgroundTaskIdentifier(rawValue: 48)
+        grace.begin()
+        release.finish()
+        var completions = ended.makeAsyncIterator()
+        _ = await completions.next()
+
+        #expect(grace.isHolding)
+        #expect(system.ended == [first])
+        grace.end()
+        #expect(system.ended == [first, system.identifier])
     }
 }

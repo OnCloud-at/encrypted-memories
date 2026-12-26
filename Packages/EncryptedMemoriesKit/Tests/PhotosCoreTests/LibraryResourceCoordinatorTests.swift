@@ -14,6 +14,7 @@ final class LibraryResourceCoordinatorTests: XCTestCase {
         state.update {
             $0.hasVisibleMediaDemand = true
             $0.activeUserTransferCount = 3
+            $0.isOnExternalPower = false
         }
         let updated = await iterator.next()
         XCTAssertEqual(updated?.activeUserTransferCount, 3)
@@ -24,6 +25,7 @@ final class LibraryResourceCoordinatorTests: XCTestCase {
         XCTAssertEqual(reset.generation, 1)
         XCTAssertFalse(reset.hasVisibleMediaDemand)
         XCTAssertEqual(reset.activeUserTransferCount, 0)
+        XCTAssertFalse(reset.isOnExternalPower)
     }
 
     func testPolicyMatrixProtectsCriticalAndVisibleWork() {

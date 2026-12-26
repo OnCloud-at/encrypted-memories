@@ -120,7 +120,7 @@ public struct LibraryRuntimeSnapshot: Sendable, Equatable {
     public var memoryHeadroom: LibraryMemoryHeadroom
     public var storagePressure: LibraryStoragePressure
     public var isLowPowerMode: Bool
-    /// The device charges, or it has no battery. Only iPhone and iPad report the change.
+    /// The device is charging or full. iPhone and iPad publish their measured state.
     public var isOnExternalPower: Bool
     public var network: LibraryNetworkState
     public var executionOpportunity: LibraryExecutionOpportunity
@@ -187,7 +187,11 @@ public final class LibraryRuntimeState: @unchecked Sendable {
     /// The process state starts without a network path: a backup that must not use mobile data waits until the
     /// first path arrives.
     public static func makeProcessState() -> LibraryRuntimeState {
-        LibraryRuntimeState(initial: LibraryRuntimeSnapshot(network: .undetermined))
+        #if os(iOS)
+            LibraryRuntimeState(initial: LibraryRuntimeSnapshot(isOnExternalPower: false, network: .undetermined))
+        #else
+            LibraryRuntimeState(initial: LibraryRuntimeSnapshot(network: .undetermined))
+        #endif
     }
 
     private let lock = NSLock()
@@ -278,6 +282,7 @@ public final class LibraryRuntimeState: @unchecked Sendable {
                     memoryHeadroom: old.memoryHeadroom,
                     storagePressure: old.storagePressure,
                     isLowPowerMode: old.isLowPowerMode,
+                    isOnExternalPower: old.isOnExternalPower,
                     network: old.network,
                     executionOpportunity: old.executionOpportunity,
                     generation: generation

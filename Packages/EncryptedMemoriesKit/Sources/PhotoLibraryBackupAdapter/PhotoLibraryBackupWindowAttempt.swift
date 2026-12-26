@@ -13,6 +13,7 @@ public final class PhotoLibraryBackupWindowAttempt {
     public private(set) var lastRunID: String?
     /// How the scan of a short window ended.
     private(set) var scanEnd: BackgroundRefreshScanEnd?
+    private(set) var passEnd: BackgroundWorkUnit.End = .deferred
     /// The work of this window. Expiration cancels it, so a pass that still waits for the first network path ends.
     public var work: Task<Void, Never>?
     private let owner: BackupExecutionOwner

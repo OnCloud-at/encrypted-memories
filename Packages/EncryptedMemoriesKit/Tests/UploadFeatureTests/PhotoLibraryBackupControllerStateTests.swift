@@ -3665,8 +3665,36 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             defer { fixture.cleanup() }
             fixture.controller.replaceScanForTesting { throw CocoaError(.fileReadUnknown) }
             let outcome = await runRefreshWindow(fixture.controller)
-            XCTAssertEqual(outcome, .deferred)
+            XCTAssertEqual(outcome, .failed)
+            XCTAssertFalse(outcome.reportsSuccess)
+            let long = await fixture.controller.backgroundWorkUnit(owner: .iOSBackgroundTask).run(.photoBackup)
+            XCTAssertEqual(long, .failed)
             await fixture.controller.shutdown()
+        }
+
+        func testEndingTheLongTurnStopsTheScanWithoutStoppingThePass() async throws {
+            let fixture = try makeRefreshFixture(prefix: "window-turn-stops-scan")
+            defer { fixture.cleanup() }
+            let controller = fixture.controller
+            let (started, start) = AsyncStream<Void>.makeStream()
+            let (held, release) = AsyncStream<Void>.makeStream()
+            controller.replaceScanForTesting {
+                start.yield()
+                for await _ in held {}
+                XCTAssertTrue(Task.isCancelled, "the running scan must be cancelled at its next saved boundary")
+                try Task.checkCancellation()
+            }
+            let unit = controller.backgroundWorkUnit(owner: .iOSBackgroundTask)
+            let work = Task { await unit.run(.photoBackup) }
+            var scan = started.makeAsyncIterator()
+            _ = await scan.next()
+
+            XCTAssertTrue(unit.endTurn(.photoBackup))
+            XCTAssertFalse(controller.isRunnerStopPendingForTesting, "admitted uploads still settle")
+            release.finish()
+            let outcome = await work.value
+            XCTAssertEqual(outcome, .deferred)
+            await controller.shutdown()
         }
 
         /// A held file asks for no wake in the background. When the app comes to the front just as the pass ends, the

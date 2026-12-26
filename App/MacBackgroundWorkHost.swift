@@ -5,7 +5,7 @@ import PhotosCore
 /// macOS chooses the moment by energy, heat and CPU load.
 @MainActor
 final class MacBackgroundWorkHost {
-    /// Two activities, as iOS has two long windows: a first index can take hours, and the backup must not wait for it.
+    /// Maintenance wakes for the shared round. The remaining library work runs while the Mac app is open.
     private static let kinds: [(kind: BackgroundWindowKind, identifier: String, quality: QualityOfService)] = [
         (.photoBackup, "at.oncloud.encryptedmemories.photo-backup", .utility),
         (.smartSearch, "at.oncloud.encryptedmemories.smart-search.processing", .background),
@@ -27,7 +27,7 @@ final class MacBackgroundWorkHost {
                     guard current?.shouldDefer == false else { return completion(.deferred) }
                     let assertion = ProcessInfo.processInfo.beginActivity(
                         options: .background, reason: "Backing up and preparing the photo library")
-                    await BackgroundWorkScheduler.shared.run(kind)
+                    await BackgroundWorkScheduler.shared.run(kind, refreshesBackup: kind == .photoBackup)
                     ProcessInfo.processInfo.endActivity(assertion)
                     completion(.finished)
                 }

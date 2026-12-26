@@ -1440,86 +1440,32 @@ final class MobileLibraryModel {
             previewWarmer: thumbnailFeed.map { feed in { await feed.warmCachedImages($0) } })
     }
 
-    /// The work that uses the background windows of iOS. The scheduler decides the order.
-    private func backgroundWorkUnits(photoBackup: PhotoLibraryBackupController) -> [BackgroundWorkUnit] {
+    /// Connects the current account and scene to the shared work units.
+    private func backgroundWorkUnits(
+        photoBackup: PhotoLibraryBackupController, backend: any PhotosBackend, feed: UIKitThumbnailFeed
+    ) -> [BackgroundWorkUnit] {
         let units = [
             photoBackup.backgroundWorkUnit(
                 owner: .iOSBackgroundTask, endShortGrace: { PhotoBackupBackgroundGrace.shared.end() }),
-            // The order pass, the file names and the thumbnail crawl run by themselves, in the background only while the
-            // scheduler gives them a turn. These units keep the turn until they ended.
-            BackgroundWorkUnit(
-                .timeline,
-                state: { [weak self] in
-                    self?.libraryWorkState(
-                        $0, .timelineOrderPass, LibraryBackgroundWorkTuning.orderPass,
-                        isOwed: self?.backend?.hasUnfinishedLibraryOrder == true) ?? .idle
-                },
-                run: { [weak self] _ in
-                    await self?.backend?.libraryCompletionEnded()
-                    return .finished
-                }),
-            BackgroundWorkUnit(
-                .thumbnails,
-                state: { [weak self] in
-                    self?.libraryWorkState(
-                        $0, .thumbnailCrawl, LibraryBackgroundWorkTuning.crawlBatch,
-                        isOwed: self?.isThumbnailPrefetchLoading == true) ?? .idle
-                },
-                run: { [weak self] _ in
-                    await self?.timeline?.waitForWholeLibraryCrawlStart()
-                    try? await self?.thumbnailFeed?.waitForPrefetchToFinish()
-                    return .finished
-                }),
+            backend.timelineBackgroundWork(),
+            feed.feedCore.backgroundWorkUnit(
+                isOwed: { [weak self] in self?.isThumbnailPrefetchLoading == true },
+                waitForStart: { [weak self] in await self?.timeline?.waitForWholeLibraryCrawlStart() }),
             smartSearchSession.backgroundWorkUnit,
-            // Like the index, the suggestions wait for the window that the charger opens.
-            BackgroundWorkUnit(
-                .suggestions,
-                state: { kind in
-                    let snapshot = LibraryRuntimeState.shared.snapshot()
-                    let hasLane = LibraryResourcePolicy.lanes(for: .searchSuggestions, snapshot, hasTurn: true) > 0
-                    return kind == .smartSearch && hasLane ? .ready : .idle
+            searchSuggestions.backgroundWorkUnit { [weak self] in self?.updateSearchSuggestions() },
+            locationCrawl.backgroundWorkUnit(
+                canCrawl: { [weak self] in
+                    guard let self else { return false }
+                    return !applicationIsActive && !items.isEmpty
                 },
-                run: { [weak self] _ in
-                    self?.updateSearchSuggestions()
-                    await self?.searchSuggestions.runWindow()
-                    return .finished
-                }),
-            BackgroundWorkUnit(
-                .places,
-                state: { [weak self] in
-                    guard let self, !applicationIsActive, MapAndPlacesPolicy.isEnabled(), !items.isEmpty,
-                        !locationCrawl.isComplete
-                    else {
-                        return .idle
-                    }
-                    return libraryWorkState(
-                        $0, .locationCrawl, LibraryBackgroundWorkTuning.metadataRequest, isOwed: locationCrawl.isStarted
-                    )
+                setWindowOpen: { [weak self] open in
+                    guard let self else { return }
+                    if open, !locationCrawl.isStarted { placesCrawlBelongsToWindow = true }
+                    placesWindowIsOpen = open
                 },
-                run: { [weak self] _ in await self?.crawlPlacesInWindow() ?? .finished }),
+                start: { [weak self] in self?.startLocationCrawlIfNeeded() }),
         ]
         return units + [widgetBackgroundWork].compactMap(\.self)
-    }
-
-    /// Reads the places while the window is open. The foreground starts this crawl only for the Map.
-    private func crawlPlacesInWindow() async -> BackgroundWorkUnit.End {
-        guard !applicationIsActive else { return .finished }
-        if !locationCrawl.isStarted { placesCrawlBelongsToWindow = true }
-        placesWindowIsOpen = true
-        startLocationCrawlIfNeeded()
-        await locationCrawl.scanEnded()
-        placesWindowIsOpen = false
-        return locationCrawl.isComplete ? .finished : .deferred
-    }
-
-    /// The state of library work that needs a long window, a network and a free lane.
-    private func libraryWorkState(
-        _ kind: BackgroundWindowKind, _ work: LibraryLaneWork, _ request: LibraryWorkRequest, isOwed: Bool
-    ) -> BackgroundWorkUnit.State {
-        guard kind != .libraryRefresh else { return .idle }
-        let snapshot = LibraryRuntimeState.shared.snapshot()
-        if snapshot.network.isReachable, LibraryResourcePolicy.permits(work, request, snapshot) { return .ready }
-        return isOwed ? .blocked : .idle
     }
 
     /// Smart Search keeps its execution time in the foreground. In the background, the short grace lets the running index
@@ -1619,9 +1565,7 @@ final class MobileLibraryModel {
         replaceDuplicates(using: nil)
         facade = nil
         albumActions = nil
-        BackgroundWorkScheduler.shared.stop()
-        PhotoBackupBackgroundCoordinator.shared.detach()
-        photoBackup = nil
+        detachBackgroundBackup()
         albumSync = nil
         thumbnailFeed = nil
         #if DEBUG
@@ -1635,6 +1579,12 @@ final class MobileLibraryModel {
             preconditionFailure("Duplicate transient retry owner identifier")
         }
         _ = await coordinator.teardown()
+    }
+
+    private func detachBackgroundBackup() {
+        BackgroundWorkScheduler.shared.stop()
+        PhotoBackupBackgroundCoordinator.shared.detach()
+        photoBackup = nil
     }
 
     private func teardown() {
@@ -1657,9 +1607,7 @@ final class MobileLibraryModel {
         replaceDuplicates(using: nil)
         facade = nil
         albumActions = nil
-        BackgroundWorkScheduler.shared.stop()
-        PhotoBackupBackgroundCoordinator.shared.detach()
-        photoBackup = nil
+        detachBackgroundBackup()
         albumSync = nil
         albumCatalogRevision = 0
         retireTimeline(keepingItVisible: false)
@@ -1892,9 +1840,9 @@ final class MobileLibraryModel {
                 UIKitMemoryPressureCoordinator.shared.attachFeed(feed)
                 self.configureSourceAnalysis(client: client, feed: feed)
                 self.configureSmartSearch(session: session, client: client, feed: feed)
-                BackgroundWorkScheduler.shared.accountStarted(self.backgroundWorkUnits(photoBackup: photoBackup)) {
-                    [weak self] in await self?.loadTask?.value
-                }
+                BackgroundWorkScheduler.shared.accountStarted(
+                    self.backgroundWorkUnits(photoBackup: photoBackup, backend: backend, feed: feed)
+                ) { [weak self] in await self?.loadTask?.value }
                 // No current flow is known to hand back a non-empty pair here. A pair that a replacing start left is
                 // closed here, after every assignment of this block. The guard re-checks the load, as the guard after
                 // the earlier await does.

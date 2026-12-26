@@ -79,7 +79,8 @@ extension LibraryResourcePolicy {
             // Nobody sees the data use of the background, so this one large download waits there for Wi-Fi. A VPN hides
             // the interface below it, and then the download waits, too.
             return isInForeground
-                || (snapshot.backgroundTurns.contains(.searchIndex) && mayAnalyze(snapshot) && network.isReachable
+                || (snapshot.executionOpportunity == .backgroundPermitted
+                    && snapshot.backgroundTurns.contains(.searchIndex) && mayAnalyze(snapshot) && network.isReachable
                     && !network.isExpensive
                     && network.usedInterfaces.contains(.wifi))
                 ? base : 0

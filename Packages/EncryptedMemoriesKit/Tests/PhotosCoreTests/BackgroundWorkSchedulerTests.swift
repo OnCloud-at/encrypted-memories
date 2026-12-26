@@ -280,7 +280,7 @@ struct BackgroundWorkSchedulerTests {
         let backup = Work(.backup)
         backup.holds = true
         backup.ignoresCancellation = true
-        scheduler.accountStarted([backup.unit()])
+        scheduler.accountStarted([backup.unit(requests: [.photoBackup: .distantPast])])
         let window = open(.photoBackup, of: scheduler)
         await backup.waitForRun()
 
@@ -290,6 +290,17 @@ struct BackgroundWorkSchedulerTests {
         #expect(ledger.displayRecords().map(\.outcome) == [.expired])
         #expect(system.pending.keys.contains(.photoBackup), "the next window was requested at the start of this one")
         backup.release()
+    }
+
+    @Test func aFailedScanStillGivesTheWidgetItsTurnAndReportsFailure() async {
+        let scheduler = makeScheduler()
+        let scan = Work(.backup)
+        scan.end = .failed
+        let widget = Work(.widget)
+        scheduler.accountStarted([scan.unit(), widget.unit()])
+        #expect(await open(.libraryRefresh, of: scheduler).end() == false)
+        #expect(widget.runs == 1)
+        #expect(ledger.displayRecords().map(\.outcome) == [.failed])
     }
 
     @Test func twoLongWindowsShareOneRunThatStopsWithTheLastOfThem() async {
@@ -326,7 +337,7 @@ struct BackgroundWorkSchedulerTests {
         system.pending[.photoBackup] = later
         let backup = Work(.backup)
         scheduler.accountStarted([
-            backup.unit(requests: [.photoBackup: .distantPast, .smartSearch: later, .libraryRefresh: later])
+            backup.unit(requests: [.photoBackup: later, .smartSearch: later, .libraryRefresh: later])
         ])
 
         #expect(await open(.libraryRefresh, of: scheduler).end() == true)
@@ -334,6 +345,11 @@ struct BackgroundWorkSchedulerTests {
         #expect(system.pending[.photoBackup] == later, "the short window leaves the long one alone")
         #expect(Set(system.pending.keys) == [.photoBackup, .smartSearch, .libraryRefresh])
         #expect(system.pending[.libraryRefresh] == later, "the end of a window asks for the time that the work needs")
+
+        let expired = open(.photoBackup, of: scheduler)
+        expired.expire()
+        #expect(await expired.end() == false)
+        #expect(system.pending[.photoBackup] == later, "expiry does not advance a delayed retry")
 
         scheduler.accountStarted([backup.unit(requests: [.libraryRefresh: later])])
         scheduler.requestWindows()
@@ -347,6 +363,68 @@ struct BackgroundWorkSchedulerTests {
         late.expire()
         #expect(await late.end() == false)
         #expect(system.submissions.count == submissions, "a closed account requests nothing")
+    }
+
+    @Test(arguments: [false, true])
+    func aSecondLongWindowJoinsTheRoundAlreadyAtSearch(chargerExpires: Bool) async {
+        let (accountWaits, accountWait) = AsyncStream<Void>.makeStream()
+        let scheduler = makeScheduler(
+            log: BackgroundWorkLog { if $1.hasPrefix("window.account") { accountWait.yield() } },
+            expiryDeadline: { await waitUntilCancelled() })
+        var windowsWithAccount = accountWaits.makeAsyncIterator()
+        let backup = Work(.backup)
+        let index = Work(.searchIndex)
+        index.holds = true
+        let search = index.unit()
+        scheduler.accountStarted([
+            backup.unit(),
+            BackgroundWorkUnit(
+                .searchIndex, needsLibrary: false,
+                state: { $0 == .smartSearch ? .ready : .idle }, run: search.run),
+        ])
+
+        let charger = open(.smartSearch, of: scheduler)
+        await index.waitForRun()
+        await windowsWithAccount.next()
+        let processing = open(.photoBackup, of: scheduler)
+        await windowsWithAccount.next()
+        if chargerExpires { charger.expire() } else { index.release() }
+
+        #expect(await charger.end() == !chargerExpires)
+        #expect(await processing.end() == true)
+        #expect(backup.runs == 1, "an overlapping window must not return to a rank that already finished")
+        #expect(index.runs == 1)
+        #expect(index.stops == (chargerExpires ? 1 : 0), "the backup window does not grant charger-only work")
+    }
+
+    @Test func aRecurringMacBackupWakeGivesBackupAnotherTurnBeforeTheIndexFinishes() async throws {
+        let (accountWaits, accountWait) = AsyncStream<Void>.makeStream()
+        let scheduler = makeScheduler(
+            log: BackgroundWorkLog { if $1.hasPrefix("window.account") { accountWait.yield() } })
+        var windowsWithAccount = accountWaits.makeAsyncIterator()
+        let backup = Work(.backup)
+        let index = Work(.searchIndex)
+        index.holds = true
+        let search = index.unit()
+        scheduler.accountStarted([
+            backup.unit(),
+            BackgroundWorkUnit(
+                .searchIndex, needsLibrary: false,
+                state: { $0 == .smartSearch ? .ready : .idle }, run: search.run),
+        ])
+
+        let indexing = Task { await scheduler.run(.smartSearch) }
+        await index.waitForRun()
+        await windowsWithAccount.next()
+        index.holds = false
+        let recurring = Task { await scheduler.run(.photoBackup, refreshesBackup: true) }
+        await windowsWithAccount.next()
+        index.release()
+
+        #expect(try await recurring.valueUntilCancelled() == .ran)
+        #expect(try await indexing.valueUntilCancelled() == .ran)
+        #expect(backup.runs == 2)
+        #expect(index.runsAndStops == [2, 1])
     }
 
     @Test func theShortWindowDoesNotStartTheAccountInLowPowerMode() async {

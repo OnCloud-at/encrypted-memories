@@ -89,6 +89,7 @@ enum PhotoNameFillError: Error {
 final class PhotoNameBackfillQueue: @unchecked Sendable {
     private let lock = NSLock()
     private var task: Task<Void, Never>?
+    private var completion: WorkCompletion?
     private var closed = false
 
     func schedule(_ operation: @escaping @Sendable () async -> Void) {
@@ -96,7 +97,10 @@ final class PhotoNameBackfillQueue: @unchecked Sendable {
             guard !closed else { return }
             let previous = task
             previous?.cancel()
+            let completion = WorkCompletion()
+            self.completion = completion
             task = Task(priority: .background) {
+                defer { completion.finish() }
                 await previous?.value
                 guard !Task.isCancelled else { return }
                 await operation()
@@ -117,5 +121,10 @@ final class PhotoNameBackfillQueue: @unchecked Sendable {
     func wait() async {
         let current = lock.withLock { task }
         await current?.value
+    }
+
+    func waitOrCancellation() async {
+        let current = lock.withLock { completion }
+        await current?.wait()
     }
 }

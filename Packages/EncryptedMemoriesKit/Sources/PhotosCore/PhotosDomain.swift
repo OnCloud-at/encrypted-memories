@@ -263,6 +263,22 @@ public protocol PhotosRepository: Sendable {
 }
 
 public extension PhotosRepository {
+    /// The order pass and file-name fill use one turn to complete the loaded timeline.
+    @MainActor
+    func timelineBackgroundWork(runtime: LibraryRuntimeState = .shared) -> BackgroundWorkUnit {
+        BackgroundWorkUnit(
+            .timeline,
+            state: {
+                BackgroundWorkUnit.libraryState(
+                    in: $0, work: .timelineOrderPass, request: LibraryBackgroundWorkTuning.orderPass,
+                    isOwed: hasUnfinishedLibraryOrder, runtime: runtime)
+            },
+            run: { _ in
+                await libraryCompletionEnded()
+                return .finished
+            })
+    }
+
     func personAwaitsLibrary() async {}
     func libraryCompletionEnded() async {}
     var hasUnfinishedLibraryOrder: Bool { false }

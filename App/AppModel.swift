@@ -364,6 +364,14 @@ final class AppModel {
         }
     }
 
+    private func detachBackupControllers() {
+        backupController = nil
+        backgroundWork.stop()
+        photoBackupController = nil
+        albumSyncController = nil
+        albumCatalogRevision = 0
+    }
+
     func signOut() {
         guard !signOutBarrier.isRunning else { return }
         LibraryRuntimeState.shared.beginNewGeneration()
@@ -376,11 +384,7 @@ final class AppModel {
         // The widget follows the sign-out at once, as on iOS; the window shows the teardown until it ends.
         authSnapshot = ProtonAuthSnapshot(state: signedOutState)
         let active = captureAndCancelTransientOwners(signingOut: true)
-        backupController = nil
-        backgroundWork.stop()
-        photoBackupController = nil
-        albumSyncController = nil
-        albumCatalogRevision = 0
+        detachBackupControllers()
         facade = nil
         libraryReady = false
         let teardownCoordinator: AccountTeardownCoordinator
@@ -463,11 +467,7 @@ final class AppModel {
         let active = captureAndCancelTransientOwners(signingOut: false)
         let policy = Self.backendPolicy
 
-        backupController = nil
-        backgroundWork.stop()
-        photoBackupController = nil
-        albumSyncController = nil
-        albumCatalogRevision = 0
+        detachBackupControllers()
         facade = nil
         libraryReady = false
 

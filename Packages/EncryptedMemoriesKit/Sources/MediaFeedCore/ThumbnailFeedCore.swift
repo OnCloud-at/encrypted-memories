@@ -1074,6 +1074,25 @@ public actor ThumbnailFeedCore {
         lastDemand.set(clock())
     }
 
+    /// Gives the whole-library thumbnail crawl time after the timeline has handed it an inventory.
+    @MainActor
+    public func backgroundWorkUnit(
+        isOwed: @escaping @MainActor () -> Bool, waitForStart: @escaping @MainActor () async -> Void
+    ) -> BackgroundWorkUnit {
+        BackgroundWorkUnit(
+            .thumbnails,
+            state: { [runtimeState = cache.runtimeState] in
+                BackgroundWorkUnit.libraryState(
+                    in: $0, work: .thumbnailCrawl, request: LibraryBackgroundWorkTuning.crawlBatch,
+                    isOwed: isOwed(), runtime: runtimeState)
+            },
+            run: { [weak self] _ in
+                await waitForStart()
+                try? await self?.waitForPrefetchToFinish()
+                return .finished
+            })
+    }
+
     public func hasPendingThumbnailWork() -> Bool {
         guard prefetchEnabled else { return false }
         return !priority.isEmpty || sequentialIndex < sequential.count

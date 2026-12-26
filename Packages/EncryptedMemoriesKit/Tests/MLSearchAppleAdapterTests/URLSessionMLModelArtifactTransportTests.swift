@@ -43,6 +43,7 @@ import Testing
         nonisolated(unsafe) static var redirectTarget: URL?
         /// When set, runs once and the connection of that request breaks.
         nonisolated(unsafe) static var breaksNextRequest: (() -> Void)?
+        nonisolated(unsafe) static var holdsNextRequest: (() -> Void)?
         private var loadingTask: Task<Void, Never>?
 
         override class func canInit(with request: URLRequest) -> Bool { true }
@@ -50,6 +51,11 @@ import Testing
 
         override func startLoading() {
             Self.requests.append(request)
+            if let hold = Self.holdsNextRequest {
+                Self.holdsNextRequest = nil
+                hold()
+                return
+            }
             if let breaks = Self.breaksNextRequest {
                 Self.breaksNextRequest = nil
                 breaks()
@@ -136,6 +142,7 @@ import Testing
         RangeProtocol.statusCode = 206
         RangeProtocol.contentRangeStartDelta = 0
         RangeProtocol.redirectTarget = nil
+        RangeProtocol.holdsNextRequest = nil
     }
 
     @Test func refusesAnHTTPRedirectInsteadOfFollowingIt() async throws {
@@ -380,6 +387,9 @@ import Testing
         }
         await #expect(throws: CancellationError.self, "the turn belongs to other work") { try await download() }
         runtime.update { $0.backgroundTurns = [.searchIndex] }
+        try await download()
+        #expect(try Data(contentsOf: destination) == payload)
+        try FileManager.default.removeItem(at: destination)
 
         // Wi-Fi goes away while the request runs. The request is not sent again on the next network.
         RangeProtocol.breaksNextRequest = {
@@ -390,6 +400,78 @@ import Testing
         runtime.update { $0.executionOpportunity = .foregroundActive }
         try await download()
         #expect(try Data(contentsOf: destination) == payload)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aNetworkOrExecutionChangeCancelsAnInFlightRange(startedInForeground: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("model-lost-wifi-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let destination = root.appendingPathComponent("weights.partial")
+        let payload = Data((0..<251).map(UInt8.init))
+        let saved = Data(payload.prefix(37))
+        try saved.write(to: destination)
+        configureProtocol(payload: payload)
+        let (requests, requested) = AsyncStream<Void>.makeStream()
+        RangeProtocol.holdsNextRequest = { requested.yield() }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RangeProtocol.self]
+        let runtime = LibraryRuntimeState(
+            initial: LibraryRuntimeSnapshot(
+                network: LibraryNetworkState(usedInterfaces: [.wifi]),
+                executionOpportunity: startedInForeground ? .foregroundActive : .backgroundPermitted,
+                backgroundTurns: [.searchIndex]))
+        let transport = URLSessionMLModelArtifactTransport(
+            session: URLSession(configuration: configuration), runtimeState: runtime)
+        let transfer = Task {
+            try await transport.download(
+                from: URL(string: "https://models.oncloud.at/models/test/weights.bin")!,
+                to: destination, expectedByteCount: Int64(payload.count), progress: { _, _ in })
+        }
+        defer { transfer.cancel() }
+        var iterator = requests.makeAsyncIterator()
+        #expect(await iterator.next() != nil)
+        runtime.update {
+            $0.executionOpportunity = .backgroundPermitted
+            if !startedInForeground {
+                $0.network = LibraryNetworkState(isExpensive: true, usedInterfaces: [.cellular])
+            }
+        }
+
+        await #expect(throws: CancellationError.self) { try await transfer.valueUntilCancelled() }
+        #expect(try Data(contentsOf: destination) == saved)
+        #expect(RangeProtocol.requests.count == 1)
+        #expect(RangeProtocol.requests.first?.allowsCellularAccess == startedInForeground)
+        #expect(RangeProtocol.requests.first?.allowsExpensiveNetworkAccess == startedInForeground)
+    }
+
+    @Test func aBackgroundServerThatIgnoresRangeKeepsTheSavedBytes() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("model-background-200-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let destination = root.appendingPathComponent("weights.partial")
+        let payload = Data((0..<251).map(UInt8.init))
+        let saved = Data(payload.prefix(37))
+        try saved.write(to: destination)
+        configureProtocol(payload: payload)
+        RangeProtocol.statusCode = 200
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RangeProtocol.self]
+        let runtime = LibraryRuntimeState(
+            initial: LibraryRuntimeSnapshot(
+                network: LibraryNetworkState(usedInterfaces: [.wifi]), executionOpportunity: .backgroundPermitted,
+                backgroundTurns: [.searchIndex]))
+        let transport = URLSessionMLModelArtifactTransport(
+            session: URLSession(configuration: configuration), runtimeState: runtime)
+
+        await #expect(throws: CancellationError.self) {
+            try await transport.download(
+                from: URL(string: "https://models.oncloud.at/models/test/weights.bin")!,
+                to: destination, expectedByteCount: Int64(payload.count), progress: { _, _ in })
+        }
+        #expect(try Data(contentsOf: destination) == saved)
     }
 
     @Test func propagatesRangeNotSatisfiableWithoutDestroyingPartialFile() async throws {

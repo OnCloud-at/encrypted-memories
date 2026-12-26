@@ -1909,16 +1909,7 @@ struct ThumbnailFeedCoreTests {
     @Test func lowPowerModeInABackgroundWindowKeepsTheCrawlWaitingWithoutPolling() async throws {
         let crawled = [Self.uid("low-power-crawl-a"), Self.uid("low-power-crawl-b")]
         let loader = PriorityRecordingLoader(payload: Self.pngData(width: 24, height: 24))
-        let runtimeState = LibraryRuntimeState(
-            initial: LibraryRuntimeSnapshot(
-                isLowPowerMode: true, executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
-        let coordinator = await Self.coordinator(runtimeState)
-        let feed = ThumbnailFeedCore(
-            cache: Self.cache("low-power-crawl", runtimeState: runtimeState),
-            loader: loader,
-            configuration: Self.configuration(downloadConcurrencyLimit: 2, batchSize: 1),
-            resourceCoordinator: coordinator
-        )
+        let (feed, runtimeState, coordinator) = await Self.makeLowPowerFeed("low-power-crawl", loader: loader, lanes: 2)
         await feed.startPrefetch(crawled)
         // The workers wait in the coordinator's queue instead of polling.
         try await Self.waitUntil { await coordinator.waitingPermitCount == 2 }
@@ -1946,17 +1937,8 @@ struct ThumbnailFeedCoreTests {
             await firstLoadStarted.open()
             await firstLoad.wait()
         }
-        let runtimeState = LibraryRuntimeState(
-            initial: LibraryRuntimeSnapshot(
-                isLowPowerMode: true, executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
-        let coordinator = await Self.coordinator(runtimeState)
         // One worker: after the first photo, the second one is already queued when the worker asks again.
-        let feed = ThumbnailFeedCore(
-            cache: Self.cache("low-power-visible", runtimeState: runtimeState),
-            loader: loader,
-            configuration: Self.configuration(downloadConcurrencyLimit: 1, batchSize: 1),
-            resourceCoordinator: coordinator
-        )
+        let (feed, _, coordinator) = await Self.makeLowPowerFeed("low-power-visible", loader: loader, lanes: 1)
         await feed.startPrefetch([Self.uid("low-power-visible-crawl")])
         try await Self.waitUntil { await coordinator.waitingPermitCount == 1 }
 
@@ -1969,6 +1951,20 @@ struct ThumbnailFeedCoreTests {
         #expect(await loader.recordedPriorities == [.visibleNow, .visibleNow], "both photos on screen load")
         #expect(await coordinator.metrics().permitsAcquired == 0, "without the crawl's permit")
         await Self.join(Task { await feed.stopPrefetchAndWait() }, "the feed stops")
+    }
+
+    private static func makeLowPowerFeed(
+        _ prefix: String, loader: PriorityRecordingLoader, lanes: Int
+    ) async -> (ThumbnailFeedCore, LibraryRuntimeState, LibraryResourceCoordinator) {
+        let runtime = LibraryRuntimeState(
+            initial: LibraryRuntimeSnapshot(
+                isLowPowerMode: true, executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
+        let coordinator = await Self.coordinator(runtime)
+        let feed = ThumbnailFeedCore(
+            cache: Self.cache(prefix, runtimeState: runtime), loader: loader,
+            configuration: Self.configuration(downloadConcurrencyLimit: lanes, batchSize: 1),
+            resourceCoordinator: coordinator)
+        return (feed, runtime, coordinator)
     }
 
     @Test func aBackupItemTakesThePermitBeforeTheNextCrawlBatch() async throws {

@@ -1,4 +1,40 @@
 import Foundation
+import Synchronization
+
+/// One operation's completion. A cancelled observer removes only its own wait.
+package final class WorkCompletion: Sendable {
+    private typealias Waiters = [UUID: AsyncStream<Void>.Continuation]
+    // Nil means the operation has finished.
+    private let waiters = Mutex<Waiters?>([:])
+
+    package init() {}
+
+    package func wait() async {
+        let id = UUID()
+        let (ends, end) = AsyncStream<Void>.makeStream()
+        let registered = waiters.withLock { waiters in
+            guard waiters != nil else { return false }
+            waiters?[id] = end
+            return true
+        }
+        guard registered else { return }
+        defer { waiters.withLock { $0?[id] = nil } }
+        var iterator = ends.makeAsyncIterator()
+        _ = await iterator.next()
+    }
+
+    package func finish() {
+        let completed = waiters.withLock {
+            defer { $0 = nil }
+            return $0
+        }
+        completed?.values.forEach { $0.finish() }
+    }
+
+    #if DEBUG
+        package var waiterCount: Int { waiters.withLock { $0?.count ?? 0 } }
+    #endif
+}
 
 extension Task where Success: Sendable {
     /// The task's result for one waiter. A cancelled waiter throws `CancellationError` at once; the task itself keeps

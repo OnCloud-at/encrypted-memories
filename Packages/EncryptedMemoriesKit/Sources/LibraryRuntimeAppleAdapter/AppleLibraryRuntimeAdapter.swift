@@ -214,7 +214,8 @@ public final class AppleLibraryRuntimeAdapter {
 
     #if canImport(UIKit) && !os(watchOS)
         private func publishPowerSource() {
-            let isOnExternalPower = UIDevice.current.batteryState != .unplugged
+            let batteryState = UIDevice.current.batteryState
+            let isOnExternalPower = batteryState == .charging || batteryState == .full
             runtimeState.update { $0.isOnExternalPower = isOnExternalPower }
         }
     #endif
