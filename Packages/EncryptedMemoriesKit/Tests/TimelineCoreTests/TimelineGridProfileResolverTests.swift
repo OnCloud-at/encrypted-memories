@@ -67,7 +67,6 @@ final class TimelineGridProfileResolverTests: XCTestCase {
             <key>gap</key><real>2</real>
             <key>monthLabels</key><false/>
             <key>supportedContentModes</key><array><string>squareFillCrop</string></array>
-            <key>defaultContentMode</key><string>squareFillCrop</string>
             </dict></array>
             </dict></array>
             </dict></plist>

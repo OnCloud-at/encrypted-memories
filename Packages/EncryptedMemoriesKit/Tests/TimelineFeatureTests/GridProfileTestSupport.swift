@@ -8,10 +8,6 @@ extension GridLevelProfile {
     static var testRegularTimeline: GridLevelProfile {
         TimelineGridProfileConfiguration.production.profile(id: "regularTimeline")!
     }
-
-    static var testCompactTimeline: GridLevelProfile {
-        TimelineGridProfileConfiguration.production.profile(id: "compactTimeline")!
-    }
 }
 
 extension SquareTileGridEngine {

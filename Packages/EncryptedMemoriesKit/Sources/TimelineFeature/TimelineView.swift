@@ -41,7 +41,6 @@ public struct TimelineView: View {
     private let dragOutProvider: (any OriginalFileProvider)?
     private let onDragOutFailed: ((DragOutFailureKind) -> Void)?
     private let gridProfile: GridLevelProfile
-    private let gridProfileResolver: TimelineGridProfileResolver?
     private let gridFillOrder: GridFillOrder
     private let initialViewportPlacement: TimelineInitialViewportPlacement
     @State private var searchProjection: TimelineSearchProjection?
@@ -89,8 +88,6 @@ public struct TimelineView: View {
         self.gridProfile = gridProfile
         self.gridFillOrder = gridFillOrder
         self.initialViewportPlacement = initialViewportPlacement
-        let productionConfig = TimelineGridProfileConfiguration.production
-        self.gridProfileResolver = gridProfile == productionConfig.defaultProfile ? productionConfig.resolver : nil
         self.proxy = proxy
         self.routeScrollGeneration = routeScrollGeneration
         self.routeInitialScrollAnchor = routeInitialScrollAnchor
@@ -156,7 +153,6 @@ public struct TimelineView: View {
                             routeScrollGeneration: routeScrollGeneration,
                             routeInitialScrollAnchor: routeInitialScrollAnchor,
                             gridProfile: gridProfile,
-                            gridProfileResolver: gridProfileResolver,
                             gridFillOrder: gridFillOrder,
                             initialViewportPlacement: initialViewportPlacement,
                             onOpen: onOpen,

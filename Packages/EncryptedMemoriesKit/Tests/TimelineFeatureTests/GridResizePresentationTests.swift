@@ -15,33 +15,6 @@ import TimelineCore
 @Suite struct GridResizePresentationTests {
     private let eps: CGFloat = 0.001
 
-    @Test(arguments: [false, true])
-    func crossingThePointerProfileBoundaryKeepsFiveColumnsAndTheSamePhoto(startWide: Bool) throws {
-        let resolver = TimelineGridProfileConfiguration.production.resolver
-        let oldFrame = CGRect(x: 0, y: 0, width: startWide ? 641 : 640, height: 600)
-        let newFrame = CGRect(x: 0, y: 0, width: startWide ? 640 : 641, height: 600)
-        let source = resolver.profile(for: TimelineGridViewport(layoutWidth: oldFrame.width))
-        let target = resolver.profile(for: TimelineGridViewport(layoutWidth: newFrame.width))
-        #expect(source.id != target.id)
-
-        let sourceEngine = SquareTileGridEngine(sectionCounts: [300], profile: source, fillOrder: .topLeading)
-        let targetEngine = SquareTileGridEngine(sectionCounts: [300], profile: target, fillOrder: .topLeading)
-        let level = startWide ? 1 : 3
-        let index = 152
-        let slot = try #require(sourceEngine.slotRect(flatIndex: index, level: level, width: oldFrame.width))
-        let result = sourceEngine.rebasedScrollOffsetForProfileChange(
-            GridProfileRebaseInput(
-                targetEngine: targetEngine, oldViewportFrame: oldFrame, newViewportFrame: newFrame,
-                oldScrollY: slot.midY - oldFrame.midY, sourceLevel: level,
-                sourceCommittedPhase: nil, wasBottomPinned: false))
-
-        #expect(targetEngine.resolvedMetrics(level: result.targetLevel, width: newFrame.width).columns == 5)
-        #expect(result.anchorGlobalIndex == index)
-        let settled = try #require(
-            targetEngine.slotRect(flatIndex: index, level: result.targetLevel, width: newFrame.width))
-        #expect(abs(settled.midY - result.newScrollY - newFrame.midY) < eps)
-    }
-
     @MainActor
     private func makeCoordinator(
         width: CGFloat = 1200, height: CGFloat = 800, level: Int = 3,

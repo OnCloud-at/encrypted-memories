@@ -69,7 +69,6 @@ struct MetalProductionGridView: NSViewRepresentable {
     /// alongside `routeScrollGeneration`; consumed once per generation as the host's initial-viewport policy.
     var routeInitialScrollAnchor: GridScrollAnchor<PhotoUID>? = nil
     let gridProfile: GridLevelProfile
-    let gridProfileResolver: TimelineGridProfileResolver?
     var gridFillOrder: GridFillOrder = .newestBottomTrailing
     var initialViewportPlacement: TimelineInitialViewportPlacement = .automatic
     let onOpen: (PhotoItem, [PhotoItem]) -> Void
@@ -110,8 +109,7 @@ struct MetalProductionGridView: NSViewRepresentable {
                     metadataProvider: metadataProvider
                 ),
                 gridProfile: gridProfile,
-                fillOrder: gridFillOrder,
-                gridProfileResolver: gridProfileResolver
+                fillOrder: gridFillOrder
             )
         else {
             // Only reachable if Metal can't initialise on this machine (no GPU / shader build fails); emit a
@@ -219,7 +217,6 @@ struct MetalProductionGridView: NSViewRepresentable {
             if let uid = topAccessory.revealItem { host.scrollToItem(uid) }
         }
         host.updateFillOrder(gridFillOrder)
-        host.updateGridProfileResolver(gridProfileResolver)
         let coord = context.coordinator
         coord.onOpen = allowsPhotoActions ? onOpen : nil
         coord.onSelectionChange = allowsPhotoActions ? onSelectionChange : nil

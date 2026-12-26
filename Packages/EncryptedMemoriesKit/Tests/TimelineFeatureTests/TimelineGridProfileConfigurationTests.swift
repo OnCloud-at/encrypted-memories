@@ -36,12 +36,10 @@ import TimelineCore
                     "levels": [
                         level(
                             id: 0, columns: 3, transition: nil,
-                            supportedContentModes: ["aspectFitInsideSquare", "squareFillCrop"],
-                            defaultContentMode: "aspectFitInsideSquare"),
+                            supportedContentModes: ["aspectFitInsideSquare", "squareFillCrop"]),
                         level(
                             id: 1, columns: 5, transition: nil,
-                            supportedContentModes: ["aspectFitInsideSquare", "squareFillCrop"],
-                            defaultContentMode: "aspectFitInsideSquare"),
+                            supportedContentModes: ["aspectFitInsideSquare", "squareFillCrop"]),
                     ],
                 ]
             ],
@@ -62,12 +60,10 @@ import TimelineCore
                     "levels": [
                         level(
                             id: 0, columns: 3, transition: "denseOverviewZoom",
-                            supportedContentModes: ["aspectFitInsideSquare", "squareFillCrop"],
-                            defaultContentMode: "aspectFitInsideSquare"),
+                            supportedContentModes: ["aspectFitInsideSquare", "squareFillCrop"]),
                         level(
                             id: 1, columns: 5, transition: nil,
-                            supportedContentModes: ["aspectFitInsideSquare", "squareFillCrop"],
-                            defaultContentMode: "aspectFitInsideSquare"),
+                            supportedContentModes: ["aspectFitInsideSquare", "squareFillCrop"]),
                     ],
                 ]
             ],
@@ -138,8 +134,7 @@ import TimelineCore
         id: Int,
         columns: Int,
         transition: String?,
-        supportedContentModes: [String] = ["squareFillCrop"],
-        defaultContentMode: String = "squareFillCrop"
+        supportedContentModes: [String] = ["squareFillCrop"]
     ) -> [String: Any] {
         var result: [String: Any] = [
             "id": id,
@@ -147,7 +142,6 @@ import TimelineCore
             "gap": 0,
             "monthLabels": false,
             "supportedContentModes": supportedContentModes,
-            "defaultContentMode": defaultContentMode,
         ]
         if let transition {
             result["transitionKindToNext"] = transition

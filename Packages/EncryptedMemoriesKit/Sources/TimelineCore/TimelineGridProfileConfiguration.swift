@@ -15,7 +15,6 @@ package enum TimelineGridProfileConfigurationError: Error, CustomStringConvertib
     case invalidGap(profileID: String, level: Int, value: CGFloat)
     case emptySupportedContentModes(profileID: String, level: Int)
     case invalidContentMode(profileID: String, level: Int, value: String)
-    case defaultContentModeNotSupported(profileID: String, level: Int)
     case transitionOnLastLevel(profileID: String, level: Int)
     case invalidTransitionKind(profileID: String, level: Int, value: String)
     case transitionDoesNotMatchLevelSemantics(
@@ -54,8 +53,6 @@ package enum TimelineGridProfileConfigurationError: Error, CustomStringConvertib
             return "grid profile \(profileID) level \(level) has no supported content modes"
         case .invalidContentMode(let profileID, let level, let value):
             return "grid profile \(profileID) level \(level) has invalid content mode \(value)"
-        case .defaultContentModeNotSupported(let profileID, let level):
-            return "grid profile \(profileID) level \(level) default content mode is not supported"
         case .transitionOnLastLevel(let profileID, let level):
             return "grid profile \(profileID) last level \(level) must not define transitionKindToNext"
         case .invalidTransitionKind(let profileID, let level, let value):
@@ -196,8 +193,6 @@ package struct TimelineGridProfileConfiguration: Equatable {
             throw TimelineGridProfileConfigurationError.invalidGap(profileID: profileID, level: index, value: level.gap)
         }
         let supportedModes = try supportedContentModes(profileID: profileID, index: index, level: level)
-        let defaultMode = try defaultContentMode(
-            profileID: profileID, index: index, level: level, supportedModes: supportedModes)
         let currentRole = semanticRole(supportedModes: supportedModes)
         let nextRole = try nextLevel.map { next in
             semanticRole(supportedModes: try supportedContentModes(profileID: profileID, index: index + 1, level: next))
@@ -216,7 +211,6 @@ package struct TimelineGridProfileConfiguration: Equatable {
             gap: level.gap,
             monthLabels: level.monthLabels,
             supportedContentModes: supportedModes,
-            defaultContentMode: defaultMode,
             transitionKindToNext: transition
         )
     }
@@ -235,26 +229,6 @@ package struct TimelineGridProfileConfiguration: Equatable {
                 }
                 return mode
             })
-    }
-
-    private static func defaultContentMode(
-        profileID: String,
-        index: Int,
-        level: LevelDTO,
-        supportedModes: Set<TileContentDisplayMode>
-    ) throws -> TileContentDisplayMode {
-        guard let defaultMode = TileContentDisplayMode(rawValue: level.defaultContentMode) else {
-            throw TimelineGridProfileConfigurationError.invalidContentMode(
-                profileID: profileID,
-                level: index,
-                value: level.defaultContentMode
-            )
-        }
-        guard supportedModes.contains(defaultMode) else {
-            throw TimelineGridProfileConfigurationError.defaultContentModeNotSupported(
-                profileID: profileID, level: index)
-        }
-        return defaultMode
     }
 
     private static func semanticRole(supportedModes: Set<TileContentDisplayMode>) -> GridLevelSemanticRole {
@@ -382,6 +356,5 @@ private struct LevelDTO: Decodable {
     let gap: CGFloat
     let monthLabels: Bool
     let supportedContentModes: [String]
-    let defaultContentMode: String
     let transitionKindToNext: String?
 }

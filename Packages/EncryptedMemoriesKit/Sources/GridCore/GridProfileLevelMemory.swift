@@ -1,3 +1,5 @@
+import CoreGraphics
+
 /// Keeps the grid density through round trips between grid profiles.
 ///
 /// Resizing a window, splitting the screen, rotating the device, or folding and unfolding iPhone Duo can switch the
@@ -26,9 +28,8 @@ public struct GridProfileLevelMemory: Sendable {
     }
 
     /// The remembered level for `targetProfileID` when the grid leaves `sourceProfileID` at `sourceLevel`, or nil
-    /// when the size match has to decide. A host that picks the level inside a scroll rebase calls this, then
-    /// `arrived(in:at:)` with the level that it used.
-    public mutating func remembered(
+    /// when the size match has to decide.
+    private mutating func remembered(
         leaving sourceProfileID: String, at sourceLevel: Int, entering targetProfileID: String
     ) -> Int? {
         if let arrival, arrival.profileID != sourceProfileID || arrival.level != sourceLevel {
@@ -39,7 +40,7 @@ public struct GridProfileLevelMemory: Sendable {
     }
 
     /// Records the level that the grid shows after it entered `profileID`.
-    public mutating func arrived(in profileID: String, at level: Int) {
+    private mutating func arrived(in profileID: String, at level: Int) {
         arrival = (profileID, level)
     }
 
@@ -47,5 +48,28 @@ public struct GridProfileLevelMemory: Sendable {
     public mutating func reset() {
         levels.removeAll()
         arrival = nil
+    }
+}
+
+public extension SquareTileGridEngine {
+    /// Maps a density level between viewport profiles while preserving the apparent tile size.
+    func closestVisualLevel(
+        sourceLevel: Int,
+        sourceWidth: CGFloat,
+        in targetEngine: SquareTileGridEngine,
+        targetWidth: CGFloat
+    ) -> Int {
+        let sourceMetrics = metrics(level: sourceLevel)
+        let sourceSide = resolvedMetrics(level: sourceLevel, width: sourceWidth).slotSide
+        let roleMatched = (0..<targetEngine.levelCount).filter {
+            targetEngine.metrics(level: $0).monthLabels == sourceMetrics.monthLabels
+        }
+        let candidates = roleMatched.isEmpty ? Array(0..<targetEngine.levelCount) : roleMatched
+        return candidates.min { lhs, rhs in
+            let lDelta = abs(targetEngine.resolvedMetrics(level: lhs, width: targetWidth).slotSide - sourceSide)
+            let rDelta = abs(targetEngine.resolvedMetrics(level: rhs, width: targetWidth).slotSide - sourceSide)
+            if abs(lDelta - rDelta) > 0.5 { return lDelta < rDelta }
+            return abs(lhs - sourceLevel) < abs(rhs - sourceLevel)
+        } ?? targetEngine.defaultLevel
     }
 }
