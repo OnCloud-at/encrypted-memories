@@ -23,9 +23,10 @@ final class AlbumActionCoordinatorTests: XCTestCase {
     }
 
     @MainActor
-    func testCreateAndAddRefreshesSharedAlbumState() async {
+    func testCreateAndAddRefreshesSharedAlbumState() async throws {
         let backend = FakeAlbumBackend(capabilities: .sdkCatalogAndWrites)
-        let coordinator = AlbumActionCoordinator(repository: repository(backend))
+        let catalog = repository(backend)
+        let coordinator = AlbumActionCoordinator(repository: catalog)
 
         let outcome = await coordinator.createAlbum(
             name: "  Summer  ",
@@ -37,6 +38,20 @@ final class AlbumActionCoordinatorTests: XCTestCase {
         XCTAssertEqual(backend.added.first?.uids.count, 2)
         XCTAssertNil(coordinator.actionFailure)
         XCTAssertFalse(coordinator.isWorking)
+
+        let (old, release) = await heldAlbumRead(backend, coordinator)
+        defer { release.finish() }
+        try await catalog.deleteAlbum(albumID: "album-0")
+        coordinator.ownedAlbumsDidChange()
+        backend.albums = []
+        let postDelete = Task.immediate { await coordinator.refreshCatalog(shared: false) }
+        release.finish()
+        let publishedOld = await old.value
+        let publishedNew = await postDelete.value
+        XCTAssertFalse(publishedOld)
+        XCTAssertTrue(publishedNew)
+        XCTAssertEqual(backend.deleted, ["album-0"])
+        XCTAssertTrue(coordinator.albums.isEmpty)
     }
 
     @MainActor
@@ -131,4 +146,22 @@ final class AlbumActionCoordinatorTests: XCTestCase {
         XCTAssertTrue(backend.membershipRequests.isEmpty)
         XCTAssertNil(coordinator.membershipState(for: "album"))
     }
+}
+
+@MainActor
+func heldAlbumRead(
+    _ backend: FakeAlbumBackend, _ coordinator: AlbumActionCoordinator
+) async -> (
+    Task<Bool, Never>, AsyncStream<Void>.Continuation
+) {
+    let entered = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+    backend.listHold = {
+        entered.continuation.finish()
+        for await _ in release.stream {}
+    }
+    let old = Task { await coordinator.refreshCatalog(shared: false) }
+    for await _ in entered.stream {}
+    backend.listHold = nil
+    return (old, release.continuation)
 }
