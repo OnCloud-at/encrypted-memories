@@ -171,6 +171,10 @@ extension DriveSessionStubSuite {
             let fixture = try await RestoreWithoutTrashListingTests.Fixture(
                 frameTrashTime: 1001, ownedDirectory: directory.url)
             await #expect(throws: (any Error).self) { try await fixture.bridge.restore([main]) }
+            await #expect(throws: (any Error).self) {
+                try await fixture.bridge.trashSeries([main]) { Issue.record("the series must still be cancellable") }
+            }
+            #expect(StubURLProtocol.requests().allSatisfy { !$0.path.contains("trash_multiple") })
             await fixture.bridge.shutdown()
             #expect(try fixture.restoredLinkIDs().isEmpty)
             #expect(try Data(contentsOf: directory.database) == before)

@@ -94,7 +94,7 @@ final class DriveSession: @unchecked Sendable {
         path: String,
         method: String,
         body: [String: Any]? = nil,
-        stopAfterRefresh: (any Error)? = nil,
+        stopAfterRefresh: DriveBatchActionError? = nil,
         reportAccountRefreshFailure: Bool = false,
         retryOn429: Bool
     ) async throws -> Data {
@@ -118,9 +118,12 @@ final class DriveSession: @unchecked Sendable {
                 retryOn401: true, retryOn429: retryOn429, repeatsUnstartedWrites: stopAfterRefresh == nil,
                 retryAfterRateLimit: { _ in try makeRequest() },
                 refreshAfterUnauthorized: { attempt in
-                    switch await self.refreshOutcome(after: attempt.credentialGeneration) {
+                    let outcome = await self.refreshOutcome(after: attempt.credentialGeneration)
+                    if let stopAfterRefresh {
+                        throw UploadError.retryableBackend(code: 401, message: stopAfterRefresh.localizedDescription)
+                    }
+                    switch outcome {
                     case .refreshed:
-                        if let stopAfterRefresh { throw stopAfterRefresh }
                         return try makeRequest()
                     case .unavailable where reportAccountRefreshFailure:
                         throw AccountDataRefreshError.unavailable

@@ -98,8 +98,9 @@ struct DriveSessionRefreshTests {
         do {
             try await session.trash(volumeID: "volume", linkIDs: ["original"])
             Issue.record("the caller must check the keeper again")
-        } catch let error as DriveBatchActionError {
-            #expect(error.retryableLinkIDs == ["original"])
+        } catch let error as UploadError {
+            guard case .retryableBackend(401, _) = error else { throw error }
+            #expect(ProtonPendingRemoteEffects.classify(error) == .retry)
         }
         #expect(server.refreshCount == 1)
         #expect(try await !keeperExists())

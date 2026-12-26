@@ -86,7 +86,7 @@ public protocol SeriesDissolutionRemote: OriginalFileProvider, PhotoCarryOverRem
     func memberRoles(of uids: [PhotoUID]) async throws -> [PhotoUID: RemoteLinkVisibility]
     /// Moves the photos to the Proton trash, where the user can restore them. The dissolution passes no related photo:
     /// related photos follow their main photo into the trash and come back with its restore.
-    func trashSeries(_ uids: [PhotoUID]) async throws
+    func trashSeries(_ uids: [PhotoUID], beforeSend: @escaping @Sendable () throws -> Void) async throws
 }
 
 /// Reads the albums of a series photo and adds its standalone copies to the same albums.
@@ -439,15 +439,24 @@ public actor SeriesDissolutionOrchestrator {
             throw SeriesDissolutionError.copyNotConfirmed
         }
         try Task.checkCancellation()
-        guard try journalStore.journal(forSeries: journal.seriesMainUID) == journal else {
-            throw SeriesDissolutionError.invalidSelection
+        // Keep Everything remains possible until the backend finishes its local restore checks.
+        let saved = journal
+        journal.phase = .trashingSeries
+        do {
+            try await remote.trashSeries(batch) { [journal, journalStore] in
+                guard try journalStore.journal(forSeries: journal.seriesMainUID) == saved else {
+                    throw SeriesDissolutionError.invalidSelection
+                }
+                if saved.phase == .copyingFavorites { try journalStore.save(journal) }
+            }
+        } catch {
+            if saved.phase == .copyingFavorites, case UploadError.retryableBackend(401, _) = error,
+                try journalStore.journal(forSeries: journal.seriesMainUID) == journal
+            {
+                try journalStore.save(saved)
+            }
+            throw error
         }
-        // Until the first request can leave, Keep Everything can still abandon the operation.
-        if journal.phase == .copyingFavorites {
-            journal.phase = .trashingSeries
-            try journalStore.save(journal)
-        }
-        try await remote.trashSeries(batch)
         guard try await remote.activeUIDs(among: batch).isEmpty else {
             throw SeriesDissolutionError.trashNotConfirmed
         }

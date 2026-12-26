@@ -2931,21 +2931,23 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         try await requestGovernor.causes.run(.backup) { try await moveToTrash(uids) }
     }
 
-    private func moveToTrash(_ uids: [PhotoUID]) async throws {
+    private func moveToTrash(_ uids: [PhotoUID], beforeSend: @escaping @Sendable () throws -> Void = {}) async throws {
         try await withOpenSession(cause: .trashWrite) { bridge in
             try await bridge.seriesRestoreReplay.exclusive {
-                try await bridge.moveToTrashImpl(uids)
+                try await bridge.moveToTrashImpl(uids, beforeSend: beforeSend)
             }
         }
     }
 
-    private func moveToTrashImpl(_ uids: [PhotoUID]) async throws {
+    private func moveToTrashImpl(_ uids: [PhotoUID], beforeSend: @Sendable () throws -> Void) async throws {
         let root = try await resolvePhotosRoot()
         guard !root.volumeID.isEmpty, uids.allSatisfy({ $0.volumeID == root.volumeID }) else {
             throw DriveBridgeError.noPhotosShare
         }
         checkedSeriesRestoreCandidates = nil
         try await seriesRestoreReplay.forget(Set(uids))
+        try Task.checkCancellation()
+        try beforeSend()
         try await driveSession.trash(volumeID: root.volumeID, linkIDs: uids.map(\.nodeID))
         // The next library refresh drops these photos; they keep their thumbnails in Recently Deleted. They
         // join the stored listing at once, so a relaunch before the next listing keeps them too.
@@ -4091,8 +4093,8 @@ extension DriveSDKBridge: SeriesDissolutionRemote {
 
     /// The series dissolution moves the main photos of a dissolved series to the trash; their related photos follow them.
     /// This is no deletion by the person.
-    func trashSeries(_ uids: [PhotoUID]) async throws {
-        try await requestGovernor.causes.run(.series) { try await moveToTrash(uids) }
+    func trashSeries(_ uids: [PhotoUID], beforeSend: @escaping @Sendable () throws -> Void) async throws {
+        try await requestGovernor.causes.run(.series) { try await moveToTrash(uids, beforeSend: beforeSend) }
         try await withOpenSession(cause: .local) { bridge in
             // The cached bursts listing still names the trashed series; the next lookup must read it again.
             bridge.burstCatalogEntries = nil
