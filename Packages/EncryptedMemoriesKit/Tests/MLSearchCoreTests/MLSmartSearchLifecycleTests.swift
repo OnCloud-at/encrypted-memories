@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import PhotosCore
+import Synchronization
 import Testing
 
 @testable import MLSearchCore
@@ -1368,7 +1369,7 @@ import Testing
             layout: layout, transport: transport, availableCapacity: { _ in freeSpace?.value })
         let faces = makeFaceAnalyzer.map { makeAnalyzer in
             FaceIndex(
-                layout: layout, installer: installer, restBetweenSweeps: restBetweenFaceSweeps,
+                layout: layout, installer: installer, retryDelay: .zero, restBetweenSweeps: restBetweenFaceSweeps,
                 makeStore: {
                     SQLiteFaceStore(
                         url: layout.faceDatabaseURL, accountIdentifier: "fixture", cipher: TestDerivedCipher(key: 1))
@@ -1574,11 +1575,18 @@ import Testing
         let (search, searchURL) = downloadableEntry(id: "search", payload: payload)
         let (face, faceURL) = faceEntry(payload: payload)
         let failing = Set(["x", "y", "z"].map(uid))
+        let isFirstLoad = Atomic(true)
         let harness = try makeHarness(
             catalog: .init(entries: [face, search]), payloads: [searchURL: payload, faceURL: payload],
             assets: ["x", "y", "z", "a"].map(uid),
             makeFaceAnalyzer: {
-                OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor), failing: failing)
+                // The first load finds a model that lost its files. Only a new check of the files downloads it again.
+                if isFirstLoad.exchange(false, ordering: .relaxed) {
+                    try FileManager.default.removeItem(at: $0.installDirectory)
+                    throw FaceStoreError.unavailable
+                }
+                return OneFaceAnalyzer(
+                    version: .init(detectorRevision: "r", model: $0.entry.descriptor), failing: failing)
             })
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
         let faces = try #require(harness.faces)
