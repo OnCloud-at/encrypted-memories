@@ -20,11 +20,13 @@ final class CoreMLResidentModel {
 
     func embedding(
         function: String, inputs: [String: MLFeatureValue], output: String, dimension: Int,
+        check: @Sendable () async throws -> Void = {},
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> ContiguousArray<Float32> {
         let provider = try MLDictionaryFeatureProvider(dictionary: inputs)
         let model = try await model(for: function)
         try Task.checkCancellation()
+        try await check()
         let result = try await model.prediction(from: provider)
         try Task.checkCancellation()
         guard let array = result.featureValue(for: output)?.multiArrayValue, array.count == dimension else {

@@ -6,6 +6,21 @@ import Testing
 @testable import MLSearchCore
 
 extension SQLiteFaceStore {
+    func analyzedPhotos(version: FaceAnalysisVersion? = nil) throws -> Set<PhotoUID> {
+        var ids = Set<PhotoUID>()
+        var cursor: PhotoUID?
+        repeat {
+            let page = try photoPage(after: cursor)
+            if let version {
+                ids.formUnion(try current(Array(page.ids)[...], version: version))
+            } else {
+                ids.formUnion(page.ids)
+            }
+            cursor = page.next
+        } while cursor != nil
+        return ids
+    }
+
     /// Finish all parts of a small fixture before the next assertion.
     func replaceFaces(_ analyses: [FaceAnalysis], version: FaceAnalysisVersion) throws {
         while try writeBatch(analyses, version: version) == nil { try Task.checkCancellation() }
@@ -72,7 +87,8 @@ extension SQLiteFaceStore {
             let persons = try reopened.persons(minimumPhotos: 1)
             #expect(persons.map(\.photoCount) == [2, 1])
             #expect(persons.first?.cover?.uid == uid("a2"), "the face with the best quality is the cover")
-            #expect(try reopened.faces(of: persons[0].id).map(\.uid) == [uid("a2"), uid("a1")])
+            #expect(
+                try reopened.visiblePhotos(of: persons[0].id, in: reopened.analyzedPhotos()) == [uid("a2"), uid("a1")])
             #expect(try reopened.persons(minimumPhotos: 3).isEmpty)
         }
 
@@ -94,10 +110,48 @@ extension SQLiteFaceStore {
             let subject = try #require(people.first { $0.cover?.uid == uid("a") })
             let candidates = try store.mergeCandidates(for: subject, among: people)
             #expect(candidates.map { $0.cover?.uid } == [uid("c"), uid("b")])
+            let remaining = people.filter { $0.id != subject.id }
+            #expect(throws: FaceStoreError.changed) { try store.mergeCandidates(for: subject, among: remaining) }
         }
     }
 
     @Test func aNewDetectorAndModelKeepTheNameOfAFaceAtTheSamePlace() throws {
+        try withStore { store, url in
+            let a = FaceAnalysis(uid: uid("a"), faces: [try face(anna)])
+            let b = FaceAnalysis(uid: uid("b"), faces: [try face(anna)])
+            try store.replaceFaces([a, b], version: version)
+            let first = try #require(try store.faces(in: a.uid).first)
+            try name("Anna", first.person, in: store)
+            let split = try store.separate([b.uid], from: group(first.person, in: store), in: [a.uid, b.uid])
+            try name("Ben", split.person, in: store)
+            store.close()
+            let reopened = try #require(open(url))
+            defer { reopened.close() }
+            let shifted = FaceAnalysis(uid: a.uid, faces: [try face(anna, x: 0.6)])
+            try reopened.replaceFaces([b, shifted], version: nextVersion)
+            #expect(try reopened.photos(ofPeopleNamed: "Anna") == [a.uid])
+            #expect(try reopened.photos(ofPeopleNamed: "Ben") == [b.uid])
+            try reopened.replaceFaces([FaceAnalysis(uid: a.uid, faces: [])], version: nextVersion)
+            #expect(try reopened.faces(in: a.uid).map(\.person) == [first.person])
+            try reopened.replaceFaces([a], version: nextVersion)
+            #expect(try reopened.faces(in: a.uid).map(\.face.id) == [first.face.id])
+            try reopened.removePhotos([b.uid])
+            try reopened.replaceFaces([b], version: nextVersion)
+            #expect(try reopened.photos(ofPeopleNamed: "Ben").isEmpty)
+            #expect(try reopened.faces(in: b.uid).map(\.person) == [first.person])
+        }
+
+        try withStore { store, _ in
+            let photo = FaceAnalysis(uid: uid("only"), faces: [try face(anna)])
+            try store.replaceFaces([photo], version: version)
+            let person = try #require(try store.persons(minimumPhotos: 1).first)
+            try store.apply(.hide(person, true), in: [photo.uid])
+            try store.replaceFaces([FaceAnalysis(uid: photo.uid, faces: [])], version: nextVersion)
+            try store.replaceFaces([photo], version: nextVersion)
+            #expect(try store.faces(in: photo.uid).isEmpty)
+            #expect(try store.persons(minimumPhotos: 1).map(\.id) == [person.id])
+        }
+
         try withStore { store, url in
             try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(anna)])], version: version)
             let before = try #require(try store.persons(minimumPhotos: 1).first)
@@ -125,7 +179,7 @@ extension SQLiteFaceStore {
                     FaceAnalysis(uid: uid("a1"), faces: [face(ben, x: 0.12)]),
                     FaceAnalysis(uid: uid("b"), faces: [face(ben, x: 0.5)]),
                 ], version: changed)
-            #expect(try reopened.faces(in: uid("b")).first?.person != named.id)
+            #expect(try reopened.faces(in: uid("b")).map(\.person) == [separate.person])
             #expect(try reopened.photos(ofPeopleNamed: "Anna") == [uid("a1")])
             #expect(separate.person != named.id)
             let back = FaceAnalysis(uid: uid("b"), faces: [try face(ben)])
@@ -139,11 +193,14 @@ extension SQLiteFaceStore {
             try reopened.undo(joined)
             try reopened.replaceFaces([back], version: changed)
             #expect(try reopened.faces(in: uid("b")).first?.person == separate.person)
-            try execute("UPDATE face_constraints SET payload=x'00'", at: url)
+            // The assignment is part of the sealed face, even after moving it and undoing the move.
+            try execute("UPDATE faces SET person_id=\(named.id.rawValue) WHERE node_id='b'", at: url)
+            #expect(try reopened.faces(in: uid("b")).isEmpty)
+            #expect(try reopened.photos(ofPeopleNamed: "Anna") == [uid("a1")])
             let good = FaceAnalysis(uid: uid("healthy"), faces: [])
-            #expect(try reopened.writeBatch([back, good], version: nextVersion) == 1)
+            while try reopened.writeBatch([back, good], version: nextVersion) == nil { try Task.checkCancellation() }
             #expect(try reopened.analyzedPhotos(version: nextVersion) == [uid("healthy")])
-            #expect(try reopened.faces(in: uid("b")).first?.person == separate.person)
+            #expect(try reopened.faces(in: uid("b")).isEmpty)
             try reopened.removePhotos([uid("healthy")])
             try reopened.removePhotos([uid("b")])
             #expect(try reopened.analyzedPhotos() == [uid("a1")])
@@ -180,10 +237,51 @@ extension SQLiteFaceStore {
             #expect(try store.analyzedPhotos() == [uid("a1")])
             try store.replaceFaces([FaceAnalysis(uid: uid("a2"), faces: [face(anna)])], version: version)
             #expect(try store.persons(minimumPhotos: 1).map(\.photoCount) == [2])
+            // A phantom Ben vector from the aborted batch would change this match from Anna to Ben.
+            let probe = FaceAnalysis(uid: uid("probe"), faces: [try face([0.6, 0.8, 0, 0])])
+            try store.replaceFaces([probe], version: version)
+            #expect(try store.persons(minimumPhotos: 1).map(\.photoCount) == [3])
         }
     }
 
     @Test func mergeAndSeparateMoveFacesAndKeepOneName() throws {
+        try withStore { store, url in
+            let inputs = try (0..<503).map { i in
+                FaceAnalysis(uid: uid("page-\(i)"), faces: [try face(i < 501 ? anna : ben)])
+            }
+            try store.replaceFaces(inputs, version: version)
+            let library = Set(inputs.map(\.uid))
+            let small = try #require(try store.persons(minimumPhotos: 1).last)
+            try name("Other", small.id, in: store)
+            let before = try store.persons(minimumPhotos: 1)
+            try #require(before.map(\.photoCount) == [501, 2])
+            let winner = before[0].id
+            // Fail on the last move, after a whole page and the change to the winner's name.
+            try execute(
+                """
+                CREATE TRIGGER stop_move BEFORE UPDATE ON faces
+                WHEN OLD.person_id<>NEW.person_id AND (SELECT COUNT(*) FROM faces WHERE person_id=OLD.person_id)=1
+                BEGIN SELECT RAISE(ABORT,'stop'); END;
+                """, at: url)
+            let failed = Progress(totalUnitCount: -1)
+            #expect(throws: FaceStoreError.unavailable) {
+                try store.apply(.merge(before, winner: winner, choices: nil, progress: failed), in: library)
+            }
+            #expect(failed.completedUnitCount == 501 && !failed.isFinished)
+            store.close()
+            try execute("DROP TRIGGER stop_move", at: url)
+            let reopened = try #require(open(url))
+            defer { reopened.close() }
+            #expect(try reopened.persons(minimumPhotos: 1) == before)
+            #expect(try reopened.photos(ofPeopleNamed: "Other") == Set(inputs.suffix(2).map(\.uid)))
+            let finished = Progress(totalUnitCount: -1)
+            let joined = try reopened.merge(before, winner: winner, choices: nil, in: library, progress: finished)
+            #expect(finished.isFinished && finished.completedUnitCount == 504)
+            #expect(try reopened.photos(ofPeopleNamed: "Other") == library)
+            try reopened.undo(joined)
+            #expect(try reopened.persons(minimumPhotos: 1) == before)
+        }
+
         try withStore { store, _ in
             try store.replaceFaces(
                 [
@@ -199,7 +297,7 @@ extension SQLiteFaceStore {
             let merged = try store.merge(
                 [group(small, in: store), persons[0]], winner: large, choices: nil, in: library)
             #expect(try store.persons(minimumPhotos: 1).map(\.details.name) == ["Anna"])
-            #expect(try store.faces(of: large).count == 3)
+            #expect(try store.visiblePhotos(of: large, in: library) == library)
 
             #expect(merged.person == large)
             let split = try store.separate([uid("b1")], from: group(large, in: store), in: library)
@@ -224,8 +322,9 @@ extension SQLiteFaceStore {
                     FacePersonDetails(name: "Anna", birthDate: birthDate)
                 ], "the name of the target wins, and it takes the birth date that it lacks")
             try store.replaceFaces([FaceAnalysis(uid: uid("b3"), faces: [face([0.3, 1, 0, 0])])], version: version)
-            #expect(try store.faces(of: other).isEmpty)
+            #expect(try store.persons(minimumPhotos: 1, matching: other).isEmpty)
             try store.apply(.update(group(large, in: store), []), in: all)
+            try store.apply(.update(group(large, in: store), [.name(" Anna ")]), in: all)
             try store.undo(joined)
             #expect(try store.visiblePhotos(of: other, in: all) == [uid("b1"), uid("b2")])
             #expect(
@@ -286,7 +385,8 @@ extension SQLiteFaceStore {
             }
             let split = try store.separate([uid("b"), uid("c")], from: edited, in: Set(library))
             #expect(try store.visiblePhotos(of: split.person, in: Set(library)) == [uid("b"), uid("c")])
-            #expect(try store.faces(in: uid("a")).allSatisfy { $0.details.coverID == nil })
+            let remaining = try store.faces(in: uid("a"))
+            #expect(remaining.count == 2 && remaining.allSatisfy { $0.details.coverID == nil })
             try store.undo(split)
             #expect(try store.persons().first?.cover == chosen)
             let joined = try store.merge(
@@ -460,6 +560,34 @@ extension SQLiteFaceStore {
     @Test(.serialized, arguments: ["", "00"])
     func aDamagedNameAndADamagedFaceAreReported(bytes: String) throws {
         try withStore { store, url in
+            let a = uid("a")
+            let b = uid("b")
+            try store.replaceFaces(
+                [
+                    FaceAnalysis(uid: a, faces: [face(anna)]),
+                    FaceAnalysis(uid: b, faces: [face(ben)]),
+                ], version: version)
+            let first = try #require(try store.faces(in: a).first)
+            let second = try #require(try store.faces(in: b).first)
+            try name("Anna", first.person, in: store)
+            let expected = try group(first.person, in: store)
+            try execute("UPDATE faces SET payload=x'\(bytes)' WHERE node_id='a'", at: url)
+            #expect(try store.photos(ofPeopleNamed: "Anna").isEmpty)
+            #expect(try store.visiblePhotos(of: first.person, in: [a]).isEmpty)
+            #expect(try group(first.person, in: store).photoCount == 0)
+            #expect(throws: FaceStoreError.unavailable) {
+                try store.apply(.update(expected, [.name("Lost")]), in: [a])
+            }
+            #expect(try store.analyzedPhotos(version: version) == [b])
+            try execute("UPDATE faces SET person_id=\(first.person.rawValue) WHERE node_id='b'", at: url)
+            #expect(try store.faces(in: b).isEmpty)
+            #expect(try store.photos(ofPeopleNamed: "Anna").isEmpty)
+            #expect(try store.analyzedPhotos() == [a, b])
+            try execute("UPDATE faces SET person_id=\(second.person.rawValue), face_id=0 WHERE node_id='b'", at: url)
+            #expect(try store.faces(in: b).isEmpty)
+        }
+
+        try withStore { store, url in
             try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(anna)])], version: version)
             let person = try #require(try store.persons(minimumPhotos: 1).first)
             try name("Anna", person.id, in: store)
@@ -471,7 +599,7 @@ extension SQLiteFaceStore {
             defer { reopened.close() }
             let damaged = try #require(try reopened.persons(minimumPhotos: 1).first)
             #expect(damaged.details.name == nil && damaged.areDetailsUnreadable)
-            #expect(damaged.photoCount == 1 && damaged.cover == nil)
+            #expect(damaged.photoCount == 0 && damaged.cover == nil)
             #expect(damaged.isHidden)
             #expect(reported() == before + 1)
             #expect(try reopened.photos(ofPeopleNamed: "Anna").isEmpty)
@@ -479,7 +607,7 @@ extension SQLiteFaceStore {
             #expect(throws: FaceStoreError.unavailable) {
                 try reopened.apply(.update(person, [.name("New")]), in: [uid("a1")])
             }
-            // Loading the groups finds the damaged face and makes its photo due. The replacement has no proven link to that person.
+            // A damaged face stays due and supplies no identity evidence.
             try reopened.replaceFaces([FaceAnalysis(uid: uid("b1"), faces: [face(ben)])], version: version)
             let other = try #require(try reopened.faces(in: uid("b1")).first?.person)
             #expect(throws: FaceStoreError.unavailable, "a merge must not replace a name that it cannot read") {
@@ -489,11 +617,11 @@ extension SQLiteFaceStore {
             #expect(try reopened.analyzedPhotos(version: version) == [uid("b1")])
             #expect(try reopened.analyzedPhotos() == [uid("a1"), uid("b1")], "a removal must still find the photo")
             try reopened.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(ben, x: 0.6)])], version: version)
-            #expect(try reopened.faces(of: person.id).isEmpty)
-            #expect(try reopened.faces(in: uid("a1")).first?.person == other)
+            #expect(try reopened.faces(in: uid("a1")).isEmpty)
+            #expect(try reopened.analyzedPhotos(version: version) == [uid("b1")])
             try name("Other", other, in: reopened)
             try execute("UPDATE face_persons SET details=x'\(bytes)'", at: url)
-            #expect(try reopened.faces(in: uid("a1")).isEmpty)
+            #expect(try reopened.faces(in: uid("b1")).isEmpty)
             #expect(try reopened.photos(ofPeopleNamed: "Other").isEmpty)
         }
     }
@@ -509,12 +637,12 @@ extension SQLiteFaceStore {
             // The new detector no longer finds the face, so nothing shows how Anna looks.
             try store.replaceFaces([FaceAnalysis(uid: uid("a0"), faces: [])], version: detector)
             try store.replaceFaces([FaceAnalysis(uid: uid("new1"), faces: [face(anna)])], version: detector)
-            #expect(try !store.faces(of: person).map(\.uid).contains(uid("new1")))
+            #expect(try store.faces(in: uid("new1")).map(\.person).filter { $0 == person }.isEmpty)
             // It finds one in another photo. The better faces of the earlier detector must not displace it after a load.
             try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(ben)])], version: detector)
             store.releaseMemory()
             try store.replaceFaces([FaceAnalysis(uid: uid("new2"), faces: [face(ben)])], version: detector)
-            #expect(try store.faces(of: person).map(\.uid).contains(uid("new2")))
+            #expect(try store.faces(in: uid("new2")).map(\.person) == [person])
         }
     }
 
@@ -560,7 +688,8 @@ extension SQLiteFaceStore {
 
             let persons = try store.persons(minimumPhotos: 3)
             #expect(Set(persons.map(\.details.name)) == ["Anna", "Ben"])
-            #expect(persons.allSatisfy { $0.photoCount == 0 && $0.cover == nil })
+            #expect(persons.first?.cover?.uid == uid("a1"))
+            #expect(persons.last?.photoCount == 0 && persons.last?.cover == nil)
             #expect(try store.analyzedPhotos() == [uid("a1")])
         }
     }

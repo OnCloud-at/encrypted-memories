@@ -8,6 +8,7 @@ public actor FaceIndex {
     private struct Work: Equatable {
         let model: MLModelCatalogEntry
         let library: UInt64
+        let inventory: MLAssetInventorySnapshot
     }
 
     /// What the indexing loop does next for the people.
@@ -31,11 +32,9 @@ public actor FaceIndex {
     /// Nil until the first sweep. Unavailable thumbnails still count as unfinished.
     private var fraction: Double?
 
-    private var preparedInventory: MLAssetInventorySnapshot?
-
     func progress(for library: UInt64, model: MLModelCatalogEntry?, inventory: MLAssetInventorySnapshot) -> Double? {
-        guard let model, prepared == Work(model: model, library: library),
-            inventory.isAuthoritativeForFaces, preparedInventory == inventory
+        guard let model, prepared == Work(model: model, library: library, inventory: inventory),
+            inventory.isAuthoritativeForFaces
         else { return nil }
         return fraction
     }
@@ -51,16 +50,16 @@ public actor FaceIndex {
     private var active: (model: MLModelCatalogEntry, pass: FacePass)?
     /// The model whose installed files were checked. An error of the pass asks for a new check.
     private var verified: (entry: MLModelCatalogEntry, record: MLModelInstallRecord)?
-    private var installation: Task<Void, Never>?
+    private(set) var installation: Task<Void, Never>?
     private var nextInstallation: ContinuousClock.Instant?
     /// The work of the last successful `prepare`, and its number of photos.
     private var prepared: Work?
     private var photos = 0
-    /// The work and the wake at which the pass stopped, and whether photos wait for a later wake.
-    private var stopped: (work: Work, wake: UInt64, leftPhotosBehind: Bool)?
-    private var preparedWake: UInt64 = 0
+    /// Thumbnail wakes share one deadline for the next sweep.
+    private var stopped: (work: Work, leftPhotosBehind: Bool)?
     private(set) var retryAt: ContinuousClock.Instant?
-    private var removal: (library: UInt64, inventory: MLAssetInventorySnapshot, missing: [PhotoUID])?
+    private var removal:
+        (library: UInt64, inventory: MLAssetInventorySnapshot, owned: Set<PhotoUID>, cursor: PhotoUID?)?
     private let permitsDownload: @Sendable () -> Bool
     /// The library whose missing photos are gone from the store.
     private var cleanedLibrary: (generation: UInt64, inventory: MLAssetInventorySnapshot)?
@@ -68,7 +67,7 @@ public actor FaceIndex {
     private var observers: [UUID: AsyncStream<Void>.Continuation] = [:]
 
     /// `retryDelay` is the shortest time between two downloads of the model that fail. `restBetweenSweeps` is the
-    /// shortest time between two reads of all markers (about 0.2 s for 100,000 photos on a Mac): a new library or new
+    /// shortest time between two sweeps of the library. A new library or new
     /// thumbnails in the meantime wait for the next one.
     package init(
         layout: MLModelInstallLayout, installer: MLModelInstaller, retryDelay: Duration = .seconds(120),
@@ -130,7 +129,6 @@ public actor FaceIndex {
         active = nil
         verified = nil
         prepared = nil
-        preparedInventory = nil
         stopped = nil
         retryAt = nil
         removal = nil
@@ -164,14 +162,16 @@ public actor FaceIndex {
             return .removal
         }
         guard let entry, let plan = entry.downloadPlan else { return .nothing }
-        if let stopped, stopped.work == Work(model: entry, library: library), preparedInventory == inventory {
+        if let stopped, stopped.work == Work(model: entry, library: library, inventory: inventory) {
             guard stopped.leftPhotosBehind else { return .nothing }
-            if now < nextSweep, stopped.wake == wake { return .rest(now.duration(to: nextSweep)) }
+            if now < nextSweep { return .rest(now.duration(to: nextSweep)) }
         }
         guard permitsWork, admitted(), !Task.isCancelled else { return .rest(retry) }
         if verified?.entry != entry {
             if let nextInstallation, now < nextInstallation { return .rest(now.duration(to: nextInstallation)) }
             guard let record = installer.installedRecord(for: entry, revision: plan.revision) else {
+                active = nil
+                prepared = nil
                 if allowsInstallation, permitsDownload() {
                     install(entry, revision: plan.revision, admitted: admitted, installed)
                 }
@@ -190,19 +190,21 @@ public actor FaceIndex {
         guard let store, inventory.isAuthoritativeForFaces else { return }
         do {
             if removal?.library != library || removal?.inventory != inventory {
-                let missing = try store.analyzedPhotos().subtracting(inventory.uidsForFaces)
-                removal = (library, inventory, Array(missing))
+                removal = (library, inventory, Set(inventory.uidsForFaces), nil)
             }
-            guard await current() == inventory, !Task.isCancelled else {
+            guard let page = removal else { return }
+            let batch = try store.photoPage(after: page.cursor)
+            guard await current() == inventory, !Task.isCancelled, self.store === store else {
                 removal = nil
                 return
             }
-            if let batch = removal.map({ Set($0.missing.suffix(SQLiteFaceStore.photosPerRemoval)) }), !batch.isEmpty {
-                try store.removePhotos(batch)
-                removal?.missing.removeLast(batch.count)
+            let missing = batch.ids.subtracting(page.owned)
+            if !missing.isEmpty {
+                try store.removePhotos(missing)
                 notifyObservers()
             }
-            if removal?.missing.isEmpty == true {
+            removal?.cursor = batch.next
+            if batch.next == nil {
                 removal = nil
                 cleanedLibrary = (library, inventory)
                 nextSweep = .now + restBetweenSweeps
@@ -244,19 +246,17 @@ public actor FaceIndex {
         model entry: MLModelCatalogEntry, inventory: MLAssetInventorySnapshot, libraryGeneration: UInt64, wake: UInt64,
         maximumPhotos: Int, isCurrent: @Sendable () async -> Bool, shouldContinue: @Sendable () -> Bool
     ) async throws -> Step {
-        let work = Work(model: entry, library: libraryGeneration)
+        let work = Work(model: entry, library: libraryGeneration, inventory: inventory)
         var earlierFailures = 0
         do {
             let pass = try await pass(for: entry)
             var before = await pass.remaining
             // A failed commit leaves its queue in place.
-            if prepared != work || preparedInventory != inventory || (stopped != nil && before == 0) {
+            if prepared != work || (stopped != nil && before == 0) {
                 let library = inventory.uidsForFaces
                 try await pass.prepare(library: library)
                 fraction = nil
                 prepared = work
-                preparedInventory = inventory
-                preparedWake = wake
                 photos = library.count
                 before = photos
             }
@@ -270,12 +270,14 @@ public actor FaceIndex {
             fraction = photos == 0 ? 1 : Double(done) / Double(photos)
             if remaining != before || !hasMore { notifyObservers() }
             if !hasMore {
-                stopped = (work, preparedWake, deferred > 0)
+                stopped = (work, deferred > 0)
                 if deferred > 0 { nextSweep = .now + max(restBetweenSweeps, .seconds(1)) }
             }
             return Step(photos: photos, remaining: remaining + deferred, deferred: deferred)
         } catch {
             try Task.checkCancellation()
+            // Check the installed files on the first failure, including a reload of an active model.
+            if active?.model != entry || earlierFailures == 0 { verified = nil }
             fraction = nil
             let remaining = await active?.pass.remaining ?? 0
             let deferred = await active?.pass.deferredPhotos ?? 0
@@ -286,8 +288,8 @@ public actor FaceIndex {
             PhotoDiagnostics.shared.increment("ml.faces.stepFailed")
             // An input error advanced the queue. A storage or load failure did not and must back off.
             if prepared != work || deferred <= earlierFailures || remaining == 0 {
-                if active?.model != entry { verified = nil }
-                stopped = (work, preparedWake, true)
+                verified = nil
+                stopped = (work, true)
                 retryAt = .now + max(retryDelay, .seconds(1))
                 await releaseMemory()
             }
@@ -306,7 +308,6 @@ public actor FaceIndex {
         let pass = FacePass(store: store, analyzer: analyzer)
         active = (entry, pass)
         prepared = nil
-        preparedInventory = nil
         return pass
     }
 }
