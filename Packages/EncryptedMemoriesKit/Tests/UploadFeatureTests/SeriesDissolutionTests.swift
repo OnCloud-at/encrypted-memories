@@ -138,8 +138,9 @@ final class SeriesDissolutionTests: XCTestCase {
             XCTFail("the trash step fails")
         } catch {}
         XCTAssertEqual(try journalStore.journal(forSeries: main)?.phase, .trashingSeries)
-        // The main photo already moved before the failure.
-        server.markTrashed(["m1"])
+        // The main photo already moved before the failure. Losing the copy now cannot undo that move.
+        let copy = try XCTUnwrap(server.activeCopyUIDs.first)
+        server.markTrashed(["m1", copy.nodeID])
 
         let outcomes = try await makeOrchestrator().resumePending()
 
@@ -184,14 +185,29 @@ final class SeriesDissolutionTests: XCTestCase {
     func testResumeReportsAFailedTrashStepAndKeepsItsJournal() async throws {
         server.failNextTrash()
         _ = try? await makeOrchestrator().keepOnlyFavorites(
-            seriesMainUID: main, seriesUIDs: series, favoriteUIDs: [member("m3")])
+            seriesMainUID: main, seriesUIDs: series, favoriteUIDs: [member("m2"), member("m3")])
         server.failNextTrash()
 
         let outcomes = try await makeOrchestrator().resumePending()
 
         XCTAssertEqual(outcomes.count, 1)
         XCTAssertThrowsError(try outcomes.first?.result.get(), "the host receives the error instead of silence")
-        XCTAssertEqual(try journalStore.journal(forSeries: main)?.phase, .trashingSeries)
+        let saved = try XCTUnwrap(try journalStore.journal(forSeries: main))
+        XCTAssertEqual(saved.phase, .trashingSeries)
+
+        let lost = try XCTUnwrap(saved.favorites.last?.copyUID)
+        server.markTrashed([lost.nodeID])
+        let interrupted = try await makeOrchestrator().resumePending()
+        XCTAssertThrowsError(try XCTUnwrap(interrupted.first).result.get()) {
+            XCTAssertEqual($0 as? SeriesDissolutionError, .copyNotConfirmed)
+        }
+        XCTAssertTrue(server.trashCalls.isEmpty)
+        let retry = try XCTUnwrap(try journalStore.journal(forSeries: main))
+        XCTAssertEqual(retry.phase, .copyingFavorites)
+        XCTAssertEqual(retry.favorites.first, saved.favorites.first)
+        XCTAssertNil(retry.favorites.last?.copyUID)
+        try await makeOrchestrator().abandon(seriesMainUID: main)
+        XCTAssertNil(try journalStore.journal(forSeries: main))
     }
 
     func testACopyThatVanishedIsCopiedAgainBeforeTheSeriesIsTrashed() async throws {
@@ -210,15 +226,48 @@ final class SeriesDissolutionTests: XCTestCase {
         XCTAssertEqual(server.trashCalls, [[main]])
     }
 
+    func testACopyAttachedToAnotherPhotoBeforeTrashLeavesTheSeriesIntact() async throws {
+        let remote = try XCTUnwrap(server)
+        do {
+            try await makeOrchestrator().keepOnlyFavorites(
+                seriesMainUID: main, seriesUIDs: series, favoriteUIDs: [member("m2")]
+            ) { progress in
+                if progress.step == .movingSeriesToTrash {
+                    remote.relate(remote.activeCopyUIDs.map(\.nodeID), toMain: "other")
+                }
+            }
+            XCTFail("the series still holds the only standalone source")
+        } catch let error as SeriesDissolutionError {
+            XCTAssertEqual(error, .copyNotConfirmed)
+        }
+        XCTAssertTrue(server.trashCalls.isEmpty)
+        XCTAssertEqual(try journalStore.journal(forSeries: main)?.phase, .copyingFavorites)
+
+        // The same bytes still match by name. A retry must not adopt the hidden file.
+        server.markFavoriteNodeIDs(["m1"])
+        do {
+            try await makeOrchestrator().keepOnlyFavorites(
+                seriesMainUID: main, seriesUIDs: series, favoriteUIDs: [member("m2")])
+            XCTFail("a related file cannot replace the favorite")
+        } catch let error as SeriesDissolutionError {
+            XCTAssertEqual(error, .copyNotConfirmed)
+        }
+        XCTAssertEqual(server.favoriteNodeIDs, ["m1"])
+        XCTAssertTrue(server.trashCalls.isEmpty)
+        XCTAssertEqual(try journalStore.journal(forSeries: main)?.confirmedFavoriteCount, 0)
+    }
+
     func testARetryMayChangeTheSelectionWhileTheSeriesIsUntouched() async throws {
         server.failUploads(named: "m3.HEIC", times: 1)
         _ = try? await makeOrchestrator().keepOnlyFavorites(
             seriesMainUID: main, seriesUIDs: series, favoriteUIDs: [member("m2"), member("m3")])
 
+        let confirmed = try XCTUnwrap(server.activeCopyUIDs.first)
         let copies = try await makeOrchestrator().keepOnlyFavorites(
-            seriesMainUID: main, seriesUIDs: series, favoriteUIDs: [member("m2"), member("m4")]
+            seriesMainUID: main, seriesUIDs: series + [confirmed], favoriteUIDs: [member("m2"), member("m4")]
         ).copyUIDs
 
+        XCTAssertEqual(server.activeCopyUIDs, Set(copies))
         XCTAssertEqual(server.uploads.map(\.name), ["m2.HEIC", "m3.HEIC", "m4.HEIC"], "m2 keeps its confirmed copy")
         XCTAssertEqual(copies.count, 2)
     }
@@ -643,12 +692,16 @@ final class SeriesDissolutionTests: XCTestCase {
         server.omitPhotoState(["m4"])
         server.withholdPhotoRole(["m5"])
 
-        let outcome = try await makeOrchestrator().keepOnlyFavorites(
+        _ = try? await makeOrchestrator().keepOnlyFavorites(
             seriesMainUID: main, seriesUIDs: series + [member("m5")], favoriteUIDs: [member("m2")])
+        XCTAssertTrue(server.trashCalls.isEmpty)
+        server.omitPhotoState([])
+        let resumed = try await makeOrchestrator().resumePending()
+        let outcome = try XCTUnwrap(resumed.first).result.get()
 
         XCTAssertEqual(
             outcome.keptWithoutReportedRoleUIDs, [member("m5")],
-            "a role-reported related photo and a stateless member are not reported")
+            "only the active member without a role needs a notice")
         XCTAssertEqual(outcome.keptWithoutReportedRoleCount, 1)
         XCTAssertEqual(
             server.trashCalls, [[main]],
@@ -800,13 +853,13 @@ final class SeriesDissolutionTests: XCTestCase {
         server.relate(["m2"], toMain: "outside")
         server.omitPhotoState(["m2"])
 
-        let outcome = try await makeOrchestrator().keepOnlyFavorites(
+        _ = try? await makeOrchestrator().keepOnlyFavorites(
             seriesMainUID: main, seriesUIDs: series, favoriteUIDs: [member("m3")])
-
-        XCTAssertEqual(
-            outcome.keptWithoutReportedRoleCount, 0,
-            "a member whose state the server did not report is not counted: the safe default is no notice")
-        XCTAssertEqual(server.trashCalls, [[main]], "the member is never trashed on an unreported state")
+        server.markTrashed([main.nodeID])
+        let outcomes = try await makeOrchestrator().resumePending()
+        XCTAssertThrowsError(try XCTUnwrap(outcomes.first).result.get())
+        XCTAssertEqual(try journalStore.journal(forSeries: main)?.phase, .trashingSeries)
+        XCTAssertTrue(server.trashCalls.isEmpty)
     }
 
     /// Records the progress events of one operation, safely across sendable closures.
@@ -857,6 +910,37 @@ final class SeriesDissolutionTests: XCTestCase {
         XCTAssertEqual(
             server.trashCalls.map { $0.map(\.nodeID) }, [["m2", "m4"]], "a trashed photo is never sent again")
         XCTAssertEqual(server.trashListingNodeIDs, ["m1", "m2", "m3", "m4"])
+    }
+
+    func testEachBatchRequiresTheSavedSelectionAndEveryCopy() async throws {
+        let photos = (1...51).map { member("p\($0)") }
+        for photo in photos {
+            server.addRemoteRow(name: photo.nodeID, contentOf: "m2", state: .active, linkID: photo.nodeID, clientUID: nil)
+        }
+        let copy = member("m1")
+        let saved = SeriesDissolutionJournal(
+            seriesMainUID: photos[0], seriesUIDs: photos, favorites: [.init(memberUID: photos[50], copyUID: copy)],
+            phase: .trashingSeries)
+        try journalStore.save(saved)
+        server.afterTrash = { [weak server] _ in server?.markTrashed([copy.nodeID]) }
+        let result = try await makeOrchestrator().resumePending()
+        XCTAssertThrowsError(try XCTUnwrap(result.first).result.get())
+        XCTAssertEqual(server.trashCalls, [Array(photos.prefix(50))])
+        XCTAssertEqual(try journalStore.journal(forSeries: photos[0]), saved)
+
+        server.restoreFromTrash(copy.nodeID)
+        let other = member("other")
+        server.addRemoteRow(name: "other", contentOf: "m2", state: .active, linkID: other.nodeID, clientUID: nil)
+        try journalStore.save(.init(
+            seriesMainUID: other, seriesUIDs: [other], favorites: [.init(memberUID: other, copyUID: copy)],
+            phase: .trashingSeries))
+        // While the first request is in flight, the other journal is abandoned.
+        server.afterTrash = { [journalStore] batch in
+            try journalStore?.remove(forSeries: batch.contains(other) ? photos[0] : other)
+        }
+        _ = try await makeOrchestrator().resumePending()
+        XCTAssertEqual(server.trashCalls.count, 2)
+        XCTAssertTrue(try journalStore.pendingJournals().isEmpty)
     }
 
     func testAMemberThatIsGoneForGoodIsSkipped() async throws {
@@ -1215,6 +1299,7 @@ private final class FakeSeriesServer: SeriesDissolutionRemote, SeriesAlbumCarryO
     /// not report the state, so `RemoteLinkVisibility.isActive` keeps its client default (true).
     private var _omittedStates = Set<String>()
     private var _trashRemainsActive = false
+    var afterTrash: (([PhotoUID]) throws -> Void)?
 
     private let seriesMainNodeID: String?
 
@@ -1393,6 +1478,7 @@ private final class FakeSeriesServer: SeriesDissolutionRemote, SeriesAlbumCarryO
             }
             for uid in uids { nodes[uid.nodeID]?.state = .trashed }
         }
+        try afterTrash?(uids)
     }
 
     func favoriteUIDs(among uids: [PhotoUID]) async throws -> Set<PhotoUID> {
