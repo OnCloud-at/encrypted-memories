@@ -4899,6 +4899,7 @@ import Testing
         let status = MLSmartSearchPresentation(snapshot: snapshot)
         #expect(status.statusText == L10n.string("mlsearch.purge_incomplete"))
         #expect(snapshot.needsRemovalConfirmation && snapshot.removal == .unknown)
+        #expect(!snapshot.settingsSwitchDisabled(isStarting: false), "The switch can open removal confirmation")
         #expect(!status.canRetry && !snapshot.isSearchAvailable)
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
         #expect(harness.provider.builtCount == 0)

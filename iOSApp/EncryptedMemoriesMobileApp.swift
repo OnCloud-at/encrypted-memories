@@ -123,6 +123,9 @@ private struct MobileSupportedAppRoot: View {
             }
             .onChange(of: scenePhase) { _, _ in updatePrivacyPreviewShield() }
             .onChange(of: blurAppPreview) { _, _ in updatePrivacyPreviewShield() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                AppRoutes.inbox.foregroundVisitEnded()
+            }
             // A link opens in the window that receives it. Every open window accepts links and the active one
             // prefers them, so SwiftUI never creates a new window for a link.
             .onOpenURL { url in AppRoutes.receive(url, for: .window(sceneContext.id)) }
@@ -326,7 +329,7 @@ private struct MobileRootView: View {
             of: presentation.routeSession(isSigningOut: isSigningOut || libraryModel.signOutCleanupFailed),
             initial: true
         ) { _, session in
-            IntroductionLaunch.update(session: session)
+            AppRoutes.inbox.update(session: session)
         }
     }
 }

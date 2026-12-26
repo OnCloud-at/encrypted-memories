@@ -196,6 +196,7 @@ final class EncryptedMemoriesAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidResignActive(_ notification: Notification) {
+        AppRoutes.inbox.foregroundVisitEnded()
         AppleLibraryRuntimeAdapter.shared.setExecutionOpportunity(.foregroundInactive)
     }
 
@@ -571,7 +572,7 @@ struct RootView: View {
 
     var body: some View {
         content.onChange(of: routeSession, initial: true) { _, session in
-            IntroductionLaunch.update(session: session)
+            AppRoutes.inbox.update(session: session)
         }
     }
 

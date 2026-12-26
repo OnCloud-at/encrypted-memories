@@ -231,7 +231,7 @@ private struct MobilePhotoBackupSections: View {
         Text(String(localized: "settings.photos_backup_denied_ios"))
             .font(.footnote)
             .foregroundStyle(.orange)
-        Button(String(localized: "settings.photos_backup_open_settings")) {
+        Button(L10n.string("action.open_settings")) {
             if let url = URL(string: UIApplication.openSettingsURLString) {
                 UIApplication.shared.open(url)
             }

@@ -7,7 +7,7 @@ struct LoginView: View {
     let model: AppModel
 
     var body: some View {
-        if case .signedOut = model.auth, IntroductionLaunch.welcomes {
+        if case .signedOut(nil) = model.auth, IntroductionLaunch.welcomes {
             WelcomePage {
                 footer
             } signIn: {

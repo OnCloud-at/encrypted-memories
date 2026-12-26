@@ -1,5 +1,6 @@
 import AppRouteIntents
 import DesignSystemCore
+import MLSearchCore
 import PhotoLibraryBackupAdapter
 import PhotosCore
 import SwiftUI
@@ -8,7 +9,7 @@ import UploadCore
 
 @MainActor
 enum IntroductionLaunch {
-    static let history: Introductions? = {
+    private static let launchHistory: Introductions? = {
         #if ENCRYPTED_MEMORIES_UPGRADE_TEST
             Tips.hideAllTipsForTesting()
             return nil
@@ -24,7 +25,8 @@ enum IntroductionLaunch {
                         if arguments.contains("-EncryptedMemoriesIntroductionReset") {
                             defaults.removePersistentDomain(forName: "introduction-fixture")
                         }
-                        return Introductions(release: ReleasePage.number, defaults: defaults, existingLibrary: { true })
+                        return Introductions(
+                            release: ReleaseIntroduction.number, defaults: defaults, existingLibrary: { true })
                     }
                 #endif
                 if NSClassFromString("XCTestCase") != nil
@@ -34,30 +36,31 @@ enum IntroductionLaunch {
                     return nil
                 }
             #endif
-            #if os(iOS)
-                guard UIApplication.shared.isProtectedDataAvailable else { return nil }
-            #endif
-            return Introductions(release: ReleasePage.number)
+            return Introductions(release: ReleaseIntroduction.number)
         #endif
     }()
 
-    static func update(session: AppRouteSessionState) {
-        if session == .usable { history?.signedIn(at: .now) }
-        AppRoutes.inbox.update(session: session)
+    static var history: Introductions? {
+        #if os(iOS)
+            guard UIApplication.shared.isProtectedDataAvailable else { return nil }
+        #endif
+        return launchHistory
     }
 
-    static var canPresent: Bool { admitted && AppRoutes.inbox.arrivals == 0 }
+    /// The saved session can open in the background without any window.
+    static func signedIn() { launchHistory?.signedIn(at: .now) }
 
-    static var admitted: Bool {
+    static var canPresent: Bool {
         #if os(iOS)
-            MobileAppProtection.gate.admits(.app)
+            let admitted = MobileAppProtection.gate.admits(.app)
         #else
-            MacAppProtection.shared.gate.admits(.app)
+            let admitted = MacAppProtection.shared.gate.admits(.app)
         #endif
+        return admitted && !AppRoutes.inbox.hasExternalArrival
     }
 
     static var welcomes: Bool {
-        admitted && history?.offer(session: .signedOut, external: AppRoutes.inbox.arrivals > 0, now: .now) == .welcome
+        canPresent && history?.offer(session: .signedOut, external: false, now: .now) == .welcome
     }
 
     static let tips: TipGroup? = {
@@ -78,7 +81,9 @@ struct LibraryIntroductions: ViewModifier {
     let ready: Bool
     let uploads: UploadQueueStats?
     let backup: () -> LibraryEmptyBackupAction?
-    let smartSearch: () -> Bool?
+    let automaticBackupIsRunning: Bool
+    let backupIsOff: Bool
+    let smartSearch: () -> MLSmartSearchController?
     let openSearch: () -> Void
     @Environment(\.scenePhase) private var phase
     @State private var place = PhotoLibraryContinuedBackupPrompt.Asker(marker: .stored())
@@ -90,19 +95,25 @@ struct LibraryIntroductions: ViewModifier {
         @Environment(\.introductionProbe) private var probe
     #endif
 
-    private var offer: Introductions.Offer? {
-        guard ready, phase == .active, IntroductionLaunch.admitted, let history = IntroductionLaunch.history else {
-            return nil
+    private var interrupted: Bool {
+        if !IntroductionLaunch.canPresent || automaticBackupIsRunning || (uploads?.active ?? 0) > 0
+            || (uploads?.queued ?? 0) > 0
+        {
+            return true
         }
         #if os(iOS)
-            guard probe != nil else { return nil }
+            return probe == nil || PhotoBackupContinuedTask.shared.submission.hasActiveTask
+        #else
+            return false
         #endif
+    }
+
+    private var offer: Introductions.Offer? {
+        guard ready, phase == .active, !interrupted, let history = IntroductionLaunch.history else { return nil }
         let next = history.offer(
-            session: AppRoutes.inbox.session, external: AppRoutes.inbox.arrivals > 0,
-            libraryReady: (uploads?.active ?? 0) == 0 && (uploads?.queued ?? 0) == 0,
-            backupAvailableAndOff: backup()?.isOffered(for: .all) == true, now: .now)
-        if next == .backup, IntroductionLaunch.tips?.currentTip == nil { return nil }
-        return next
+            session: AppRoutes.inbox.session, external: false,
+            libraryReady: true, backupAvailableAndOff: backupIsOff, now: .now)
+        return next == .backup && IntroductionLaunch.tips?.currentTip == nil ? nil : next
     }
 
     func body(content: Content) -> some View {
@@ -122,17 +133,18 @@ struct LibraryIntroductions: ViewModifier {
                 isPresented: $presentsRelease,
                 onDismiss: {
                     place.questionClosed()
-                    if requestedSearch, IntroductionLaunch.canPresent {
-                        requestedSearch = false
-                        openSearch()
-                    }
+                    defer { requestedSearch = false }
+                    if requestedSearch, !interrupted, ReleaseIntroduction.canOpenSearch(smartSearch()) { openSearch() }
                 }
             ) {
-                ReleasePage(pictures: pictures) { requestedSearch = true }
-                    .onAppear { IntroductionLaunch.history?.releaseAppeared(at: .now) }
+                ReleasePage(
+                    pictures: pictures,
+                    openTarget: ReleaseIntroduction.canOpenSearch(smartSearch()) ? { requestedSearch = true } : nil
+                )
+                .onAppear { IntroductionLaunch.history?.releaseAppeared() }
             }
-            .task(id: candidate) { await present(candidate) }
-            .onChange(of: IntroductionLaunch.canPresent) { _, allowed in if !allowed { presentsRelease = false } }
+            .task(id: presentsRelease ? nil : candidate) { if !presentsRelease { await present(candidate) } }
+            .onChange(of: interrupted) { _, blocked in if blocked { presentsRelease = false } }
             .onDisappear { place.questionClosed() }
     }
 
@@ -142,8 +154,9 @@ struct LibraryIntroductions: ViewModifier {
             place.questionClosed()
         }
         guard let candidate, !presentsRelease else { return }
-        place.sceneBecameActive(at: .now)
-        while !Task.isCancelled {
+        let start = ContinuousClock.now
+        place.sceneBecameActive(at: start)
+        while !Task.isCancelled, ContinuousClock.now < start + .seconds(6) {
             #if os(iOS)
                 place.coverChanged(isCovered: probe?.coversPlace(ownQuestionShows: false) != false, at: .now)
             #endif
@@ -155,15 +168,12 @@ struct LibraryIntroductions: ViewModifier {
                     return
                 }
                 if candidate == .release {
-                    pictures = ReleasePage.pictures(smartSearch: smartSearch())
-                    if pictures.isEmpty {
-                        IntroductionLaunch.history?.releaseAppeared(at: .now)
-                        place.questionClosed()
-                    } else {
-                        presentsRelease = true
-                    }
-                } else {
+                    pictures = ReleaseIntroduction.pictures(search: smartSearch())
+                    presentsRelease = true
+                } else if backup()?.isOffered(for: .all) == true {
                     showsTip = true
+                } else {
+                    place.questionClosed()
                 }
                 return
             case .held, .wait:

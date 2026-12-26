@@ -48,7 +48,7 @@ import Testing
             #expect(history.offer(session: .usable, external: false, now: midnight) == nil)
             let restart = Introductions(release: 1, defaults: defaults, existingLibrary: { false })
             #expect(restart.offer(session: .usable, external: false, libraryReady: true, now: midnight) == .release)
-            restart.releaseAppeared(at: midnight)
+            restart.releaseAppeared()
             let restored = Introductions(release: 1, defaults: defaults, existingLibrary: { false })
             #expect(restored.offer(session: .usable, external: false, libraryReady: true, now: midnight) == nil)
             #expect(restored.offer(session: .signedOut, external: false, now: midnight) == nil)
@@ -58,13 +58,15 @@ import Testing
     @Test func onlyANewPageCanIntroduceAnotherRelease() throws {
         try withInstallation { defaults in
             Introductions(release: 1, defaults: defaults, existingLibrary: { false }).signedIn(at: midnight)
+            let tomorrow = midnight.addingTimeInterval(86_400)
             let next = Introductions(release: 2, defaults: defaults, existingLibrary: { true })
-            #expect(next.offer(session: .usable, external: false, libraryReady: true, now: midnight) == .release)
-            next.releaseAppeared(at: midnight)
+            #expect(next.offer(session: .usable, external: false, libraryReady: true, now: tomorrow) == .release)
+            next.releaseAppeared()
+            let reopened = Introductions(release: 2, defaults: defaults, existingLibrary: { false })
             #expect(
-                next.offer(
-                    session: .usable, external: false, libraryReady: true, backupAvailableAndOff: true, now: midnight)
-                    == nil)
+                reopened.offer(
+                    session: .usable, external: false, libraryReady: true, backupAvailableAndOff: true,
+                    now: tomorrow, calendar: calendar) == .backup)
         }
     }
 

@@ -38,9 +38,9 @@ public final class Introductions {
         record(existingLibrary ? 0 : release, at: now)
     }
 
-    public func releaseAppeared(at now: Date) {
-        guard waitUntilTomorrow != nil, (seen ?? 0) < release else { return }
-        record(release, at: now)
+    public func releaseAppeared() {
+        guard let day = waitUntilTomorrow, (seen ?? 0) < release else { return }
+        record(release, at: day)
     }
 
     private func record(_ number: Int, at now: Date) {
