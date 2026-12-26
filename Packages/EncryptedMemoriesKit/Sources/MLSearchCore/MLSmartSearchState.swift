@@ -1,7 +1,22 @@
 import Foundation
 import PhotosCore
 
-/// A user-recoverable Smart Search failure. `isRetryable` gates the UI retry action.
+extension LibraryRuntimeSnapshot {
+    package var permitsAutomaticModelPreparation: Bool {
+        LibraryResourcePolicy().budget(
+            for: .init(workload: .mlModelLoading, intent: .automatic, memoryClass: .large),
+            snapshot: self
+        ).isAdmitted
+    }
+}
+
+extension LibraryNetworkState {
+    package var permitsAutomaticModelTransfer: Bool {
+        isDetermined && isReachable && !isConstrained && !isExpensive
+    }
+}
+
+/// A failed step may resume automatically even when there is no useful manual action.
 public struct MLSmartSearchFailure: Sendable, Equatable {
     public enum Kind: String, Sendable, Codable {
         case catalog
@@ -12,6 +27,25 @@ public struct MLSmartSearchFailure: Sendable, Equatable {
         case storage
         /// The device has too little free space for the model download.
         case insufficientStorage
+    }
+
+    var needsNetwork: Bool {
+        switch kind {
+        case .catalog, .download, .verification, .installation: true
+        case .modelLoad, .storage, .insufficientStorage: false
+        }
+    }
+
+    init(writing error: any Error) {
+        let full = DeviceStorage.isOutOfSpace(error)
+        let cocoa = (error as? CocoaError)?.code
+        let posix = (error as? POSIXError)?.code
+        let blocked =
+            cocoa == .fileWriteNoPermission || cocoa == .fileReadNoPermission
+            || posix == .EACCES || posix == .EPERM || posix == .EROFS
+        self.init(
+            kind: full ? .insufficientStorage : .storage, isRetryable: !blocked,
+            debugDescription: String(describing: error))
     }
 
     public let kind: Kind
@@ -113,6 +147,17 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public let isEnabled: Bool
     public enum Removal: Sendable { case none, unknown, pending }
     public let removal: Removal
+    private let switching: Bool
+    private let online: Bool
+    var failure: MLSmartSearchFailure? {
+        if case .failed(let failure) = phase { return failure }
+        return nil
+    }
+    var offline: Bool { !online && failure?.isRetryable == true && failure?.needsNetwork == true }
+    var canRetry: Bool {
+        guard let failure else { return false }
+        return failure.isRetryable && !offline && failure.kind != .insufficientStorage
+    }
     public var isPurgePending: Bool { removal == .pending }
     public var needsRemovalConfirmation: Bool { isEnabled || removal == .unknown }
     /// The saved state was read. Before that, `isEnabled` false means unknown, not off.
@@ -151,10 +196,12 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         isSupported: Bool = true,
         isEnabled: Bool,
         removal: Removal = .none,
+        switching: Bool = false,
         hasRestoredState: Bool = false,
         smartCollections: [SmartCollectionID] = [],
         selectedModelID: MLModelID?,
         phase: MLSmartSearchPhase,
+        online: Bool = true,
         installedModelBytes: Int64,
         hasActivatedModel: Bool = false,
         isStartPending: Bool = false,
@@ -168,6 +215,8 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         self.isSupported = isSupported
         self.isEnabled = isEnabled
         self.removal = removal
+        self.switching = switching
+        self.online = online
         self.hasRestoredState = hasRestoredState
         self.smartCollections = smartCollections
         self.selectedModelID = selectedModelID
@@ -202,7 +251,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     /// The person may choose a model now: whenever no model work runs, and while the first model downloads,
     /// which the choice stops. A pause of the signed catalog allows no choice.
     public var allowsModelChoice: Bool {
-        guard isEnabled, mlFeature == .available else { return false }
+        guard isEnabled, !switching, mlFeature == .available else { return false }
         if case .downloading = phase, !hasActivatedModel { return true }
         return !phase.isBusy
     }

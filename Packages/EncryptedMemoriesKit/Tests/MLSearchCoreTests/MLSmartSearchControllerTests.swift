@@ -34,6 +34,15 @@ import Testing
                 phase: .ready(.init(total: 10, indexed: 10, permanentlyUnindexable: 0)),
                 installedModelBytes: 0, availableModels: [], isSearchAvailable: true, indexingState: .ready(progress)))
         #expect(presentation.unavailableNote == nil)
+
+        let failure = MLSmartSearchFailure(kind: .storage, isRetryable: true, debugDescription: "index")
+        let scheduled = MLSmartSearchPresentation(
+            snapshot: .init(
+                isEnabled: true, selectedModelID: MLModelID("model"),
+                phase: .ready(.init(total: 10, indexed: 10, permanentlyUnindexable: 0)),
+                installedModelBytes: 0, availableModels: [], isSearchAvailable: true, indexingState: .failed(failure)))
+        #expect(!scheduled.presentsAsReady)
+        #expect(!scheduled.canRetry)
     }
 }
 

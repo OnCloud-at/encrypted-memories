@@ -119,6 +119,7 @@ public struct SmartSearchSettingsSection: View {
                 try? await Task.sleep(for: .seconds(15 * 60))
             }
         }
+        .task { await controller.lifecycleActor.observeConnectionInSettings() }
         .alert(
             L10n.string("mlsearch.disable_confirm_title \(MLSmartSearchPresentation.productName)"),
             isPresented: $confirmingDisable
@@ -290,7 +291,10 @@ public struct SmartSearchSettingsSection: View {
     private var modelStatusRows: some View {
         let presentation = controller.modelPresentation
         // The overall status already names a model step when no indexing runs; do not repeat it.
-        if let status = presentation.statusText, status != controller.presentation.statusText {
+        if let status = presentation.statusText,
+            !controller.snapshot.isEnabled || controller.snapshot.selectedModelID == nil
+                || status != controller.presentation.statusText
+        {
             ActivityProgressRow(
                 title: status, detail: presentation.detailText, fraction: presentation.progressFraction)
             if presentation.canRetry {
@@ -346,6 +350,7 @@ public struct SmartSearchSettingsSection: View {
     }
 
     private var statusSymbolName: String {
+        if case .failed = controller.snapshot.phase { return "exclamationmark.triangle.fill" }
         if controller.presentation.presentsAsReady { return "checkmark.circle.fill" }
         switch controller.snapshot.indexingState {
         case .indexing: return "sparkles"
