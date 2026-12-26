@@ -97,6 +97,13 @@ final class PhotoViewerSessionLeaseTests: XCTestCase {
         XCTAssertEqual(media.originalReads, 1)
         XCTAssertEqual(originals.diskData(for: model.current.uid), Self.onePixelPNG)
         model.stop()
+
+        let reopened = makeModel(media: media, previewCache: nil, originalsCache: originals)
+        reopened.requestOriginal()
+        for await ready in Observations({ reopened.isSharp || reopened.originalLoadFailed }) where ready { break }
+        XCTAssertTrue(reopened.isSharp)
+        XCTAssertEqual(media.originalReads, 1, "the stored original opens without a second download")
+        reopened.stop()
     }
 
     func testAnAccountChangeOfThePreviewCacheStopsTheViewer() async {
@@ -151,6 +158,8 @@ final class PhotoViewerSessionLeaseTests: XCTestCase {
             let model = makeModel(media: media, previewCache: makeCache(), originalsCache: originals)
             XCTAssertEqual(counter.total, 2, "the viewer captures the lease of the originals cache twice")
 
+            model.start()
+            XCTAssertEqual(model.startedLoadCount, 0, "the stale viewer must not even start loading a preview")
             let reads = await originalReads(of: model, media: media)
 
             XCTAssertEqual(reads, 0)

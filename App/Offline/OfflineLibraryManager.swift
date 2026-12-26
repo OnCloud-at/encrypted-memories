@@ -90,8 +90,7 @@ final class OfflineLibraryManager {
         }
     #endif
 
-    /// Called by `MainView` after backend and feed creation. Thumbnail crawling is grid infrastructure
-    /// and remains enabled independently of the offline-originals setting.
+    /// Called by `MainView` after backend and feed creation to start thumbnail prefetching.
     func attach(feed: ThumbnailFeed) {
         self.feed = feed
         markStatusDirty()

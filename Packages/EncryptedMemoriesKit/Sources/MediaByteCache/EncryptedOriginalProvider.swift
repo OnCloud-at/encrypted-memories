@@ -143,9 +143,6 @@ public struct EncryptedOriginalProvider: Sendable {
                 limit(cache, writerGeneration)
                 return result
             }.value
-            guard leaseIsCurrent() else {
-                throw EncryptedOriginalProviderError.sessionInvalidated
-            }
         }
         try Task.checkCancellation()
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
