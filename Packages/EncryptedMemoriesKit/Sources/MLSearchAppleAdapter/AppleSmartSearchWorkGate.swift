@@ -55,22 +55,34 @@ public final class AppleSmartSearchWorkGate: MLIndexingGovernor, @unchecked Send
         self.scheduleDemandRefresh = scheduleDemandRefresh
     }
 
-    /// The callback runs when a change of a runtime input (thermal state, Low Power Mode, visible demand, playback,
-    /// search, user transfers) can open a gate that was closed, so a closed gate opens again without a polling loop.
-    /// A change that closes the gate or leaves it as it was wakes nothing.
+    /// Resume work when indexing becomes possible or a pending download gains an eligible path.
+    /// Local indexing never needs a connection.
     public func setIndexingWake(_ callback: @escaping @Sendable () -> Void) {
+        _ = setIndexingWake(updates: runtimeState.updates, callback)
+    }
+
+    func setIndexingWake(
+        updates: () -> AsyncStream<LibraryRuntimeSnapshot>, _ callback: @escaping @Sendable () -> Void
+    ) -> Task<Void, Never> {
         indexingWakeLock.withLock {
             indexingWake = callback
-            guard runtimeObservation == nil else { return }
+            if let runtimeObservation { return runtimeObservation }
             // The baseline is the state at registration, so a change before the task runs still wakes.
-            wakePolicy = SmartSearchGateWakePolicy(permits: permits(GateInputs(runtimeState.snapshot())))
-            let updates = runtimeState.updates()
-            runtimeObservation = Task { [weak self] in
-                for await snapshot in updates {
+            let initial = runtimeState.snapshot()
+            wakePolicy = SmartSearchGateWakePolicy(permits: permits(GateInputs(initial)))
+            let stream = updates()
+            let observation = Task { [weak self] in
+                var couldTransfer = initial.network.permitsAutomaticModelTransfer
+                for await snapshot in stream {
                     guard let self else { return }
-                    if let wake = self.wakeForRuntimeChange(snapshot) { wake() }
+                    let canTransfer = snapshot.network.permitsAutomaticModelTransfer
+                    let wake = self.wakeForRuntimeChange(snapshot, transferOpened: !couldTransfer && canTransfer)
+                    couldTransfer = canTransfer
+                    wake?()
                 }
             }
+            runtimeObservation = observation
+            return observation
         }
     }
 
@@ -78,13 +90,17 @@ public final class AppleSmartSearchWorkGate: MLIndexingGovernor, @unchecked Send
         var wakePolicyForTesting: SmartSearchGateWakePolicy? { indexingWakeLock.withLock { wakePolicy } }
     #endif
 
-    private func wakeForRuntimeChange(_ snapshot: LibraryRuntimeSnapshot) -> (@Sendable () -> Void)? {
+    private func wakeForRuntimeChange(
+        _ snapshot: LibraryRuntimeSnapshot, transferOpened: Bool
+    ) -> (@Sendable () -> Void)? {
         let permitted = permits(GateInputs(snapshot))
         return indexingWakeLock.withLock {
             // The gate can have closed again since this update; a wake against a closed gate finds nothing to do.
-            let openNow = permits(GateInputs(runtimeState.snapshot()))
-            guard wakePolicy?.runtimeChanged(permits: permitted, gateIsOpenNow: openNow) == true else { return nil }
-            return indexingWake
+            let current = runtimeState.snapshot()
+            let openNow = permits(GateInputs(current))
+            let indexingOpened = wakePolicy?.runtimeChanged(permits: permitted, gateIsOpenNow: openNow) == true
+            let downloadReady = transferOpened && openNow && current.network.permitsAutomaticModelTransfer
+            return indexingOpened || downloadReady ? indexingWake : nil
         }
     }
 
@@ -152,8 +168,7 @@ public final class AppleSmartSearchWorkGate: MLIndexingGovernor, @unchecked Send
         }
     }
 
-    /// The runtime values that `permitsIndexing` reads. Other runtime changes, such as the network path, never wake the
-    /// indexing loop.
+    /// The runtime values that `permitsIndexing` reads.
     private struct GateInputs {
         let thermalLevel: LibraryThermalLevel
         let admitsPreparation: Bool
