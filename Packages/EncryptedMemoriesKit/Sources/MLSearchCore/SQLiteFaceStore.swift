@@ -280,14 +280,20 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             var sample =
                 groups ?? Sample(version: version, value: FaceGroups(dimension: version.model.embeddingDimension))
             groups = nil
-            if analyses.contains(where: { !$0.faces.isEmpty }), try !loadGroups(&sample) {
+            // Before starting a cold sample, check that at least one photo can take a new assignment.
+            let needsGroups = try analyses.contains {
+                try !$0.faces.isEmpty && (sample.cursor?.0 != .infinity || priorFaces($0.uid) != nil)
+            }
+            if needsGroups, try !loadGroups(&sample) {
                 groups = sample
                 return nil
             }
             var deferred: [PhotoUID] = []
             try transaction {
                 for item in analyses {
-                    if try !replaceFaces(of: item, version: version, groups: &sample.value) {
+                    if let prior = try priorFaces(item.uid) {
+                        try replace(item, prior: prior, version: version, groups: &sample.value)
+                    } else {
                         deferred.append(item.uid)
                     }
                 }
@@ -313,17 +319,17 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     /// Frees the groups that a pass keeps in memory.
     public func releaseMemory() { connection.withLock { groups = nil } }
 
-    private func replaceFaces(
-        of analysis: FaceAnalysis, version: FaceAnalysisVersion, groups: inout FaceGroups
-    ) throws -> Bool {
-        let args = Self.values(of: analysis.uid)
-        var old: [Member] = []
-        var damaged = false
-        try run("SELECT " + Self.columns + " FROM faces WHERE volume_id=? AND node_id=?", args) {
-            // The replacement writes the verified assignment back to the lookup index.
-            if let row = member($0, requireIndex: false) { old.append(row) } else { damaged = true }
+    private func priorFaces(_ uid: PhotoUID) throws -> [Member]? {
+        var old: [Member]? = []
+        try run("SELECT " + Self.columns + " FROM faces WHERE volume_id=? AND node_id=?", Self.values(of: uid)) {
+            if let row = member($0, requireIndex: false) { old?.append(row) } else { old = nil }
         }
-        guard !damaged else { return false }
+        return old
+    }
+
+    private func replace(
+        _ analysis: FaceAnalysis, prior old: [Member], version: FaceAnalysisVersion, groups: inout FaceGroups
+    ) throws {
         let matches = analysis.faces.map { face in
             old.filter { $0.face.box.overlap(with: face.box) >= Self.sameFaceOverlap }
         }
@@ -358,8 +364,9 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                     decided: prior?.decided ?? false, quality: Double(face.quality),
                     embedding: MLFloat16Codec.encodeLittleEndian(vector)))
         }
-        try run("INSERT OR REPLACE INTO face_photos VALUES(?,?,?,?,?);", args + Self.values(of: version))
-        return true
+        try run(
+            "INSERT OR REPLACE INTO face_photos VALUES(?,?,?,?,?);",
+            Self.values(of: analysis.uid) + Self.values(of: version))
     }
 
     /// Walk the quality index instead of sorting the entire library. Empty vectors are retained decisions only.
@@ -571,14 +578,11 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     /// Reject a vanished group and never overwrite a row that cannot be read.
     private func original(_ person: FacePersonID) throws -> (row: Original, value: Record) {
         var row: Original?
-        try run(
+        let query = """
+            SELECT details FROM face_persons WHERE person_id=?1
+            UNION ALL SELECT NULL WHERE EXISTS(SELECT 1 FROM faces WHERE person_id=?1) LIMIT 1;
             """
-            SELECT details FROM face_persons WHERE person_id=?
-            UNION ALL SELECT NULL WHERE EXISTS(SELECT 1 FROM faces WHERE person_id=?) LIMIT 1;
-            """, [.integer(person.rawValue), .integer(person.rawValue)]
-        ) {
-            row = Original(sealed: Self.blob($0, 0))
-        }
+        try run(query, [.integer(person.rawValue)]) { row = Original(sealed: Self.blob($0, 0)) }
         guard let row, row.sealed?.isEmpty != true else { throw FaceStoreError.unavailable }
         do {
             return (row, try Record(row.sealed.map { try cipher.open($0, context: context(of: person)) }))
@@ -595,7 +599,6 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         switch edit {
         case .update(let expected, let fields):
             if !fields.isEmpty { _ = try update(expected, fields: fields, in: library) }
-            return nil
         case .hide(let person, let hidden):
             return try update(person, hidden: hidden, in: library)
         case .separate(let person, let photos):
@@ -604,8 +607,8 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             return try merge(people, winner: winner, choices: choices, in: library, progress: progress)
         case .undo(let correction):
             try undo(correction, in: library)
-            return nil
         }
+        return nil
     }
 
     /// Keep extension fields separate from the values this version understands.
@@ -871,9 +874,8 @@ package final class SQLiteFaceStore: @unchecked Sendable {
 
     private func member(_ id: FaceID) throws -> Member? {
         var result: Member?
-        try run("SELECT " + Self.columns + " FROM faces WHERE face_id=?", [.integer(id.rawValue)]) {
-            result = member($0)
-        }
+        let query = "SELECT \(Self.columns) FROM faces WHERE face_id=?"
+        try run(query, [.integer(id.rawValue)]) { result = member($0) }
         return result
     }
 

@@ -116,6 +116,7 @@ public actor FacePass {
             }
             if count == 1, batchLimit == 1 {
                 deferred.append(due.removeLast())
+                if remaining == 0 { await releaseMemory() }
             } else {
                 batchLimit = max(1, count / 2)
             }
