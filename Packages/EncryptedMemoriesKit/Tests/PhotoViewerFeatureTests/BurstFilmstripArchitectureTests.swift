@@ -358,6 +358,39 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
     }
 
     @MainActor
+    func testReturningToASelectedFrameKeepsTheSeriesAndItsConfirmation() async {
+        let b = makeItem("b", burstMembers: [])
+        for confirmed in [true, false] {
+            let a = makeItem("a", burstMembers: confirmed ? [] : ["a", "b", "c"])
+            let provider = SeriesRead(items: [a, confirmed ? b : makeItem("c", burstMembers: [])])
+            let model = PhotoViewerModel(
+                items: [a, b], index: 0,
+                feed: ThumbnailFeed(
+                    cache: ThumbnailCache(namespace: UUID().uuidString, rootDirectory: Self.cacheRoot("return")),
+                    loader: MetadataEmptyThumbnailLoader()),
+                media: FailingMediaProvider(), burstProvider: provider)
+            defer { model.stop() }
+            model.start()
+            if !confirmed {
+                model.selectBurstIndex(1)
+                XCTAssertFalse(model.canActOnCurrent, "the selected frame has not been confirmed yet")
+            }
+            for await loading in Observations({ model.isLoadingBurst }) where !loading { break }
+            model.selectBurstIndex(1)
+            XCTAssertEqual(model.canActOnCurrent, confirmed)
+            model.stop()
+            model.start()
+            XCTAssertFalse(model.isLoadingBurst, "returning does not read a settled series again")
+            XCTAssertEqual(model.current, b)
+            XCTAssertEqual(model.canActOnCurrent, confirmed)
+            XCTAssertEqual(model.exportItemsForDownload, confirmed ? [a, b] : [a])
+            for await loading in Observations({ model.isLoadingBurst }) where !loading { break }
+            let reads = await provider.reads
+            XCTAssertEqual(reads, 1)
+        }
+    }
+
+    @MainActor
     func testViewerDownloadWaitsWhileTheBurstReadIsInFlight() async {
         let members = ["a", "b", "c"]
         let pages = members.prefix(2).map { makeItem($0, burstMembers: members) }
@@ -379,6 +412,12 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
 
         XCTAssertTrue(model.isLoadingBurst)
         XCTAssertEqual(model.burstItems.count, 2, "two of three members are seeded")
+        model.selectBurstIndex(1)
+        model.stop()
+        model.start()
+        XCTAssertTrue(model.isLoadingBurst, "an interrupted read resumes")
+        XCTAssertEqual(model.current, pages[1])
+        XCTAssertFalse(model.canActOnCurrent)
         XCTAssertFalse(model.canDownloadCurrentSelection, "a partial filmstrip must not download while it loads")
         XCTAssertEqual(model.exportItemsForDownload, [])
     }
@@ -405,6 +444,16 @@ private struct FailingMediaProvider: FullMediaProvider {
     func preview(for uid: PhotoUID) async throws -> Data { throw TestError.unavailable }
     func originalData(for uid: PhotoUID, onProgress: @escaping @Sendable (Double) -> Void) async throws -> Data {
         throw TestError.unavailable
+    }
+}
+
+private actor SeriesRead: BurstGroupProvider {
+    let items: [PhotoItem]
+    private(set) var reads = 0
+    init(items: [PhotoItem]) { self.items = items }
+    func burstGroup(containing uid: PhotoUID) async throws -> [PhotoItem] {
+        reads += 1
+        return reads == 1 ? items : []
     }
 }
 

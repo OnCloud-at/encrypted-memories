@@ -27,7 +27,7 @@ struct MobilePhotoViewer: View {
     private var items: [PhotoItem] { pages.items }
     /// Changes whenever `items` changes, so the pager compares one number instead of the whole collection.
     @State private var itemsRevision = 0
-    private let isSimilar: Bool
+    private let replaceMatches: ((MobileViewerPresentation) -> Void)?
     @State private var matches: MobileViewerPresentation?
     @State private var showsMatches = false
     let context: ViewerCollectionContext
@@ -106,14 +106,14 @@ struct MobilePhotoViewer: View {
         libraryModel: MobileLibraryModel,
         viewerRouter: MobileViewerRouter,
         showsInfoInitially: Bool = false,
-        followsLibraryReplacements: Bool = false, isSimilar: Bool = false,
+        followsLibraryReplacements: Bool = false, replaceMatches: ((MobileViewerPresentation) -> Void)? = nil,
         duplicateGroup: ExactDuplicatesModel.ViewerGroup? = nil
     ) {
         _showInfo = State(initialValue: showsInfoInitially)
         _infoReshow = State(
             initialValue: MobileViewerInfoReshow(
                 isPhone: UIDevice.current.userInterfaceIdiom == .phone, showInfo: showsInfoInitially))
-        self.isSimilar = isSimilar
+        self.replaceMatches = replaceMatches
         self.context = context
         self.libraryModel = libraryModel
         self.viewerRouter = viewerRouter
@@ -167,11 +167,13 @@ struct MobilePhotoViewer: View {
             if showsMatches { Color.black.ignoresSafeArea() } else { viewer }
         }
         .onChange(of: libraryModel.pendingPresentation.revision) { _, _ in followLibraryReplacements() }
-        .fullScreenCover(isPresented: $showsMatches, onDismiss: { matches = nil }) {
+        .fullScreenCover(isPresented: $showsMatches, onDismiss: clearMatches) {
             if let matches {
                 MobilePhotoViewer(
-                    items: matches.items, startIndex: matches.index, context: context,
-                    libraryModel: libraryModel, viewerRouter: viewerRouter, isSimilar: true)
+                    items: matches.items, startIndex: matches.index, context: matches.context,
+                    libraryModel: libraryModel, viewerRouter: viewerRouter, replaceMatches: { self.matches = $0 }
+                )
+                .id(matches.id)
             }
         }
     }
@@ -220,7 +222,7 @@ struct MobilePhotoViewer: View {
                             }
                         },
                         onCloseRequested: {
-                            if isSimilar { viewerRouter.presentation = nil } else { dismiss() }
+                            if replaceMatches != nil { viewerRouter.presentation = nil } else { dismiss() }
                         }
                     )
                     .id(item.uid)
@@ -339,10 +341,8 @@ struct MobilePhotoViewer: View {
                     }
                 }
                 .inspectorColumnWidth(min: 300, ideal: 360, max: 480)
-                .onDisappear {
-                    // A compact inspector is itself a sheet. Let it leave before presenting the viewer.
-                    if matches != nil { showsMatches = true }
-                }
+                // A compact inspector is itself a sheet. Let it leave before presenting the viewer.
+                .onDisappear(perform: presentMatches)
             }
         }
         .fullScreenCover(item: $seriesModel) { model in
@@ -541,7 +541,7 @@ struct MobilePhotoViewer: View {
 
     /// Close is the primary navigation control: it stays at the top of a vertical bar and never overflows.
     private var viewerCloseItem: some ToolbarContent {
-        let title = isSimilar ? L10n.string("toolbar.back") : String(localized: "viewer.close_a11y")
+        let title = replaceMatches != nil ? L10n.string("toolbar.back") : String(localized: "viewer.close_a11y")
         return ToolbarItem(placement: .cancellationAction) {
             Button {
                 dismiss()
@@ -1122,14 +1122,19 @@ struct MobilePhotoViewer: View {
     private func openSimilarPhoto(_ photo: PhotoItem, in row: [PhotoItem]) {
         guard let selected = row.firstIndex(where: { $0.uid == photo.uid }) else { return }
         showInfo = false
-        if isSimilar {
-            pages = TimelineSnapshot(trustingOrderOf: row)
-            itemsRevision &+= 1
-            index = selected
+        matches = MobileViewerPresentation(index: selected, items: row, context: context)
+        if horizontalSizeClass != .compact { presentMatches() }
+    }
+
+    private func clearMatches() { matches = nil }
+
+    private func presentMatches() {
+        guard let matches else { return }
+        if let replaceMatches {
+            replaceMatches(matches)
         } else {
             imageStore.keepCurrentImage()
-            matches = MobileViewerPresentation(index: selected, items: row, context: context)
-            if horizontalSizeClass != .compact { showsMatches = true }
+            showsMatches = true
         }
     }
 
@@ -1663,7 +1668,7 @@ struct MobileImagePage: View {
             }
         }
         // Load a screen-bounded preview for the current page only.
-        guard isCurrent else { return }
+        guard isCurrent, !Task.isCancelled else { return }
         if let display = await imageStore.displayImage(for: item.uid, maxPixelSize: cap), !Task.isCancelled,
             cap >= displayedCap
         {
@@ -1676,7 +1681,7 @@ struct MobileImagePage: View {
 
     private func loadFullResolutionLivePhotoStill(maxPixelSize: Int) async {
         guard LivePhotoMotionPolicy.shouldPrepare(item: item, hasStreamer: streamer != nil),
-            isCurrent
+            isCurrent, !Task.isCancelled
         else { return }
         didFullResolutionStillFail = false
         guard let sharp = await imageStore.originalImage(for: item.uid, maxPixelSize: maxPixelSize),

@@ -25,6 +25,23 @@ final class PhotoViewerModelSimilarPhotosTests: XCTestCase {
             media: MetadataFailingMediaProvider())
     }
 
+    func testCoveringTheViewerDuringTheThumbnailSkipsThePreview() async {
+        let source = HeldThumbnail()
+        let model = PhotoViewerModel(
+            items: [item(UUID().uuidString)], index: 0,
+            feed: ThumbnailFeed(
+                cache: ThumbnailCache(
+                    namespace: UUID().uuidString, rootDirectory: FileManager.default.temporaryDirectory),
+                loader: source), media: source)
+        model.start()
+        for await _ in source.started.stream { break }
+        model.stop()
+        await source.gate.open()
+        for await count in Observations({ model.finishedLoadCount }) where count == 1 { break }
+        let previews = await source.previews
+        XCTAssertEqual(previews, 0)
+    }
+
     func testCoveringTheViewerKeepsItsFrameAndDefersLoadingAReplacement() {
         let frame = item("frame", series: ["main", "frame"])
         let model = makeModel([item("main", series: ["main", "frame"]), frame])
@@ -45,5 +62,28 @@ final class PhotoViewerModelSimilarPhotosTests: XCTestCase {
         model.start()
         XCTAssertEqual(model.current, edit)
         XCTAssertEqual(model.startedLoadCount, started + 1)
+    }
+}
+
+private actor HeldThumbnail: ThumbnailBatchLoader, FullMediaProvider {
+    let started = AsyncStream<Void>.makeStream()
+    let gate = Gate()
+    private(set) var previews = 0
+
+    func loadThumbnails(
+        for uids: [PhotoUID], onLoaded: @escaping @Sendable (PhotoUID, Data) -> Void
+    ) async -> ThumbnailBatchLoadResult {
+        started.continuation.yield()
+        await gate.wait()
+        return .delivered
+    }
+
+    func preview(for uid: PhotoUID) async throws -> Data {
+        previews += 1
+        throw MetadataTestError.unavailable
+    }
+
+    func originalData(for uid: PhotoUID, onProgress: @escaping @Sendable (Double) -> Void) async throws -> Data {
+        throw MetadataTestError.unavailable
     }
 }

@@ -30,7 +30,7 @@ struct MobileViewerInfoSheet<SimilarPhotos: View>: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                LazyVStack(alignment: .leading, spacing: 24) {
                     captureSection
                     fileSection
                     locationSection
@@ -41,6 +41,7 @@ struct MobileViewerInfoSheet<SimilarPhotos: View>: View {
                 .padding(.vertical, 24)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .accessibilityIdentifier("viewer.info")
             .mobileNavigationTitle(L10n.string("infopanel.info"))
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

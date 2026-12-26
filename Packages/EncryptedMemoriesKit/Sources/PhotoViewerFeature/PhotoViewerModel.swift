@@ -392,18 +392,18 @@ public final class PhotoViewerModel {
     private func isDisplaying(_ item: PhotoItem) -> Bool { current.uid == item.uid }
     private func isBaseCurrent(_ item: PhotoItem) -> Bool { baseCurrent.uid == item.uid }
 
-    private var isStopped = false
+    private var stoppedOn: PhotoUID?
 
     public func start() {
-        isStopped = false
-        loadCurrent(keepingSeries: true)
+        loadCurrent(keepingSeries: stoppedOn == baseCurrent.uid)
+        stoppedOn = nil
     }
 
     /// Called when the viewer closes: cancels any in-flight load and tears the player down so closing
     /// stops playback/audio immediately and cancels unnecessary streaming/download work.
     public func stop() {
         showInfo = false
-        isStopped = true
+        stoppedOn = baseCurrent.uid
         visibleThumbnail?.end()
         originalLoadGeneration &+= 1
         cancelPageLoads()
@@ -467,7 +467,7 @@ public final class PhotoViewerModel {
         pages = followed.pages
         index = followed.current
         guard replacesCurrent else { return }
-        if isStopped {
+        if stoppedOn != nil {
             burstSelection.reset()
             image = nil
         } else {
@@ -639,12 +639,12 @@ public final class PhotoViewerModel {
         editedOriginalLookup.settled(on: item, provider: editedOriginalProvider) { [weak self] base, original in
             self?.editedOriginal.record(original, of: base.uid)
         }
-        if !burstSelection.hasFilmstrip {
+        if !keepingSeries {
             burstSelection.seedKnownGroup(
                 for: item, knownItems: item.burstMemberUIDs.compactMap(pages.item(for:)))
         }
         loadDisplayedItem(current)
-        loadBurstGroupIfNeeded(for: item)
+        if !keepingSeries || isLoadingBurst { loadBurstGroupIfNeeded(for: item) }
     }
 
     private func loadDisplayedItem(_ item: PhotoItem) {
@@ -711,7 +711,8 @@ public final class PhotoViewerModel {
                 } else {
                     thumb = await self.feed.image(for: item.uid)
                 }
-                if let thumb, !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() { self.image = thumb }
+                guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else { return }
+                if let thumb { self.image = thumb }
             }
             // Larger preview for a crisper interim image (disk-cached for offline browsing).
             var hasDisplayPreview = cached != nil

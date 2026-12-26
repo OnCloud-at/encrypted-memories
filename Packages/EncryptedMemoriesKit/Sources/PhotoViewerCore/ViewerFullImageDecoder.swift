@@ -71,6 +71,7 @@ public enum ViewerFullImageDecoder {
         maxPixelSize: Int? = nil,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> CGImage? {
+        try Task.checkCancellation()
         let queue = SequentialByteQueue()
         let decoderResult = DecoderResultBox()
         streamingDecodeQueue.async {

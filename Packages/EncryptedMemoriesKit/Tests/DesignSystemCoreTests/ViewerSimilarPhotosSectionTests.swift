@@ -16,11 +16,15 @@ import Testing
 
         let library = TimelineSnapshot(orderedItems: photos)
         #expect(answer.shown(for: photos[2].uid, session: 1, in: library) == [photos[1], photos[0]])
-        func query(_ snapshot: TimelineSnapshot) -> ViewerSimilarPhotosSection.Query {
-            .init(photos[2].uid, session: 1, complete: false, library: snapshot)
+        func query(_ snapshot: TimelineSnapshot, covered: Bool = false) -> ViewerSimilarPhotosSection.Query {
+            .init(photos[2].uid, session: 1, complete: false, library: snapshot, covered: covered)
         }
         #expect(query(TimelineSnapshot()).session == nil)
-        #expect(query(library).session == 1)
+        let locked = query(library, covered: true)
+        #expect(locked != query(library), "covering the viewer cancels the dwell or scan")
+        #expect(locked.session == nil)
+        #expect(answer.shown(for: photos[2].uid, session: locked.session, in: library).isEmpty)
+        #expect(query(library).session == 1, "unlocking starts a fresh query")
         let withoutB = TimelineSnapshot(orderedItems: [photos[0], photos[2]])
         #expect(query(library) == query(withoutB), "normal library edits do not restart the scan")
         #expect(answer.shown(for: photos[2].uid, session: 1, in: withoutB) == [photos[0]])

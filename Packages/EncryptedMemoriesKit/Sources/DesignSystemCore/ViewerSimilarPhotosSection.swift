@@ -9,6 +9,7 @@ public struct ViewerSimilarPhotosSection: View {
     /// Paging with the Info open starts a query only for a photo that stays on screen this long.
     private static let settleTime = Duration.milliseconds(400)
 
+    @Environment(\.protectedContentIsCovered) private var isCovered
     private let uid: PhotoUID
     private let feed: ThumbnailFeedCore
     private let library: TimelineSnapshot
@@ -32,9 +33,9 @@ public struct ViewerSimilarPhotosSection: View {
         let session: UInt64?
         let isIndexComplete: Bool
 
-        init(_ uid: PhotoUID, session: UInt64?, complete: Bool, library: TimelineSnapshot) {
+        init(_ uid: PhotoUID, session: UInt64?, complete: Bool, library: TimelineSnapshot, covered: Bool) {
             self.uid = uid
-            self.session = library.isEmpty ? nil : session
+            self.session = covered || library.isEmpty ? nil : session
             isIndexComplete = complete
         }
     }
@@ -54,7 +55,9 @@ public struct ViewerSimilarPhotosSection: View {
     }
 
     public var body: some View {
-        let query = Query(uid, session: search.visualSession, complete: search.isVisualIndexComplete, library: library)
+        let query = Query(
+            uid, session: search.visualSession, complete: search.isVisualIndexComplete, library: library,
+            covered: isCovered)
         let matches = answer?.shown(for: uid, session: query.session, in: library) ?? []
         VStack(alignment: .leading, spacing: 10) {
             if !matches.isEmpty {
@@ -65,7 +68,7 @@ public struct ViewerSimilarPhotosSection: View {
                     .accessibilityAddTraits(.isHeader)
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 8) {
-                        ForEach(matches, id: \.uid) { match in
+                        ForEach(matches.enumerated(), id: \.element.uid) { index, match in
                             Button {
                                 onOpen(match, matches)
                             } label: {
@@ -76,6 +79,7 @@ public struct ViewerSimilarPhotosSection: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(Text(match.captureTime, format: .dateTime.day().month().year()))
+                            .accessibilityValue(L10n.string("a11y.grid.position \(index + 1) \(matches.count)"))
                             .accessibilityIdentifier("info.similarPhoto")
                         }
                     }
@@ -84,10 +88,10 @@ public struct ViewerSimilarPhotosSection: View {
             }
         }
         .task(id: query) {
-            // A photo asks a second time only when the index became complete in the meantime.
-            guard let session = query.session,
-                answer?.uid != uid || answer?.session != session || query.isIndexComplete
-            else { return }
+            guard let session = query.session else {
+                answer = nil
+                return
+            }
             guard (try? await Task.sleep(for: Self.settleTime)) != nil else { return }
             let matches = await search.similarPhotoUIDs(to: uid, in: library)
             guard !Task.isCancelled else { return }

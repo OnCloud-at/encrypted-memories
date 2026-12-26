@@ -174,12 +174,13 @@ import TimelineCore
         }
     }
 
-    /// Every photo looks like the first three others.
+    /// Alternate between two disjoint sets of matches.
     struct SimilarPhotosFixture: SimilarPhotoSearching {
         let visualSession: UInt64? = 0
         let isVisualIndexComplete = true
         func similarPhotoUIDs(to uid: PhotoUID, in library: TimelineSnapshot) async -> [PhotoUID] {
-            Array(library.items.lazy.map(\.uid).filter { $0 != uid }.prefix(3))
+            let first = library.items.prefix(3).map(\.uid)
+            return first.contains(uid) ? library.items.dropFirst(3).prefix(3).map(\.uid) : first
         }
     }
 #endif

@@ -1221,7 +1221,7 @@ struct MainView: View {
     private func endInteractiveDismiss(shouldClose: Bool) {
         guard zoom?.interactive == true else {
             // A photo without a visible cell has no zoom to finish.
-            if shouldClose, zoom == nil { closePhoto() }
+            if shouldClose, similarViewer != nil, zoom == nil { closePhoto() }
             return
         }
         zoom?.interactive = false  // Allows the viewer to hide after the gesture ends.
