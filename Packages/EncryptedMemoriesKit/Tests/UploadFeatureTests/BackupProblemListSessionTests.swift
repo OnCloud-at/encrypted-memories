@@ -72,14 +72,23 @@ final class BackupProblemListSessionTests: XCTestCase {
     }
 
     func testARefreshKeepsTheLoadedPrefixInsteadOfResettingToPageOne() async {
-        let session = BackupProblemListSession(now: { 10 }, sleep: { _ in }, read: { self.snapshot(1_000) })
+        var reads = 0
+        var delays: [TimeInterval] = []
+        let session = BackupProblemListSession(
+            now: { 10 }, sleep: { delays.append($0) },
+            read: {
+                reads += 1
+                return self.snapshot(1_000)
+            })
         session.requestRefresh()
         await session.waitUntilIdle()
         XCTAssertTrue(session.requestNextPage())
         await session.waitUntilIdle()
         let ids = session.rows.map(\.id)
-        session.requestRefresh()
+        for _ in 0..<625 { session.requestRefresh() }
         await session.waitUntilIdle()
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(delays, [1])
         XCTAssertEqual(session.rows.map(\.id), ids)
         await session.shutdown()
     }

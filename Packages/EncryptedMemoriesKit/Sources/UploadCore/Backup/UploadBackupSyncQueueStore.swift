@@ -1018,11 +1018,12 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         let ids = keys.map { String($0.row) }.joined(separator: ",")
         let sql: String
         if let historyAfter {
+            // Start with the selected row IDs. Starting with state would revisit every failed photo for each page.
             sql = """
-                SELECT \(Self.entryColumns), backup_sync_queue.rowid FROM backup_sync_queue JOIN (
+                SELECT \(Self.entryColumns), backup_sync_queue.rowid FROM (
                     SELECT source_kind AS k, source_id AS i, resource AS r, revision_us AS latest
                     FROM backup_sync_queue WHERE rowid IN (\(ids))
-                ) ON source_kind=k AND source_id=i AND resource=r AND revision_us < latest
+                ) CROSS JOIN backup_sync_queue ON source_kind=k AND source_id=i AND resource=r AND revision_us < latest
                 WHERE backup_sync_queue.rowid > \(historyAfter) AND remote_commit_reconciliation IS NULL
                   AND state IN ('failedPermanent','sourceMissing','failed')
                 ORDER BY backup_sync_queue.rowid LIMIT 200

@@ -131,7 +131,7 @@ struct BulkPhotoActivity: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if runner.isRunning, showProgress {
+            if runner.isRunning, action == .keepDeleted || showProgress {
                 VStack(alignment: .leading, spacing: 8) {
                     ActivityProgressRow(
                         title: nil, detail: progress,
