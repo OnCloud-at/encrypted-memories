@@ -282,7 +282,7 @@ struct MainView: View {
                         thumbnailFeed: feed,
                         sourceAnalysisRevision: model.sourceAnalysisRevision,
                         selection: $selection,
-                        onRetryAlbums: { await loadAlbums(failedOnly: true) },
+                        onRetryAlbums: { Task { await loadAlbums() } },
                         onCreateAlbum: { presentCreateAlbum() },
                         onOpenSmartSearchSettings: {
                             model.selectedSettingsTab = .smartSearch
@@ -1483,6 +1483,7 @@ struct MainView: View {
         if selection.hasTimeline {
             Task { await timelineModel.reloadAfterConnectionReturned() }
         }
+        Task { await loadAlbums() }
         model.refreshLibrarySources()
         // The whole library, like the automatic start: the route open under the map may be an album, a tag or
         // Recently Deleted.
@@ -1678,13 +1679,13 @@ struct MainView: View {
         }
     }
 
-    private func loadAlbums(failedOnly: Bool = false) async {
-        if failedOnly && albumActions.loadFailure == nil && albumActions.sharedLoadFailure == nil { return }
+    private func loadAlbums() async {
         albumLoadGeneration &+= 1
         let loadGeneration = albumLoadGeneration
-        async let lists: Void = albumActions.refreshLists(failedOnly: failedOnly)
-        if !failedOnly { await reloadFavorites() }
-        await lists
+        async let owned: Void = albumActions.refresh()
+        async let shared: Void = albumActions.refreshSharedAlbums()
+        await reloadFavorites()
+        let (_, _) = await (owned, shared)
         // A failed load keeps the last albums.
         guard !Task.isCancelled, loadGeneration == albumLoadGeneration, albumActions.loadFailure == nil else { return }
         uploadCoordinator.albums = albumActions.albums.map {

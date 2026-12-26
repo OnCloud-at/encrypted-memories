@@ -3636,17 +3636,14 @@ extension DriveSDKBridge: PhotoUploading {
     /// waiting at once. Without a known quota the upload proceeds; Proton then decides.
     nonisolated func ensureRemoteCapacity(forBytes bytes: Int64, filename: String) async throws {
         guard bytes > 0, let available = await remainingDriveBytes(), bytes > available else { return }
-        guard let refreshed = await refreshedDriveCapacity(), bytes > refreshed else { return }
+        await refreshQuotaIfDue()
+        guard let refreshed = await remainingDriveBytes(), bytes > refreshed else { return }
         DebugLog.log("[Upload] storage full file=\(filename) needs=\(bytes) left=\(refreshed)")
         throw UploadError.accountStorageFull(filename, requiredBytes: bytes, availableBytes: max(0, refreshed))
     }
 
-    func refreshedDriveCapacity() async -> Int64? {
-        await refreshQuotaIfDue()
-        return await remainingDriveBytes()
-    }
-
-    private func remainingDriveBytes() async -> Int64? {
+    func remainingDriveBytes(refresh: Bool = false) async -> Int64? {
+        if refresh { await refreshQuotaIfDue(force: true) }
         let quota = await MainActor.run { () -> (used: Int64, max: Int64)? in
             guard let used = AccountInfo.shared.driveUsedSpaceBytes,
                 let maximum = AccountInfo.shared.driveMaxSpaceBytes, maximum > 0
@@ -3657,12 +3654,12 @@ extension DriveSDKBridge: PhotoUploading {
         return quota.max - quota.used - (uploadedBytes - uploadedBytesInQuota)
     }
 
-    /// Starts one account refresh when none ran in the last minute, then waits for the running refresh. The refresh
+    /// Reopening the queue can request fresh quota within the minute. Concurrent checks share a refresh, which
     /// belongs to no single check, so cancelling one check neither cancels it nor keeps that check waiting.
-    private func refreshQuotaIfDue() async {
+    private func refreshQuotaIfDue(force: Bool = false) async {
         if quotaRefresh == nil {
             let now = ContinuousClock.now
-            if let lastQuotaRefreshAt, lastQuotaRefreshAt.duration(to: now) < .seconds(60) { return }
+            if !force, let lastQuotaRefreshAt, lastQuotaRefreshAt.duration(to: now) < .seconds(60) { return }
             lastQuotaRefreshAt = now
             quotaRefresh = Task {
                 _ = try? await self.refreshAccountInfo()

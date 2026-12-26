@@ -12,8 +12,7 @@ public struct SeriesFailurePresentation: Equatable, Sendable {
             canRetry = failure == .copyNotConfirmed
         } else {
             let cause = (error as? any FailureClassifiable)?.failureCause ?? .unknown
-            let policy = FailurePolicy.resolve(cause, situation: .awaitedByPerson, safety: .mutation)
-            canRetry = policy.retry == .afterReconciliation
+            canRetry = cause.allowsManualRetry
             message = canRetry ? "" : (error as? LocalizedError)?.errorDescription ?? ""
         }
     }

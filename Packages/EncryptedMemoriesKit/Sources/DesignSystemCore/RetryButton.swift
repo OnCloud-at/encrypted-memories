@@ -18,6 +18,10 @@ public struct RetryButton: View {
     /// The single title of every Retry action.
     public nonisolated static var title: String { L10n.string("action.retry") }
 
+    public nonisolated static func waitsForConnection(retryable: Bool, needsNetwork: Bool, online: Bool) -> Bool {
+        retryable && needsNetwork && !online
+    }
+
     private let style: Style
     private let action: () -> Void
 
@@ -61,42 +65,16 @@ public struct RetryButton: View {
 }
 
 public extension View {
-    func remoteFailure(
-        _ style: RetryButton.Style, retryable: Bool = true, needsNetwork: Bool = true,
-        reload: (@MainActor () async -> Void)? = nil
+    @ViewBuilder func remoteFailure(
+        _ style: RetryButton.Style, retryable: Bool = true, needsNetwork: Bool = true
     ) -> some View {
-        modifier(OfflineRetry(style: style, needsNetwork: retryable && needsNetwork, reload: reload))
-    }
-
-    func reloadWhenOnline(_ reload: @escaping @MainActor () async -> Void) -> some View {
-        modifier(OfflineRetry(style: nil, reload: reload))
-    }
-}
-
-struct OfflineRetry: ViewModifier {
-    let style: RetryButton.Style?
-    var needsNetwork = true
-    let reload: (@MainActor () async -> Void)?
-    @State private var waiting = false
-
-    func canProceed(online: Bool) -> Bool { online || !needsNetwork }
-
-    func body(content: Content) -> some View {
-        let online = canProceed(online: NetworkMonitor.shared.isOnline)
-        Group {
-            if online || style == nil {
-                content
-            } else if style == .prominent {
-                OfflineContentUnavailableView()
-            } else {
-                Text(L10n.string("offline.content_title")).foregroundStyle(.secondary)
-            }
-        }
-        .task(id: online) {
-            guard let reload, needsNetwork else { return }
-            let resume = waiting && online
-            waiting = !online
-            if resume && !Task.isCancelled { await reload() }
+        let online = NetworkMonitor.shared.isOnline
+        if !RetryButton.waitsForConnection(retryable: retryable, needsNetwork: needsNetwork, online: online) {
+            self
+        } else if style == .prominent {
+            ContentUnavailableView(L10n.string("offline.content_title"), systemImage: "bolt.slash")
+        } else {
+            Text(L10n.string("offline.content_title")).foregroundStyle(.secondary)
         }
     }
 }

@@ -20,7 +20,10 @@ public struct ViewerTitleMetadataResolution: Equatable, Sendable {
 
     public var metadataLoadState: PhotoMetadataLoadState {
         if let metadata { return .loaded(metadata) }
-        return metadataLoadFailed ? .failed : .unavailable
+        guard metadataLoadFailed else { return .unavailable }
+        let cause = failureCause ?? .unknown
+        let policy = FailurePolicy.resolve(cause, situation: .awaitedByPerson, safety: .safeRead)
+        return policy.retry == .automatic || policy.retry == .manual ? .failed : .blocked
     }
 }
 

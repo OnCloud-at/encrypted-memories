@@ -86,10 +86,9 @@ struct MobileCollectionsScreen: View {
                 }
             }
             .task(id: AlbumsReloadKey(backendReady: model.backend != nil, revision: model.albumCatalogRevision)) {
-                await model.albumActions?.refreshLists()
+                await loadAlbums()
             }
-            .refreshable { await model.albumActions?.refreshLists() }
-            .reloadWhenOnline { await model.albumActions?.refreshLists(failedOnly: true) }
+            .refreshable { await loadAlbums() }
             // Without an album, this screen offers what is left to do; the page with all albums has nothing.
             .onChange(of: model.albumActions?.albums.isEmpty == true) { _, isEmpty in
                 if isEmpty { path.removeAll { $0 == .albums } }
@@ -260,6 +259,13 @@ struct MobileCollectionsScreen: View {
             .remoteFailure(.compact, retryable: canRetry)
             .collectionsCard()
         }
+    }
+
+    private func loadAlbums() async {
+        guard let coordinator = model.albumActions else { return }
+        async let owned: Void = coordinator.refresh()
+        async let shared: Void = coordinator.refreshSharedAlbums()
+        _ = await (owned, shared)
     }
 }
 

@@ -69,10 +69,8 @@ final class AlbumFailurePresentationTests: XCTestCase {
 
         backend.listError = nil
         backend.albums = [AlbumSummary(id: "recovered", title: "Trip", photoCount: 2, coverPhotoID: nil)]
-        await coordinator.refreshLists(failedOnly: true)
-        await coordinator.refreshLists(failedOnly: true)
+        await coordinator.refresh()
 
-        XCTAssertEqual(backend.listSharedAlbumRequests, 0)
         XCTAssertEqual(coordinator.albums.map(\.id), ["recovered"])
         XCTAssertNil(coordinator.loadErrorMessage)
         XCTAssertEqual(backend.listAlbumRequests, 2)

@@ -365,8 +365,7 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(firstVideo.waitForHostedExistence())
         firstVideo.tap()
 
-        let message = "This view needs Proton access. It will continue automatically when the connection is back."
-        XCTAssertTrue(app.staticTexts[message].waitForHostedExistence())
+        XCTAssertTrue(app.staticTexts["Offline"].waitForHostedExistence())
         XCTAssertFalse(app.buttons["Try again"].exists)
     }
 

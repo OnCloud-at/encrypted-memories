@@ -37,6 +37,9 @@ final class UnsupportedUploadRetryPresentationTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let urls = try makeTempFiles(Array(failures.keys), in: directory)
+        let modified = Date(timeIntervalSince1970: 1_000)
+        let path = directory.appendingPathComponent("gone.jpg").path
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: path)
         let uploader = MockUploader()
         let resolver = FakeIdentityResolver()
         resolver.errorsByFilename = failures
@@ -51,8 +54,14 @@ final class UnsupportedUploadRetryPresentationTests: XCTestCase {
         }
         let gone = try XCTUnwrap(items.first { $0.displayName == "gone.jpg" })
         let original = directory.appendingPathComponent("original")
+        try FileManager.default.setAttributes([.modificationDate: modified.addingTimeInterval(1)], ofItemAtPath: path)
+        await manager.recheckBlockedUploads()
+        let changed = await manager.snapshot()
+        XCTAssertEqual(changed.first { $0.id == gone.id }, gone)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: gone.fileURL.path)
         try FileManager.default.moveItem(at: gone.fileURL, to: original)
         try Data([0]).write(to: gone.fileURL)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: path)
         await manager.recheckBlockedUploads()
         let replaced = await manager.snapshot()
         XCTAssertEqual(replaced.first { $0.id == gone.id }, gone)
@@ -66,6 +75,25 @@ final class UnsupportedUploadRetryPresentationTests: XCTestCase {
             XCTAssertEqual(UploadQueuePresentation.rowActions(for: item, capabilities: uploader.capabilities), [.retry])
         }
         XCTAssertTrue(uploader.requests.isEmpty)
+        try FileManager.default.moveItem(at: gone.fileURL, to: original)
+        try Data([1]).write(to: gone.fileURL)
+        let attempts = resolver.resolved
+        await manager.retry(gone.id)
+        let refused = await waitForAllTerminal(manager)
+        XCTAssertEqual(resolver.resolved, attempts)
+        XCTAssertTrue(uploader.requests.isEmpty)
+        XCTAssertEqual(refused.first { $0.id == gone.id }, gone)
+        try FileManager.default.removeItem(at: gone.fileURL)
+        try FileManager.default.moveItem(at: original, to: gone.fileURL)
+        await manager.recheckBlockedUploads()
+        resolver.afterResolve = { url in try FileManager.default.moveItem(at: url, to: original) }
+        await manager.retry(gone.id)
+        let missingBeforeSend = await waitForAllTerminal(manager)
+        XCTAssertTrue(uploader.requests.isEmpty)
+        XCTAssertEqual(missingBeforeSend.first { $0.id == gone.id }?.failureCause, .sourceGone)
+        resolver.afterResolve = nil
+        try FileManager.default.moveItem(at: original, to: gone.fileURL)
+        await manager.recheckBlockedUploads()
         await manager.retry(gone.id)
         let finished = await waitForAllTerminal(manager)
         XCTAssertEqual(finished.first { $0.id == gone.id }?.state, .completed)

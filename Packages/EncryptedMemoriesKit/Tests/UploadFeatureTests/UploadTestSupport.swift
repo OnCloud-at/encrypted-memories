@@ -170,7 +170,7 @@ final class MockUploader: PhotoUploading, @unchecked Sendable {
         set { lock.withLock { _remoteCapacityBytes = newValue } }
     }
 
-    func refreshedDriveCapacity() async -> Int64? { remoteCapacityBytes }
+    func remainingDriveBytes(refresh: Bool) async -> Int64? { remoteCapacityBytes }
 
     func ensureRemoteCapacity(forBytes bytes: Int64, filename: String) async throws {
         guard let capacity = remoteCapacityBytes, bytes > capacity else { return }
@@ -273,10 +273,7 @@ final class MockAlbumAttaching: AlbumAttaching, @unchecked Sendable {
     private var _added: [(PhotoUID, String)] = []
     private var _covers: [(String, PhotoUID)] = []
 
-    private let loseCreationResponse: Bool
-
-    init(canCreate: Bool = true, canAdd: Bool = true, failAdd: Bool = false, loseCreationResponse: Bool = false) {
-        self.loseCreationResponse = loseCreationResponse
+    init(canCreate: Bool = true, canAdd: Bool = true, failAdd: Bool = false) {
         self.canCreate = canCreate
         self.canAdd = canAdd
         self.failAdd = failAdd
@@ -295,7 +292,6 @@ final class MockAlbumAttaching: AlbumAttaching, @unchecked Sendable {
                 _createdNames.append(name)
                 return _createdNames.count
             }
-            if loseCreationResponse { throw URLError(.timedOut) }
             return "new-album-\(n)"
         }
     }

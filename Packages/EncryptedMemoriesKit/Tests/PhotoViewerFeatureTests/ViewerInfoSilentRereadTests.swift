@@ -233,7 +233,7 @@ final class ViewerInfoSilentRereadTests: XCTestCase {
 
         let resolution = await coordinator.resolveForInfo(item)
 
-        XCTAssertEqual(resolution.metadataLoadState, .failed)
+        XCTAssertEqual(resolution.metadataLoadState, .blocked)
         XCTAssertEqual(resolution.failureCause, .permanent)
         let reads = await provider.reads.count
         XCTAssertEqual(reads, 1)
