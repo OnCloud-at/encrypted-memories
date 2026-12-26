@@ -122,12 +122,18 @@ import Testing
             let provider = TokenProvider("a")
             let timeline = MonitorRefreshTimeline()
             let monitor = LibraryChangeMonitor(clock: clock.dependency)
+            await monitor.setWindowInFront(true)
             await monitor.start(provider: provider, initialToken: "a") {
                 let token = await provider.currentToken()
                 await timeline.record(clock.now - origin, token: token)
                 switch await timeline.times.count {
-                case 2, 3: return .retry
-                case 4: return .refreshed(token: nil)
+                case 2: return .retry
+                case 3:
+                    await monitor.setWindowInFront(false)
+                    return .retry
+                case 4:
+                    await monitor.setWindowInFront(true)
+                    return .refreshed(token: nil)
                 default: return .refreshed(token: token)
                 }
             }
@@ -143,6 +149,11 @@ import Testing
             clock.advance(by: .seconds(5))
             #expect(await clock.waitForSleepCount(10))
             #expect(await monitor.testingBaseline() == "b")
+            guard clock.requestedSleeps.last == .seconds(10) else {
+                Issue.record("The background interval must not replace a retry")
+                await monitor.stop()
+                return
+            }
             clock.advance(by: .seconds(10))
             #expect(await clock.waitForSleepCount(11))
             #expect(await monitor.testingBaseline() == "b")
@@ -874,7 +885,14 @@ import Testing
         let provider = TokenProvider("a")
         let timeline = MonitorRefreshTimeline()
         let monitor = LibraryChangeMonitor(clock: clock.dependency)
-        await monitor.start(provider: provider, initialToken: "a") {
+        await monitor.setWindowInFront(true)
+        await monitor.start(
+            provider: provider, initialToken: "a",
+            holdRefresh: {
+                if clock.now - origin == .seconds(30) { await monitor.setWindowInFront(false) }
+                return false
+            }
+        ) {
             let token = await provider.currentToken()
             await timeline.record(clock.now - origin, token: token)
             return .refreshed(token: token)
@@ -889,6 +907,7 @@ import Testing
             }
             clock.advance(by: .seconds(5))
             #expect(await clock.waitForSleepCount(tick + 1))
+            if tick == 6 { #expect(clock.requestedSleeps.last == .seconds(5)) }
         }
         #expect(
             await timeline.times == [.seconds(5), .seconds(35)],

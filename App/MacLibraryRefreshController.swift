@@ -73,14 +73,15 @@ final class MacLibraryRefreshController {
     /// Runs one refresh for a remote library change. Returns `.retry` while an upload refresh owns the timeline.
     func performRemoteLibraryRefresh(host: Host, monitor: LibraryChangeMonitor) async -> LibraryChangeRefreshOutcome {
         guard uploadTask == nil, banner.beginRemoteRefresh() else { return .retry }
-        let result = await host.timelineModel.refreshLibraryInBackground(afterChangeFrom: monitor)
+        let result = await host.timelineModel.refreshLibraryInBackground(afterChangeFrom: monitor) { added in
+            reconcileNewAssetThumbnails(added, host: host)
+        }
         if result.failureReason == .scopeAccessLost {
             banner.finishRemoteRefresh(succeeded: false)
             return result.monitorOutcome
         }
         await host.loadAlbums()
         host.model.refreshLibrarySources()
-        reconcileNewAssetThumbnails(result.addedUIDs, host: host)
         banner.finishRemoteRefresh(succeeded: result.errorMessage == nil)
         return result.monitorOutcome
     }

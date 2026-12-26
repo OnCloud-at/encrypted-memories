@@ -853,16 +853,19 @@ public final class TimelineViewModel {
     /// Reload for a remote library change or a backup upload. No person waits for it, so a failure stays silent.
     @discardableResult
     public func refreshLibraryInBackground(
-        afterChangeFrom monitor: LibraryChangeMonitor? = nil
+        afterChangeFrom monitor: LibraryChangeMonitor? = nil,
+        reconcileThumbnails: @MainActor ([PhotoUID]) -> Void = { _ in }
     ) async -> TimelineRefreshResult {
-        guard await monitor?.takeForegroundReturn() == true else {
-            return await refreshCurrent(uploadedUID: nil, situation: .background)
-        }
-        hideCatchUpActivity?.cancel()
-        isCatchingUp = true
+        let catchingUp = await monitor?.takeForegroundReturn() == true
         let clock = refreshActivityClock
         let minimumEnd = clock.now() + Self.minimumCatchUpActivity
-        defer {
+        if catchingUp {
+            hideCatchUpActivity?.cancel()
+            isCatchingUp = true
+        }
+        let result = await refreshCurrent(uploadedUID: nil, situation: .background)
+        if result.failureReason != .scopeAccessLost { reconcileThumbnails(result.addedUIDs) }
+        if catchingUp {
             if clock.now() >= minimumEnd {
                 isCatchingUp = false
             } else {
@@ -872,7 +875,7 @@ public final class TimelineViewModel {
                 }
             }
         }
-        return await refreshCurrent(uploadedUID: nil, situation: .background)
+        return result
     }
 
     /// Reloads the current timeline after a manual upload and warms the new UID's thumbnail cache if known.
