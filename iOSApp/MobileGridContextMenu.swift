@@ -1,4 +1,5 @@
 import AlbumsFeature
+import DesignSystemCore
 import Observation
 import PhotoViewerCore
 import PhotosCore
@@ -122,20 +123,8 @@ private struct MobileGridContextMenuPresentation: ViewModifier {
                         horizontal: horizontalSizeClass, vertical: verticalSizeClass),
                     onCompleted: { controller.albumItems = nil })
             }
-            .alert(
-                controller.trashItems?.title ?? "",
-                isPresented: Binding(
-                    get: { controller.trashItems != nil },
-                    set: { if !$0 { controller.trashItems = nil } }
-                ), presenting: controller.trashItems
-            ) { payload in
-                Button(L10n.string("action.delete"), role: .destructive) {
-                    controller.confirmTrash(payload, model: model, onRemoved: onRemoved)
-                }
-                .accessibilityIdentifier("trash.confirmDelete")
-                Button(L10n.string("action.cancel"), role: .cancel) { controller.trashItems = nil }
-            } message: { request in
-                Text(L10n.deleteMessage(count: request.uids.count))
+            .photoDeletionAlert($controller.trashItems) { request in
+                controller.confirmTrash(request, model: model, onRemoved: onRemoved)
             }
             .alert(
                 controller.error ?? "",

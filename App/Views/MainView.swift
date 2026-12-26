@@ -151,7 +151,8 @@ struct MainView: View {
     @State private var pendingExportZipName: String?
     /// Above this many selected items, downloading a ZIP asks for confirmation first.
     private let largeExportThreshold = 50
-    private struct TrashRequest {
+    private struct TrashRequest: PhotoDeletionRequest {
+        var count: Int { items.count }
         let title: String
         let items: [PhotoItem]
         let closeViewer: Bool
@@ -529,19 +530,7 @@ struct MainView: View {
                 picker: picker, feed: feed, uploadBadges: timelineModel.pendingPresentation.uploadBadges,
                 makeGridModel: { TimelineViewModel(repository: backend, feed: feed.feedCore, library: backend) })
         }
-        .alert(
-            trashRequest?.title ?? "",
-            isPresented: Binding(
-                get: { trashRequest != nil }, set: { if !$0 { trashRequest = nil } }),
-            presenting: trashRequest
-        ) { request in
-            Button(L10n.string("action.delete"), role: .destructive) {
-                trashPhotos(request)
-            }
-            Button(L10n.string("action.cancel"), role: .cancel) {}
-        } message: { request in
-            Text(request.burstMessage ?? L10n.deleteMessage(count: request.items.count))
-        }
+        .photoDeletionAlert($trashRequest, confirm: trashPhotos)
         .confirmationDialog(
             L10n.string("albums.remove_photos_title"),
             isPresented: $confirmAlbumPhotoAction,

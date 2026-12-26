@@ -1,3 +1,4 @@
+import DesignSystemCore
 import Observation
 import PhotosCore
 import SwiftUI
@@ -194,7 +195,7 @@ struct MobilePartialShare: Identifiable {
 /// decisions, so the system alert treatment is the consistent platform contract on both form factors.
 @MainActor
 private struct MobileSelectionAlertsModifier: ViewModifier {
-    let selection: MobileGridSelectionController
+    @Bindable var selection: MobileGridSelectionController
     let onConfirmTrash: (MobileLibraryModel.TrashRequest) -> Void
 
     func body(content: Content) -> some View {
@@ -219,21 +220,7 @@ private struct MobileSelectionAlertsModifier: ViewModifier {
                         ? String(localized: "selection.share_partial_space \(info.failed)")
                         : String(localized: "selection.share_partial_message \(info.failed)"))
             }
-            .alert(
-                selection.trashRequest?.title ?? "",
-                isPresented: Binding(
-                    get: { selection.trashRequest != nil },
-                    set: { if !$0 { selection.trashRequest = nil } }
-                ), presenting: selection.trashRequest
-            ) { request in
-                Button(L10n.string("action.delete"), role: .destructive) {
-                    onConfirmTrash(request)
-                }
-                .accessibilityIdentifier("trash.confirmDelete")
-                Button(L10n.string("action.cancel"), role: .cancel) {}
-            } message: { request in
-                Text(request.burstMessage ?? L10n.deleteMessage(count: request.uids.count))
-            }
+            .photoDeletionAlert($selection.trashRequest, confirm: onConfirmTrash)
             .alert(
                 selection.actionError?.message ?? "",
                 isPresented: Binding(
