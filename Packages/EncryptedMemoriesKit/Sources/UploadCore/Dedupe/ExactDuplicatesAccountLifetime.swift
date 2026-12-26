@@ -32,6 +32,7 @@ public final class ExactDuplicatesAccountLifetime {
     public func replace(
         with finder: (any ExactDuplicateMerging)?,
         didTrash: @escaping @MainActor ([PhotoUID], Token) async -> Void = { _, _ in },
+        refreshFavorites: @escaping @MainActor (Token) async -> Void = { _ in },
         picture: (@Sendable (PhotoUID) async -> PictureSignature?)? = nil
     ) -> ExactDuplicatesModel? {
         retire()
@@ -43,6 +44,10 @@ public final class ExactDuplicatesAccountLifetime {
                 guard let self, self.isCurrent(token) else { return }
                 await didTrash(trashed, token)
             }, picture: picture)
+        next.refreshFavorites = { [weak self] in
+            guard self?.isCurrent(token) == true else { return }
+            await refreshFavorites(token)
+        }
         model = next
         return next
     }

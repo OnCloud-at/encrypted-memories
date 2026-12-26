@@ -48,7 +48,8 @@ public final class ExactDuplicatesContinuedMerge: ContinuedTaskSession {
                 model.mergeID == mergeID && model.isMergingAll ? .next(model.mergeProgressLine) : .finish
             }
             for await case let line? in lines {
-                report(Self.card(line.fraction ?? 0, title: line.title, subtitle: line.detail ?? Self.preparingSubtitle))
+                let subtitle = line.detail ?? Self.preparingSubtitle
+                report(Self.card(min(0.99, line.fraction ?? 0), title: line.title, subtitle: subtitle))
             }
         }
         self.watch = watch
@@ -57,7 +58,8 @@ public final class ExactDuplicatesContinuedMerge: ContinuedTaskSession {
         if current {
             model.continuesInBackground = false
             if let result = model.mergeResult {
-                report(Self.card(model.completedFraction, title: result.title, subtitle: result.message))
+                let fraction = model.mergeAllReachedItsEnd ? 1 : min(0.99, model.mergeAllFraction)
+                report(Self.card(fraction, title: result.title, subtitle: result.message))
             }
         }
         await completion.finish(

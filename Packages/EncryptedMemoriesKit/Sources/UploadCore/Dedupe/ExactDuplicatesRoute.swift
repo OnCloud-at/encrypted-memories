@@ -32,7 +32,7 @@ extension ExactDuplicatesModel {
         public let canMerge: Bool
         public var id: String { exact?.id ?? review?.id ?? "" }
         public var members: [PhotoUID] { exact?.members ?? review?.members ?? [] }
-        public var marked: PhotoUID? { exact?.kept ?? suggestion?.keep }
+        public var marked: PhotoUID? { canMerge ? exact?.kept : suggestion?.keep }
         public var identifier: String { list?.identifier ?? "duplicates" }
         public var offersComparison: Bool { !rotated.isEmpty || (!canMerge && suggestion == nil) }
         public var needsReview: Bool {

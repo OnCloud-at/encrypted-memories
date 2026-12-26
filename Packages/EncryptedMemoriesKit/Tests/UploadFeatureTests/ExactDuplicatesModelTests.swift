@@ -317,6 +317,10 @@ final class ExactDuplicatesModelTests: XCTestCase {
         }
         XCTAssertFalse(reason.isEmpty)
 
+        XCTAssertTrue(model.canRetryRead)
+        finder.scanError = UploadError.permissionDenied("fixture")
+        await model.load()
+        XCTAssertFalse(model.canRetryRead)
         finder.scanError = nil
         await model.load()
         finder.scanError = URLError(.notConnectedToInternet)
@@ -955,7 +959,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(finder.batches.count, 2, "no batch follows a batch that failed completely")
         XCTAssertEqual(model.groups.count, 50)
         XCTAssertEqual(log.calls.count, 1)
-        XCTAssertEqual(model.notice, .partialFailure(failed: 50, total: 75, canRetry: true))
+        model.checkSummary(25, of: 75, retry: true)
         XCTAssertEqual(model.counts, .init(merged: 25, waiting: 25, failed: 25))
     }
 
@@ -963,7 +967,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let (model, finder, _) = await loadedModel(groups: 60)
         finder.mergeErrors[model.groups[3].id] = URLError(.timedOut)
         await model.mergeAll()
-        XCTAssertEqual(model.notice, .partialFailure(failed: 1, total: 60, canRetry: true))
+        model.checkSummary(59, of: 60, retry: true)
         XCTAssertEqual(model.groups.count, 1)
         XCTAssertEqual(finder.batches.count, 3)
     }
@@ -977,7 +981,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
             let (model, finder, _) = await loadedModel(groups: 2)
             finder.mergeErrors[model.groups[0].id] = error
             await model.mergeAll()
-            XCTAssertEqual(model.notice, .partialFailure(failed: 1, total: 2, canRetry: false))
+            model.checkSummary(1, of: 2, retry: false)
         }
     }
 
@@ -995,16 +999,14 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.mergeErrors[temporary] = URLError(.timedOut)
         finder.mergeErrors[permanent] = UploadError.permissionDenied("fixture")
         await model.mergeAll()
-        XCTAssertEqual(model.notice, .partialFailure(failed: 2, total: 4, canRetry: true))
-        XCTAssertTrue(model.canRetryFailedMerges)
+        model.checkSummary(2, of: 4, retry: true)
         finder.mergeErrors[temporary] = nil
 
         await model.retryFailedMerges()
 
         XCTAssertEqual(finder.batches, [originalIDs, [temporary]])
         XCTAssertEqual(model.groups.map(\.id), [permanent])
-        XCTAssertEqual(model.notice, .partialFailure(failed: 1, total: 4, canRetry: false))
-        XCTAssertFalse(model.canRetryFailedMerges)
+        model.checkSummary(3, of: 4, retry: false)
     }
 
     func testPartialMergeFailureRecognizesTypedTransientErrors() async {
@@ -1018,7 +1020,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
             let (model, finder, _) = await loadedModel(groups: 2)
             finder.mergeErrors[model.groups[0].id] = error
             await model.mergeAll()
-            XCTAssertEqual(model.notice, .partialFailure(failed: 1, total: 2, canRetry: true))
+            model.checkSummary(1, of: 2, retry: true)
             XCTAssertTrue(model.canRetryFailedMerges)
         }
     }
@@ -1044,7 +1046,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
             let (model, finder, _) = await loadedModel(groups: 2)
             finder.mergeErrors[model.groups[0].id] = error
             await model.mergeAll()
-            XCTAssertNotNil(model.notice)
+            XCTAssertGreaterThan(model.counts.failed, 0)
             XCTAssertFalse(model.canRetryFailedMerges)
         }
     }
@@ -1088,7 +1090,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         await model.mergeAll()
 
-        XCTAssertNotNil(model.notice)
+        XCTAssertGreaterThan(model.counts.failed, 0)
     }
 
     func testPartialMergeFailureStopsOnPermanentBatchWithoutOfferingRetry() async {
@@ -1096,7 +1098,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
             let (model, finder, _) = await loadedModel(groups: 60)
             for group in model.groups.prefix(25) { finder.mergeErrors[group.id] = error }
             await model.mergeAll()
-            XCTAssertEqual(model.notice, .partialFailure(failed: 60, total: 60, canRetry: false))
+            model.checkSummary(0, of: 60, retry: false)
             XCTAssertFalse(model.canRetryFailedMerges)
             XCTAssertEqual(finder.batches.count, 1)
         }
@@ -1120,7 +1122,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
             await model.retryFailedMerges()
 
-            XCTAssertEqual(model.notice, .partialFailure(failed: 2, total: 2, canRetry: false))
+            model.checkSummary(0, of: 2, retry: false)
             XCTAssertFalse(model.canRetryFailedMerges)
             XCTAssertTrue(model.groups.contains { $0.id == permanent })
         }
@@ -1163,14 +1165,14 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.mergeErrors[ids[0]] = URLError(.timedOut)
         for id in ids[25..<50] { finder.mergeErrors[id] = UploadError.permissionDenied("fixture") }
         await model.mergeAll()
-        XCTAssertEqual(model.notice, .partialFailure(failed: 51, total: 75, canRetry: true))
+        model.checkSummary(24, of: 75, retry: true)
         finder.mergeErrors[ids[0]] = nil
 
         await model.retryFailedMerges()
 
         XCTAssertEqual(finder.batches.last, [ids[0]], "a permanent stopping batch does not admit unattempted groups")
         XCTAssertEqual(model.groups.count, 50)
-        XCTAssertEqual(model.notice, .partialFailure(failed: 50, total: 75, canRetry: false))
+        model.checkSummary(25, of: 75, retry: false)
     }
 
     func testPartialMergeFailurePreservesSingleGroupTransportCancellationNotice() async {
@@ -1191,7 +1193,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.mergeProgressLine?.detail, L10n.string("duplicates.stopping"))
         finder.mergeGate.open()
         await merge.value
-        XCTAssertEqual(model.notice, .stopped(merged: 24, total: 60))
+        model.checkSummary(24, of: 60, retry: false)
         XCTAssertFalse(model.canRetryFailedMerges)
     }
 
@@ -1203,8 +1205,8 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(finder.merges.count, 28, "no group is tried after the failed one")
         XCTAssertEqual(model.groups.count, 33)
         XCTAssertEqual(log.calls.flatMap { $0 }.count, 27)
-        XCTAssertEqual(model.notice, .connectionLost(merged: 27, total: 60))
-        XCTAssertEqual(model.notice?.message, L10n.string("backup.issue_network"))
+        model.checkSummary(27, of: 60, retry: true)
+        XCTAssertEqual(model.checkedCards().first?.reason, L10n.string("backup.issue_network"))
         XCTAssertTrue(model.canRetryFailedMerges)
         finder.mergeErrors.removeAll()
         await model.retryFailedMerges()
@@ -1276,12 +1278,14 @@ final class ExactDuplicatesModelTests: XCTestCase {
         }
         await model.mergeAll()
         await runs.first?.value
+        XCTAssertEqual(reported.results, [false])
         XCTAssertEqual(reported.cards.last?.title, ExactDuplicateMergeNotice.summary(merged: 1, total: 2))
         XCTAssertEqual(reported.cards.last?.subtitle, model.mergeResult?.message)
         await model.mergeAll()
         await runs.last?.value
         XCTAssertEqual(runs.count, 2, "one group in Merge All gets its own task")
         XCTAssertEqual(reported.results.last, false)
+        XCTAssertLessThan(try XCTUnwrap(reported.cards.last?.progress.completedUnitCount), 100)
         XCTAssertEqual(model.mergeResult?.title, L10n.string("duplicates.none_merged"))
     }
 
@@ -1292,7 +1296,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(started.reported.results, [false], "the system hears the end before the group finished")
         started.finder.mergeGate.open()
         await started.merge.value
-        XCTAssertEqual(started.model.notice, .stopped(merged: 25, total: 60))
+        started.model.checkSummary(25, of: 60, retry: false)
         let late = ContinuedMergeReports()
         let session = continuedMerge(of: started.model, reported: late)
         started.finder.mergeGate.close()
@@ -1362,7 +1366,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         XCTAssertEqual(finder.batches.filter { $0.contains(failed) }.count, 1)
         XCTAssertEqual(model.groups.map(\.id), [failed])
-        XCTAssertNotNil(model.notice)
+        XCTAssertGreaterThan(model.counts.failed, 0)
     }
 
     func testABatchThatTheSuspensionEndedCompletelyContinuesMergeAll() async {
@@ -1384,7 +1388,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         }
         XCTAssertEqual(finder.batches.count, 4, "one more try only")
         XCTAssertEqual(model.groups.count, 1)
-        XCTAssertEqual(model.notice, .partialFailure(failed: 1, total: 60, canRetry: true))
+        model.checkSummary(59, of: 60, retry: true)
     }
 
     func testACancelledGroupDuringThePauseMergesNoSecondTime() async {
@@ -1400,7 +1404,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         await model.mergeAll()
         XCTAssertEqual(finder.batches.count, 3)
         XCTAssertEqual(model.groups.count, 1)
-        XCTAssertEqual(model.notice, .partialFailure(failed: 1, total: 60, canRetry: true))
+        model.checkSummary(59, of: 60, retry: true)
     }
 
     func testAStopDuringThePauseMergesNoInterruptedGroupAgain() async {
@@ -1408,7 +1412,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
             failures: { model, finder in finder.nextMergeErrors[model.groups[3].id] = URLError(.timedOut) },
             beforeResume: { model, _ in model.stopMergeAll() })
         XCTAssertEqual(finder.batches.count, 1)
-        XCTAssertEqual(model.notice, .stopped(merged: 24, total: 60))
+        model.checkSummary(24, of: 60, retry: false)
     }
 
     func testAFailureInALaterBatchAfterThePauseMergesNoSecondTime() async {
@@ -1416,7 +1420,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
             finder.nextMergeErrors[model.groups[30].id] = URLError(.timedOut)
         }
         XCTAssertEqual(finder.batches.count, 3, "only the batch that ran during the pause tries again")
-        XCTAssertEqual(model.notice, .partialFailure(failed: 1, total: 60, canRetry: true))
+        model.checkSummary(59, of: 60, retry: true)
     }
 
     func testCancellingMergeAllDuringThePauseMergesNoInterruptedGroupAgain() async {
@@ -1467,15 +1471,20 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let finder = FakeDuplicateFinder(scans: [.init(groups: manyGroups(60), coverage: .complete)])
         let lifetime = ExactDuplicatesAccountLifetime()
         var published = 0
+        var refreshed = 0
+        weak var owner: ExactDuplicatesModel?
         let model = lifetime.replace(
             with: finder,
             didTrash: { _, token in
                 XCTAssertTrue(lifetime.isCurrent(token))
                 published += 1
-            })!
+                XCTAssertEqual(owner?.canStopMergeAll, published < 3)
+            }, refreshFavorites: { _ in refreshed += 1 })!
+        owner = model
         await model.load(checkAllGroups: true)
         await model.mergeAll()
         XCTAssertEqual(published, 3)
+        XCTAssertEqual(refreshed, 1)
     }
 
     func testAKeptDuplicateGivesOneShortReasonAndTheGroupStaysWithIt() async {
@@ -1488,17 +1497,21 @@ final class ExactDuplicatesModelTests: XCTestCase {
         await model.merge(groupID: "A")
         XCTAssertEqual(model.notice, .keptDuplicates(count: 2, reason: .neededByLocalSource))
         XCTAssertEqual(model.groups.map(\.id), ["A", "B"])
-        XCTAssertEqual(model.groups.first?.keptReason, .neededByLocalSource)
-        XCTAssertEqual(model.groups.first?.keptReasonMessage, model.notice?.message)
+        XCTAssertEqual(model.refusals["A"], .refused(.neededByLocalSource))
+        XCTAssertEqual(model.checkedCards().first { $0.id == "A" }?.reason, model.notice?.message)
         XCTAssertEqual(model.mergeResult?.message, "")
         XCTAssertTrue(log.calls.isEmpty, "nothing moved to Recently Deleted")
         model.dismissMergeResult()
         XCTAssertNil(model.notice)
-        XCTAssertEqual(model.groups.first?.keptReason, .neededByLocalSource, "the reason stays with its group")
+        XCTAssertEqual(model.refusals["A"], .refused(.neededByLocalSource), "the reason stays with its group")
 
+        XCTAssertFalse(model.canMerge(containing: a1))
+        XCTAssertEqual(
+            model.mergePlan(libraryRevision: 0, item: libraryItem()).title,
+            L10n.string("duplicates.merge_all_title \(2)"))
         await model.mergeAll()
-        XCTAssertEqual(model.notice, .keptDuplicates(count: 3, reason: .relatedFileWithoutTwin))
-        XCTAssertEqual(model.groups.last?.keptReason, .relatedFileWithoutTwin)
+        XCTAssertEqual(finder.merges.map(\.group), ["A", "B"])
+        XCTAssertEqual(model.refusals["B"], .refused(.relatedFileWithoutTwin))
     }
 
     /// Proton takes no file for a kept copy in an album. Merge All does not try such a group again, and the review
@@ -1547,16 +1560,25 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.outcomes["A"] = .merged(kept: a1, trashed: [a2], keptDuplicates: [a3: .pendingEditReplacement])
         let (model, log) = makeModel(finder)
         await model.load()
-        await model.merge(groupID: "A")
+        await model.mergeAll()
+        XCTAssertFalse(model.mergeAllReachedItsEnd)
+        XCTAssertEqual(model.mergeResult?.title, L10n.string("duplicates.merged_count \(1)"))
         XCTAssertEqual(log.calls, [[a2]])
+        await model.reranking?.value
         XCTAssertEqual(model.groups.first?.members, [a1, a3])
         XCTAssertEqual(model.groups.first?.scanGroup.members, [a1, a3])
         XCTAssertEqual(model.groups.first?.kept, a1)
-        XCTAssertEqual(model.groups.first?.keptReason, .pendingEditReplacement)
+        XCTAssertEqual(model.checkedCards().first?.reason, L10n.string("duplicates.kept_reason_pending_edit"))
         XCTAssertEqual(model.knownDuplicateCount, 1)
-
         finder.outcomes["A"] = nil
-        await model.reranking?.value
+        finder.replaceScans([.init(groups: [model.groups[0].scanGroup], coverage: .complete)])
+        finder.keepSuggestionItems = [a1, a3].compactMap(libraryItem())
+        finder.rankError = URLError(.timedOut)
+        await model.load()
+        XCTAssertFalse(model.canMerge(containing: a1))
+        finder.rankError = nil
+        finder.eligibleKeepRetries = ["A"]
+        await model.load()
         await model.merge(groupID: "A")
         XCTAssertEqual(finder.merges.last, .init(group: "A", kept: a1))
         XCTAssertEqual(log.calls, [[a2], [a3]])
@@ -1596,7 +1618,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let group = try XCTUnwrap(model.groups.first)
         XCTAssertEqual(group.kept, a3)
         XCTAssertEqual(group.members, [a2, a3])
-        XCTAssertEqual(group.keptReason, .neededByLocalSource)
+        XCTAssertEqual(model.refusals["A"], .refused(.neededByLocalSource))
         XCTAssertTrue(group.accessibilityLabel(of: a3).contains(L10n.string("duplicates.member_kept")))
         XCTAssertFalse(group.accessibilityLabel(of: a2).contains(L10n.string("duplicates.member_kept")))
     }
@@ -1612,7 +1634,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let group = try XCTUnwrap(model.groups.first)
         XCTAssertEqual(group.kept, a3)
         XCTAssertEqual(group.members, [a1, a3])
-        XCTAssertEqual(group.keptReason, .pendingEditReplacement)
+        XCTAssertEqual(model.refusals["A"], .refused(.pendingEditReplacement))
     }
 
     func testAnOversizedOrdinaryGroupShowsTheExistingRefusalNotice() async {
@@ -1638,7 +1660,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         await model.load()
         await model.mergeAll()
         XCTAssertEqual(model.groups.map(\.id), ["A"])
-        XCTAssertEqual(model.notice, .partialFailure(failed: 1, total: 2, canRetry: true))
+        model.checkSummary(1, of: 2, retry: true)
         XCTAssertEqual(log.calls, [[b2]], "the merged group still leaves the library")
     }
 
@@ -1872,6 +1894,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertTrue(model.mergePlan(libraryRevision: 0, item: libraryItem()).isEmpty)
         finder.facts = [:]
         model.didTrashElsewhere([a3])
+        XCTAssertNil(model.checkedCards().first?.marked)
         XCTAssertFalse(model.canMerge(containing: a1), "the old losses are out of date")
         await model.reranking?.value
         XCTAssertEqual(model.groups.first?.rotated, [])
@@ -2110,8 +2133,14 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         await assertEventually({ !model.reviewGroups(.possible).isEmpty }, "the newer check shows its groups")
         XCTAssertEqual(model.reviewGroups(.possible).map(\.members), [[x1, x2, x3]])
+        let place = ExactDuplicateFingerprint.possiblePhoto(latitude: 48, longitude: 16)
+        finder.moments = .init(
+            groups: [.init(members: [x1, b1, b2], differences: [.date])],
+            fingerprints: [x1: place, b1: place, b2: place])
+        await model.checkSimilar()
         // Two pictures matching the same reference need not match each other.
         model.didTrashElsewhere([x1])
+        XCTAssertEqual(model.reviewGroups(.moments).first?.members, [b1, b2])
         XCTAssertTrue(model.reviewGroups(.possible).isEmpty)
         await model.checkSimilar()
         XCTAssertTrue(model.reviewGroups(.possible).isEmpty)
@@ -2119,9 +2148,11 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
     func testThePossibleListHasFileTypesSizesAndViewerGroup() async throws {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)])
-        finder.possible = threeFiles
         let (model, _) = makeModel(finder)
         await model.load()
+        await model.checkSimilar()
+        XCTAssertEqual(model.content, .failed(L10n.string("duplicates.check_failed")))
+        finder.possible = threeFiles
         XCTAssertFalse(model.isListed(.possible), "no choice before the check")
 
         await model.checkSimilar()
@@ -2276,14 +2307,14 @@ final class ExactDuplicatesModelTests: XCTestCase {
                 ? ExactDuplicateMergeNotice.summary(merged: 1, total: 2)
                 : L10n.string("duplicates.merged_count \(3)")
             XCTAssertEqual(model.mergeResult?.title, title)
-            XCTAssertEqual(model.mergeAllReachedItsEnd, run != .stop)
+            XCTAssertEqual(model.mergeAllReachedItsEnd, run == .complete)
             if run == .changed {
                 let card = model.checkedCards(revision: 2, item: current).first
                 XCTAssertEqual(card?.suggestion?.keep, a2)
                 XCTAssertEqual(card?.reason, L10n.string("duplicates.group_changed"))
                 if let card { model.reviewed(card) }
                 XCTAssertNil(model.checkedCards(revision: 2, item: current).first?.reason)
-                XCTAssertEqual(model.notice, .partialFailure(failed: 1, total: 2, canRetry: false))
+                model.checkSummary(1, of: 2, retry: false)
             }
             XCTAssertFalse(model.isMerging)
         }
@@ -2350,9 +2381,21 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.storedDetails = [a1: [orientation], a2: []]
         await model.load(checkAllGroups: true)
 
-        let suggestions = model.keepSuggestions(in: .differing, item: libraryItem(live: [a2]))
-
-        XCTAssertTrue(suggestions.isEmpty)
+        XCTAssertNil(model.checkedCards().first?.marked)
+        let exact = FakeDuplicateFinder(scans: [.init(groups: [groupB], coverage: .complete)])
+        let (pair, _) = makeModel(exact)
+        for field in [nil, "Orientation"] as [String?] {
+            let bad = StoredDetail(section: "Camera", field: field, value: Data("[9]".utf8))
+            XCTAssertTrue(
+                ExactDuplicateNodeFacts(isShared: false, byteSize: nil, storedDetails: [bad]).hasUnreadableDetails)
+            exact.storedDetails = [b1: [bad], b2: [bad]]
+            await pair.load()
+            XCTAssertNil(pair.checkedCards().first?.marked)
+            XCTAssertFalse(pair.canMerge(containing: b1))
+        }
+        exact.storedDetails = nil
+        await pair.load()
+        XCTAssertTrue(pair.canMerge(containing: b1))
     }
 
     func testCachedDifferingCopiesCannotSuggestAKeeperWithoutStoredFields() async throws {
@@ -2627,9 +2670,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
             if case .merged(_, _, let kept) = refusal, kept[a1] == .waitingForWiFi {
                 XCTAssertEqual(
                     model.checkedCards().first?.reason, L10n.string("duplicates.kept_reason_waiting_for_wifi"))
-                XCTAssertEqual(
-                    model.keepSuggestions(in: .differing, item: libraryItem()), [suggestion], "a copy can work later")
-                continue
             }
             XCTAssertEqual(
                 model.keepSuggestions(in: .differing, item: libraryItem()), [], "the same button does not come back")
@@ -2653,9 +2693,11 @@ final class ExactDuplicatesModelTests: XCTestCase {
             model.didTrashElsewhere([a3])
             XCTAssertTrue(model.keepSuggestions(in: .differing, item: libraryItem()).isEmpty)
             await model.reranking?.value
-            XCTAssertEqual(
-                model.keepSuggestions(in: .differing, item: libraryItem()).map(\.members), [[a1, a2]],
-                "a changed group gets its suggestion again")
+            XCTAssertTrue(model.keepSuggestions(in: .differing, item: libraryItem()).isEmpty)
+            finder.replaceScans([.init(groups: [groupA.keeping([a1, a2])], coverage: .complete)])
+            finder.eligibleKeepRetries.insert("A")
+            await model.load()
+            XCTAssertEqual(model.keepSuggestions(in: .differing, item: libraryItem()).map(\.members), [[a1, a2]])
         }
     }
 
@@ -3009,7 +3051,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
     }
 
     func testAFailedKeepWithAnEmptyRescanReportsUnknownOnTheParentScreen() async throws {
-        for active: Set<PhotoUID>? in [nil, [a3], []] {
+        for active: Set<PhotoUID>? in [nil, [a3], [], [a2]] {
             let finder = FakeDuplicateFinder(
                 scans: [.init(groups: [groupA], coverage: .complete), .init(groups: [], coverage: .complete)])
             let model = makeSuggestionModel(finder)
@@ -3020,7 +3062,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
             let outcome = await model.confirm([suggestion], in: .differing, item: libraryItem())
 
-            let stayed = active.flatMap { $0.isEmpty ? nil : Array($0) }
+            let stayed: [PhotoUID]? = active == [a3] ? [a3] : nil  // A lone keeper cannot prove the result.
             XCTAssertEqual(outcome, ReviewKeepOutcome(stayed: stayed, failed: true))
             XCTAssertTrue(model.reviewGroups(.differing).isEmpty)
             let title =
@@ -3029,24 +3071,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
             XCTAssertEqual(model.keepResult?.title, title)
             let expected = stayed == nil ? L10n.string("duplicates.keep_suggested_failed_unknown") : ""
             XCTAssertEqual(model.keepResult?.message, expected)
-        }
-    }
-
-    func testALoneActiveKeeperCannotProveAFailedMergeResolved() async throws {
-        for resolved in [false, true] {
-            let finder = FakeDuplicateFinder(
-                scans: [.init(groups: [groupA], coverage: .complete), .init(groups: [], coverage: .complete)])
-            let model = makeSuggestionModel(finder)
-            await model.load(checkAllGroups: true)
-            let suggestion = try XCTUnwrap(model.keepSuggestions(in: .differing, item: libraryItem()).first)
-            finder.mergeErrors["A"] = URLError(.timedOut)
-            finder.activeAfterFailedMerge = [a2]
-            finder.confirmsResolvedMerges = resolved
-
-            let outcome = await model.confirm([suggestion], in: .differing, item: libraryItem())
-
-            XCTAssertEqual(outcome, ReviewKeepOutcome(stayed: nil, failed: true))
-            XCTAssertEqual(model.keepResult?.message, L10n.string("duplicates.keep_suggested_failed_unknown"))
         }
     }
 
@@ -3272,15 +3296,10 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
     var outcomes: [String: ExactDuplicateMergeOutcome] = [:]
     var mergeErrors: [String: Error] = [:]
     var activeAfterFailedMerge: Set<PhotoUID>?
-    var confirmsResolvedMerges = false
     var keepSuggestionItems: [PhotoItem]?
     var eligibleKeepRetries: Set<String> = []
     var requiredRetryKeeper: PhotoUID?
     var rawCategoryMembers: Set<PhotoUID> = []
-
-    func confirmsNoPendingMerges(overlapping members: Set<PhotoUID>) -> Bool {
-        lock.withLock { confirmsResolvedMerges }
-    }
 
     func currentKeepSuggestionItems() async -> [PhotoItem]? { lock.withLock { keepSuggestionItems } }
 
@@ -3460,27 +3479,11 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
         }
     }
 
-    func merge(
-        _ requests: [ExactDuplicateMergeRequest], in run: ExactDuplicateMergeRun
-    ) async -> [Result<ExactDuplicateMergeOutcome, any Error>] {
-        let results = await process(requests, run: run)
-        for (request, result) in zip(requests, results) {
-            if case .failure = result, lock.withLock({ failedBeforeWriting.contains(request.group.id) }) {
-                run.noteUnchangedFailures([request.group.id])
-            }
-        }
-        return results
-    }
-
-    func merge(_ requests: [ExactDuplicateMergeRequest]) async -> [Result<ExactDuplicateMergeOutcome, any Error>] {
-        await process(requests, run: nil)
-    }
-
     var stopsBetweenRequests = false
 
-    private func process(
-        _ requests: [ExactDuplicateMergeRequest], run: ExactDuplicateMergeRun?
-    ) async -> [Result<ExactDuplicateMergeOutcome, any Error>] {
+    func merge(
+        _ requests: [ExactDuplicateMergeRequest], in run: ExactDuplicateMergeRun
+    ) async -> [ExactDuplicateMergeAnswer] {
         lock.withLock {
             _batches.append(requests.map(\.group.id))
             for request in requests {
@@ -3489,18 +3492,21 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
         }
         if let beforeMerge { await beforeMerge() }
         await mergeGate.pass()
-        var results: [Result<ExactDuplicateMergeOutcome, any Error>] = []
+        var results: [ExactDuplicateMergeAnswer] = []
         for request in requests {
-            if stopsBetweenRequests, !results.isEmpty, run?.copiesStopped == true { break }
+            if stopsBetweenRequests, !results.isEmpty, run.copiesStopped == true { break }
             do {
-                results.append(.success(try await merge(request.group, keeping: request.kept)))
+                results.append((request.group.id, .success(try await merge(request.group, keeping: request.kept))))
             } catch {
-                results.append(.failure(error))
+                if lock.withLock({ failedBeforeWriting.contains(request.group.id) }) {
+                    run.noteUnchangedFailures([request.group.id])
+                }
+                results.append((request.group.id, .failure(error)))
                 // The finder tries no request after a lost connection.
                 if ConnectionLossWait.isConnectionFailure(error) { break }
             }
         }
-        return results
+        return results.reversed()
     }
 }
 
@@ -3577,6 +3583,14 @@ extension ExactDuplicatesModel {
 
     func mergeAll() async {
         await mergeAll(mergePlan(libraryRevision: 0, item: Self.fixtureItem), item: Self.fixtureItem)
+    }
+
+    func checkSummary(_ merged: Int, of total: Int, retry: Bool, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(counts.merged, merged, file: file, line: line)
+        XCTAssertEqual(counts.total, total, file: file, line: line)
+        XCTAssertEqual(
+            mergeResult?.title, ExactDuplicateMergeNotice.summary(merged: merged, total: total), file: file, line: line)
+        XCTAssertEqual(canRetryFailedMerges, retry, file: file, line: line)
     }
 
     var canRetryFailedMerges: Bool { canRetryFailedMerges(item: Self.fixtureItem) }

@@ -79,7 +79,9 @@ struct CheckedReviewList {
         }
         let left = scan.groups.flatMap { group -> [PossibleDuplicateGroup] in
             guard group.members.contains(where: trashed.contains) else { return [group] }
-            if needsPicture, let first = group.members.first, trashed.contains(first) { return [] }
+            if needsPicture, policy.rule != .sameMoment, let first = group.members.first, trashed.contains(first) {
+                return []
+            }
             return policy.groups(of: [group.members.filter { !trashed.contains($0) }], fingerprints: scan.fingerprints)
         }
         let members = Set(left.flatMap(\.members))

@@ -1978,6 +1978,8 @@ struct MainView: View {
     private func installDuplicates() async {
         duplicates = model.makeDuplicatesModel(for: facade, thumbnails: feed.feedCore) { trashed, token in
             await commitDuplicateTrash(trashed, account: token)
+        } refreshFavorites: { token in
+            await reloadFavorites(isCurrent: { model.isCurrentDuplicatesAccount(token) })
         }
         if duplicates == nil, selection == .duplicates { selection = .all }
     }
@@ -1997,7 +1999,7 @@ struct MainView: View {
             isCurrent: { model.isCurrentDuplicatesAccount(account) }
         )
         guard model.isCurrentDuplicatesAccount(account) else { return }
-        await reloadFavorites(trashed: trashed, isCurrent: { model.isCurrentDuplicatesAccount(account) })
+        favoriteState.removeTrashed(trashed)
     }
 
     private func trashPhotos(_ request: TrashRequest) {

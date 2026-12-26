@@ -354,7 +354,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             beforeSuccessors: {
                 base.setTags([9999], of: tagged)
                 base.setStoredDetails(
-                    [.init(section: "Camera", field: "Orientation", value: Data("3".utf8))], of: rotated)
+                    [.init(section: "Camera", field: "Orientation", value: Data("[3]".utf8))], of: rotated)
                 _ = base.seedLink(digest: bytes, main: attached)
             })
         server.share(kept)
@@ -761,7 +761,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         try await running.value
 
         XCTAssertEqual(
-            try results.first?.get(),
+            try results.first?.result.get(),
             .merged(kept: setup.kept, trashed: [], keptDuplicates: [setup.source: .copyFailed]))
         XCTAssertTrue(FileManager.default.fileExists(atPath: staged.path))
         XCTAssertEqual(setup.remote.trashes, [])
@@ -834,7 +834,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(setup.remote.trashes, [], "Stop must prevent this copy's source from reaching trash")
         XCTAssertEqual(state(of: setup.source), .active)
         XCTAssertEqual(server.uploadRequestCount, 0, "Stop must cancel the held copy before transport commit")
-        XCTAssertEqual(model.notice, .stopped(merged: 0, total: 1), "A stopped copy is not a merged group")
+        model.checkSummary(0, of: 1, retry: false)
         XCTAssertTrue(setup.remote.downloads.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
     }
 
@@ -1040,7 +1040,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let results = await real.merge(requestsFor([(group, setup.kept)]), in: run)
 
         XCTAssertEqual(
-            try results.first?.get(),
+            try results.first?.result.get(),
             .merged(kept: setup.kept, trashed: [], keptDuplicates: [setup.source: .copyFailed]))
         XCTAssertEqual(server.uploadRequestCount, 1)
         XCTAssertEqual(setup.remote.trashes, [])
@@ -1409,7 +1409,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         gate.open()
         await merge.value
 
-        XCTAssertEqual(model.notice, .stopped(merged: 0, total: 1), "A cancelled copy is not a merged group")
+        model.checkSummary(0, of: 1, retry: false)
         XCTAssertEqual(setup.remote.trashes, [])
         XCTAssertEqual(state(of: setup.source), .active)
     }
@@ -2487,7 +2487,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         indexServer()
         let group = try await onlyGroup()
         let remote = AfterTrashRemote(base: base) {
-            base.setStoredDetails([.init(section: "Camera", field: "Orientation", value: Data("6".utf8))], of: source)
+            base.setStoredDetails([.init(section: "Camera", field: "Orientation", value: Data("[6]".utf8))], of: source)
         }
 
         _ = try? await finder(remote: remote).merge(group, keeping: kept)
@@ -2934,7 +2934,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         indexServer()
         let remote = AfterTrashRemote(base: base) {
             base.setStoredDetails(
-                [.init(section: "Camera", field: "Orientation", value: Data("6".utf8))], of: sourceVideo)
+                [.init(section: "Camera", field: "Orientation", value: Data("[6]".utf8))], of: sourceVideo)
             base.personTrash(sourceVideo)
             base.refusedRestores = [sourceVideo.nodeID]
         }
@@ -5270,7 +5270,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         var results = await finder.merge([requests[0]], in: run)
         results += await finder.merge(Array(requests.dropFirst()), in: run)
 
-        XCTAssertEqual(results.map { (try? $0.get()) != nil }, [false, true, true])
+        XCTAssertEqual(results.map { (try? $0.result.get()) != nil }, [false, true, true])
         XCTAssertEqual(state(of: groups[0].members[1]), .active)
         XCTAssertEqual(
             store.record(for: sources[0])?.remoteLinkID, groups[0].members[1].nodeID, "no row moved")
@@ -5295,7 +5295,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
             let results = await finder.merge(preselected(group, kept), in: run)
 
-            XCTAssertThrowsError(try results[0].get())
+            XCTAssertThrowsError(try results[0].result.get())
             XCTAssertEqual(run.failedBeforeWriting(group.id), !recovery)
             XCTAssertEqual(state(of: duplicate), .active)
         }
@@ -6168,7 +6168,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(trashCalls.count, 1)
         XCTAssertEqual(state(of: duplicate), .active)
         XCTAssertEqual(state(of: kept), .active)
-        XCTAssertNotNil(model.notice)
+        XCTAssertGreaterThan(model.counts.failed, 0)
         XCTAssertEqual(violations, [])
     }
 
@@ -6808,7 +6808,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(visibility[result.source.nodeID]?.isActiveMain, true)
         XCTAssertEqual(visibility[result.source.nodeID]?.hasExplicitPhotoState, true)
         XCTAssertEqual(result.first.groups.map(\.id), [hash("compound-race")])
-        XCTAssertEqual(result.first.groups.first?.keptReason, .unreadable)
+        XCTAssertEqual(result.first.refusals[hash("compound-race")], .refused(.unreadable))
         XCTAssertEqual(state(of: result.source), .active)
         XCTAssertEqual(state(of: result.kept), .active)
         XCTAssertFalse(server.steps.contains { $0.action.hasPrefix("duplicate trash ") })
@@ -6833,7 +6833,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             let actual = try await server.linkVisibility(of: [result.source.nodeID])
             XCTAssertEqual(actual[result.source.nodeID]?.isActiveMain, true)
             XCTAssertEqual(result.first.groups.map(\.id), [hash("compound-race")])
-            XCTAssertEqual(result.first.groups.first?.keptReason, .unreadable)
+            XCTAssertEqual(result.first.refusals[hash("compound-race")], .refused(.unreadable))
             XCTAssertEqual(state(of: result.source), .active)
             XCTAssertEqual(state(of: result.kept), .active)
             XCTAssertFalse(server.steps.contains { $0.action.hasPrefix("duplicate trash ") })
@@ -6848,7 +6848,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             server = EditScenarioServer()
             let result = try await memberCompoundRace(mode)
             XCTAssertEqual(result.first.groups.map(\.id), [hash("compound-race")])
-            XCTAssertEqual(result.first.groups.first?.keptReason, .unreadable)
+            XCTAssertEqual(result.first.refusals[hash("compound-race")], .refused(.unreadable))
             XCTAssertEqual(state(of: result.source), .trashed)
             XCTAssertEqual(state(of: result.kept), mode == .keeperTrashed ? .trashed : .active)
             XCTAssertEqual(
@@ -6892,7 +6892,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
     func testSoleKeeperVisibilityReadFailureUsesTheExistingFailedResultWithoutClearingTheGroup() async throws {
         let result = try await memberCompoundRace(.freshReadError)
         XCTAssertEqual(result.first.groups.map(\.id), [hash("compound-race")])
-        XCTAssertEqual(result.first.notice, .partialFailure(failed: 1, total: 1, canRetry: true))
+        result.first.checkSummary(0, of: 1, retry: true)
         XCTAssertEqual(state(of: result.source), .active)
         XCTAssertEqual(state(of: result.kept), .active)
         XCTAssertEqual(result.checker.freshVisibilityReads, 1)
@@ -6903,7 +6903,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
     @MainActor
     func testSoleKeeperTransientReadFailureCanRecoverThroughTheOfferedRetry() async throws {
         let result = try await memberCompoundRace(.freshReadError)
-        XCTAssertEqual(result.first.notice, .partialFailure(failed: 1, total: 1, canRetry: true))
+        result.first.checkSummary(0, of: 1, retry: true)
         XCTAssertEqual(state(of: result.source), .active)
         XCTAssertEqual(state(of: result.kept), .active)
         let readsBeforeRetry = result.checker.freshVisibilityReads
@@ -6925,7 +6925,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
     func testANonnilWrongHashCompoundNeverUsesSoleKeeperReconciliation() async throws {
         let result = try await memberCompoundRace(.wrongHash)
         XCTAssertEqual(result.first.groups.map(\.id), [hash("compound-race")])
-        XCTAssertEqual(result.first.groups.first?.keptReason, .unreadable)
+        XCTAssertEqual(result.first.refusals[hash("compound-race")], .refused(.unreadable))
         XCTAssertEqual(result.checker.freshVisibilityReads, 0)
         XCTAssertEqual(state(of: result.source), .active)
         XCTAssertEqual(state(of: result.kept), .active)
@@ -7118,12 +7118,12 @@ final class ExactDuplicateFinderTests: XCTestCase {
         server.fileIntoOwnAlbum(second.0)
         let finder = finder
         let merged = await finder.merge(requestsFor([(groups[0], first.0)]), in: run)
-        XCTAssertEqual(try merged[0].get(), .merged(kept: first.0, trashed: [first.1], keptDuplicates: [:]))
+        XCTAssertEqual(try merged[0].result.get(), .merged(kept: first.0, trashed: [first.1], keptDuplicates: [:]))
         try await server.markFavorite([second.1])
 
         let next = await finder.merge(requestsFor([(groups[1], second.0)]), in: run)
 
-        XCTAssertEqual(try next[0].get(), .merged(kept: second.0, trashed: [second.1], keptDuplicates: [:]))
+        XCTAssertEqual(try next[0].result.get(), .merged(kept: second.0, trashed: [second.1], keptDuplicates: [:]))
         XCTAssertEqual(server.links.first { $0.linkID == second.0.nodeID }?.favorite, true, "the favorite moved over")
         XCTAssertEqual(violations, [])
     }
@@ -7140,7 +7140,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
         let next = await finder.merge(requestsFor([(groups[1], second.0)]), in: run)
 
-        XCTAssertEqual(try next[0].get(), .merged(kept: second.0, trashed: [second.1], keptDuplicates: [:]))
+        XCTAssertEqual(try next[0].result.get(), .merged(kept: second.0, trashed: [second.1], keptDuplicates: [:]))
         XCTAssertEqual(server.links.first { $0.linkID == second.0.nodeID }?.favorite, true, "the favorite moved over")
         XCTAssertEqual(violations, [])
     }
@@ -7150,13 +7150,14 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let finder = finder
         let readsBefore = server.readCounts.favorites
         let merged = await finder.merge(preselected(groups[0], first.0), in: run)
-        XCTAssertEqual(try merged[0].get(), .merged(kept: first.0, trashed: [first.1], keptDuplicates: [:]))
+        XCTAssertEqual(try merged[0].result.get(), .merged(kept: first.0, trashed: [first.1], keptDuplicates: [:]))
         // Another device marks the second copy of the next group as favorite, so every device ranks it first now.
         try await server.markFavorite([second.1])
 
         let skipped = await finder.merge(preselected(groups[1], second.0), in: run)
 
-        XCTAssertEqual(try skipped[0].get(), .skipped(.preselectionChanged), "no copy that another device keeps leaves")
+        XCTAssertEqual(
+            try skipped[0].result.get(), .skipped(.preselectionChanged), "no copy that another device keeps leaves")
         XCTAssertEqual(activeMains(hash("b")).sorted { $0.nodeID < $1.nodeID }, [second.0, second.1])
         XCTAssertEqual(server.readCounts.favorites - readsBefore, 1, "the run reads its favorites once")
         XCTAssertEqual(violations, [])
@@ -7172,7 +7173,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
         let merged = await finder.merge(preselected(groups[1], second.0), in: run)
 
-        XCTAssertEqual(try merged[0].get(), .merged(kept: second.0, trashed: [second.1], keptDuplicates: [:]))
+        XCTAssertEqual(try merged[0].result.get(), .merged(kept: second.0, trashed: [second.1], keptDuplicates: [:]))
         XCTAssertEqual(violations, [])
     }
 
@@ -7327,6 +7328,18 @@ final class ExactDuplicateFinderTests: XCTestCase {
         await model.mergeAll()
 
         XCTAssertEqual(activeMains(hash("b")), [otherSecond])
+
+        let three = (0..<3).map { _ in server.seedLink(digest: digest("single")) }
+        let upright = StoredDetail(section: "Camera", field: "Orientation", value: Data("[1]".utf8))
+        for copy in three { server.setStoredDetails([upright], of: copy) }
+        indexServer()
+        await model.load()
+        let shown = try XCTUnwrap(model.group(containing: three[0]))
+        XCTAssertTrue(model.canMerge(containing: three[0]))
+        XCTAssertEqual(shown.kept, three[0])
+        server.setStoredDetails([orientation], of: three[2])
+        await model.merge(groupID: shown.id)
+        XCTAssertEqual(three.map(state(of:)), [.active, .active, .active])
         XCTAssertEqual(violations, [])
     }
 

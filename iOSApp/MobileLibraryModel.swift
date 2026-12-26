@@ -854,7 +854,7 @@ final class MobileLibraryModel {
             with: finder,
             didTrash: { [weak self] trashed, token in
                 await self?.removeMergedDuplicates(Set(trashed), account: token)
-            }, picture: picture)
+            }, refreshFavorites: { [weak self] _ in await self?.reloadFavorites(trashed: []) }, picture: picture)
         mergeTask = nil
         duplicates?.mergeAllStarted = { [weak self] in self?.submitMerge() }
     }
@@ -873,7 +873,7 @@ final class MobileLibraryModel {
         guard duplicatesLifetime.isCurrent(account) else { return }
         try? await removeFromVisibleLibrary(uids) {}
         guard duplicatesLifetime.isCurrent(account) else { return }
-        await reloadFavorites(trashed: uids)
+        favoriteState.removeTrashed(uids)
     }
 
     private func reloadFavorites(trashed: Set<PhotoUID>) async {

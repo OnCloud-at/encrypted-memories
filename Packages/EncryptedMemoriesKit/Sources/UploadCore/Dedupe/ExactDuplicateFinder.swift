@@ -93,11 +93,26 @@ public struct ExactDuplicateNodeFacts: Sendable, Equatable {
         self.byteSize = byteSize
         self.albums = albums
         self.fingerprint = fingerprint
-        self.hasUnreadableDetails = hasUnreadableDetails
+        self.hasUnreadableDetails = hasUnreadableDetails || !storedDetails.readableCamera
         self.storedDetails = storedDetails.filter { $0.isDetail(capturedAt: fingerprint.captureTime) }
         self.isFavorite = isFavorite
         self.categoryTags = categoryTags
         self.relatedFileCount = relatedFileCount
+    }
+}
+
+extension Set where Element == StoredDetail {
+    /// An opaque Camera object may contain duplicate keys. The reader wraps each canonical JSON field in an array.
+    var readableCamera: Bool {
+        var seen = Set<Data>()
+        for detail in self where detail.section == Data("Camera".utf8) {
+            guard let field = detail.field, seen.insert(field).inserted else { return false }
+            if detail.names("Camera", "Orientation") {
+                let value = try? JSONDecoder().decode([Int].self, from: detail.value)
+                guard value?.count == 1, let turn = value?.first, (1...8).contains(turn) else { return false }
+            }
+        }
+        return true
     }
 }
 
@@ -298,6 +313,8 @@ public enum ExactDuplicateSkipReason: String, Sendable, Equatable {
     case groupChanged
 }
 
+public typealias ExactDuplicateMergeAnswer = (id: String, result: Result<ExactDuplicateMergeOutcome, any Error>)
+
 /// One group to merge and the photo to keep.
 public struct ExactDuplicateMergeRequest: Sendable {
     public let group: ExactDuplicateGroup
@@ -305,8 +322,8 @@ public struct ExactDuplicateMergeRequest: Sendable {
     /// Which metadata of a duplicate let the merge move it to the trash. Under `.keptCarriesEvery` the group merges
     /// only as a whole: when one copy cannot move, no copy moves.
     public let details: ExactDuplicateDetailRule
-    /// The screen freezes the full group for Merge All. An individual confirmation can allow different orientations.
-    var bulkDetails: [PhotoUID: (ExactDuplicateFingerprint, Set<StoredDetail>)]?
+    /// Each action freezes the complete group. Only individual confirmation allows a shown difference.
+    var shownDetails: [PhotoUID: (ExactDuplicateFingerprint, Set<StoredDetail>)]?
 
     /// A merge of copies with equal metadata.
     public init(group: ExactDuplicateGroup, kept: PhotoUID) {
@@ -1136,7 +1153,7 @@ public struct ExactDuplicateFinder: Sendable {
     public func merge(
         _ requests: [ExactDuplicateMergeRequest]
     ) async -> [Result<ExactDuplicateMergeOutcome, any Error>] {
-        await merge(requests, in: ExactDuplicateMergeRun(members: requests.flatMap(\.group.members)))
+        await merge(requests, in: ExactDuplicateMergeRun(members: requests.flatMap(\.group.members))).map(\.result)
     }
 
     /// Merges each group like `merge(_:keeping:)`, one after the other. The favorites
@@ -1157,11 +1174,11 @@ public struct ExactDuplicateFinder: Sendable {
     /// one that ran. In the background, each group waits while the device is hot or short of memory.
     public func merge(
         _ requests: [ExactDuplicateMergeRequest], in run: ExactDuplicateMergeRun
-    ) async -> [Result<ExactDuplicateMergeOutcome, any Error>] {
+    ) async -> [ExactDuplicateMergeAnswer] {
         do {
             return try await mergeTurns.runOrThrow {
                 // One group after the other, so each one is finished, and counted, before the next one starts.
-                var results: [Result<ExactDuplicateMergeOutcome, any Error>] = []
+                var results: [ExactDuplicateMergeAnswer] = []
                 for request in requests {
                     if !Self.permitsMerge(runtimeState.snapshot()) {
                         await run.waitForDevice {
@@ -1169,15 +1186,16 @@ public struct ExactDuplicateFinder: Sendable {
                         }
                     }
                     guard !run.copiesStopped else { break }
-                    results += await mergeInTurn([request], in: run)
+                    let answer = await mergeInTurn([request], in: run)
+                    results.append((request.group.id, answer[0]))
                     run.finishGroup()
                     // Every later group would fail the same way, so it is not tried.
-                    if results.endsWithLostConnection { break }
+                    if case .failure(let error) = answer[0], ConnectionLossWait.isConnectionFailure(error) { break }
                 }
                 return results
             }
         } catch {
-            return requests.map { _ in .failure(error) }
+            return requests.map { ($0.group.id, .failure(error)) }
         }
     }
 
@@ -1339,7 +1357,7 @@ public struct ExactDuplicateFinder: Sendable {
         let epoch: String
         let volumeID: String
         /// The active copies of the group, without those that stay on their own.
-        var submitted: [PhotoUID]
+        let submitted: [PhotoUID]
         var candidates: [(member: PhotoUID, links: Set<String>, moves: [UploadRemoteLinkMove])] = []
         var relatedCopies: [RelatedCopy] = []
         var keptDuplicates: [PhotoUID: ExactDuplicateKeepReason] = [:]
@@ -1469,10 +1487,9 @@ public struct ExactDuplicateFinder: Sendable {
         guard let keptFacts = facts[kept], !keptFacts.hasUnreadableDetails else {
             return .skipped(.keptUnreadable)
         }
-        if let shown = request.bulkDetails {
+        if let shown = request.shownDetails {
             for member in active {
                 guard let node = facts[member], !node.hasUnreadableDetails, let expected = shown[member],
-                    node.orientations == keptFacts.orientations, node.orientations.count <= 1,
                     node.fingerprint == expected.0, node.storedDetails == expected.1
                 else { return .skipped(.groupChanged) }
             }
@@ -3451,10 +3468,12 @@ public final class ExactDuplicateMergeRun: @unchecked Sendable {
     }
 }
 
-extension [Result<ExactDuplicateMergeOutcome, any Error>] {
+extension [ExactDuplicateMergeAnswer] {
     /// The connection was lost for longer than a request waits for it.
     var endsWithLostConnection: Bool {
-        guard case .failure(let error)? = last else { return false }
-        return ConnectionLossWait.isConnectionFailure(error)
+        contains { answer in
+            guard case .failure(let error) = answer.result else { return false }
+            return ConnectionLossWait.isConnectionFailure(error)
+        }
     }
 }

@@ -56,7 +56,7 @@ public struct ExactDuplicatesView: View {
                 route.update(in: model)
             }
             .onChange(of: NetworkMonitor.shared.isOnline) {
-                guard NetworkMonitor.shared.isOnline else { return }
+                guard NetworkMonitor.shared.isOnline, model.canRetryRead else { return }
                 if case .failed = model.content {
                     Task { await model.load() }
                 } else if model.checkFailedNote != nil {
@@ -113,7 +113,7 @@ public struct ExactDuplicatesView: View {
                 ContentUnavailableView {
                     Label(message, systemImage: "exclamationmark.icloud")
                 } actions: {
-                    RetryButton(.prominent) { Task { await model.load() } }
+                    if model.canRetryRead { RetryButton(.prominent) { Task { await model.load() } } }
                 }
                 .frame(maxWidth: Self.readableWidth)
             } else {
@@ -242,7 +242,6 @@ private struct ExactDuplicatesProgressRow: View {
     var alignment: HorizontalAlignment = .leading
     var identifier: String?
     var stop: (() -> Void)?
-    var canStop = true
 
     var body: some View {
         let row = ActivityProgressRow(
@@ -257,7 +256,6 @@ private struct ExactDuplicatesProgressRow: View {
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
-                    .disabled(!canStop)
                     .accessibilityIdentifier("duplicates.stopMerge")
             }
         } else {
@@ -276,7 +274,7 @@ private struct ExactDuplicatesMergeBar: View {
             bar {
                 ExactDuplicatesProgressRow(
                     line: line, identifier: "duplicates.mergeProgress",
-                    stop: { [model] in model.stopMergeAll() }, canStop: model.canStopMergeAll)
+                    stop: model.canStopMergeAll ? { [model] in model.stopMergeAll() } : nil)
             }
         } else if let result = model.mergeResult {
             bar { self.result(result) }
@@ -345,10 +343,8 @@ private struct DuplicateCards: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                if model.possibleCheckFailed {
-                    Text(L10n.string("duplicates.check_failed")).foregroundStyle(.secondary)
-                }
                 if similar {
+                    DuplicateReadFailure(model: model)
                     section(.possible)
                     section(.moments)
                 } else {
@@ -482,7 +478,7 @@ private struct DuplicateCard: View, Equatable {
     @ViewBuilder private var actions: some View {
         if card.canMerge {
             Button {
-                Task { await model.merge(groupID: card.id) }
+                Task { await model.merge(groupID: card.id, item: item) }
             } label: {
                 actionTitle(model.mergeTitle)
             }
@@ -581,7 +577,7 @@ private struct DuplicateCard: View, Equatable {
         if let list = card.list, let group = card.review {
             label = model.accessibilityLabel(of: uid, in: group, of: list, suggested: marked)
         } else {
-            label = card.exact?.accessibilityLabel(of: uid) ?? ""
+            label = card.exact?.accessibilityLabel(of: uid, marked: marked) ?? ""
         }
         return rotated ? "\(label), \(L10n.string("duplicates.orientation"))" : label
     }
@@ -633,12 +629,19 @@ private struct ExactDuplicatesStatusRows: View {
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("duplicates.unchecked")
         }
+        DuplicateReadFailure(model: model)
+    }
+}
+
+private struct DuplicateReadFailure: View {
+    let model: ExactDuplicatesModel
+    var body: some View {
         if let note = model.checkFailedNote {
             if NetworkMonitor.shared.isOnline {
                 Label(note, systemImage: "exclamationmark.icloud")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                RetryButton(.compact) { Task { await model.load() } }
+                if model.canRetryRead { RetryButton(.compact) { Task { await model.load() } } }
             } else {
                 Text(L10n.string("offline.content_title")).foregroundStyle(.secondary)
             }
