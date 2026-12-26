@@ -326,8 +326,7 @@ private struct MobileRootView: View {
             of: presentation.routeSession(isSigningOut: isSigningOut || libraryModel.signOutCleanupFailed),
             initial: true
         ) { _, session in
-            if session == .usable { IntroductionLaunch.history?.signedIn(at: .now) }
-            AppRoutes.inbox.update(session: session)
+            IntroductionLaunch.update(session: session)
         }
     }
 }

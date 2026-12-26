@@ -484,7 +484,7 @@ struct MainView: View {
                     && !showsOnThisDayArea && !uploadCoordinator.isDestinationSheetPresented,
                 uploads: uploadCoordinator.stats,
                 backup: { model.photoBackupController?.isEnabled == true ? nil : emptyLibraryBackupAction },
-                smartSearch: model.smartSearch?.snapshot.introductionEnabledState,
+                smartSearch: { model.smartSearch?.snapshot.introductionEnabledState },
                 openSearch: {
                     model.selectedSettingsTab = .smartSearch
                     openSettings()

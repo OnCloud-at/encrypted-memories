@@ -111,14 +111,13 @@ struct DrawnScreen: View {
     enum Kind { case library, backup, search, collections, smart, off, duplicates }
     let kind: Kind
     private let accent = ProtonColor.primary
-
     var window = false
 
     var body: some View {
         HStack(spacing: 0) {
             if window, kind != .off {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(0..<14, id: \.self) { i in
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(0..<13, id: \.self) { i in
                         row.background(
                             i == (kind == .smart ? 7 : kind == .duplicates ? 12 : -1)
                                 ? accent.opacity(0.3) : .clear, in: .capsule)
@@ -136,7 +135,7 @@ struct DrawnScreen: View {
     }
 
     private var screen: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: window ? 4 : 10) {
             if kind == .search {
                 Image(systemName: "magnifyingglass").frame(maxWidth: .infinity, alignment: .leading)
                     .padding(5).background(.quaternary, in: .capsule)
