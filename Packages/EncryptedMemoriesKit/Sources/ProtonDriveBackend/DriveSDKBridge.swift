@@ -900,6 +900,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 timelineStore.map { $0.unmaterializedMediaTypeEvidenceNodeIDs(volumeID: root.volumeID) } ?? []
             let evidenceMayBeUnlisted = unmaterializedEvidenceNodeIDs.map { !$0.isEmpty } ?? true
             var enrichmentComplete = true
+            var uncertain = Set<String>()
             // The facts at the start of this load that make the event delta list the whole library.
             let deltaConditions = TimelineEventDelta.Conditions(
                 hasPendingLocalUploads: !pendingUploadedNodeIDs.isEmpty,
@@ -1065,18 +1066,15 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     (timelineStore?.items(
                         for: unlistedInWindow.map { PhotoUID(volumeID: root.volumeID, nodeID: $0) }) ?? [])
                     .map(\.uid.nodeID)
-                if !known.isEmpty, try await !filesTheListingMustShow(Set(known)).isEmpty {
+                let required = try await filesTheListingMustShow(Set(known), uncertain: &uncertain)
+                guard required.isSubset(of: uncertain) else {
                     throw TimelineContinuityRecoveryPendingError()
                 }
                 if let expectedRemoteNodeIDs = remoteChanges?.active {
                     let missing = expectedRemoteNodeIDs.subtracting(representedNodeIDs).subtracting(unlistedInWindow)
-                    if !missing.isEmpty {
-                        let awaited = try await filesTheListingMustShow(missing)
-                        guard awaited.isEmpty else {
-                            throw TimelineInventoryVisibilityError.remoteChangesNotVisible(awaited.count)
-                        }
-                        DebugLog.log(
-                            "timeline: \(missing.count) changed files belong to photos that left the library")
+                    let awaited = try await filesTheListingMustShow(missing, uncertain: &uncertain)
+                    guard awaited.isSubset(of: uncertain) else {
+                        throw TimelineInventoryVisibilityError.remoteChangesNotVisible(awaited.count)
                     }
                 }
                 pendingUploadedNodeIDs.subtract(representedNodeIDs)
@@ -1084,8 +1082,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 // An upload whose photo left the library before a listing showed it, such as an edit that a later
                 // edit replaced, never shows; only uploads that can still show hold the load back.
                 let unlistedUploads = pendingUploadedNodeIDs.union(unresolvedEvidenceNodeIDs)
-                pendingUploadedNodeIDs =
-                    unlistedUploads.isEmpty ? [] : try await filesTheListingMustShow(unlistedUploads)
+                pendingUploadedNodeIDs = try await filesTheListingMustShow(unlistedUploads, uncertain: &uncertain)
                 burstMemberIDs = Self.burstMemberLookup(from: entries)
                 burstEntries = entries
                 let motions = try await livePhotoMotions(
@@ -1199,7 +1196,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 }
             }
             try checkTimelineLoad(generation: generation)
-            guard pendingUploadedNodeIDs.isEmpty else {
+            guard pendingUploadedNodeIDs.isSubset(of: uncertain) else {
                 throw TimelineInventoryVisibilityError.pendingUploadsNotVisible(pendingUploadedNodeIDs.count)
             }
             var restoreStateUnresolved = false
@@ -1256,7 +1253,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 continuityRecovery.reset()
             }
             try checkTimelineLoad(generation: generation)
-            guard pendingUploadedNodeIDs.isEmpty else {
+            guard pendingUploadedNodeIDs.isSubset(of: uncertain) else {
                 throw TimelineInventoryVisibilityError.pendingUploadsNotVisible(pendingUploadedNodeIDs.count)
             }
             let revisionsAtCommit = try localRevisions()
@@ -1292,13 +1289,16 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             }
             // A forced listing may finish while media types or order change. Show it as provisional.
             let continuityUnproven = continuityRecoveryRequired && !continuityRecoveryQualified
-            let inventoryUnproven = continuityUnproven || restoreStateUnresolved || projectionChanged
+            let inventoryUnproven =
+                continuityUnproven || restoreStateUnresolved || projectionChanged || !uncertain.isEmpty
             let commit = TimelineLoadCommitPolicy.decide(
                 startEventToken: startEventToken,
                 enrichmentComplete: enrichmentComplete,
                 continuityProofPending: inventoryUnproven
             )
-            if continuityRecoveryQualified, commit.persistedValidationToken == nil, !projectionChanged {
+            if continuityRecoveryQualified, commit.persistedValidationToken == nil, !projectionChanged,
+                uncertain.isEmpty
+            {
                 throw TimelineContinuityRecoveryPendingError()
             }
             var loadPersisted = false
@@ -2416,12 +2416,21 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     }
 
     /// The files among `missing` that the photos listing must still show; see `TimelineRemoteVisibilityRequirement`.
-    private func filesTheListingMustShow(_ missing: Set<String>) async throws -> Set<String> {
-        guard let photosShareID else { return missing }
+    private func filesTheListingMustShow(
+        _ missing: Set<String>, uncertain: inout Set<String>
+    ) async throws -> Set<String> {
+        guard !missing.isEmpty, let photosShareID else { return missing }
         let links = try await driveSession.fetchLinkVisibility(shareID: photosShareID, linkIDs: missing.sorted())
         let mainIDs = TimelineRemoteVisibilityRequirement.mainPhotoLinkIDs(of: links)
         let mainPhotos = try await driveSession.fetchLinkVisibility(shareID: photosShareID, linkIDs: mainIDs.sorted())
-        return TimelineRemoteVisibilityRequirement.awaited(missing, links: links, mainPhotos: mainPhotos)
+        let awaited = TimelineRemoteVisibilityRequirement.awaited(missing, links: links, mainPhotos: mainPhotos)
+        // Uncertain files keep their evidence, but do not prevent showing the other photos provisionally.
+        for id in awaited {
+            let link = links[id]
+            let parent = link?.mainPhotoLinkID.flatMap { mainPhotos[$0] }
+            if link?.hasExplicitState == false || parent?.hasExplicitState == false { uncertain.insert(id) }
+        }
+        return awaited
     }
 
     @discardableResult

@@ -549,6 +549,19 @@ import Testing
                 }
             }
 
+            @Test func anUncertainChangeShowsOtherPhotosWithoutMovingTheCursor() async throws {
+                try await Self.run(librarySize: 0, metadataLinks: #"{"LinkID":"p5","State":99}"#) { bridge, store, _ in
+                    let before = store.validationToken()
+                    let shown = try await Fixture.loadWithNewPhotos(
+                        bridge, count: 2, listing: ["p0", "p1", "p2", "p3", "p4", "p6"])
+                    #expect(shown.contains { $0.uid.nodeID == "p6" })
+                    #expect(store.validationToken() == before)
+                    let complete = try await Fixture.loadWithNewPhotos(bridge, count: 2)
+                    #expect(complete.contains { $0.uid.nodeID == "p5" })
+                    #expect(store.validationToken()?.hasSuffix("event-2") == true)
+                }
+            }
+
             @Test func aSmallLibraryLists() async throws {
                 // A listing of up to three pages costs no more requests than the update.
                 try await Self.run(librarySize: 0) { bridge, _, governor in
