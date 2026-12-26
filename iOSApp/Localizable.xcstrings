@@ -70,23 +70,6 @@
         }
       }
     },
-    "settings.photos_backup_open_settings": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Einstellungen öffnen"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Settings"
-          }
-        }
-      }
-    },
     "settings.photos_backup_manage_selection": {
       "extractionState": "manual",
       "localizations": {
@@ -315,108 +298,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Signed in."
-          }
-        }
-      }
-    },
-    "collections.empty_albums": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Deine erstellten oder synchronisierten Alben erscheinen hier."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Albums you create or sync appear here."
-          }
-        }
-      }
-    },
-    "collections.loading_albums": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Alben werden geladen …"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Loading albums…"
-          }
-        }
-      }
-    },
-    "collections.section_albums": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Alben"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Albums"
-          }
-        }
-      }
-    },
-    "collections.section_library": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mediathek"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Library"
-          }
-        }
-      }
-    },
-    "collections.section_utilities": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Werkzeuge"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Utilities"
-          }
-        }
-      }
-    },
-    "collections.trash": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Zuletzt gelöscht"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Recently Deleted"
           }
         }
       }
@@ -1133,23 +1014,6 @@
         }
       }
     },
-    "tab.albums": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Alben"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Albums"
-          }
-        }
-      }
-    },
     "tab.collections": {
       "extractionState": "manual",
       "localizations": {
@@ -1163,23 +1027,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Collections"
-          }
-        }
-      }
-    },
-    "tab.map": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karte"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Map"
           }
         }
       }

@@ -58,6 +58,46 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertGreaterThan(selected.frame.midY, oldY + 20, "The dense row must actually scroll")
     }
 
+    func testUpdateShowsTheNewFeaturesOnce() {
+        app = UITestApplication.make()
+        app.launchArguments += [
+            "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesIntroductionUpdate",
+            "-EncryptedMemoriesIntroductionReset", "-EncryptedMemoriesContinuedBackupPromptFixture",
+            "-AppleLanguages", "(de)", "-AppleLocale", "de_AT",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+        ]
+        app.launch()
+        let question = app.alerts["Backup im Hintergrund fortsetzen?"]
+        let close = app.buttons["introduction.done"]
+        XCTAssertTrue(close.waitForHostedExistence(), "The update appears while the backup is running")
+        XCTAssertFalse(question.exists)
+        let title = app.staticTexts["introduction.title.0"]
+        XCTAssertTrue(title.waitForHostedExistence())
+        title.swipeLeft()
+        let picture = app.scrollViews["introduction.picture.1"]
+        XCTAssertTrue(picture.waitForHostedExistence())
+        let copy = picture.staticTexts["Identische Fotos auf einmal zusammenführen, ähnliche selbst vergleichen."]
+        XCTAssertTrue(copy.waitForHostedExistence())
+        if !picture.frame.contains(copy.frame) { picture.swipeUp() }
+        XCTAssertGreaterThan(copy.frame.height, 100, "The journey uses the largest text size")
+        XCTAssertTrue(picture.frame.insetBy(dx: -1, dy: -1).contains(copy.frame), "The sentence fits after scrolling")
+        XCTAssertTrue(close.isHittable)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Duplicates at the largest text size"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        close.tap()
+        XCTAssertTrue(close.waitForHostedDisappearance())
+        XCTAssertTrue(question.waitForHostedExistence(), "The backup question follows the update")
+        question.buttons["Nicht jetzt"].tap()
+        XCTAssertTrue(question.waitForHostedDisappearance())
+        app.terminate()
+
+        launch("-EncryptedMemoriesIntroductionUpdate")
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        XCTAssertFalse(app.buttons["introduction.done"].waitForExistence(timeout: 5))
+    }
+
     func testLibraryShowsThePhotosOfTheAccount() {
         launch()
         XCTAssertTrue(firstPhoto.waitForHostedExistence(), "the library grid shows no photo")

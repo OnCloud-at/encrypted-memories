@@ -18,6 +18,8 @@ struct SmartSearchSettingsPresentationPolicyTests {
         #expect(blocksSwitchOn(hasVerifiedCatalog: false, mlFeature: .available))
         #expect(blocksSwitchOn(hasVerifiedCatalog: true, mlFeature: paused))
         #expect(!blocksSwitchOn(hasVerifiedCatalog: true, mlFeature: .available))
+        #expect(blocksSwitchOn(isSupported: false, hasVerifiedCatalog: true, mlFeature: .available))
+        #expect(blocksSwitchOn(phase: .deleting, hasVerifiedCatalog: true, mlFeature: .available))
         // Smart Search that is on or starting can always be turned off.
         #expect(!blocksSwitchOn(isEnabled: true, hasVerifiedCatalog: true, mlFeature: paused))
         #expect(!blocksSwitchOn(isStarting: true, hasVerifiedCatalog: false, mlFeature: paused))
@@ -26,9 +28,12 @@ struct SmartSearchSettingsPresentationPolicyTests {
     }
 
     private func blocksSwitchOn(
-        isEnabled: Bool = false, isStarting: Bool = false, hasVerifiedCatalog: Bool, mlFeature: MLFeatureAvailability
+        isSupported: Bool = true, isEnabled: Bool = false, isStarting: Bool = false,
+        phase: MLSmartSearchPhase = .disabled, hasVerifiedCatalog: Bool, mlFeature: MLFeatureAvailability
     ) -> Bool {
-        SmartSearchSettingsPolicy.blocksSwitchOn(
-            isEnabled: isEnabled, isStarting: isStarting, hasVerifiedCatalog: hasVerifiedCatalog, mlFeature: mlFeature)
+        MLSmartSearchSnapshot(
+            isSupported: isSupported, isEnabled: isEnabled, selectedModelID: nil, phase: phase, installedModelBytes: 0,
+            hasVerifiedCatalog: hasVerifiedCatalog, mlFeature: mlFeature, availableModels: [], isSearchAvailable: false
+        ).settingsSwitchDisabled(isStarting: isStarting)
     }
 }

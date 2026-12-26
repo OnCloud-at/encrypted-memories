@@ -778,65 +778,6 @@ public actor ThumbnailFeedCore {
         }
     }
 
-    /// Cache-only decode for low-priority consumers such as local ML indexing.
-    ///
-    /// Disk I/O, decryption and image decode run away from the serial feed actor, so indexing
-    /// cannot delay visible-grid scheduling. One-shot ML decodes do not enter the grid's decoded
-    /// LRU or emit redraw callbacks. A miss never starts a network request; the caller can retry
-    /// after the normal thumbnail crawl has populated the encrypted disk tier.
-    public nonisolated func backgroundCachedDecoded(for uid: PhotoUID) async -> DecodedThumbnail? {
-        guard case .decoded(let image) = await backgroundThumbnailDecodeResult(for: uid) else { return nil }
-        return image
-    }
-
-    /// Source-aware direct decode for an explicitly visible analysis-only surface, such as an additional
-    /// collection cover. It never publishes into the main grid's decoded LRU.
-    public func analysisDecoded(for uid: PhotoUID) async -> DecodedThumbnail? {
-        guard ownerLeaseIsCurrent(), readAllowed(uid) else { return nil }
-        if case .decoded(let cached) = await backgroundThumbnailDecodeResult(for: uid) {
-            return cached
-        }
-        // A cancelled caller gets `.missing` from the background read whatever the disk holds; it must not start a load,
-        // and its caller does not use an image.
-        guard !Task.isCancelled else { return nil }
-        guard !unfetchable.contains(uid) else { return nil }
-
-        let cache = self.cache
-        let generation = cache.captureWriterGeneration()
-        let buffer = ByteBox()
-        let result: ThumbnailBatchLoadResult
-        if let priorityLoader = loader as? any PriorityThumbnailBatchLoader {
-            result = await priorityLoader.loadThumbnails(for: [uid], priority: .visibleNow) { loadedUID, data in
-                if loadedUID == uid { buffer.set(data) }
-            }
-        } else {
-            result = await loader.loadThumbnails(for: [uid]) { loadedUID, data in
-                if loadedUID == uid { buffer.set(data) }
-            }
-        }
-        guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation),
-            readAllowed(uid)
-        else { return nil }
-        guard let data = buffer.value else {
-            if result.itemErrors[uid] != nil {
-                scheduleRefusalLapseWake(unfetchable.insert(uid))
-            } else if result.withheldUIDs.contains(uid) {
-                recordError("thumbnail withheld for \(uid.cacheKey) after an authorization change")
-            }
-            return nil
-        }
-        let maxPixels = configuration.targetPixels
-        let decoded: DecodedThumbnail? = await decodeExecutor.perform(priority: .visibleNow) {
-            let stored = cache.storeToDisk(data, for: uid, ifCurrent: generation)
-            guard stored == .stored || stored == .storagePaused else { return nil }
-            return ThumbnailImageDecoder.downsample(data, maxPixelSize: maxPixels)
-        }
-        guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation),
-            readAllowed(uid)
-        else { return nil }
-        return decoded
-    }
-
     /// A derived consumer retaining decoded pixels must validate the same account, cache epoch
     /// and analysis access as a fresh decode. It must not turn its own cache into an access bypass.
     package nonisolated func analysisThumbnailLease(for uid: PhotoUID) -> (@Sendable () -> Bool)? {
@@ -848,9 +789,14 @@ public actor ThumbnailFeedCore {
         return isCurrent() ? isCurrent : nil
     }
 
-    /// Detailed cache-only result for background consumers that must distinguish a thumbnail
-    /// that may still arrive from bytes that are present but cannot be decoded. With `pixels`, the thumbnail always
-    /// decodes at that size and skips the decoded tier.
+    /// Cache-only decode for low-priority consumers such as local ML indexing. The result tells a thumbnail that may
+    /// still arrive from bytes that are present but cannot be decoded. With `pixels`, the thumbnail always decodes at
+    /// that size and skips the decoded tier.
+    ///
+    /// Disk I/O, decryption and image decode run away from the serial feed actor, so indexing
+    /// cannot delay visible-grid scheduling. One-shot ML decodes do not enter the grid's decoded
+    /// LRU or emit redraw callbacks. A miss never starts a network request; the caller can retry
+    /// after the normal thumbnail crawl has populated the encrypted disk tier.
     public nonisolated func backgroundThumbnailDecodeResult(
         for uid: PhotoUID, pixels: CGFloat? = nil
     ) async -> BackgroundThumbnailDecodeResult {
@@ -984,6 +930,11 @@ public actor ThumbnailFeedCore {
     /// A foreground surface asks with its own access, so a photo outside the library inventory can end its load.
     public nonisolated func isKnownUnfetchable(_ uid: PhotoUID, access: VisibleThumbnailAccess?) -> Bool {
         readAllowed(uid, access: access) && unfetchable.contains(uid)
+    }
+
+    /// A time-limited refusal must never settle an analysis stage.
+    package nonisolated func hasLastingRefusal(_ uid: PhotoUID) -> Bool {
+        readAllowed(uid) && unfetchable.refusal(for: uid) == .lasting
     }
 
     public func cacheState(
@@ -1604,9 +1555,13 @@ public actor ThumbnailFeedCore {
             return nil
         }
         guard readAllowed(uid, access: access) else { return nil }
+        // Nothing arrived on disk, so nothing wakes and a caller that asks again waits first.
+        guard stored == .stored || stored == .storagePaused else { return nil }
         if stored == .stored { diskPresence.set(uid, present: true) }
         cacheArrivalWake.call()
         guard let image else {
+            // Keep trying cached bytes on later loads, but do not download them again in this crawl.
+            unfetchable.holdForCrawl(uid)
             diagnostics.increment("thumb.diskDecodeFailed")
             recordError("decode failed for \(uid.cacheKey)")
             return nil
@@ -3513,6 +3468,9 @@ public actor ThumbnailFeedCore {
 
     // MARK: - Local pending photos
 
+    /// False for a photo outside the library, such as a cover in Recently Deleted.
+    public nonisolated func mayRead(_ uid: PhotoUID) -> Bool { readAllowed(uid) }
+
     private nonisolated func readAllowed(_ uid: PhotoUID, access: VisibleThumbnailAccess? = nil) -> Bool {
         if let access {
             return !uid.isLocalPending && access.owner == visibleAccessOwner && access.uid == uid && access.isCurrent
@@ -4369,18 +4327,32 @@ private final class UnfetchableThumbnailBox: @unchecked Sendable {
         }
     }
 
-    func contains(_ uid: PhotoUID) -> Bool {
-        let entry = lock.withLock { (held: ids.contains(uid), lapse: lapseAt[uid]) }
-        guard entry.held else { return false }
-        guard let lapse = entry.lapse else { return true }
-        return clock() < lapse
+    enum Refusal: Equatable {
+        case until(Date)
+        case lasting
     }
+
+    func refusal(for uid: PhotoUID) -> Refusal? {
+        let entry = lock.withLock { (held: ids.contains(uid), lapse: lapseAt[uid]) }
+        guard entry.held else { return nil }
+        guard let lapse = entry.lapse else { return .lasting }
+        return clock() < lapse ? .until(lapse) : nil
+    }
+
+    func contains(_ uid: PhotoUID) -> Bool { refusal(for: uid) != nil }
 
     /// Returns when the refusal lapses, or nil when it holds until the next fresh crawl.
     @discardableResult
     func insert(_ uid: PhotoUID) -> Date? {
         let now = clock()
         return lock.withLock { hold(uid, now: now) }
+    }
+
+    func holdForCrawl(_ uid: PhotoUID) {
+        lock.withLock {
+            ids.insert(uid)
+            lapseAt[uid] = nil
+        }
     }
 
     /// Returns the earliest lapse among the refused photos, or nil when every refusal holds.
@@ -4634,11 +4606,12 @@ extension ThumbnailFeedCore {
     /// for a photo that has no thumbnail, and ends when the caller's task is cancelled, for example when the view
     /// leaves the screen. Every platform loads its on-screen thumbnails through this one loop.
     public nonisolated func visibleDecoded(
-        for uid: PhotoUID, access: VisibleThumbnailAccess? = nil
+        for uid: PhotoUID, access: VisibleThumbnailAccess? = nil,
+        waitForLapse: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) async -> DecodedThumbnail? {
         var delay = Self.visibleRetryFirstDelay
         while !Task.isCancelled {
-            if let access, !readAllowed(uid, access: access) { return nil }
+            guard ownerLeaseIsCurrent(), readAllowed(uid, access: access) else { return nil }
             // The wait starts before the request, so an arrival during the request already ends it.
             let pause = delay
             let wait = Task<Void, Never> { try? await Task.sleep(for: pause) }
@@ -4650,10 +4623,15 @@ extension ThumbnailFeedCore {
                 wait.cancel()
                 return image
             }
-            // The feed proved that this photo has no thumbnail. Another request cannot change that.
-            if isKnownUnfetchable(uid, access: access) {
+            if let refusal = unfetchable.refusal(for: uid) {
                 wait.cancel()
-                return nil
+                registration.end()
+                guard case .until(let date) = refusal else { return nil }
+                // Cache arrivals for other photos cannot shorten the hold.
+                do {
+                    try await waitForLapse(.seconds(max(0, date.timeIntervalSince(clock()))))
+                } catch { return nil }
+                continue
             }
             await withTaskCancellationHandler {
                 _ = await wait.value

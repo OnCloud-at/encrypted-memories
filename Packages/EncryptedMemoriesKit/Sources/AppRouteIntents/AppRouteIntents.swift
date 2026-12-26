@@ -18,7 +18,7 @@ public enum AppRoutes {
     }
 }
 
-/// A smart collection that a Shortcuts action can open. Each case maps to one `PhotoTag`; the raw value is the
+/// A built-in collection that a Shortcuts action can open. Each case maps to one `PhotoTag`; the raw value is the
 /// stable link slug. The titles are constants because App Intents reads them at build time.
 public enum AppRouteCollection: String, AppEnum {
     case favorites
@@ -101,7 +101,7 @@ public struct ShowOnThisDayIntent: AppIntent {
     }
 }
 
-/// Opens one smart collection. It only navigates; it never changes data.
+/// Opens one built-in collection. It only navigates; it never changes data.
 public struct OpenCollectionIntent: OpenIntent {
     public static let title = LocalizedStringResource("Open Collection", table: "AppIntents")
     public static let description = IntentDescription(

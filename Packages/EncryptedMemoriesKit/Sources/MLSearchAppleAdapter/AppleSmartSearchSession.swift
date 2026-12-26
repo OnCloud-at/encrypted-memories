@@ -64,6 +64,13 @@ public final class AppleSmartSearchSession {
         }
     }
 
+    #if DEBUG
+        /// Shows `controller` as the running session of the offline fixture account. Debug builds only.
+        public func installForTesting(_ controller: MLSmartSearchController) {
+            self.controller = controller
+        }
+    #endif
+
     /// Stops Smart Search and returns the ordered-shutdown task. Consecutive stops chain, so a later awaiter
     /// always sees every previous lifecycle fully torn down.
     @discardableResult

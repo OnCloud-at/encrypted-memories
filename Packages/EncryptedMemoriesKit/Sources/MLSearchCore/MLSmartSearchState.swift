@@ -165,6 +165,13 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         return failure.isRetryable && !offline && failure.kind != .insufficientStorage
     }
     public var needsRemovalConfirmation: Bool { isEnabled || removal == .unknown }
+    /// The saved state was read. Before that, `isEnabled` false means unknown, not off.
+    public let hasRestoredState: Bool
+    /// Only collections that the device has confirmed.
+    public let smartCollections: [SmartCollectionID]
+    /// Waiting snapshots with equal counts can still carry different results or library coverage.
+    var nativeResultsGeneration: UInt64?
+    var hasEnqueuedInventory = false
     /// The semantic model. `nil` while enabled only when the selection must be made again, for
     /// example after the catalog dropped the selected model.
     public let selectedModelID: MLModelID?
@@ -195,6 +202,8 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         isEnabled: Bool,
         removal: Removal = .none,
         switching: Bool = false,
+        hasRestoredState: Bool = false,
+        smartCollections: [SmartCollectionID] = [],
         selectedModelID: MLModelID?,
         phase: MLSmartSearchPhase,
         online: Bool = true,
@@ -213,6 +222,8 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         self.removal = removal
         self.switching = switching
         self.online = online
+        self.hasRestoredState = hasRestoredState
+        self.smartCollections = smartCollections
         self.selectedModelID = selectedModelID
         self.phase = phase
         self.installedModelBytes = installedModelBytes
@@ -235,6 +246,21 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         isSearchAvailable: false,
         indexingState: .idle
     )
+
+    /// Smart Search is off. False while the saved state is not read.
+    public var isOff: Bool { hasRestoredState && !isEnabled && removal == .none }
+
+    /// Smart Search is off, and its settings can turn it on or show what it still waits for.
+    public var canBeTurnedOn: Bool { isSupported && isOff && mlFeature == .available }
+
+    public var hasUsableCatalog: Bool { hasVerifiedCatalog && mlFeature == .available }
+
+    /// A pause or missing catalog stops enabling. The person can still turn it off.
+    public func settingsSwitchDisabled(isStarting: Bool) -> Bool {
+        if removal == .pending || phase == .deleting { return true }
+        if needsRemovalConfirmation { return false }
+        return !isSupported || (!isStarting && !hasUsableCatalog)
+    }
 
     /// The person may choose a model now: whenever no model work runs, and while the first model downloads,
     /// which the choice stops. A pause of the signed catalog allows no choice.

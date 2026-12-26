@@ -70,6 +70,7 @@ final class MobileSessionModel: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                _ = IntroductionLaunch.history
                 if self.startupCleanup.isRunning {
                     // The running cleanup may have failed on the locked device; it runs once more before it counts.
                     self.startupCleanup.requestRetryIfRunning()
@@ -234,6 +235,7 @@ final class MobileSessionModel: ObservableObject {
             errorText = nil
             statusText = ProtonAuthProgressPresentation.status(for: progress)
         case .signedIn(let session):
+            IntroductionLaunch.signedIn()
             self.session = session
             isSigningIn = false
             isCheckingSession = false
@@ -266,6 +268,7 @@ final class MobileSessionModel: ObservableObject {
             isCheckingSession = false
             isSigningIn = false
             errorText = nil
+            if session != nil { IntroductionLaunch.signedIn() }
             self.session = session
             statusText = session == nil ? Self.signInPrompt : ""
             authState = ProtonAuthSnapshot(

@@ -33,14 +33,6 @@ enum SmartSearchSettingsPolicy {
         return isStarting ? .starting : .off
     }
 
-    /// Smart Search can be turned on only with a verified catalog that does not pause it. Smart Search that is on or
-    /// starting stays switchable, so it can always be turned off.
-    static func blocksSwitchOn(
-        isEnabled: Bool, isStarting: Bool, hasVerifiedCatalog: Bool, mlFeature: MLFeatureAvailability
-    ) -> Bool {
-        !isEnabled && !isStarting && (!hasVerifiedCatalog || mlFeature != .available)
-    }
-
     /// The text of a pause from the signed catalog, shown below the switch.
     static func pauseNotice(_ mlFeature: MLFeatureAvailability) -> String? {
         if case .paused(let notice) = mlFeature { return notice }
@@ -72,13 +64,7 @@ public struct SmartSearchSettingsSection: View {
             Toggle(isOn: enabledBinding) {
                 Text(MLSmartSearchPresentation.productName)
             }
-            // Removal must commit before Smart Search can be turned on again.
-            .disabled(
-                content == .unsupported || content == .removing
-                    || SmartSearchSettingsPolicy.blocksSwitchOn(
-                        isEnabled: snapshot.needsRemovalConfirmation, isStarting: isStarting,
-                        hasVerifiedCatalog: snapshot.hasVerifiedCatalog, mlFeature: snapshot.mlFeature)
-            )
+            .disabled(snapshot.settingsSwitchDisabled(isStarting: isStarting))
             .accessibilityIdentifier("smartsearch.toggle")
 
             if content != .unsupported, let notice = SmartSearchSettingsPolicy.pauseNotice(snapshot.mlFeature) {

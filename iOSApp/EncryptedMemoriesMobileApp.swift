@@ -27,6 +27,7 @@ struct EncryptedMemoriesMobileApp: App {
 
     init() {
         RequestTraceClock.start()
+        _ = IntroductionLaunch.history
         if let domain = Bundle.main.bundleIdentifier {
             BackupLocalDataPurge.prepareRequestedResetForLaunch(persistentDomainName: domain)
         }
@@ -122,6 +123,9 @@ private struct MobileSupportedAppRoot: View {
             }
             .onChange(of: scenePhase) { _, _ in updatePrivacyPreviewShield() }
             .onChange(of: blurAppPreview) { _, _ in updatePrivacyPreviewShield() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                AppRoutes.inbox.foregroundVisitEnded()
+            }
             // A link opens in the window that receives it. Every open window accepts links and the active one
             // prefers them, so SwiftUI never creates a new window for a link.
             .onOpenURL { url in AppRoutes.receive(url, for: .window(sceneContext.id)) }
@@ -200,7 +204,7 @@ enum MobileTab: CaseIterable, Hashable, Identifiable {
         switch self {
         case .photos: L10n.string("library.title")
         case .collections: String(localized: "tab.collections")
-        case .map: String(localized: "tab.map")
+        case .map: PhotoFilter.map.title
         case .search: String(localized: "tab.search")
         }
     }
@@ -337,8 +341,8 @@ private struct MobileMainTabView: View {
         AppSettingsDefault.mapAndPlacesEnabled
     @Environment(MobileSceneContext.self) private var sceneContext
     @State private var selection: MobileTab = .photos
-    /// The smart collections pushed in the Collections tab, so a route can open one.
-    @State private var collectionsPath: [PhotoTag] = []
+    /// The routes pushed in the Collections tab, so a link can open one.
+    @State private var collectionsPath: [PhotoFilter] = []
     @Environment(\.scenePhase) private var scenePhase
     @State private var searchText = ""
     @State private var searchHold = LibraryRuntimeActivityHold(.search)
@@ -389,6 +393,7 @@ private struct MobileMainTabView: View {
                 presentationBlocked: viewerRouter.presentation != nil
                     || (sceneContext.presentsOverContent && !settingsTakesRoute)
                     || blockedByAppLock
+                    || (libraryModel.backend != nil && IntroductionLaunch.releaseTakesPriority)
             )
             if let route {
                 show(route)
@@ -412,7 +417,7 @@ private struct MobileMainTabView: View {
             sceneContext.onThisDay.model?.open(for: route)
         case .collection(let tag):
             selection = .collections
-            collectionsPath = [tag]
+            collectionsPath = [.tag(tag)]
         case .privacySettings:
             // Settings opens on its privacy page over the tab this window shows.
             sceneContext.settingsPath = [.privacy]
@@ -503,6 +508,15 @@ private struct MobileMainTabView: View {
                     }
                 )
             )
+            .modifier(
+                ReleaseIntroductionSheet(
+                    ready: libraryModel.backend != nil && !libraryModel.isRecoveringScope,
+                    smartSearch: { libraryModel.smartSearch },
+                    openSearch: {
+                        sceneContext.settingsPath = [.smartSearch]
+                        sceneContext.settingsPresented = true
+                    })
+            )
             // The continued backup question, asked only while nothing covers the root (#1108).
             .continuedBackupPrompt(controller: libraryModel.photoBackup)
             // Settings is a scene-level presentation so the toolbar button and the command open it over any tab.
@@ -548,14 +562,14 @@ private struct MobileMainTabView: View {
 
 private struct MobileAdaptiveTabShell: View {
     @Binding var selection: MobileTab
-    @Binding var collectionsPath: [PhotoTag]
+    @Binding var collectionsPath: [PhotoFilter]
     @Binding var searchText: String
     let mapAndPlacesEnabled: Bool
     /// Bumped when the already-active Photos tab is retapped, so the timeline scrolls to the newest photos.
     @State private var photosScrollSignal = 0
     @State private var searchScope: MLSearchScope = .all
 
-    /// A custom selection binding makes an already-active Photos-tab retap observable. The route and grid
+    /// A custom selection binding makes a retap of the active tab observable. In Photos, the route and grid
     /// remain mounted; only the newest-photo scroll signal changes.
     private var tabSelection: Binding<MobileTab> {
         Binding {
@@ -564,6 +578,8 @@ private struct MobileAdaptiveTabShell: View {
             if newValue == .photos, selection == .photos {
                 photosScrollSignal &+= 1
             }
+            // The system closes the pages of a retapped tab. With the old path they can come back at once.
+            if newValue == .collections, selection == .collections { collectionsPath = [] }
             selection = newValue
         }
     }

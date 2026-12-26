@@ -64,13 +64,12 @@ struct MainView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility  // native sidebar show/hide
     @State private var restoredInitialSidebarVisibility = false
     private let initiallyShowsSidebar: Bool
-    @State private var albums: [AlbumSummary] = []
-    @State private var albumCatalogFailed = false
     @State private var albumLoadGeneration: UInt64 = 0
     @State private var albumActions: AlbumActionCoordinator
     @State private var showCreateAlbum = false
     @State private var showAlbumDestination = false
     @State private var selection: PhotoFilter = .all
+    @State private var smartCollections = SmartCollectionModel()
     /// Identifies this window for the shared route inbox.
     @State private var routeWindow = UUID()
     /// On This Day of the signed-in account in this window.
@@ -244,6 +243,7 @@ struct MainView: View {
                     && (onThisDay.model != nil || onThisDayAccount == nil),
                 presentationBlocked: viewerModel != nil || duplicateViewerGroup != nil
                     || libraryWindow?.attachedSheet != nil || NSApp.modalWindow != nil || blockedByAppLock
+                    || IntroductionLaunch.releaseTakesPriority
             )
             if let route {
                 // A route without a library, such as the privacy settings, keeps what the window shows.
@@ -277,29 +277,18 @@ struct MainView: View {
             synchronizedToolbar {
                 NavigationSplitView(columnVisibility: $columnVisibility) {
                     SidebarView(
-                        albums: albums,
-                        isLoadingAlbums: albumActions.showsAlbumLoadingPlaceholder,
-                        albumCatalogFailed: albumCatalogFailed,
-                        albumLoadFailure: albumActions.loadFailure,
-                        sharedAlbums: albumActions.sharedAlbums,
-                        sharedAlbumPresentation: albumActions.presentation(for:),
-                        isLoadingSharedAlbums: albumActions.showsSharedAlbumLoadingPlaceholder,
-                        sharedAlbumCatalogFailed: albumActions.sharedLoadErrorMessage != nil,
-                        sharedAlbumLoadFailure: albumActions.sharedLoadFailure,
-                        canLeaveSharedAlbum: albumActions.canLeaveSharedAlbum,
-                        canCreateAlbum: albumActions.canCreate,
-                        canAddPhotos: albumActions.canAddPhotos && !albumActions.isWorking,
+                        coordinator: albumActions,
+                        duplicates: duplicates,
+                        smartSearch: model.smartSearch?.snapshot,
                         thumbnailFeed: feed,
                         sourceAnalysisRevision: model.sourceAnalysisRevision,
-                        showsDuplicates: duplicates != nil,
-                        duplicateCount: duplicates?.knownDuplicateCount,
                         selection: $selection,
                         onRetryAlbums: { Task { await loadAlbums() } },
-                        onRetrySharedAlbums: { Task { await albumActions.refreshSharedAlbums() } },
-                        onLeaveSharedAlbum: { album in
-                            Task { _ = await albumActions.leaveSharedAlbum(album) }
-                        },
                         onCreateAlbum: { presentCreateAlbum() },
+                        onOpenSmartSearchSettings: {
+                            model.selectedSettingsTab = .smartSearch
+                            openSettings()
+                        },
                         onDropPhotos: { album, uids in
                             Task { await addDroppedPhotos(uids, to: album) }
                         }
@@ -334,6 +323,7 @@ struct MainView: View {
             .applying { mapAndPlacesLifecycle($0) }
             .applying { viewerFollowLifecycle($0) }
             .applying { favoriteFailureAlert($0) }
+            .applying { smartCollectionLifecycle($0) }
             .task(id: temporalProjectionRequestID) {
                 await rebuildTemporalProjection()
             }
@@ -577,6 +567,27 @@ struct MainView: View {
         .background(
             WindowSheetReader(onChange: { windowShowsSheet = $0 }, onMenuChange: { windowShowsMenu = $0 })
         )
+        .modifier(
+            LibraryIntroductions(
+                ready: model.libraryReady && timelineModel.initialLibraryLoadState.knownCount != nil
+                    && onThisDayHostState.allowsArea && !onThisDayCover.isCovered
+                    && !showsOnThisDayArea && !uploadCoordinator.isDestinationSheetPresented,
+                uploads: uploadCoordinator.stats,
+                backup: { model.photoBackupController?.isEnabled == true ? nil : emptyLibraryBackupAction },
+                automaticBackupIsRunning: model.photoBackupController?.isSyncing == true
+                    || model.backupController?.isSyncing == true,
+                backupIsOff: model.photoBackupController?.isEnabled != true
+                    && model.backupController?.folders.isEmpty == true)
+        )
+        .modifier(
+            ReleaseIntroductionSheet(
+                ready: windowAppearsActive,
+                smartSearch: { model.smartSearch },
+                openSearch: {
+                    model.selectedSettingsTab = .smartSearch
+                    openSettings()
+                })
+        )
         .task(id: AppRoutes.inbox.pending) { await openPendingRoute() }
         // Settings shows the thumbnails of hidden memories from the feed of the library window that appeared last.
         .onAppear { model.libraryWindowThumbnails = feed.feedCore }
@@ -798,6 +809,11 @@ struct MainView: View {
                     isSearchPending: isCommittedSemanticSearchPending,
                     semanticMatches: committedSemanticMatches,
                     requiredUIDs: committedSuggestionMatches,
+                    collection: shownSmartCollection,
+                    onRetryCollection: {
+                        guard let id = selection.smartCollection else { return }
+                        Task { await smartCollections.refresh(id, in: model.smartSearch) }
+                    },
                     refinement: activeRefinement,
                     onClearRefinement: { applyRefinement(.all) },
                     selectionMode: selectionMode,
@@ -837,6 +853,7 @@ struct MainView: View {
             }
         }
         .navigationTitle(viewerModel == nil ? title : "")
+        .navigationSubtitle(viewerModel == nil ? shownSmartCollection?.hint ?? "" : "")
         .smartSearchToolbar(
             text: $searchText,
             scope: $searchScope,
@@ -1449,13 +1466,8 @@ struct MainView: View {
         }
         switch selection {
         case .all: return L10n.string("library.title")
-        case .tag(let t): return t.title
-        case .album(_, let name): return name
-        case .sharedAlbum(_, _, let name): return name
-        case .trash: return String(localized: "sidebar.recently_deleted")
-        case .map: return String(localized: "sidebar.map")
-        case .duplicates:
-            return shownReviewList?.title ?? L10n.string("duplicates.title")
+        case .duplicates: return shownReviewList?.title ?? selection.title
+        default: return selection.title
         }
     }
 
@@ -1696,17 +1708,10 @@ struct MainView: View {
         async let shared: Void = albumActions.refreshSharedAlbums()
         await reloadFavorites()
         let (_, _) = await (owned, shared)
-        guard !Task.isCancelled, loadGeneration == albumLoadGeneration else { return }
-        if albumActions.loadErrorMessage == nil {
-            albums = albumActions.albums
-            uploadCoordinator.albums = albumActions.albums.map {
-                UploadAlbumDestination(id: $0.id, title: $0.title)
-            }
-            albumCatalogFailed = false
-        } else {
-            // Preserve the last authoritative catalog during a transient/offline failure. Replacing
-            // it with [] made real albums disappear and presented a false empty state until relaunch.
-            albumCatalogFailed = true
+        // A failed load keeps the last albums.
+        guard !Task.isCancelled, loadGeneration == albumLoadGeneration, albumActions.loadFailure == nil else { return }
+        uploadCoordinator.albums = albumActions.albums.map {
+            UploadAlbumDestination(id: $0.id, title: $0.title)
         }
     }
 
@@ -2356,6 +2361,21 @@ struct MainView: View {
                 Task { await NativePlaceNameResolver.shared.cancelPending() }
             }
         }
+    }
+
+    private var shownSmartCollection: ShownSmartCollection? {
+        selection.smartCollection.map(smartCollections.collection)
+    }
+
+    /// Leave an open collection if the device no longer offers it.
+    private func smartCollectionLifecycle<Content: View>(_ view: Content) -> some View {
+        view
+            .task(id: selection.smartCollection) {
+                await smartCollections.follow(selection.smartCollection, in: model.smartSearch)
+            }
+            .onChange(of: model.smartSearch?.snapshot.smartCollections ?? []) { _, available in
+                if let id = selection.smartCollection, !available.contains(id) { selection = .all }
+            }
     }
 
     /// An open library viewer follows a photo that the backup replaced, such as an edit in Apple Photos. Other

@@ -49,7 +49,14 @@ public final class AppRouteInbox {
     /// bring its window forward for each.
     public private(set) var arrivals = 0
 
+    private var arrivalsBeforeActivation = 0
+
+    public var hasExternalArrival: Bool { arrivals != arrivalsBeforeActivation || pending != nil }
+
     public init() {}
+
+    /// Keep a link's suppression through its foreground visit, even after its route has opened.
+    public func foregroundVisitEnded() { arrivalsBeforeActivation = arrivals }
 
     /// Accepts a route from an action or a link. While signed out, the route is dropped.
     public func receive(_ route: AppRoute, for target: AppRouteTarget) {

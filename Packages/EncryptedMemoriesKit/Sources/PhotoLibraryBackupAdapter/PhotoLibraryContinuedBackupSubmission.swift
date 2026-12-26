@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import PhotosCore
 
 /// The one submit point of the continued backup task (#1108). Only the person's "Continue" in the continued-backup
@@ -6,7 +7,7 @@ import PhotosCore
 /// The platform adapter supplies the scheduler: `register` registers the launch handler of one identifier; `blocking`
 /// sends its request at once (before iOS 27), and `offMainThread` gives the iOS 27 call, which must not run on the main
 /// thread. Both go through one `BackgroundTaskRequestSubmitter`.
-@MainActor
+@MainActor @Observable
 public final class PhotoLibraryContinuedBackupSubmission {
     private let isSceneActive: @MainActor () -> Bool
     private let makeIdentifier: @MainActor () -> String

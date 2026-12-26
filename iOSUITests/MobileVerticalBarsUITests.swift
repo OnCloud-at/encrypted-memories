@@ -54,8 +54,8 @@ final class MobileVerticalBarsUITests: XCTestCase {
         create.tap()
         XCTAssertEqual(name.waitUntilGone(timeout: 10), .completed)
         let createdAlbum = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Toolbar Album'")).firstMatch
-        // Collections creates album rows lazily, below the smart categories on a short display.
-        for _ in 0..<4 where !createdAlbum.exists { app.collectionViews.firstMatch.swipeUp() }
+        // Collections creates covers lazily, below the first ones on a short display.
+        for _ in 0..<4 where !createdAlbum.exists { app.swipeUp() }
         XCTAssertTrue(createdAlbum.waitForHostedExistence(), "Create did not add the album")
     }
 
@@ -89,9 +89,7 @@ final class MobileVerticalBarsUITests: XCTestCase {
         XCTAssertLessThanOrEqual(pixel.prefix(3).max() ?? 255, 20, "The vertical bar shows the photo instead of black")
     }
 
-    private var photos: XCUIElementQuery {
-        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Photo, '"))
-    }
+    private var photos: XCUIElementQuery { app.photos }
 
     private func waitForPhotos() {
         XCTAssertTrue(photos.firstMatch.waitForHostedExistence(), "The library shows no photo")

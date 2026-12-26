@@ -2106,6 +2106,10 @@ final class MobileLibraryModel {
             precondition(replaced.isEmpty, "A test installs the pending grid into a model that has none.")
         }
 
+        func installIsolatedSmartSearchForTesting(_ controller: MLSmartSearchController) {
+            smartSearchSession.installForTesting(controller)
+        }
+
         func installIsolatedAlbumSyncForTesting(_ controller: AlbumSyncController) {
             albumSync = controller
         }

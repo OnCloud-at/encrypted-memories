@@ -27,6 +27,9 @@ public struct MLScopedArtifactAccess: Sendable {
 @Observable
 public final class MLSmartSearchController {
     public private(set) var snapshot: MLSmartSearchSnapshot = .disabled
+    /// Identifies a new answer across controllers. A repeated pause with the same stored results needs no reread.
+    @ObservationIgnored public private(set) var snapshotRevision: UInt64 = 0
+    private static var lastRevision: UInt64 = 0
     public private(set) var presentation = MLSmartSearchPresentation(snapshot: .disabled)
     public private(set) var modelPresentation = MLSmartSearchModelPresentation(snapshot: .disabled)
     public private(set) var availableSearchScopes: [MLSearchScope] = [.all]
@@ -59,9 +62,13 @@ public final class MLSmartSearchController {
         observationTask?.cancel()
     }
 
-    private func apply(_ snapshot: MLSmartSearchSnapshot) {
+    func apply(_ snapshot: MLSmartSearchSnapshot) {
         startSwitch.apply(snapshot)
-        guard snapshot != self.snapshot else { return }
+        let changed = snapshot != self.snapshot
+        if case .waiting = snapshot.indexingState, !changed { return }
+        Self.lastRevision &+= 1
+        snapshotRevision = Self.lastRevision
+        guard changed else { return }
         self.snapshot = snapshot
         self.presentation = MLSmartSearchPresentation(snapshot: snapshot)
         self.modelPresentation = MLSmartSearchModelPresentation(snapshot: snapshot)

@@ -6927,11 +6927,22 @@
         "de": { "stringUnit": { "state": "translated", "value": "Das Bearbeiten geteilter Alben wird von dieser App noch nicht unterstützt." } }
       }
     },
-    "collections.empty_shared_albums": {
+    "collections.all_photos": {
       "extractionState": "manual",
+      "comment": "Sidebar item for the whole library.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "No albums have been shared with you." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Es wurden keine Alben mit dir geteilt." } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All Photos"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle Fotos"
+          }
+        }
       }
     },
     "collections.loading_shared_albums": {
@@ -6941,11 +6952,87 @@
         "de": { "stringUnit": { "state": "translated", "value": "Geteilte Alben werden geladen…" } }
       }
     },
+    "collections.map": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Map" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Karte" } }
+      }
+    },
+    "collections.see_all_albums": {
+      "extractionState": "manual",
+      "comment": "Button next to the Albums header. It opens the screen with every album.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "See All" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Alle anzeigen" } }
+      }
+    },
+    "collections.section_albums": {
+      "extractionState": "manual",
+      "comment": "Sidebar section header for user albums.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alben"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Albums"
+          }
+        }
+      }
+    },
+    "collections.section_media_types": {
+      "extractionState": "manual",
+      "comment": "Header of the built-in collections by kind of media, such as Videos, Live Photos and Selfies.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Media Types" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Medienarten" } }
+      }
+    },
     "collections.section_shared_with_me": {
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Shared with Me" } },
         "de": { "stringUnit": { "state": "translated", "value": "Mit mir geteilt" } }
+      }
+    },
+    "collections.section_utilities": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Werkzeuge"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utilities"
+          }
+        }
+      }
+    },
+    "collections.trash": {
+      "extractionState": "manual",
+      "comment": "Sidebar item / title for the trash.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zuletzt gelöscht"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recently Deleted"
+          }
+        }
       }
     },
     "infopanel.albums": {
@@ -8508,6 +8595,167 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "No memories from earlier years yet" } },
         "de": { "stringUnit": { "state": "translated", "value": "Noch keine Erinnerungen aus früheren Jahren" } }
+      }
+    },
+    "smartcollections.section": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Smart Collections" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Intelligente Sammlungen" } }
+      }
+    },
+    "smartcollections.empty_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No matching photos yet." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Noch keine passenden Fotos." } }
+      }
+    },
+    "smartcollections.indexing_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Photos show up here as indexing continues." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Fotos erscheinen hier, während weitergesucht wird." } }
+      }
+    },
+    "smartcollections.smart_search_off": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Turn on Smart Search to see photos here." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Aktiviere „Intelligente Suche“, um hier Fotos zu sehen." } }
+      }
+    },
+    "smartcollections.cats_dogs": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Cats & Dogs" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Katzen & Hunde" } }
+      }
+    },
+    "intro.subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Your photos in Proton Drive, end-to-end encrypted." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Deine Fotos in Proton Drive, Ende-zu-Ende verschlüsselt." } }
+      }
+    },
+    "intro.library": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Photos and videos from your Proton Drive photo library." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Fotos und Videos aus deiner Fotomediathek in Proton Drive." } }
+      }
+    },
+    "intro.backup": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Backup" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Backup" } }
+      }
+    },
+    "intro.backup_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Backs up this device’s photos once you turn it on." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sichert die Fotos dieses Geräts, sobald du es einschaltest." } }
+      }
+    },
+    "intro.search": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Search" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Suche" } }
+      }
+    },
+    "intro.search_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Finds photos by place, time and content." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Findet Fotos nach Ort, Zeit und Inhalt." } }
+      }
+    },
+    "intro.backup_tip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Back up this device’s photos to Proton Drive." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sichere die Fotos dieses Geräts in Proton Drive." } }
+      }
+    },
+    "intro.new": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "New in This Version" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Neu in dieser Version" } }
+      }
+    },
+    "intro.collections": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Collections, reorganized" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sammlungen, neu geordnet" } }
+      }
+    },
+    "intro.albums": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Albums are at the top, then media types and utilities." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Alben stehen oben, darunter Medienarten und Werkzeuge." } }
+      }
+    },
+    "intro.sidebar": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The sidebar, reorganized" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die Seitenleiste, neu geordnet" } }
+      }
+    },
+    "intro.covers": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Albums are at the top and show their cover. Then media types and utilities." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Alben stehen oben und zeigen ihr Titelbild. Darunter Medienarten und Werkzeuge." } }
+      }
+    },
+    "intro.smart %@ %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "They fill by themselves: %@, %@." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Füllen sich von selbst: %@, %@." } }
+      }
+    },
+    "intro.off": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "People and Smart Collections" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Personen und intelligente Sammlungen" } }
+      }
+    },
+    "intro.recognition": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "With Smart Search, the app recognizes people, cats, dogs and documents." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Mit der intelligenten Suche erkennt die App Menschen, Katzen, Hunde und Dokumente." } }
+      }
+    },
+    "action.open_settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Open Settings" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Einstellungen öffnen" } }
+      }
+    },
+    "intro.duplicates": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Merge identical photos in one go and compare similar ones yourself." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Identische Fotos auf einmal zusammenführen, ähnliche selbst vergleichen." } }
+      }
+    },
+    "smartcollections.documents_receipts": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Documents & Receipts" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Dokumente & Belege" } }
       }
     }
   },

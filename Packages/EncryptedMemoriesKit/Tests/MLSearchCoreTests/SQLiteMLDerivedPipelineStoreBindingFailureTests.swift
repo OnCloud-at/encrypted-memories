@@ -188,7 +188,7 @@ final class SQLiteMLDerivedPipelineStoreBindingFailureTests: XCTestCase {
         let fault = try XCTUnwrap(
             BindFailureUntilStep(
                 onStore: store!, statement: "INSERT INTO ml_derived_generation",
-                after: "INSERT OR IGNORE INTO ml_derived_work", limit: Self.limit))
+                after: "INSERT INTO ml_derived_work", limit: Self.limit))
         defer { fault.remove() }
         XCTAssertFalse(store.enqueue([try asset(shortUID)], for: key))
         XCTAssertNil(fault.failedBeforeStepProblem)

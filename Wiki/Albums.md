@@ -14,6 +14,8 @@ Depending on backend capability, Encrypted Memories can:
 
 Controls that the current account or backend cannot perform stay hidden or disabled. The Mac sidebar and the iPhone/iPad Collections navigation use the same album repository and mutation rules.
 
+On iPhone and iPad, Collections shows the first albums as covers, sorted by name. **See All** opens the covers of every album. On the Mac, the sidebar lists every album with its cover.
+
 You can open an album shared with you and browse its photos. Shared albums are read-only: trash, favorites and album actions are not offered there.
 
 ## Save shared photos to your library

@@ -1575,6 +1575,9 @@ public final class ExactDuplicatesModel {
         hasCheckedGroups ? duplicateCount : nil
     }
 
+    /// Keep the route available without a badge while the count is unknown.
+    public var collectionBadge: Int { knownDuplicateCount ?? 0 }
+
     public var canMerge: Bool {
         !isRetired && !isMerging && !isConfirmingKeepSuggestions && !isCheckingGroups && reviewProgress == nil
             && !hasInvalidatedGroups && phase != .loading && !groups.isEmpty

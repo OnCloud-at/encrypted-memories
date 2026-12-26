@@ -609,6 +609,15 @@ struct MobileTimelineScreen: View {
         .overlay { overlay }
         .overlay { OnThisDayRevealHighlightView(highlight: onThisDayPlacement.highlight) }
         .overlay(alignment: .top) { onThisDayArea }
+        .modifier(
+            LibraryIntroductions(
+                ready: launchChromeVisible && model.allowsFirstPaintSuggestions && onThisDayHostState.allowsArea
+                    && !onThisDayCover.isCovered && !showsOnThisDayArea && !sceneContext.settingsPresented
+                    && !showEmptyLibraryBackupSettings,
+                uploads: model.facade?.uploadCoordinator.stats, backup: { emptyLibraryBackupAction },
+                automaticBackupIsRunning: model.photoBackup?.isSyncing == true,
+                backupIsOff: model.photoBackup?.isEnabled == false)
+        )
         .overlay(alignment: .top) { TopFrostBar(height: topFrostHeight) }
         .task(id: verticalSizeClass) {
             // Wait until UIKit has committed the new safe-area insets for a rotation before sizing the frost.
