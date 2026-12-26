@@ -69,7 +69,6 @@ public extension EnvironmentValues {
 /// double-click viewer handoff, zoom-level changes, month labels, badges, and `GridProxy` wiring
 /// (windowFrame / scrollToItem / scrollToLatest / zoom).
 struct MetalProductionGridView: NSViewRepresentable {
-    @Environment(\.gridLeadingEventInset) private var leadingEventInset
     @Environment(\.gridTopBarInset) private var topBarInset
     @Environment(\.gridTopAccessory) private var topAccessory
     let sections: [TimelineSection]
@@ -136,7 +135,6 @@ struct MetalProductionGridView: NSViewRepresentable {
         }
         host.coordinator.decorationsEnabled = true
         host.coordinator.allowsPlaceholderContentReady = allowsPlaceholderContentReady
-        host.eventLeadingInset = leadingEventInset
         host.topBarInset = topBarInset
         host.setTopAccessoryHeight(topAccessory.height, animationDuration: 0)
         coord.lastRevealSignal = topAccessory.revealSignal
@@ -227,7 +225,6 @@ struct MetalProductionGridView: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         guard let host = nsView as? MetalGridScrollHost else { return }
         host.coordinator.allowsPlaceholderContentReady = allowsPlaceholderContentReady
-        host.eventLeadingInset = leadingEventInset
         host.topBarInset = topBarInset
         let reveals = topAccessory.revealSignal != context.coordinator.lastRevealSignal
         host.setTopAccessoryHeight(topAccessory.height, animationDuration: reveals ? 0 : topAccessory.animationDuration)
