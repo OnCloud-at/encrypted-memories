@@ -113,7 +113,7 @@ public final class PhotoViewerModel {
     private var metadataTask: Task<Void, Never>?
     package private(set) var albumMembershipTask: Task<Void, Never>?
     private var placeTask: Task<Void, Never>?
-    private var burstTask: Task<Void, Never>?
+    package private(set) var burstTask: Task<Void, Never>?
     private var loadedSharpPixelSize = 0
     private var requestedSharpPixelSize = 0
     private var originalLoadGeneration: UInt64 = 0
@@ -128,6 +128,7 @@ public final class PhotoViewerModel {
     private let editedPhotoReverter: (any EditedPhotoReverting)?
     /// The viewer's mutation for its context: only the own library ("Move to Trash") offers the revert.
     private let mutationAction: ViewerMutationAction?
+    private let isLibraryPage: (PhotoUID) -> Bool
     /// Host work after a revert, for example the removal of the edited photo from the timeline.
     private let onReverted: (@MainActor @Sendable (PhotoItem) async -> Void)?
     /// Host reaction to a revert that fails after this viewer closed: the host shows the failure, because no viewer is left.
@@ -153,7 +154,7 @@ public final class PhotoViewerModel {
         allowsVisibleDuplicateThumbnails: Bool = false,
         editedOriginalProvider: (any EditedPhotoOriginalProviding)? = nil,
         editedPhotoReverter: (any EditedPhotoReverting)? = nil,
-        mutationAction: ViewerMutationAction? = nil,
+        mutationAction: ViewerMutationAction? = nil, isLibraryPage: @escaping (PhotoUID) -> Bool = { _ in false },
         onReverted: (@MainActor @Sendable (PhotoItem) async -> Void)? = nil,
         onRevertFailedAfterClose: (@MainActor () -> Void)? = nil,
         editedOriginalLookup: EditedPhotoOriginalLookup = EditedPhotoOriginalLookup(),
@@ -184,6 +185,7 @@ public final class PhotoViewerModel {
         self.editedOriginalLookup = editedOriginalLookup
         self.editedPhotoReverter = editedPhotoReverter
         self.mutationAction = mutationAction
+        self.isLibraryPage = isLibraryPage
         self.onReverted = onReverted
         self.onRevertFailedAfterClose = onRevertFailedAfterClose
         self.previewCache = previewCache
@@ -298,10 +300,14 @@ public final class PhotoViewerModel {
         burstSelection.current(fallback: editedOriginal.displayed(baseCurrent))
     }
     public var mutations: ViewerMutationPolicy {
-        ViewerMutationPolicy(page: baseCurrent, filmstrip: burstSelection)
+        ViewerMutationPolicy(
+            page: baseCurrent, frames: burstItems, selected: burstSelection.current(fallback: baseCurrent)
+        ) {
+            pageIndex.index(of: $0) != nil || isLibraryPage($0)
+        }
     }
     public func requestTrashChange(_ send: ([PhotoItem], _ closeViewer: Bool) -> Void) {
-        send([mutations.trashItem], true)
+        if let item = mutations.trashItem { send([item], true) }
     }
     /// The page is an edited photo whose original this viewer found.
     public var canShowOriginal: Bool { editedOriginal.canShowOriginal(of: baseCurrent.uid) }
@@ -375,6 +381,7 @@ public final class PhotoViewerModel {
     /// Called when the viewer closes: cancels any in-flight load and tears the player down so closing
     /// stops playback/audio immediately and cancels unnecessary streaming/download work.
     public func stop() {
+        showInfo = false
         visibleThumbnail?.end()
         originalLoadGeneration &+= 1
         loadTask?.cancel()

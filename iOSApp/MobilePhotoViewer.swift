@@ -947,19 +947,19 @@ struct MobilePhotoViewer: View {
     }
 
     private var mutations: ViewerMutationPolicy? {
-        currentBaseItem.map { ViewerMutationPolicy(page: $0) }
+        currentBaseItem.map { ViewerMutationPolicy(page: $0, frames: currentSeriesItems ?? []) }
     }
 
     private func requestViewerMutation() {
-        guard let mutations else { return }
+        guard let mutations, let item = mutations.trashItem else { return }
         switch viewerMutationAction {
         case .moveToTrash:
-            selection.selected = [mutations.trashItem.uid]
-            selection.requestTrash(in: libraryModel, page: mutations.trashItem)
+            selection.selected = [item.uid]
+            selection.requestTrash(in: libraryModel, burstMessage: mutations.burstMessage)
         case .restore:
-            restore(mutations.trashItem)
+            restore(item)
         case .saveToLibrary:
-            saveToLibrary(mutations.libraryItem)
+            saveToLibrary(item)
         }
     }
 

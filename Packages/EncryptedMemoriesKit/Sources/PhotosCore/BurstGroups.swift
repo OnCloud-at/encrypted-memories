@@ -94,15 +94,3 @@ public enum BurstGroupResolver {
         return lookup
     }
 }
-
-extension TimelineSnapshot {
-    /// A time-based group can contain several independent library photos. Moving one does not move the others.
-    public func burstTrashMessage(for uids: some Collection<PhotoUID>, page: PhotoItem? = nil) -> String? {
-        guard uids.count == 1, let uid = uids.first,
-            let photo = page ?? item(for: uid), photo.uid == uid, photo.burstMemberIDs.count > 1,
-            photo.burstMemberIDs.contains(uid.nodeID),
-            !photo.burstMemberUIDs.contains(where: { $0 != uid && item(for: $0) != nil })
-        else { return nil }
-        return L10n.string("trash.whole_burst")
-    }
-}

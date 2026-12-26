@@ -100,9 +100,9 @@ final class MobileGridSelectionController {
         }
     }
 
-    func requestTrash(in model: MobileLibraryModel, page: PhotoItem? = nil) {
+    func requestTrash(in model: MobileLibraryModel, burstMessage: String? = nil) {
         guard !selected.isEmpty, !isBusy else { return }
-        trashRequest = model.prepareTrash(selected, page: page)
+        trashRequest = model.prepareTrash(selected, burstMessage: burstMessage)
     }
 
     func performTrash(

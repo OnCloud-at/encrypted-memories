@@ -3402,7 +3402,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         burstFrameVerdicts.merge(checked.verdicts)
         return Self.seriesAnswer(
             frames: checked.frames, containing: uid.nodeID, entriesByID: entriesByID, burstEntries: burstEntries,
-            volumeID: root.volumeID)
+            volumeID: root.volumeID, verdicts: checked.verdicts)
     }
 
     /// The read answer for the frames of a series, as `BurstGroupProvider` states it: every frame when two or more
@@ -3412,7 +3412,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         containing nodeID: String,
         entriesByID: [String: PhotosListEntry],
         burstEntries: [PhotosListEntry],
-        volumeID: String
+        volumeID: String, verdicts: BurstFrameVerdicts = .init()
     ) -> [PhotoItem] {
         guard memberIDs.count > 1 else {
             // The other related files are no frames, so the photo is its own series. An empty answer would
@@ -3428,17 +3428,21 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             }
         let anchorTime = anchorEntry.map { Date(timeIntervalSince1970: $0.captureTime) } ?? .distantPast
 
+        let related = Set(entriesByID[nodeID]?.relatedLinkIDs ?? [])
         return memberIDs.enumerated().map { offset, id in
             if let entry = entriesByID[id] {
                 return Self.photoItem(from: entry, volumeID: volumeID, burstMemberIDs: memberIDs)
             }
-            return Self.syntheticBurstMember(
+            var frame = Self.syntheticBurstMember(
                 id: id,
                 volumeID: volumeID,
                 memberIDs: memberIDs,
                 anchorTime: anchorTime,
-                offset: offset
-            )
+                offset: offset)
+            if related.contains(id), verdicts.checked[id] == .image {
+                frame.burstParentUID = PhotoUID(volumeID: volumeID, nodeID: nodeID)
+            }
+            return frame
         }
     }
 

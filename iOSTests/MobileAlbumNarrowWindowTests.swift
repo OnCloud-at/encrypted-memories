@@ -52,8 +52,9 @@ final class MobileAlbumNarrowWindowTests: XCTestCase {
         window.traitOverrides.verticalSizeClass = vertical
         let root = UIHostingController(
             rootView: AlbumAddButton(
-                coordinator: coordinator, photoUIDs: [photo], request: .constant(AlbumAddRequest([photo])))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
+                coordinator: coordinator, photoUIDs: [photo], request: .constant(AlbumAddRequest([photo]))
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
         root.traitOverrides.horizontalSizeClass = horizontal
         root.traitOverrides.verticalSizeClass = vertical
         window.rootViewController = root
@@ -136,8 +137,9 @@ final class MobileAlbumNarrowWindowTests: XCTestCase {
         regularWindow.traitOverrides.horizontalSizeClass = .regular
         let regularRoot = UIHostingController(
             rootView: AlbumAddButton(
-                coordinator: coordinator, photoUIDs: [photo], request: .constant(AlbumAddRequest([photo])))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
+                coordinator: coordinator, photoUIDs: [photo], request: .constant(AlbumAddRequest([photo]))
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
         regularRoot.traitOverrides.horizontalSizeClass = .regular
         regularWindow.rootViewController = regularRoot
         regularWindow.makeKeyAndVisible()

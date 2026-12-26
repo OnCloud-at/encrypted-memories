@@ -1276,6 +1276,7 @@ struct MainView: View {
             editedOriginalProvider: backend as? any EditedPhotoOriginalProviding,
             editedPhotoReverter: facade.editedPhotoReverter,
             mutationAction: viewerMutationAction,
+            isLibraryPage: { timelineModel.wholeLibraryTimeline.item(for: $0) != nil },
             onReverted: { main in
                 // The edited photo moved to the Trash: it leaves the grid and the Duplicates screen at once, and the
                 // refresh brings the restored original, a new library photo, into the grid.
@@ -2524,8 +2525,7 @@ struct MainView: View {
         let local = items.filter(\.uid.isLocalPending).map(\.uid)
         trashRequest = TrashRequest(
             items: items, closeViewer: closeViewer,
-            burstMessage: timelineModel.wholeLibraryTimeline.burstTrashMessage(
-                for: items.lazy.map(\.uid), page: items.first),
+            burstMessage: closeViewer ? viewerModel?.mutations.burstMessage : nil,
             pending: local.isEmpty ? nil : model.pendingGrid?.prepareDeletion(local), facade: facade)
     }
 
@@ -2638,10 +2638,12 @@ struct MainView: View {
                 if viewerMutationAction == .saveToLibrary {
                     saveToLibraryButton(uids: [viewerModel.current.uid])
                 } else {
-                    let favorite = displayedFavorites.contains(viewerModel.mutations.libraryItem.uid)
+                    let uid = viewerModel.mutations.libraryItem.uid
+                    let _ = model.pendingFavoriteRevision
+                    let favorite = model.pendingGrid?.pendingSnapshot.favoriteIntents[uid] ?? favorites.contains(uid)
                     let title: LocalizedStringKey = favorite ? "toolbar.remove_favorite" : "toolbar.favorite"
                     Button {
-                        mutateFavorites([viewerModel.mutations.libraryItem.uid])
+                        mutateFavorites([uid])
                     } label: {
                         Label(title, systemImage: favorite ? "heart.fill" : "heart")
                             .labelStyle(.iconOnly)
@@ -2684,6 +2686,7 @@ struct MainView: View {
                         } label: {
                             Label("toolbar.restore_from_trash", systemImage: "arrow.uturn.backward")
                         }
+                        .disabled(viewerModel.mutations.trashItem == nil)
                     case .saveToLibrary:
                         Button {
                             saveToLibrary([viewerModel.current.uid])
@@ -2699,6 +2702,7 @@ struct MainView: View {
                         } label: {
                             Label("toolbar.move_to_trash", systemImage: "trash")
                         }
+                        .disabled(viewerModel.mutations.trashItem == nil)
                     }
                 } label: {
                     Label(L10n.string("albums.more_actions"), systemImage: "ellipsis")

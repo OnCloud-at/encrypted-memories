@@ -13,8 +13,11 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
         let root = Self.cacheRoot("burst-navigation")
         let title = makeItem("b", burstMembers: ["a", "b", "c"])
         let nextLibraryItem = makeItem("d", burstMembers: [])
+        var related = makeItem("a", burstMembers: ["a", "b", "c"])
+        related.burstParentUID = title.uid
+        var libraryPage: PhotoUID?
         let burst = [
-            makeItem("a", burstMembers: ["a", "b", "c"]),
+            related,
             title,
             makeItem("c", burstMembers: ["a", "b", "c"]),
         ]
@@ -26,23 +29,51 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
                 loader: MetadataEmptyThumbnailLoader()
             ),
             media: FailingMediaProvider(),
-            burstProvider: StaticBurstProvider(items: burst)
+            burstProvider: StaticBurstProvider(items: burst),
+            isLibraryPage: { $0 == libraryPage }
         )
         model.start()
         defer { model.stop() }
 
-        try? await Task.sleep(for: .milliseconds(80))
+        await model.burstTask?.value
         XCTAssertTrue(model.hasBurstFilmstrip)
         XCTAssertEqual(model.current.uid.nodeID, "b")
         XCTAssertEqual(model.index, 0)
 
+        var requests: [[PhotoItem]] = []
+        model.selectBurstIndex(0)
+        model.requestTrashChange { items, _ in requests.append(items) }
+        XCTAssertEqual(requests, [[title]], "A checked related frame moves with its page")
+        XCTAssertEqual(model.mutations.burstMessage, L10n.string("trash.whole_burst"))
+        model.selectBurstIndex(1)
         model.nextInContext()
         XCTAssertEqual(model.current.uid.nodeID, "c")
         XCTAssertEqual(model.index, 0, "Right arrow should stay inside the series before changing library item")
+        requests.removeAll()
+        model.requestTrashChange { items, _ in requests.append(items) }
+        XCTAssertTrue(requests.isEmpty, "A displayed frame without a known parent or page cannot be trashed")
+        libraryPage = model.current.uid
+        model.requestTrashChange { items, _ in requests.append(items) }
+        XCTAssertEqual(requests, [[burst[2]]], "A library page outside the filter stays independent")
+        XCTAssertNil(model.mutations.burstMessage)
+        requests.removeAll()
 
         model.nextInContext()
         XCTAssertEqual(model.current.uid.nodeID, "d")
         XCTAssertEqual(model.index, 1, "At the series edge, right arrow should fall through to the next library item")
+
+        let first = makeItem("a", burstMembers: ["a", "b"])
+        let second = PhotoItem(
+            uid: title.uid, captureTime: first.captureTime.addingTimeInterval(0.4), mediaType: "image/jpeg",
+            tags: [.bursts], burstMemberIDs: ["a", "b"])
+        let independent = PhotoViewerModel(
+            items: [first, second], index: 0, feed: model.thumbnailFeed, media: FailingMediaProvider())
+        independent.start()
+        independent.selectBurstIndex(1)
+        independent.requestTrashChange { items, _ in requests.append(items) }
+        XCTAssertEqual(requests, [[second]], "Photos grouped only by capture time remain independent")
+        XCTAssertNil(independent.mutations.burstMessage)
+        independent.stop()
     }
 
     @MainActor
@@ -85,11 +116,6 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
         )
         let complete = [makeItem("a", burstMembers: members), plainMember, makeItem("c", burstMembers: members)]
         XCTAssertFalse(plainMember.isBurstCandidate)
-        let page = complete[0]
-        let library = TimelineSnapshot(orderedItems: [page])
-        XCTAssertEqual(library.burstTrashMessage(for: [page.uid]), L10n.string("trash.whole_burst"))
-        XCTAssertNil(library.burstTrashMessage(for: [page.uid, plainMember.uid]))
-        XCTAssertNil(TimelineSnapshot(orderedItems: complete).burstTrashMessage(for: [page.uid]))
         // Opened alone, and opened next to a second member, which seeds a partial filmstrip.
         let openedPages: [(String, [PhotoItem])] = [
             ("burst opened alone", [complete[0]]),
@@ -113,9 +139,7 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
             XCTAssertTrue(model.isLoadingBurst, "opening a burst page starts its read: \(name)")
 
             // The provider read throws, so wait until the filmstrip settles as failed.
-            for _ in 0..<200 where model.isLoadingBurst {
-                try? await Task.sleep(for: .milliseconds(10))
-            }
+            await model.burstTask?.value
             XCTAssertFalse(model.isLoadingBurst, "the failed read must end the loading state: \(name)")
             XCTAssertEqual(model.burstItems.count, pages.count > 1 ? 2 : 0, name)
             if pages.count > 1 {
@@ -125,8 +149,7 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
                 XCTAssertEqual(model.mutations.libraryItem, plainMember, "favorites and albums still follow the frame")
                 var requests: [[PhotoItem]] = []
                 model.requestTrashChange { items, _ in requests.append(items) }
-                XCTAssertEqual(requests, [[complete[0]]], "only the series page goes to Trash")
-                XCTAssertEqual(requests.first, [ViewerMutationPolicy(page: model.baseCurrent).trashItem])
+                XCTAssertEqual(requests, [[plainMember]], "a separate library photo stays its own target")
             }
 
             // Download stays available and hands the page's main photo, never the shown member
@@ -223,12 +246,11 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
         )
         model.start()
         defer { model.stop() }
-        for _ in 0..<200 where model.isLoadingBurst {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+        await model.burstTask?.value
         XCTAssertFalse(model.isLoadingBurst)
         XCTAssertTrue(model.burstItems.isEmpty, "one frame shows no filmstrip")
         XCTAssertTrue(model.canDownloadCurrentSelection)
+        XCTAssertNil(model.mutations.burstMessage)
         XCTAssertEqual(model.exportItemsForDownload, [page])
 
         let exported = await BurstExportExpansion.expand(

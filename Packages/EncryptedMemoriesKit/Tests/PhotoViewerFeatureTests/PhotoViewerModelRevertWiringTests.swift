@@ -67,7 +67,11 @@ final class PhotoViewerModelRevertWiringTests: XCTestCase {
         own.toggleInfo()
         own.loadAlbumMemberships(for: main.uid)
         XCTAssertFalse(own.isLoadingAlbumMemberships)
+        own.toggleInfo()
+        await own.albumMembershipTask?.value
         own.stop()
+        own.loadAlbumMemberships(for: main.uid)
+        XCTAssertFalse(own.isLoadingAlbumMemberships)
 
         for action: ViewerMutationAction? in [.restore, .saveToLibrary, nil] {
             let model = await makeModel(mutationAction: action, reverter: reverter)

@@ -40,6 +40,8 @@ public struct PhotoItem: Identifiable, Hashable, Sendable, Codable {
     /// "not a burst" or "the backend path has not enriched this item yet"; callers that need the full
     /// group should ask `BurstGroupProvider` on demand.
     public let burstMemberIDs: [String]
+    /// Only on a checked image from the viewer's direct series read. Never persisted.
+    package var burstParentUID: PhotoUID?
 
     public var id: PhotoUID { uid }
 

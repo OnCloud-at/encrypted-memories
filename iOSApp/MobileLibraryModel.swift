@@ -655,10 +655,10 @@ final class MobileLibraryModel {
     }
 
     /// Capture the selection before presenting the alert. Its photos can finish backup while it is open.
-    func prepareTrash(_ uids: Set<PhotoUID>, page: PhotoItem? = nil) -> TrashRequest {
+    func prepareTrash(_ uids: Set<PhotoUID>, burstMessage: String? = nil) -> TrashRequest {
         let local = uids.filter(\.isLocalPending)
         return TrashRequest(
-            uids: uids, burstMessage: snapshot.burstTrashMessage(for: uids, page: page), owner: currentMutationLease(),
+            uids: uids, burstMessage: burstMessage, owner: currentMutationLease(),
             pending: local.isEmpty ? nil : pendingGrid?.prepareDeletion(Array(local)))
     }
 
