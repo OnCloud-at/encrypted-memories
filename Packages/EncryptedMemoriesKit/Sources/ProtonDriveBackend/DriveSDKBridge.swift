@@ -1732,6 +1732,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             let endsWhereItStarted =
                 currentEventToken == nil && page.eventID == eventID && page.events.isEmpty && !page.hasMore
             guard page.isComplete, !visited.contains(page.eventID) || endsWhereItStarted else { return nil }
+            if !page.hasMore, let target = currentEventToken, page.eventID != target, !visited.contains(target) {
+                return nil
+            }
             return page
         }
         // One rejected answer per range can be transient. Never advance the cursor from it.

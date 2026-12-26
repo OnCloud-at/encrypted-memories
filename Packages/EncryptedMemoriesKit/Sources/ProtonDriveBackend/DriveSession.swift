@@ -335,8 +335,10 @@ struct VolumeEventPage: Decodable, Equatable {
         events = listed ?? []
         hasMore = more.map { $0 != 0 } ?? false
         requiresRefresh = code == 1000 && refresh == 1
+        let envelope = try protonResponseEnvelope(
+            decoder: decoder, knownFields: ["Code", "Events", "EventID", "More", "Refresh"], arrays: ["Events"])
         isComplete =
-            code == 1000 && listed != nil && (more == 0 || more == 1)
+            envelope.isComplete && code == 1000 && listed != nil && (more == 0 || more == 1)
             && (refresh == 0 || refresh == 1) && !eventID.isEmpty
     }
 }

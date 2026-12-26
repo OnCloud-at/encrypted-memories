@@ -124,6 +124,8 @@ import Testing
                         #"{"Code":2000,"EventID":"wrong","More":0,"Refresh":0,"Events":[]}"#,
                         #"{"Code":1000,"EventID":"wrong","More":0,"Refresh":2,"Events":[]}"#,
                         #"{"Code":1000,"EventID":"event-1","More":1,"Refresh":0,"Events":[]}"#,
+                        good.replacingOccurrences(of: "event-2", with: "intermediate"),
+                        #"{"Code":1000,"EventID":"event-2","More":0,"Refresh":0,"Partial":1,"Events":[\#(removal)]}"#,
                     ] {
                         StubURLProtocol.routeSequence(route, responses: [(200, invalid), (200, good)])
                         let changes = try await bridge.remoteEventChanges(
@@ -133,6 +135,10 @@ import Testing
                         #expect(changes?.pages.map(\.eventID) == ["event-2"])
                     }
 
+                    StubURLProtocol.routeSequence(route, responses: [(200, good), (200, good)])
+                    let early = try await bridge.remoteEventChanges(
+                        since: "event-1", currentEventToken: "event-3", volumeID: "vol1")
+                    #expect(early == nil)
                     let short = #"{"Code":1000,"EventID":"event-3"}"#
                     let more = #"{"Code":1000,"EventID":"event-2","More":1,"Refresh":0,"Events":[]}"#
                     StubURLProtocol.routeSequence(route, responses: [(200, short), (200, more)])
