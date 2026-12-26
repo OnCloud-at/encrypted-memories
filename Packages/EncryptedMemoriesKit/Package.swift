@@ -260,7 +260,7 @@ let package = Package(
             name: "TimelineUIKitFeature",
             dependencies: [
                 "PhotosCore", "GridCore", "TimelineCore", "TimelineUIKitAdapter", "TimelineAppleAdapter",
-                "MetalRenderingCore",
+                "DesignSystemCore", "MetalRenderingCore",
                 "MetalGridTextureCore", "MetalGridTextureUIKitAdapter", "MetalGridComposeCore",
                 "MediaCacheUIKitAdapter", "MediaFeedCore",
             ], swiftSettings: disableDynamicActorIsolation),
