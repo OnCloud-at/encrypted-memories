@@ -238,9 +238,11 @@ final class MobileOnThisDayPeekUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         app = UITestApplication.make()
-        // At accessibility XL the 11-inch iPad fits exactly three whole cards. One larger step leaves a strip.
+        // On the 11-inch iPad and the open Duo, accessibility XXXL leaves a strip of the third card.
+        // Use the active display size before launch because the Duo can still report its outer window.
+        let width = XCUIScreen.main.screenshot().image.size.width
         let textSize: UIContentSizeCategory =
-            UIDevice.current.userInterfaceIdiom == .pad ? .accessibilityExtraExtraLarge : .accessibilityExtraLarge
+            width > 820 ? .accessibilityExtraExtraExtraLarge : .accessibilityExtraLarge
         app.launchArguments += [
             "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesOnThisDayFixture",
             "-EncryptedMemoriesFixtureToday", "2026-11-28", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
