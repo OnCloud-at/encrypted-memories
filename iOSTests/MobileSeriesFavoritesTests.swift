@@ -7,8 +7,6 @@ import XCTest
 
 @testable import EncryptedMemoriesMobile
 
-/// The series (burst) "Select Favorites" mode: Confirm offers "Keep Everything" or "Keep Only N Favorites".
-///
 /// The selection flow runs against `MobileSeriesFavoritesModel`, which the screen renders and which receives the
 /// backend operation as a closure. The hosted screen test checks the native bars, the carousel and the filmstrip.
 /// SwiftUI exposes no accessibility elements to a hosted test without assistive technology, so the viewer's
@@ -16,7 +14,7 @@ import XCTest
 final class MobileSeriesFavoritesTests: XCTestCase {
     // MARK: Selection flow
 
-    @MainActor func testKeepEverythingClosesWithoutAnyBackendCall() {
+    @MainActor func testCancelKeepsTheMarkedFavoritesSelected() {
         let probe = FlowProbe()
         let model = probe.makeModel(canKeepOnlyFavorites: true)
 
@@ -29,9 +27,10 @@ final class MobileSeriesFavoritesTests: XCTestCase {
         XCTAssertTrue(model.showsKeepChoice, "a marked favorite makes Confirm offer the choice")
         XCTAssertTrue(probe.finished.isEmpty)
 
-        model.keepEverything()
-        XCTAssertEqual(probe.finished, [false])
-        XCTAssertTrue(probe.keepOnlyCalls.isEmpty, "Keep Everything must not reach the backend")
+        model.showsKeepChoice = false
+        XCTAssertTrue(model.selection.isFavorite(probe.items[2].uid))
+        XCTAssertTrue(probe.finished.isEmpty)
+        XCTAssertTrue(probe.keepOnlyCalls.isEmpty)
     }
 
     @MainActor func testKeepOnlyFavoritesRunsTheOperationInSeriesOrderAndReportsTheDissolvedSeries() async {
@@ -196,22 +195,17 @@ final class MobileSeriesFavoritesTests: XCTestCase {
     }
 
     @MainActor func testLeavingTheModeAfterAFailureAbandonsThePendingOperation() async {
-        for leave in [
-            { (model: MobileSeriesFavoritesModel) in model.cancel() },
-            { (model: MobileSeriesFavoritesModel) in model.keepEverything() },
-        ] {
-            let probe = FlowProbe()
-            probe.failuresBeforeSuccess = 1
-            let model = probe.makeModel(canKeepOnlyFavorites: true)
-            model.toggleFavorite(probe.items[0].uid)
-            await model.keepOnlyMarkedFavorites()
-            model.dismissFailure()
+        let probe = FlowProbe()
+        probe.failuresBeforeSuccess = 1
+        let model = probe.makeModel(canKeepOnlyFavorites: true)
+        model.toggleFavorite(probe.items[0].uid)
+        await model.keepOnlyMarkedFavorites()
+        model.dismissFailure()
 
-            leave(model)
+        model.cancel()
 
-            XCTAssertEqual(probe.abandonCalls, 1, "no later activation may finish what the user left")
-            XCTAssertEqual(probe.finished, [false])
-        }
+        XCTAssertEqual(probe.abandonCalls, 1, "no later activation may finish what the user left")
+        XCTAssertEqual(probe.finished, [false])
 
         let untouched = FlowProbe()
         untouched.makeModel(canKeepOnlyFavorites: true).cancel()

@@ -1633,36 +1633,43 @@
         }
       }
     },
-    "series.keep_choice_message": {
+    "series.keep_choice_message %lld": {
       "extractionState": "manual",
       "localizations": {
         "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Möchtest du die anderen Fotos dieser Serie behalten? Deine Favoriten werden als eigene Fotos gesichert. Die Serie wird in „Zuletzt gelöscht“ bewegt."
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Der Favorit bleibt als eigenes Foto. Die übrigen Fotos der Serie kommen in „Zuletzt gelöscht“."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Die %lld Favoriten bleiben als eigene Fotos. Die übrigen Fotos der Serie kommen in „Zuletzt gelöscht“."
+                }
+              }
+            }
           }
         },
         "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Would you like to keep the other photos in this burst? Your favorites are saved as separate photos. The burst moves to Recently Deleted."
-          }
-        }
-      }
-    },
-    "series.keep_everything": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Alles behalten"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keep Everything"
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "The favorite stays as a separate photo. The other photos of the burst move to Recently Deleted."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "The %lld favorites stay as separate photos. The other photos of the burst move to Recently Deleted."
+                }
+              }
+            }
           }
         }
       }

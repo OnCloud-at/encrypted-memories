@@ -10,7 +10,7 @@ public struct SeriesFavoritesSelection: Equatable, Sendable {
     public enum Confirmation: Equatable, Sendable {
         /// No favorite is marked, or the series cannot change. Confirm only closes the mode.
         case close
-        /// The user chooses between "Keep Everything" and "Keep Only N Favorites".
+        /// Ask whether to keep only the marked favorites.
         case choose(favoriteCount: Int)
     }
 

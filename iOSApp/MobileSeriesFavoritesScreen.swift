@@ -108,11 +108,6 @@ final class MobileSeriesFavoritesModel: Identifiable {
         }
     }
 
-    /// "Keep Everything" changes nothing: no backend call, the series stays a series.
-    func keepEverything() {
-        closeKeepingTheSeries()
-    }
-
     /// Every exit that keeps the series. After a failed attempt the user abandons the operation here, so its
     /// journal must not survive: nothing may finish "Keep Only Favorites" later without the user.
     private func closeKeepingTheSeries() {
@@ -264,11 +259,10 @@ struct MobileSeriesFavoritesScreen: View {
                 .accessibilityIdentifier("series.confirm")
                 // The choice is anchored to Confirm, so a regular-width window shows it as a popover there.
                 .confirmationDialog(
-                    String(localized: "series.keep_choice_message"),
+                    String(localized: "series.keep_choice_message \(model.selection.favoriteUIDs.count)"),
                     isPresented: $model.showsKeepChoice,
                     titleVisibility: .visible
                 ) {
-                    Button(String(localized: "series.keep_everything")) { model.keepEverything() }
                     if case .choose(let favoriteCount) = model.selection.confirmation {
                         Button(String(localized: "series.keep_only_favorites \(favoriteCount)")) {
                             Task { await model.keepOnlyMarkedFavorites() }
