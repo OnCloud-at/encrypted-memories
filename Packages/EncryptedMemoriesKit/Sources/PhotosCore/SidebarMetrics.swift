@@ -1,8 +1,8 @@
 import CoreGraphics
 import Foundation
 
-/// Width limits for the left sidebar. A stored width is read through `clamp(_:)` so the sidebar cannot
-/// become unusably narrow or crowd the grid.
+/// Width limits for the left sidebar. A person can drag its edge within them, and a stored width is read through
+/// `clamp(_:)`, so the sidebar cannot become unusably narrow or crowd the grid.
 public enum SidebarMetrics {
     public static let minWidth: CGFloat = 180
     public static let maxWidth: CGFloat = 360
@@ -22,6 +22,13 @@ public enum SidebarMetrics {
 public enum SidebarPersistence {
     public static func resolvedWidth(defaults: UserDefaults = .standard) -> CGFloat {
         SidebarMetrics.resolved(stored: CGFloat(defaults.double(forKey: AppSettingsKey.sidebarWidth)))
+    }
+
+    /// Remembers the width that a person gave the sidebar. A width outside the limits, such as the zero of a hidden
+    /// sidebar, is no choice and is not stored.
+    public static func saveWidth(_ width: CGFloat, defaults: UserDefaults = .standard) {
+        guard (SidebarMetrics.minWidth...SidebarMetrics.maxWidth).contains(width) else { return }
+        defaults.set(Double(width), forKey: AppSettingsKey.sidebarWidth)
     }
 
     public static func resolvedVisible(defaults: UserDefaults = .standard) -> Bool {

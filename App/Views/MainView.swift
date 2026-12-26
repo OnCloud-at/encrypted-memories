@@ -302,9 +302,15 @@ struct MainView: View {
                             Task { await addDroppedPhotos(uids, to: album) }
                         }
                     )
-                    // Fixed width. (The OS still draws a resize cursor on the divider even though the column is not
-                    // user-resizable - an AppKit quirk we accept; min==ideal==max did not change it.)
-                    .navigationSplitViewColumnWidth(sidebarWidth)
+                    // A person can drag the sidebar's edge within the limits. The system clamps the drag; the app
+                    // remembers the width. The width modifier must stay outermost, or the limits do not apply.
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.width
+                    } action: {
+                        SidebarPersistence.saveWidth($0)
+                    }
+                    .navigationSplitViewColumnWidth(
+                        min: SidebarMetrics.minWidth, ideal: sidebarWidth, max: SidebarMetrics.maxWidth)
                 } detail: {
                     // The split view lays the detail column out beside the sidebar on every frame. Everything that
                     // covers the library sits in this column, so nothing follows the sidebar on its own.
