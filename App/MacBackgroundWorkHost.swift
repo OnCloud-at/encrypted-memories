@@ -27,7 +27,7 @@ final class MacBackgroundWorkHost {
                     guard current?.shouldDefer == false else { return completion(.deferred) }
                     let assertion = ProcessInfo.processInfo.beginActivity(
                         options: .background, reason: "Backing up and preparing the photo library")
-                    await BackgroundWorkScheduler.shared.run(kind, refreshesBackup: kind == .photoBackup)
+                    await BackgroundWorkScheduler.shared.run(kind, endsAfterBackup: kind == .photoBackup)
                     ProcessInfo.processInfo.endActivity(assertion)
                     completion(.finished)
                 }

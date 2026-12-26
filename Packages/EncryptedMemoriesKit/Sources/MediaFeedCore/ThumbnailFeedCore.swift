@@ -364,6 +364,7 @@ public actor ThumbnailFeedCore {
     private var sequential: [PhotoUID] = []
     private var sequentialIndex = 0
     private var workerTask: Task<Void, Never>?
+    private var workerCompletion: WorkCompletion?
     private var workersRunning: Bool { workerTask != nil }
     /// The fixed crawl workers are retained separately so restart/teardown can cancel each task directly.
     /// `workerTask` aggregates their completion and remains the single join handle.
@@ -1105,14 +1106,19 @@ public actor ThumbnailFeedCore {
         while prefetchEnabled, ownerLeaseIsCurrent(),
             workersRunning || hasUnfinishedBatches || timedOutLoaders > 0
         {
-            if let workerTask {
-                try await workerTask.valueUntilCancelled()
+            if let workerCompletion {
+                await workerCompletion.wait()
+                try Task.checkCancellation()
             } else {
                 try await Task.sleep(for: .milliseconds(250))
             }
         }
         try Task.checkCancellation()
     }
+
+    #if DEBUG
+        var prefetchWaiterCount: Int { workerCompletion?.waiterCount ?? 0 }
+    #endif
 
     /// True only while the grid needs the backend: queued visible-priority work or live viewport demand.
     /// Unlike `hasPendingThumbnailWork()`, this excludes the whole-library
@@ -1701,6 +1707,7 @@ public actor ThumbnailFeedCore {
             retiredWorkerTasks.append(activeWorker)
         }
         workerTask = nil
+        workerCompletion = nil
         sequential = uids
         sequentialIndex = 0
 
@@ -1771,6 +1778,7 @@ public actor ThumbnailFeedCore {
             retiredWorkerTasks.append(activeWorker)
         }
         workerTask = nil
+        workerCompletion = nil
         priority.removeAll()
         priorityByUID.removeAll()
         priorityReservations.removeAll(keepingCapacity: false)
@@ -2241,7 +2249,10 @@ public actor ThumbnailFeedCore {
             }
         }
         workerTasks = workers
+        let completion = WorkCompletion()
+        workerCompletion = completion
         workerTask = Task { [weak self, workers] in
+            defer { completion.finish() }
             for worker in workers {
                 await worker.value
             }
@@ -2260,6 +2271,7 @@ public actor ThumbnailFeedCore {
         #endif
         workerTasks.removeAll(keepingCapacity: false)
         workerTask = nil
+        workerCompletion = nil
         // A wake that ran before this stop found the workers still running, so the remaining crawl restarts here: the
         // rest of the library, photos withheld for a retry, or an end-of-crawl coverage check that a hold stopped.
         let crawlRemains =

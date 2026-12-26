@@ -398,10 +398,7 @@ struct BackgroundWorkSchedulerTests {
     }
 
     @Test func aRecurringMacBackupWakeGivesBackupAnotherTurnBeforeTheIndexFinishes() async throws {
-        let (accountWaits, accountWait) = AsyncStream<Void>.makeStream()
-        let scheduler = makeScheduler(
-            log: BackgroundWorkLog { if $1.hasPrefix("window.account") { accountWait.yield() } })
-        var windowsWithAccount = accountWaits.makeAsyncIterator()
+        let scheduler = makeScheduler()
         let backup = Work(.backup)
         let index = Work(.searchIndex)
         index.holds = true
@@ -414,17 +411,23 @@ struct BackgroundWorkSchedulerTests {
         ])
 
         let indexing = Task { await scheduler.run(.smartSearch) }
+        defer {
+            indexing.cancel()
+            index.release()
+        }
         await index.waitForRun()
-        await windowsWithAccount.next()
-        index.holds = false
-        let recurring = Task { await scheduler.run(.photoBackup, refreshesBackup: true) }
-        await windowsWithAccount.next()
+        for _ in 0..<2 {
+            let recurring = Task { await scheduler.run(.photoBackup, endsAfterBackup: true) }
+            defer { recurring.cancel() }
+            #expect(
+                try await recurring.valueUntilCancelled() == .ran, "the native timer can run again before search ends")
+            await index.waitForRun()
+        }
         index.release()
 
-        #expect(try await recurring.valueUntilCancelled() == .ran)
         #expect(try await indexing.valueUntilCancelled() == .ran)
-        #expect(backup.runs == 2)
-        #expect(index.runsAndStops == [2, 1])
+        #expect(backup.runs == 3)
+        #expect(index.runsAndStops == [3, 2])
     }
 
     @Test func theShortWindowDoesNotStartTheAccountInLowPowerMode() async {

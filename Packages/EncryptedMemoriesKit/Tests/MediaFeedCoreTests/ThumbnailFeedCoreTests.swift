@@ -1915,6 +1915,13 @@ struct ThumbnailFeedCoreTests {
         try await Self.waitUntil { await coordinator.waitingPermitCount == 2 }
         #expect(await coordinator.waitingPermitCount == 2)
         #expect(await loader.recordedPriorities.isEmpty, "Low Power Mode refuses the crawl in the background")
+        #if DEBUG
+            let window = Task { try await feed.waitForPrefetchToFinish() }
+            while await feed.prefetchWaiterCount == 0, !Task.isCancelled { await Task.yield() }
+            window.cancel()
+            await #expect(throws: CancellationError.self) { try await window.value }
+            #expect(await feed.prefetchWaiterCount == 0)
+        #endif
 
         // A photo on screen still loads, without the crawl's permit.
         let visible = Self.uid("low-power-crawl-visible")

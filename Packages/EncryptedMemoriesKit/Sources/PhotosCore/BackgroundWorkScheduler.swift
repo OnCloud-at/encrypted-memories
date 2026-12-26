@@ -114,7 +114,13 @@ public final class BackgroundWorkScheduler {
     @MainActor private final class Round {
         struct Window {
             let kind: BackgroundWindowKind
+            let endsAfterBackup: Bool
             let end: AsyncStream<BackgroundWindowOutcome>.Continuation
+
+            func finish(_ outcome: BackgroundWindowOutcome) {
+                end.yield(outcome)
+                end.finish()
+            }
         }
 
         let account: Account
@@ -127,10 +133,18 @@ public final class BackgroundWorkScheduler {
         init(account: Account) { self.account = account }
 
         func kind(for unit: BackgroundWorkUnit) -> BackgroundWindowKind? {
-            windows.values.map(\.kind).filter(unit.isReady(in:)).min()
+            windows.values.lazy.filter { !$0.endsAfterBackup || unit.rank == .backup }
+                .map(\.kind).filter(unit.isReady(in:)).min()
         }
 
         var backup: BackgroundWorkUnit? { account.units.first { $0.rank == .backup } }
+
+        func finishBackupWindows(_ outcome: BackgroundWindowOutcome) {
+            for (id, window) in windows where window.endsAfterBackup {
+                window.finish(outcome)
+                windows[id] = nil
+            }
+        }
     }
 
     /// The OS scheduler; nil on macOS.
@@ -265,10 +279,10 @@ public final class BackgroundWorkScheduler {
     }
 
     /// Waits for the account and offers the window's time to each unit by rank, until no unit can run or the window is
-    /// cancelled. A recurring Mac backup wake can reopen backup while the shared round serves a long index.
+    /// cancelled. A recurring Mac backup wake joins until backup settles, so a long index cannot hold the next wake.
     @discardableResult
     public func run(
-        _ kind: BackgroundWindowKind, refreshesBackup: Bool = false, didExpire: @Sendable () -> Bool = { false }
+        _ kind: BackgroundWindowKind, endsAfterBackup: Bool = false, didExpire: @Sendable () -> Bool = { false }
     ) async -> BackgroundWindowOutcome {
         // The short window does nothing in Low Power Mode, so it does not start the account either.
         if kind == .libraryRefresh, runtimeState.snapshot().isLowPowerMode { return .notNeeded }
@@ -288,14 +302,15 @@ public final class BackgroundWorkScheduler {
         let round = round(for: account, isShort: isShort)
         let id = UUID()
         let (outcomes, end) = AsyncStream<BackgroundWindowOutcome>.makeStream()
-        round.windows[id] = Round.Window(kind: kind, end: end)
-        if refreshesBackup, let rank = round.rank, rank != .backup { round.refreshesBackup = true }
+        round.windows[id] = Round.Window(kind: kind, endsAfterBackup: endsAfterBackup, end: end)
+        if endsAfterBackup, round.rank != .backup { round.refreshesBackup = true }
         round.reconsider?()
         var iterator = outcomes.makeAsyncIterator()
         let outcome = await iterator.next()
         round.windows[id] = nil
         if let outcome, !Task.isCancelled { return outcome }
 
+        if !round.windows.values.contains(where: \.endsAfterBackup) { round.refreshesBackup = false }
         if round.windows.isEmpty {
             round.rank = nil
             publishTurns()
@@ -319,10 +334,7 @@ public final class BackgroundWorkScheduler {
             await retiringWork?.value
             let outcome = await drive(round, isShort: isShort)
             if rounds[isShort] === round { rounds[isShort] = nil }
-            for window in round.windows.values {
-                window.end.yield(outcome)
-                window.end.finish()
-            }
+            for window in round.windows.values { window.finish(outcome) }
             round.work = nil
         }
         return round
@@ -336,10 +348,14 @@ public final class BackgroundWorkScheduler {
         var isOwed = false
         var didFail = false
         while !Task.isCancelled {
-            if round.refreshesBackup, let backup = round.backup {
+            if round.refreshesBackup {
                 round.refreshesBackup = false
-                nextRound.removeAll { $0.rank == .backup }
-                if open.first?.rank != .backup { open.insert(backup, at: 0) }
+                if let backup = round.backup, round.kind(for: backup) != nil {
+                    nextRound.removeAll { $0.rank == .backup }
+                    if open.first?.rank != .backup { open.insert(backup, at: 0) }
+                } else {
+                    round.finishBackupWindows(round.backup?.state(.photoBackup) == .blocked ? .deferred : .notNeeded)
+                }
             }
             guard let index = open.firstIndex(where: { round.kind(for: $0) != nil }),
                 let kind = round.kind(for: open[index])
@@ -358,6 +374,15 @@ public final class BackgroundWorkScheduler {
             let (end, isTurnOver) = await run(
                 unit, in: kind, round: round, isShort: isShort, yieldingTo: open[..<index],
                 others: open.filter { $0.rank != unit.rank } + nextRound)
+            if unit.rank == .backup, let end, !isTurnOver {
+                let outcome: BackgroundWindowOutcome =
+                    switch end {
+                    case .failed: .failed
+                    case .deferred: .deferred
+                    case .finished: .ran
+                    }
+                round.finishBackupWindows(outcome)
+            }
             didWork = true
             didFail = didFail || end == .failed
             if isTurnOver {

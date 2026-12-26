@@ -1,38 +1,38 @@
 import Foundation
-import Synchronization
 
 /// One operation's completion. A cancelled observer removes only its own wait.
-package final class WorkCompletion: Sendable {
+package final class WorkCompletion: @unchecked Sendable {
     private typealias Waiters = [UUID: AsyncStream<Void>.Continuation]
     // Nil means the operation has finished.
-    private let waiters = Mutex<Waiters?>([:])
+    private let lock = NSLock()
+    private var waiters: Waiters? = [:]
 
     package init() {}
 
     package func wait() async {
         let id = UUID()
         let (ends, end) = AsyncStream<Void>.makeStream()
-        let registered = waiters.withLock { waiters in
+        let registered = lock.withLock {
             guard waiters != nil else { return false }
             waiters?[id] = end
             return true
         }
         guard registered else { return }
-        defer { waiters.withLock { $0?[id] = nil } }
+        defer { lock.withLock { waiters?[id] = nil } }
         var iterator = ends.makeAsyncIterator()
         _ = await iterator.next()
     }
 
     package func finish() {
-        let completed = waiters.withLock {
-            defer { $0 = nil }
-            return $0
+        let completed = lock.withLock {
+            defer { waiters = nil }
+            return waiters
         }
         completed?.values.forEach { $0.finish() }
     }
 
     #if DEBUG
-        package var waiterCount: Int { waiters.withLock { $0?.count ?? 0 } }
+        package var waiterCount: Int { lock.withLock { waiters?.count ?? 0 } }
     #endif
 }
 
