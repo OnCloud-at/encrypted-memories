@@ -898,9 +898,11 @@ import Testing
     private struct OneFaceAnalyzer: FaceAnalyzer {
         let version: FaceAnalysisVersion
         var failing: Set<PhotoUID> = []
+        var weights: URL?
         var duringAnalysis: @Sendable () async -> Void = {}
-        func faces(in uid: PhotoUID) async throws -> [DetectedFace]? {
+        func faces(in uid: PhotoUID, check: @Sendable () async throws -> Void) async throws -> [DetectedFace]? {
             await duringAnalysis()
+            if let weights { _ = try Data(contentsOf: weights) }
             if failing.contains(uid) { throw URLError(.cannotOpenFile) }
             return [
                 DetectedFace(
@@ -1755,41 +1757,85 @@ import Testing
         let payload = Data("model".utf8)
         let (search, searchURL) = downloadableEntry(id: "search", payload: payload)
         let (face, faceURL) = faceEntry(payload: payload)
-        // An existing installation does not authorize even its verification under pressure.
         let gated = try makeHarness(
             catalog: .init(entries: [face]), payloads: [faceURL: payload], assets: [],
-            makeFaceAnalyzer: { _ in throw FaceStoreError.unavailable })
+            makeFaceAnalyzer: {
+                let weights = $0.installDirectory.appendingPathComponent("Model.mlmodelc/weights.bin")
+                _ = try Data(contentsOf: weights)
+                return OneFaceAnalyzer(
+                    version: .init(detectorRevision: "r", model: $0.entry.descriptor),
+                    weights: weights)
+            })
         defer { try? FileManager.default.removeItem(at: gated.layout.rootDirectory) }
         let index = try #require(gated.faces)
         let installer = MLModelInstaller(layout: gated.layout, transport: gated.transport)
-        _ = try await installer.install(face) { _ in }
+        let record = try await installer.install(face) { _ in }
+        let folder = gated.layout.installDirectory(for: face.id, revision: record.revision)
+        let first = MLAssetInventorySnapshot.authoritative([uid("first")])
+        let next = MLAssetInventorySnapshot.authoritative([uid("first"), uid("next")])
         await index.open()
-        await index.removeMissingPhotos(from: .authoritative([]), library: 0) { .authoritative([]) }
-        let denied = await index.need(
-            model: face, allowsInstallation: true, permitsWork: true,
-            library: 0, wake: 0, inventory: .authoritative([]), admitted: { false }, installed: {})
-        if case .rest = denied {} else { Issue.record("Resource pressure must postpone verification") }
+        await index.removeMissingPhotos(from: first, library: 0) { first }
+        func request(_ assets: MLAssetInventorySnapshot, admitted: Bool = true) async -> FaceIndex.Need {
+            await index.need(
+                model: face, allowsInstallation: true, permitsWork: true, library: 0, wake: 0,
+                inventory: assets, now: .now + .seconds(10), admitted: { admitted }, installed: {})
+        }
+        func step(_ assets: MLAssetInventorySnapshot) async throws -> FaceIndex.Step {
+            try await index.runStep(
+                model: face, inventory: assets, libraryGeneration: 0, wake: 0,
+                maximumPhotos: 2, isCurrent: { true }, shouldContinue: { true })
+        }
+        if case .rest = await request(first, admitted: false) {
+        } else {
+            Issue.record("Resource pressure must postpone verification")
+        }
+        guard case .analysis = await request(first) else {
+            Issue.record("Expected an installed model")
+            return
+        }
+        func recover(_ assets: MLAssetInventorySnapshot) async throws {
+            guard case .rest = await request(assets) else {
+                Issue.record("The missing files must be fetched again")
+                return
+            }
+            await index.installation?.value
+            #expect(try Data(contentsOf: folder.appendingPathComponent("Model.mlmodelc/weights.bin")) == payload)
+            guard case .analysis = await request(assets) else {
+                Issue.record("Expected recovery")
+                return
+            }
+            #expect(try await step(assets).remaining == 0)
+            #expect(try await index.read { try $0.analyzedPhotos() } == Set(assets.uids))
+        }
+        // Lose the installation before the first load, then after releasing an active model.
+        try FileManager.default.removeItem(at: folder)
+        _ = try await step(first)
+        #expect(try await index.read { try $0.analyzedPhotos() } == [])
+        try await recover(first)
+        await index.releaseMemory()
+        try FileManager.default.removeItem(at: folder)
+        await index.removeMissingPhotos(from: next, library: 0) { next }
+        #expect(try await step(next).remaining == 1)
+        try await recover(next)
         await index.close()
+
         let failing = Set(["x", "y", "z"].map(uid))
-        let isFirstLoad = Atomic(true)
         let catalog = RecordingCatalogProvider(MLModelCatalog(entries: [face, search]))
         let harness = try makeHarness(
             catalog: .init(entries: [face, search]), payloads: [searchURL: payload, faceURL: payload],
             assets: [uid("a")], catalogProvider: catalog, catalogRefreshInterval: .zero,
             makeFaceAnalyzer: {
-                // The first load finds a model that lost its files. Only a new check of the files downloads it again.
-                if isFirstLoad.exchange(false, ordering: .relaxed) {
-                    try FileManager.default.removeItem(at: $0.installDirectory)
-                    throw FaceStoreError.unavailable
-                }
-                return OneFaceAnalyzer(
-                    version: .init(detectorRevision: "r", model: $0.entry.descriptor), failing: failing)
+                OneFaceAnalyzer(
+                    version: .init(detectorRevision: "r", model: $0.entry.descriptor),
+                    failing: failing)
             })
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
         let faces = try #require(harness.faces)
+        _ = try await MLModelInstaller(layout: harness.layout, transport: harness.transport).install(face) { _ in }
         await harness.lifecycle.start()
         await harness.lifecycle.enable(with: search.id)
-        #expect(await waitUntil { (try? await harness.lifecycle.peopleDirectory().progress) == 1 })
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
+        #expect(try await harness.lifecycle.peopleDirectory().progress == 1)
         harness.assets.setSnapshot(.init(uids: [uid("a")], isAuthoritative: true, sourceRevision: 7))
         #expect(try await harness.lifecycle.peopleDirectory().progress == nil)
         let all = ["x", "y", "z", "b", "a"].map(uid)

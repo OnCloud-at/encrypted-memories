@@ -48,6 +48,6 @@ public enum PersonEdit: Sendable {
     case update(FacePerson, [PersonField])
     case hide(FacePerson, Bool)
     case separate(FacePerson, Set<PhotoUID>)
-    case merge([FacePerson], winner: FacePersonID, choices: FacePersonDetails?)
+    case merge([FacePerson], winner: FacePersonID, choices: FacePersonDetails?, progress: Progress? = nil)
     case undo(PersonCorrection)
 }

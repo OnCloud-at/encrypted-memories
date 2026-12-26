@@ -21,11 +21,14 @@ public actor CoreMLFaceEmbedder {
         model = CoreMLResidentModel(asset: asset, computePolicy: .default)
     }
 
-    public func embed(_ face: CGImage) async throws -> ContiguousArray<Float32> {
-        try await model.embedding(
+    public func embed(
+        _ face: CGImage, check: @Sendable () async throws -> Void
+    ) async throws -> ContiguousArray<Float32> {
+        try await check()
+        return try await model.embedding(
             function: schema.imageFunction,
             inputs: [schema.imageInput: MLFeatureValue(cgImage: face, constraint: imageConstraint)],
-            output: schema.embeddingOutput, dimension: descriptor.embeddingDimension)
+            output: schema.embeddingOutput, dimension: descriptor.embeddingDimension, check: check)
     }
 
     /// The next face loads the model again.

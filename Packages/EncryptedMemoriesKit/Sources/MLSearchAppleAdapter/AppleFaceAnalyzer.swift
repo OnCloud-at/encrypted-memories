@@ -18,14 +18,18 @@ public struct AppleFaceAnalyzer: FaceAnalyzer {
         version = FaceAnalysisVersion(detectorRevision: AppleFaceFinder.revision, model: embedder.descriptor)
     }
 
-    public func faces(in uid: PhotoUID) async throws -> [DetectedFace]? {
+    public func faces(in uid: PhotoUID, check: @Sendable () async throws -> Void) async throws -> [DetectedFace]? {
+        try await check()
         switch await feed.backgroundThumbnailDecodeResult(for: uid, pixels: Self.imagePixels) {
         case .missing, .undecodable: return nil
         case .decoded(let thumbnail):
             var faces: [DetectedFace] = []
-            for face in try await AppleFaceFinder.faces(in: thumbnail.image) {
+            for face in try await AppleFaceFinder.faces(in: thumbnail.image, check: check) {
+                try await check()
                 faces.append(
-                    DetectedFace(box: face.box, quality: face.quality, vector: try await embedder.embed(face.crop)))
+                    DetectedFace(
+                        box: face.box, quality: face.quality, vector: try await embedder.embed(face.crop, check: check))
+                )
             }
             return faces
         }

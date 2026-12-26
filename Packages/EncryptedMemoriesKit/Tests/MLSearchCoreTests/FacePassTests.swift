@@ -14,15 +14,24 @@ import Testing
 
         func releaseMemory() async {}
 
-        func faces(in uid: PhotoUID) async throws -> [DetectedFace]? {
+        func faces(in uid: PhotoUID, check: @Sendable () async throws -> Void) async throws -> [DetectedFace]? {
             try await Self.duringAnalysis?()
             switch uid.nodeID {
             case "missing": return nil
             case "failing": throw Failure()
             default:
+                let vector: ContiguousArray<Float> =
+                    switch uid.nodeID {
+                    case "zero": [0, 0]
+                    case "nan": [Float.nan, 0]
+                    case "infinite": [1, .infinity]
+                    case "short": [1]
+                    default: [1, 0]
+                    }
                 return [
                     DetectedFace(
-                        box: try MLNormalizedRect(x: 0, y: 0, width: 0.5, height: 0.5), quality: 1, vector: [1, 0])
+                        box: try MLNormalizedRect(x: 0, y: 0, width: 0.5, height: 0.5), quality: 1,
+                        vector: vector)
                 ]
             }
         }
@@ -43,6 +52,12 @@ import Testing
 
     @Test func aMissingOrFailingPhotoIsTriedOncePerPrepareAndNeverBlocksTheOthers() async throws {
         try await withPass { pass, store in
+            try await pass.prepare(library: ["zero", "nan", "infinite", "short", "healthy"].map(uid))
+            #expect(try await !pass.runStep(maximumPhotos: 5) { true })
+            #expect(try store.analyzedPhotos() == [uid("healthy")])
+            #expect(await pass.deferredPhotos == 4)
+        }
+        try await withPass { pass, store in
             let library = ["missing", "a", "b", "failing", "c"].map(uid)
             try await pass.prepare(library: library)
             #expect(try await pass.runStep(maximumPhotos: 1) { true })
@@ -57,6 +72,17 @@ import Testing
     }
 
     @Test func aStoppedOrCancelledStepKeepsItsPhotos() async throws {
+        try await withPass { pass, store in
+            try await pass.prepare(library: [uid("a")])
+            let permit = Atomic(true)
+            let pending = try await Analyzer.$duringAnalysis.withValue({
+                permit.store(false, ordering: .relaxed)
+            }) {
+                try await pass.runStep(maximumPhotos: 1) { permit.load(ordering: .relaxed) }
+            }
+            #expect(pending)
+            #expect(try store.analyzedPhotos().isEmpty)
+        }
         try await withPass { pass, store in
             try await pass.prepare(library: [uid("a"), uid("b")])
             #expect(try await pass.runStep(maximumPhotos: 2) { false })
@@ -87,17 +113,20 @@ import Testing
             let a = uid("a")
             let b = uid("b")
             try await pass.prepare(library: [a, b])
-            let checks = Atomic(0)
-            // Changing the queue at the final membership check must invalidate the entire staged batch.
-            let hasMore = try await pass.runStep(
-                maximumPhotos: 2,
-                isCurrent: {
-                    if checks.wrappingAdd(1, ordering: .relaxed).newValue == 3 {
-                        try? await pass.prepare(library: [b, a])
+            let analyzed = Atomic(0)
+            // Change the queue after both analyses, at the final membership check.
+            let hasMore = try await Analyzer.$duringAnalysis.withValue({
+                _ = analyzed.wrappingAdd(1, ordering: .relaxed)
+            }) {
+                try await pass.runStep(
+                    maximumPhotos: 2,
+                    isCurrent: {
+                        if analyzed.load(ordering: .relaxed) == 2 { try? await pass.prepare(library: [b, a]) }
+                        return true
                     }
-                    return true
-                }
-            ) { true }
+                ) { true }
+            }
+            #expect(analyzed.load(ordering: .relaxed) == 2)
             #expect(hasMore)
             #expect(try store.analyzedPhotos().isEmpty)
         }
@@ -120,7 +149,7 @@ import Testing
                 try await pass.runStep(maximumPhotos: 1) { true }
             }
             #expect(!change)
-            #expect(try store.faces(of: source).isEmpty)
+            #expect(try store.persons(minimumPhotos: 1, matching: source).isEmpty)
             #expect(try store.visiblePhotos(of: target, in: Set(library)) == Set(library))
         }
     }

@@ -28,9 +28,10 @@ enum AppleFaceFinder {
     /// The pinned Vision revisions, the same on OS 26 and 27. Landmark revision 4 finds no landmarks in most small faces.
     static let revision = "vision-3-3-3"
 
-    static func faces(in image: CGImage) async throws -> [Face] {
+    static func faces(in image: CGImage, check: @Sendable () async throws -> Void = {}) async throws -> [Face] {
         let handler = ImageRequestHandler(image)
         let size = CGSize(width: image.width, height: image.height)
+        try await check()
         let found = try await handler.perform(AppleVisionComputePolicy.prepare(DetectFaceRectanglesRequest(.revision3)))
             .filter {
                 let box = $0.boundingBox.toImageCoordinates(size)
@@ -39,21 +40,26 @@ enum AppleFaceFinder {
         guard !found.isEmpty else { return [] }
         var landmarksRequest = try AppleVisionComputePolicy.prepare(DetectFaceLandmarksRequest(.revision3))
         landmarksRequest.inputFaceObservations = found
+        try await check()
         let marked = try await handler.perform(landmarksRequest)
         // The quality result keeps the IDs of its input, but its landmark points are all zero.
         var qualityRequest = try AppleVisionComputePolicy.prepare(DetectFaceCaptureQualityRequest(.revision3))
         qualityRequest.inputFaceObservations = marked
+        try await check()
         let rated = try await handler.perform(qualityRequest)
-        return try marked.compactMap { observation in
+        var results: [Face] = []
+        for observation in marked {
+            try await check()
             guard let quality = rated.first(where: { $0.uuid == observation.uuid })?.captureQuality?.score,
                 quality >= minimumQuality, let landmarks = observation.landmarks,
                 let points = alignmentPoints(landmarks, size: size),
                 let transform = similarity(from: points, to: targets),
                 let box = clipped(observation.boundingBox)
-            else { return nil }
+            else { continue }
             guard let crop = crop(image, transform) else { throw FaceStoreError.unavailable }
-            return Face(box: box, quality: quality, crop: crop)
+            results.append(Face(box: box, quality: quality, crop: crop))
         }
+        return results
     }
 
     /// The part of the box inside the image. A face at the border can have a box that ends outside.
