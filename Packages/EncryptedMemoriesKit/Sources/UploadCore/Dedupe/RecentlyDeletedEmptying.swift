@@ -10,7 +10,8 @@ public enum RecentlyDeletedEmptying {
     }
 
     public enum Prompt: Equatable, Sendable {
-        case checking, confirm, failed(PendingMergeCheck.Reason)
+        case checking, confirm
+        case failed(PendingMergeCheck.Reason)
 
         public static func prepare(
             includesProtonTrash: Bool, checkingMergesWith duplicates: (any ExactDuplicateMerging)?,
