@@ -514,7 +514,6 @@ struct MainView: View {
                     searchText: committedSearchText,
                     isSearchPending: isCommittedSemanticSearchPending,
                     semanticMatches: committedSemanticMatches,
-                    nameOnlyMatches: semanticQuery?.nameOnlyMatches(for: normalizedCommittedSearchText) ?? [],
                     requiredUIDs: committedSuggestionMatches,
                     selectionMode: selectionMode,
                     media: backend,
@@ -798,7 +797,6 @@ struct MainView: View {
                     searchText: committedSearchText,
                     isSearchPending: isCommittedSemanticSearchPending,
                     semanticMatches: committedSemanticMatches,
-                    nameOnlyMatches: semanticQuery?.nameOnlyMatches(for: normalizedCommittedSearchText) ?? [],
                     requiredUIDs: committedSuggestionMatches,
                     refinement: activeRefinement,
                     onClearRefinement: { applyRefinement(.all) },
@@ -2506,8 +2504,8 @@ struct MainView: View {
             && semanticQuery?.isResolving(committedQuery: normalizedCommittedSearchText) == true
     }
 
-    private var committedSemanticMatches: Set<PhotoUID>? {
-        semanticQuery?.rankedMatches(forCommittedQuery: normalizedCommittedSearchText, includingPeople: false)
+    private var committedSemanticMatches: PhotoSearchMatches? {
+        semanticQuery?.matches(forCommittedQuery: normalizedCommittedSearchText)
     }
 
     private func trashSelected() {

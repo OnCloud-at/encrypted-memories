@@ -513,7 +513,7 @@ struct MobileTimelineScreen: View {
     /// content replacement from selection, toolbar and presentation updates without scanning every photo UID.
     private var visibleContentRevision: UInt64 {
         if hasProjectionCriteria, let projection = searchProjection?.retained(for: searchKey) {
-            return projection.revision &* 4 &+ 1
+            return projection.revision
         }
         return model.gridRevision
     }
@@ -809,10 +809,6 @@ struct MobileTimelineScreen: View {
             && semanticQuery?.isResolving(committedQuery: normalizedCommittedSearchText) == true
     }
 
-    private var committedSemanticMatches: Set<PhotoUID>? {
-        semanticQuery?.rankedMatches(forCommittedQuery: normalizedCommittedSearchText, includingPeople: false)
-    }
-
     /// The text query that file names can match; a structured suggestion has none.
     private var nameQuery: String {
         committedSuggestionMatches == nil ? normalizedCommittedSearchText : ""
@@ -834,8 +830,7 @@ struct MobileTimelineScreen: View {
             sourceRevision: model.timelineRevision,
             query: normalizedCommittedSearchText,
             context: TimelineSearchContext(favoriteUIDs: model.favoriteUIDs, photoNames: photoNames),
-            semanticMatches: committedSemanticMatches,
-            nameOnlyMatches: semanticQuery?.nameOnlyMatches(for: normalizedCommittedSearchText) ?? [],
+            semanticMatches: semanticQuery?.matches(forCommittedQuery: normalizedCommittedSearchText),
             refinement: refinement
         )
     }

@@ -142,13 +142,8 @@ public final class MLSmartSearchQueryCoordinator {
     /// newer `requestedQuery`, the last resolved pair remains available so hosts can keep their currently
     /// committed grid authoritative until that newer query is committed.
     private var result: MLQueryMatches?
-    public var rankedUIDs: [PhotoUID]? { result?.uids }
-    public func nameOnlyMatches(for query: String) -> Set<PhotoUID> {
-        guard resolvedQuery == query, let result, result.currentNames != nil else { return [] }
-        return Set(result.people).subtracting(result.ordinary)
-    }
     public private(set) var isSearching = false
-    /// Normalized query currently being resolved, and the exact query that owns `rankedUIDs`.
+    /// Normalized query currently being resolved, and the exact query that owns the result.
     /// Hosts never combine results with an independently committed lexical query by timing alone.
     public private(set) var requestedQuery: String?
     public private(set) var resolvedQuery: String?
@@ -227,18 +222,16 @@ public final class MLSmartSearchQueryCoordinator {
     }
 
     private func refreshNames(for text: String, previous: MLNameRevision) async {
-        guard scope == .all, requestedQuery == text, result?.names === previous else { return }
-        let refreshed = try? await lifecycle.nameMatches(for: text)
-        guard scope == .all, requestedQuery == text, result?.names === previous, let result else { return }
-        self.result = MLQueryMatches(people: refreshed?.0 ?? [], ordinary: result.ordinary, names: refreshed?.1)
+        guard scope == .all, requestedQuery == text, let result, result.names === previous else { return }
+        let refreshed = try? await lifecycle.nameMatches(for: text, ordinary: result.matches.ordinary)
+        guard scope == .all, requestedQuery == text, self.result?.names === previous else { return }
+        self.result = refreshed ?? MLQueryMatches(matches: result.matches.ordinary, names: nil)
         observeNames(for: text, matches: self.result)
     }
 
-    /// The ranked UIDs as a set when `query` is exactly the query that owns them, otherwise `nil`. A host passes its
-    /// committed, trimmed search text, so the result of an older query never filters the grid of a newer one.
-    public func rankedMatches(forCommittedQuery query: String, includingPeople: Bool = true) -> Set<PhotoUID>? {
-        guard resolvedQuery == query else { return nil }
-        return (includingPeople ? rankedUIDs : result?.ordinary).map(Set.init)
+    /// A committed query keeps its result while the next query resolves. Revocation takes effect synchronously.
+    public func matches(forCommittedQuery query: String) -> PhotoSearchMatches? {
+        resolvedQuery == query ? result?.current : nil
     }
 
     /// True while `query` itself is still being resolved, so a host keeps its grid on the last result.
@@ -277,13 +270,7 @@ public final class MLSmartSearchQueryCoordinator {
 }
 
 struct MLQueryMatches: Sendable {
-    let people: [PhotoUID]
-    let ordinary: [PhotoUID]
+    let matches: PhotoSearchMatches
     let names: MLNameRevision?
-    var currentNames: MLNameRevision? { names?.valid == true ? names : nil }
-    var uids: [PhotoUID] {
-        guard !people.isEmpty, currentNames != nil else { return ordinary }
-        let listed = Set(people)
-        return people + ordinary.filter { !listed.contains($0) }
-    }
+    var current: PhotoSearchMatches { names?.valid == false ? matches.ordinary : matches }
 }

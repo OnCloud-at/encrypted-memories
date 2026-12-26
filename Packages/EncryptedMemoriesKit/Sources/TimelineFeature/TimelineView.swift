@@ -25,8 +25,7 @@ public struct TimelineView: View {
     /// phase the timeline must not expose lexical fallback content or a premature empty state.
     private let isSearchPending: Bool
     /// UIDs the on-device Smart Search ranked for `searchText` (nil = semantic search inactive).
-    private let semanticMatches: Set<PhotoUID>?
-    private let nameOnlyMatches: Set<PhotoUID>
+    private let semanticMatches: PhotoSearchMatches?
     /// Resolved result set of a selected structured suggestion. `searchText` is then its display title only.
     private let requiredUIDs: Set<PhotoUID>?
     /// Library filters (favorites, photos, videos). They narrow the same projection as a search query.
@@ -64,8 +63,7 @@ public struct TimelineView: View {
         routeInitialScrollAnchor: GridScrollAnchor<PhotoUID>? = nil,
         searchText: String = "",
         isSearchPending: Bool = false,
-        semanticMatches: Set<PhotoUID>? = nil,
-        nameOnlyMatches: Set<PhotoUID> = [],
+        semanticMatches: PhotoSearchMatches? = nil,
         requiredUIDs: Set<PhotoUID>? = nil,
         refinement: TimelineRefinement = .all,
         onClearRefinement: (() -> Void)? = nil,
@@ -94,7 +92,6 @@ public struct TimelineView: View {
         self.searchText = searchText
         self.isSearchPending = isSearchPending
         self.semanticMatches = semanticMatches
-        self.nameOnlyMatches = nameOnlyMatches
         self.requiredUIDs = requiredUIDs
         self.refinement = refinement
         self.onClearRefinement = onClearRefinement
@@ -278,7 +275,6 @@ public struct TimelineView: View {
             context: TimelineSearchContext(
                 activeFilter: model.filter, favoriteUIDs: favoriteUIDs, photoNames: photoNames),
             semanticMatches: requiredUIDs == nil ? semanticMatches : nil,
-            nameOnlyMatches: requiredUIDs == nil ? nameOnlyMatches : [],
             refinement: refinement,
             requiredUIDs: requiredUIDs
         )
@@ -320,7 +316,7 @@ public struct TimelineView: View {
 
     private var gridDataRevision: Int {
         if hasSearchQuery, let projection = searchProjection?.retained(for: searchKey) {
-            return Int(truncatingIfNeeded: projection.revision &* 2 &+ 1)
+            return Int(truncatingIfNeeded: projection.revision)
         }
         return Int(truncatingIfNeeded: model.gridSourceRevision &* 2)
     }
