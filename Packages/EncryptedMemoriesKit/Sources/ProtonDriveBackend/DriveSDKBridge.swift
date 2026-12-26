@@ -2371,19 +2371,21 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     private func editedRevertNamesImpl(main: PhotoUID, original: PhotoUID) async throws -> EditedPhotoRevertNames? {
         let root = try await resolvePhotosRoot()
         guard main.volumeID == root.volumeID, original.volumeID == root.volumeID,
-            let shareID = photosShareID, let keySource = try? await fileSource()
-        else { return nil }
+            let shareID = photosShareID
+        else { throw DriveBridgeError.noPhotosShare }
         let related = try await driveSession.fetchRelatedPhotoLinkIDs(volumeID: root.volumeID, mainLinkID: main.nodeID)
+        relatedLinkIDsByMain?[main.nodeID] = related
+        editedOriginals[main.nodeID] = nil
         guard related.contains(original.nodeID) else { return nil }
+        let keySource = try await fileSource()
         let links = try await driveSession.fetchEditedPhotoLinks(
             shareID: shareID, linkIDs: [main.nodeID] + related)
         let files = try await Self.relatedFiles(
             in: links, rootKey: { try await keySource.nodeKey(ofLinkID: root.nodeID) }, crypto: crypto)
-        guard Self.selectedOriginal(main: main.nodeID, files: files) == original.nodeID,
+        guard let selected = Self.selectedOriginal(main: main.nodeID, files: files),
             let mainName = files[main.nodeID]?.name, let originalName = files[original.nodeID]?.name
-        else {
-            return nil
-        }
+        else { throw AlbumReadIncompleteError() }
+        guard selected == original.nodeID else { return nil }
         return EditedPhotoRevertNames(main: mainName, original: originalName)
     }
 

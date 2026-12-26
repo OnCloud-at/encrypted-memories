@@ -299,22 +299,22 @@ public actor EditedOriginalRevert {
 
     private func trashEditedMain(_ journal: EditedOriginalRevertJournal) async throws {
         let editedMain = journal.editedMainUID
-        // Never trash the edited main without a copy that is an active standalone photo right now. Without this
-        // check, a journal whose copy is gone, or whose "copy" is a related file of the edited photo, would put
-        // both photos in the trash and leave the library empty.
+        // A related file can be active and still go to trash with the edit. Prove the copy is standalone last.
         let copy = try copyUID(of: journal)
-        // One batched read answers both questions: is the copy an active photo, and is the edited main still in
-        // the library?
         let active = try await remote.activeUIDs(among: [copy, editedMain])
+        let original = PhotoUID(volumeID: editedMain.volumeID, nodeID: journal.originalLinkID)
+        if active.contains(editedMain), try await remote.editedRevertNames(main: editedMain, original: original) == nil
+        {
+            // The chosen original changed. Keep the saved copy, but require a new choice.
+            try Task.checkCancellation()
+            try journalStore.remove(forEditedMain: editedMain)
+            throw RevertError.originalMismatch
+        }
         guard active.contains(copy), try await relations.isStandaloneMain(copy.nodeID) else {
             throw RevertError.copyNotConfirmed
         }
-        // A resumed trash step skips a main that an earlier attempt already moved.
         guard active.contains(editedMain) else { return }
-        let original = PhotoUID(volumeID: editedMain.volumeID, nodeID: journal.originalLinkID)
-        guard try await remote.editedRevertNames(main: editedMain, original: original) != nil else {
-            throw RevertError.originalMismatch
-        }
+        try Task.checkCancellation()
         try await remote.trashReplaced([editedMain])
         // Confirm by the main's state alone: the main must no longer be active. Otherwise the journal stays for
         // the next attempt.

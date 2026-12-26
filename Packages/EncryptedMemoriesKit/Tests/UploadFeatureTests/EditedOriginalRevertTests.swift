@@ -756,23 +756,37 @@ final class EditedOriginalRevertTests: XCTestCase {
             XCTFail("trash should fail")
         } catch {}
 
-        server.originalStillMatches = false
+        let saved = try XCTUnwrap(try journalStore.journal(forEditedMain: editedMain))
+        let copy = try XCTUnwrap(saved.copyUID)
+        let otherOriginal = PhotoUID(volumeID: "own", nodeID: "other-original")
+        do {
+            _ = try await makeOrchestrator().revert(
+                editedMain: editedMain, original: otherOriginal, restoredName: "IMG_0002 (original).heic")
+            XCTFail("a different original cannot reuse the saved copy")
+        } catch let error as EditedOriginalRevert.RevertError {
+            XCTAssertEqual(error, .originalMismatch)
+        }
+        for error in [CancellationError() as any Error, URLError(.timedOut)] {
+            server.nameReadError = error
+            let interrupted = try await makeOrchestrator().resumePending()
+            XCTAssertThrowsError(try XCTUnwrap(interrupted.first).result.get())
+            XCTAssertEqual(try journalStore.journal(forEditedMain: editedMain), saved)
+        }
+        server.nameReadError = nil
+        server.chosenOriginal = otherOriginal
         let pending = try await makeOrchestrator().resumePending()
         XCTAssertThrowsError(try XCTUnwrap(pending.first).result.get()) {
             XCTAssertEqual($0 as? EditedOriginalRevert.RevertError, .originalMismatch)
         }
         XCTAssertTrue(server.trashCalls().isEmpty)
-        server.originalStillMatches = true
-        let otherOriginal = PhotoUID(volumeID: "own", nodeID: "other-original")
-        do {
-            _ = try await makeOrchestrator().revert(
-                editedMain: editedMain, original: otherOriginal, restoredName: "IMG_0001 (original).heic")
-            XCTFail("a mismatched original must fail")
-        } catch let error as EditedOriginalRevert.RevertError {
-            XCTAssertEqual(error, .originalMismatch)
-        }
-
-        XCTAssertNotNil(try journalStore.journal(forEditedMain: editedMain), "the journal is kept")
+        XCTAssertNil(try journalStore.journal(forEditedMain: editedMain))
+        let restarted = try await makeOrchestrator().resumePending()
+        XCTAssertTrue(restarted.isEmpty)
+        let active = try await server.activeUIDs(among: [copy, editedMain])
+        XCTAssertEqual(active, [copy, editedMain])
+        _ = try await makeOrchestrator().revert(
+            editedMain: editedMain, original: otherOriginal, restoredName: "IMG_0002 (original).heic")
+        XCTAssertEqual(server.trashCalls(), [[editedMain]])
     }
 
     /// F9: one corrupt journal file must not stop the resume of every other revert. The corrupt journal is
@@ -1243,9 +1257,12 @@ private final class FakeRevertRemote: EditedOriginalRevertRemote, SeriesAlbumCar
 
     // OriginalFileProvider
 
-    var originalStillMatches = true
+    var chosenOriginal: PhotoUID?
+    var nameReadError: (any Error)?
     func editedRevertNames(main: PhotoUID, original: PhotoUID) async throws -> EditedPhotoRevertNames? {
-        originalStillMatches ? .init(main: "edit.jpg", original: "edit.heic") : nil
+        if let nameReadError { throw nameReadError }
+        if let chosenOriginal, original != chosenOriginal { return nil }
+        return .init(main: "edit.jpg", original: "edit.heic")
     }
 
     func originalSource(for uid: PhotoUID) async throws -> SeriesMemberSource {
@@ -1332,7 +1349,7 @@ private final class FakeRevertRemote: EditedOriginalRevertRemote, SeriesAlbumCar
     func relatedPhotoLinkIDs(ofMainLinkID mainLinkID: String) async throws -> Set<String> {
         lock.withLock {
             guard mainLinkID == "edited" else { return [] }
-            return ["original"]
+            return [chosenOriginal?.nodeID ?? "original"]
         }
     }
 
