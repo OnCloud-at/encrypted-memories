@@ -133,7 +133,8 @@ final class MobileDuplicatesUITests: XCTestCase {
             confirm.tap()
             let result = app.staticTexts["duplicates.result"]
             XCTAssertTrue(result.waitForHostedExistence())
-            XCTAssertEqual(result.label, language == "de" ? "1 von 2 Gruppen zusammengeführt." : "1 of 2 groups merged.")
+            XCTAssertEqual(
+                result.label, language == "de" ? "1 von 2 Gruppen zusammengeführt." : "1 of 2 groups merged.")
             XCTAssertFalse(app.staticTexts["duplicates.result.message"].exists)
             let retry = app.buttons["duplicates.retryMerge"]
             XCTAssertTrue(retry.exists)

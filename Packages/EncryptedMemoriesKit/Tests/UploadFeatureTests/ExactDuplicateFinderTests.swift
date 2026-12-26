@@ -4739,7 +4739,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
         // Another device keeps the duplicate of the second group and trashes its kept photo meanwhile.
         let remote = try trashThatAlsoMovesTheKeeper(of: groups[1])
 
-        let results = await finder(resolver: resolver, remote: remote).merge(requestsFor(groups.map { ($0, $0.members[0]) }))
+        let results = await finder(resolver: resolver, remote: remote).merge(
+            requestsFor(groups.map { ($0, $0.members[0]) }))
 
         XCTAssertEqual(try? results[1].get(), .skipped(.keptLeftLibraryDuringMerge))
         XCTAssertEqual(state(of: groups[1].members[1]), .active, "one copy stays")
@@ -6209,7 +6210,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
         await model.mergeAll()
 
-        XCTAssertEqual(server.links.first { $0.linkID == poorer.nodeID }?.state, .trashed, "the keeper has every detail")
+        XCTAssertEqual(
+            server.links.first { $0.linkID == poorer.nodeID }?.state, .trashed, "the keeper has every detail")
         let active = [first, second].filter { uid in server.links.first { $0.linkID == uid.nodeID }?.state == .active }
         XCTAssertEqual(active, [group.kept], "one of the two equal copies moves to Recently Deleted")
         XCTAssertEqual(violations, [])
@@ -7310,7 +7312,9 @@ final class ExactDuplicateFinderTests: XCTestCase {
             model.groups.first { $0.members.contains(first) }?.kept, second,
             "the screen reads the group again and checks the favorite")
 
-        let item = { (uid: PhotoUID) in PhotoItem(uid: uid, captureTime: Date(timeIntervalSince1970: 0), mediaType: "image/heic") }
+        let item = { (uid: PhotoUID) in
+            PhotoItem(uid: uid, captureTime: Date(timeIntervalSince1970: 0), mediaType: "image/heic")
+        }
         let plan = model.mergePlan(libraryRevision: 0, item: item)
         XCTAssertEqual(model.group(containing: rotated)?.kept, rotated)
         server.setStoredDetails([orientation], of: rotated)

@@ -168,18 +168,12 @@ final class ExactDuplicatesModelTests: XCTestCase {
             XCTAssertTrue(Task.isCancelled, "the entered receiver resumes in the cancelled worker")
             await delivered.pass()
         }
-        let merge: Task<Void, Never>?
-        if cancellation == .screen {
-            merge = nil
-            model.groupAppeared(affected.id)
-        } else {
-            merge = Task { await model.load(checkAllGroups: true) }
-        }
+        let checking = Task { await model.load(checkAllGroups: true) }
         await assertEventually({ entered.hasWaiters }, "the receiver holds the captured metadata page")
         let completed = model.rankingProgress?.completed ?? 0
         switch cancellation {
         case .screen: model.screenDisappeared()
-        case .caller: merge?.cancel()
+        case .caller: checking.cancel()
         }
         entered.open()
         await assertEventually({ delivered.hasWaiters }, "the cancelled receiver reaches publication before teardown")
@@ -192,7 +186,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.afterRankingPage = nil
         finder.fingerprints = [:]
         delivered.open()
-        if let merge { await merge.value }
+        await checking.value
         await assertEventually({ finder.activeRankings == 0 }, "the old worker finishes")
         finder.replaceScans([.init(groups: [affected], coverage: .complete)])
         finder.rankGate.close()
@@ -217,7 +211,9 @@ final class ExactDuplicatesModelTests: XCTestCase {
             .skipped(.preselectionChanged),
         ] {
             let finder = FakeDuplicateFinder(scans: [
-                .init(groups: initial, coverage: .complete), .init(groups: [affected], coverage: .complete),
+                .init(groups: initial, coverage: .complete),
+                .init(groups: [affected, initial[48]], coverage: .complete),
+                .init(groups: [affected], coverage: .complete),
             ])
             finder.outcomes[affected.id] = outcome
             let (model, _) = makeModel(finder)
@@ -225,8 +221,8 @@ final class ExactDuplicatesModelTests: XCTestCase {
             let delivery = BuildGate()
             delivery.close()
             finder.beforeRankingPage = { _ in await delivery.pass() }
-            model.groupAppeared(initial[48].id)
-            await assertEventually({ delivery.hasWaiters }, "a scroll page has read its old metadata")
+            let check = Task { await model.load() }
+            await assertEventually({ delivery.hasWaiters }, "the new page has read its old metadata")
             finder.beforeRankingPage = nil
             finder.mergeGate.close()
             let merge = Task { await model.mergeAll() }
@@ -235,10 +231,11 @@ final class ExactDuplicatesModelTests: XCTestCase {
             finder.fingerprints[affected.members[1]] = ExactDuplicateFingerprint(pixelWidth: 42)
             finder.mergeGate.open()
             await assertEventually(
-                { finder.scanCalls == 2 && finder.rankGate.hasWaiters }, "the reload checks fresh metadata")
+                { finder.scanCalls == 3 && finder.rankGate.hasWaiters }, "the reload checks fresh metadata")
             XCTAssertFalse(model.groups[0].isRanked)
             delivery.open()
-            await assertEventually({ finder.activeRankings == 1 }, "the cancelled scroll callback finishes")
+            await check.value
+            XCTAssertEqual(finder.activeRankings, 1, "the cancelled callback finished")
 
             XCTAssertFalse(model.groups[0].isRanked, "old metadata cannot mark the replacement group checked")
             XCTAssertNil(model.knownDuplicateCount)
@@ -391,6 +388,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let smaller = ExactDuplicateGroup(contentHash: "A", hashKeyEpoch: "e", members: [a1, a3])
         let finder = FakeDuplicateFinder(scans: [
             .init(groups: [groupA], coverage: .complete),
+            .init(groups: [groupA, groupB], coverage: .complete),
             .init(groups: [smaller] + manyGroups(60), coverage: .complete),
         ])
         finder.outcomes = ["A": .merged(kept: a1, trashed: [a2], keptDuplicates: [a3: .differentDetails])]
@@ -398,12 +396,21 @@ final class ExactDuplicatesModelTests: XCTestCase {
         trashGate.close()
         let model = ExactDuplicatesModel(finder: finder) { _ in await trashGate.pass() }
         await model.load()
+        finder.rankGate.close()
+        let checking = Task { await model.load() }
+        await finder.rankGate.waitForArrival()
+        XCTAssertNotNil(model.rankingLine)
         let merge = Task { await model.merge(groupID: "A") }
         await assertEventually({ trashGate.hasWaiters }, "the invalidated merge waits before its reload")
 
         XCTAssertNil(model.metadataCheckNote)
         XCTAssertNil(model.rankingLine)
         XCTAssertNil(model.knownDuplicateCount)
+        XCTAssertNotNil(model.rankingProgress)
+        finder.rankGate.open()
+        await checking.value
+        XCTAssertNil(model.rankingProgress)
+        XCTAssertNil(model.metadataCheckNote)
         trashGate.open()
         await merge.value
 
@@ -411,31 +418,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(
             model.metadataCheckNote, L10n.string("duplicates.groups_checked \(48.formatted()) \(61.formatted())"))
         XCTAssertNil(model.rankingLine)
-    }
-
-    func testInvalidatedMergeHidesAnActiveScrollRankingLine() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA] + manyGroups(100), coverage: .complete)])
-        finder.outcomes = ["A": .merged(kept: a1, trashed: [a2], keptDuplicates: [a3: .differentDetails])]
-        let trashGate = BuildGate()
-        trashGate.close()
-        let model = ExactDuplicatesModel(finder: finder) { _ in await trashGate.pass() }
-        await model.load()
-        finder.rankGate.close()
-        model.groupAppeared(model.groups[72].id)
-        await assertEventually({ finder.rankGate.hasWaiters }, "scroll ranking runs before the merge")
-        XCTAssertNotNil(model.rankingLine)
-        let merge = Task { await model.merge(groupID: "A") }
-        await assertEventually({ trashGate.hasWaiters }, "the invalidated merge waits while scrolling still ranks")
-
-        XCTAssertNotNil(model.rankingProgress, "the presentation does not stop scroll ranking")
-        XCTAssertNil(model.rankingLine)
-        finder.rankGate.open()
-        await assertEventually({ model.rankingProgress == nil }, "scroll ranking finishes while the merge waits")
-        XCTAssertNil(model.metadataCheckNote)
-        trashGate.open()
-        await merge.value
-
-        XCTAssertNotNil(model.metadataCheckNote, "the successful reload restores current checked-group progress")
     }
 
     func testAFailedRankingKeepsTheFallbackOrderAndShowsTheGroups() async {
@@ -660,19 +642,21 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let (model, _) = makeModel(finder)
         await model.load()
         let shownKept = model.groups.first { $0.id == late.id }?.kept
-        // A scroll ranking of the late group starts first and lands only after Merge All read the same group.
+        // A new scan brings the late group into the first page after the previous check.
         finder.ranked = [late.id: Array(late.members.reversed())]
         finder.heldGroups = [late.id]
         finder.holdGate.close()
-        model.groupAppeared(late.id)
-        await assertEventually({ finder.holdGate.hasWaiters }, "the scroll ranking reads the late group")
+        finder.replaceScans([.init(groups: [late] + groups.prefix(48), coverage: .complete)])
+        let check = Task { await model.load() }
+        await assertEventually({ finder.holdGate.hasWaiters }, "the next check reads the late group")
         finder.heldGroups = []
         finder.mergeGate.close()
         let merge = Task { await model.mergeAll() }
         await assertEventually({ finder.mergeGate.hasWaiters }, "the merge runs")
         XCTAssertEqual(model.group(withID: late.id)?.kept, shownKept)
         finder.holdGate.open()
-        await assertEventually({ finder.activeRankings == 0 }, "the scroll ranking lands")
+        await check.value
+        XCTAssertEqual(finder.activeRankings, 0)
         XCTAssertEqual(model.group(withID: late.id)?.kept, late.members.last)
         finder.mergeGate.open()
         await merge.value
@@ -739,7 +723,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(group?.badges(of: a2), [], "a member without facts has no badge")
     }
 
-    // MARK: - Ranking only what the screen shows
+    // MARK: - Ranking pages
 
     private func manyGroups(_ count: Int) -> [ExactDuplicateGroup] {
         (0..<count).map { index in
@@ -749,53 +733,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
                     PhotoUID(volumeID: "v", nodeID: "g\(index)-1"), PhotoUID(volumeID: "v", nodeID: "g\(index)-2"),
                 ])
         }
-    }
-
-    func testOpeningRanksTwoPagesAndScrollingRanksTheShownPageAndTheNext() async {
-        let groups = manyGroups(1_500)
-        let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        await model.load()
-        let size = ExactDuplicatesModel.rankingPageSize
-        XCTAssertEqual(Set(finder.rankedGroups.joined()), Set(groups.prefix(2 * size).map(\.id)))
-        XCTAssertEqual(model.groups.filter(\.isRanked).count, 2 * size)
-
-        model.groupAppeared(groups[5 * size + 3].id)
-        await assertEventually({ model.groups.filter(\.isRanked).count == 4 * size }, "the shown pages rank")
-        let expected = groups.prefix(2 * size).map(\.id) + groups[(5 * size)..<(7 * size)].map(\.id)
-        XCTAssertEqual(Set(finder.rankedGroups.joined()), Set(expected))
-        XCTAssertEqual(finder.rankedGroups.joined().count, 4 * size, "no group is read twice")
-    }
-
-    func testTheRankingQueueKeepsTheNewestPagesAndAnOlderPageRanksWhenShownAgain() async {
-        let groups = manyGroups(1_500)
-        let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        await model.load()
-        let size = ExactDuplicatesModel.rankingPageSize
-        // The scroll ranking shows no progress row, so the test reads the queue that the model keeps for it.
-        func progress(_ total: Int) -> ExactDuplicateScanProgress {
-            ExactDuplicateScanProgress(completed: 0, total: total)
-        }
-        finder.rankGate.close()
-        model.groupAppeared(groups[10 * size].id)
-        await assertEventually({ finder.rankGate.hasWaiters }, "page 10 ranks")
-        model.groupAppeared(groups[20 * size].id)
-        await assertEventually({ model.rankingProgress == progress(4 * size) }, "pages 20 and 21 wait")
-        model.groupAppeared(groups[30 * size].id)
-        // Pages 11, 20, 21, 30, and 31 exceed the queue; page 11 gives way.
-        await assertEventually({ model.rankingProgress == progress(5 * size) }, "pages 30 and 31 wait")
-        finder.rankGate.open()
-        await assertEventually({ model.rankingProgress == nil }, "the ranking finishes")
-        let ranked = Set(model.groups.filter(\.isRanked).map(\.id))
-        for page in [0, 1, 10, 20, 21, 30, 31] {
-            XCTAssertTrue(
-                groups[(page * size)..<((page + 1) * size)].allSatisfy { ranked.contains($0.id) }, "page \(page)")
-        }
-        XCTAssertFalse(ranked.contains(groups[11 * size].id), "the oldest queued page gave way")
-
-        model.groupAppeared(groups[11 * size].id)
-        await assertEventually({ model.groups[11 * size].isRanked }, "page 11 ranks when shown again")
     }
 
     func testAFinishedDegradedCheckShowsNoRetryWithRetainedRankedGroups() async {
@@ -857,15 +794,19 @@ final class ExactDuplicatesModelTests: XCTestCase {
     }
 
     func testTheEntryNeverShowsAnUnrankedPageAsChecked() async {
-        let groups = manyGroups(60)
+        let groups = manyGroups(1_500)
         let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
         let (model, _) = makeModel(finder)
         await model.load()
 
         XCTAssertEqual(model.groups.filter(\.isRanked).count, 48)
+        XCTAssertEqual(Array(finder.rankedGroups.joined()), groups.prefix(48).map(\.id))
         XCTAssertNil(model.knownDuplicateCount)
         XCTAssertNil(model.copyCountText)
         XCTAssertEqual(model.mergeAllConfirmTitle, L10n.string("duplicates.merge"))
+        await model.load(checkAllGroups: true)
+        XCTAssertEqual(Array(finder.rankedGroups.joined()), groups.map(\.id), "every page exactly once")
+        XCTAssertEqual(model.knownDuplicateCount, groups.count)
     }
 
     func testCheckedMetadataSplitsPublishOnlyTheRemainingCount() async {
@@ -912,7 +853,8 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
         let leaving: Set<Data> = [Data([1])]
         finder.facts = [
-            "A": [a1: facts(givenUp: leaving), a2: facts(), a3: facts()], "B": [b1: facts(givenUp: leaving), b2: facts()],
+            "A": [a1: facts(givenUp: leaving), a2: facts(), a3: facts()],
+            "B": [b1: facts(givenUp: leaving), b2: facts()],
         ]
         let orientation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
         finder.storedDetails = [a1: [], a2: [], a3: [], b1: [], b2: [orientation]]
@@ -1897,7 +1839,8 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.knownDuplicateCount, 3)
         let cards = model.checkedCards(revision: 0, item: libraryItem())
         XCTAssertEqual(cards.map(\.members), [[a1, a2, a3], [b1, b2]])
-        XCTAssertEqual(cards.first?.suggestion.map(model.keepConfirmationMessage), L10n.string("duplicates.keep_chosen_message"))
+        XCTAssertEqual(
+            cards.first?.suggestion.map(model.keepConfirmationMessage), L10n.string("duplicates.keep_chosen_message"))
         XCTAssertFalse(model.canMerge(containing: a1))
         XCTAssertFalse(model.canMerge(containing: a3))
         XCTAssertFalse(model.canMerge(containing: b1))
@@ -2328,7 +2271,9 @@ final class ExactDuplicatesModelTests: XCTestCase {
             XCTAssertEqual(starts, 1)
             XCTAssertEqual(finder.batches, run == .changed ? [["B"]] : [["B", "A"]])
             XCTAssertEqual(finder.merges.map(\.group), run != .complete ? ["B"] : ["B", "A"])
-            let title = run != .complete ? ExactDuplicateMergeNotice.summary(merged: 1, total: 2)
+            let title =
+                run != .complete
+                ? ExactDuplicateMergeNotice.summary(merged: 1, total: 2)
                 : L10n.string("duplicates.merged_count \(3)")
             XCTAssertEqual(model.mergeResult?.title, title)
             XCTAssertEqual(model.mergeAllReachedItsEnd, run != .stop)
@@ -2680,7 +2625,8 @@ final class ExactDuplicatesModelTests: XCTestCase {
                 continue
             }
             if case .merged(_, _, let kept) = refusal, kept[a1] == .waitingForWiFi {
-                XCTAssertEqual(model.checkedCards().first?.reason, L10n.string("duplicates.kept_reason_waiting_for_wifi"))
+                XCTAssertEqual(
+                    model.checkedCards().first?.reason, L10n.string("duplicates.kept_reason_waiting_for_wifi"))
                 XCTAssertEqual(
                     model.keepSuggestions(in: .differing, item: libraryItem()), [suggestion], "a copy can work later")
                 continue

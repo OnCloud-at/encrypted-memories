@@ -57,8 +57,11 @@ public struct ExactDuplicatesView: View {
             }
             .onChange(of: NetworkMonitor.shared.isOnline) {
                 guard NetworkMonitor.shared.isOnline else { return }
-                if case .failed = model.content { Task { await model.load() } }
-                else if model.checkFailedNote != nil { Task { await model.load() } }
+                if case .failed = model.content {
+                    Task { await model.load() }
+                } else if model.checkFailedNote != nil {
+                    Task { await model.load() }
+                }
             }
             .onChange(of: confirmsMergeAll) {
                 guard confirmsMergeAll else { return }
@@ -107,13 +110,15 @@ public struct ExactDuplicatesView: View {
             loadingContent(model.loadingLine)
         case .failed(let message):
             if NetworkMonitor.shared.isOnline {
-            ContentUnavailableView {
-                Label(message, systemImage: "exclamationmark.icloud")
-            } actions: {
-                RetryButton(.prominent) { Task { await model.load() } }
+                ContentUnavailableView {
+                    Label(message, systemImage: "exclamationmark.icloud")
+                } actions: {
+                    RetryButton(.prominent) { Task { await model.load() } }
+                }
+                .frame(maxWidth: Self.readableWidth)
+            } else {
+                OfflineContentUnavailableView()
             }
-            .frame(maxWidth: Self.readableWidth)
-            } else { OfflineContentUnavailableView() }
         case .noDuplicates:
             let copy = model.emptyStateCopy
             ContentUnavailableView {
@@ -302,11 +307,13 @@ private struct ExactDuplicatesMergeBar: View {
             }
             if model.canRetryFailedMerges(item: item) {
                 if NetworkMonitor.shared.isOnline {
-                Button(L10n.string("duplicates.retry_merge")) { Task { await model.retryFailedMerges(item: item) } }
-                    .buttonStyle(.bordered)
-                    .padding(.top, 4)
-                    .accessibilityIdentifier("duplicates.retryMerge")
-                } else { Text(L10n.string("offline.content_title")).foregroundStyle(.secondary) }
+                    Button(L10n.string("duplicates.retry_merge")) { Task { await model.retryFailedMerges(item: item) } }
+                        .buttonStyle(.bordered)
+                        .padding(.top, 4)
+                        .accessibilityIdentifier("duplicates.retryMerge")
+                } else {
+                    Text(L10n.string("offline.content_title")).foregroundStyle(.secondary)
+                }
             }
         }
         .controlSize(.regular)
@@ -470,7 +477,6 @@ private struct DuplicateCard: View, Equatable {
         #if os(iOS)
             .collectionsCard()
         #endif
-        .onAppear { if let group = card.exact { model.groupAppeared(group.id) } }
     }
 
     @ViewBuilder private var actions: some View {
@@ -629,11 +635,13 @@ private struct ExactDuplicatesStatusRows: View {
         }
         if let note = model.checkFailedNote {
             if NetworkMonitor.shared.isOnline {
-            Label(note, systemImage: "exclamationmark.icloud")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            RetryButton(.compact) { Task { await model.load() } }
-            } else { Text(L10n.string("offline.content_title")).foregroundStyle(.secondary) }
+                Label(note, systemImage: "exclamationmark.icloud")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                RetryButton(.compact) { Task { await model.load() } }
+            } else {
+                Text(L10n.string("offline.content_title")).foregroundStyle(.secondary)
+            }
         }
     }
 }
