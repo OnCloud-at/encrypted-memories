@@ -79,9 +79,12 @@ extension SQLiteFaceStore {
                     FaceAnalysis(uid: uid("b1"), faces: [face(ben)]),
                 ], version: version)
             store.close()
-
+            try execute("PRAGMA user_version=99;", at: url)
+            #expect(open(url) == nil)
+            try execute("PRAGMA user_version=1;", at: url)
             let reopened = try #require(open(url))
             defer { reopened.close() }
+            #expect(try reopened.persons(minimumPhotos: 1).count == 2)
             try reopened.replaceFaces(
                 [FaceAnalysis(uid: uid("a2"), faces: [face([0.9, 0.1, 0, 0], quality: 0.9)])], version: version)
             let persons = try reopened.persons(minimumPhotos: 1)
@@ -626,7 +629,7 @@ extension SQLiteFaceStore {
         }
     }
 
-    @Test func facesOfAnEarlierDetectorNeitherNameANewFaceNorHideACurrentOne() throws {
+    @Test func groupLimitsKeepCurrentFacesAndPreferEstablishedPeople() throws {
         try withStore { store, _ in
             let detector = FaceAnalysisVersion(detectorRevision: "r4", model: version.model)
             let photos = try (0..<SQLiteFaceStore.facesPerGroup + 2).map {
@@ -637,16 +640,16 @@ extension SQLiteFaceStore {
             // The new detector no longer finds the face, so nothing shows how Anna looks.
             try store.replaceFaces([FaceAnalysis(uid: uid("a0"), faces: [])], version: detector)
             try store.replaceFaces([FaceAnalysis(uid: uid("new1"), faces: [face(anna)])], version: detector)
-            #expect(try store.faces(in: uid("new1")).map(\.person).filter { $0 == person }.isEmpty)
+            let newFace = try #require(try store.faces(in: uid("new1")).first)
+            #expect(newFace.person != person)
             // It finds one in another photo. The better faces of the earlier detector must not displace it after a load.
             try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(ben)])], version: detector)
             store.releaseMemory()
             try store.replaceFaces([FaceAnalysis(uid: uid("new2"), faces: [face(ben)])], version: detector)
             #expect(try store.faces(in: uid("new2")).map(\.person) == [person])
         }
-    }
 
-    @Test func fullGroupsGiveUpAPersonWithOneFaceAndKeepTheOthers() {
+        // At capacity, only a group with one face can yield its slot.
         var groups = FaceGroups(dimension: 4, maximumGroups: 2)
         let (first, second, third) = (FacePersonID.new(), FacePersonID.new(), FacePersonID.new())
         groups.add(ben, to: second)
@@ -691,19 +694,6 @@ extension SQLiteFaceStore {
             #expect(persons.first?.cover?.uid == uid("a1"))
             #expect(persons.last?.photoCount == 0 && persons.last?.cover == nil)
             #expect(try store.analyzedPhotos() == [uid("a1")])
-        }
-    }
-
-    @Test func aFileOfAnotherVersionIsRefusedAndStays() throws {
-        try withStore { store, url in
-            try store.replaceFaces([FaceAnalysis(uid: uid("a1"), faces: [face(anna)])], version: version)
-            store.close()
-            try execute("PRAGMA user_version=99;", at: url)
-            #expect(open(url) == nil)
-            try execute("PRAGMA user_version=1;", at: url)
-            let kept = try #require(open(url))
-            defer { kept.close() }
-            #expect(try kept.persons(minimumPhotos: 1).count == 1)
         }
     }
 
