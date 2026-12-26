@@ -57,6 +57,24 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertGreaterThan(selected.frame.midY, oldY + 20, "The dense row must actually scroll")
     }
 
+    func testUpdateShowsTheNewFeaturesOnce() {
+        launch("-EncryptedMemoriesIntroductionUpdate", "-EncryptedMemoriesIntroductionReset")
+        let close = app.buttons["introduction.done"]
+        XCTAssertTrue(close.waitForHostedExistence())
+        let title = app.staticTexts["introduction.title.0"]
+        XCTAssertTrue(title.waitForHostedExistence())
+        title.swipeLeft()
+        XCTAssertTrue(app.staticTexts["introduction.title.1"].waitForHostedExistence())
+        close.tap()
+        XCTAssertTrue(close.waitForHostedDisappearance())
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        app.terminate()
+
+        launch("-EncryptedMemoriesIntroductionUpdate")
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        XCTAssertFalse(app.buttons["introduction.done"].waitForExistence(timeout: 5))
+    }
+
     func testLibraryShowsThePhotosOfTheAccount() {
         launch()
         XCTAssertTrue(firstPhoto.waitForHostedExistence(), "the library grid shows no photo")

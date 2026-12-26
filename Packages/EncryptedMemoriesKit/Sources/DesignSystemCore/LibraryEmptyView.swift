@@ -44,7 +44,7 @@ public struct LibraryEmptyView: View {
 public struct LibraryEmptyBackupAction {
     private let isAvailable: Bool
     private let isEnabled: Bool
-    let perform: () -> Void
+    public let perform: () -> Void
 
     public init(isAvailable: Bool, isEnabled: Bool, perform: @escaping () -> Void) {
         self.isAvailable = isAvailable

@@ -236,6 +236,12 @@ import UploadCore
         #expect(
             second.next(busy(), estimatedBytes: nil, isTaskActive: false, at: start + .seconds(3)) == .held,
             "the second place looks again when the first one's question closes")
+        #expect(second.nextWhenCalm(at: start + .seconds(3)) == .held)
+        first.questionClosed()
+        #expect(second.nextWhenCalm(at: start + .seconds(4)) == .ask)
+        #expect(first.nextWhenCalm(at: start + .seconds(4)) == .held)
+        second.questionClosed()
+        #expect(!marker.value)
     }
 
     /// A place stops looking when only a change of the backup or the scene can let it ask: it keeps looking only while a

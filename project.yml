@@ -82,6 +82,8 @@ targets:
       - Shared/PrivacyInfo.xcprivacy
       - Shared/AppIntents.xcstrings
       - Packages/EncryptedMemoriesKit/Sources/DesignSystemCore/Resources/Branding.xcassets
+      - Shared/Introductions.swift
+      - Shared/IntroductionPages.swift
     dependencies:
       - target: EncryptedMemoriesWidget
       - package: EncryptedMemoriesKit
@@ -206,6 +208,8 @@ targets:
       - iOSApp
       - Shared/PrivacyInfo.xcprivacy
       - Shared/AppIntents.xcstrings
+      - Shared/Introductions.swift
+      - Shared/IntroductionPages.swift
     dependencies:
       - target: EncryptedMemoriesMobileWidget
       - package: EncryptedMemoriesKit

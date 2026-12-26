@@ -58,13 +58,17 @@ final class BackupLocalDataPurgeTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: root2.path))
     }
 
-    func testLogoutClearsPersistentDomainButRetainsRecoveryMarker() throws {
+    @MainActor func testLogoutClearsPersistentDomainButRetainsRecoveryMarker() throws {
+        let start = Introductions(release: 1, defaults: defaults, existingLibrary: { false })
+        start.signedIn(at: .distantPast)
         defaults.set("bookmark", forKey: "backup.folderBookmarks.v1")
         BackupLocalDataPurge.requestPurgeOnSignOut(
             defaults: defaults,
             persistentDomainName: suiteName
         )
 
+        let next = Introductions(release: 1, defaults: defaults, existingLibrary: { false })
+        XCTAssertNil(next.offer(session: .signedOut, external: false, now: .distantFuture))
         XCTAssertNil(defaults.string(forKey: "backup.folderBookmarks.v1"))
         XCTAssertTrue(BackupLocalDataPurge.isPurgePending(defaults: defaults))
     }
