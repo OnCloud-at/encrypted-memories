@@ -11,35 +11,70 @@ import Testing
 /// after the admission accepted it. A refused or superseded listing shows nothing; only a refused first load fails it,
 /// and a refresh stays silent.
 @Suite @MainActor struct WholeLibraryAdmissionTests {
-    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
-    func returningToAChangedLibraryShowsActivityOnlyForTheLoadAndItsMinimumTime(succeeds: Bool) async throws {
+    enum Return: CaseIterable, Sendable { case overdue, duringProbe, interrupted }
+
+    @Test(.timeLimit(.minutes(1)), arguments: Return.allCases)
+    func returningToAChangedLibraryShowsActivityOnlyForTheLoadAndItsMinimumTime(path: Return) async throws {
         let fixture = try await AdmissionFixture(
-            answers: [.accepted, .accepted, succeeds ? .accepted : .rejected], cached: true, holdsListing: true,
-            validatesCache: true)
+            answers: [.accepted, .accepted, path == .interrupted ? .rejected : .accepted],
+            cached: true, holdsListing: true, validatesCache: true)
         let timeline = fixture.timeline
         await timeline.load()
+        let added = admissionItem("arriving")
+        await fixture.library.add(added)
         let clock = TimelineRefreshTestClock()
         timeline.refreshActivityClock = clock.dependency
         let monitor = LibraryChangeMonitor(clock: clock.dependency)
-        await monitor.setWindowInFront(false)
-        await monitor.start(provider: fixture.library, initialToken: "older") {
-            await timeline.refreshLibraryInBackground(afterChangeFrom: monitor).monitorOutcome
+        let load: @MainActor @Sendable () async -> LibraryChangeRefreshOutcome = {
+            var handedOff = false
+            let result = await timeline.refreshLibraryInBackground(afterChangeFrom: monitor) { uids in
+                handedOff = timeline.showsRefreshActivity && uids == [added.uid]
+            }
+            if path == .duringProbe { #expect(handedOff, "Thumbnail work takes over before the hint ends") }
+            return result.monitorOutcome
         }
-        try #require(await clock.waitForSleepCount(1))
-        #expect(clock.requestedSleeps == [.seconds(60)])
-        clock.advance(by: .seconds(10))
-        #expect(!timeline.showsRefreshActivity)
-        await monitor.setWindowInFront(true)
-        try #require(await waitUntil { await fixture.library.isHoldingListing })
+        if path == .interrupted {
+            await monitor.restart(
+                provider: fixture.library, returningFromBackground: true, initialToken: "older", onChange: load)
+            try #require(await clock.waitForSleepCount(1))
+            clock.advance(by: .seconds(2))
+            await monitor.stop()
+            await monitor.restart(provider: fixture.library, onChange: load)
+            try #require(await clock.waitForSleepCount(2))
+            clock.advance(by: .seconds(3))
+        } else {
+            await monitor.setWindowInFront(false)
+            await monitor.start(
+                provider: fixture.library, initialToken: "older",
+                holdRefresh: {
+                    if path == .duringProbe { await monitor.setWindowInFront(true) }
+                    return false
+                }, onChange: load)
+            try #require(await clock.waitForSleepCount(1))
+            #expect(clock.requestedSleeps == [.seconds(60)])
+            clock.advance(by: path == .overdue ? .seconds(10) : .seconds(60))
+            if path == .overdue {
+                #expect(!timeline.showsRefreshActivity)
+                await monitor.setWindowInFront(true)
+            }
+        }
+        await fixture.library.waitForHeldListing()
         #expect(timeline.showsRefreshActivity)
-        if !succeeds { clock.advance(by: .seconds(2)) }
+        if path != .overdue { clock.advance(by: .seconds(2)) }
         #expect(timeline.showsRefreshActivity)
         await fixture.library.releaseListing()
-        try #require(await clock.waitForSleepCount(succeeds ? 3 : 2))
-        #expect(timeline.showsRefreshActivity == succeeds)
-        if succeeds {
-            clock.advance(by: .seconds(1))
-            #expect(await waitUntil { await !timeline.showsRefreshActivity })
+        try #require(await clock.waitForSleepCount(path == .duringProbe ? 2 : 3))
+        #expect(timeline.showsRefreshActivity == (path == .overdue))
+        if path == .overdue {
+            await withCheckedContinuation { hidden in
+                withObservationTracking {
+                    _ = timeline.showsRefreshActivity
+                } onChange: {
+                    hidden.resume()
+                }
+                clock.advance(by: .seconds(1))
+            }
+            #expect(!timeline.showsRefreshActivity)
         }
         await monitor.stop()
         await fixture.close()

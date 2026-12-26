@@ -186,6 +186,7 @@ struct MainView: View {
     /// Refresh routes and the library activity banner state.
     @State private var libraryRefresh = MacLibraryRefreshController()
     @State private var libraryChangeMonitor = LibraryChangeMonitor()
+    @State private var windowReport: Task<Void, Never>?
     private let feed: ThumbnailFeed
     private let temporalCoverImageLoader: TimelineTemporalCoverImageLoader
     private let zoomOpenSpring = (response: 0.34, damping: 0.86)
@@ -410,10 +411,7 @@ struct MainView: View {
             }
             .task { await uploadCoordinator.start() }
             .task { await startLibraryChangeMonitor() }
-            .onReceive(Self.windowChanges) { _ in
-                // Read the new key window after AppKit has finished switching between the app's windows.
-                Task { await reportWindowState() }
-            }
+            .onReceive(Self.windowChanges) { _ in reportWindowState() }
             .onReceive(NotificationCenter.default.publisher(for: .encryptedMemoriesUploadPhotos)) { notification in
                 guard MacAppProtection.shared.gate.admits(.app) else { return }
                 performUploadUIAction(.uploadPhotos, trigger: uploadTrigger(from: notification))
@@ -1757,8 +1755,13 @@ struct MainView: View {
             NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
         ].map { NotificationCenter.default.publisher(for: $0) })
 
-    private func reportWindowState() async {
-        await libraryChangeMonitor.setWindowInFront(NSApp.isActive && NSApp.keyWindow != nil)
+    /// Sample after AppKit finishes switching windows. Startup and later samples reach the monitor in order.
+    private func reportWindowState() {
+        let previous = windowReport
+        windowReport = Task { @MainActor in
+            await previous?.value
+            await libraryChangeMonitor.setWindowInFront(NSApp.isActive && NSApp.keyWindow != nil)
+        }
     }
 
     private func startLibraryChangeMonitor() async {
@@ -1772,7 +1775,8 @@ struct MainView: View {
         libraryRefresh.reconcileNewAssetThumbnails(
             timelineModel.takeInitialAuthoritativeAddedUIDs(), host: refreshHost)
         guard let provider = backend as? any LibraryChangeTokenProvider else { return }
-        await reportWindowState()
+        reportWindowState()
+        await windowReport?.value
         guard !Task.isCancelled else { return }
         await libraryChangeMonitor.start(
             provider: provider,
