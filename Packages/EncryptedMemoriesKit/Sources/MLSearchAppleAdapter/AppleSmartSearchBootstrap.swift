@@ -45,16 +45,17 @@ public enum AppleSmartSearchBootstrap {
         #if ENCRYPTED_MEMORIES_UPGRADE_TEST
             if UpgradeTestProbe.isRequested { return .available }
         #endif
-        let hasNeuralEngine = MLComputeDevice.allComputeDevices.contains { device in
+        return policy.availability(of: .smartSearch, device: device, tier: tier)
+    }
+
+    /// Read once: the device does not change while the app runs, and each snapshot asks for the availability.
+    private static let device = AppDeviceCapabilities(
+        available: MLComputeDevice.allComputeDevices.contains { device in
             if case .neuralEngine = device { return true }
             return false
-        }
-        let capabilities = AppDeviceCapabilities(
-            available: hasNeuralEngine ? [.neuralEngine] : [],
-            physicalMemoryBytes: ProcessInfo.processInfo.physicalMemory
-        )
-        return policy.availability(of: .smartSearch, device: capabilities, tier: tier)
-    }
+        } ? [.neuralEngine] : [],
+        physicalMemoryBytes: ProcessInfo.processInfo.physicalMemory
+    )
 
     public static func makeLifecycle(
         accountDirectory: URL,
@@ -148,7 +149,9 @@ public enum AppleSmartSearchBootstrap {
                 assetsProvider: assetsProvider,
                 nativeSearchFactory: nativeSearchFactory,
                 advertisedNativeSearchBackends: [.recognizedText, .documentText],
-                governor: MLClosureIndexingGovernor({ workGate.permitsIndexing() }),
+                governor: MLClosureIndexingGovernor({
+                    AppFeaturePolicy.restriction(of: .smartSearch) == nil && workGate.permitsIndexing()
+                }),
                 allowsDeveloperModels: allowsDeveloperModels,
                 featureAvailability: featureAvailability(),
                 indexingCapacityProfile: indexingCapacityProfile,

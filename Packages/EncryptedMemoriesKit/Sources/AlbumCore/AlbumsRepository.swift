@@ -15,6 +15,7 @@ public protocol AlbumManaging: AlbumOperations {
 /// catalog and membership reader and sends the five album writes for the owned Photos volume.
 public actor AlbumsRepository: AlbumManaging {
     public nonisolated let capabilities: AlbumCapabilities
+    private let features: AppFeaturePolicy
     private let catalogBackend: any AlbumCatalogBackend
     private let writeBackend: any AlbumWriteBackend
     private let didLeaveSharedAlbum: @Sendable (AlbumNodeIdentifier) async -> Void
@@ -36,11 +37,13 @@ public actor AlbumsRepository: AlbumManaging {
         catalogBackend: any AlbumCatalogBackend,
         writeBackend: any AlbumWriteBackend,
         capabilities: AlbumCapabilities = .sdkCatalogAndWrites,
+        features: AppFeaturePolicy = .production,
         didLeaveSharedAlbum: @escaping @Sendable (AlbumNodeIdentifier) async -> Void = { _ in }
     ) {
         self.catalogBackend = catalogBackend
         self.writeBackend = writeBackend
         self.capabilities = capabilities
+        self.features = features
         self.didLeaveSharedAlbum = didLeaveSharedAlbum
     }
 
@@ -101,6 +104,7 @@ public actor AlbumsRepository: AlbumManaging {
                 gap: "the wired SDK has no leave-shared-node operation"
             )
         }
+        try features.require(.albumRemoval)
         do {
             try await catalogBackend.leaveSharedAlbum(album)
             sharedAlbumCatalogCache.removeAll { $0.node == album }
@@ -241,6 +245,7 @@ public actor AlbumsRepository: AlbumManaging {
             )
         }
         try rejectSharedAlbumTarget(albumID)
+        try features.require(.albumRemoval)
         do {
             try await writeBackend.deleteAlbum(albumID: albumID)
             for uid in membershipCache.keys {
@@ -283,6 +288,7 @@ public actor AlbumsRepository: AlbumManaging {
             )
         }
         try rejectSharedAlbumTarget(albumID)
+        try features.require(.albumRemoval)
         do {
             try await writeBackend.removePhotos(uniqueUIDs, from: albumID)
             for uid in uniqueUIDs {

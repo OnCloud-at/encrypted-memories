@@ -1,4 +1,5 @@
 import AlbumsFeature
+import DesignSystemCore
 import Observation
 import PhotoViewerCore
 import PhotosCore
@@ -14,6 +15,7 @@ import SwiftUI
     var albumItems: Items?
     var trashItems: MobileLibraryModel.TrashRequest?
     var error: String?
+    var featureRestriction: AppFeatureRestriction?
     /// Outcome of a completed Save to Library request.
     var notice: String?
     private(set) var isBusy = false
@@ -53,7 +55,8 @@ import SwiftUI
             router.presentation = MobileViewerPresentation(
                 index: 0, items: items, context: context, showsInfoInitially: true)
         case .trash:
-            trashItems = model.prepareTrash(uids)
+            featureRestriction = AppFeaturePolicy.restriction(of: .trashPhotos)
+            if featureRestriction == nil { trashItems = model.prepareTrash(uids) }
         case .favorite, .unfavorite:
             isBusy = true
             Task {
@@ -72,7 +75,8 @@ import SwiftUI
                 notice = result?.message ?? L10n.string("library.save_to_library_failed")
             }
         case .removeFromAlbum:
-            guard let albumID else { return }
+            featureRestriction = AppFeaturePolicy.restriction(of: .albumRemoval)
+            guard let albumID, featureRestriction == nil else { return }
             mutate(failure: L10n.string("albums.remove_photos_failed_message"), removed: uids, onRemoved: onRemoved) {
                 try await model.removeItems(items.map(\.uid), fromAlbum: albumID)
             }
@@ -115,6 +119,7 @@ private struct MobileGridContextMenuPresentation: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .featureRestrictionAlert($controller.featureRestriction)
             .sheet(item: $controller.albumItems) { payload in
                 MobileAlbumDestinationPicker(
                     model: model, photoUIDs: payload.photos.map(\.uid),

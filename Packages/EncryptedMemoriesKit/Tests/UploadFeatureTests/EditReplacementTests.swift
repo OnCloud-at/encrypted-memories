@@ -1,5 +1,6 @@
 import Foundation
 import PhotosCore
+import SQLiteTestSupport
 import XCTest
 
 @testable import UploadCore
@@ -31,7 +32,7 @@ final class FakeEditReplacementRemote: EditReplacementRemote, @unchecked Sendabl
         }
     }
 
-    func trashReplaced(_ uids: [PhotoUID]) async throws {
+    func trashReplaced(_ uids: [PhotoUID], for feature: AppFeatureID) async throws {
         try lock.withLock {
             if trashFailures > 0 {
                 trashFailures -= 1
@@ -1022,9 +1023,35 @@ final class EditReplacementTests: XCTestCase {
         XCTAssertTrue(journal.entry(for: asset).superseded.isEmpty)
     }
 
-    private func makeReplacement(_ remote: FakeEditReplacementRemote) -> EditedPhotoReplacement {
+    private func makeReplacement(
+        _ remote: FakeEditReplacementRemote, features: AppFeaturePolicy = .production
+    ) -> EditedPhotoReplacement {
         EditedPhotoReplacement(
-            remote: remote, albums: FakeAlbumCarryOver(), relations: checker, identities: store, journal: journal)
+            remote: remote, albums: FakeAlbumCarryOver(), relations: checker, identities: store, journal: journal,
+            features: features)
+    }
+
+    func testASwitchedOffReplacementKeepsTheEarlierPhotoUntilTheSwitchReturns() async throws {
+        let old = PhotoUID(volumeID: "vol", nodeID: "old")
+        let new = PhotoUID(volumeID: "vol", nodeID: "new")
+        try supersedeOwnUpload(old)
+        let remote = FakeEditReplacementRemote()
+        remote.active = [old, new]
+        remote.favorites = [old]
+        let off = AppFeaturePolicy(requirements: [:], switches: { AppFeatureSwitches(off: [.editReplacement]) })
+
+        let waiting = try await makeReplacement(remote, features: off).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true)
+
+        XCTAssertEqual(waiting, .waiting)
+        XCTAssertTrue(remote.trashCalls.isEmpty)
+        XCTAssertTrue(remote.favoriteCalls.isEmpty)
+        XCTAssertEqual(journal.entry(for: asset).superseded, [old])
+
+        let replaced = try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true)
+        XCTAssertEqual(replaced, .replaced(retiredAny: true))
+        XCTAssertEqual(remote.trashCalls, [[old]])
     }
 
     func testAnEarlierPhotoThatAnotherLibraryAssetNeedsStays() async throws {

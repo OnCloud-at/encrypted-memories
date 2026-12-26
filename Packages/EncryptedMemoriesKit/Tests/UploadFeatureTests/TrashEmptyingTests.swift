@@ -1,5 +1,6 @@
 import Foundation
 import PhotosCore
+import SQLiteTestSupport
 import Testing
 import UploadCore
 
@@ -45,6 +46,19 @@ import UploadCore
         #expect(
             fixture.events.values
                 == ["merger-context", "directory-context", "exclude", "check", "pending", "trash", "release", "commit"])
+    }
+
+    @Test func aSwitchedOffEmptyingRemovesNoPendingPhotoEither() async {
+        let fixture = Fixture()
+
+        await #expect(throws: AppFeatureOffError(availability: .switchedOff)) {
+            try await RecentlyDeletedEmptying.empty(
+                fixture.trash, checkingMergesWith: fixture.merger, accountDataDirectory: nil,
+                features: AppFeaturePolicy(requirements: [:], switches: { AppFeatureSwitches(off: [.emptyTrash]) }),
+                beforeEmpty: { fixture.events.add("pending") })
+        }
+
+        #expect(fixture.events.values.isEmpty)
     }
 
     @Test func pendingOnlySkipsProtonAndCommit() async throws {

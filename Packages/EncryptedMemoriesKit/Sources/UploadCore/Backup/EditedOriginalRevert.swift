@@ -52,6 +52,7 @@ public actor EditedOriginalRevert {
     private let relations: any UploadDuplicateChecking
     private let journalStore: any EditedOriginalRevertJournalStore
     private let admission: JoinedShutdownGate
+    private let features: AppFeaturePolicy
     private var running: Set<PhotoUID> = []
 
     public init(
@@ -60,8 +61,10 @@ public actor EditedOriginalRevert {
         copier: RelatedPhotoCopier,
         relations: any UploadDuplicateChecking,
         journalStore: any EditedOriginalRevertJournalStore,
-        admission: JoinedShutdownGate
+        admission: JoinedShutdownGate,
+        features: AppFeaturePolicy = .production
     ) {
+        self.features = features
         self.remote = remote
         self.albums = albums
         self.copier = copier
@@ -80,7 +83,8 @@ public actor EditedOriginalRevert {
         restoredName: String,
         onProgress: @escaping @Sendable (Double) -> Void = { _ in }
     ) async throws -> PhotoUID {
-        try await admission.withAdmission { [self] in
+        try features.require(.originalRevert)
+        return try await admission.withAdmission { [self] in
             guard !restoredName.isEmpty else { throw RevertError.invalidRestoredName }
             var journal: EditedOriginalRevertJournal
             if var existing = try journalStore.decodableJournal(forEditedMain: editedMain) {
@@ -307,7 +311,7 @@ public actor EditedOriginalRevert {
         // A resumed trash step skips a main that an earlier attempt already moved.
         guard active.contains(editedMain) else { return }
         // Trash only the edited main (trashReplaced); related files follow with their main.
-        try await remote.trashReplaced([editedMain])
+        try await remote.trashReplaced([editedMain], for: .originalRevert)
         // Confirm by the main's state alone: the main must no longer be active. Otherwise the journal stays for
         // the next attempt.
         guard try await remote.activeUIDs(among: [editedMain]).isEmpty else {

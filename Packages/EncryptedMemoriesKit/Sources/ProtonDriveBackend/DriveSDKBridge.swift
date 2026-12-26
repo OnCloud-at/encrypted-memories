@@ -51,6 +51,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     private nonisolated let workMeasurements: SupportWorkMeasurements
     private let expensiveUploadAccess: ExpensiveUploadAccess
     private let relatedFileOperations: RelatedFileOperations
+    private let features: AppFeaturePolicy
     /// Keeps uploads that avoid expensive networks apart from uploads that may use them, so `expensiveUploadAccess`
     /// always describes every running upload.
     private nonisolated let uploadNetworkAdmission = UploadNetworkAdmission()
@@ -325,8 +326,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     init(
         prepared: PreparedSession, relatedFileOperations: RelatedFileOperations = .sdk,
         seriesRestoreRetry: BackupRetryPolicy = .init(baseDelay: 60, maxDelay: 900),
-        checkedSeriesRestoreCandidates: [PhotoUID: [PhotoUID]]? = nil
+        checkedSeriesRestoreCandidates: [PhotoUID: [PhotoUID]]? = nil, features: AppFeaturePolicy = .production
     ) {
+        self.features = features
         self.photosClient = prepared.photosClient
         self.uploadClientUID = prepared.uploadClientUID
         self.uploadClientLedger = prepared.uploadClientLedger
@@ -2916,16 +2918,19 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
 
     /// The person moves photos to the trash.
     func trash(_ uids: [PhotoUID]) async throws {
-        try await moveToTrash(uids)
+        try await moveToTrash(uids, for: .trashPhotos)
     }
 
-    /// The backup moves the photos that an edit replaced to the trash. This is no deletion by the person.
-    /// Only an edit replacement of the backup trashes a replaced photo.
-    func trashReplaced(_ uids: [PhotoUID]) async throws {
-        try await requestGovernor.causes.run(.backup) { try await moveToTrash(uids) }
+    /// The backup and the revert to original move the photos that an edit replaced to the trash. This is no deletion by
+    /// the person.
+    func trashReplaced(_ uids: [PhotoUID], for feature: AppFeatureID) async throws {
+        try await requestGovernor.causes.run(.backup) { try await moveToTrash(uids, for: feature) }
     }
 
-    private func moveToTrash(_ uids: [PhotoUID]) async throws {
+    /// The only way to the request that trashes photos. Every caller names its feature, so the project can switch each
+    /// one off, also for work that goes on after a crash: its journal then keeps the step.
+    private func moveToTrash(_ uids: [PhotoUID], for feature: AppFeatureID) async throws {
+        try features.require(feature)
         try await withOpenSession(cause: .trashWrite) { bridge in
             try await bridge.seriesRestoreReplay.exclusive {
                 try await bridge.moveToTrashImpl(uids)
@@ -3092,7 +3097,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         }
     }
 
+    /// The only request that deletes photos for good.
     func emptyTrash() async throws {
+        try features.require(.emptyTrash)
         try await withOpenSession(cause: .trashWrite) { bridge in
             try await bridge.seriesRestoreReplay.exclusive {
                 try await bridge.emptySeriesTrashImpl()
@@ -3990,7 +3997,7 @@ extension DriveSDKBridge: ExactDuplicateRemote {
 
     /// The person merges duplicates, so the duplicates take the person's trash path.
     func trashDuplicates(_ uids: [PhotoUID]) async throws {
-        try await requestGovernor.causes.run(.duplicatesMerge) { try await trash(uids) }
+        try await requestGovernor.causes.run(.duplicatesMerge) { try await moveToTrash(uids, for: .duplicateMerge) }
     }
 
     func restoreDuplicates(_ uids: [PhotoUID]) async throws {
@@ -4081,7 +4088,7 @@ extension DriveSDKBridge: SeriesDissolutionRemote {
     /// The series dissolution moves the main photos of a dissolved series to the trash; their related photos follow them.
     /// This is no deletion by the person.
     func trashSeries(_ uids: [PhotoUID]) async throws {
-        try await requestGovernor.causes.run(.series) { try await moveToTrash(uids) }
+        try await requestGovernor.causes.run(.series) { try await moveToTrash(uids, for: .seriesKeepFavorites) }
         try await withOpenSession(cause: .local) { bridge in
             // The cached bursts listing still names the trashed series; the next lookup must read it again.
             bridge.burstCatalogEntries = nil

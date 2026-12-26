@@ -8,6 +8,19 @@ public struct AppFeatureID: RawRepresentable, Hashable, Sendable, Codable {
     public static let smartSearch = AppFeatureID(rawValue: "smartSearch")
     public static let peopleRecognition = AppFeatureID(rawValue: "peopleRecognition")
     public static let petRecognition = AppFeatureID(rawValue: "petRecognition")
+
+    // Every step that trashes a photo, deletes it for good or cannot be undone has an ID, so the project can switch it
+    // off (`AppFeatureSwitches`). `Tools/FeatureSwitches/feature-switches.json` lists the same IDs for the release tools.
+    /// The person moves photos to the trash.
+    public static let trashPhotos = AppFeatureID(rawValue: "trashPhotos")
+    public static let emptyTrash = AppFeatureID(rawValue: "emptyTrash")
+    public static let duplicateMerge = AppFeatureID(rawValue: "duplicateMerge")
+    /// The backup trashes the earlier upload of an edited photo. The upload itself has no switch.
+    public static let editReplacement = AppFeatureID(rawValue: "editReplacement")
+    public static let originalRevert = AppFeatureID(rawValue: "originalRevert")
+    public static let seriesKeepFavorites = AppFeatureID(rawValue: "seriesKeepFavorites")
+    /// Deletes an album, removes photos from it, or leaves a shared album.
+    public static let albumRemoval = AppFeatureID(rawValue: "albumRemoval")
 }
 
 public struct AppCapabilityID: RawRepresentable, Hashable, Sendable, Codable {
@@ -57,15 +70,55 @@ public enum AppFeatureAvailability: Sendable, Equatable {
     case unavailable
     /// Supported but not included in the current product tier: UI may present an upgrade affordance.
     case locked
+    /// The project switched the feature off for this build.
+    case switchedOff
+    /// The project requires a newer build, which is available.
+    case updateAvailable
     case available
+
+    /// What the person reads about a feature that the project restricts; nil for every other case. The text of a
+    /// switched-off feature promises no new version, because none may exist yet.
+    public var restriction: AppFeatureRestriction? {
+        switch self {
+        case .switchedOff:
+            AppFeatureRestriction(
+                title: L10n.string("feature.paused_title"), message: L10n.string("feature.paused_message"))
+        case .updateAvailable:
+            AppFeatureRestriction(
+                title: L10n.string("feature.update_title"), message: L10n.string("feature.update_message"))
+        case .unavailable, .locked, .available: nil
+        }
+    }
+}
+
+public struct AppFeatureRestriction: Sendable, Equatable {
+    public let title: String
+    public let message: String
+}
+
+/// An action refused because the project switched its feature off or requires a newer build.
+public struct AppFeatureOffError: LocalizedError, Equatable {
+    public let availability: AppFeatureAvailability
+
+    package init(availability: AppFeatureAvailability) { self.availability = availability }
+
+    public var errorDescription: String? { availability.restriction?.message }
 }
 
 /// Pure Core evaluator. Platform adapters report capabilities; billing adapters report a tier.
 public struct AppFeaturePolicy: Sendable {
     private let requirements: [AppFeatureID: AppFeatureRequirement]
+    private let build: AppBuildInfo
+    private let switches: @Sendable () -> AppFeatureSwitches
 
-    public init(requirements: [AppFeatureID: AppFeatureRequirement]) {
+    public init(
+        requirements: [AppFeatureID: AppFeatureRequirement],
+        build: AppBuildInfo = AppBuildInfo(),
+        switches: @escaping @Sendable () -> AppFeatureSwitches = { AppFeatureSwitches.current }
+    ) {
         self.requirements = requirements
+        self.build = build
+        self.switches = switches
     }
 
     public func availability(
@@ -79,7 +132,25 @@ public struct AppFeaturePolicy: Sendable {
         else {
             return .unavailable
         }
-        return requirement.allowedTiers.contains(tier) ? .available : .locked
+        // The switches come last, so they only take away what device and tier already allow.
+        return requirement.allowedTiers.contains(tier) ? switchAvailability(of: feature) : .locked
+    }
+
+    /// What the switches say about `feature` in this build, without the device and the tier.
+    public func switchAvailability(of feature: AppFeatureID) -> AppFeatureAvailability {
+        switches().availability(of: feature, build: build)
+    }
+
+    /// What the person reads instead of the command; nil while the project does not restrict `feature`.
+    public static func restriction(of feature: AppFeatureID) -> AppFeatureRestriction? {
+        production.switchAvailability(of: feature).restriction
+    }
+
+    /// The check of an action before its first step and before each request that trashes or deletes photos. A recovery
+    /// that protects photos never calls it.
+    public func require(_ feature: AppFeatureID) throws {
+        let availability = switchAvailability(of: feature)
+        guard availability == .available else { throw AppFeatureOffError(availability: availability) }
     }
 
     public static let production = AppFeaturePolicy(requirements: [

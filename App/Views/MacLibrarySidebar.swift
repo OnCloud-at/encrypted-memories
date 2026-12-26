@@ -39,6 +39,7 @@ struct SidebarView: View {
     /// Photos dragged from the grid onto an album.
     let onDropPhotos: (AlbumSummary, [PhotoUID]) -> Void
     @State private var pendingSharedAlbumLeave: SharedAlbumSummary?
+    @State private var featureRestriction: AppFeatureRestriction?
 
     var body: some View {
         List(selection: Binding(get: { selection }, set: { if let v = $0 { selection = v } })) {
@@ -141,7 +142,7 @@ struct SidebarView: View {
                     .contextMenu {
                         if canLeaveSharedAlbum {
                             Button(L10n.string("albums.leave_shared_action"), role: .destructive) {
-                                pendingSharedAlbumLeave = album
+                                pendingSharedAlbumLeave = $featureRestriction.admits(.albumRemoval) ? album : nil
                             }
                         }
                     }
@@ -169,6 +170,7 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)  // let the within-window glass (and the grid behind it) show through
+        .featureRestrictionAlert($featureRestriction)
         .confirmationDialog(
             L10n.string("albums.leave_shared_title"),
             isPresented: Binding(

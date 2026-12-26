@@ -1832,6 +1832,34 @@
         "de": { "stringUnit": { "state": "translated", "value": "Warten auf eine stabile Verbindung" } }
       }
     },
+    "feature.paused_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Feature paused" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Funktion pausiert" } }
+      }
+    },
+    "feature.paused_message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This feature is off for now to keep your photos safe. We're working on it." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Diese Funktion ist vorübergehend aus, damit deine Fotos sicher bleiben. Wir arbeiten daran." } }
+      }
+    },
+    "feature.update_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Available again" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Wieder da" } }
+      }
+    },
+    "feature.update_message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Update the app to use this feature again." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Aktualisiere die App, dann kannst du die Funktion wieder nutzen." } }
+      }
+    },
     "backup.phase_waiting_wifi": {
       "extractionState": "manual",
       "localizations": {

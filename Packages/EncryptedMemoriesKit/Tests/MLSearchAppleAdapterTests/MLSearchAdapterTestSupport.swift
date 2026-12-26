@@ -28,6 +28,8 @@ class CatalogStubProtocol: URLProtocol, @unchecked Sendable {
         var responses: [URL: Data] = [:]
         /// URLs that answer with a 302 redirect to the mapped URL instead of their response.
         var redirects: [URL: URL] = [:]
+        /// Extra header fields of every answer. A request with the same `ETag` gets a 304.
+        var headers: [String: String] = [:]
         var requests: [URLRequest] = []
     }
 
@@ -41,9 +43,10 @@ class CatalogStubProtocol: URLProtocol, @unchecked Sendable {
         init(_ owner: URLProtocol) { self.owner = owner }
     }
 
-    class func configure(responses: [URL: Data], redirects: [URL: URL] = [:]) {
+    class func configure(responses: [URL: Data], redirects: [URL: URL] = [:], headers: [String: String] = [:]) {
         CatalogStubProtocol.lock.withLock {
-            CatalogStubProtocol.states[ObjectIdentifier(self)] = State(responses: responses, redirects: redirects)
+            CatalogStubProtocol.states[ObjectIdentifier(self)] = State(
+                responses: responses, redirects: redirects, headers: headers)
         }
     }
 
@@ -61,11 +64,12 @@ class CatalogStubProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        let (data, redirectTarget) = CatalogStubProtocol.lock.withLock { () -> (Data?, URL?) in
+        let (data, redirectTarget, headers) = CatalogStubProtocol.lock.withLock {
+            () -> (Data?, URL?, [String: String]) in
             let key = ObjectIdentifier(type(of: self))
             CatalogStubProtocol.states[key, default: State()].requests.append(request)
-            guard let url = request.url else { return (nil, nil) }
-            return (CatalogStubProtocol.states[key]?.responses[url], CatalogStubProtocol.states[key]?.redirects[url])
+            guard let url = request.url, let state = CatalogStubProtocol.states[key] else { return (nil, nil, [:]) }
+            return (state.responses[url], state.redirects[url], state.headers)
         }
         if let redirectTarget, let url = request.url {
             let redirect = HTTPURLResponse(
@@ -86,11 +90,13 @@ class CatalogStubProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
             return
         }
+        let etag = request.value(forHTTPHeaderField: "If-None-Match")
+        let isUnchanged = etag != nil && etag == headers["ETag"]
         let response = HTTPURLResponse(
-            url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Length": String(data.count)]
-        )!
+            url: url, statusCode: isUnchanged ? 304 : 200, httpVersion: nil,
+            headerFields: headers.merging(["Content-Length": String(isUnchanged ? 0 : data.count)]) { $1 })!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
+        if !isUnchanged { client?.urlProtocol(self, didLoad: data) }
         client?.urlProtocolDidFinishLoading(self)
     }
 

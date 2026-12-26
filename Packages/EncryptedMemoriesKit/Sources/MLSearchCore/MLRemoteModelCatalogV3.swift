@@ -62,18 +62,15 @@ public struct MLRemoteModelCatalogDocumentV3: Sendable, Equatable, Codable {
     public let schemaVersion: Int
     public let catalogSequence: UInt64
     public let models: [Model]
-    public let mlFeatures: MLFeatureStates?
 
     public init(
         schemaVersion: Int = supportedSchemaVersion,
         catalogSequence: UInt64,
-        models: [Model],
-        mlFeatures: MLFeatureStates? = nil
+        models: [Model]
     ) {
         self.schemaVersion = schemaVersion
         self.catalogSequence = catalogSequence
         self.models = models
-        self.mlFeatures = mlFeatures
     }
 }
 
@@ -150,7 +147,6 @@ public struct MLModularModelEntry: Sendable, Equatable {
 public struct MLModularModelCatalog: Sendable, Equatable {
     public let catalogSequence: UInt64
     public let models: [MLModularModelEntry]
-    public let mlFeatures: MLFeatureStates
 }
 
 extension MLRemoteModelCatalogResolver {
@@ -228,8 +224,7 @@ extension MLRemoteModelCatalogResolver {
         }
         return MLModularModelCatalog(
             catalogSequence: document.catalogSequence,
-            models: entries,
-            mlFeatures: document.mlFeatures ?? .none
+            models: entries
         )
     }
 }

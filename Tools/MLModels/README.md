@@ -252,8 +252,9 @@ The release tool copies the map into `catalog-v2.json`. Without the file, it kee
 previous signed catalog. An empty map ends every pause. A candidate with only this file is a valid
 release.
 
-Apps from 1.2.0 read the map. A paused feature cannot be turned on and downloads no model. A
-feature that runs keeps its index and keeps searching. A missing entry, a missing map, an unknown
+Only apps 1.2.x read the map. Later apps read the feature switches instead
+(`Tools/FeatureSwitches/README.md`), so a fault that affects both needs both. In 1.2.x, a paused
+feature cannot be turned on and downloads no model. A feature that runs keeps its index and keeps searching. A missing entry, a missing map, an unknown
 state or an entry that the app cannot read means available. Earlier apps ignore the map. An app
 that has Smart Search off reads the catalog only while the Smart Search settings are open, at most
 once in 15 minutes; until then it uses its last verified copy.

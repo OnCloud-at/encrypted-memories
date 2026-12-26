@@ -1316,7 +1316,7 @@ import Testing
         nativeSearchFactoryOverride: (@Sendable () async -> (any MLNativeSearchServing)?)? = nil,
         advertisedNativeSearchBackends: Set<MLSearchBackend> = [],
         resourceCoordinator: LibraryResourceCoordinator? = nil,
-        featureAvailability: AppFeatureAvailability = .available,
+        featureAvailability: @autoclosure @escaping @Sendable () -> AppFeatureAvailability = .available,
         indexingCapacityProfile: MLIndexingCapacityProfile = .constrained,
         catalogRefreshInterval: Duration = .seconds(15 * 60),
         suggestionCacheEnabled: Bool = false,
@@ -1361,7 +1361,7 @@ import Testing
                 governor: governor,
                 resourceCoordinator: resourceCoordinator,
                 allowsDeveloperModels: allowsDeveloperModels,
-                featureAvailability: featureAvailability,
+                featureAvailability: featureAvailability(),
                 indexingCapacityProfile: indexingCapacityProfile,
                 suggestionCache: suggestionCacheEnabled
                     ? MLSearchSuggestionCache(layout: layout, accountIdentifier: "fixture", cipher: SuggestionCipher())
@@ -2024,14 +2024,10 @@ import Testing
         await harness.lifecycle.shutdown()
     }
 
-    private func pausedCatalog(_ entries: [MLModelCatalogEntry]) -> MLModelCatalog {
-        MLModelCatalog(entries: entries, mlFeatures: .paused(.smartSearch, notice: ["en": "Paused"]))
-    }
-
     @Test func smartSearchThatIsOffReadsTheCatalogOnlyWhileItsSettingsAreOpen() async throws {
         let payload = Data("model".utf8)
         let (entry, url) = downloadableEntry(id: "model", payload: payload)
-        let catalogProvider = RecordingCatalogProvider(pausedCatalog([entry]))
+        let catalogProvider = RecordingCatalogProvider(MLModelCatalog(entries: [entry]))
         let harness = try makeHarness(
             catalog: MLModelCatalog(entries: []), payloads: [url: payload], assets: [uid("asset")],
             catalogProvider: catalogProvider, catalogRefreshInterval: .zero)
@@ -2044,92 +2040,100 @@ import Testing
 
         await harness.lifecycle.noteSettingsVisible()
         #expect(await catalogProvider.requestCount == 1)
-        let paused = await harness.lifecycle.currentSnapshot()
-        #expect(paused.hasVerifiedCatalog)
-        #expect(paused.mlFeature != .available)
-        #expect(await !harness.lifecycle.enableRecommended(preferredLanguages: ["en"], intent: 1))
-        await harness.lifecycle.enable(with: entry.id)
-        #expect(await !harness.lifecycle.currentSnapshot().isEnabled)
-        #expect(harness.transport.downloadCount == 0)
-
-        // A later catalog without the pause makes the switch usable again.
-        await catalogProvider.replace(MLModelCatalog(entries: [entry]))
-        await harness.lifecycle.noteSettingsVisible()
-        #expect(await harness.lifecycle.currentSnapshot().mlFeature == .available)
-        #expect(await harness.lifecycle.enableRecommended(preferredLanguages: ["en"], intent: 2))
+        #expect(await harness.lifecycle.currentSnapshot().hasVerifiedCatalog)
+        #expect(await harness.lifecycle.enableRecommended(preferredLanguages: ["en"], intent: 1))
         await harness.lifecycle.awaitRecommendedStart()
         #expect(await waitForCompleteIndex(harness, total: 1))
         await harness.lifecycle.shutdown()
     }
 
-    @Test func aVerifiedCopyFromAnEarlierReadServesTheGateWithoutARequest() async throws {
-        let (entry, _) = downloadableEntry(id: "model", payload: Data("model".utf8))
-        let catalogProvider = RecordingCatalogProvider(MLModelCatalog(entries: [entry]), cached: pausedCatalog([entry]))
+    @Test func aVerifiedCopyFromAnEarlierReadServesSettingsWithoutARequest() async throws {
+        let catalog = MLModelCatalog(entries: [downloadableEntry(id: "model", payload: Data("model".utf8)).0])
+        let catalogProvider = RecordingCatalogProvider(catalog, cached: catalog)
         let harness = try makeHarness(
             catalog: MLModelCatalog(entries: []), payloads: [:], assets: [], catalogProvider: catalogProvider)
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
 
         await harness.lifecycle.start()
 
-        let snapshot = await harness.lifecycle.currentSnapshot()
-        #expect(snapshot.hasVerifiedCatalog)
-        #expect(snapshot.mlFeature != .available)
+        #expect(await harness.lifecycle.currentSnapshot().hasVerifiedCatalog)
         #expect(await catalogProvider.requestCount == 0)
         await harness.lifecycle.shutdown()
     }
 
-    @Test func aPauseThatArrivesDuringASwitchOnStopsItBeforeAnyDownload() async throws {
+    @Test func aRestrictedSmartSearchStartsNothingAndKeepsItsStoredChoice() async throws {
         let payload = Data("model".utf8)
         let (entry, url) = downloadableEntry(id: "model", payload: payload)
-        let catalogProvider = RecordingCatalogProvider(MLModelCatalog(entries: [entry]))
-        let harness = try makeHarness(
-            catalog: MLModelCatalog(entries: []), payloads: [url: payload], assets: [uid("asset")],
-            catalogProvider: catalogProvider, catalogRefreshInterval: .zero)
-        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
-        await harness.lifecycle.start()
-        await harness.lifecycle.noteSettingsVisible()
+        let catalog = MLModelCatalog(entries: [entry])
+        let first = try makeHarness(catalog: catalog, payloads: [url: payload], assets: [uid("asset")])
+        let root = first.layout.rootDirectory
+        defer { try? FileManager.default.removeItem(at: root) }
+        await first.lifecycle.start()
+        await first.lifecycle.enable(with: entry.id)
+        #expect(await waitForCompleteIndex(first, total: 1))
+        await first.lifecycle.shutdown()
 
-        // The switch-on reads the list again and finds the pause there.
-        await catalogProvider.replace(pausedCatalog([entry]))
-        #expect(await harness.lifecycle.enableRecommended(preferredLanguages: ["en"], intent: 1))
-        await harness.lifecycle.awaitRecommendedStart()
-
-        let snapshot = await harness.lifecycle.currentSnapshot()
-        #expect(!snapshot.isEnabled)
+        // The restriction ends while the app runs. The unread stored choice must not be written over.
+        let availability = AvailabilityBox(.switchedOff)
+        let restricted = try makeHarness(
+            catalog: catalog, payloads: [url: payload], assets: [uid("asset")], root: root,
+            featureAvailability: availability.value, suggestionCacheEnabled: true)
+        await restricted.lifecycle.start()
+        #expect(await restricted.lifecycle.firstPaintAccess() == nil, "the search suggestions do not wait")
+        let snapshot = await restricted.lifecycle.currentSnapshot()
+        #expect(snapshot.isSupported)
+        #expect(snapshot.restriction == AppFeatureAvailability.switchedOff.restriction)
         #expect(snapshot.phase == .disabled)
-        #expect(!snapshot.isStartPending)
-        #expect(harness.transport.downloadCount == 0)
-        await harness.lifecycle.shutdown()
+        availability.value = .available
+        await restricted.lifecycle.enable(with: entry.id)
+        #expect(await !restricted.lifecycle.currentSnapshot().isEnabled)
+        #expect(restricted.provider.builtCount == 0)
+
+        // The visible settings resume the stored choice without a restart.
+        await restricted.lifecycle.noteSettingsVisible()
+        #expect(await restricted.lifecycle.currentSnapshot().selectedModelID == entry.id)
+        #expect(await waitForCompleteIndex(restricted, total: 1))
+        #expect(restricted.transport.downloadCount == 0, "the installed model stayed")
+        await restricted.lifecycle.shutdown()
     }
 
-    @Test func aPauseKeepsTheRunningIndexAndStartsNoDownload() async throws {
+    @Test func aRestrictionKeepsTheRunningIndexAndStartsNoDownload() async throws {
         let payload = Data("model".utf8)
         let update = Data("model-update".utf8)
         let (entry, url) = downloadableEntry(id: "model", payload: payload)
         let (updated, updateURL) = downloadableEntry(id: "model", payload: update, revision: "rev2")
         let catalogProvider = RecordingCatalogProvider(MLModelCatalog(entries: [entry]))
+        let availability = AvailabilityBox(.available)
         let harness = try makeHarness(
             catalog: MLModelCatalog(entries: [entry]), payloads: [url: payload, updateURL: update],
-            assets: [uid("asset")], catalogProvider: catalogProvider, catalogRefreshInterval: .zero)
+            assets: [uid("asset")], catalogProvider: catalogProvider, featureAvailability: availability.value,
+            catalogRefreshInterval: .zero)
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
         await harness.lifecycle.start()
         await harness.lifecycle.enable(with: entry.id)
         #expect(await waitForCompleteIndex(harness, total: 1))
-        let sessionsBefore = harness.provider.builtCount
 
-        // A weight update in the same catalog as the pause waits for the pause to end.
-        await catalogProvider.replace(pausedCatalog([updated]))
+        availability.value = .updateAvailable
+        await catalogProvider.replace(MLModelCatalog(entries: [updated]))
         await harness.lifecycle.noteConditionsChanged()
 
         let snapshot = await harness.lifecycle.currentSnapshot()
-        #expect(snapshot.mlFeature != .available)
+        #expect(snapshot.restriction == AppFeatureAvailability.updateAvailable.restriction)
         #expect(snapshot.isEnabled)
         #expect(snapshot.isSearchAvailable, "the running index keeps serving")
         #expect(!snapshot.allowsModelChoice)
-        if case .ready = snapshot.phase {} else { Issue.record("search must stay ready: \(snapshot.phase)") }
-        #expect(harness.transport.downloadCount == 1, "no download starts while the catalog pauses Smart Search")
-        #expect(harness.provider.builtCount == sessionsBefore)
+        #expect(harness.transport.downloadCount == 1, "no download starts while Smart Search is restricted")
         await harness.lifecycle.shutdown()
+    }
+
+    private final class AvailabilityBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: AppFeatureAvailability
+        init(_ value: AppFeatureAvailability) { current = value }
+        var value: AppFeatureAvailability {
+            get { lock.withLock { current } }
+            set { lock.withLock { current = newValue } }
+        }
     }
 
     @Test func aChoiceWaitsUntilAFailedSwitchCleanupIsRetried() async throws {

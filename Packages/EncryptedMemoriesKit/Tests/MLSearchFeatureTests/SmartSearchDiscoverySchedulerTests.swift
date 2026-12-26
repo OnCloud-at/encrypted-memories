@@ -1740,7 +1740,9 @@ import TimelineCore
         }
 
         /// A controller that has no model and never indexes: the scheduler only compares its identity.
-        @MainActor private static func makeController() throws -> MLSmartSearchController {
+        @MainActor private static func makeController(
+            featureAvailability: AppFeatureAvailability = .available
+        ) throws -> MLSmartSearchController {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(
                 "scheduler-controller-\(UUID().uuidString)", isDirectory: true)
             let layout = MLModelInstallLayout(rootDirectory: root)
@@ -1751,7 +1753,26 @@ import TimelineCore
                         stateStore: FileMLSmartSearchStateStore(layout: layout),
                         installer: MLModelInstaller(layout: layout, transport: UnusedTransport()),
                         storeProvider: NoStores(), runtimeProvider: NoRuntime(), assetsProvider: { .authoritative([]) },
-                        governor: MLAlwaysPermitsIndexing(), allowsDeveloperModels: false)))
+                        governor: MLAlwaysPermitsIndexing(), allowsDeveloperModels: false,
+                        featureAvailability: featureAvailability)))
+        }
+
+        @Test func aRestrictedSmartSearchCostsOnePassAndKeepsTheLibraryRows() async throws {
+            let controller = try Self.makeController(featureAvailability: .switchedOff)
+            for await restriction in Observations({ controller.snapshot.restriction }) where restriction != nil {
+                break
+            }
+            let scheduler = SmartSearchDiscoveryScheduler(
+                runtimeState: LibraryRuntimeState(), debounce: .zero, retryDelays: Self.shortRetryDelays
+            ) { _, _ in nil }
+            defer { scheduler.reset() }
+            scheduler.update(
+                sections: [
+                    TimelineSection(id: "all", date: Date(), title: "", items: SmartSearchPreviewWarmTests.summerItems)
+                ], timelineRevision: 1, favoriteUIDs: [], coordinates: [], smartSearch: controller)
+            await scheduler.settleForTesting()
+            #expect(scheduler.discovery.forYou.contains { $0.kind == .season })
+            #expect(scheduler.metadataPassCount == 1)
         }
 
         private actor PreviewWarmProbe {

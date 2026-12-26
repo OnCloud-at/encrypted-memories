@@ -1,6 +1,7 @@
 import Foundation
 import PhotosCore
 import SQLite3
+import SQLiteTestSupport
 import Testing
 import UploadCore
 
@@ -335,6 +336,37 @@ extension DriveSessionStubSuite {
             try await waitUntil { try records(directory.url).isEmpty }
             await fixture.bridge.shutdown()
             #expect(try fixture.restoredLinkIDs() == [["main"], ["frame"], ["frame"]])
+        }
+
+        /// Every request that trashes or deletes photos asks for its own feature; restoring never asks.
+        @Test func aSwitchedOffFeatureSendsNoTrashRequestAndRestoringStillWorks() async throws {
+            let actions: [(AppFeatureID, @Sendable (DriveSDKBridge) async throws -> Void)] = [
+                (.trashPhotos, { try await $0.trash([main]) }),
+                (.duplicateMerge, { try await $0.trashDuplicates([main]) }),
+                (.editReplacement, { try await $0.trashReplaced([main], for: .editReplacement) }),
+                (.originalRevert, { try await $0.trashReplaced([main], for: .originalRevert) }),
+                (.seriesKeepFavorites, { try await $0.trashSeries([main]) }),
+                (.emptyTrash, { try await $0.emptyTrash() }),
+            ]
+            for (feature, action) in actions {
+                let fixture = try await RestoreWithoutTrashListingTests.Fixture(
+                    frameTrashTime: 1001,
+                    features: AppFeaturePolicy(requirements: [:], switches: { AppFeatureSwitches(off: [feature]) }))
+                await #expect(throws: AppFeatureOffError(availability: .switchedOff), "\(feature)") {
+                    try await action(fixture.bridge)
+                }
+                #expect(StubURLProtocol.requests().isEmpty, "\(feature)")
+                if feature == .trashPhotos {
+                    // A delete that waits for its upload keeps its intent, and the other trash steps go on.
+                    #expect(await fixture.effects.trash([main]) == .retrying([main]))
+                    #expect(await fixture.effects.restore([main]) == .done)
+                    StubURLProtocol.route(
+                        "POST /drive/v2/volumes/own-volume/trash_multiple",
+                        json: #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":1000}}]}"#)
+                    try await fixture.bridge.trashDuplicates([main])
+                }
+                await fixture.bridge.shutdown()
+            }
         }
 
         @Test func aLocalRepeatTrashEndsTheOldGenerationEvenWithinTheSameTimestampSecond() async throws {

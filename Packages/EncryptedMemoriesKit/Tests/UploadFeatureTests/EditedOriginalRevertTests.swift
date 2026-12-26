@@ -1,5 +1,6 @@
 import Foundation
 import PhotosCore
+import SQLiteTestSupport
 import XCTest
 
 @testable import UploadCore
@@ -29,7 +30,7 @@ final class EditedOriginalRevertTests: XCTestCase {
     }
 
     private func makeOrchestrator(
-        journalStore store: (any EditedOriginalRevertJournalStore)? = nil
+        journalStore store: (any EditedOriginalRevertJournalStore)? = nil, features: AppFeaturePolicy = .production
     ) -> EditedOriginalRevert {
         EditedOriginalRevert(
             remote: server,
@@ -37,8 +38,22 @@ final class EditedOriginalRevertTests: XCTestCase {
             copier: server.makeCopier(tempDirectory: tempDir.appendingPathComponent("work")),
             relations: server,
             journalStore: store ?? journalStore,
-            admission: admission
+            admission: admission,
+            features: features
         )
+    }
+
+    // MARK: Switched off
+
+    func testASwitchedOffRevertMakesNoCopyAndNoJournal() async throws {
+        let off = AppFeaturePolicy(requirements: [:], switches: { AppFeatureSwitches(off: [.originalRevert]) })
+        do {
+            try await makeOrchestrator(features: off).revert(
+                editedMain: editedMain, original: original, restoredName: "IMG_0001 (original).heic")
+            XCTFail("the revert must refuse")
+        } catch { XCTAssertEqual(error as? AppFeatureOffError, AppFeatureOffError(availability: .switchedOff)) }
+        XCTAssertTrue(server.uploadNames().isEmpty)
+        XCTAssertNil(try journalStore.journal(forEditedMain: editedMain))
     }
 
     // MARK: Happy path
@@ -1191,7 +1206,7 @@ private final class FakeRevertRemote: EditedOriginalRevertRemote, SeriesAlbumCar
 
     // EditReplacementRemote
 
-    func trashReplaced(_ uids: [PhotoUID]) async throws {
+    func trashReplaced(_ uids: [PhotoUID], for feature: AppFeatureID) async throws {
         // The pause applies to one trash call: a run that reaches this point again (a bug) fails
         // downstream instead of parking a second continuation forever. `releaseTrash()` can run between
         // the check above and this installation: the request is then answered here, so the gate is

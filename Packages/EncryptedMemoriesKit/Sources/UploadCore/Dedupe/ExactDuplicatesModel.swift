@@ -1220,7 +1220,12 @@ public final class ExactDuplicatesModel {
     /// A keep suggestion can be confirmed now: no merge, load, or check runs, as for a merge.
     public var canConfirmKeepSuggestions: Bool {
         !isRetired && !isMerging && !isConfirmingKeepSuggestions && !isCheckingGroups && reviewProgress == nil
-            && !hasInvalidatedGroups && phase != .loading
+            && !hasInvalidatedGroups && phase != .loading && mergeRestriction == nil
+    }
+
+    /// Set while the project restricts merging. The groups stay visible; only the merges are off.
+    public var mergeRestriction: AppFeatureRestriction? {
+        AppFeaturePolicy.restriction(of: .duplicateMerge)
     }
 
     /// The merge that confirms `suggestion` in `list`, built from the group as the list shows it now. Nil when the
@@ -1576,8 +1581,7 @@ public final class ExactDuplicatesModel {
     }
 
     public var canMerge: Bool {
-        !isRetired && !isMerging && !isConfirmingKeepSuggestions && !isCheckingGroups && reviewProgress == nil
-            && !hasInvalidatedGroups && phase != .loading && !groups.isEmpty
+        canConfirmKeepSuggestions && !groups.isEmpty
     }
 
     public var canMergeAll: Bool { canMerge && groupTotals.mergeAllGroups > 0 }

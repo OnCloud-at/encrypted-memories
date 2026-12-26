@@ -1,3 +1,4 @@
+import DesignSystemCore
 import Observation
 import PhotosCore
 import SwiftUI
@@ -19,6 +20,7 @@ final class MobileGridSelectionController {
     private(set) var trashTask: Task<Void, Never>?
     var trashRequest: MobileLibraryModel.TrashRequest?
     var actionError: MobileSelectionError?
+    var featureRestriction: AppFeatureRestriction?
     private var exportTask: Task<Void, Never>?
 
     isolated deinit { exportTask?.cancel() }
@@ -102,6 +104,8 @@ final class MobileGridSelectionController {
 
     func requestTrash(in model: MobileLibraryModel) {
         guard !selected.isEmpty, !isBusy else { return }
+        featureRestriction = AppFeaturePolicy.restriction(of: .trashPhotos)
+        guard featureRestriction == nil else { return }
         trashRequest = model.prepareTrash(selected)
     }
 
@@ -190,7 +194,7 @@ struct MobilePartialShare: Identifiable {
 /// decisions, so the system alert treatment is the consistent platform contract on both form factors.
 @MainActor
 private struct MobileSelectionAlertsModifier: ViewModifier {
-    let selection: MobileGridSelectionController
+    @Bindable var selection: MobileGridSelectionController
     let trashTitle: String
     let trashMessage: String
     let trashConfirm: String
@@ -198,6 +202,7 @@ private struct MobileSelectionAlertsModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .featureRestrictionAlert($selection.featureRestriction)
             .alert(
                 String(localized: "selection.share_partial_title"),
                 isPresented: Binding(

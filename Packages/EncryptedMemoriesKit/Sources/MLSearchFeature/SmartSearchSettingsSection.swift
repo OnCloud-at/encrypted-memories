@@ -29,18 +29,12 @@ enum SmartSearchSettingsPolicy {
         return isStarting ? .starting : .off
     }
 
-    /// Smart Search can be turned on only with a verified catalog that does not pause it. Smart Search that is on or
-    /// starting stays switchable, so it can always be turned off.
+    /// Smart Search can be turned on only with a verified catalog and while the project does not restrict it. Smart
+    /// Search that is on or starting stays switchable, so it can always be turned off.
     static func blocksSwitchOn(
-        isEnabled: Bool, isStarting: Bool, hasVerifiedCatalog: Bool, mlFeature: MLFeatureAvailability
+        isEnabled: Bool, isStarting: Bool, hasVerifiedCatalog: Bool, isRestricted: Bool
     ) -> Bool {
-        !isEnabled && !isStarting && (!hasVerifiedCatalog || mlFeature != .available)
-    }
-
-    /// The text of a pause from the signed catalog, shown below the switch.
-    static func pauseNotice(_ mlFeature: MLFeatureAvailability) -> String? {
-        if case .paused(let notice) = mlFeature { return notice }
-        return nil
+        !isEnabled && !isStarting && (!hasVerifiedCatalog || isRestricted)
     }
 }
 
@@ -73,16 +67,11 @@ public struct SmartSearchSettingsSection: View {
                 content == .unsupported || snapshot.phase == .deleting
                     || SmartSearchSettingsPolicy.blocksSwitchOn(
                         isEnabled: snapshot.isEnabled, isStarting: isStarting,
-                        hasVerifiedCatalog: snapshot.hasVerifiedCatalog, mlFeature: snapshot.mlFeature)
+                        hasVerifiedCatalog: snapshot.hasVerifiedCatalog, isRestricted: snapshot.restriction != nil)
             )
             .accessibilityIdentifier("smartsearch.toggle")
 
-            if content != .unsupported, let notice = SmartSearchSettingsPolicy.pauseNotice(snapshot.mlFeature) {
-                Text(notice)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            if let restriction = snapshot.restriction { FeatureRestrictionNotice(restriction) }
 
             switch content {
             case .off:

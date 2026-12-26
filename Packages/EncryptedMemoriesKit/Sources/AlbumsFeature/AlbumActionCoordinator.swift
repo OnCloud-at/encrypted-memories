@@ -175,7 +175,8 @@ public final class AlbumActionCoordinator {
             return true
         } catch {
             actionFailure = AlbumActionFailure(
-                title: L10n.string("albums.leave_shared_failed_title"),
+                title: (error as? AppFeatureOffError)?.availability.restriction?.title
+                    ?? L10n.string("albums.leave_shared_failed_title"),
                 message: Self.message(for: error)
             )
             return false
