@@ -307,6 +307,9 @@ public final class PhotoViewerModel {
     public var current: PhotoItem {
         burstSelection.current(fallback: editedOriginal.displayed(baseCurrent))
     }
+    public var trashTarget: PhotoItem {
+        ViewerMutationPolicy.trashTarget(page: baseCurrent, filmstrip: burstSelection)
+    }
     /// The page is an edited photo whose original this viewer found.
     public var canShowOriginal: Bool { editedOriginal.canShowOriginal(of: baseCurrent.uid) }
     public var isShowingOriginal: Bool { editedOriginal.isShowingOriginal(of: baseCurrent.uid) }

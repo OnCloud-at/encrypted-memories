@@ -46,12 +46,21 @@ final class PhotoViewerModelRevertWiringTests: XCTestCase {
         let reverter = SpyReverter()
         let own = await makeModel(mutationAction: .moveToTrash, reverter: reverter)
         XCTAssertTrue(own.canRevertToOriginal)
+        own.toggleOriginal()
+        XCTAssertEqual(own.current, original)
+        XCTAssertEqual(own.exportItemsForDownload, [original])
+        XCTAssertEqual(own.trashTarget, main, "Move to Trash must keep the original with its edit")
         own.stop()
 
         for action: ViewerMutationAction? in [.restore, .saveToLibrary, nil] {
             let model = await makeModel(mutationAction: action, reverter: reverter)
             XCTAssertTrue(model.canShowOriginal, "the original is proven, so only the context blocks the command")
             XCTAssertFalse(model.canRevertToOriginal, "no revert in the context \(String(describing: action))")
+            if action == .restore {
+                model.toggleOriginal()
+                XCTAssertEqual(model.current, original)
+                XCTAssertEqual(model.trashTarget, main, "Restore must bring back the edit and its original together")
+            }
             model.requestRevertToOriginal()
             XCTAssertEqual(model.revert.phase, .idle)
             model.stop()

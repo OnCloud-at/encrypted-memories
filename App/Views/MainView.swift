@@ -2682,13 +2682,13 @@ struct MainView: View {
                     switch viewerMutationAction {
                     case .restore:
                         Button {
-                            performViewerMutation(viewerModel.current)
+                            restorePhotos([viewerModel.trashTarget], closeViewer: true)
                         } label: {
                             Label("toolbar.restore_from_trash", systemImage: "arrow.uturn.backward")
                         }
                     case .saveToLibrary:
                         Button {
-                            performViewerMutation(viewerModel.current)
+                            saveToLibrary([viewerModel.current.uid])
                         } label: {
                             Label(
                                 L10n.string("library.save_to_library"),
@@ -2697,7 +2697,7 @@ struct MainView: View {
                         .disabled(isSavingToLibrary)
                     case .moveToTrash:
                         Button(role: .destructive) {
-                            performViewerMutation(viewerModel.current)
+                            requestTrash([viewerModel.trashTarget], closeViewer: true)
                         } label: {
                             Label("toolbar.move_to_trash", systemImage: "trash")
                         }
@@ -2890,17 +2890,6 @@ struct MainView: View {
 
     private var viewerMutationAction: ViewerMutationAction {
         ViewerMutationPolicy.action(for: ViewerCollectionContext(filter: selection))
-    }
-
-    private func performViewerMutation(_ item: PhotoItem) {
-        switch viewerMutationAction {
-        case .moveToTrash:
-            requestTrash([item], closeViewer: true)
-        case .restore:
-            restorePhotos([item], closeViewer: true)
-        case .saveToLibrary:
-            saveToLibrary([item.uid])
-        }
     }
 
     /// Copies photos from a shared album into the own library. The shared originals stay unchanged.

@@ -517,11 +517,14 @@ final class MobileLibraryUITests: XCTestCase {
     }
 
     /// Every fixture photo is an edit with an original. The More menu shows the original, marks it with a badge, and
-    /// returns to the edited version.
+    /// returns to the edited version. Trashing from the original removes the edit from the grid.
     func testTheViewerShowsTheOriginalOfAnEditedPhotoAndTheEditAgain() throws {
         launch()
         XCTAssertTrue(firstPhoto.waitForHostedExistence())
-        try app.visiblePhoto(beside: app.verticalTabColumn()).tap()
+        let photo = try app.visiblePhoto(beside: app.verticalTabColumn())
+        let edit = app.buttons[photo.label]
+        XCTAssertTrue(edit.exists)
+        photo.tap()
         XCTAssertTrue(app.buttons["Close"].waitForHostedExistence(), "the viewer did not open")
 
         let more = app.openEditedPhotoMenu()
@@ -537,6 +540,18 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(showEdited.waitForHostedExistence(), "the More menu offers no Show Edited")
         showEdited.tap()
         XCTAssertTrue(wait(for: badge, "exists == false", timeout: 10), "the edited version still carries the badge")
+
+        more.tap()
+        XCTAssertTrue(showOriginal.waitForHostedExistence())
+        showOriginal.tap()
+        XCTAssertTrue(badge.waitForHostedExistence())
+        attachScreen(named: "Original before moving the photo to Trash")
+        app.buttons["Move to Trash"].firstMatch.tap()
+        let confirm = app.alerts.buttons["Move to Trash"].firstMatch
+        XCTAssertTrue(confirm.waitForHostedExistence(timeout: XCUIApplication.dialogWaitTimeout))
+        confirm.tap()
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        XCTAssertTrue(edit.waitForHostedDisappearance(), "the edited photo is still in the library")
     }
 
     func testSelectingPhotosShowsTheirActionsAndDoneEndsTheSelection() throws {
