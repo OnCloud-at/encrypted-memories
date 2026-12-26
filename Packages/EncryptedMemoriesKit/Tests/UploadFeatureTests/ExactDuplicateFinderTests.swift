@@ -295,7 +295,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let kept = server.seedLink(digest: digest("main"))
         let source = server.seedLink(digest: digest("main"))
         // The keeper carries a stored field that the source lacks, so its original must be copied over.
-        server.setStoredDetails([orientation], of: kept)
+        server.setStoredDetails([.init(section: "Camera", field: "Make", value: Data("[1]".utf8))], of: kept)
         let remote = CopyingDuplicateRemote(base: server, transfer: transfer)
         copyRemotes.append((remote, downloads, uploads))
         let related = try remote.seed(Data("source original".utf8), under: source, in: directory)
