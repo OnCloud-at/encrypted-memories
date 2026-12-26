@@ -62,25 +62,7 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)  // let the within-window glass (and the grid behind it) show through
-        .confirmationDialog(
-            L10n.string("albums.leave_shared_title"),
-            isPresented: Binding(
-                get: { pendingSharedAlbumLeave != nil },
-                set: { if !$0 { pendingSharedAlbumLeave = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button(L10n.string("albums.leave_shared_action"), role: .destructive) {
-                guard let album = pendingSharedAlbumLeave else { return }
-                Task { _ = await coordinator.leaveSharedAlbum(album) }
-                pendingSharedAlbumLeave = nil
-            }
-            Button(L10n.string("action.cancel"), role: .cancel) {
-                pendingSharedAlbumLeave = nil
-            }
-        } message: {
-            Text(L10n.string("albums.leave_shared_message"))
-        }
+        .leaveSharedAlbumDialog($pendingSharedAlbumLeave, coordinator: coordinator)
     }
 
     @ViewBuilder private func sectionRows(_ section: CollectionsSection) -> some View {

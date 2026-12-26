@@ -314,18 +314,7 @@ struct MobileSharedAlbumButtons: View {
                 .accessibilityIdentifier("collections.sharedAlbum.\(album.node.nodeID)")
             }
         }
-        .confirmationDialog(
-            L10n.string("albums.leave_shared_title"),
-            isPresented: Binding(get: { pendingLeave != nil }, set: { if !$0 { pendingLeave = nil } }),
-            titleVisibility: .visible, presenting: pendingLeave
-        ) { album in
-            Button(L10n.string("albums.leave_shared_action"), role: .destructive) {
-                Task { _ = await coordinator.leaveSharedAlbum(album) }
-            }
-            Button(L10n.string("action.cancel"), role: .cancel) {}
-        } message: { _ in
-            Text(L10n.string("albums.leave_shared_message"))
-        }
+        .leaveSharedAlbumDialog($pendingLeave, coordinator: coordinator)
     }
 }
 
