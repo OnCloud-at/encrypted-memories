@@ -8,7 +8,7 @@ import PhotosCore
 /// authoritative snapshots.
 public struct MLAssetInventorySnapshot: Sendable, Equatable {
     public let uids: [PhotoUID]
-    /// The photos in which faces are looked for: `uids` without those that only additional sources list.
+    /// The photos in which faces are looked for: `uids` without those outside the main view.
     public var uidsForFaces: [PhotoUID] {
         guard isAuthoritativeForFaces else { return [] }
         return uidsWithoutFaces.isEmpty ? uids : uids.filter { !uidsWithoutFaces.contains($0) }

@@ -73,6 +73,44 @@ import Testing
 
     @Test func aStoppedOrCancelledStepKeepsItsPhotos() async throws {
         try await withPass { pass, store in
+            let library = ["a", "b", "c"].map(uid)
+            try await pass.prepare(library: library)
+            for turn in 0..<4 {
+                let attempts = Atomic(0)
+                _ = try await Analyzer.$duringAnalysis.withValue({
+                    _ = attempts.wrappingAdd(1, ordering: .relaxed)
+                }) {
+                    try await pass.runStep(maximumPhotos: 2) { attempts.load(ordering: .relaxed) < 2 }
+                }
+                if turn == 0 { #expect(try store.analyzedPhotos().isEmpty) }
+            }
+            #expect(try store.analyzedPhotos() == Set(library))
+            #expect(await pass.deferredPhotos == 0)
+        }
+        try await withPass { pass, store in
+            try await pass.prepare(library: [uid("slow"), uid("tail")])
+            for _ in 0..<2 {
+                let current = Atomic(true)
+                _ = try await Analyzer.$duringAnalysis.withValue({
+                    current.store(false, ordering: .relaxed)
+                }) {
+                    try await pass.runStep(maximumPhotos: 1, isCurrent: { current.load(ordering: .relaxed) }) { true }
+                }
+            }
+            #expect(await pass.remaining == 2)
+            for _ in 0..<2 {
+                let permit = Atomic(true)
+                _ = try await Analyzer.$duringAnalysis.withValue({
+                    permit.store(false, ordering: .relaxed)
+                }) {
+                    try await pass.runStep(maximumPhotos: 1) { permit.load(ordering: .relaxed) }
+                }
+            }
+            #expect(try await !pass.runStep(maximumPhotos: 1) { true })
+            #expect(await pass.deferredPhotos == 1)
+            #expect(try store.analyzedPhotos() == [uid("tail")])
+        }
+        try await withPass { pass, store in
             try await pass.prepare(library: [uid("a")])
             let permit = Atomic(true)
             let pending = try await Analyzer.$duringAnalysis.withValue({

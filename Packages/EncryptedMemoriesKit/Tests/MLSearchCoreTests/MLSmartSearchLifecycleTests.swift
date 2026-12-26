@@ -1830,6 +1830,7 @@ import Testing
         let payload = Data("model".utf8)
         let (search, searchURL) = downloadableEntry(id: "search", payload: payload)
         let (face, faceURL) = faceEntry(payload: payload)
+        let missing = uid("missing")
         let gated = try makeHarness(
             catalog: .init(entries: [face]), payloads: [faceURL: payload], assets: [],
             makeFaceAnalyzer: {
@@ -1837,7 +1838,7 @@ import Testing
                 _ = try Data(contentsOf: weights)
                 return OneFaceAnalyzer(
                     version: .init(detectorRevision: "r", model: $0.entry.descriptor),
-                    weights: weights)
+                    failing: [missing], weights: weights)
             })
         defer { try? FileManager.default.removeItem(at: gated.layout.rootDirectory) }
         let index = try #require(gated.faces)
@@ -1890,6 +1891,19 @@ import Testing
         await index.removeMissingPhotos(from: next, library: 0) { next }
         #expect(try await step(next).remaining == 1)
         try await recover(next)
+
+        let more = MLAssetInventorySnapshot.authoritative(next.uids + [missing])
+        await index.removeMissingPhotos(from: more, library: 0) { more }
+        #expect(try await step(more).deferred == 1)
+        // Removing a completed marker makes a second full inventory scan observable.
+        let firstID = uid("first")
+        try await index.read { try $0.removePhotos([firstID]) }
+        guard case .analysis = await request(more) else {
+            Issue.record("The deferred photo must be retried at its deadline")
+            return
+        }
+        #expect(try await step(more).deferred == 1)
+        #expect(try await index.read { try $0.analyzedPhotos() } == [uid("next")])
         await index.close()
 
         let failing = Set(["x", "y", "z"].map(uid))
