@@ -552,7 +552,7 @@ final class LocalizationTests: XCTestCase {
                     "action.delete", "trash.delete_other %lld",
                     "tag.favorites", "collections.all_photos", "collections.map", "collections.section_albums",
                     "collections.section_media_types", "collections.section_utilities", "collections.trash",
-                    "error.video.not_a_video", "upload.state_queued",
+                    "error.video.unsupported_codec", "upload.state_queued",
                     "upload.queue_stats %lld %lld %lld", "action.retry", "infopanel.dimensions",
                     "empty.no_photos_title", "empty.trash_title", "library.title", "action.cancel",
                     "settings.photos_backup_explainer", "map.empty_message", "selection.select_items",

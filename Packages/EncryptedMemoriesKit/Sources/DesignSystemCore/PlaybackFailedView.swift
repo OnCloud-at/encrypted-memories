@@ -110,7 +110,7 @@ public struct PlaybackFailedView: View {
         ContentUnavailableView {
             Label(Self.title, systemImage: Self.systemImage)
         } description: {
-            Text(error.userMessage)
+            if let message = error.userMessage { Text(message) }
         } actions: {
             // A cause that is confirmed permanent shows no Try again.
             if error.isRetryable {
