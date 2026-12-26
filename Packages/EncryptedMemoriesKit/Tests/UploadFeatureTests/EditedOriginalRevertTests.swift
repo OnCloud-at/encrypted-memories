@@ -784,6 +784,19 @@ final class EditedOriginalRevertTests: XCTestCase {
         XCTAssertTrue(restarted.isEmpty)
         let active = try await server.activeUIDs(among: [copy, editedMain])
         XCTAssertEqual(active, [copy, editedMain])
+
+        try journalStore.save(saved)
+        server.markTrashed(nodeID: copy.nodeID)
+        server.nameReadError = URLError(.timedOut)
+        _ = try await makeOrchestrator().resumePending()
+        XCTAssertEqual(try journalStore.journal(forEditedMain: editedMain), saved)
+        server.nameReadError = nil
+        let changed = try await makeOrchestrator().resumePending()
+        XCTAssertThrowsError(try XCTUnwrap(changed.first).result.get()) {
+            XCTAssertEqual($0 as? EditedOriginalRevert.RevertError, .originalMismatch)
+        }
+        XCTAssertNil(try journalStore.journal(forEditedMain: editedMain))
+        XCTAssertTrue(server.trashCalls().isEmpty)
         _ = try await makeOrchestrator().revert(
             editedMain: editedMain, original: otherOriginal, restoredName: "IMG_0002 (original).heic")
         XCTAssertEqual(server.trashCalls(), [[editedMain]])

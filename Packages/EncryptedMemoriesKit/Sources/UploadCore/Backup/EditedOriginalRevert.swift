@@ -191,14 +191,11 @@ public actor EditedOriginalRevert {
         // The journal exists before the first remote write, so every later state is recoverable.
         try journalStore.save(journal)
 
-        // A copy can vanish between its confirmation and now (a crash, then a manual delete), and a journal can
-        // reach this point without a copy. Re-check the server in every phase, and make the copy again when it is
-        // missing or no longer active. Only a confirmed active copy allows the trash step. The device-side phase
-        // is exempt: its server writes are done and the edited main is already in the trash, so the copy cannot be
-        // made again. Lowering that phase would drop the device-side step and make the journal invisible to a
-        // later resume, because the resume filter skips a journal that is still copying.
-        if journal.phase != .repointingDevice, try await copyMustBeMadeAgain(journal) {
-            // The resume at app start has no tap behind it. The journal stays as it is.
+        // Before waiting for a missing copy, release an obsolete choice on a still-active edit.
+        if journal.phase != .repointingDevice, try await copyIsInactive(journal) {
+            if journal.phase == .trashingEdit, try await remote.activeUIDs(among: [mainUID]).contains(mainUID) {
+                try await checkOriginal(journal)
+            }
             guard allowsNewCopy else { throw ResumeNeedsPerson() }
             journal.phase = .copying
             journal.copyUID = nil
@@ -302,14 +299,7 @@ public actor EditedOriginalRevert {
         // A related file can be active and still go to trash with the edit. Prove the copy is standalone last.
         let copy = try copyUID(of: journal)
         let active = try await remote.activeUIDs(among: [copy, editedMain])
-        let original = PhotoUID(volumeID: editedMain.volumeID, nodeID: journal.originalLinkID)
-        if active.contains(editedMain), try await remote.editedRevertNames(main: editedMain, original: original) == nil
-        {
-            // The chosen original changed. Keep the saved copy, but require a new choice.
-            try Task.checkCancellation()
-            try journalStore.remove(forEditedMain: editedMain)
-            throw RevertError.originalMismatch
-        }
+        if active.contains(editedMain) { try await checkOriginal(journal) }
         guard active.contains(copy), try await relations.isStandaloneMain(copy.nodeID) else {
             throw RevertError.copyNotConfirmed
         }
@@ -323,17 +313,21 @@ public actor EditedOriginalRevert {
         }
     }
 
-    /// True when the journal's copy must be made again: the journal reached the trash step without a copy, or
-    /// its confirmed copy is no longer an active photo on the server.
-    private func copyMustBeMadeAgain(_ journal: EditedOriginalRevertJournal) async throws -> Bool {
-        guard journal.copyUID != nil else { return journal.phase == .trashingEdit }
-        return try await copyIsInactive(journal)
+    private func checkOriginal(_ journal: EditedOriginalRevertJournal) async throws {
+        let editedMain = journal.editedMainUID
+        let original = PhotoUID(volumeID: editedMain.volumeID, nodeID: journal.originalLinkID)
+        if try await remote.editedRevertNames(main: editedMain, original: original) == nil {
+            // The chosen original changed. Keep the saved copy, but require a new choice.
+            try Task.checkCancellation()
+            try journalStore.remove(forEditedMain: editedMain)
+            throw RevertError.originalMismatch
+        }
     }
 
     /// True when the journal's confirmed copy is not an active standalone photo on the server. A related file
     /// also counts as active in `activeUIDs`, so a hidden related file must not pass as a confirmed copy.
     private func copyIsInactive(_ journal: EditedOriginalRevertJournal) async throws -> Bool {
-        guard let copyUID = journal.copyUID else { return false }
+        guard let copyUID = journal.copyUID else { return journal.phase == .trashingEdit }
         guard try await remote.activeUIDs(among: [copyUID]).contains(copyUID) else { return true }
         return try await !relations.isStandaloneMain(copyUID.nodeID)
     }
