@@ -24,7 +24,8 @@ import Testing
 
             let ordinary = PhotoSearchMatches(rankedUIDs: [items[1].uid])
             let matches = ordinary.including(people: [items[0].uid, items[1].uid])
-            #expect(matches.nameOnly == [items[0].uid])
+            #expect(matches.hasNameOnly)
+            #expect(!ordinary.including(people: [items[1].uid]).hasNameOnly)
             #expect(matches.rankedUIDs == [items[0].uid, items[1].uid])
             let byName = TimelineSearchProjectionKey(
                 sourceRevision: 1, query: newestKey.query, context: TimelineSearchContext(),

@@ -30,6 +30,8 @@ public actor MLSmartSearchLifecycle {
     public struct Configuration: Sendable {
         /// Delay before re-attempting indexing after a pass ends with transient failures.
         public var indexRetryDelay: Duration
+        typealias RetryTime = @Sendable () -> ContinuousClock.Instant
+        var retryNow: RetryTime = { .now }
         /// Fallback cadence for rechecking a closed indexing gate. Hosts wake the loop when a change can open the gate
         /// (`noteConditionsChanged`), so this only covers an opening that no host reports.
         public var closedGateRecheckDelay: Duration
@@ -708,7 +710,7 @@ public actor MLSmartSearchLifecycle {
     public func cancelRecommendedEnable(intent: UInt64) {
         guard intent > startIntentSequence else { return }
         startIntentSequence = intent
-        let wasPending = pendingRecommendedEnable != nil
+        let wasPending = pendingRecommendedEnable != nil || unsavedEnable != nil
         stopWaitingRecommendedStart()
         pendingRecommendedEnable = nil
         if wasPending, !persistent.isEnabled {
@@ -777,13 +779,8 @@ public actor MLSmartSearchLifecycle {
         else { return }
         begin(.model(id))
         blockedRuntimeFailure = nil
-        // One atomic write stores the intent and the model before any download or index work. A
-        // failed write keeps both in memory, publishes a retryable failure and creates no data.
-        persistent.isEnabled = true
-        persistent.selectedModelID = id
-        persistent.activatedRevision = nil
-        persistent.activatedDescriptor = nil
-        guard persistState() else { return }
+        // Until this commits, only the operation remembers the requested model. No index may open.
+        guard persistState(.init(isEnabled: true, selectedModelID: id)) else { return }
         startCatalogRefreshLoopIfNeeded()
         // Publish the intent before native setup can suspend. Settings must never look idle
         // while the first download is about to start.
@@ -902,6 +899,11 @@ public actor MLSmartSearchLifecycle {
         await resume(intent: .userInitiated)
     }
 
+    private var unsavedEnable: MLModelID? {
+        guard !persistent.isEnabled, case .model(let id) = operation else { return nil }
+        return id
+    }
+
     private func resume(intent: LibraryWorkIntent) async {
         guard !isShutDown, !Task.isCancelled else { return }
         if persistent.pendingOperation == .purge {
@@ -917,6 +919,10 @@ public actor MLSmartSearchLifecycle {
         if pendingRecommendedEnable != nil {
             begin(.catalog)
             await startRecommended(intent: startIntentSequence, work: intent)
+            return
+        }
+        if let id = unsavedEnable {
+            await enable(with: id, intent: intent)
             return
         }
         guard persistent.isEnabled else { return }
@@ -1054,8 +1060,8 @@ public actor MLSmartSearchLifecycle {
             await resume(intent: .automatic)
             return
         }
-        if nativeStartPending, persistent.isEnabled, persistent.pendingOperation == nil, activationTasks.isEmpty,
-            canPrepare(.automatic)
+        if nativeStartPending, nativeRetry == nil, persistent.isEnabled, persistent.pendingOperation == nil,
+            activationTasks.isEmpty, canPrepare(.automatic)
         {
             await activateNativeSearch()
         }
@@ -1126,9 +1132,7 @@ public actor MLSmartSearchLifecycle {
         guard !isShutDown, !Task.isCancelled else { return .cancelled }
         guard operation != .unknown, persistent.pendingOperation == nil else { return .deferred }
         guard persistent.isEnabled else { return .complete }
-        guard indexingExecutionIsAllowed,
-            session != nil || nativeSearch != nil || deps.faces != nil || !activationTasks.isEmpty
-        else { return .deferred }
+        guard indexingExecutionIsAllowed, hasIndexWork || !activationTasks.isEmpty else { return .deferred }
         let id = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -1429,7 +1433,7 @@ public actor MLSmartSearchLifecycle {
         let generation = activationGeneration
         await deps.faces?.open()
         guard selectionIsCurrent(generation), !Task.isCancelled, nativeSearch == nil, !openingNative,
-            let nativeSearchFactory = deps.nativeSearchFactory, canPrepare(intent)
+            nativeRetry == nil, let nativeSearchFactory = deps.nativeSearchFactory, canPrepare(intent)
         else { return }
         openingNative = true
         defer { openingNative = false }
@@ -1443,7 +1447,11 @@ public actor MLSmartSearchLifecycle {
             await created?.shutdown()
             return
         }
-        guard let created else { return }
+        guard let created else {
+            nativeRetry = storageFailure("native analysis store unavailable")
+            emit()
+            return
+        }
         let createdProgress = await created.progress()
         let createdCeiling = await created.maximumConcurrentAssets()
         let createdCollections = await created.smartCollections()
@@ -1462,10 +1470,13 @@ public actor MLSmartSearchLifecycle {
         emit()
     }
 
+    private var hasIndexWork: Bool {
+        session != nil || nativeSearch != nil || deps.faces != nil || nativeRetry != nil
+    }
+
     private func startIndexingLoopIfAvailable() {
         guard !isShutDown, indexingExecutionIsAllowed, indexTask == nil, activationTasks.isEmpty,
-            persistent.pendingOperation == nil, phase != .preparingModel,
-            session != nil || nativeSearch != nil || deps.faces != nil
+            persistent.pendingOperation == nil, phase != .preparingModel, hasIndexWork
         else { return }
         startIndexingLoop()
     }
@@ -1836,7 +1847,6 @@ public actor MLSmartSearchLifecycle {
     private func startIndexingLoop() {
         guard !isShutDown, persistent.isEnabled, indexingExecutionIsAllowed else { return }
         indexTask?.cancel()
-        nativeRetry = nil
         semanticRetry = nil
         let generation = sessionGeneration
         let id = UUID()
@@ -1864,9 +1874,18 @@ public actor MLSmartSearchLifecycle {
             generation == sessionGeneration,
             indexingExecutionIsAllowed,
             persistent.isEnabled,
-            session != nil || nativeSearch != nil || deps.faces != nil
+            hasIndexWork
         {
             let observedKickGeneration = kickGeneration
+            let now = configuration.retryNow()
+            if nativeRetry?.isDue(now, observedKickGeneration) == true {
+                nativeRetry = nil
+                if nativeStartPending {
+                    await prepareNativeSearch()
+                    continue
+                }
+            }
+            if semanticRetry?.isDue(now, observedKickGeneration) == true { semanticRetry = nil }
             let observedLibraryGeneration = libraryGeneration
             let semanticNeedsPass =
                 session != nil
@@ -1974,9 +1993,6 @@ public actor MLSmartSearchLifecycle {
             // Native and semantic workloads remain serial.
             let nativeOutcome: MLDerivedPipelinePassOutcome?
             var nativeLeaseDecision: LibraryWorkContinuationDecision?
-            let now = ContinuousClock.now
-            if nativeRetry?.isDue(now, observedKickGeneration) == true { nativeRetry = nil }
-            if semanticRetry?.isDue(now, observedKickGeneration) == true { semanticRetry = nil }
             if nativeNeedsPass, nativeRetry == nil, let nativeSearch {
                 let expectedInventory = scheduledInventory
                 let allowsDestructiveReconciliation = expectedInventory.isAuthoritative
@@ -2245,12 +2261,7 @@ public actor MLSmartSearchLifecycle {
                 let delay =
                     deps.governor.permitsIndexing()
                     ? configuration.indexRetryDelay : configuration.closedGateRecheckDelay
-                let now = ContinuousClock.now
-                let waits = [
-                    delay, faceRest, nativeRetry.map { now.duration(to: $0.deadline) },
-                    semanticRetry.map { now.duration(to: $0.deadline) },
-                ]
-                await waitForKick(timeout: waits.compactMap { $0 }.min(), since: observedKickGeneration)
+                await waitForKick(timeout: min(delay, faceRest ?? delay), since: observedKickGeneration)
             }
         }
     }
@@ -2291,12 +2302,12 @@ public actor MLSmartSearchLifecycle {
     /// Keep a storage failure visible while the independent face pass continues.
     private func storageFailure(_ description: String) -> Retry {
         Retry(
-            deadline: .now + configuration.indexRetryDelay,
+            deadline: configuration.retryNow() + configuration.indexRetryDelay,
             failure: .init(kind: .storage, isRetryable: false, debugDescription: description), wake: nil)
     }
 
     private func retryAfterWake(_ wake: UInt64) -> Retry {
-        Retry(deadline: .now + configuration.indexRetryDelay, failure: nil, wake: wake)
+        Retry(deadline: configuration.retryNow() + configuration.indexRetryDelay, failure: nil, wake: wake)
     }
 
     private func nativeQuantumDisposition(
@@ -2498,6 +2509,11 @@ public actor MLSmartSearchLifecycle {
 
     private func waitForKick(timeout: Duration?, since observedGeneration: UInt64) async {
         guard kickGeneration == observedGeneration else { return }
+        let now = configuration.retryNow()
+        let timeout = [
+            timeout, nativeRetry.map { now.duration(to: $0.deadline) },
+            semanticRetry.map { now.duration(to: $0.deadline) },
+        ].compactMap { $0 }.min()
         if !backgroundPassIsAwaitingActivation {
             if case .ready = indexingState, nativeRetry?.failure == nil, semanticRetry?.failure == nil {
                 finishBackgroundPasses(.complete)
@@ -2549,7 +2565,6 @@ public actor MLSmartSearchLifecycle {
         indexTaskID = nil
         activeIndexPassID = nil
         acceptedIndexProgressSettled = 0
-        nativeRetry = nil
         semanticRetry = nil
         if !backgroundPassIsAwaitingActivation { finishBackgroundPasses(.cancelled) }
     }
@@ -2580,6 +2595,7 @@ public actor MLSmartSearchLifecycle {
         nativeSearch = nil
         smartCollections = []
         enqueuedInventory = nil
+        nativeRetry = nil
         nativeParallelismRamp = MLNativeParallelismRamp(ceiling: 1, profile: deps.indexingCapacityProfile)
         lastNativeProgress = nil
         nativeUnavailableAssetUIDs = []

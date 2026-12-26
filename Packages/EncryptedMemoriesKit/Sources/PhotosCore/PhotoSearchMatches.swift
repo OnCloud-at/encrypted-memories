@@ -2,14 +2,14 @@
 public final class PhotoSearchMatches: Hashable, Sendable {
     public let rankedUIDs: [PhotoUID]
     public let all: Set<PhotoUID>
-    public let nameOnly: Set<PhotoUID>
+    public let hasNameOnly: Bool
     private let fallback: PhotoSearchMatches?
     public var ordinary: PhotoSearchMatches { fallback ?? self }
 
     public init(rankedUIDs: [PhotoUID]) {
         self.rankedUIDs = rankedUIDs
         all = Set(rankedUIDs)
-        nameOnly = []
+        hasNameOnly = false
         fallback = nil
     }
 
@@ -21,7 +21,7 @@ public final class PhotoSearchMatches: Hashable, Sendable {
     private init(ordinary: PhotoSearchMatches, people: [PhotoUID]) {
         let named = Set(people)
         rankedUIDs = people + ordinary.rankedUIDs.filter { !named.contains($0) }
-        nameOnly = named.subtracting(ordinary.all)
+        hasNameOnly = !named.isSubset(of: ordinary.all)
         all = named.union(ordinary.all)
         fallback = ordinary
     }

@@ -1340,6 +1340,7 @@ import Testing
         allowsDeveloperModels: Bool = true,
         root: URL? = nil,
         retryDelay: Duration = .seconds(60),
+        retryNow: MLSmartSearchLifecycle.Configuration.RetryTime? = nil,
         closedGateRecheckDelay: Duration = .seconds(1),
         stateStoreOverride: (any MLSmartSearchStateStore)? = nil,
         storeProviderOverride: InMemoryStoreProvider? = nil,
@@ -1393,6 +1394,10 @@ import Testing
                         url: layout.faceDatabaseURL, accountIdentifier: "fixture", cipher: TestDerivedCipher(key: 1))
                 }, makeAnalyzer: makeAnalyzer)
         }
+        var configuration = MLSmartSearchLifecycle.Configuration(
+            indexRetryDelay: retryDelay, closedGateRecheckDelay: closedGateRecheckDelay,
+            catalogRefreshInterval: catalogRefreshInterval)
+        if let retryNow { configuration.retryNow = retryNow }
         let lifecycle = MLSmartSearchLifecycle(
             dependencies: .init(
                 catalog: catalog,
@@ -1419,11 +1424,7 @@ import Testing
                     : nil,
                 faces: faces
             ),
-            configuration: .init(
-                indexRetryDelay: retryDelay,
-                closedGateRecheckDelay: closedGateRecheckDelay,
-                catalogRefreshInterval: catalogRefreshInterval
-            )
+            configuration: configuration
         )
         return Harness(
             lifecycle: lifecycle,
@@ -1675,7 +1676,7 @@ import Testing
                 let matches = try #require(query.matches(forCommittedQuery: "anna"))
                 #expect(matches.all == [uid("a")])
                 #expect(matches.ordinary.all.isEmpty)
-                #expect(matches.nameOnly == [uid("a")])
+                #expect(matches.hasNameOnly)
                 #expect(query.matches(forCommittedQuery: "anna") === matches)
             }
         }
@@ -2829,8 +2830,16 @@ import Testing
         let native = RecordingNativeSearch(results: [photo])
         let payload = Data("model".utf8)
         let (entry, url) = downloadableEntry(id: "model", payload: payload)
+        let initialTime = MLSmartSearchLifecycle.Configuration().retryNow()
+        let minutes = CommitCounter()
+        let attempts = CommitCounter()
         let harness = try makeHarness(
-            catalog: .init(entries: [entry]), payloads: [url: payload], assets: [photo], nativeSearch: native,
+            catalog: .init(entries: [entry]), payloads: [url: payload], assets: [photo],
+            retryNow: { initialTime + .seconds(60 * minutes.value) },
+            nativeSearchFactoryOverride: {
+                attempts.increment()
+                return selected && attempts.value <= 2 ? nil : native
+            },
             makeFaceAnalyzer: { OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) })
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
         try harness.stateStore.save(.init(isEnabled: true, selectedModelID: selected ? entry.id : nil))
@@ -2844,9 +2853,28 @@ import Testing
         } else {
             Issue.record("Native indexing has not started yet")
         }
-        #expect(native.indexCount == 0)
+        #expect(native.indexCount == 0 && attempts.value == 0)
         harness.governor.set(true)
         await harness.lifecycle.noteConditionsChanged()
+        if selected {
+            for attempt in 1...2 {
+                await harness.lifecycle.noteSettingsVisible()
+                await harness.lifecycle.noteConditionsChanged()
+                #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
+                let failed = await harness.lifecycle.currentSnapshot()
+                if case .failed(let failure) = failed.indexingState {
+                    #expect(failure.kind == .storage)
+                } else {
+                    Issue.record("An attempted open failed")
+                }
+                #expect(!MLSmartSearchPresentation(snapshot: failed).presentsAsReady)
+                #expect(failed.permitsAutomaticSuggestionMetadata)
+                #expect(harness.provider.embedder.totalCalls == 1)
+                #expect(attempts.value == attempt && native.indexCount == 0)
+                minutes.increment()
+                await harness.lifecycle.noteConditionsChanged()
+            }
+        }
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
         #expect(native.indexedUIDs == [photo])
         #expect(try await harness.lifecycle.searchUIDs("receipt", scope: .text) == [photo])
@@ -4526,11 +4554,18 @@ import Testing
         let payload = Data("model-a-bytes".utf8)
         let (entryA, urlA) = downloadableEntry(id: "model-a", payload: payload)
         let assets = (0..<3).map { uid("asset-\($0)") }
-        let (harness, flaky) = try makeFlakyHarness(
-            catalog: MLModelCatalog(entries: [entryA]),
-            payloads: [urlA: payload],
-            assets: assets
-        )
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let flaky = FlakyStateStore(layout: .init(rootDirectory: root))
+        let native = RecordingNativeSearch(results: assets)
+        let attempts = CommitCounter()
+        let harness = try makeHarness(
+            catalog: .init(entries: [entryA]), payloads: [urlA: payload], assets: assets,
+            root: root, stateStoreOverride: flaky,
+            nativeSearchFactoryOverride: {
+                attempts.increment()
+                return native
+            },
+            makeFaceAnalyzer: { OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) })
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
 
         await harness.lifecycle.start()
@@ -4540,6 +4575,12 @@ import Testing
         // The failed journal write is visible and retryable; and no download started on top
         // of an unpersisted enable.
         #expect(await waitForStorageFailure(harness))
+        await harness.lifecycle.noteConditionsChanged()
+        await harness.lifecycle.noteSettingsVisible()
+        await harness.lifecycle.setIndexingExecutionAllowed(true)
+        #expect(!FileManager.default.fileExists(atPath: harness.layout.faceDatabaseURL.path))
+        #expect(attempts.value == 0 && native.indexCount == 0)
+        #expect(!(await harness.lifecycle.currentSnapshot()).isEnabled)
         #expect(harness.transport.downloadCount == 0)
         #expect(try flaky.load() == nil)
 
@@ -4555,10 +4596,22 @@ import Testing
         flaky.setFailing(true)
         await harness.lifecycle.noteSettingsVisible()
         #expect(await waitForStorageFailure(harness))
+        await harness.lifecycle.cancelRecommendedEnable(intent: 1)
+        flaky.setFailing(false)
+        await harness.lifecycle.noteConditionsChanged()
+        await harness.lifecycle.noteSettingsVisible()
+        #expect(try flaky.load() == nil)
+        #expect(attempts.value == 0)
+        flaky.setFailing(true)
+        await harness.lifecycle.enable(with: entryA.id)
         flaky.setFailing(false)
         await harness.lifecycle.retry()
         #expect(await waitForCompleteIndex(harness, total: assets.count))
         #expect(try flaky.load()?.isEnabled == true)
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
+        #expect(Set(native.indexedUIDs) == Set(assets))
+        #expect(FileManager.default.fileExists(atPath: harness.layout.faceDatabaseURL.path))
+        await harness.lifecycle.shutdown()
         #expect(try flaky.load()?.selectedModelID == entryA.id)
     }
 

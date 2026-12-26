@@ -92,7 +92,7 @@ public struct SmartSearchSettingsSection: View {
             case .unknown, .removing:
                 statusRows
             case .off:
-                EmptyView()
+                if case .failed = snapshot.phase { statusRows }
             case .unsupported:
                 Text(L10n.string("mlsearch.unsupported_device"))
                     .font(.footnote)
