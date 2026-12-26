@@ -330,7 +330,8 @@ final class UploadLineageReplacementTests: XCTestCase {
             externalIdentifierIsUnique: descriptor("next").externalIdentifierIsUnique,
             originalSHA1Hex: descriptor("next").originalSHA1Hex)
 
-        XCTAssertEqual(outcome, .kept)
+        XCTAssertEqual(outcome, .waiting)
+        XCTAssertTrue(superseded().contains(head.nodeID))
         XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active)
     }
 
@@ -351,7 +352,8 @@ final class UploadLineageReplacementTests: XCTestCase {
             externalIdentifierIsUnique: descriptor("next").externalIdentifierIsUnique,
             originalSHA1Hex: descriptor("next").originalSHA1Hex)
 
-        XCTAssertEqual(outcome, .kept)
+        XCTAssertEqual(outcome, .waiting)
+        XCTAssertTrue(superseded().contains(head.nodeID))
         XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active)
     }
 
@@ -554,14 +556,15 @@ final class UploadLineageReplacementTests: XCTestCase {
         }
     }
 
-    func testFailedCompoundReadKeepsRemoteMainAndCompletesUpload() async throws {
+    func testFailedCompoundReadKeepsRemoteMainAndWaits() async throws {
         let head = try seed("head")
         let replacement = try await uploadAfterResolving("next")
         server.configureOptionalReads(compoundFails: true)
 
         let outcome = try await settle(replacement)
 
-        XCTAssertEqual(outcome, .kept)
+        XCTAssertEqual(outcome, .waiting)
+        XCTAssertTrue(superseded().contains(head.nodeID))
         XCTAssertEqual(server.links.first { $0.uid == head }?.state, .active)
         XCTAssertEqual(server.links.first { $0.uid == replacement }?.state, .active)
     }

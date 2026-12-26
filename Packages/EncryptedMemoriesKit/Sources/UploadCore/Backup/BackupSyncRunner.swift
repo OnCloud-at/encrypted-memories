@@ -2009,8 +2009,7 @@ public actor BackupSyncRunner {
                     localEditTime: resolved.photoLibraryEditTime,
                     localCreationDate: resolved.descriptor.photoLibraryCreationDate,
                     externalIdentifierIsUnique: resolved.descriptor.externalIdentifierIsUnique,
-                    originalSHA1Hex: resolved.descriptor.originalSHA1Hex,
-                    originalWait: sameWait ? earlier?.waitingSince.map { now().timeIntervalSince($0) } ?? 0 : 0
+                    originalSHA1Hex: resolved.descriptor.originalSHA1Hex
                 )
                 SupportEventTrail.shared.record(
                     Self.supportEventKind(of: outcome), subject: entry.source.identifier)
@@ -2026,14 +2025,15 @@ public actor BackupSyncRunner {
                     let waits = sameWait ? (earlier?.automaticRetryAttempt ?? 0) + 1 : 0
                     let eligibleAt = now().addingTimeInterval(
                         Self.waitingReplacementDelay(afterWaits: waits, first: min(180, longestRegularRetryWait)))
-                    deferSource(
-                        entry, from: persistedState, until: eligibleAt,
-                        issue: BackupIssueRecord(
-                            kind: .unknown, detail: detail, nextAttemptAt: eligibleAt,
-                            automaticRetryAttempt: waits,
-                            waitingSince: BackupItemOutcome.waitStart(
-                                continuing: earlier, sameWait: waits > 0, now: now())
-                        ))
+                    let since = BackupItemOutcome.waitStart(continuing: earlier, sameWait: sameWait, now: now())
+                    let ended = now().timeIntervalSince(since) >= BackupItemOutcome.longWaitThreshold
+                    let issue = BackupIssueRecord(
+                        kind: .unknown, detail: detail, nextAttemptAt: ended ? nil : eligibleAt,
+                        automaticRetryAttempt: waits, waitingSince: since)
+                    persist(
+                        entry, from: persistedState, to: ended ? .failed : .discovered, attempts: entry.attempts,
+                        lastError: issue.persistedValue, updatedAt: ended ? now() : eligibleAt,
+                        endingExecutionOf: Self.key(entry))
                     return
                 case .replacementGone:
                     // The person removed the photo that the earlier ones waited for. Like every deletion in

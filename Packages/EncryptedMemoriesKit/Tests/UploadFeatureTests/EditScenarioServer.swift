@@ -862,6 +862,7 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
                 }
                 // Service rule: only the main changes state. No related-file event exists.
                 table[uid.nodeID]?.state = .trashed
+                table[uid.nodeID]?.trashTime = clock
             }
             record("backup trash \(uids.map(\.nodeID))", violations: violations, trashedByBackup: uids.map(\.nodeID))
         }

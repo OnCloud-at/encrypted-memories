@@ -62,6 +62,8 @@ public struct BackupItemOutcome: Sendable, Equatable {
             reason =
                 state == .failedPermanent && record?.serviceRejection?.stopsRetrying == true
                 ? L10n.string("backup.issue_service_rejected") : L10n.string("backup.issue_after_several_tries")
+        } else if state == .failed && waitsForOriginal {
+            reason = L10n.string("backup.issue_waiting_original")
         } else if state == .failed && category == .userResolvable && (issue == .remoteService || issue == .unknown) {
             // The stored kind of a parked row also covers local and sign-in errors; it proves no Proton cause.
             reason = L10n.string("backup.issue_after_several_tries")
