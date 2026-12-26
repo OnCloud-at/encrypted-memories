@@ -572,6 +572,7 @@ import Testing
         private let suppressionRead: BlockingSuppressionRead?
         private let deferredCount: Int
         private let unfinishedQuanta: Int
+        private let storageFailure: Bool
         private let afterProgressReport: (@Sendable () async -> Void)?
         private let beforeAuthorization: (@Sendable () -> Void)?
         private var indexedAssets: [MLPipelineAssetRevision] = []
@@ -585,12 +586,14 @@ import Testing
             suppressionRead: BlockingSuppressionRead? = nil,
             deferredCount: Int = 0,
             unfinishedQuanta: Int = 0,
+            storageFailure: Bool = false,
             afterProgressReport: (@Sendable () async -> Void)? = nil,
             beforeAuthorization: (@Sendable () -> Void)? = nil
         ) {
             self.results = results
             self.deferredCount = deferredCount
             self.unfinishedQuanta = unfinishedQuanta
+            self.storageFailure = storageFailure
             self.afterProgressReport = afterProgressReport
             self.beforeAuthorization = beforeAuthorization
             self.permanentlyUnavailable = permanentlyUnavailable
@@ -641,9 +644,9 @@ import Testing
             observer: MLDerivedPipelineObserver
         ) async -> MLDerivedPipelinePassOutcome {
             lock.withLock { indexes += 1 }
-            guard shouldContinue() else {
+            guard shouldContinue(), !storageFailure else {
                 return MLDerivedPipelinePassOutcome(
-                    reason: .policySuspended,
+                    reason: storageFailure ? .storageFailure : .policySuspended,
                     progress: MLDerivedPipelineProgress(
                         total: assets.count,
                         completed: 0,
@@ -1360,6 +1363,7 @@ import Testing
         suggestionCacheEnabled: Bool = false,
         freeSpace: FreeSpace? = nil,
         restBetweenFaceSweeps: Duration = .zero,
+        permitsFaceDownload: @escaping @Sendable () -> Bool = { true },
         makeFaceAnalyzer: (@Sendable (MLInstalledModel) async throws -> any FaceAnalyzer)? = nil
     ) throws -> Harness {
         let rootDir =
@@ -1390,6 +1394,7 @@ import Testing
         let faces = makeFaceAnalyzer.map { makeAnalyzer in
             FaceIndex(
                 layout: layout, installer: installer, retryDelay: .zero, restBetweenSweeps: restBetweenFaceSweeps,
+                permitsDownload: permitsFaceDownload,
                 makeStore: {
                     SQLiteFaceStore(
                         url: layout.faceDatabaseURL, accountIdentifier: "fixture", cipher: TestDerivedCipher(key: 1))
@@ -1522,6 +1527,39 @@ import Testing
         )
     }
 
+    @Test func aPendingFaceDownloadKeepsCompletedNativeWorkBelowFullProgress() async throws {
+        let runtime = LibraryRuntimeState()
+        let attempts = CommitCounter()
+        let local = localModelEntry()
+        let (face, _) = faceEntry(payload: Data("model".utf8))
+        let native = RecordingNativeSearch(results: [])
+        let harness = try makeHarness(
+            catalog: .init(entries: [face, local]), payloads: [:], assets: [uid("a")],
+            nativeSearch: native, runtime: runtime,
+            resourceCoordinator: LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()),
+            permitsFaceDownload: {
+                attempts.increment()
+                return false
+            },
+            makeFaceAnalyzer: { OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) })
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        runtime.update { $0.memoryPressure = .critical }
+        await harness.lifecycle.start()
+        await harness.lifecycle.enable(with: local.id)
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
+        #expect(native.indexCount > 0)
+        #expect(attempts.value == 0)
+        runtime.update { $0.memoryPressure = .normal }
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
+        #expect(attempts.value > 0)
+        let snapshot = await harness.lifecycle.currentSnapshot()
+        let status = MLSmartSearchPresentation(snapshot: snapshot)
+        #expect(!status.presentsAsReady)
+        #expect(status.progressFraction != 1)
+        #expect(!snapshot.permitsAutomaticSuggestionGeneration)
+        await harness.lifecycle.shutdown()
+    }
+
     @Test func smartSearchFindsPeopleByNameAndDeletesThemWhenItIsTurnedOff() async throws {
         let payload = Data("model".utf8)
         let (search, searchURL) = downloadableEntry(id: "search", payload: payload)
@@ -1621,9 +1659,8 @@ import Testing
         #expect(await waitUntil { (try? await faces.read { try $0.analyzedPhotos() }) == [uid("a")] })
 
         let calls = CommitCounter()
-        _ = try await MutableAssets.$beforeRead.withValue({ calls.increment() }) {
-            try await harness.lifecycle.searchUIDs("anna")
-        }
+        _ = try await MutableAssets.$beforeRead.withValue(
+            { calls.increment() }, operation: { try await harness.lifecycle.searchUIDs("anna") })
         func holdSearch(_ gate: ContinuationGate) async -> Task<[PhotoUID], any Error> {
             let count = CommitCounter()
             let pending = Task {
@@ -3788,6 +3825,31 @@ import Testing
                 return progress.permanentlyUnavailableAssets == 3
             })
         #expect(store.failureReadCount == 2, "one read plans the library and one read seeds the failed photos")
+        await harness.lifecycle.shutdown()
+    }
+
+    @Test func aNativeStorageFailureLeavesTheSemanticTurnAvailable() async throws {
+        let payload = Data("model".utf8)
+        let (entry, url) = downloadableEntry(id: "semantic", payload: payload)
+        let assets = [uid("a"), uid("b")]
+        let native = RecordingNativeSearch(results: [], storageFailure: true)
+        let harness = try makeHarness(
+            catalog: .init(entries: [entry]), payloads: [url: payload], assets: assets, nativeSearch: native)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        harness.governor.set(false)
+        await harness.lifecycle.start()
+        await harness.lifecycle.enable(with: entry.id)
+        harness.governor.set(true)
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
+        let snapshot = await harness.lifecycle.currentSnapshot()
+        #expect(native.indexCount > 0)
+        #expect(harness.provider.embedder.totalCalls == assets.count)
+        #expect(!MLSmartSearchPresentation(snapshot: snapshot).canRetry)
+        guard case .failed = snapshot.indexingState else {
+            Issue.record("The failing native index must stay visible")
+            await harness.lifecycle.shutdown()
+            return
+        }
         await harness.lifecycle.shutdown()
     }
 

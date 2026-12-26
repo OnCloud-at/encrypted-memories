@@ -88,6 +88,11 @@ public enum MLSmartSearchPhase: Sendable, Equatable {
     case deleting
     case failed(MLSmartSearchFailure)
 
+    var failure: MLSmartSearchFailure? {
+        if case .failed(let failure) = self { return failure }
+        return nil
+    }
+
     public var isBusy: Bool {
         switch self {
         case .loadingCatalog, .downloading, .verifying, .installing, .preparingModel, .switchingModel, .deleting:
@@ -105,6 +110,7 @@ public enum MLSmartSearchPhase: Sendable, Equatable {
 /// Keeping the aggregation in Core gives every host one truthful status without exposing pipeline
 /// implementation details in platform UI.
 public struct MLSmartSearchAggregateProgress: Sendable, Equatable {
+    public let hasUnknownWork: Bool
     public let totalWorkUnits: Int
     public let settledWorkUnits: Int
     /// Unfinished native work with a scheduled retry, not work in the initial indexing queue.
@@ -115,8 +121,10 @@ public struct MLSmartSearchAggregateProgress: Sendable, Equatable {
         totalWorkUnits: Int,
         settledWorkUnits: Int,
         permanentlyUnavailableAssets: Int,
-        deferredWorkUnits: Int = 0
+        deferredWorkUnits: Int = 0,
+        hasUnknownWork: Bool = false
     ) {
+        self.hasUnknownWork = hasUnknownWork
         self.totalWorkUnits = max(0, totalWorkUnits)
         self.settledWorkUnits = min(max(0, settledWorkUnits), max(0, totalWorkUnits))
         self.deferredWorkUnits = min(max(0, deferredWorkUnits), self.totalWorkUnits - self.settledWorkUnits)
@@ -124,9 +132,10 @@ public struct MLSmartSearchAggregateProgress: Sendable, Equatable {
     }
 
     public var fraction: Double? {
-        totalWorkUnits > 0 ? Double(settledWorkUnits) / Double(totalWorkUnits) : nil
+        guard totalWorkUnits > 0, !hasUnknownWork else { return nil }
+        return isComplete ? 1 : min(0.99, Double(settledWorkUnits) / Double(totalWorkUnits))
     }
-    public var isComplete: Bool { settledWorkUnits == totalWorkUnits }
+    public var isComplete: Bool { !hasUnknownWork && settledWorkUnits == totalWorkUnits }
 }
 
 /// User-facing indexing state shared by native analysis and the optional semantic model.
@@ -149,10 +158,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public let removal: Removal
     private let switching: Bool
     private let online: Bool
-    var failure: MLSmartSearchFailure? {
-        if case .failed(let failure) = phase { return failure }
-        return nil
-    }
+    var failure: MLSmartSearchFailure? { phase.failure }
     var offline: Bool { !online && failure?.isRetryable == true && failure?.needsNetwork == true }
     var canRetry: Bool {
         guard let failure else { return false }
@@ -258,7 +264,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         switch indexingState {
         case .ready(let progress): return progress.isComplete
         case .waiting(let progress):
-            return progress.totalWorkUnits > 0
+            return !progress.hasUnknownWork && progress.totalWorkUnits > 0
                 && progress.settledWorkUnits + progress.deferredWorkUnits == progress.totalWorkUnits
         default: return false
         }
@@ -271,7 +277,9 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         switch indexingState {
         case .indexing: return false
         case .waiting(let progress):
-            guard progress.settledWorkUnits + progress.deferredWorkUnits == progress.totalWorkUnits else {
+            guard !progress.hasUnknownWork,
+                progress.settledWorkUnits + progress.deferredWorkUnits == progress.totalWorkUnits
+            else {
                 return false
             }
         case .ready(let progress):
