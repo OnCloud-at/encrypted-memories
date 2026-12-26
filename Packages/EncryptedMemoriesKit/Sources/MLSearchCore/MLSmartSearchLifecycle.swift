@@ -223,7 +223,11 @@ public actor MLSmartSearchLifecycle {
     /// observed before the indexing loop parks after that pass.
     private var kickGeneration: UInt64 = 0
     private var started = false
-    private var stateLoadFailed = false
+    private enum Operation: Equatable {
+        case unknown
+        case purge(saved: Bool)
+    }
+    private var operation: Operation?
     /// A known permanent runtime failure is not retried by automatic wakeups or repeated intents
     /// during this actor session. The marker is deliberately in-memory: it is not invented
     /// persisted state, and a relaunch gets a chance to recover from a changed environment.
@@ -421,7 +425,7 @@ public actor MLSmartSearchLifecycle {
     }
 
     private func firstPaintLeaseIsAllowed() -> Bool {
-        started && !isShutDown && !Task.isCancelled && !stateLoadFailed && persistent.pendingOperation == nil
+        started && !isShutDown && !Task.isCancelled && operation != .unknown && persistent.pendingOperation == nil
     }
 
     private func firstPaintLeaseIsCurrent(generation: UInt64, state: MLSearchFirstPaintState) -> Bool {
@@ -436,7 +440,7 @@ public actor MLSmartSearchLifecycle {
     }
 
     private func suggestionCacheIdentity() -> MLSearchSuggestionCacheIdentity? {
-        guard started, !isShutDown, !Task.isCancelled, !stateLoadFailed, persistent.pendingOperation == nil else {
+        guard started, !isShutDown, !Task.isCancelled, operation != .unknown, persistent.pendingOperation == nil else {
             return nil
         }
         guard persistent.isEnabled && persistent.selectedModelID != nil else {
@@ -495,7 +499,7 @@ public actor MLSmartSearchLifecycle {
         MLSmartSearchSnapshot(
             isSupported: deps.featureAvailability == .available,
             isEnabled: persistent.isEnabled,
-            isPurgePending: persistent.pendingOperation == .purge,
+            removal: operation == .unknown ? .unknown : persistent.pendingOperation == .purge ? .pending : .none,
             selectedModelID: persistent.selectedModelID,
             phase: phase,
             installedModelBytes: activeModel?.record.installedByteCount ?? 0,
@@ -525,12 +529,27 @@ public actor MLSmartSearchLifecycle {
             resumeStateRestoreWaiters()
             return
         }
-        let restored = restorePersistentState()
-        resumeStateRestoreWaiters()
-        guard restored else { return }
-        // Publish the durable user intent before any capability probe, catalog request, database
-        // setup or model load can suspend. Controllers must never invent "off" while an enabled
-        // cold start is still restoring its runtime.
+        await restoreAndResume()
+    }
+
+    private func restoreAndResume() async {
+        do {
+            persistent = try deps.stateStore.load() ?? MLSmartSearchPersistentState()
+            operation = nil
+            resumeStateRestoreWaiters()
+        } catch {
+            operation = .unknown
+            phase = .failed(.init(kind: .storage, isRetryable: false, debugDescription: String(describing: error)))
+            resumeStateRestoreWaiters()
+            emit()
+            return
+        }
+        if persistent.pendingOperation == .purge {
+            operation = .purge(saved: true)
+            await performPurge()
+            return
+        }
+        // Publish the saved choice before any work can suspend.
         phase = persistent.isEnabled ? .selectingModel : .disabled
         indexingState = .idle
         emit()
@@ -545,7 +564,10 @@ public actor MLSmartSearchLifecycle {
         }
         await resumePersistentState()
         // Smart Search that is off reads no catalog at launch; a verified copy from an earlier read serves the gate.
-        if !persistent.isEnabled, !isCatalogVerified, let cached = await deps.catalogProvider.cachedCatalog() {
+        let generation = activationGeneration
+        if !persistent.isEnabled, !isCatalogVerified, let cached = await deps.catalogProvider.cachedCatalog(),
+            !isSuperseded(generation), !isCatalogVerified
+        {
             catalog = cached
             isCatalogVerified = true
             emit()
@@ -556,26 +578,6 @@ public actor MLSmartSearchLifecycle {
         let waiters = stateRestoreWaiters
         stateRestoreWaiters = []
         for waiter in waiters { waiter.resume() }
-    }
-
-    private func restorePersistentState() -> Bool {
-        do {
-            // The read throws when the stored state cannot be read; nil means that no state file exists yet.
-            let stored = try deps.stateStore.load()
-            persistent = stored ?? MLSmartSearchPersistentState()
-            stateLoadFailed = false
-            return true
-        } catch {
-            stateLoadFailed = true
-            phase = .failed(
-                MLSmartSearchFailure(
-                    kind: .storage,
-                    isRetryable: true,
-                    debugDescription: "state read failed: \(String(describing: error))"
-                ))
-            emit()
-            return false
-        }
     }
 
     private func resumePersistentState() async {
@@ -643,7 +645,7 @@ public actor MLSmartSearchLifecycle {
         startIntentSequence = intent
         stopWaitingRecommendedStart()
         guard started, !isShutDown, deps.featureAvailability == .available, !persistent.isEnabled,
-            persistent.pendingOperation == nil, !stateLoadFailed, isNotPaused
+            persistent.pendingOperation == nil, operation != .unknown, isNotPaused
         else {
             // The snapshot carries the applied intent, so the host stops showing the refused switch-on.
             emit()
@@ -719,7 +721,7 @@ public actor MLSmartSearchLifecycle {
             await select(id)
             return
         }
-        guard persistent.pendingOperation == nil, !stateLoadFailed, isNotPaused,
+        guard persistent.pendingOperation == nil, operation != .unknown, isNotPaused,
             let target = catalog.entry(for: id), isSelectable(target)
         else { return }
         activationGeneration &+= 1
@@ -915,11 +917,6 @@ public actor MLSmartSearchLifecycle {
     /// instead of blindly re-activating over it.
     public func retry() async {
         guard !isShutDown else { return }
-        if stateLoadFailed {
-            guard restorePersistentState() else { return }
-            await resumePersistentState()
-            return
-        }
         guard case .failed(let failure) = phase, failure.isRetryable else { return }
         if !persistent.isEnabled, persistent.pendingOperation == nil {
             // Off: only the model list of a pending switch-on can fail.
@@ -1053,7 +1050,7 @@ public actor MLSmartSearchLifecycle {
 
     /// Scheduling conditions changed (thermal recovered, power connected, app foregrounded).
     public func noteConditionsChanged() async {
-        if await resumePurgeIfNeeded() { return }
+        if await recoverStateIfNeeded() { return }
         kick()
         await refreshCatalogIfDue()
     }
@@ -1061,7 +1058,7 @@ public actor MLSmartSearchLifecycle {
     /// The Smart Search settings are visible. Smart Search that is off contacts the model server only then, at most
     /// once per refresh interval, so the switch can follow the gate of the signed catalog.
     public func noteSettingsVisible() async {
-        if await resumePurgeIfNeeded() { return }
+        if await recoverStateIfNeeded() { return }
         await refreshCatalogIfDue(whileOff: true)
     }
 
@@ -1094,8 +1091,9 @@ public actor MLSmartSearchLifecycle {
     /// coalesce on that loop; cancellation removes only this waiter, never another owner's work.
     public func performBackgroundCatchUp() async -> MLBackgroundProcessingResult {
         guard !isShutDown, !Task.isCancelled else { return .cancelled }
+        guard operation != .unknown, persistent.pendingOperation == nil else { return .deferred }
         guard persistent.isEnabled else { return .complete }
-        guard indexingExecutionIsAllowed, persistent.pendingOperation == nil,
+        guard indexingExecutionIsAllowed,
             session != nil || nativeSearch != nil || deps.faces != nil || !activationTasks.isEmpty
         else { return .deferred }
         let id = UUID()
@@ -2662,15 +2660,13 @@ public actor MLSmartSearchLifecycle {
         activationGeneration &+= 1
         recommendedStartTask?.cancel()
         pendingRecommendedEnable = nil
-        // Journal first: any crash from here on re-runs the purge. If the journal itself
-        // cannot be written, the purge does not start silently; the failure phase is honest
-        // and `retry()` re-attempts the whole purge.
         persistent.pendingOperation = .purge
         persistent.isEnabled = false
         let journal = Result {
-            // A full volume can still allow deletion. Never rewrite a durable request on recovery.
-            if (try? deps.stateStore.load()?.pendingOperation) != .purge {
+            if operation != .purge(saved: true) {
+                operation = .purge(saved: false)
                 try deps.stateStore.save(persistent)
+                operation = .purge(saved: true)
             }
         }
         phase = .deleting
@@ -2683,12 +2679,9 @@ public actor MLSmartSearchLifecycle {
         await shutdownNativeSearch()
         deps.storeProvider.closeStore()
 
-        // Everything Smart Search owns lives under the layout root, so deleting its content is the provably complete
-        // purge (index DB + WAL/SHM, models, temp files, state). The state file goes last: a purge that is killed in
-        // between must find its journal at the next start.
+        // Delete the marker last so an interrupted purge always resumes.
         do {
             try journal.get()
-            stateLoadFailed = false
             let root = deps.layout.rootDirectory
             for item in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
             where item.lastPathComponent != MLModelInstallLayout.stateFileName {
@@ -2697,8 +2690,6 @@ public actor MLSmartSearchLifecycle {
             try FileManager.default.removeItem(at: root)
             guard !FileManager.default.fileExists(atPath: root.path) else { throw CocoaError(.fileWriteUnknown) }
         } catch {
-            // Files may remain: stay journaled (state file might survive inside the root) and
-            // report a retryable storage failure instead of pretending the purge completed.
             phase = .failed(
                 MLSmartSearchFailure(
                     kind: .storage,
@@ -2709,7 +2700,7 @@ public actor MLSmartSearchLifecycle {
             return
         }
 
-        // No persisted state left: a relaunch loads the default disabled state.
+        operation = nil
         persistent = MLSmartSearchPersistentState()
         blockedRuntimeFailure = nil
         phase = .disabled
@@ -2717,8 +2708,13 @@ public actor MLSmartSearchLifecycle {
         emit()
     }
 
-    private func resumePurgeIfNeeded() async -> Bool {
-        guard !isShutDown, persistent.pendingOperation == .purge else { return false }
+    private func recoverStateIfNeeded() async -> Bool {
+        guard !isShutDown else { return true }
+        if operation == .unknown {
+            await restoreAndResume()
+            return true
+        }
+        guard persistent.pendingOperation == .purge else { return false }
         if case .failed = phase { await performPurge() }
         return true
     }
@@ -2735,7 +2731,6 @@ public actor MLSmartSearchLifecycle {
     private func persistState() -> Bool {
         do {
             try deps.stateStore.save(persistent)
-            stateLoadFailed = false
             return true
         } catch {
             phase = .failed(

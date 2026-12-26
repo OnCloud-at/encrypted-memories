@@ -110,7 +110,10 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public let isSupported: Bool
     /// Smart Search runs native Apple Vision analysis and the selected semantic model together.
     public let isEnabled: Bool
-    public let isPurgePending: Bool
+    public enum Removal: Sendable { case none, unknown, pending }
+    public let removal: Removal
+    public var isPurgePending: Bool { removal == .pending }
+    public var needsRemovalConfirmation: Bool { isEnabled || removal == .unknown }
     /// The semantic model. `nil` while enabled only when the selection must be made again, for
     /// example after the catalog dropped the selected model.
     public let selectedModelID: MLModelID?
@@ -139,7 +142,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public init(
         isSupported: Bool = true,
         isEnabled: Bool,
-        isPurgePending: Bool = false,
+        removal: Removal = .none,
         selectedModelID: MLModelID?,
         phase: MLSmartSearchPhase,
         installedModelBytes: Int64,
@@ -154,7 +157,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     ) {
         self.isSupported = isSupported
         self.isEnabled = isEnabled
-        self.isPurgePending = isPurgePending
+        self.removal = removal
         self.selectedModelID = selectedModelID
         self.phase = phase
         self.installedModelBytes = installedModelBytes
@@ -289,9 +292,11 @@ public struct FileMLSmartSearchStateStore: MLSmartSearchStateStore {
     }
 
     public func load() throws -> MLSmartSearchPersistentState? {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
-        let data = try Data(contentsOf: fileURL)
-        return try JSONDecoder().decode(MLSmartSearchPersistentState.self, from: data)
+        do {
+            return try JSONDecoder().decode(MLSmartSearchPersistentState.self, from: Data(contentsOf: fileURL))
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        }
     }
 
     public func save(_ state: MLSmartSearchPersistentState) throws {

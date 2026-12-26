@@ -7,6 +7,7 @@ import SwiftUI
 /// What the Smart Search section shows below its switch.
 enum SmartSearchSettingsContent: Equatable {
     case off
+    case unknown
     case removing
     /// The device cannot run Smart Search. The switch stays off and disabled.
     case unsupported
@@ -22,9 +23,10 @@ enum SmartSearchSettingsPolicy {
         isSupported: Bool,
         isEnabled: Bool,
         hasSelectedModel: Bool,
-        isStarting: Bool, isPurgePending: Bool = false
+        isStarting: Bool, removal: MLSmartSearchSnapshot.Removal = .none
     ) -> SmartSearchSettingsContent {
-        if isPurgePending { return .removing }
+        if removal == .pending { return .removing }
+        if removal == .unknown { return .unknown }
         // Enabled Smart Search stays manageable, so it can always be turned off.
         if isEnabled { return hasSelectedModel ? .status : .modelChoice }
         guard isSupported else { return .unsupported }
@@ -64,7 +66,7 @@ public struct SmartSearchSettingsSection: View {
             isSupported: snapshot.isSupported,
             isEnabled: snapshot.isEnabled,
             hasSelectedModel: snapshot.selectedModelID != nil,
-            isStarting: isStarting, isPurgePending: snapshot.isPurgePending
+            isStarting: isStarting, removal: snapshot.removal
         )
         Section {
             Toggle(isOn: enabledBinding) {
@@ -74,7 +76,7 @@ public struct SmartSearchSettingsSection: View {
             .disabled(
                 content == .unsupported || content == .removing
                     || SmartSearchSettingsPolicy.blocksSwitchOn(
-                        isEnabled: snapshot.isEnabled, isStarting: isStarting,
+                        isEnabled: snapshot.needsRemovalConfirmation, isStarting: isStarting,
                         hasVerifiedCatalog: snapshot.hasVerifiedCatalog, mlFeature: snapshot.mlFeature)
             )
             .accessibilityIdentifier("smartsearch.toggle")
@@ -87,7 +89,7 @@ public struct SmartSearchSettingsSection: View {
             }
 
             switch content {
-            case .removing:
+            case .unknown, .removing:
                 statusRows
             case .off:
                 EmptyView()
@@ -165,12 +167,12 @@ public struct SmartSearchSettingsSection: View {
     private var enabledBinding: Binding<Bool> {
         Binding(
             // The switch looks on while Smart Search starts, before anything is stored.
-            get: { controller.snapshot.isEnabled || isStarting },
+            get: { controller.snapshot.needsRemovalConfirmation || isStarting },
             set: { enable in
                 if enable {
                     // Starts at once with the recommended model; the picker below changes it at any time.
                     controller.enableRecommended()
-                } else if controller.snapshot.isEnabled {
+                } else if controller.snapshot.needsRemovalConfirmation {
                     confirmingDisable = true
                 } else {
                     controller.cancelRecommendedEnable()
