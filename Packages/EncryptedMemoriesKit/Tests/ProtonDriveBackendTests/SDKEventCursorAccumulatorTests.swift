@@ -62,11 +62,10 @@ struct SDKEventCursorAccumulatorTests {
 
         let resetID = laterCallback ? "event-8" : "event-12"
         accumulator.receive(.success(SDKDriveEvent(eventId: resetID, kind: .continuityLost)))
-        #expect(try accumulator.result() == expected)
         if laterCallback {
             accumulator.receive(.success(SDKDriveEvent(eventId: "event-9", kind: .cursorAdvanced)))
-            #expect(try accumulator.result() == expected)
         }
+        #expect(try accumulator.result() == expected)
     }
 
     @Test func callbackFailureCannotEraseAnObservedHistoryReset() throws {

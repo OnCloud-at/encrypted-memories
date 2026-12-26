@@ -1,6 +1,7 @@
 import Foundation
 import PhotosCore
 import SQLite3
+import SQLiteTestSupport
 import Testing
 import UploadCore
 
@@ -1464,18 +1465,6 @@ private final class ProgressBox: @unchecked Sendable {
         store.upsert(updated)
         #expect(store.mapping(localAlbumID: "L1")?.lastAttachedCount == 9)
         #expect(store.allMappings().count == 1)
-    }
-
-    private func sqliteCount(url: URL, table: String) -> Int {
-        var db: OpaquePointer?
-        guard sqlite3_open(url.path, &db) == SQLITE_OK else { return -1 }
-        defer { sqlite3_close(db) }
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM \(table);", -1, &statement, nil) == SQLITE_OK else {
-            return -1
-        }
-        defer { sqlite3_finalize(statement) }
-        return sqlite3_step(statement) == SQLITE_ROW ? Int(sqlite3_column_int64(statement, 0)) : -1
     }
 }
 
