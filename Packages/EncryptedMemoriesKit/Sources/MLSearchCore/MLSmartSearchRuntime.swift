@@ -10,7 +10,8 @@ public struct MLAssetInventorySnapshot: Sendable, Equatable {
     public let uids: [PhotoUID]
     /// The photos in which faces are looked for: `uids` without those that only additional sources list.
     public var uidsForFaces: [PhotoUID] {
-        uidsWithoutFaces.isEmpty ? uids : uids.filter { !uidsWithoutFaces.contains($0) }
+        guard isAuthoritativeForFaces else { return [] }
+        return uidsWithoutFaces.isEmpty ? uids : uids.filter { !uidsWithoutFaces.contains($0) }
     }
     private let uidsWithoutFaces: Set<PhotoUID>
     /// Whether `uidsForFaces` is complete, so a photo that it does not list has left the library.

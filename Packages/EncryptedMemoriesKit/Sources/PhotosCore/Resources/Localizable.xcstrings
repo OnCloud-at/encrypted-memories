@@ -2328,8 +2328,15 @@
       "extractionState": "manual",
       "comment": "Confirmation body when turning Smart Search off.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The downloaded model and the local search index will be deleted from this device. Your photos in Proton Drive are not affected." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Das geladene Modell und der lokale Suchindex werden von diesem Gerät gelöscht. Deine Fotos in Proton Drive sind nicht betroffen." } }
+        "en": { "stringUnit": { "state": "translated", "value": "This deletes the downloaded models, the search index and all recognized people with their names and corrections. Your photos in Proton Drive stay." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die geladenen Modelle, der Suchindex und alle erkannten Personen mit Namen und Korrekturen werden gelöscht. Deine Fotos in Proton Drive bleiben erhalten." } }
+      }
+    },
+    "mlsearch.purge_incomplete": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Some Smart Search data is still on this device." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Es sind noch Daten der intelligenten Suche auf diesem Gerät." } }
       }
     },
     "mlsearch.disable_confirm_action": {

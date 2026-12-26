@@ -44,13 +44,14 @@ enum AppleFaceFinder {
         var qualityRequest = try AppleVisionComputePolicy.prepare(DetectFaceCaptureQualityRequest(.revision3))
         qualityRequest.inputFaceObservations = marked
         let rated = try await handler.perform(qualityRequest)
-        return marked.compactMap { observation in
+        return try marked.compactMap { observation in
             guard let quality = rated.first(where: { $0.uuid == observation.uuid })?.captureQuality?.score,
                 quality >= minimumQuality, let landmarks = observation.landmarks,
                 let points = alignmentPoints(landmarks, size: size),
                 let transform = similarity(from: points, to: targets),
-                let box = clipped(observation.boundingBox), let crop = crop(image, transform)
+                let box = clipped(observation.boundingBox)
             else { return nil }
+            guard let crop = crop(image, transform) else { throw FaceStoreError.unavailable }
             return Face(box: box, quality: quality, crop: crop)
         }
     }

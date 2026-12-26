@@ -7,6 +7,7 @@ import SwiftUI
 /// What the Smart Search section shows below its switch.
 enum SmartSearchSettingsContent: Equatable {
     case off
+    case removing
     /// The device cannot run Smart Search. The switch stays off and disabled.
     case unsupported
     /// The switch is on and the model list loads; Smart Search then starts with the recommended model.
@@ -21,8 +22,9 @@ enum SmartSearchSettingsPolicy {
         isSupported: Bool,
         isEnabled: Bool,
         hasSelectedModel: Bool,
-        isStarting: Bool
+        isStarting: Bool, isPurgePending: Bool = false
     ) -> SmartSearchSettingsContent {
+        if isPurgePending { return .removing }
         // Enabled Smart Search stays manageable, so it can always be turned off.
         if isEnabled { return hasSelectedModel ? .status : .modelChoice }
         guard isSupported else { return .unsupported }
@@ -62,7 +64,7 @@ public struct SmartSearchSettingsSection: View {
             isSupported: snapshot.isSupported,
             isEnabled: snapshot.isEnabled,
             hasSelectedModel: snapshot.selectedModelID != nil,
-            isStarting: isStarting
+            isStarting: isStarting, isPurgePending: snapshot.isPurgePending
         )
         Section {
             Toggle(isOn: enabledBinding) {
@@ -70,7 +72,7 @@ public struct SmartSearchSettingsSection: View {
             }
             // Removal must commit before Smart Search can be turned on again.
             .disabled(
-                content == .unsupported || snapshot.phase == .deleting
+                content == .unsupported || content == .removing
                     || SmartSearchSettingsPolicy.blocksSwitchOn(
                         isEnabled: snapshot.isEnabled, isStarting: isStarting,
                         hasVerifiedCatalog: snapshot.hasVerifiedCatalog, mlFeature: snapshot.mlFeature)
@@ -85,6 +87,8 @@ public struct SmartSearchSettingsSection: View {
             }
 
             switch content {
+            case .removing:
+                statusRows
             case .off:
                 EmptyView()
             case .unsupported:

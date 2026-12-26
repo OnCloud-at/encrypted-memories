@@ -1,5 +1,6 @@
 import Foundation
 import PhotosCore
+import Synchronization
 import Testing
 
 @testable import MLSearchCore
@@ -69,9 +70,38 @@ import Testing
             #expect(try await pass.runStep(maximumPhotos: 2) { true } == false)
             #expect(try store.analyzedPhotos().count == 2)
         }
-    }
 
-    @Test func aMergeDuringAnalysisKeepsTheNewFaceInTheSurvivingGroup() async throws {
+        try await withPass { pass, store in
+            try await pass.prepare(library: [uid("a"), uid("b")])
+            let remaining = [uid("b")]
+            let hasMore = try await Analyzer.$duringAnalysis.withValue({
+                try await pass.prepare(library: remaining)
+            }) {
+                try await pass.runStep(maximumPhotos: 1) { true }
+            }
+            #expect(hasMore)
+            #expect(try store.analyzedPhotos().isEmpty)
+        }
+
+        try await withPass { pass, store in
+            let a = uid("a")
+            let b = uid("b")
+            try await pass.prepare(library: [a, b])
+            let checks = Atomic(0)
+            // Changing the queue at the final membership check must invalidate the entire staged batch.
+            let hasMore = try await pass.runStep(
+                maximumPhotos: 2,
+                isCurrent: {
+                    if checks.wrappingAdd(1, ordering: .relaxed).newValue == 3 {
+                        try? await pass.prepare(library: [b, a])
+                    }
+                    return true
+                }
+            ) { true }
+            #expect(hasMore)
+            #expect(try store.analyzedPhotos().isEmpty)
+        }
+
         try await withPass { pass, store in
             let library = ["a", "b", "c"].map(uid)
             let box = try MLNormalizedRect(x: 0, y: 0, width: 0.5, height: 0.5)
@@ -90,22 +120,8 @@ import Testing
                 try await pass.runStep(maximumPhotos: 1) { true }
             }
             #expect(!change)
-            #expect(try store.photos(of: source).isEmpty)
-            #expect(try store.photos(of: target) == Set(library))
-        }
-    }
-
-    @Test func aPhotoThatLeavesTheLibraryDuringItsAnalysisIsNotStored() async throws {
-        try await withPass { pass, store in
-            try await pass.prepare(library: [uid("a"), uid("b")])
-            let remaining = [uid("b")]
-            let hasMore = try await Analyzer.$duringAnalysis.withValue({
-                try await pass.prepare(library: remaining)
-            }) {
-                try await pass.runStep(maximumPhotos: 1) { true }
-            }
-            #expect(hasMore)
-            #expect(try store.analyzedPhotos().isEmpty)
+            #expect(try store.faces(of: source).isEmpty)
+            #expect(try store.visiblePhotos(of: target, in: Set(library)) == Set(library))
         }
     }
 }

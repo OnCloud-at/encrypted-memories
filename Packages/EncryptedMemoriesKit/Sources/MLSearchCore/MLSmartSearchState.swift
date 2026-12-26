@@ -111,6 +111,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public let isSupported: Bool
     /// Smart Search runs native Apple Vision analysis and the selected semantic model together.
     public let isEnabled: Bool
+    public let isPurgePending: Bool
     /// The saved state was read. Before that, `isEnabled` false means unknown, not off.
     public let hasRestoredState: Bool
     /// Only collections that the device has confirmed.
@@ -146,6 +147,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public init(
         isSupported: Bool = true,
         isEnabled: Bool,
+        isPurgePending: Bool = false,
         hasRestoredState: Bool = false,
         smartCollections: [SmartCollectionID] = [],
         selectedModelID: MLModelID?,
@@ -162,6 +164,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     ) {
         self.isSupported = isSupported
         self.isEnabled = isEnabled
+        self.isPurgePending = isPurgePending
         self.hasRestoredState = hasRestoredState
         self.smartCollections = smartCollections
         self.selectedModelID = selectedModelID
