@@ -116,9 +116,12 @@ public enum LibraryDatabaseLocation {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
     }
 
-    public static func accountDirectory(uid: String, in base: URL = defaultBaseDirectory()) -> URL {
+    static func rootDirectory(in base: URL = defaultBaseDirectory()) -> URL {
         base.appendingPathComponent("EncryptedMemories", isDirectory: true)
-            .appendingPathComponent(uid, isDirectory: true)
+    }
+
+    public static func accountDirectory(uid: String, in base: URL = defaultBaseDirectory()) -> URL {
+        rootDirectory(in: base).appendingPathComponent(uid, isDirectory: true)
     }
 
     public static func databaseURL(uid: String, in base: URL = defaultBaseDirectory()) -> URL {

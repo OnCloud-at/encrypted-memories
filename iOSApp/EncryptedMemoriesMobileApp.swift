@@ -27,6 +27,7 @@ struct EncryptedMemoriesMobileApp: App {
 
     init() {
         RequestTraceClock.start()
+        _ = IntroductionLaunch.history
         if let domain = Bundle.main.bundleIdentifier {
             BackupLocalDataPurge.prepareRequestedResetForLaunch(persistentDomainName: domain)
         }
@@ -325,6 +326,7 @@ private struct MobileRootView: View {
             of: presentation.routeSession(isSigningOut: isSigningOut || libraryModel.signOutCleanupFailed),
             initial: true
         ) { _, session in
+            if session == .usable { IntroductionLaunch.history?.signedIn(at: .now) }
             AppRoutes.inbox.update(session: session)
         }
     }

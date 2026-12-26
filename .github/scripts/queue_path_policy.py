@@ -100,6 +100,8 @@ UI_TOOLING = (
     ".github/scripts/xctest_evidence.py",
     "App/Info.plist",
     "Shared/AppIntents.xcstrings",
+    "Shared/IntroductionPages.swift",
+    "Shared/Introductions.swift",
     "Shared/PrivacyInfo.xcprivacy",
     "iOSApp/Info.plist",
     "project.yml",

@@ -19,6 +19,7 @@ struct EncryptedMemoriesApp: App {
 
     init() {
         RequestTraceClock.start()
+        _ = IntroductionLaunch.history
         let metal3Supported = Metal3RuntimeCapability.supportsDefaultDevice()
         self.metal3Supported = metal3Supported
         if metal3Supported {
@@ -570,6 +571,7 @@ struct RootView: View {
 
     var body: some View {
         content.onChange(of: routeSession, initial: true) { _, session in
+            if session == .usable { IntroductionLaunch.history?.signedIn(at: .now) }
             AppRoutes.inbox.update(session: session)
         }
     }

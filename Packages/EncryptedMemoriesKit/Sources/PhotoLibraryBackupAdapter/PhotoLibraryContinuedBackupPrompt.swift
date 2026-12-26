@@ -157,6 +157,12 @@ public enum PhotoLibraryContinuedBackupPrompt {
             guard !isPresenting, shouldAsk(status, estimatedBytes: estimatedBytes, in: situation(isTaskActive)) else {
                 return .none
             }
+            return nextWhenCalm(at: now)
+        }
+
+        /// The library's introductions wait for the same clear window and share the question's claim.
+        public func nextWhenCalm(at now: ContinuousClock.Instant) -> Next {
+            guard !isPresenting else { return .none }
             guard let calmSince else { return isActive ? .held : .none }
             let calmIn = calmDelay - (now - calmSince)
             if calmIn > .zero { return .wait(calmIn) }
