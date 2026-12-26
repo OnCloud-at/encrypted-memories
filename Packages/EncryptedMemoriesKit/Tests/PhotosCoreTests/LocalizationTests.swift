@@ -162,14 +162,7 @@ final class LocalizationTests: XCTestCase {
                     + "diesem Gerät, außerhalb der Ende-zu-Ende-Verschlüsselung. Sie werden gelöscht, wenn du das "
                     + "ausschaltest."
             ),
-            (
-                "settings.privacy_widgets_app_lock", "Widgets show their photos even while the app is locked.",
-                "Widgets zeigen ihre Fotos auch, während die App gesperrt ist."
-            ),
-            (
-                "widget.off", "Turn on widgets in the app's privacy settings.",
-                "Schalte Widgets in den Datenschutz-Einstellungen der App ein."
-            ),
+            ("widget.off", "Open the app to set up this widget.", "Öffne die App, um das Widget einzurichten."),
             (
                 "widget.onthisday.no_earlier_photos", "No memories from earlier years yet",
                 "Noch keine Erinnerungen aus früheren Jahren"

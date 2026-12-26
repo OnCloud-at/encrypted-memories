@@ -6426,8 +6426,8 @@
     "settings.privacy_map_explanation": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "When off, maps and place names stop contacting Apple. Coordinates remain encrypted on this device." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Ausgeschaltet kontaktieren Karten und Ortsnamen Apple nicht mehr. Koordinaten bleiben verschlüsselt auf diesem Gerät." } }
+        "en": { "stringUnit": { "state": "translated", "value": "The map and place names come from Apple. When off, both disappear from the app." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Karte und Ortsnamen kommen von Apple. Ausgeschaltet verschwinden beide aus der App." } }
       }
     },
     "settings.privacy_app_lock_require_method %@": {
@@ -6664,14 +6664,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Widgets zeigen Fotos aus deiner Mediathek, auch bei gesperrter App. Dafür liegen kleine Kopien auf diesem Gerät, außerhalb der Ende-zu-Ende-Verschlüsselung. Sie werden gelöscht, wenn du das ausschaltest." } }
       }
     },
-    "settings.privacy_widgets_app_lock": {
-      "comment": "Shown under the Widgets switch while App Lock is on.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Widgets show their photos even while the app is locked." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Widgets zeigen ihre Fotos auch, während die App gesperrt ist." } }
-      }
-    },
     "settings.privacy_policy": {
       "extractionState": "manual",
       "localizations": {
@@ -6717,8 +6709,8 @@
     "albums.leave_shared_message": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "This shared album will be removed from your library. Its owner keeps the album and photos." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Dieses geteilte Album wird aus deiner Mediathek entfernt. Eigentümer und Fotos bleiben erhalten." } }
+        "en": { "stringUnit": { "state": "translated", "value": "The album leaves your library. You need a new invitation to come back." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Das Album verschwindet aus deiner Mediathek. Zurück kommst du nur mit einer neuen Einladung." } }
       }
     },
     "albums.leave_shared_title": {
@@ -7065,8 +7057,8 @@
     "settings.tip_jar_footer": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Tips are optional. Every app feature remains free and open source." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Trinkgelder sind freiwillig. Alle App-Funktionen bleiben kostenlos und Open Source." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Tips are optional." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Trinkgelder sind freiwillig." } }
       }
     },
     "settings.tip_jar_help": {
@@ -8268,8 +8260,8 @@
       "comment": "Shown in a widget while the Widgets switch in the app's privacy settings is off or nobody is signed in. A tap on the widget opens these privacy settings.",
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Turn on widgets in the app's privacy settings." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Schalte Widgets in den Datenschutz-Einstellungen der App ein." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Open the app to set up this widget." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Öffne die App, um das Widget einzurichten." } }
       }
     },
     "widget.onthisday.open_app": {

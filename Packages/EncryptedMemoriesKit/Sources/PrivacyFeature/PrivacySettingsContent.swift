@@ -43,9 +43,7 @@ public struct PrivacySettingsContent: View {
             Toggle(L10n.string("settings.privacy_widgets"), isOn: $widgetsEnabled)
                 .accessibilityIdentifier("settings.privacy.widgets")
         } footer: {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(WidgetConsentCopy.footer(appLockEnabled: gate.isEnabled(.app)), id: \.self) { Text($0) }
-            }
+            Text(L10n.string("settings.privacy_widgets_footer"))
         }
         Section {
             Toggle(AppLockCopy.switchTitle(for: gate.availability), isOn: protection.enabled)
