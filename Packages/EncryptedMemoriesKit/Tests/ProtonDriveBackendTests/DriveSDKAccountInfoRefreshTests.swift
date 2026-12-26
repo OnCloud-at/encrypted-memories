@@ -129,9 +129,14 @@ struct DriveSDKAccountInfoRefreshTests {
             do { result = .success(try await bridge.ensureRemoteCapacity(forBytes: 61, filename: "fixture")) } catch {
                 result = .failure(error)
             }
-            await MainActor.run { AccountInfo.shared.clear() }
             #expect(throws: UploadError.self) { try result.get() }
             #expect(AccountRefreshHTTP.count == 4)
+            AccountRefreshHTTP.release(failing: true)
+            #expect(await bridge.remainingDriveBytes(refresh: true) == nil)
+            AccountRefreshHTTP.release()
+            AccountRefreshHTTP.setUsedBytes(10)
+            #expect(await bridge.remainingDriveBytes(refresh: true) == 90)
+            await MainActor.run { AccountInfo.shared.clear() }
         }
     }
 

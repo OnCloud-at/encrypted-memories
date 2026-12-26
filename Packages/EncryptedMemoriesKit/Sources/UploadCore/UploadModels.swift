@@ -148,10 +148,15 @@ public struct UploadItem: Identifiable, Sendable, Equatable {
     public var state: UploadItemState
     public internal(set) var failureCause: FailureCause = .unknown
     var canRetryBytes = true
+    var isByteRetry: Bool {
+        guard uploadedUID == nil else { return false }
+        if case .failed = state { return true }
+        return state == .cancelled
+    }
     public var offersRemoteRetry: Bool {
-        guard !hasTerminalSettlement, canRetryBytes else { return false }
-        if case .failed = state { return uploadedUID == nil ? SupportedMedia.isSupported(fileURL) : partialSuccess }
-        return state == .cancelled && uploadedUID == nil
+        guard !hasTerminalSettlement else { return false }
+        if case .failed = state, uploadedUID != nil { return partialSuccess }
+        return isByteRetry && canRetryBytes && SupportedMedia.isSupported(fileURL)
     }
     /// The uploaded photo's identifier once the library upload succeeds (set before album add).
     public var uploadedUID: PhotoUID?

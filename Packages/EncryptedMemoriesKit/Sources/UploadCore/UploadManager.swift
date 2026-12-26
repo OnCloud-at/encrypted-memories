@@ -75,17 +75,22 @@ public actor UploadManager {
             return (volume, file, size.int64Value, date)
         }
 
-        func canRetryBytes(available: Int64?) -> Bool {
-            guard !destination.usesAlbum || resolvedAlbumID != nil, let source,
-                let current = Self.revision(item.fileURL), current == source,
-                FileManager.default.isReadableFile(atPath: item.fileURL.path)
-            else { return false }
-            switch item.failureCause {
-            case .sourceGone, .permission: return true
-            case .accountStorage: return (available ?? -1) >= source.size
-            case .deviceStorage: return (DeviceStorage.availableCapacity(at: .temporaryDirectory) ?? -1) >= source.size
-            default: return item.failureCause.allowsManualRetry
-            }
+        var hasOriginal: Bool {
+            guard let source, let current = Self.revision(item.fileURL), current == source else { return false }
+            return FileManager.default.isReadableFile(atPath: item.fileURL.path)
+        }
+
+        func canRetryBytes(after cause: FailureCause, recheck: Bool = false, available: Int64? = nil) -> Bool {
+            guard !destination.usesAlbum || resolvedAlbumID != nil else { return false }
+            let eligible =
+                switch cause {
+                case .sourceGone, .permission: recheck
+                case .accountStorage: (available ?? -1) >= item.byteCount
+                case .deviceStorage:
+                    recheck && (DeviceStorage.availableCapacity(at: .temporaryDirectory) ?? -1) >= item.byteCount
+                default: cause.allowsManualRetry
+                }
+            return eligible && hasOriginal
         }
 
         var resolvedAlbumID: String?
@@ -115,7 +120,6 @@ public actor UploadManager {
         }
     }
 
-    private var checkedCapacity: Int64?
     private var jobs: [UploadQueueItemID: Job] = [:]
     private var order: [UploadQueueItemID] = []  // enqueue order - the stable display order
     private var activeIDs: Set<UploadQueueItemID> = []
@@ -327,6 +331,7 @@ public actor UploadManager {
             id: id, ordinal: nextOrdinal, fileURL: url, displayName: name,
             mediaType: mime ?? "application/octet-stream", byteCount: source?.size ?? 0,
             state: failure.map { .failed(message: $0) } ?? .queued)
+        if mime == nil { item.failureCause = .unsupported }
         item.canRetryBytes = source != nil && (!destination.usesAlbum || preflight.albumID != nil)
         nextOrdinal += 1
         jobs[id] = Job(
@@ -961,7 +966,7 @@ public actor UploadManager {
             } else {
                 let cause = Self.uploadFailureCause(error, file: request.fileURL)
                 jobs[id]?.item.failureCause = cause
-                jobs[id]?.item.canRetryBytes = cause.allowsManualRetry && job.source != nil
+                jobs[id]?.item.canRetryBytes = job.canRetryBytes(after: cause)
                 transition(id, to: .failed(message: Self.message(error)))
             }
         }
@@ -1069,7 +1074,7 @@ public actor UploadManager {
         try await uploader.ensureRemoteCapacity(forBytes: request.fileSize, filename: request.name)
         let reservation = try await uploader.reserveNetwork(allowsExpensiveNetwork: request.allowsExpensiveNetwork)
         defer { reservation.release() }
-        if let job = jobs[id], job.generation > 0, !job.canRetryBytes(available: checkedCapacity) {
+        if let job = jobs[id], job.generation > 0, !job.hasOriginal {
             throw UploadError.fileMissing(job.item.displayName)
         }
         var request = request
@@ -1330,13 +1335,13 @@ public actor UploadManager {
     }
 
     public func recheckBlockedUploads() async {
-        let needsQuota = jobs.values.contains { $0.item.failureCause == .accountStorage }
-        if needsQuota { checkedCapacity = await uploader.remainingDriveBytes(refresh: true) }
+        let needsQuota = jobs.values.contains { $0.item.isByteRetry && $0.item.failureCause == .accountStorage }
+        let available = needsQuota ? await uploader.remainingDriveBytes(refresh: true) : nil
         var changed = false
         for id in order {
             guard !isShuttingDown, !Task.isCancelled else { break }
-            guard let job = jobs[id], case .failed = job.item.state, job.item.uploadedUID == nil else { continue }
-            let allowed = job.canRetryBytes(available: checkedCapacity)
+            guard let job = jobs[id], job.item.isByteRetry else { continue }
+            let allowed = job.canRetryBytes(after: job.item.failureCause, recheck: true, available: available)
             if allowed != job.item.canRetryBytes {
                 jobs[id]?.item.canRetryBytes = allowed
                 changed = true
@@ -1422,7 +1427,7 @@ public actor UploadManager {
             return
         }
         guard job.item.canRetryBytes, SupportedMedia.isSupported(job.item.fileURL) else { return }
-        guard job.canRetryBytes(available: checkedCapacity) else {
+        guard job.hasOriginal else {
             jobs[id]?.item.canRetryBytes = false
             notify()
             return

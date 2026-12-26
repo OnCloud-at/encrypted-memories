@@ -191,8 +191,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     private var uploadedBytesInQuota: Int64 = 0
     /// Automatic callers share only a running refresh for the same uploaded-byte snapshot in this session.
     nonisolated let accountInfoRefreshes = SharedInFlightOperations<Int64, Void>()
-    private var quotaRefresh: Task<Void, Never>?
-    private var quotaRefreshWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var quotaRefresh: Task<Void, any Error>?
     private var lastQuotaRefreshAt: ContinuousClock.Instant?
     /// Where the per-account upload-identity manifest lives (next to `library-v1.sqlite`, so the
     /// sign-out purge covers it) and the platform SQLite tuning it opens with. Module-internal:
@@ -3636,14 +3635,14 @@ extension DriveSDKBridge: PhotoUploading {
     /// waiting at once. Without a known quota the upload proceeds; Proton then decides.
     nonisolated func ensureRemoteCapacity(forBytes bytes: Int64, filename: String) async throws {
         guard bytes > 0, let available = await remainingDriveBytes(), bytes > available else { return }
-        await refreshQuotaIfDue()
+        try? await refreshQuotaIfDue()
         guard let refreshed = await remainingDriveBytes(), bytes > refreshed else { return }
         DebugLog.log("[Upload] storage full file=\(filename) needs=\(bytes) left=\(refreshed)")
         throw UploadError.accountStorageFull(filename, requiredBytes: bytes, availableBytes: max(0, refreshed))
     }
 
     func remainingDriveBytes(refresh: Bool = false) async -> Int64? {
-        if refresh { await refreshQuotaIfDue(force: true) }
+        if refresh, (try? await refreshQuotaIfDue(force: true)) == nil { return nil }
         let quota = await MainActor.run { () -> (used: Int64, max: Int64)? in
             guard let used = AccountInfo.shared.driveUsedSpaceBytes,
                 let maximum = AccountInfo.shared.driveMaxSpaceBytes, maximum > 0
@@ -3656,39 +3655,17 @@ extension DriveSDKBridge: PhotoUploading {
 
     /// Reopening the queue can request fresh quota within the minute. Concurrent checks share a refresh, which
     /// belongs to no single check, so cancelling one check neither cancels it nor keeps that check waiting.
-    private func refreshQuotaIfDue(force: Bool = false) async {
-        if quotaRefresh == nil {
-            let now = ContinuousClock.now
-            if !force, let lastQuotaRefreshAt, lastQuotaRefreshAt.duration(to: now) < .seconds(60) { return }
-            lastQuotaRefreshAt = now
-            quotaRefresh = Task {
-                _ = try? await self.refreshAccountInfo()
-                self.finishQuotaRefresh()
-            }
+    private func refreshQuotaIfDue(force: Bool = false) async throws {
+        if let quotaRefresh { return try await quotaRefresh.valueUntilCancelled() }
+        let now = ContinuousClock.now
+        if !force, let lastQuotaRefreshAt, lastQuotaRefreshAt.duration(to: now) < .seconds(60) { return }
+        lastQuotaRefreshAt = now
+        let refresh = Task {
+            defer { self.quotaRefresh = nil }
+            try await self.refreshAccountInfo()
         }
-        let waiter = UUID()
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                if quotaRefresh == nil || Task.isCancelled {
-                    continuation.resume()
-                } else {
-                    quotaRefreshWaiters[waiter] = continuation
-                }
-            }
-        } onCancel: {
-            Task { await self.stopWaitingForQuotaRefresh(waiter) }
-        }
-    }
-
-    private func finishQuotaRefresh() {
-        quotaRefresh = nil
-        let waiters = quotaRefreshWaiters.values
-        quotaRefreshWaiters.removeAll()
-        waiters.forEach { $0.resume() }
-    }
-
-    private func stopWaitingForQuotaRefresh(_ waiter: UUID) {
-        quotaRefreshWaiters.removeValue(forKey: waiter)?.resume()
+        quotaRefresh = refresh
+        try await refresh.valueUntilCancelled()
     }
 
     /// The universal dedupe pipeline for this account: the SQLite identity manifest (per-account

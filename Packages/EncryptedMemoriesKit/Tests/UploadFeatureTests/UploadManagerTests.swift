@@ -141,6 +141,22 @@ final class UploadManagerTests: XCTestCase {
         XCTAssertEqual(finished.map(\.state), [.cancelled])
         XCTAssertEqual(uploader.requests.count, 0)
         XCTAssertEqual(uploader.admission.waitingCount, 0, "the wait ended")
+        backup.release()
+        let item = try XCTUnwrap(finished.first)
+        let moved = directory.appendingPathComponent("moved.jpg")
+        try FileManager.default.moveItem(at: item.fileURL, to: moved)
+        await manager.retry(item.id)
+        let missing = await manager.snapshot()
+        XCTAssertEqual(UploadQueuePresentation.rowActions(for: missing[0], capabilities: uploader.capabilities), [])
+        try FileManager.default.moveItem(at: moved, to: item.fileURL)
+        await manager.recheckBlockedUploads()
+        let restored = await manager.snapshot()
+        XCTAssertEqual(
+            UploadQueuePresentation.rowActions(for: restored[0], capabilities: uploader.capabilities), [.retry])
+        XCTAssertTrue(uploader.requests.isEmpty)
+        await manager.retry(item.id)
+        let retried = await waitForAllTerminal(manager)
+        XCTAssertEqual(retried.map(\.state), [.completed])
         await manager.shutdown()
     }
 
