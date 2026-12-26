@@ -69,6 +69,7 @@ public actor UploadManager {
         /// receipt then exists only in memory. The receipt catch of `run`, Retry and shutdown write
         /// this row again.
         var unwrittenReceiptRecord: UploadManualSettlementRecord? = nil
+        var fileNumber: NSNumber?
         var resolvedAlbumID: String?
         var task: Task<Void, Never>?
         var controlTask: Task<Void, Never>? = nil
@@ -157,9 +158,9 @@ public actor UploadManager {
 
     /// The checks before an enqueue adds items, in this order: shutdown, the durable settlement, then the album. Nil
     /// means that the enqueue adds nothing. A `failure` means that every item is added as failed with that message.
-    private func enqueuePreflight(
-        destination: UploadDestination
-    ) async -> (generation: UInt64, albumID: String?, failure: String?)? {
+    private typealias Preflight = (generation: UInt64, albumID: String?, failure: String?)
+
+    private func enqueuePreflight(destination: UploadDestination) async -> Preflight? {
         guard !isShuttingDown else { return nil }
         let generation = lifecycleGeneration
         ensureDurableSettlementReplay()
@@ -180,39 +181,9 @@ public actor UploadManager {
     @discardableResult
     public func enqueueFiles(_ urls: [URL], destination: UploadDestination) async -> [UploadQueueItemID] {
         guard let preflight = await enqueuePreflight(destination: destination) else { return [] }
-        if let failure = preflight.failure {
-            // Without durable settlement, or when the destination can't be honoured (e.g. album creation
-            // unsupported), every chosen file is failed so nothing uploads to the library behind the user's back.
-            let ids = urls.map {
-                addItem(
-                    url: $0,
-                    destination: destination,
-                    cancellationToken: UUID(),
-                    resolvedAlbumID: nil,
-                    failure: failure
-                )
-            }
-            notify()
-            return ids
-        }
-        let resolvedAlbumID = preflight.albumID
-
-        var ids: [UploadQueueItemID] = []
-        for url in urls {
-            if SupportedMedia.isSupported(url) {
-                ids.append(
-                    addItem(
-                        url: url, destination: destination, cancellationToken: UUID(),
-                        resolvedAlbumID: resolvedAlbumID, failure: nil))
-            } else {
-                ids.append(
-                    addItem(
-                        url: url, destination: destination, cancellationToken: UUID(),
-                        resolvedAlbumID: nil,
-                        failure: UploadError.unsupportedFile(url.lastPathComponent).errorDescription!))
-            }
-        }
-        notify()  // broadcast the freshly-queued items before the scheduler advances them
+        let ids = urls.map { addItem(url: $0, destination: destination, preflight: preflight) }
+        notify()
+        guard preflight.failure == nil else { return ids }
         pump()
         primeDedupe(for: ids)
         return ids
@@ -289,7 +260,6 @@ public actor UploadManager {
     public func enqueueFolder(_ url: URL, destination: UploadDestination) async throws -> [UploadQueueItemID] {
         guard let preflight = await enqueuePreflight(destination: destination) else { return [] }
         let generation = preflight.generation
-        let resolvedAlbumID = preflight.albumID
 
         var ids: [UploadQueueItemID] = []
         // Keep folder prefetch bounded while the queue starts work on the current prefix.
@@ -303,13 +273,7 @@ public actor UploadManager {
                 guard !Task.isCancelled, lifecycleIsCurrent(generation) else { break }
                 guard entry.isSupported else { continue }
 
-                let id = addItem(
-                    url: entry.url,
-                    destination: destination,
-                    cancellationToken: UUID(),
-                    resolvedAlbumID: resolvedAlbumID,
-                    failure: preflight.failure
-                )
+                let id = addItem(url: entry.url, destination: destination, preflight: preflight)
                 ids.append(id)
                 dedupeBatch.append(id)
                 if dedupeBatch.count == dedupeBatchSize {
@@ -350,14 +314,10 @@ public actor UploadManager {
         return true
     }
 
-    private func addItem(
-        url: URL,
-        destination: UploadDestination,
-        cancellationToken: UUID,
-        resolvedAlbumID: String?,
-        failure: String?
-    ) -> UploadQueueItemID {
+    private func addItem(url: URL, destination: UploadDestination, preflight: Preflight) -> UploadQueueItemID {
         let id = UUID()
+        let unsupported = SupportedMedia.isSupported(url) ? nil : UploadError.unsupportedFile(url.lastPathComponent)
+        let failure = preflight.failure ?? unsupported?.errorDescription
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
         let item = UploadItem(
@@ -371,9 +331,8 @@ public actor UploadManager {
         )
         nextOrdinal += 1
         jobs[id] = Job(
-            item: item, destination: destination, cancellationToken: cancellationToken,
-            settlementRecord: nil, remoteCommitReceipt: nil,
-            resolvedAlbumID: resolvedAlbumID, task: nil)
+            item: item, destination: destination, cancellationToken: UUID(),
+            fileNumber: attrs?[.systemFileNumber] as? NSNumber, resolvedAlbumID: preflight.albumID)
         order.append(id)
         return id
     }
@@ -839,7 +798,7 @@ public actor UploadManager {
             fileURL: url,
             name: job.item.displayName,
             mediaType: job.item.mediaType,
-            fileSize: job.item.byteCount,
+            fileSize: (attrs?[.size] as? NSNumber)?.int64Value ?? job.item.byteCount,
             captureTime: captureDate,
             modificationDate: modified,
             tags: []
@@ -1009,11 +968,11 @@ public actor UploadManager {
     }
 
     private static func uploadFailureCause(_ error: any Error, file: URL) -> FailureCause {
-        // A missing file picked for a manual upload needs a new selection. Backup has its own source checks.
         if case UploadError.fileMissing = error { return .sourceGone }
+        if case UploadError.internalFailure(.dedupeProtectionUnavailable) = error { return .permanent }
         if let typed = error as? any FailureClassifiable { return typed.failureCause }
-        let cause = FolderEnumerationError(operation: .attributes, url: file, error: error).failureCause
-        return cause == .sourceTemporarilyUnavailable ? .unknown : cause
+        if DeviceStorage.isOutOfSpace(error) { return .deviceStorage }
+        return FolderEnumerationError(operation: .attributes, url: file, error: error).failureCause
     }
 
     private func performScopedUpload(
@@ -1107,6 +1066,7 @@ public actor UploadManager {
         reportingProgressFor id: UploadQueueItemID
     ) async throws -> PhotoUID {
         // The item keeps its current state while it waits for a running backup transfer to end.
+        try await uploader.ensureRemoteCapacity(forBytes: request.fileSize, filename: request.name)
         let reservation = try await uploader.reserveNetwork(allowsExpensiveNetwork: request.allowsExpensiveNetwork)
         defer { reservation.release() }
         var request = request
@@ -1370,6 +1330,29 @@ public actor UploadManager {
         didShutDown = true
     }
 
+    /// Only re-enable the original action. Retry still goes through settlement and a fresh duplicate check.
+    public func recheckBlockedUploads() async {
+        let needsQuota = jobs.values.contains { $0.item.failureCause == .accountStorage }
+        let available = needsQuota ? await uploader.refreshedDriveCapacity() : nil
+        guard !isShuttingDown, !Task.isCancelled else { return }
+        lazy var free = DeviceStorage.availableCapacity(at: .temporaryDirectory) ?? -1
+        for id in order {
+            guard let item = jobs[id]?.item, case .failed = item.state, item.uploadedUID == nil,
+                [.sourceGone, .permission, .accountStorage, .deviceStorage].contains(item.failureCause)
+            else { continue }
+            let attrs = try? FileManager.default.attributesOfItem(atPath: item.fileURL.path)
+            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
+            let original = jobs[id]?.fileNumber
+            let readable = size > 0 && FileManager.default.isReadableFile(atPath: item.fileURL.path)
+            jobs[id]?.item.obstructionCleared = readable
+                && (original == nil || original == (attrs?[.systemFileNumber] as? NSNumber))
+                && (item.byteCount == 0 || size == item.byteCount)
+                && (item.failureCause != .accountStorage || (available ?? -1) >= size)
+                && (item.failureCause != .deviceStorage || free >= size)
+        }
+        notify()
+    }
+
     public func retry(_ id: UploadQueueItemID) async {
         guard !isShuttingDown else { return }
         guard let job = jobs[id], job.item.state.isTerminal || job.item.state == .paused else { return }
@@ -1457,6 +1440,7 @@ public actor UploadManager {
         jobs[id]?.cancellationRequested = false
         jobs[id]?.item.state = .queued
         jobs[id]?.item.failureCause = .unknown
+        jobs[id]?.item.obstructionCleared = false
         jobs[id]?.item.uploadedUID = nil
         notify()
         let controlID = UUID()

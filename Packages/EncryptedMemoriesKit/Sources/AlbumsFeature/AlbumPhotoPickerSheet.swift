@@ -85,6 +85,7 @@ public struct AlbumPhotoPickerSheet<Grid: View>: View {
         #endif
         .albumActionFailureAlert(model.coordinator)
         .task(id: library.map { ObjectIdentifier($0) }) { await loadLibrary() }
+        .reloadWhenOnline { if case .failed = model.content { await loadLibrary() } }
         .task(id: library.map { model.inputs(from: $0, albumRevision: albumRevision, albumLoaded: albumItems != nil) })
         {
             guard let library else { return }
@@ -122,6 +123,7 @@ public struct AlbumPhotoPickerSheet<Grid: View>: View {
             GridLoadingMark()
         case .failed(let message):
             LibraryLoadErrorView(message: message, retryable: true) { Task { await loadLibrary() } }
+                .remoteFailure(.prominent)
         case .emptyLibrary:
             ContentUnavailableView(L10n.string("empty.no_photos_title"), systemImage: "photo.on.rectangle")
         case .nothingToAdd:

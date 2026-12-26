@@ -51,9 +51,8 @@ struct MobileViewerInfoSheet: View {
             }
             .presentationDragIndicator(.visible)
         }
-        .onConnectionRestored {
-            if metadataLoadState == .failed || albumMembershipsLoadFailed { onRetry() }
-        }
+        .reloadViewerInfo(
+            item.uid, metadata: metadataLoadState == .failed, albums: albumMembershipsLoadFailed, retry: onRetry)
     }
 
     private var captureSection: some View {
@@ -106,7 +105,7 @@ struct MobileViewerInfoSheet: View {
             EmptyView()
 
         case .failed:
-            ViewerInfoLoadFailedView(onRetry: onRetry)
+            ViewerInfoLoadFailedView(needsNetwork: !item.uid.isLocalPending, onRetry: onRetry)
                 .frame(maxWidth: .infinity)
         }
     }

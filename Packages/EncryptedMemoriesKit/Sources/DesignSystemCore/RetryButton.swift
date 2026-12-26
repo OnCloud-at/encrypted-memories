@@ -19,20 +19,14 @@ public struct RetryButton: View {
     public nonisolated static var title: String { L10n.string("action.retry") }
 
     private let style: Style
-    private let requiresConnection: Bool
     private let action: () -> Void
 
-    public init(_ style: Style, requiresConnection: Bool = false, action: @escaping () -> Void) {
+    public init(_ style: Style, action: @escaping () -> Void) {
         self.style = style
-        self.requiresConnection = requiresConnection
         self.action = action
     }
 
     public var body: some View {
-        styledButton.remoteFailure(style, retryable: requiresConnection)
-    }
-
-    @ViewBuilder private var styledButton: some View {
         let button = Button(Self.title, action: action)
         switch style {
         case .prominent:
@@ -67,16 +61,38 @@ public struct RetryButton: View {
 }
 
 public extension View {
-    /// Replace the entire retryable failure, including its action. A permanent cause stays visible.
-    @ViewBuilder func remoteFailure(_ style: RetryButton.Style, retryable: Bool = true) -> some View {
-        if retryable && !NetworkMonitor.shared.isOnline {
-            if style == .prominent {
-                OfflineContentUnavailableView()
-            } else {
-                Text(L10n.string("offline.content_title")).foregroundStyle(.secondary)
-            }
-        } else {
-            self
+    func remoteFailure(
+        _ style: RetryButton.Style, retryable: Bool = true, needsNetwork: Bool = true,
+        reload: (@MainActor () async -> Void)? = nil
+    ) -> some View {
+        modifier(OfflineRetry(style: style, needsNetwork: retryable && needsNetwork, reload: reload))
+    }
+
+    func reloadWhenOnline(_ reload: @escaping @MainActor () async -> Void) -> some View {
+        modifier(OfflineRetry(style: nil, reload: reload))
+    }
+}
+
+struct OfflineRetry: ViewModifier {
+    let style: RetryButton.Style?
+    var needsNetwork = true
+    let reload: (@MainActor () async -> Void)?
+    @State private var waiting = false
+
+    func canProceed(online: Bool) -> Bool { online || !needsNetwork }
+
+    func body(content: Content) -> some View {
+        let online = canProceed(online: NetworkMonitor.shared.isOnline)
+        Group {
+            if online || style == nil { content }
+            else if style == .prominent { OfflineContentUnavailableView() }
+            else { Text(L10n.string("offline.content_title")).foregroundStyle(.secondary) }
+        }
+        .task(id: online) {
+            guard let reload, needsNetwork else { return }
+            let resume = waiting && online
+            waiting = !online
+            if resume && !Task.isCancelled { await reload() }
         }
     }
 }

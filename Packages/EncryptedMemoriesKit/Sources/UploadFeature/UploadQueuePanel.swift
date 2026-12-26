@@ -5,6 +5,7 @@ import UploadCore
 
 /// Compact upload-queue panel: total progress, per-item status, and per-item retry/cancel/pause.
 public struct UploadQueuePanel: View {
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable private var coordinator: UploadCoordinator
 
     public init(coordinator: UploadCoordinator) {
@@ -34,7 +35,7 @@ public struct UploadQueuePanel: View {
         #else
             .frame(maxWidth: .infinity, maxHeight: coordinator.items.isEmpty ? 220 : 360)
         #endif
-        // Keep the native Liquid Glass chrome by omitting a presentation-background override.
+        .task(id: scenePhase) { if scenePhase == .active { await coordinator.recheckBlockedUploads() } }
     }
 
     private var header: some View {

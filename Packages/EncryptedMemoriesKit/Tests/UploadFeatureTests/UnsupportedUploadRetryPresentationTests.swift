@@ -32,7 +32,6 @@ final class UnsupportedUploadRetryPresentationTests: XCTestCase {
     func testBlockedUploadsShowOnlyTheirCause() async throws {
         let failures: [String: any Error] = [
             "gone.jpg": UploadError.fileMissing("gone.jpg"), "private.jpg": UploadError.permissionDenied("private.jpg"),
-            "large.jpg": UploadError.accountStorageFull("large.jpg", requiredBytes: 10, availableBytes: 1),
             "unreadable.jpg": CocoaError(.fileReadNoPermission),
         ]
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -50,6 +49,56 @@ final class UnsupportedUploadRetryPresentationTests: XCTestCase {
             XCTAssertEqual(item.state, .failed(message: failure.localizedDescription))
             XCTAssertEqual(UploadQueuePresentation.rowActions(for: item, capabilities: uploader.capabilities), [])
         }
+        let gone = try XCTUnwrap(items.first { $0.displayName == "gone.jpg" })
+        let original = directory.appendingPathComponent("original")
+        try FileManager.default.moveItem(at: gone.fileURL, to: original)
+        try Data([0]).write(to: gone.fileURL)
+        await manager.recheckBlockedUploads()
+        let replaced = await manager.snapshot()
+        XCTAssertEqual(replaced.first { $0.id == gone.id }, gone)
+        try FileManager.default.removeItem(at: gone.fileURL)
+        try FileManager.default.moveItem(at: original, to: gone.fileURL)
+        resolver.errorsByFilename = [:]
+        await manager.recheckBlockedUploads()
+        let restored = await manager.snapshot()
+        XCTAssertEqual(restored.map(\.id), items.map(\.id))
+        for item in restored {
+            XCTAssertEqual(UploadQueuePresentation.rowActions(for: item, capabilities: uploader.capabilities), [.retry])
+        }
+        XCTAssertTrue(uploader.requests.isEmpty)
+        await manager.retry(gone.id)
+        let finished = await waitForAllTerminal(manager)
+        XCTAssertEqual(finished.first { $0.id == gone.id }?.state, .completed)
+        await manager.shutdown()
+    }
+
+    func testQuotaBlocksBytesUntilTheSameAlbumUploadCanFit() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let urls = try makeTempFiles(["photo.jpg"], in: directory)
+        let uploader = MockUploader(workDuration: .zero, deliverProgress: false)
+        uploader.remoteCapacityBytes = 0
+        let albums = MockAlbumAttaching()
+        let manager = UploadManager(uploader: uploader, albums: albums)
+        let ids = await manager.enqueueFiles(urls, destination: .init(target: .existingAlbum(id: "a", title: "Trip")))
+        let first = await waitForAllTerminal(manager)
+        let item = try XCTUnwrap(first.first)
+        XCTAssertTrue(uploader.requests.isEmpty)
+        XCTAssertEqual(UploadQueuePresentation.rowActions(for: item, capabilities: uploader.capabilities), [])
+        uploader.remoteCapacityBytes = nil
+        await manager.recheckBlockedUploads()
+        let unknown = await manager.snapshot()
+        XCTAssertEqual(unknown, first)
+        uploader.remoteCapacityBytes = item.byteCount
+        await manager.recheckBlockedUploads()
+        let ready = await manager.snapshot()
+        XCTAssertEqual(ready.first?.id, ids.first)
+        XCTAssertEqual(UploadQueuePresentation.rowActions(for: ready[0], capabilities: uploader.capabilities), [.retry])
+        XCTAssertTrue(uploader.requests.isEmpty)
+        await manager.retry(ids[0])
+        let retried = await waitForAllTerminal(manager)
+        XCTAssertEqual(retried.first?.state, .completed)
+        XCTAssertEqual(albums.addedSnapshot.map { $0.1 }, ["a"])
         await manager.shutdown()
     }
 

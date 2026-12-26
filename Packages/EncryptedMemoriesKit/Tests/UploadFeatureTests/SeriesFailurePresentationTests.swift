@@ -10,6 +10,10 @@ final class SeriesFailurePresentationTests: XCTestCase {
             userInfo: [NSLocalizedDescriptionKey: "Example service diagnostic"])
         XCTAssertEqual(SeriesFailurePresentation(error: failure).message, "")
         XCTAssertTrue(SeriesFailurePresentation(error: failure).canRetry)
+        let denied = UploadError.permissionDenied("photo.jpg")
+        let blocked = SeriesFailurePresentation(error: denied)
+        XCTAssertFalse(blocked.canRetry)
+        XCTAssertEqual(blocked.message, denied.errorDescription)
     }
 
     func testAMissingLibraryDoesNotOfferRetry() {

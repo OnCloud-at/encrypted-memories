@@ -24,7 +24,7 @@ struct SidebarView: View {
     let thumbnailFeed: ThumbnailFeed
     let sourceAnalysisRevision: UInt64
     @Binding var selection: PhotoFilter
-    let onRetryAlbums: () -> Void
+    let onRetryAlbums: () async -> Void
     let onCreateAlbum: () -> Void
     let onOpenSmartSearchSettings: () -> Void
     /// Photos dragged from the grid onto an album.
@@ -80,6 +80,7 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .reloadWhenOnline(onRetryAlbums)
         .scrollContentBackground(.hidden)  // let the within-window glass (and the grid behind it) show through
         .confirmationDialog(
             L10n.string("albums.leave_shared_title"),
@@ -129,8 +130,7 @@ struct SidebarView: View {
         if coordinator.showsAlbumLoadingPlaceholder || coordinator.isRetryingAlbumLoad {
             loadingRow(L10n.string("albums.loading"))
         } else if let failure = coordinator.loadFailure {
-            albumFailureRow(
-                failure, retryTitle: String(localized: "sidebar.albums_failed"), onRetry: onRetryAlbums)
+            albumFailureRow(failure, retryTitle: String(localized: "sidebar.albums_failed"))
         } else if coordinator.albums.isEmpty {
             Label("sidebar.no_albums", systemImage: "tray")
                 .foregroundStyle(.secondary)
@@ -154,9 +154,7 @@ struct SidebarView: View {
         if coordinator.showsSharedAlbumLoadingPlaceholder {
             loadingRow(L10n.string("collections.loading_shared_albums"))
         } else if let failure = coordinator.sharedLoadFailure, coordinator.sharedAlbums.isEmpty {
-            albumFailureRow(failure, retryTitle: L10n.string("albums.shared_load_failed")) {
-                Task { await coordinator.refreshSharedAlbums() }
-            }
+            albumFailureRow(failure, retryTitle: L10n.string("albums.shared_load_failed"))
         }
         ForEach(coordinator.sharedAlbums) { album in
             SharedAlbumSidebarRow(
@@ -193,11 +191,11 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func albumFailureRow(
-        _ failure: AlbumFailurePresentation, retryTitle: String, onRetry: @escaping () -> Void
-    ) -> some View {
+    private func albumFailureRow(_ failure: AlbumFailurePresentation, retryTitle: String) -> some View {
         if failure.canRetry {
-            Button(action: onRetry) {
+            Button {
+                Task { await onRetryAlbums() }
+            } label: {
                 Label(retryTitle, systemImage: "arrow.clockwise")
             }
             .buttonStyle(.plain)

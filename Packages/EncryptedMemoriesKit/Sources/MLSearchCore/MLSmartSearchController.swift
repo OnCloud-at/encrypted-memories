@@ -104,10 +104,6 @@ public final class MLSmartSearchController {
         Task { await lifecycle.retry() }
     }
 
-    public func connectionRestored() {
-        Task { await lifecycle.resumeDownload(connectionRestored: true) }
-    }
-
     public func disableAndPurge() {
         Task { await lifecycle.disableAndPurge() }
     }
@@ -129,7 +125,7 @@ public final class MLSmartSearchController {
     }
 
     public func noteConditionsChanged() {
-        Task { await lifecycle.noteConditionsChanged(foregrounded: true) }
+        Task { await lifecycle.noteConditionsChanged() }
     }
 
     /// The Smart Search settings are visible: Smart Search that is off reads the signed catalog only then.

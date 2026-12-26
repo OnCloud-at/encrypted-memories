@@ -115,6 +115,7 @@ struct MobileFilterGridScreen: View {
             LibraryLoadErrorView(message: failure.message, retryable: failure.retryable) {
                 Task { await model.retry() }
             }
+            .remoteFailure(.prominent, retryable: failure.retryable) { await model.retry() }
         } else {
             routeContent
         }
@@ -142,8 +143,7 @@ struct MobileFilterGridScreen: View {
             } actions: {
                 RetryButton(.prominent) { Task { await load() } }
             }
-            .remoteFailure(.prominent)
-            .onConnectionRestored { Task { await load() } }
+            .remoteFailure(.prominent) { await load(showsLoading: false) }
         case .loaded:
             if isRouteEmpty {
                 LibraryEmptyView(copy: emptyCopy)
