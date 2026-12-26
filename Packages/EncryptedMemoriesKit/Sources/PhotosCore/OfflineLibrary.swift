@@ -28,9 +28,6 @@ public enum AppSettingsKey {
     /// Size of the library map when it was last shown on this device, in points ("width,height"). Its presence
     /// allows loading the map's opening area at launch; a device whose person never opened the Map loads nothing.
     public static let libraryMapViewportSize = "EncryptedMemories.libraryMapViewportSize"
-    /// Records that macOS showed the Full Disk Access setup before the first folder selection.
-    public static let folderBackupFullDiskAccessIntroduced =
-        "EncryptedMemories.folderBackupFullDiskAccessIntroduced"
     /// Explicit iOS opt-in. The display may stay awake only while the app is foreground-active and
     /// a photo-backup pass is doing work; background execution is governed separately by BGTask.
     public static let keepDisplayAwakeDuringForegroundBackup =

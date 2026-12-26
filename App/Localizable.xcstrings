@@ -1,6 +1,23 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "settings.backup_choose_again": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Folder Again…"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ordner erneut wählen…"
+          }
+        }
+      }
+    },
     "albums.cover_failed_generic": {
       "comment": "Reserved for the corresponding error presentation; not used until its behavior is released.",
       "localizations": {
@@ -109,13 +126,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Back Up Folder" } },
         "de": { "stringUnit": { "state": "translated", "value": "Ordner sichern" } }
-      }
-    },
-    "settings.backup_full_disk_access_setup": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The first click opens Full Disk Access settings. Grant access, return here, then click Add Folder again." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Beim ersten Klick werden die Einstellungen für Festplattenvollzugriff geöffnet. Erteile den Zugriff, kehre hierher zurück und klicke erneut auf Ordner hinzufügen." } }
       }
     },
     "settings.backup_folder_not_connected": {

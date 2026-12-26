@@ -136,8 +136,6 @@ struct SettingsView: View {
 // MARK: - Folder backup
 
 private struct BackupSettingsTab: View {
-    @AppStorage(AppSettingsKey.folderBackupFullDiskAccessIntroduced)
-    private var didIntroduceFullDiskAccess = false
     let backup: FolderBackupController
     let photoBackup: PhotoLibraryBackupController?
     let albumSync: AlbumSyncController?
@@ -180,9 +178,6 @@ private struct BackupSettingsTab: View {
                     Text("settings.backup_no_folders")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Text("settings.backup_full_disk_access_setup")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
                 ForEach(backup.folders) { folder in
                     HStack {
@@ -214,7 +209,11 @@ private struct BackupSettingsTab: View {
                             }
                         }
                         Spacer()
-                        if folder.notice == .otherDriveConnected {
+                        if folder.notice == .mustBeAddedAgain {
+                            Button("settings.backup_choose_again", action: pickFolder)
+                                .controlSize(.small)
+                                .disabled(backup.isSyncing)
+                        } else if folder.notice == .otherDriveConnected {
                             Button("settings.backup_folder_use_drive") {
                                 connectedDriveQuestion = backup.connectedDriveQuestion(for: folder.id)
                             }
@@ -230,7 +229,7 @@ private struct BackupSettingsTab: View {
                         .disabled(backup.isSyncing)
                     }
                 }
-                Button("settings.backup_add_folder") { beginFolderSelection() }
+                Button("settings.backup_add_folder", action: pickFolder)
                     .disabled(backup.isSyncing)
                 if let message = backup.lastMessage {
                     Text(message)
@@ -366,22 +365,6 @@ private struct BackupSettingsTab: View {
             }
             .font(.system(size: 11).monospacedDigit())
             .foregroundStyle(.secondary)
-        }
-    }
-
-    private func beginFolderSelection() {
-        guard !didIntroduceFullDiskAccess else {
-            pickFolder()
-            return
-        }
-
-        didIntroduceFullDiskAccess = true
-        let settingsURL = URL(
-            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
-        )
-        guard let settingsURL, NSWorkspace.shared.open(settingsURL) else {
-            pickFolder()
-            return
         }
     }
 
