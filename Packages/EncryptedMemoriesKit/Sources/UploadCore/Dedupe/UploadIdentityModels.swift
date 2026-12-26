@@ -989,13 +989,10 @@ extension Dictionary where Key == String, Value == RemoteLinkVisibility {
     package func confirmsBackup(
         main: String, related: some Sequence<String>, rejectDraftMain: Bool = true
     ) -> Bool {
-        func active(_ id: String, under parent: String?) -> Bool {
-            guard let link = self[id] else { return false }
-            return link.isActive && link.hasExplicitState && link.hasExplicitPhotoState
-                && link.trashTime == nil && link.mainPhotoLinkID == parent
-                && (parent != nil || !rejectDraftMain || !link.isExplicitDraft)
+        guard self[main]?.copyAnswer(expectedMainLinkID: nil, rejectDraft: rejectDraftMain) == .active else {
+            return false
         }
-        return active(main, under: nil) && related.allSatisfy { active($0, under: main) }
+        return related.allSatisfy { self[$0]?.copyAnswer(expectedMainLinkID: main, rejectDraft: false) == .active }
     }
 }
 
@@ -1020,8 +1017,8 @@ extension RemoteLinkVisibility {
     enum CopyAnswer { case active, trashed, elsewhere, notFinal }
 
     /// A related copy must name its expected main. Trash under another main never proves deletion here.
-    func copyAnswer(expectedMainLinkID: String?) -> CopyAnswer {
-        guard hasExplicitState, hasExplicitPhotoState, !isExplicitDraft else { return .notFinal }
+    func copyAnswer(expectedMainLinkID: String?, rejectDraft: Bool = true) -> CopyAnswer {
+        guard hasExplicitState, hasExplicitPhotoState, !rejectDraft || !isExplicitDraft else { return .notFinal }
         guard isActive else { return trashTime != nil && mainPhotoLinkID == expectedMainLinkID ? .trashed : .notFinal }
         guard trashTime == nil else { return .notFinal }
         return mainPhotoLinkID == expectedMainLinkID ? .active : .elsewhere
