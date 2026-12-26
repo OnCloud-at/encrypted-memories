@@ -30,6 +30,30 @@ import Testing
         #expect(universe.snapshot() == .hydrating)
     }
 
+    @Test func facesAreOnlyLookedForInPhotosOfTheMainProjection() throws {
+        let own = LibrarySource(id: SourceID("own"), capabilities: [.readThumbnail])
+        let additional = LibrarySource(id: SourceID("additional"), capabilities: [.readThumbnail], isIncluded: false)
+        let graph = LibrarySourceGraph()
+        _ = graph.commitSourceSet([own, additional], using: graph.beginSourceSetRefresh())
+        for (source, nodes) in [(own, ["a", "both"]), (additional, ["both", "other"])] {
+            // The first photo has no known capture date, so the timeline does not show it.
+            let items = nodes.map {
+                LibrarySourceItem(
+                    item: PhotoItem(uid: uid($0), captureTime: .distantPast, mediaType: "image/jpeg"),
+                    knownFields: $0 == "a" ? [] : .requiredForProjection)
+            }
+            _ = graph.commit(items, validationToken: nil, using: try #require(graph.beginRefresh(source.id)))
+            if source == own {
+                // The additional source is still loading. It must not hold back the removal of own photos.
+                let early = MLAssetInventorySnapshot(analysisScope: graph.snapshot().analysisScope)
+                #expect(!early.isAuthoritative && early.isAuthoritativeForFaces)
+            }
+        }
+        let inventory = MLAssetInventorySnapshot(analysisScope: graph.snapshot().analysisScope)
+        #expect(Set(inventory.uids) == [uid("a"), uid("both"), uid("other")])
+        #expect(Set(inventory.uidsForFaces) == [uid("a"), uid("both")])
+    }
+
     @Test func assetUniversePreservesSourceScopeOrderAndAuthority() {
         let source = LibrarySource(
             id: SourceID("source"),

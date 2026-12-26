@@ -4901,6 +4901,22 @@ struct ThumbnailFeedCoreTests {
         }
     }
 
+    @Test func aBackgroundReadWithItsOwnSizeSkipsTheGridImage() async throws {
+        let uid = Self.uid("background-size")
+        let cache = Self.cache("background-size")
+        cache.storeToDisk(Self.pngData(width: 64, height: 32), for: uid)
+        let feed = ThumbnailFeedCore(
+            cache: cache, loader: RecordingLoader(), configuration: Self.configuration(targetPixels: 16))
+        #expect(await feed.decoded(for: uid)?.image.width == 16)
+
+        guard case .decoded(let large) = await feed.backgroundThumbnailDecodeResult(for: uid, pixels: 64) else {
+            Issue.record("the stored thumbnail must decode")
+            return
+        }
+        #expect(large.image.width == 64)
+        #expect(feed.memoryDecoded(for: uid)?.image.width == 16, "the grid keeps its own image")
+    }
+
     @Test func diskHitsDoNotBecomeDownloads() async throws {
         let uids = (0..<3).map { Self.uid("disk-hit-\($0)") }
         let cache = Self.cache("diskhits")

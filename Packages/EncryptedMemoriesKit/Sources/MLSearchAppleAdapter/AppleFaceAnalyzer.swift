@@ -1,0 +1,35 @@
+import CoreGraphics
+import MLSearchCore
+import MediaFeedCore
+import PhotosCore
+
+/// Finds faces in the stored thumbnail of a photo. It never starts a download.
+public struct AppleFaceAnalyzer: FaceAnalyzer {
+    /// The largest side of a stored thumbnail. The grid size of 320 pixels loses the faces of group photos.
+    static let imagePixels: CGFloat = 512
+
+    public let version: FaceAnalysisVersion
+    private let feed: ThumbnailFeedCore
+    private let embedder: CoreMLFaceEmbedder
+
+    public init(feed: ThumbnailFeedCore, embedder: CoreMLFaceEmbedder) {
+        self.feed = feed
+        self.embedder = embedder
+        version = FaceAnalysisVersion(detectorRevision: AppleFaceFinder.revision, model: embedder.descriptor)
+    }
+
+    public func faces(in uid: PhotoUID) async throws -> [DetectedFace]? {
+        switch await feed.backgroundThumbnailDecodeResult(for: uid, pixels: Self.imagePixels) {
+        case .missing, .undecodable: return nil
+        case .decoded(let thumbnail):
+            var faces: [DetectedFace] = []
+            for face in try await AppleFaceFinder.faces(in: thumbnail.image) {
+                faces.append(
+                    DetectedFace(box: face.box, quality: face.quality, vector: try await embedder.embed(face.crop)))
+            }
+            return faces
+        }
+    }
+
+    public func releaseMemory() async { await embedder.releaseModel() }
+}
