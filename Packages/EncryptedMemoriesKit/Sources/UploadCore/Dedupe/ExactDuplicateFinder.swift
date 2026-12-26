@@ -305,6 +305,8 @@ public struct ExactDuplicateMergeRequest: Sendable {
     /// Which metadata of a duplicate let the merge move it to the trash. Under `.keptCarriesEvery` the group merges
     /// only as a whole: when one copy cannot move, no copy moves.
     public let details: ExactDuplicateDetailRule
+    /// The screen freezes the full group for Merge All. An individual confirmation can allow different orientations.
+    var bulkDetails: [PhotoUID: (ExactDuplicateFingerprint, Set<StoredDetail>)]?
 
     /// A merge of copies with equal metadata.
     public init(group: ExactDuplicateGroup, kept: PhotoUID) {
@@ -937,6 +939,7 @@ public struct ExactDuplicateFinder: Sendable {
         func loss(keeping kept: PhotoUID, of sources: Set<PhotoUID>) -> ExactDuplicateFileLoss? {
             var missing = 0
             var lesser = 0
+            var losesOrientation = false
             for (source, count) in files where source != kept && sources.contains(source) {
                 guard files[kept] != nil else {
                     missing += count
@@ -945,8 +948,9 @@ public struct ExactDuplicateFinder: Sendable {
                 guard let pair = pairs[kept]?[source] else { return nil }
                 missing += pair.count.missing
                 lesser += pair.count.lesser
+                losesOrientation = losesOrientation || pair.count.losesOrientation
             }
-            return .init(missing: missing, lesser: lesser)
+            return .init(missing: missing, lesser: lesser, losesOrientation: losesOrientation)
         }
     }
 
@@ -1232,8 +1236,7 @@ public struct ExactDuplicateFinder: Sendable {
             }
             do {
                 switch try await plan(
-                    request.group, keeping: request.kept, details: request.details,
-                    rankingFavorites: favorites)
+                    request, rankingFavorites: favorites)
                 {
                 case .skipped(let reason):
                     results[index] = .success(.skipped(reason))
@@ -1418,9 +1421,9 @@ public struct ExactDuplicateFinder: Sendable {
     /// decides which duplicates the fresh metadata let the trash take. With `rankingFavorites`, `kept` is a
     /// preselection, and the active members are ranked again with these favorites.
     private func plan(
-        _ group: ExactDuplicateGroup, keeping kept: PhotoUID, details: ExactDuplicateDetailRule = .equal,
-        rankingFavorites: Set<PhotoUID>?
+        _ request: ExactDuplicateMergeRequest, rankingFavorites: Set<PhotoUID>?
     ) async throws -> MergePlan {
+        let (group, kept, details) = (request.group, request.kept, request.details)
         guard group.members.contains(kept) else { return .skipped(.keptNotInGroup) }
         let epoch = try await checker.hashKeyEpoch()
         guard epoch == group.hashKeyEpoch else { return .skipped(.keyChanged) }
@@ -1465,6 +1468,14 @@ public struct ExactDuplicateFinder: Sendable {
         guard let keptFingerprint = facts[kept]?.fingerprint else { return .skipped(.keptUnreadable) }
         guard let keptFacts = facts[kept], !keptFacts.hasUnreadableDetails else {
             return .skipped(.keptUnreadable)
+        }
+        if let shown = request.bulkDetails {
+            for member in active {
+                guard let node = facts[member], !node.hasUnreadableDetails, let expected = shown[member],
+                    node.orientations == keptFacts.orientations, node.orientations.count <= 1,
+                    node.fingerprint == expected.0, node.storedDetails == expected.1
+                else { return .skipped(.groupChanged) }
+            }
         }
         if details.mergesOnlyAsWhole {
             for member in active where member != kept {
@@ -2092,6 +2103,7 @@ public struct ExactDuplicateFinder: Sendable {
             return !place(file, &tried)
         }
         var lesser = 0
+        var losesOrientation = false
         var givenUp: Set<Data> = []
         for file in rest {
             guard let twin = available[file.contentHash]?.first(where: { fileOfTwin[$0.linkID] == nil }) else {
@@ -2100,6 +2112,8 @@ public struct ExactDuplicateFinder: Sendable {
             fileOfTwin[twin.linkID] = file
             lesser += 1
             if let own = details[file.linkID], let left = details[twin.linkID] {
+                for case .stored(let field) in own.fields.subtracting(left.fields)
+                where field.names("Camera", "Orientation") { losesOrientation = true }
                 givenUp.formUnion(try Self.givenUp(own.fields, of: file.linkID, keeping: left.fields))
             }
         }
@@ -2109,7 +2123,9 @@ public struct ExactDuplicateFinder: Sendable {
                 UploadRemoteLinkMove(from: file.linkID, to: $0, contentHash: file.contentHash)
             }
         }
-        return (moves, .init(missing: source.related.count - moves.count, lesser: lesser), givenUp)
+        let loss = ExactDuplicateFileLoss(
+            missing: source.related.count - moves.count, lesser: lesser, losesOrientation: losesOrientation)
+        return (moves, loss, givenUp)
     }
 
     /// The details of the photo or file `link` that `kept` does not carry. Each one is bound to its link.
@@ -3076,7 +3092,7 @@ public struct ExactDuplicateFinder: Sendable {
         do {
             guard
                 case .planned(let plan) = try await plan(
-                    request.group, keeping: request.kept, details: request.details, rankingFavorites: nil),
+                    request, rankingFavorites: nil),
                 plan.keptDuplicates.isEmpty,
                 confirmsNoPendingMerges(overlapping: Set(request.group.members))
             else { return false }

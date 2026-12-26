@@ -2109,6 +2109,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.knownDuplicateCount, 3)
         let cards = model.cards(in: nil, libraryRevision: 0, item: libraryItem())
         XCTAssertEqual(cards.map(\.members), [[a1, a2, a3], [b1, b2]])
+        XCTAssertEqual(cards.first?.suggestion.map(model.keepConfirmationMessage), L10n.string("duplicates.keep_chosen_message"))
         XCTAssertTrue(model.canMerge(containing: a1))
         XCTAssertFalse(model.canMerge(containing: a3))
         XCTAssertFalse(model.canMerge(containing: b1))
@@ -2563,7 +2564,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(card.rotated, [a1])
         XCTAssertEqual(card.reason, L10n.string("duplicates.orientation"))
         XCTAssertFalse(model.canMerge(containing: a1))
-        XCTAssertEqual(model.keepConfirmationMessage(for: suggestion), L10n.string("duplicates.keep_chosen_message"))
+        XCTAssertEqual(model.keepConfirmationMessage(for: suggestion), L10n.string("duplicates.keep_rotated_message"))
         let outcome = await model.confirm([suggestion], in: .differing, item: libraryItem())
         XCTAssertEqual(outcome, ReviewKeepOutcome(moved: [a1, a3]))
         XCTAssertEqual(

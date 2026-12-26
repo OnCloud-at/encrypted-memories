@@ -1108,6 +1108,16 @@ public final class ExactDuplicatesModel {
         }
     }
 
+    private func bulkRequest(_ request: ExactDuplicateMergeRequest) -> ExactDuplicateMergeRequest {
+        var frozen = request
+        frozen.bulkDetails = request.group.members.reduce(into: [:]) { shown, member in
+            if let fingerprint = reviewFingerprint(of: member), let fields = knownStoredDetails[member] {
+                shown[member] = (fingerprint, fields)
+            }
+        }
+        return frozen
+    }
+
     /// The two kinds share a confirmation, never a request. A whole group that loses nothing supersedes
     /// its equal subsets. Otherwise the subsets can still merge without giving up a detail.
     public struct MergePlan {
@@ -1218,7 +1228,7 @@ public final class ExactDuplicatesModel {
                 let request = keepRequest(for: suggestion, in: list, item: item)
             {
                 confirmed.append(suggestion)
-                requests.append(request)
+                requests.append(states == nil ? request : bulkRequest(request))
             } else {
                 tally.count(skipped: nil, group: suggestion.groupID, copies: others(suggestion))
             }
@@ -1461,7 +1471,16 @@ public final class ExactDuplicatesModel {
 
     /// The message of the confirmation of one group: the shown copy stays, and what moves.
     public func keepConfirmationMessage(for suggestion: KeepSuggestion) -> String {
-        guard !suggestion.givesUpDetails else { return L10n.string("duplicates.keep_chosen_message") }
+        if suggestion.givesUpDetails {
+            let kept = knownStoredDetails[suggestion.keep] ?? []
+            let losesOrientation = suggestion.members.contains { member in
+                knownStoredDetails[member]?.contains { $0.names("Camera", "Orientation") && !kept.contains($0) } == true
+            }
+            if losesOrientation || reviewFacts[suggestion.keep]?.fileLoss?.losesOrientation == true {
+                return L10n.string("duplicates.keep_rotated_message")
+            }
+            return L10n.string("duplicates.keep_chosen_message")
+        }
         return L10n.string("duplicates.keep_suggested_message \(suggestion.members.count - 1)")
     }
 
@@ -2151,10 +2170,6 @@ public final class ExactDuplicatesModel {
             for member in shown where differingSizes[member] != scannedSizes[hash] {
                 differingSizes[member] = scannedSizes[hash]
             }
-            // The reference copy can leave in the viewer. Keep the facts of a rotated group until it agrees.
-            if let scanned, current == nil, rotatedCopies(in: scanned.members).isEmpty {
-                for member in scanned.members { knownStoredDetails[member] = nil }
-            }
         }
     }
 
@@ -2474,7 +2489,7 @@ public final class ExactDuplicatesModel {
                 ExactDuplicateMergeRequest(group: $0.scanGroup, kept: $0.kept)
             }
         }
-        let end = await runMergeBatches(requests, all: all, in: run) { range, results in
+        let end = await runMergeBatches(all ? requests.map(bulkRequest) : requests, all: all, in: run) { range, results in
             let batch = selected[range]
             // The outcome of every group of the batch is one change of the screen.
             failedBeforeBatch = failedGroupCount

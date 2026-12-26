@@ -2480,6 +2480,23 @@ final class ExactDuplicateFinderTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testMergeAllChecksTheOrientationOfTheMarkedCopyAgain() async throws {
+        let first = server.seedLink(digest: digest("pair"))
+        let second = server.seedLink(digest: digest("pair"))
+        indexServer()
+        let model = ExactDuplicatesModel(finder: finder)
+        await model.load(checkAllGroups: true)
+        let item = { (uid: PhotoUID) in PhotoItem(uid: uid, captureTime: Date(timeIntervalSince1970: 0), mediaType: "image/heic") }
+        let plan = model.mergePlan(libraryRevision: 0, item: item)
+        XCTAssertFalse(plan.isEmpty)
+        XCTAssertEqual(model.groups.first?.kept, first)
+        server.setStoredDetails([orientation], of: first)
+        await model.mergeAll(plan, item: item)
+        XCTAssertEqual(state(of: second), .active, "a new orientation needs individual confirmation")
+        XCTAssertTrue(trashCalls.isEmpty)
+    }
+
     func testLateStoredOrientationReturnsTheTrashedSource() async throws {
         let base = try XCTUnwrap(server)
         let kept = base.seedLink(digest: digest("still"))

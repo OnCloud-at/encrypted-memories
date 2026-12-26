@@ -7785,7 +7785,14 @@
       }
     },
     "duplicates.keep_chosen_message": {
-      "comment": "Message of the confirmation to keep the copy that the person chose. The title is Keep this copy?",
+      "comment": "Confirmation that only the marked copy stays.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The marked copy stays. Details unique to other copies or their attachments won’t transfer. Moved copies go to Recently Deleted." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die markierte Kopie bleibt. Angaben, die nur andere Kopien oder deren Anhänge haben, werden nicht übernommen. Verschobene Kopien landen in „Zuletzt gelöscht“." } }
+      }
+    },
+    "duplicates.keep_rotated_message": {
+      "comment": "Confirmation that only the marked copy stays.",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "The marked copy stays. Details unique to other copies or their attachments, including orientation, won’t transfer. Moved copies go to Recently Deleted." } },
         "de": { "stringUnit": { "state": "translated", "value": "Die markierte Kopie bleibt. Angaben wie die Ausrichtung, die nur andere Kopien oder deren Anhänge haben, werden nicht übernommen. Verschobene Kopien landen in „Zuletzt gelöscht“." } }

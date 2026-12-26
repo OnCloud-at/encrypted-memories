@@ -122,9 +122,12 @@ public struct ExactDuplicateFileLoss: Sendable, Equatable {
     /// The files that the kept copy has with the same bytes, but without every detail.
     public let lesser: Int
 
-    public init(missing: Int = 0, lesser: Int = 0) {
+    public let losesOrientation: Bool
+
+    public init(missing: Int = 0, lesser: Int = 0, losesOrientation: Bool = false) {
         self.missing = missing
         self.lesser = lesser
+        self.losesOrientation = losesOrientation
     }
 }
 
