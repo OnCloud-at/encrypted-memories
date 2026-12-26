@@ -254,6 +254,7 @@ private struct ProblemGrid: View {
     @State private var pending: BulkPhotoActionRunner.Confirmation?
     @State private var available = Set<Snapshot.Key>()
     @State private var readFailed = false
+    @State private var retry = 0
     @Environment(\.dynamicTypeSize) private var textSize
     private var runner: BulkPhotoActionRunner { controller.bulkPhotoActions }
     private var causes: [Snapshot.Cause] { snapshot.causes.filter { $0.reason == reason } }
@@ -261,12 +262,13 @@ private struct ProblemGrid: View {
     private var selectedKeys: Set<Snapshot.Key>? { selection.isEmpty ? nil : Set(selection.keys) }
     private var uploadAllowed: Bool { reason == .deletedInProton && controller.canOfferBackUpAgain }
     private struct Access: Equatable {
-        let id: UUID
-        let allowed: Bool
+        let keys: [Snapshot.Cause: [Snapshot.Key]]
+        let retry: Int
         let access: PhotoBackupAccessState
     }
 
     var body: some View {
+        let keys = uploadAllowed ? snapshot.availabilityID : [:]
         GeometryReader { proxy in
             let width = proxy.size.width
             let split = AlbumCoverGrid(width: width, fold: proxy.activeDivisions.verticalFold.map { $0.minX...$0.maxX })
@@ -315,7 +317,7 @@ private struct ProblemGrid: View {
                                     .accessibilityAddTraits(.isHeader)
                                 }
                             }
-                        }.id(snapshot.id)
+                        }
                     }
                     #if DEBUG
                         .accessibilityIdentifier("backup.problemList.fixture")
@@ -335,10 +337,10 @@ private struct ProblemGrid: View {
             .frame(width: span)
             .frame(maxWidth: .infinity, alignment: span == split?.trailing ? .trailing : .leading)
         }
-        .task(id: Access(id: snapshot.id, allowed: uploadAllowed, access: controller.accessState)) {
-            available = []
+        .task(id: Access(keys: keys, retry: retry, access: controller.accessState)) {
             readFailed = false
-            guard uploadAllowed else { return }
+            available.formIntersection(keys.values.joined())
+            guard !keys.isEmpty else { return }
             do {
                 let present = try await controller.availablePhotos(in: snapshot)
                 if !Task.isCancelled { available = present }
@@ -346,8 +348,8 @@ private struct ProblemGrid: View {
                 if !Task.isCancelled { readFailed = true }
             }
         }
-        .onChange(of: snapshot.id) { _, _ in
-            selection = snapshot.remaining(selection)
+        .onChange(of: snapshot.id) { _, _ in selection = snapshot.remaining(selection) }
+        .onChange(of: count) { _, _ in
             AccessibilityNotification.Announcement("\(reason.label.0), \(count.formatted())").post()
         }
         .onChange(of: uploadAllowed) { _, allowed in if !allowed, pending?.action == .backUpAgain { cancel() } }
@@ -374,10 +376,13 @@ private struct ProblemGrid: View {
 
     private var bar: some View {
         BackupProblemActionArea(message: session.fixedActionMessage) {
-            if session.isUnavailable || readFailed {
-                BackupProblemListStateView(.unavailable, retry: session.requestRefresh)
-            } else if runner.isRunning || runner.showsResult {
+            if runner.isRunning || runner.showsResult {
                 BulkPhotoActivity(runner: runner)
+            } else if session.isUnavailable || readFailed {
+                BackupProblemListStateView(.unavailable) {
+                    if readFailed { retry += 1 }
+                    session.requestRefresh()
+                }
             } else {
                 if reason == .other || reason == .hidden {
                     Text(L10n.string("backup.failed_sheet_footer")).font(.caption).foregroundStyle(.secondary)
@@ -470,6 +475,10 @@ private struct ProblemPage: View {
     let act: (Action, Snapshot.Key?) -> Void
     @State private var rows: [Snapshot.Row]?
     @State private var failed = false
+    private struct Request: Equatable {
+        let id: UUID
+        let range: Range<Int>
+    }
 
     var body: some View {
         Group {
@@ -485,7 +494,7 @@ private struct ProblemPage: View {
                 Color.clear.frame(height: CGFloat((range.count + columns - 1) / columns) * (side + 2) - 2)
             }
         }
-        .task(id: range) {
+        .task(id: Request(id: snapshot.id, range: range)) {
             let loaded = await Task.detached { [snapshot, cause, range] in snapshot.rows(cause, range: range) }.value
             guard !Task.isCancelled else { return }
             failed = loaded == nil

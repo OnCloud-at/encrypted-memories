@@ -172,8 +172,21 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         let modified = try XCTUnwrap(original.modificationDate)
         for id in ["here", "gone", "edited"] { try fixture.park(id, at: modified) }
         library.changeModificationDate("edited")
-        let snapshot = try XCTUnwrap(BackupProblemSnapshot.listed(in: photoBackupQueueStore(fixture.controller)))
+        let queue = try photoBackupQueueStore(fixture.controller)
+        let snapshot = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue))
         let keys = try await fixture.controller.availablePhotos(in: snapshot, using: library)
+        let waiting = UploadBackupSyncQueueEntry(
+            source: fixture.source("waiting"), revision: .init(date: modified),
+            originalFilename: "waiting.heic", updatedAt: date)
+        XCTAssertTrue(queue.upsert(waiting))
+        let refresh = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue))
+        XCTAssertEqual(refresh.counts[.waiting], 1)
+        XCTAssertEqual(
+            refresh.availabilityID, snapshot.availabilityID, "A waiting photo must not restart the Photos check")
+        XCTAssertEqual(refresh.targets(.backUpAgain, selected: keys)?.total, 1)
+        try fixture.park("another", at: modified)
+        let changed = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue))
+        XCTAssertNotEqual(changed.availabilityID, refresh.availabilityID)
         XCTAssertEqual(snapshot.targets(.backUpAgain, selected: keys)?.total, 1)
         XCTAssertEqual(keys.first, snapshot.rows.first { $0.item.source?.identifier == "here" }?.key)
         XCTAssertTrue(library.resolutions.isEmpty)

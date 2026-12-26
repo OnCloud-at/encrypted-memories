@@ -213,6 +213,7 @@ public struct BackupProblemSnapshot: Sendable {
     }
 
     public let id = UUID()
+    package var availabilityID: [Cause: [Key]] { targets(.backUpAgain)?.index?.keys ?? [:] }
     public private(set) var rows: [Row]
     public let decisionIssue: BackupIssueKind
     private let decisions: Int
