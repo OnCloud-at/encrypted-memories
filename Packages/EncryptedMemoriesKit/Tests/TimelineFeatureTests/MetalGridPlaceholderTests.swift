@@ -31,7 +31,8 @@ import Testing
         let id = PhotoUID(volumeID: "v", nodeID: "photo")
         let result = MetalGridFrameComposer.buildGroups(
             slots: [slot(0, side: 48), slot(1, side: 200)], flatUIDs: [id], cache: cache,
-            displayMode: .squareFillCrop, cornerRadius: 11, decorations: nil, now: 1)
+            displayMode: .squareFillCrop, cornerRadius: GridVisualConstants.thumbnailCornerRadius,
+            decorations: nil, now: 1)
         let placeholders = result.groups.flatMap(\.quads).filter { $0.mode == .thumbnailPlaceholder }
         #expect(result.realCount == 0)
         #expect(placeholders.count == 1)
@@ -41,9 +42,9 @@ import Testing
 
         let large = MetalGridFrameComposer.buildGroups(
             slots: [slot(0, side: 200)], flatUIDs: [id], cache: cache,
-            displayMode: .squareFillCrop, cornerRadius: 11, decorations: nil)
+            displayMode: .squareFillCrop, cornerRadius: GridVisualConstants.thumbnailCornerRadius, decorations: nil)
         let largeTile = try #require(large.groups.flatMap(\.quads).first { $0.mode == .thumbnailPlaceholder })
-        #expect(largeTile.radius == 11)
+        #expect(largeTile.radius == 6)
     }
 
     @Test func lightMovesAndReduceMotionIsStatic() throws {
