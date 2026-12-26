@@ -1984,6 +1984,12 @@ final class UploadDedupePipelineTests: XCTestCase {
             let current = try await pipeline.confirmsCurrentBackup(mainLinkID: "main", relatedLinkIDs: ["video"])
             XCTAssertEqual(current, backedUp)
         }
+        let draft = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, isExplicitDraft: true)
+        let links = ["main": draft]
+        XCTAssertFalse(links.confirmsBackup(main: "main", related: []))
+        XCTAssertTrue(links.confirmsBackup(main: "main", related: [], rejectDraftMain: false))
+        XCTAssertFalse(links.confirmsBackup(main: "main", related: ["main"], rejectDraftMain: false))
     }
 
     func testAutomaticSecondaryReadsItsRoleThroughTheBackupProofRoute() async throws {
