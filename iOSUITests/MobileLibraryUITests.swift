@@ -58,15 +58,21 @@ final class MobileLibraryUITests: XCTestCase {
     }
 
     func testUpdateShowsTheNewFeaturesOnce() {
-        launch("-EncryptedMemoriesIntroductionUpdate", "-EncryptedMemoriesIntroductionReset")
+        launch(
+            "-EncryptedMemoriesIntroductionUpdate", "-EncryptedMemoriesIntroductionReset",
+            "-EncryptedMemoriesContinuedBackupPromptFixture")
+        let question = app.alerts["Keep backing up in the background?"]
         let close = app.buttons["introduction.done"]
-        XCTAssertTrue(close.waitForHostedExistence())
+        XCTAssertTrue(close.waitForHostedExistence(), "The update appears while the backup is running")
+        XCTAssertFalse(question.exists)
         let title = app.staticTexts["introduction.title.0"]
         XCTAssertTrue(title.waitForHostedExistence())
         title.swipeLeft()
         XCTAssertTrue(app.staticTexts["introduction.title.1"].waitForHostedExistence())
         close.tap()
         XCTAssertTrue(close.waitForHostedDisappearance())
+        XCTAssertTrue(question.waitForHostedExistence(), "The backup question follows the update")
+        question.buttons["Not Now"].tap()
         XCTAssertTrue(firstPhoto.waitForHostedExistence())
         app.terminate()
 

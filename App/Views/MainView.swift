@@ -240,6 +240,7 @@ struct MainView: View {
                     && (onThisDay.model != nil || onThisDayAccount == nil),
                 presentationBlocked: viewerModel != nil || duplicateViewerGroup != nil
                     || libraryWindow?.attachedSheet != nil || NSApp.modalWindow != nil || blockedByAppLock
+                    || IntroductionLaunch.releaseTakesPriority
             )
             if let route {
                 // A route without a library, such as the privacy settings, keeps what the window shows.
@@ -487,7 +488,11 @@ struct MainView: View {
                 automaticBackupIsRunning: model.photoBackupController?.isSyncing == true
                     || model.backupController?.isSyncing == true,
                 backupIsOff: model.photoBackupController?.isEnabled != true
-                    && model.backupController?.folders.isEmpty == true,
+                    && model.backupController?.folders.isEmpty == true)
+        )
+        .modifier(
+            ReleaseIntroductionSheet(
+                ready: windowAppearsActive,
                 smartSearch: { model.smartSearch },
                 openSearch: {
                     model.selectedSettingsTab = .smartSearch

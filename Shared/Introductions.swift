@@ -50,17 +50,20 @@ enum IntroductionLaunch {
     /// The saved session can open in the background without any window.
     static func signedIn() { launchHistory?.signedIn(at: .now) }
 
-    static var canPresent: Bool {
+    static var admitted: Bool {
         #if os(iOS)
-            let admitted = MobileAppProtection.gate.admits(.app)
+            MobileAppProtection.gate.admits(.app)
         #else
-            let admitted = MacAppProtection.shared.gate.admits(.app)
+            MacAppProtection.shared.gate.admits(.app)
         #endif
-        return admitted && !AppRoutes.inbox.hasExternalArrival
     }
 
+    static var releaseTakesPriority: Bool { history?.releaseTakesPriority == true }
+
     static var welcomes: Bool {
-        canPresent && history?.offer(session: .signedOut, external: false, now: .now) == .welcome
+        admitted
+            && history?.offer(
+                session: .signedOut, external: AppRoutes.inbox.hasExternalArrival, now: .now) == .welcome
     }
 
     static let tips: TipGroup? = {
@@ -77,26 +80,80 @@ private struct BackupTip: Tip {
     var options: [any TipOption] { MaxDisplayCount(1) }
 }
 
+/// The release belongs to the window, so a link can open any tab after the sheet closes.
+struct ReleaseIntroductionSheet: ViewModifier {
+    let ready: Bool
+    let smartSearch: () -> MLSmartSearchController?
+    let openSearch: () -> Void
+    @Environment(\.scenePhase) private var phase
+    @State private var window = UUID()
+    @State private var isPresented = false
+    @State private var presentingHistory: Introductions?
+    @State private var pictures: [ReleasePage.Picture] = []
+    @State private var requestedSearch = false
+
+    private var canShow: Bool {
+        ready && phase == .active && IntroductionLaunch.admitted
+            && IntroductionLaunch.history?.offer(
+                session: AppRoutes.inbox.session, external: AppRoutes.inbox.hasExternalArrival,
+                libraryReady: true, now: .now) == .release
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $isPresented, onDismiss: dismissed) {
+                ReleasePage(
+                    pictures: pictures,
+                    openTarget: ReleaseIntroduction.canOpenSearch(smartSearch()) ? { requestedSearch = true } : nil
+                )
+                .onAppear {
+                    if IntroductionLaunch.admitted { presentingHistory?.releaseAppeared() } else { isPresented = false }
+                }
+            }
+            .task(id: canShow) {
+                guard !Task.isCancelled, canShow, let history = IntroductionLaunch.history,
+                    history.claimRelease(for: window)
+                else {
+                    return
+                }
+                presentingHistory = history
+                pictures = ReleaseIntroduction.pictures(search: smartSearch())
+                isPresented = true
+            }
+            .onChange(of: IntroductionLaunch.admitted) { _, admitted in if !admitted { isPresented = false } }
+            .onDisappear { releaseClaim() }
+    }
+
+    private func releaseClaim() {
+        presentingHistory?.closeRelease(for: window)
+        presentingHistory = nil
+    }
+
+    private func dismissed() {
+        defer { requestedSearch = false }
+        guard presentingHistory != nil else { return }
+        releaseClaim()
+        if requestedSearch, IntroductionLaunch.admitted, ReleaseIntroduction.canOpenSearch(smartSearch()) {
+            openSearch()
+        }
+    }
+}
+
 struct LibraryIntroductions: ViewModifier {
     let ready: Bool
     let uploads: UploadQueueStats?
     let backup: () -> LibraryEmptyBackupAction?
     let automaticBackupIsRunning: Bool
     let backupIsOff: Bool
-    let smartSearch: () -> MLSmartSearchController?
-    let openSearch: () -> Void
     @Environment(\.scenePhase) private var phase
     @State private var place = PhotoLibraryContinuedBackupPrompt.Asker(marker: .stored())
-    @State private var presentsRelease = false
-    @State private var pictures: [ReleasePage.Picture] = []
     @State private var showsTip = false
-    @State private var requestedSearch = false
     #if os(iOS)
         @Environment(\.introductionProbe) private var probe
     #endif
 
     private var interrupted: Bool {
-        if !IntroductionLaunch.canPresent || automaticBackupIsRunning || (uploads?.active ?? 0) > 0
+        if !IntroductionLaunch.admitted || automaticBackupIsRunning || (uploads?.active ?? 0) > 0
             || (uploads?.queued ?? 0) > 0
         {
             return true
@@ -108,19 +165,19 @@ struct LibraryIntroductions: ViewModifier {
         #endif
     }
 
-    private var offer: Introductions.Offer? {
-        guard ready, phase == .active, !interrupted, let history = IntroductionLaunch.history else { return nil }
-        let next = history.offer(
-            session: AppRoutes.inbox.session, external: false,
-            libraryReady: true, backupAvailableAndOff: backupIsOff, now: .now)
-        return next == .backup && IntroductionLaunch.tips?.currentTip == nil ? nil : next
+    private var canShowTip: Bool {
+        guard ready, phase == .active, !interrupted, let history = IntroductionLaunch.history else { return false }
+        return history.offer(
+            session: AppRoutes.inbox.session, external: AppRoutes.inbox.hasExternalArrival,
+            libraryReady: true, backupAvailableAndOff: backupIsOff, now: .now) == .backup
+            && IntroductionLaunch.tips?.currentTip != nil
     }
 
     func body(content: Content) -> some View {
-        let candidate = offer
+        let canShow = canShowTip
         content
             .safeAreaInset(edge: .top, alignment: .leading, spacing: 0) {
-                if showsTip, candidate == .backup, let tip = IntroductionLaunch.tips?.currentTip {
+                if showsTip, canShow, let tip = IntroductionLaunch.tips?.currentTip {
                     TipView(tip) { _ in
                         tip.invalidate(reason: .actionPerformed)
                         if let action = backup(), action.isOffered(for: .all) { action.perform() }
@@ -129,31 +186,16 @@ struct LibraryIntroductions: ViewModifier {
                     .padding(.horizontal)
                 }
             }
-            .sheet(
-                isPresented: $presentsRelease,
-                onDismiss: {
-                    place.questionClosed()
-                    defer { requestedSearch = false }
-                    if requestedSearch, !interrupted, ReleaseIntroduction.canOpenSearch(smartSearch()) { openSearch() }
-                }
-            ) {
-                ReleasePage(
-                    pictures: pictures,
-                    openTarget: ReleaseIntroduction.canOpenSearch(smartSearch()) ? { requestedSearch = true } : nil
-                )
-                .onAppear { IntroductionLaunch.history?.releaseAppeared() }
-            }
-            .task(id: presentsRelease ? nil : candidate) { if !presentsRelease { await present(candidate) } }
-            .onChange(of: interrupted) { _, blocked in if blocked { presentsRelease = false } }
+            .task(id: canShow) { await presentTip() }
             .onDisappear { place.questionClosed() }
     }
 
-    private func present(_ candidate: Introductions.Offer?) async {
+    private func presentTip() async {
         if showsTip {
             showsTip = false
             place.questionClosed()
         }
-        guard let candidate, !presentsRelease else { return }
+        guard canShowTip else { return }
         let start = ContinuousClock.now
         place.sceneBecameActive(at: start)
         while !Task.isCancelled, ContinuousClock.now < start + .seconds(6) {
@@ -163,18 +205,8 @@ struct LibraryIntroductions: ViewModifier {
             switch place.nextWhenCalm(at: .now) {
             case .none: return
             case .ask:
-                guard candidate == offer else {
-                    place.questionClosed()
-                    return
-                }
-                if candidate == .release {
-                    pictures = ReleaseIntroduction.pictures(search: smartSearch())
-                    presentsRelease = true
-                } else if backup()?.isOffered(for: .all) == true {
-                    showsTip = true
-                } else {
-                    place.questionClosed()
-                }
+                showsTip = canShowTip && backup()?.isOffered(for: .all) == true
+                if !showsTip { place.questionClosed() }
                 return
             case .held, .wait:
                 #if os(iOS)

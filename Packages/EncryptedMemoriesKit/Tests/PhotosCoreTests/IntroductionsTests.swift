@@ -40,15 +40,28 @@ import Testing
         }
     }
 
-    @Test func anUpgradeWaitsForANormalStartAndRecordsOnlyTheVisiblePage() throws {
+    @Test func anUpgradeTakesPriorityAndRecordsOnlyTheVisiblePage() throws {
         try withInstallation { defaults in
             let history = Introductions(release: 1, defaults: defaults, existingLibrary: { true })
             history.signedIn(at: midnight)
-            #expect(history.offer(session: .usable, external: true, libraryReady: true, now: midnight) == nil)
+            #expect(history.offer(session: .usable, external: true, libraryReady: true, now: midnight) == .release)
             #expect(history.offer(session: .usable, external: false, now: midnight) == nil)
+            #expect(history.offer(session: .restoring, external: false, libraryReady: true, now: midnight) == nil)
+            let firstWindow = UUID()
+            let otherWindow = UUID()
+            #expect(history.claimRelease(for: firstWindow))
+            #expect(!history.claimRelease(for: otherWindow))
+            history.closeRelease(for: otherWindow)
+            #expect(!history.claimRelease(for: otherWindow))
+            history.closeRelease(for: firstWindow)
+            #expect(history.claimRelease(for: otherWindow))
             let restart = Introductions(release: 1, defaults: defaults, existingLibrary: { false })
             #expect(restart.offer(session: .usable, external: false, libraryReady: true, now: midnight) == .release)
+            #expect(restart.claimRelease(for: firstWindow))
             restart.releaseAppeared()
+            #expect(restart.releaseTakesPriority)
+            restart.closeRelease(for: firstWindow)
+            #expect(!restart.releaseTakesPriority)
             let restored = Introductions(release: 1, defaults: defaults, existingLibrary: { false })
             #expect(restored.offer(session: .usable, external: false, libraryReady: true, now: midnight) == nil)
             #expect(restored.offer(session: .signedOut, external: false, now: midnight) == nil)
@@ -83,6 +96,10 @@ import Testing
             history.signedIn(at: midnight)
             #expect(offer(0, off: false) == nil)
             #expect(offer(0, off: true) == .backup)
+            #expect(
+                history.offer(
+                    session: .usable, external: true, libraryReady: true, backupAvailableAndOff: true,
+                    now: midnight, calendar: calendar) == nil)
         }
     }
 }

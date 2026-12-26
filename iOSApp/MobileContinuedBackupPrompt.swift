@@ -41,13 +41,15 @@ struct MobileContinuedBackupPromptModifier: ViewModifier {
         let scenePhase: ScenePhase
         let isPresented: Bool
         let appIsLocked: Bool
+        let releaseTakesPriority: Bool
     }
 
     private var trigger: Trigger {
         Trigger(
             phase: controller?.status.phase, remaining: controller?.status.remainingCount ?? 0,
             owesWork: controller?.status.hasOutstandingWork ?? false, isSyncing: controller?.isSyncing ?? false,
-            scenePhase: scenePhase, isPresented: isPresented, appIsLocked: probe.appIsLocked)
+            scenePhase: scenePhase, isPresented: isPresented, appIsLocked: probe.appIsLocked,
+            releaseTakesPriority: IntroductionLaunch.releaseTakesPriority)
     }
 
     func body(content: Content) -> some View {
@@ -80,6 +82,12 @@ struct MobileContinuedBackupPromptModifier: ViewModifier {
     /// at what covers the place until that changes. When it stops looking without asking, the rules forget the cover.
     private func look() async {
         defer { if !Task.isCancelled { waiting = false } }
+        if IntroductionLaunch.releaseTakesPriority {
+            asker.questionClosed()
+            asker.stoppedLooking()
+            isPresented = false
+            return
+        }
         guard let controller else { return }
         asker.backupChanged(controller.status, isSyncing: controller.isSyncing)
         while !Task.isCancelled {
@@ -97,7 +105,7 @@ struct MobileContinuedBackupPromptModifier: ViewModifier {
             waiting = true
             // The bytes come first; the cover and the decision follow without a pause in between.
             let bytes = await estimatedBytes(for: controller.status, of: controller)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !IntroductionLaunch.releaseTakesPriority else { return }
             asker.coverChanged(isCovered: probe.coversPlace(ownQuestionShows: false), at: .now)
             let next = asker.next(controller.status, estimatedBytes: bytes, isTaskActive: isTaskActive, at: .now)
             if next == .ask {
