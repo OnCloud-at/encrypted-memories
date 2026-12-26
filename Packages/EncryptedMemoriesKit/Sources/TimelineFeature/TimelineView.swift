@@ -28,6 +28,8 @@ public struct TimelineView: View {
     private let semanticMatches: Set<PhotoUID>?
     /// Resolved result set of a selected structured suggestion. `searchText` is then its display title only.
     private let requiredUIDs: Set<PhotoUID>?
+    private let collection: ShownSmartCollection?
+    private let onRetryCollection: () -> Void
     /// Library filters (favorites, photos, videos). They narrow the same projection as a search query.
     private let refinement: TimelineRefinement
     private let onClearRefinement: (() -> Void)?
@@ -44,6 +46,8 @@ public struct TimelineView: View {
     private let gridFillOrder: GridFillOrder
     private let initialViewportPlacement: TimelineInitialViewportPlacement
     @State private var searchProjection: TimelineSearchProjection?
+    /// The list that `searchProjection` belongs to.
+    @State private var projectedListID: AnyHashable?
     @State private var searchCoordinator: TimelineSearchProjectionCoordinator
     @State private var photoNames: PhotoNameIndex?
     @State private var monthMarkers: [TimelineDateMarker] = []
@@ -65,6 +69,8 @@ public struct TimelineView: View {
         isSearchPending: Bool = false,
         semanticMatches: Set<PhotoUID>? = nil,
         requiredUIDs: Set<PhotoUID>? = nil,
+        collection: ShownSmartCollection? = nil,
+        onRetryCollection: @escaping () -> Void = {},
         refinement: TimelineRefinement = .all,
         onClearRefinement: (() -> Void)? = nil,
         selectionMode: Bool = false,
@@ -93,6 +99,8 @@ public struct TimelineView: View {
         self.isSearchPending = isSearchPending
         self.semanticMatches = semanticMatches
         self.requiredUIDs = requiredUIDs
+        self.collection = collection
+        self.onRetryCollection = onRetryCollection
         self.refinement = refinement
         self.onClearRefinement = onClearRefinement
         self.selectionMode = selectionMode
@@ -123,6 +131,10 @@ public struct TimelineView: View {
                     GridLoadingMark()
                         .padding(.leading, leadingInset)
                 }
+            case .empty where collection?.content == .failed, .loaded where collection?.content == .failed:
+                LibraryLoadErrorView(retryCollection: onRetryCollection)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.leading, leadingInset)
             case .empty:
                 emptyState
                     .padding(.leading, leadingInset)
@@ -219,7 +231,7 @@ public struct TimelineView: View {
 
     private var emptyState: some View {
         LibraryEmptyView(filter: model.filter, backupAction: emptyLibraryBackupAction)
-            .background(timelineSurfaceBackground)
+            .librarySurfaceBackground()
     }
 
     /// The library-load error screen. The Retry affordance appears only when a retry can help
@@ -230,12 +242,15 @@ public struct TimelineView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding()
-        .background(timelineSurfaceBackground)
+        .librarySurfaceBackground()
     }
 
     @ViewBuilder
     private var searchEmptyState: some View {
-        if requiredUIDs == nil, TimelineSearchQuery(normalizedSearchText).isEmpty, refinement.isActive {
+        if let collection, requiredUIDs == nil, TimelineSearchQuery(normalizedSearchText).isEmpty {
+            LibraryEmptyView(copy: collection.emptyStateCopy)
+                .librarySurfaceBackground()
+        } else if requiredUIDs == nil, TimelineSearchQuery(normalizedSearchText).isEmpty, refinement.isActive {
             ContentUnavailableView {
                 Label(L10n.string("library.filter_empty_title"), systemImage: "line.3.horizontal.decrease")
             } description: {
@@ -246,11 +261,11 @@ public struct TimelineView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(timelineSurfaceBackground)
+            .librarySurfaceBackground()
         } else {
             ContentUnavailableView.search(text: searchText)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(timelineSurfaceBackground)
+                .librarySurfaceBackground()
         }
     }
 
@@ -258,9 +273,14 @@ public struct TimelineView: View {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Whether the grid shows a projection instead of the library: a search query, a suggestion, or a filter.
+    /// The photos of the open smart collection are not known, so no result of another list may stand in for them.
+    private var awaitsCollection: Bool { collection != nil && collection?.photos == nil }
+
+    /// Whether the grid shows a projection instead of the library: a search query, a suggestion, a smart collection, or
+    /// a filter.
     private var hasSearchQuery: Bool {
-        requiredUIDs != nil || !TimelineSearchQuery(normalizedSearchText).isEmpty || refinement.isActive
+        requiredUIDs != nil || collection != nil || !TimelineSearchQuery(normalizedSearchText).isEmpty
+            || refinement.isActive
     }
 
     /// A structured suggestion replaces the text query: its title is display text, not search terms.
@@ -276,17 +296,18 @@ public struct TimelineView: View {
                 activeFilter: model.filter, favoriteUIDs: favoriteUIDs, photoNames: photoNames),
             semanticMatches: requiredUIDs == nil ? semanticMatches : nil,
             refinement: refinement,
-            requiredUIDs: requiredUIDs
+            requiredUIDs: requiredUIDs,
+            collectionUIDs: collection?.photos
         )
     }
 
     private var searchProjectionRequest: TimelineSearchProjectionKey? {
-        guard hasSearchQuery, !isSearchPending else { return nil }
+        guard hasSearchQuery, !isSearchPending, !awaitsCollection else { return nil }
         return searchKey
     }
 
     private var resolvedSearchProjection: TimelineSearchProjection? {
-        guard hasSearchQuery, searchProjection?.key == searchKey else { return nil }
+        guard hasSearchQuery, !awaitsCollection, searchProjection?.key == searchKey else { return nil }
         return searchProjection
     }
 
@@ -306,12 +327,19 @@ public struct TimelineView: View {
         return (resolvedSearchProjection ?? searchProjection)?.presentationItems ?? model.presentationItems
     }
 
+    /// The result on screen. While an open smart collection grows, its last result stays until the next one is ready.
+    private var usableProjection: TimelineSearchProjection? {
+        if let resolvedSearchProjection { return resolvedSearchProjection }
+        guard collection != nil, !awaitsCollection, projectedListID == scrollDateLabelListID else { return nil }
+        return searchProjection
+    }
+
     private var isSearchResultPending: Bool {
-        hasSearchQuery && (isSearchPending || resolvedSearchProjection == nil)
+        hasSearchQuery && collection?.content != .failed && (isSearchPending || usableProjection == nil)
     }
 
     private var isEmptySearchResult: Bool {
-        hasSearchQuery && !isSearchResultPending && resolvedSearchProjection?.snapshot.isEmpty == true
+        hasSearchQuery && !isSearchResultPending && usableProjection?.snapshot.isEmpty == true
     }
 
     private var gridDataRevision: Int {
@@ -326,7 +354,8 @@ public struct TimelineView: View {
         guard hasSearchQuery else { return AnyHashable(model.filter) }
         return AnyHashable(
             TimelineScrollDateLabelList(
-                query: projectionQuery, filter: model.filter, refinement: refinement, requiredUIDs: requiredUIDs))
+                query: projectionQuery, filter: model.filter, refinement: refinement, requiredUIDs: requiredUIDs,
+                collection: collection?.id))
     }
 
     private var markerRequest: TimelineMarkerRequest {
@@ -338,6 +367,7 @@ public struct TimelineView: View {
 
     private func resolveSearchProjection() async {
         guard let key = searchProjectionRequest else { return }
+        let listID = scrollDateLabelListID
         let sections = model.currentSections
         guard let projection = await searchCoordinator.resolve(sections: sections, key: key),
             !Task.isCancelled,
@@ -345,6 +375,7 @@ public struct TimelineView: View {
         else { return }
         withAnimation(.easeInOut(duration: 0.18)) {
             searchProjection = projection
+            projectedListID = listID
         }
     }
 
@@ -380,6 +411,7 @@ private struct TimelineScrollDateLabelList: Hashable {
     let filter: PhotoFilter
     let refinement: TimelineRefinement
     let requiredUIDs: Set<PhotoUID>?
+    let collection: SmartCollectionID?
 }
 
 struct TimelineDateScrubber: View {

@@ -81,6 +81,10 @@ import Testing
             #expect(announced.count >= 3, "\(suggestion.id) offers fewer than three results")
             #expect(Set(results) == announced, "\(suggestion.id) does not return its announced results")
             #expect(results.count == announced.count, "\(suggestion.id) returns duplicates")
+            let inCollection = TimelineSearch.filter(
+                sections, query: "", requiredUIDs: announced, collectionUIDs: Set(results.prefix(1)))
+            #expect(
+                inCollection.flatMap(\.items).map(\.uid) == Array(results.prefix(1)), "an open collection narrows it")
             #expect(
                 Set(suggestion.representativeUIDs).isSubset(of: announced),
                 "\(suggestion.id) shows a preview outside its results")

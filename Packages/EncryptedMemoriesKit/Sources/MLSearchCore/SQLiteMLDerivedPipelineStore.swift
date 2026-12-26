@@ -104,7 +104,14 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
                     &invalidateWork),
                 prepare("DELETE FROM ml_derived_tokens WHERE asset_id=?;", &deleteTokens),
                 prepare(
-                    "INSERT OR IGNORE INTO ml_derived_work(account_key, asset_id, artifact_id, state, attempts, retry_at, terminal_reason, payload, updated_at) VALUES(?,?,?,0,0,NULL,NULL,NULL,?);",
+                    // Older skips included expiring refusals. Reopen only those rows, once, on normal enqueue.
+                    """
+                    INSERT INTO ml_derived_work(account_key, asset_id, artifact_id, state, attempts,
+                      retry_at, terminal_reason, payload, updated_at) VALUES(?,?,?,0,0,NULL,NULL,NULL,?)
+                    ON CONFLICT(asset_id, artifact_id) DO UPDATE SET
+                      state=0, attempts=0, terminal_reason=NULL, updated_at=excluded.updated_at
+                    WHERE state=2 AND terminal_reason='sourceUnavailable';
+                    """,
                     &insertWork)
             else {
                 finalize([selectAsset, insertAsset, updateAsset, invalidateWork, deleteTokens, insertWork])
@@ -432,7 +439,7 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
                 case .skipped(let reason):
                     state = Self.skipped
                     retryAt = nil
-                    terminalReason = reason.rawValue
+                    terminalReason = reason == .sourceUnavailable ? "lastingSourceUnavailable" : reason.rawValue
                     ciphertext = nil
                     tokens = []
                 case .deferred(let reason, let date):
@@ -615,6 +622,85 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
                 }
             }
             return result
+        }
+    }
+
+    public func stageResults(
+        for artifact: MLDerivedArtifactIdentity, accountIdentifier: String
+    ) throws -> MLDerivedStageResults? {
+        try lock.withLock {
+            guard db != nil else { throw MLDerivedPipelineStoreError.storageUnavailable }
+            guard let accountKey = try existingAccountKeyLocked(identifier: accountIdentifier) else { return nil }
+            var progress: OpaquePointer?
+            var select: OpaquePointer?
+            defer { finalize([progress, select]) }
+            guard
+                prepare(
+                    """
+                    SELECT p.artifact_id, p.total - p.completed - p.skipped - p.permanent_failure
+                    FROM ml_derived_progress p JOIN ml_derived_artifacts f ON f.artifact_id=p.artifact_id
+                    WHERE p.account_key=? AND f.artifact_namespace=?;
+                    """, &progress),
+                sqlite3_bind_int64(progress, 1, accountKey) == SQLITE_OK,
+                SQLiteBinding.bindText(progress, 2, artifact.stableNamespace)
+            else { throw MLDerivedPipelineStoreError.storageUnavailable }
+            switch sqlite3_step(progress) {
+            case SQLITE_ROW: break
+            case SQLITE_DONE: return nil
+            default: throw MLDerivedPipelineStoreError.storageUnavailable
+            }
+            // Only a completed stage that found something keeps a payload.
+            guard
+                prepare(
+                    """
+                    SELECT a.volume_id, a.node_id
+                    FROM ml_derived_work w JOIN ml_derived_assets a ON a.asset_id=w.asset_id
+                    WHERE w.account_key=? AND w.artifact_id=? AND w.payload IS NOT NULL;
+                    """, &select),
+                sqlite3_bind_int64(select, 1, accountKey) == SQLITE_OK,
+                sqlite3_bind_int64(select, 2, sqlite3_column_int64(progress, 0)) == SQLITE_OK
+            else { throw MLDerivedPipelineStoreError.storageUnavailable }
+            var uids: Set<PhotoUID> = []
+            var step = sqlite3_step(select)
+            while step == SQLITE_ROW {
+                uids.insert(PhotoUID(volumeID: columnText(select, 0), nodeID: columnText(select, 1)))
+                step = sqlite3_step(select)
+            }
+            guard step == SQLITE_DONE else { throw MLDerivedPipelineStoreError.storageUnavailable }
+            return MLDerivedStageResults(uids: uids, isComplete: sqlite3_column_int64(progress, 1) == 0)
+        }
+    }
+
+    public func wordCount(
+        for uid: PhotoUID, artifact: MLDerivedArtifactIdentity, accountIdentifier: String
+    ) throws -> Int? {
+        try lock.withLock {
+            guard db != nil else { throw MLDerivedPipelineStoreError.storageUnavailable }
+            guard let accountKey = try existingAccountKeyLocked(identifier: accountIdentifier) else { return nil }
+            var select: OpaquePointer?
+            defer { sqlite3_finalize(select) }
+            guard
+                prepare(
+                    """
+                    SELECT (SELECT COUNT(*) FROM ml_derived_tokens t
+                            WHERE t.asset_id=w.asset_id AND t.artifact_id=w.artifact_id)
+                    FROM ml_derived_work w
+                    JOIN ml_derived_assets a ON a.asset_id=w.asset_id
+                    JOIN ml_derived_artifacts f ON f.artifact_id=w.artifact_id
+                    WHERE a.account_key=? AND a.volume_id=? AND a.node_id=? AND f.artifact_namespace=?
+                      AND w.state NOT IN (?, ?);
+                    """, &select),
+                sqlite3_bind_int64(select, 1, accountKey) == SQLITE_OK,
+                SQLiteBinding.bindText(select, 2, uid.volumeID), SQLiteBinding.bindText(select, 3, uid.nodeID),
+                SQLiteBinding.bindText(select, 4, artifact.stableNamespace),
+                sqlite3_bind_int(select, 5, Self.pending) == SQLITE_OK,
+                sqlite3_bind_int(select, 6, Self.retry) == SQLITE_OK
+            else { throw MLDerivedPipelineStoreError.storageUnavailable }
+            switch sqlite3_step(select) {
+            case SQLITE_ROW: return Int(sqlite3_column_int64(select, 0))
+            case SQLITE_DONE: return nil
+            default: throw MLDerivedPipelineStoreError.storageUnavailable
+            }
         }
     }
 

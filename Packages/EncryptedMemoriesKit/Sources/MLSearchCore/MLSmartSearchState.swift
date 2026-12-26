@@ -1,4 +1,5 @@
 import Foundation
+import PhotosCore
 
 /// A user-recoverable Smart Search failure. `isRetryable` gates the UI retry action.
 public struct MLSmartSearchFailure: Sendable, Equatable {
@@ -110,6 +111,13 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public let isSupported: Bool
     /// Smart Search runs native Apple Vision analysis and the selected semantic model together.
     public let isEnabled: Bool
+    /// The saved state was read. Before that, `isEnabled` false means unknown, not off.
+    public let hasRestoredState: Bool
+    /// Only collections that the device has confirmed.
+    public let smartCollections: [SmartCollectionID]
+    /// Waiting snapshots with equal counts can still carry different results or library coverage.
+    var nativeResultsGeneration: UInt64?
+    var hasEnqueuedInventory = false
     /// The semantic model. `nil` while enabled only when the selection must be made again, for
     /// example after the catalog dropped the selected model.
     public let selectedModelID: MLModelID?
@@ -138,6 +146,8 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public init(
         isSupported: Bool = true,
         isEnabled: Bool,
+        hasRestoredState: Bool = false,
+        smartCollections: [SmartCollectionID] = [],
         selectedModelID: MLModelID?,
         phase: MLSmartSearchPhase,
         installedModelBytes: Int64,
@@ -152,6 +162,8 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     ) {
         self.isSupported = isSupported
         self.isEnabled = isEnabled
+        self.hasRestoredState = hasRestoredState
+        self.smartCollections = smartCollections
         self.selectedModelID = selectedModelID
         self.phase = phase
         self.installedModelBytes = installedModelBytes
@@ -174,6 +186,12 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         isSearchAvailable: false,
         indexingState: .idle
     )
+
+    /// Smart Search is off. False while the saved state is not read.
+    public var isOff: Bool { hasRestoredState && !isEnabled }
+
+    /// Smart Search is off, and its settings can turn it on or show what it still waits for.
+    public var canBeTurnedOn: Bool { isSupported && isOff && mlFeature == .available }
 
     /// The person may choose a model now: whenever no model work runs, and while the first model downloads,
     /// which the choice stops. A pause of the signed catalog allows no choice.

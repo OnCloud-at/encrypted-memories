@@ -24,6 +24,14 @@ public enum CoreMLImageSourceOutcome: @unchecked Sendable {
 
 public protocol CoreMLImageSource: Sendable {
     func image(for uid: PhotoUID) async -> CoreMLImageSourceOutcome
+    /// The stored thumbnail at up to `pixels`. It reads this device only and keeps nothing in memory.
+    func storedImage(for uid: PhotoUID, pixels: CGFloat) async -> CoreMLImageSourceOutcome
+}
+
+extension CoreMLImageSource {
+    public func storedImage(for uid: PhotoUID, pixels: CGFloat) async -> CoreMLImageSourceOutcome {
+        await image(for: uid)
+    }
 }
 
 /// How source pixels reach the model's square input. Identified by the catalog entry's

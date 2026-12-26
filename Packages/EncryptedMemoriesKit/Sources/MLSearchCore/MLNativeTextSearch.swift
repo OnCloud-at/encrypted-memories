@@ -72,22 +72,23 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
         var artifacts: Set<MLDerivedArtifactIdentity> = []
         for stage in Self.analysisStages {
             let kind = stage.kind
-            guard let capability = capabilitySnapshot.capability(for: kind),
+            // A document page needs the text of the stage before it.
+            let text = kind == .documentSegmentation ? mapping.first { $0.value == .documentText }?.key : nil
+            guard kind != .documentSegmentation || text != nil,
+                let capability = capabilitySnapshot.capability(for: kind),
                 capability.isAvailable,
                 capability.executionMode == .indexed,
                 let revision = capability.selectedRevision
             else { continue }
             let artifact = try MLDerivedArtifactIdentity(
                 pipelineID: Self.pipelineID,
-                stageID: MLStageID(rawValue: stage.stageID),
+                stageID: stage.stageID,
                 producer: .native(
                     providerIdentifier: capabilitySnapshot.providerIdentifier,
                     kind: kind,
                     requestRevision: revision
                 ),
-                preprocessingRevision: Self.preprocessingRevision(
-                    capability: capability
-                ),
+                preprocessingRevision: Self.preprocessingRevision(capability: capability, text: text),
                 output: stage.output,
                 schemaEpoch: stage.schemaEpoch
             )
@@ -106,11 +107,27 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
 
     public var availableBackends: Set<MLSearchBackend> { Set(backendsByArtifact.values) }
 
+    /// The collections whose analysis this device offers. The others show nowhere, because no retry can fill them.
+    public var smartCollections: [SmartCollectionID] {
+        SmartCollectionID.allCases.filter { artifact(for: $0) != nil }
+    }
+
+    private static let documentTextStageID = MLStageID(rawValue: "structured-document")
+
+    /// The stage whose words tell whether a photo is a document.
+    public var documentTextArtifact: MLDerivedArtifactIdentity? {
+        executionKey.artifacts.first { $0.stageID == Self.documentTextStageID }
+    }
+
+    func artifact(for id: SmartCollectionID) -> MLDerivedArtifactIdentity? {
+        executionKey.artifacts.first { $0.stageID == id.stageID }
+    }
+
     /// Vision can expand the effective languages, identifiers, animals or symbologies of an
     /// existing request revision. Those options affect executor output and therefore belong to the
     /// derived artifact identity even when the framework's request revision itself is unchanged.
     private static func preprocessingRevision(
-        capability: MLNativeAnalysisCapability
+        capability: MLNativeAnalysisCapability, text: MLDerivedArtifactIdentity?
     ) -> String {
         let components = [
             "vision-runtime-configuration-v1",
@@ -120,7 +137,7 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
             stableList(capability.supportedAnimals),
             stableList(capability.supportedSymbologies),
         ]
-        return ([preprocessingRevision] + components)
+        return ([preprocessingRevision] + components + (text.map { [$0.stableNamespace] } ?? []))
             .map { "\($0.utf8.count):\($0)" }
             .joined(separator: "|")
     }
@@ -151,15 +168,16 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
     private struct AnalysisStage: Sendable {
         let kind: MLNativeAnalysisKind
         let output: MLAnalysisOutputDescriptor
-        let backend: MLSearchBackend
-        let stageID: String
+        /// Nil for a stage that only fills a smart collection; text search never asks it.
+        let backend: MLSearchBackend?
+        let stageID: MLStageID
         let schemaEpoch: Int
 
         init(
             kind: MLNativeAnalysisKind,
             output: MLAnalysisOutputDescriptor,
-            backend: MLSearchBackend,
-            stageID: String,
+            backend: MLSearchBackend?,
+            stageID: MLStageID,
             schemaEpoch: Int = 1
         ) {
             self.kind = kind
@@ -170,14 +188,25 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
         }
     }
 
-    /// Search scheduling contains only stages with a serving backend. The capability inventory
+    /// The schedule contains only stages that search or a smart collection uses. The capability inventory
     /// is broader so on-demand and qualification evidence can still name every Vision stage.
     private static let analysisStages: [AnalysisStage] = [
-        .init(kind: .textRecognition, output: .recognizedText, backend: .recognizedText, stageID: "recognized-text"),
+        .init(
+            kind: .textRecognition, output: .recognizedText, backend: .recognizedText,
+            stageID: .init(rawValue: "recognized-text")),
         .init(
             kind: .documentRecognition, output: .structuredDocument, backend: .documentText,
-            stageID: "structured-document"),
-        .init(kind: .barcodeDetection, output: .barcodePayload, backend: .barcodePayload, stageID: "barcode-payload"),
+            stageID: Self.documentTextStageID),
+        .init(
+            kind: .documentSegmentation, output: .geometry, backend: nil,
+            stageID: SmartCollectionID.documents.stageID),
+        .init(
+            kind: .barcodeDetection, output: .barcodePayload, backend: .barcodePayload,
+            stageID: .init(rawValue: "barcode-payload")),
+        .init(
+            kind: .animalRecognition,
+            output: .regions(labels: ["cat", "dog"], species: [.cat, .dog], landmarkSchema: nil),
+            backend: nil, stageID: SmartCollectionID.pets.stageID),
     ]
 }
 
@@ -202,6 +231,10 @@ public protocol MLNativeSearchServing: Sendable {
     func search(_ text: String, scope: MLSearchScope, limit: Int) async -> [PhotoUID]
     func progress() async -> MLDerivedPipelineProgress
     func unavailableAssetUIDs() async throws -> Set<PhotoUID>
+    /// The collections whose analysis this device offers.
+    func smartCollections() async -> [SmartCollectionID]
+    /// The photos of a collection so far; nil while its analysis has not started. Throws when the answer is unknown.
+    func smartCollectionResults(for id: SmartCollectionID) async throws -> MLDerivedStageResults?
     func purge() async
     func shutdown() async
 }
@@ -214,6 +247,22 @@ public extension MLNativeSearchServing {
     func hasIndexedTextEntries() async -> Bool { false }
 
     func unavailableAssetUIDs() async -> Set<PhotoUID> { [] }
+
+    func smartCollections() async -> [SmartCollectionID] { [] }
+
+    func smartCollectionResults(for id: SmartCollectionID) async throws -> MLDerivedStageResults? {
+        throw MLDerivedPipelineStoreError.storageUnavailable
+    }
+}
+
+extension SmartCollectionID {
+    /// The stage whose stored result makes a photo part of the collection.
+    var stageID: MLStageID {
+        switch self {
+        case .pets: MLStageID(rawValue: "animal-recognition")
+        case .documents: MLStageID(rawValue: "document-page")
+        }
+    }
 }
 
 /// Core-owned native-analysis runtime shared by every Apple host. The adapter supplies one executor;
@@ -346,6 +395,15 @@ public actor MLNativeSearchRuntime: MLNativeSearchServing {
 
     public func unavailableAssetUIDs() throws -> Set<PhotoUID> {
         try store.unavailableAssetUIDs(for: configuration.executionKey)
+    }
+
+    public func smartCollections() -> [SmartCollectionID] { configuration.smartCollections }
+
+    public func smartCollectionResults(for id: SmartCollectionID) throws -> MLDerivedStageResults? {
+        guard let artifact = configuration.artifact(for: id) else {
+            throw MLDerivedPipelineStoreError.storageUnavailable
+        }
+        return try store.stageResults(for: artifact, accountIdentifier: configuration.executionKey.accountIdentifier)
     }
 
     public func purge() {
