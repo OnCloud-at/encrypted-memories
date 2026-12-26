@@ -233,7 +233,8 @@ final class FolderBackupCatalogTests: XCTestCase {
         try writeFiles(["a.jpg", "b.jpg", "z.jpg"])
         // The listing reads every resource value, so only the attribute read of b.jpg fails.
         let failedReads = ReadCounter()
-        let catalog = FolderBackupCatalog(folder: tempDir, includeHidden: false) { path in
+        let skipped = FolderBackupSkippedFiles()
+        let catalog = FolderBackupCatalog(folder: tempDir, includeHidden: false, skippedFiles: skipped) { path in
             guard (path as NSString).lastPathComponent == "b.jpg" else {
                 return try FileManager.default.attributesOfItem(atPath: path)
             }
@@ -244,6 +245,8 @@ final class FolderBackupCatalogTests: XCTestCase {
         let skippedPermission = PhotoDiagnostics.shared.counter("folderScan.unreadableEntrySkips.permissionDenied")
         let candidates = try await collect(catalog)
 
+        XCTAssertEqual(skipped.unreadableCount, 1)
+        XCTAssertEqual(skipped.count(replacing: 3), 3, "a partial scan keeps the previous complete count")
         XCTAssertEqual(failedReads.value, 1, "the skip must happen at the attribute read")
         XCTAssertEqual(
             candidates.map(\.originalFilename), ["a.jpg", "z.jpg"],

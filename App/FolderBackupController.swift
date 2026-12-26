@@ -49,7 +49,7 @@ final class FolderBackupController {
     private var isScanning = false
     /// A scan failure is not a queue item. Keep it as run-local state so a drained prefix cannot
     /// be presented as a complete backup, without polluting the durable queue with a fake row.
-    private var hasFolderEnumerationFailure = false
+    private(set) var incompleteFolders = Set<WatchedFolder.ID>()
     /// True when a pass must start once the running one ends, for example after a folder uses a new drive (#1643).
     private var passAfterThisOne = false
     /// The skipped-file count of the run that scans now, and the count of the last finished scan, which the status
@@ -152,7 +152,7 @@ final class FolderBackupController {
         let projected = skippedCount.applied(to: projection.status)
         // A folder that offers another drive or waits for another folder needs the person, also before a pass (#1643).
         status =
-            hasFolderEnumerationFailure || registry.needsAttention
+            !incompleteFolders.isEmpty || registry.needsAttention
             ? projected.afterFolderEnumerationFailure() : projected
     }
 
@@ -204,6 +204,7 @@ final class FolderBackupController {
 
     func removeFolder(_ id: WatchedFolder.ID) {
         registry.remove(id)
+        incompleteFolders.remove(id)
         persistFolders()
         refreshFolderAccess()
         reconcileQueueWithRegisteredFolders()
@@ -373,7 +374,7 @@ final class FolderBackupController {
         activeRunID = runID
         isSyncing = true
         isScanning = true
-        hasFolderEnumerationFailure = false
+        incompleteFolders.removeAll()
         lastMessage = nil
         let skippedFiles = FolderBackupSkippedFiles()
         scanSkippedFiles = skippedFiles
@@ -408,6 +409,7 @@ final class FolderBackupController {
                 guard let url = resolved, !stale, url.startAccessingSecurityScopedResource() else {
                     self?.applyResolution(.afterFailedAccess(resolvedPath: resolved?.path), to: folder.id)
                     self?.recordFolderEnumerationFailure(
+                        folder.id,
                         Self.localizedFolderError(
                             failureClass: .missing,
                             name: folder.shownPath
@@ -429,9 +431,10 @@ final class FolderBackupController {
                 guard scannable else {
                     if volume == nil {
                         self?.recordFolderEnumerationFailure(
+                            folder.id,
                             Self.localizedFolderError(failureClass: .missing, name: folder.shownPath))
                     } else {
-                        self?.markFolderNeedsAttention()
+                        self?.markFolderNeedsAttention(folder.id)
                     }
                     continue
                 }
@@ -441,13 +444,15 @@ final class FolderBackupController {
                 guard
                     self?.pendingAccess.scope.admitsScan(ofFolderAt: url.path, volumeAt: Self.volume(atPath:)) != false
                 else {
-                    self?.markFolderNeedsAttention()
+                    self?.markFolderNeedsAttention(folder.id)
                     continue
                 }
                 // A folder that resolves cleanly is readable again, before the pass claims its rows.
                 self?.applyResolution(.resolved(path: url.path, isStale: false), to: folder.id)
                 do {
+                    let before = skippedFiles.unreadableCount
                     _ = try await engine.scan(FolderBackupCatalog(folder: url, skippedFiles: skippedFiles))
+                    if skippedFiles.unreadableCount != before { self?.markFolderNeedsAttention(folder.id) }
                 } catch is CancellationError {
                     self?.finishScanPhase(stopped: true)
                     await self?.finishSync(runID: runID)
@@ -466,6 +471,7 @@ final class FolderBackupController {
                         return
                     }
                     self?.recordFolderEnumerationFailure(
+                        folder.id,
                         Self.localizedFolderError(
                             failureClass: .transient,
                             name: folder.shownPath
@@ -525,6 +531,7 @@ final class FolderBackupController {
         }
         let name = error.url.lastPathComponent.isEmpty ? folder.shownPath : error.url.lastPathComponent
         recordFolderEnumerationFailure(
+            folder.id,
             Self.localizedFolderError(failureClass: error.failureClass, name: name)
         )
     }
@@ -546,17 +553,17 @@ final class FolderBackupController {
         lastMessage = message
     }
 
-    private func recordFolderEnumerationFailure(_ message: String) {
-        markFolderNeedsAttention()
+    private func recordFolderEnumerationFailure(_ id: WatchedFolder.ID, _ message: String) {
+        markFolderNeedsAttention(id)
         reportSyncMessage(message)
     }
 
     /// A scan that skipped a folder: the backup needs attention and never reads as complete. The folder's row in
     /// Settings says why (#1643).
-    private func markFolderNeedsAttention() {
+    private func markFolderNeedsAttention(_ id: WatchedFolder.ID) {
         // A scan with a folder that it could not read keeps the skipped count of the last complete scan.
         scanSkippedFiles?.markIncomplete()
-        hasFolderEnumerationFailure = true
+        incompleteFolders.insert(id)
         status = status.afterFolderEnumerationFailure()
     }
 

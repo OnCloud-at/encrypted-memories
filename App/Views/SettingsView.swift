@@ -191,6 +191,11 @@ private struct BackupSettingsTab: View {
                                 .font(.system(size: 12))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
+                            if backup.incompleteFolders.contains(folder.id), folder.notice == nil {
+                                Text(L10n.string("backup.folder_incomplete"))
+                                    .font(.footnote)
+                                    .foregroundStyle(.orange)
+                            }
                             if let notice = folder.notice {
                                 Group {
                                     switch notice {
@@ -227,6 +232,12 @@ private struct BackupSettingsTab: View {
                 }
                 Button("settings.backup_add_folder") { beginFolderSelection() }
                     .disabled(backup.isSyncing)
+                if let message = backup.lastMessage {
+                    Text(message)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if !backup.folders.isEmpty {
                     Divider()
                     if !backup.isAvailable {
@@ -264,19 +275,7 @@ private struct BackupSettingsTab: View {
 
             BackupMobileDataSection(onChange: { photoBackup?.mobileDataSettingDidChange() })
 
-            // Show manual-upload status only while it is actionable or contains results.
-            if let uploadCoordinator {
-                let manualStatus = BackupStatus(manualUploadCheck: uploadCoordinator.preparationStatus)
-                if manualStatus.isActive || (manualStatus.totalConsidered ?? 0) > 0
-                    || manualStatus.needsAttentionCount > 0
-                {
-                    Section {
-                        BackupStatusSummaryRow(status: manualStatus)
-                    } header: {
-                        Text(L10n.string("settings.backup_uploads_section"))
-                    }
-                }
-            }
+            if let uploadCoordinator { ManualUploadSection(uploadCoordinator) }
         }
         .formStyle(.grouped)
         .sheet(isPresented: $showsExcludedPhotos) {
@@ -303,14 +302,18 @@ private struct BackupSettingsTab: View {
     @ViewBuilder
     private var folderSyncStatus: some View {
         let status = backup.status
+        let display = BackupStatusPresentation(status)
         HStack(alignment: .firstTextBaseline) {
             if status.phase == .waitingForWiFi {
                 Image(systemName: BackupStatus.waitingForWiFiSymbolName)
                     .foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(status.localizedTitle)
+                Text(status.phase == .waiting ? display.localizedHeadline : status.localizedTitle)
                     .font(.system(size: 12, weight: .medium))
+                if let reason = display.localizedWaitExplanation {
+                    Text(reason).font(.footnote).foregroundStyle(.secondary)
+                }
                 if let detail = status.localizedDetail {
                     Text(detail)
                         .font(.system(size: 11).monospacedDigit())
@@ -339,6 +342,9 @@ private struct BackupSettingsTab: View {
                     .truncationMode(.middle)
             }
         }
+        if let skipped = status.localizedSkippedUnsupportedFiles {
+            Text(skipped).font(.footnote).foregroundStyle(.secondary)
+        }
         if let total = status.totalConsidered, total > 0 {
             VStack(alignment: .leading, spacing: 3) {
                 // A finished backup shows one total: the files it left out never need the person (#1706).
@@ -351,9 +357,6 @@ private struct BackupSettingsTab: View {
                 if status.skippedRemoteDeletions > 0 {
                     Text("settings.backup_row_skipped_deleted \(status.skippedRemoteDeletions)")
                 }
-                if let skipped = status.localizedSkippedUnsupportedFiles {
-                    Text(skipped)
-                }
                 if status.waitingRetry > 0 {
                     Text("settings.backup_row_blocked \(status.waitingRetry)")
                 }
@@ -365,12 +368,6 @@ private struct BackupSettingsTab: View {
             }
             .font(.system(size: 11).monospacedDigit())
             .foregroundStyle(.secondary)
-        }
-        if let message = backup.lastMessage {
-            Text(message)
-                .font(.system(size: 11))
-                .foregroundStyle(.red)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -630,7 +627,7 @@ private struct PhotoLibraryBackupSection: View {
                             .contentTransition(.opacity)
                         subtitleSlot(display)
                         leftSlot(display)
-                        if let reason = display.localizedWaitingForWiFiDetail {
+                        if let reason = display.localizedWaitExplanation {
                             Text(reason)
                                 .font(.caption)
                                 .foregroundStyle(ProtonColor.textWeak)
@@ -913,13 +910,13 @@ private struct MacFailedBackupSheet: View {
                             if let controller, item.offersBackUpAgain {
                                 if item.offersKeepDeleted {
                                     Button(L10n.string("backup.keep_deleted")) {
-                                        pagedList.resolveDecision(item) { controller.keepDeleted(item) }
+                                        pagedList.resolveDecision(item) { _ in controller.keepDeleted(item) }
                                     }
                                     .buttonStyle(.borderless)
                                     .help(L10n.string("backup.keep_deleted"))
                                 }
                                 Button(L10n.string("backup.back_up_again")) {
-                                    pagedList.resolveDecision(item) { controller.backUpAgain(item) }
+                                    pagedList.resolveDecision(item) { _ in controller.backUpAgain(item) }
                                 }
                                 .buttonStyle(.borderless)
                                 .help(L10n.string("backup.back_up_again"))
@@ -934,11 +931,11 @@ private struct MacFailedBackupSheet: View {
                                 .help(L10n.string("contextmenu.restore"))
                                 .disabled(!albumSync.canRestorePhotos(albumID: albumID))
                                 .accessibilityIdentifier("albumsync.restore.\(item.id)")
-                            } else if let controller, item.isPermanent {
+                            } else if let controller, item.isDismissable {
                                 Button {
                                     pagedList.resolveDecision(item) {
                                         controller.dismissFailedItem(
-                                            item, revisions: pagedList.listedRevisions(of: item))
+                                            item, revisions: $0)
                                     }
                                 } label: {
                                     Image(systemName: "xmark.circle")
@@ -1252,67 +1249,6 @@ private struct AlbumPickerSheet: View {
                 if checked { draft.insert(id) } else { draft.remove(id) }
             }
         )
-    }
-}
-
-/// Compact status row over the shared Core `BackupStatus` model (used for the manual upload
-/// queue's pre-upload check). Idle is explanatory text only; a standalone "Ready" row is not
-/// useful for this section.
-private struct BackupStatusSummaryRow: View {
-    let status: BackupStatus
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if showsStatusHeader {
-                HStack(alignment: .firstTextBaseline) {
-                    Label {
-                        Text(status.localizedTitle)
-                    } icon: {
-                        Image(systemName: status.isActive ? "arrow.trianglehead.2.clockwise" : "checkmark.shield")
-                            .spinsWhileActive(status.isActive)
-                    }
-                    .font(.system(size: 12, weight: .medium))
-                    Spacer()
-                    if total > 0 {
-                        Text(L10n.string("counts.checked \(L10n.ofTotal(status.checked, of: total))"))
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            if let total = status.totalConsidered, total > 0 {
-                if let fraction = status.fractionCompleted {
-                    ActivityProgressBar(fraction: fraction, accessibilityLabel: status.localizedTitle)
-                } else {
-                    ProgressSpinner()
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    if status.alreadyBackedUp > 0 {
-                        Text(L10n.string("settings.upload_check_duplicates \(status.alreadyBackedUp)"))
-                    }
-                    if status.needsAttentionCount > 0 {
-                        Text(L10n.string("settings.upload_check_attention \(status.needsAttentionCount)"))
-                    }
-                }
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-            } else {
-                Text(L10n.string("settings.upload_check_idle_help"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private var total: Int {
-        status.totalConsidered ?? 0
-    }
-
-    private var showsStatusHeader: Bool {
-        status.isActive || total > 0 || status.needsAttentionCount > 0
     }
 }
 

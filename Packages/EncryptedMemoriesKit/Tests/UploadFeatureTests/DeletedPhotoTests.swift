@@ -858,7 +858,7 @@ final class DeletedPhotoTests: XCTestCase {
             let readable = try XCTUnwrap(session.rows.first { $0.item.revision == rows[1].revision }).item
 
             let fault = try SQLiteReadInterrupt(in: queue, matching: "SELECT original_filename, byte_count, state")
-            let refused = session.resolveDecision(unreadable) { controller.dismissFailedItem(unreadable) }
+            let refused = session.resolveDecision(unreadable) { _ in controller.dismissFailedItem(unreadable) }
             fault.stop()
             XCTAssertTrue(fault.fired)
             XCTAssertFalse(refused, "an unreadable row is not dismissed")
@@ -866,7 +866,7 @@ final class DeletedPhotoTests: XCTestCase {
             await session.waitUntilIdle()
             XCTAssertTrue(session.rows.contains { $0.item.id == unreadable.id })
 
-            XCTAssertTrue(session.resolveDecision(readable) { controller.dismissFailedItem(readable) })
+            XCTAssertTrue(session.resolveDecision(readable) { _ in controller.dismissFailedItem(readable) })
             XCTAssertFalse(session.rows.contains { $0.item.id == readable.id }, "a dismissed row leaves the list")
             await session.shutdown()
             await controller.shutdown()
@@ -898,18 +898,20 @@ final class DeletedPhotoTests: XCTestCase {
             XCTAssertEqual(session.rows.count, 1, "one row for the photo")
             let item = try XCTUnwrap(session.rows.first?.item)
             XCTAssertEqual(item.revision, rows[2].revision)
-            XCTAssertEqual(session.listedRevisions(of: item), Set(rows.map(\.revision)))
 
             XCTAssertTrue(
-                session.resolveDecision(item) {
-                    controller.dismissFailedItem(item, revisions: session.listedRevisions(of: item))
+                session.resolveDecision(item) { revisions in
+                    XCTAssertEqual(revisions, Set(rows.map(\.revision)))
+                    return controller.dismissFailedItem(item, revisions: revisions)
                 })
             for row in rows {
                 XCTAssertEqual(try queue.entry(for: row.source, revision: row.revision)?.state, .dismissedFailure)
             }
             session.requestRefresh()
             await session.waitUntilIdle()
-            XCTAssertTrue(session.rows.isEmpty, "no older revision takes the photo's place")
+            XCTAssertEqual(session.rows.map(\.item.id), [item.id])
+            XCTAssertEqual(session.counts[.hidden], 1)
+            XCTAssertFalse(session.rows[0].item.isDismissable)
             await session.shutdown()
             await controller.shutdown()
         }
@@ -1566,7 +1568,9 @@ final class DeletedPhotoTests: XCTestCase {
                         updatedAt: date))
                 if revision == older {
                     let items = try await photoBackupProblemItems(controller)
-                    captured = try XCTUnwrap(items.first { $0.revision == older })
+                    XCTAssertEqual(items.map(\.revision), [newer])
+                    // Preserve the controller check for a tap from an earlier display.
+                    captured = BackupFailedItem(entry: try XCTUnwrap(queue.entry(for: source, revision: older)))
                 }
             }
             return try XCTUnwrap(captured)

@@ -127,7 +127,7 @@ public enum UploadItemState: Sendable, Equatable {
         case .finalizing: return L10n.string("upload.state_finalizing")
         case .completed: return L10n.string("upload.state_completed")
         case .skipped(let reason): return reason.label
-        case .failed(let message): return L10n.string("upload.state_failed \(message)")
+        case .failed: return L10n.string("upload.file_upload_failed")
         case .cancelled: return L10n.string("upload.state_cancelled")
         case .paused: return L10n.string("upload.state_paused")
         }
@@ -158,6 +158,13 @@ public struct UploadItem: Identifiable, Sendable, Equatable {
         if case .failed = state, uploadedUID != nil { return partialSuccess }
         return isByteRetry && canRetryBytes && SupportedMedia.isSupported(fileURL)
     }
+    public var statusLabel: String {
+        guard case .failed = state else { return state.label }
+        if partialSuccess { return L10n.string("upload.album_update_failed_after_upload") }
+        if uploadedUID != nil { return L10n.string("upload.status_save_failed_after_upload") }
+        return state.label
+    }
+
     /// The uploaded photo's identifier once the library upload succeeds (set before album add).
     public var uploadedUID: PhotoUID?
     /// Set when the file uploaded to the library but a later step (album add / cover) failed - the

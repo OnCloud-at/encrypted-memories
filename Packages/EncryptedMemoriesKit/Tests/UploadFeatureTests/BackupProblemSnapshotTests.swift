@@ -83,6 +83,40 @@ final class BackupProblemSnapshotTests: XCTestCase {
                 var page = try XCTUnwrap(snapshot.page())
                 while let cursor = page.next { page = try XCTUnwrap(snapshot.page(after: cursor)) }
                 XCTAssertEqual([statements, steps, rows, healthProbes], observed)
+
+                let listed = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue))
+                XCTAssertEqual(listed.rows.count, 200)
+                XCTAssertEqual(listed.counts, [.deletedInProton: 1_000])
+                let first = try XCTUnwrap(listed.page())
+                let second = try XCTUnwrap(listed.page(after: XCTUnwrap(first.next)))
+                XCTAssertEqual(listed.page(size: Int.max)?.rows.count, 200)
+                XCTAssertEqual(listed.page(for: .deletedInProton, number: 1, size: 200), second.rows)
+                XCTAssertNil(listed.page(for: .deletedInProton, number: Int.max, size: 200))
+                let decision = first.rows[0].item
+                XCTAssertEqual(try listed.currentRevisions(of: decision), [try XCTUnwrap(decision.revision)])
+                XCTAssertTrue(
+                    queue.updateState(
+                        source: try XCTUnwrap(decision.source), revision: try XCTUnwrap(decision.revision),
+                        state: .dismissedFailure, attempts: nil, lastError: nil, updatedAt: Date()))
+                XCTAssertNil(try listed.currentRevisions(of: decision))
+                XCTAssertEqual(listed.page()?.rows.map(\.id), first.rows.dropFirst().map(\.id))
+                XCTAssertEqual(listed.page(for: .deletedInProton, number: 1, size: 200), second.rows)
+                let changed = try XCTUnwrap(second.rows[0].item.source)
+                XCTAssertTrue(
+                    queue.updateState(
+                        source: changed, revision: try XCTUnwrap(second.rows[0].item.revision),
+                        state: .completed, attempts: nil, lastError: nil, updatedAt: Date()))
+                XCTAssertNil(try listed.currentRevisions(of: second.rows[0].item))
+                let again = try XCTUnwrap(listed.page(after: first.next))
+                XCTAssertEqual(again.rows.map(\.id), second.rows.dropFirst().map(\.id))
+                let superseded = second.rows[1].item
+                XCTAssertTrue(
+                    queue.upsert(
+                        .init(
+                            source: try XCTUnwrap(superseded.source), revision: .init(rawValue: 2_000),
+                            originalFilename: superseded.filename, state: .completed, updatedAt: Date())))
+                XCTAssertNil(try listed.currentRevisions(of: superseded))
+                XCTAssertEqual(listed.page(after: first.next)?.rows.map(\.id), second.rows.dropFirst(2).map(\.id))
             }
         }
     #endif
@@ -124,6 +158,7 @@ final class BackupProblemSnapshotTests: XCTestCase {
                 sqlite3_exec(
                     db, "UPDATE backup_sync_queue SET source_kind='invalid' WHERE source_id='photo-1';", nil, nil, nil),
                 SQLITE_OK)
+            XCTAssertNil(BackupProblemSnapshot.listed(in: queue))
             XCTAssertNil(BackupProblemSnapshot.backup(in: queue))
         }
     }

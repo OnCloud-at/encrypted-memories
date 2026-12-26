@@ -56,7 +56,7 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         XCTAssertEqual(session.rows.count, 200, "Preparing consent must not replace the visible list")
         fixture.controller.bulkPhotoActions.dismissConfirmation()
         let item = try XCTUnwrap(session.rows.first { $0.item.issue == .deletedElsewhere }?.item)
-        XCTAssertTrue(session.resolveDecision(item) { fixture.controller.keepDeleted(item) })
+        XCTAssertTrue(session.resolveDecision(item) { _ in fixture.controller.keepDeleted(item) })
         XCTAssertEqual(session.decisionCount, 1_000, "A committed per-photo choice updates the footer immediately")
         await session.shutdown()
         await fixture.controller.shutdown()

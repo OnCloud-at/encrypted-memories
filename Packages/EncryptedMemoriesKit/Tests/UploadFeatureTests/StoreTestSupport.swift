@@ -12,7 +12,14 @@ func photoBackupProblemItems(
     _ controller: PhotoLibraryBackupController, file: StaticString = #filePath, line: UInt = #line
 ) async throws -> [BackupFailedItem] {
     let snapshot = await controller.problemSnapshot()
-    return try XCTUnwrap(snapshot, file: file, line: line).rows.map(\.item)
+    let list = try XCTUnwrap(snapshot, file: file, line: line)
+    var page = try XCTUnwrap(list.page())
+    var items = page.rows.map(\.item)
+    while let next = page.next {
+        page = try XCTUnwrap(list.page(after: next))
+        items += page.rows.map(\.item)
+    }
+    return items
 }
 
 /// The SQLite connection of a store, read through reflection, so a fixture can act on the store's own connection.

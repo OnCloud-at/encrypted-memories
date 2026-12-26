@@ -208,7 +208,7 @@ final class QueueDecisionReadTests: XCTestCase {
                 identityResolver: nil, uploader: MockUploader())
             let queue = try XCTUnwrap(controller.queueStoreForTesting)
             XCTAssertTrue(queue.upsert(row("failed", state: .failed)))
-            let faults = try SQLiteStatementFaults(in: queue) { $0.contains(Self.problemSQL) }
+            let faults = try SQLiteStatementFaults(in: queue) { $0.contains("WHERE rowid IN (") }
             defer { faults.stop() }
             controller.problemListExpectationForTesting = { true }
             let clock = BackupTestClock()

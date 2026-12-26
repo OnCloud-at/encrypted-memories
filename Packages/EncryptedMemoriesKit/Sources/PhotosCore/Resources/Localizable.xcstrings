@@ -542,7 +542,6 @@
       }
     },
     "upload.file_upload_failed": {
-      "comment": "Reserved for the corresponding error presentation; not used until its behavior is released.",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -558,8 +557,14 @@
         }
       }
     },
+    "upload.status_save_failed_after_upload": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The file was uploaded, but its status could not be saved." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die Datei wurde hochgeladen, aber ihr Status konnte nicht gespeichert werden." } }
+      }
+    },
     "upload.album_update_failed_after_upload": {
-      "comment": "Reserved for the corresponding error presentation; not used until its behavior is released.",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -607,6 +612,13 @@
             "value": "Das Album konnte nicht synchronisiert werden."
           }
         }
+      }
+    },
+    "backup.folder_incomplete": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This folder could not be checked completely." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Dieser Ordner konnte nicht vollständig geprüft werden." } }
       }
     },
     "backup.folder_open_failed": {
@@ -1613,14 +1625,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Das Hintergrund-Backup konnte nicht starten; starte die App neu oder lasse sie geöffnet." } }
       }
     },
-    "settings.backup_uploads_section": {
-      "extractionState": "manual",
-      "comment": "Backup section for the manual upload queue's pre-upload check.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Uploads" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Uploads" } }
-      }
-    },
     "labs.title": {
       "extractionState": "manual",
       "comment": "Settings entry and title for features that people can try before release.",
@@ -2151,28 +2155,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Übersprungen: in Proton Drive gelöscht"
-          }
-        }
-      }
-    },
-    "backup.progress_waiting %lld": {
-      "extractionState": "manual",
-      "comment": "Backup status detail for retryable items waiting on Proton; never presented as a failure.",
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld waiting for Proton" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld waiting for Proton" } }
-            }
-          }
-        },
-        "de": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld wartet auf Proton" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld warten auf Proton" } }
-            }
           }
         }
       }
@@ -4661,24 +4643,6 @@
         }
       }
     },
-    "upload.state_failed %@": {
-      "extractionState": "manual",
-      "comment": "Upload failed. %@ is the failure reason.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Failed: %@"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fehlgeschlagen: %@"
-          }
-        }
-      }
-    },
     "upload.state_cancelled": {
       "extractionState": "manual",
       "comment": "Upload queue item state.",
@@ -6236,24 +6200,6 @@
                 }
               }
             }
-          }
-        }
-      }
-    },
-    "settings.upload_check_idle_help": {
-      "extractionState": "manual",
-      "comment": "Explains that files are checked before upload and duplicates are skipped.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Before uploading, the app checks whether a photo is already backed up. If it is, it’s skipped."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Vor dem Hochladen prüft die App, ob ein Foto schon gesichert ist. Falls ja, wird es übersprungen."
           }
         }
       }

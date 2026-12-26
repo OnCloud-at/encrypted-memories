@@ -213,7 +213,7 @@ final class BackupProblemListSessionTests: XCTestCase {
         session.requestRefresh()
         await session.waitUntilIdle()
         let before = session.rows
-        XCTAssertFalse(session.resolveDecision(try XCTUnwrap(before.first).item, using: { false }))
+        XCTAssertFalse(session.resolveDecision(try XCTUnwrap(before.first).item, using: { _ in false }))
         XCTAssertEqual(session.rows, before)
         XCTAssertEqual(session.total, 1_000)
         await session.waitUntilIdle()
@@ -228,7 +228,7 @@ final class BackupProblemListSessionTests: XCTestCase {
         await session.shutdown()
         var calls = 0
         XCTAssertFalse(
-            session.resolveDecision(item) {
+            session.resolveDecision(item) { _ in
                 calls += 1
                 return true
             })

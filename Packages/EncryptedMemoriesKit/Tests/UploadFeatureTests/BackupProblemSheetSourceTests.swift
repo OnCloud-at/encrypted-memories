@@ -200,7 +200,7 @@ final class BackupProblemSheetSourceTests: XCTestCase {
             try await pollUntilOrFail { controller.status.phase == .waiting }
             let display = BackupStatusPresentation(controller.status)
             XCTAssertFalse(display.asksForPhotoAccess)
-            XCTAssertEqual(display.headlineKey, "backup.phase_waiting_network")
+            XCTAssertEqual(display.headlineKey, "backup.summary_waiting")
             XCTAssertNotNil(display.localizedWaitingDetail, "the waiting line opens the list")
         }
 
@@ -213,7 +213,6 @@ final class BackupProblemSheetSourceTests: XCTestCase {
             try await pollUntilOrFail { controller.status.photoGroups?.deletedInProton == 1 }
             let display = BackupStatusPresentation(controller.status)
             XCTAssertEqual(display.infoLines.map(\.group), [.deletedInProton])
-            XCTAssertEqual(display.infoLines.map(\.opensList), [true], "the deleted line opens the problem list")
         }
 
         func testTheBackupSourceFollowsItsListAndItsKeyChangesWithTheBackupStatus() async throws {

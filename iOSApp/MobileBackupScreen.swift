@@ -21,11 +21,7 @@ struct MobileBackupScreen: View {
         let excludedCount = libraryModel.excludedPendingTiles.count
         List {
             MobilePhotoBackupSections(controller: controller, excludedCount: excludedCount)
-            if let uploadCoordinator {
-                MobileManualUploadCheckSection(
-                    status: BackupStatus(manualUploadCheck: uploadCoordinator.preparationStatus)
-                )
-            }
+            if let uploadCoordinator { ManualUploadSection(uploadCoordinator) }
         }
         .mobileNavigationTitle(String(localized: "settings.section_backup"))
         // The backup screen is shown in a sheet that covers the root; it asks itself while nothing covers it (#1108).
@@ -103,67 +99,6 @@ struct MobileBackupSettingsLabel: View {
         .onAppear { rowModel.ingest(controller.status) }
         .onChange(of: controller.status) { _, status in rowModel.ingest(status) }
         .onDisappear { rowModel.cancel() }
-    }
-}
-
-/// Status of the duplicate check that runs before manual uploads. The section appears only while the
-/// check runs or has results.
-private struct MobileManualUploadCheckSection: View {
-    let status: BackupStatus
-
-    var body: some View {
-        let total = status.totalConsidered ?? 0
-        if status.isActive || total > 0 || status.needsAttentionCount > 0 {
-            Section {
-                HStack(spacing: 10) {
-                    Image(systemName: status.isActive ? "arrow.trianglehead.2.clockwise" : "checkmark.shield")
-                        .foregroundStyle(status.isActive ? ProtonColor.primary : ProtonColor.textWeak)
-                        .frame(width: 18)
-                        .spinsWhileActive(status.isActive)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(status.localizedTitle)
-                                .foregroundStyle(ProtonColor.textNorm)
-                            Spacer()
-                            if total > 0 {
-                                Text(L10n.string("counts.checked \(L10n.ofTotal(status.checked, of: total))"))
-                                    .font(.footnote)
-                                    .foregroundStyle(ProtonColor.textWeak)
-                                    .monospacedDigit()
-                            }
-                        }
-                        if total > 0 {
-                            if let fraction = status.fractionCompleted {
-                                ActivityProgressBar(fraction: fraction, accessibilityLabel: status.localizedTitle)
-                            } else {
-                                ProgressSpinner()
-                            }
-                            details
-                        } else if status.needsAttentionCount > 0 {
-                            details
-                        }
-                    }
-                }
-            } header: {
-                Text(L10n.string("settings.backup_uploads_section"))
-            } footer: {
-                Text(L10n.string("settings.upload_check_idle_help"))
-            }
-        }
-    }
-
-    private var details: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if status.alreadyBackedUp > 0 {
-                Text(L10n.string("settings.upload_check_duplicates \(status.alreadyBackedUp)"))
-            }
-            if status.needsAttentionCount > 0 {
-                Text(L10n.string("settings.upload_check_attention \(status.needsAttentionCount)"))
-            }
-        }
-        .font(.footnote)
-        .foregroundStyle(ProtonColor.textWeak)
-        .monospacedDigit()
     }
 }
 
@@ -319,7 +254,7 @@ private struct MobilePhotoBackupSections: View {
 
                 statusDetails(display)
 
-                if let reason = display.localizedWaitingForWiFiDetail {
+                if let reason = display.localizedWaitExplanation {
                     Text(reason)
                         .font(.caption)
                         .foregroundStyle(ProtonColor.textWeak)
@@ -584,11 +519,11 @@ struct MobileFailedBackupSheet: View {
                                 .swipeActions(edge: .trailing, allowsFullSwipe: fullSwipeIsSafe(item)) {
                                     if offersDecision(item) {
                                         deletionActions(for: item, place: "swipe")
-                                    } else if item.isPermanent, let controller {
+                                    } else if item.isDismissable, let controller {
                                         Button(L10n.string("backup.failed_item_dismiss")) {
                                             pagedList.resolveDecision(item) {
                                                 controller.dismissFailedItem(
-                                                    item, revisions: pagedList.listedRevisions(of: item))
+                                                    item, revisions: $0)
                                             }
                                         }
                                         .tint(ProtonColor.textWeak)
@@ -748,14 +683,14 @@ struct MobileFailedBackupSheet: View {
         if let controller {
             if item.offersKeepDeleted {
                 Button(L10n.string("backup.keep_deleted")) {
-                    pagedList.resolveDecision(item) { controller.keepDeleted(item) }
+                    pagedList.resolveDecision(item) { _ in controller.keepDeleted(item) }
                     refreshAfterDecision()
                 }
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("backup.keepDeleted.\(place)")
             }
             Button(L10n.string("backup.back_up_again")) {
-                pagedList.resolveDecision(item) { controller.backUpAgain(item) }
+                pagedList.resolveDecision(item) { _ in controller.backUpAgain(item) }
                 refreshAfterDecision()
             }
             .accessibilityIdentifier("backup.backUpAgain.\(place)")

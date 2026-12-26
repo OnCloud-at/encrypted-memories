@@ -712,7 +712,7 @@ final class BackupStatusProjectorTests: XCTestCase {
     func testOnlyATemporaryProtonFailureWaitsForProton() async throws {
         let now = Date(timeIntervalSince1970: 1_000)
         let due = now.addingTimeInterval(600)
-        for (attempt, headline) in [(0, "backup.phase_waiting"), (1, "backup.phase_waiting_proton")] {
+        for attempt in [0, 1] {
             var row = entry(id: "service-\(attempt)", state: .discovered)
             row.updatedAt = due
             row.lastError =
@@ -725,7 +725,10 @@ final class BackupStatusProjectorTests: XCTestCase {
             await projector.start(generation: UUID(), context: .init()) { recorder.append($0) }
             let projection = try XCTUnwrap(recorder.values.last)
             XCTAssertEqual(projection.status.outstandingIssue, attempt == 0 ? .unknown : .remoteService)
-            XCTAssertEqual(BackupStatusPresentation(projection.status).headlineKey, headline)
+            let display = BackupStatusPresentation(projection.status)
+            XCTAssertEqual(display.headlineKey, "backup.summary_waiting")
+            XCTAssertEqual(
+                display.localizedWaitExplanation?.contains(L10n.string("backup.phase_waiting_proton")), attempt == 1)
             await projector.stop()
             XCTAssertTrue(queue.removeMissingSource(source: row.source, revision: row.revision))
         }
@@ -771,8 +774,8 @@ final class BackupStatusProjectorTests: XCTestCase {
         XCTAssertEqual(status.localizedDetail, L10n.string("backup.detail_waiting \(3)"), "macOS folder row")
         XCTAssertEqual(display.waitingCount, 3)
         XCTAssertEqual(display.localizedWaitingDetail, L10n.string("backup.detail_waiting \(3)"))
-        XCTAssertEqual(status.titleKey, "backup.phase_waiting", "the headline is unchanged")
-        XCTAssertEqual(display.headlineKey, "backup.phase_waiting", "the headline is unchanged")
+        XCTAssertEqual(status.titleKey, "backup.summary_waiting", "the headline is unchanged")
+        XCTAssertEqual(display.headlineKey, "backup.summary_waiting", "the headline is unchanged")
     }
 
     /// One plain waiting row next to long waits keeps the line, with the singular count.
@@ -810,11 +813,11 @@ final class BackupStatusProjectorTests: XCTestCase {
         XCTAssertEqual(status.phase, .waiting)
         XCTAssertEqual(status.outstandingIssue, .remoteService)
         XCTAssertNotNil(status.nextAttemptAt, "the retries continue")
-        XCTAssertEqual(display.headlineKey, "backup.phase_waiting")
+        XCTAssertEqual(display.headlineKey, "backup.summary_waiting")
         XCTAssertNil(display.nextAttemptAt)
         XCTAssertNil(display.nextAttemptAt)
         XCTAssertEqual(display.localizedWaitingDetail, L10n.string("backup.detail_waiting \(3)"))
-        XCTAssertEqual(status.titleKey, "backup.phase_waiting", "the macOS folder headline is the same")
+        XCTAssertEqual(status.titleKey, "backup.summary_waiting", "the macOS folder headline is the same")
         XCTAssertEqual(status.localizedDetail, L10n.string("backup.detail_waiting \(3)"))
     }
 
@@ -822,20 +825,20 @@ final class BackupStatusProjectorTests: XCTestCase {
     func testAMixOfLongAndPlainProtonWaitsKeepsTheProtonHeadline() async throws {
         let status = try await protonWaitStatus(longWaits: 3, plainWaits: 2)
         let display = BackupStatusPresentation(status)
-        XCTAssertEqual(display.headlineKey, "backup.phase_waiting_proton")
+        XCTAssertEqual(display.headlineKey, "backup.summary_waiting")
         XCTAssertEqual(display.nextAttemptAt, status.nextAttemptAt)
         XCTAssertNotNil(display.nextAttemptAt)
-        XCTAssertEqual(display.localizedWaitingDetail, L10n.string("backup.progress_waiting \(5)"))
+        XCTAssertEqual(display.localizedWaitingDetail, L10n.string("backup.detail_waiting \(5)"))
     }
 
     /// One plain Proton wait next to long waits keeps the Proton headline and counts one file.
     func testOnePlainProtonWaitBesideLongWaitsKeepsTheProtonHeadline() async throws {
         let status = try await protonWaitStatus(longWaits: 3, plainWaits: 1)
         let display = BackupStatusPresentation(status)
-        XCTAssertEqual(display.headlineKey, "backup.phase_waiting_proton")
+        XCTAssertEqual(display.headlineKey, "backup.summary_waiting")
         XCTAssertNotNil(display.nextAttemptAt)
         XCTAssertEqual(display.waitingCount, 4)
-        XCTAssertEqual(display.localizedWaitingDetail, L10n.string("backup.progress_waiting \(4)"))
+        XCTAssertEqual(display.localizedWaitingDetail, L10n.string("backup.detail_waiting \(4)"))
     }
 
     /// A stored index preparation problem keeps its own headline, retry time and accessory beside week-long waits.
@@ -843,9 +846,9 @@ final class BackupStatusProjectorTests: XCTestCase {
         let progress = try await protonWaitProjection(longWaits: 3, plainWaits: 0).progress
         let retryAt = Date().addingTimeInterval(1_800)
         let cases: [(BackupIssueKind, String, BackupStatusPresentation.Accessory)] = [
-            (.network, "backup.phase_waiting_network", .waiting),
+            (.network, "backup.summary_waiting", .waiting),
             (.accountStorage, "backup.phase_waiting_account_storage", .attention),
-            (.remoteService, "backup.phase_waiting_proton", .waiting),
+            (.remoteService, "backup.summary_waiting", .waiting),
         ]
         for (kind, headline, accessory) in cases {
             var raw = progress
@@ -975,11 +978,11 @@ final class BackupStatusProjectorTests: XCTestCase {
         XCTAssertEqual(projection.status.outstandingCount, 2)
         XCTAssertEqual(projection.status.nextAttemptAt, due)
         XCTAssertEqual(projection.status.phase, .waiting)
-        XCTAssertEqual(projection.status.titleKey, "backup.phase_waiting_photos")
+        XCTAssertEqual(projection.status.titleKey, "backup.summary_waiting")
         XCTAssertNil(projection.status.localizedDetail)
-        XCTAssertEqual(display.headlineKey, "backup.phase_waiting_photos")
-        XCTAssertEqual(projection.status.localizedTitle, L10n.string("backup.phase_waiting_photos"))
-        XCTAssertEqual(display.localizedHeadline, L10n.string("backup.phase_waiting_photos"))
+        XCTAssertEqual(display.headlineKey, "backup.summary_waiting")
+        XCTAssertEqual(projection.status.localizedTitle, L10n.string("backup.summary_waiting"))
+        XCTAssertEqual(display.localizedHeadline, L10n.string("backup.summary_waiting"))
         XCTAssertFalse(display.isActive)
         XCTAssertEqual(display.waitingCount, 0)
         XCTAssertNil(display.localizedWaitingDetail, "Both native hosts open the list only when this exists")
@@ -989,7 +992,8 @@ final class BackupStatusProjectorTests: XCTestCase {
         XCTAssertEqual(display.total, 0, "photos that only wait for their Photos check are no work to count")
         XCTAssertEqual(display.nextAttemptAt, due)
         XCTAssertNotNil(display.nextAttemptAt)
-        try assertPhotosWording(display, english: "Waiting to check Photos", german: "Warten auf Prüfung in Fotos")
+        try assertPhotosWording(display, english: "Waiting", german: "Wartet")
+        XCTAssertTrue(display.localizedWaitExplanation?.contains(L10n.string("backup.phase_waiting_photos")) == true)
         XCTAssertEqual(
             BackupAutomaticRetryPlanner.nextAttempt(
                 outstandingCount: projection.status.outstandingCount, queueDate: projection.status.nextAttemptAt,
@@ -1053,7 +1057,7 @@ final class BackupStatusProjectorTests: XCTestCase {
         let display = BackupStatusPresentation(projection.status)
         XCTAssertEqual(projection.progress.pendingSourceRechecks, 1)
         XCTAssertEqual(projection.status.outstandingCount, 2)
-        XCTAssertEqual(display.headlineKey, "backup.phase_waiting_draft")
+        XCTAssertEqual(display.headlineKey, "backup.summary_waiting")
         XCTAssertEqual(display.waitingCount, 1)
         XCTAssertNotNil(display.localizedWaitingDetail)
         XCTAssertEqual(display.nextAttemptAt, draft.updatedAt)
@@ -1082,7 +1086,7 @@ final class BackupStatusProjectorTests: XCTestCase {
         let projection = try XCTUnwrap(recorder.values.last)
         let display = BackupStatusPresentation(projection.status)
         XCTAssertEqual(projection.status.outstandingCount, 1)
-        XCTAssertEqual(display.headlineKey, "backup.phase_waiting_proton")
+        XCTAssertEqual(display.headlineKey, "backup.summary_waiting")
         XCTAssertNil(display.localizedSystemIssue)
         XCTAssertNil(display.localizedWaitingDetail)
         XCTAssertNil(display.localizedReviewAction)
@@ -1115,12 +1119,12 @@ final class BackupStatusProjectorTests: XCTestCase {
         progress.isRunning = false
         progress.remoteIndexPreparationFailed = true
         let failed = BackupStatusPresentation(BackupStatus(progress: progress, isScanning: false))
-        XCTAssertEqual(failed.headlineKey, "backup.phase_waiting")
+        XCTAssertEqual(failed.headlineKey, "backup.summary_waiting")
         XCTAssertNil(failed.localizedSystemIssue)
         progress.remoteIndexPreparationFailed = false
         progress.remoteIndexPreparationIssue = .init(kind: .remoteService, detail: "service unavailable")
         let issue = BackupStatusPresentation(BackupStatus(progress: progress, isScanning: false))
-        XCTAssertEqual(issue.headlineKey, "backup.phase_waiting_proton")
+        XCTAssertEqual(issue.headlineKey, "backup.summary_waiting")
     }
 
     func testOrdinaryCheckingKeepsItsWordingBesideADismissedRecheck() {

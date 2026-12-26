@@ -804,6 +804,100 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         }
     }
 
+    private static let latestProblem = """
+        state NOT IN ('completed','alreadyBackedUp') AND NOT EXISTS (
+          SELECT 1 FROM backup_sync_queue AS newer
+          WHERE newer.source_kind = backup_sync_queue.source_kind AND newer.source_id = backup_sync_queue.source_id
+            AND newer.revision_us > backup_sync_queue.revision_us)
+        """
+
+    /// Decode on a short-lived reader. Neither the queue writer nor a main-thread health check waits for the scan.
+    func problemIndex() -> BackupProblemSnapshot.Index? {
+        #if DEBUG || ENCRYPTED_MEMORIES_PROBLEM_LIST_BENCHMARK
+            defer { onProblemReadEvent?(.didUnlock) }
+        #endif
+        guard isOperational(),
+            let path = connection.withLock({ db.flatMap { sqlite3_db_filename($0, "main").map(String.init(cString:)) } }
+            )
+        else { return nil }
+        var reader: OpaquePointer?
+        defer { sqlite3_close(reader) }
+        guard sqlite3_open_v2(path, &reader, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return nil }
+        let sql = """
+            SELECT rowid, source_kind, source_id, state, last_error FROM backup_sync_queue
+            WHERE \(Self.latestProblem) ORDER BY source_kind, source_id, resource, revision_us
+            """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(reader, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        var result = BackupProblemSnapshot.Index()
+        var last:
+            (
+                kind: UploadSourceIdentity.Kind, id: String, key: Int64, group: BackupPhotoGroup,
+                state: UploadBackupSyncQueueState, decision: Bool
+            )?
+        func append() {
+            guard let last else { return }
+            result.keys[.init(last.group, state: last.state), default: []].append(last.key)
+            if last.decision { result.decisions += 1 }
+        }
+        var step = sqlite3_step(stmt)
+        while step == SQLITE_ROW {
+            guard !Task.isCancelled,
+                let kind = columnText(stmt, 1).flatMap(UploadSourceIdentity.Kind.init(rawValue:)),
+                let id = columnText(stmt, 2),
+                let state = columnText(stmt, 3).flatMap(UploadBackupSyncQueueState.init(rawValue:))
+            else { return nil }
+            let record = BackupIssueRecord.decode(columnText(stmt, 4))
+            let group = BackupPhotoGroup.of(state: state, record: record, sourceKind: kind)
+            let decision = state == .failedPermanent && record?.kind == .deletedElsewhere
+            if let prior = last, prior.kind == kind, prior.id == id {
+                if BackupPhotoGroup.merged(prior.group, group) != group || (prior.group == group && !decision) {
+                    step = sqlite3_step(stmt)
+                    continue
+                }
+            } else {
+                append()
+            }
+            last = (kind, id, sqlite3_column_int64(stmt, 0), group, state, decision)
+            step = sqlite3_step(stmt)
+        }
+        guard step == SQLITE_DONE, isOperational() else { return nil }
+        append()
+        return result
+    }
+
+    /// The order comes from the keys at open. Only the displayed page ever owns names or error records.
+    func problemRows(_ keys: [(Int64, BackupProblemSnapshot.Reason)]) -> [BackupProblemSnapshot.Row]? {
+        if keys.isEmpty { return [] }
+        let reasons = Dictionary(uniqueKeysWithValues: keys)
+        return connection.withLock {
+            let sql = """
+                SELECT \(Self.entryColumns), rowid FROM backup_sync_queue
+                WHERE rowid IN (\(keys.map { String($0.0) }.joined(separator: ","))) AND \(Self.latestProblem)
+                """
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            guard readerMayProceedLocked(), sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+            var rows: [Int64: BackupProblemSnapshot.Row] = [:]
+            var step = sqlite3_step(stmt)
+            while step == SQLITE_ROW {
+                let revision = UploadBackupRevision(rawValue: sqlite3_column_int64(stmt, 3))
+                guard let source = sourceFromColumns(stmt, kindColumn: 0, idColumn: 1, resourceColumn: 2),
+                    let entry = row(stmt, source: source, revision: revision, offset: 4)
+                else { return nil }
+                let key = sqlite3_column_int64(stmt, 11)
+                let item = BackupFailedItem(entry: entry, forList: true)
+                if reasons[key] == item.listReason {
+                    rows[key] = .init(id: item.offersKeepDeleted ? .decision(source) : .item(item.id), item: item)
+                }
+                step = sqlite3_step(stmt)
+            }
+            guard step == SQLITE_DONE else { return nil }
+            return keys.compactMap { rows[$0.0] }
+        }
+    }
+
     public func updateDismissedSourceRecheck(
         _ entry: UploadBackupSyncQueueEntry, matchingState: UploadBackupSyncQueueState, matchingLastError: String?
     ) -> Bool? {
@@ -1777,22 +1871,31 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         }
         guard let rows else { return nil }
         var counts = BackupPhotoGroupCounts()
-        var photo: (kind: UploadSourceIdentity.Kind, id: String, revision: Int64, group: BackupPhotoGroup)?
+        var photo: (kind: UploadSourceIdentity.Kind, id: String, revision: Int64, group: BackupPhotoGroup, kept: Bool)?
+        func countPhoto() {
+            guard let photo else { return }
+            counts[photo.group] += 1
+            if photo.group == .deletedInProton && photo.kept { counts.keptDeleted += 1 }
+        }
         for row in rows {
             let group = BackupPhotoGroup.of(
                 state: row.state, record: BackupIssueRecord.decode(row.error), sourceKind: row.kind)
+            let kept = group == .backedUp || row.state == .skippedRemoteDeletion
             if let current = photo, current.kind == row.kind, current.id == row.id {
                 if row.revision > current.revision {
-                    photo = (row.kind, row.id, row.revision, group)
+                    photo = (row.kind, row.id, row.revision, group, kept)
                 } else if row.revision == current.revision {
-                    photo = (row.kind, row.id, row.revision, BackupPhotoGroup.merged(current.group, group))
+                    photo = (
+                        row.kind, row.id, row.revision, BackupPhotoGroup.merged(current.group, group),
+                        current.kept && kept
+                    )
                 }
             } else {
-                if let current = photo { counts[current.group] += 1 }
-                photo = (row.kind, row.id, row.revision, group)
+                countPhoto()
+                photo = (row.kind, row.id, row.revision, group, kept)
             }
         }
-        if let current = photo { counts[current.group] += 1 }
+        countPhoto()
         return counts
     }
 

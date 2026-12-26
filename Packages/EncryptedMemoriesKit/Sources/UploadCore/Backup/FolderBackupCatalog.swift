@@ -7,6 +7,15 @@ public final class FolderBackupSkippedFiles: @unchecked Sendable {
     private let lock = NSLock()
     private var paths: Set<String> = []
     private var isComplete = true
+    private var unreadable = 0
+    public var unreadableCount: Int { lock.withLock { unreadable } }
+
+    func markUnreadable() {
+        lock.withLock {
+            isComplete = false
+            unreadable += 1
+        }
+    }
 
     public init() {}
 
@@ -81,7 +90,7 @@ public struct FolderBackupCatalog: UploadBackupAssetCatalog {
         let incompleteScan = self.skippedFiles
         let iterator = FolderEnumerator.stream(
             folder,
-            includeHidden: includeHidden
+            includeHidden: includeHidden, skippedFiles: incompleteScan
         ).makeAsyncIterator()
         return AsyncThrowingStream(unfolding: {
             do {
@@ -94,7 +103,10 @@ public struct FolderBackupCatalog: UploadBackupAssetCatalog {
                     do {
                         return try Self.candidate(for: entry.url, readAttributes: readAttributes)
                     } catch {
-                        if try FolderEnumerator.skipUnreadableEntry(error, in: entry.parent) { continue }
+                        if try FolderEnumerator.skipUnreadableEntry(error, in: entry.parent) {
+                            incompleteScan?.markUnreadable()
+                            continue
+                        }
                         throw error
                     }
                 }

@@ -966,7 +966,7 @@ public final class PhotoLibraryBackupController {
         await readProblemList(
             using: {
                 latest = await Task.detached(priority: .utility) {
-                    BackupProblemSnapshot.backup(in: queueStore)
+                    BackupProblemSnapshot.listed(in: queueStore)
                 }.value
                 return latest?.rows.map(\.item) ?? []
             }, expectingItems: { summaryCountsProblemItems }, clock: clock,

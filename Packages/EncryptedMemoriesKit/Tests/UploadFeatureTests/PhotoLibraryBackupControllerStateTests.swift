@@ -75,16 +75,13 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertEqual(item.isPermanent, category == .permanent || state == .failedPermanent)
         }
         let refreshedItems1 = try await photoBackupProblemItems(fixture.controller)
-        // A final row is hidden from the list; an unsupported file is no problem row at all (#1706).
-        XCTAssertFalse(refreshedItems1.contains { $0.issue == .unsupported })
-        let unsupported = try XCTUnwrap(refreshedItems1.first { $0.issue == .remoteDraftStale })
-        fixture.controller.dismissFailedItem(unsupported)
+        let final = try XCTUnwrap(refreshedItems1.first { $0.issue == .remoteDraftStale })
+        fixture.controller.dismissFailedItem(final)
         XCTAssertEqual(
-            try queue.entry(for: try XCTUnwrap(unsupported.source), revision: try XCTUnwrap(unsupported.revision))?
-                .state,
+            try queue.entry(for: try XCTUnwrap(final.source), revision: try XCTUnwrap(final.revision))?.state,
             .dismissedFailure)
         let refreshedItems2 = try await photoBackupProblemItems(fixture.controller)
-        XCTAssertFalse(refreshedItems2.contains { $0.id == unsupported.id })
+        XCTAssertTrue(refreshedItems2.contains { $0.id == final.id && $0.isHidden && !$0.isDismissable })
         XCTAssertEqual(queue.summary()!.resolved, 0, "dismissal is not a successful backup")
         await fixture.controller.shutdown()
     }
@@ -106,7 +103,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         let item = try XCTUnwrap(capturedItems.first)
 
         var reads = 0
-        var shown: [[String]] = []
+        var shown: [[BackupFailedItem]] = []
         await controller.applyCurrentProblemList(
             {
                 reads += 1
@@ -117,14 +114,15 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                 if reads == 1 { controller.dismissFailedItem(item) }
                 return items
             },
-            { shown.append($0.map(\.id)) })
+            { shown.append($0) })
 
         XCTAssertEqual(reads, 2)
-        XCTAssertEqual(shown, [[]], "the read from before the dismissal must not be shown")
+        XCTAssertEqual(shown.map { $0.map(\.id) }, [[item.id]])
+        XCTAssertTrue(try XCTUnwrap(shown.first?.first).isHidden)
         await controller.shutdown()
     }
 
-    func testFailedItemsOmitFreshRowsAndExplainCameraAndOriginalWaits() async throws {
+    func testWaitingRowsIncludeFreshPhotosAndExplainCameraAndOriginalWaits() async throws {
         let fixture = try makeControllerFixture(prefix: "backup-wait-projection")
         defer { fixture.cleanup() }
         let queue = try XCTUnwrap(
@@ -138,7 +136,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                         originalFilename: id, state: state, updatedAt: Date())))
         }
         let capturedItems = try await photoBackupProblemItems(fixture.controller)
-        XCTAssertTrue(capturedItems.isEmpty)
+        XCTAssertEqual(Set(capturedItems.map(\.filename)), ["fresh", "queued"])
         let refreshedItems1 = try await photoBackupProblemItems(fixture.controller)
         XCTAssertFalse(refreshedItems1.offersUserRetry)
         for key in [
@@ -155,8 +153,11 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                         updatedAt: Date().addingTimeInterval(3_600))))
         }
         let items = try await photoBackupProblemItems(fixture.controller)
-        XCTAssertEqual(items.count, 4)
-        XCTAssertTrue(items.allSatisfy { $0.category == .automatic && $0.retryDescription != nil })
+        XCTAssertEqual(items.count, 6)
+        XCTAssertTrue(
+            items.filter { $0.nextAttemptAt != nil }.allSatisfy {
+                $0.category == .automatic && $0.retryDescription != nil
+            })
         XCTAssertEqual(
             items.first { $0.filename == "error.upload_source_not_ready" }?.reason,
             L10n.string("backup.issue_source_not_ready"))
@@ -164,7 +165,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             items.first { $0.filename == "backup.issue_waiting_original" }?.reason,
             L10n.string("backup.issue_waiting_original"))
         XCTAssertTrue(
-            items.filter { $0.filename != "error.upload_source_not_ready" }
+            items.filter { $0.nextAttemptAt != nil && $0.filename != "error.upload_source_not_ready" }
                 .allSatisfy { $0.reason == L10n.string("backup.issue_waiting_original") })
         let refreshedItems2 = try await photoBackupProblemItems(fixture.controller)
         XCTAssertFalse(refreshedItems2.offersUserRetry)
@@ -263,8 +264,9 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         XCTAssertTrue(queue.upsert(quota))
 
         let items = try await photoBackupProblemItems(fixture.controller)
-        XCTAssertEqual(items.count, 200)
-        XCTAssertFalse(items.contains { $0.filename == "fresh" || $0.filename == "legacy" })
+        XCTAssertEqual(items.filter { $0.filename == "final" }.count, 250)
+        XCTAssertEqual(items.count, 751)
+        XCTAssertEqual(Set(items.map(\.id)).count, items.count)
         XCTAssertEqual(items.first?.filename, "quota.heic", "a photo the person can fix leads the list")
         XCTAssertTrue(items.offersUserRetry)
         await fixture.controller.retryUserResolvableWork()
@@ -3234,7 +3236,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             defer { launch.cleanup() }
             let controller = launch.controller
             let completed = try await projectedDisplay(of: controller)
-            XCTAssertEqual(completed.headlineKey, "backup.phase_completed")
+            XCTAssertEqual(completed.headlineKey, "backup.phase_completed_with_omissions")
 
             access.withLock { $0 = .denied }
             controller.applicationDidBecomeActive()

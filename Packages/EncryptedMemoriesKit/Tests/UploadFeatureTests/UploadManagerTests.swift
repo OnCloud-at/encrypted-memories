@@ -546,6 +546,7 @@ final class UploadManagerTests: XCTestCase {
         let snap = await waitForAllTerminal(manager)
         let item = snap.first { $0.id == ids[0] }
         XCTAssertTrue(item?.partialSuccess ?? false, "should be a partial success")
+        XCTAssertEqual(item?.statusLabel, L10n.string("upload.album_update_failed_after_upload"))
         XCTAssertEqual(item?.uploadedUID, testUID("pf.jpg"), "uploaded photo must be preserved")
         if case .failed = item?.state {} else { XCTFail("state should be failed-with-partial") }
     }

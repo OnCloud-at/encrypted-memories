@@ -124,12 +124,12 @@ final class BackupAttentionSplitTests: XCTestCase {
         XCTAssertEqual(calm.needsAttentionCount, 0)
         let failed = calm.afterFolderEnumerationFailure()
         XCTAssertEqual(failed.phase, .needsAttention)
-        XCTAssertEqual(failed.needsAttentionCount, 1)
+        XCTAssertEqual(failed.needsAttentionCount, 0)
         XCTAssertEqual(failed.afterFolderEnumerationFailure(), failed, "a second failure report adds nothing")
         XCTAssertNil(failed.fractionCompleted)
         let empty = BackupStatus().afterFolderEnumerationFailure()
-        XCTAssertEqual(empty.failed, 1)
-        XCTAssertEqual(empty.needsAttentionCount, 1)
+        XCTAssertEqual(empty.failed, 0)
+        XCTAssertEqual(empty.needsAttentionCount, 0)
         XCTAssertEqual(BackupStatusPresentation(empty).accessory, .attention)
     }
 
@@ -194,8 +194,6 @@ final class BackupAttentionSplitTests: XCTestCase {
         return progress
     }
 
-    /// #1706: photos that the backup leaves out calmly end in "All backed up" with one total and an info, never a
-    /// warning or "x of y".
     func testCalmRowsEndInAFinishedBackupWithOneTotalAndAnInfo() throws {
         var raw = progress(total: 10, uploaded: 7, failed: 2, sourceMissing: 1)
         raw.listedParked = 2
@@ -205,25 +203,22 @@ final class BackupAttentionSplitTests: XCTestCase {
         XCTAssertEqual(status.needsAttentionCount, 0)
         XCTAssertEqual(
             status.titleKey, "backup.phase_completed_with_omissions",
-            "the folder row and the manual check have no info")
+            "a gap has the same headline everywhere")
 
         let display = BackupStatusPresentation(status)
-        XCTAssertEqual(display.localizedHeadline, L10n.string("backup.phase_completed"))
-        XCTAssertEqual(display.accessory, .success)
+        XCTAssertEqual(display.localizedHeadline, L10n.string("backup.phase_completed_with_omissions"))
+        XCTAssertEqual(display.accessory, .notice)
         XCTAssertNil(display.localizedReviewAction)
         XCTAssertEqual(display.localizedSubtitle, L10n.string("backup.detail_photos \(7)"))
         XCTAssertEqual(display.infoLines.map(\.group), [.notAvailable, .deletedInProton, .other])
-        XCTAssertEqual(display.infoLines.map(\.opensList), [false, true, false], "no listed final row yet")
         var withFinalRow = status
         withFinalRow.finalParked = 1
         let finishedDisplay = BackupStatusPresentation(withFinalRow)
-        XCTAssertEqual(
-            finishedDisplay.infoLines.map(\.opensList), [false, true, true],
-            "a final row keeps its visible reason in the list")
+        XCTAssertEqual(finishedDisplay.infoLines, display.infoLines)
         XCTAssertEqual(
             finishedDisplay.headlineKey, "backup.phase_completed_with_omissions",
             "#1766: a final row of a photo on the device ends the backup as finished, not as all backed up")
-        XCTAssertEqual(finishedDisplay.accessory, .success, "no warning")
+        XCTAssertEqual(finishedDisplay.accessory, .notice, "no warning")
         XCTAssertNil(finishedDisplay.localizedReviewAction)
         XCTAssertEqual(
             display.infoLines.map(\.text),
@@ -270,17 +265,14 @@ final class BackupAttentionSplitTests: XCTestCase {
             XCTAssertEqual(display.headlineKey, "backup.phase_completed_with_omissions", "\(kind)")
             XCTAssertEqual(
                 display.localizedHeadline, L10n.string("backup.phase_completed_with_omissions"), "\(kind)")
-            XCTAssertEqual(display.accessory, .success, "\(kind): no warning triangle")
+            XCTAssertEqual(display.accessory, .notice, "\(kind): no warning triangle")
             XCTAssertNil(display.localizedReviewAction, "\(kind)")
             XCTAssertEqual(display.localizedSubtitle, L10n.string("backup.detail_photos \(1)"), "\(kind)")
             XCTAssertEqual(display.infoLines.map(\.group), [.other], "\(kind)")
-            XCTAssertEqual(display.infoLines.map(\.opensList), [true], "\(kind): the list shows its reason")
         }
     }
 
-    /// #1766: rows that are deleted in Proton, hidden, held or gone keep the all-clear: none of them is a final
-    /// failure of a photo that is still on the device.
-    func testDeletedHiddenHeldAndGoneRowsKeepTheAllClear() throws {
+    func testOpenDecisionsHiddenHeldAndGonePhotosAreGaps() throws {
         seed("deleted", count: 1, state: .failedPermanent, record: .init(kind: .deletedElsewhere, detail: ""))
         seed("hidden", count: 1, state: .dismissedFailure, record: .init(kind: .remoteService, detail: ""))
         seed("held", count: 1, state: .paused, record: nil)
@@ -298,12 +290,11 @@ final class BackupAttentionSplitTests: XCTestCase {
         XCTAssertEqual(status.photoGroups?.backedUp, 1)
 
         let display = BackupStatusPresentation(status)
-        XCTAssertEqual(display.headlineKey, "backup.phase_completed", "the all-clear stays")
-        XCTAssertEqual(display.localizedHeadline, L10n.string("backup.phase_completed"))
-        XCTAssertEqual(display.accessory, .success)
+        XCTAssertEqual(display.headlineKey, "backup.phase_completed_with_omissions")
+        XCTAssertEqual(display.localizedHeadline, L10n.string("backup.phase_completed_with_omissions"))
+        XCTAssertEqual(display.accessory, .notice)
         XCTAssertNil(display.localizedReviewAction)
         XCTAssertEqual(display.infoLines.map(\.group), [.notAvailable, .deletedInProton, .other])
-        XCTAssertEqual(display.infoLines.map(\.opensList), [false, true, false], "no final row opens the list")
     }
 
     /// A failed row that the next launch runs again keeps the backup waiting: never "All backed up" while a retry is due.
@@ -370,10 +361,9 @@ final class BackupAttentionSplitTests: XCTestCase {
         var status = BackupStatus(progress: raw, isScanning: false)
         status.photoGroups = groups(backedUp: 0, deleted: 3)
         let display = BackupStatusPresentation(status)
-        XCTAssertEqual(display.headlineKey, "backup.phase_completed")
+        XCTAssertEqual(display.headlineKey, "backup.phase_completed_with_omissions")
         XCTAssertNil(display.localizedSubtitle)
         XCTAssertEqual(display.infoLines.map(\.group), [.deletedInProton])
-        XCTAssertEqual(display.infoLines.first?.opensList, true)
     }
 
     func testAFullProtonStorageAsksThePersonWhileItsRowsWait() {
@@ -411,8 +401,8 @@ final class BackupAttentionSplitTests: XCTestCase {
         var raw = progress(total: 10, uploaded: 7, waiting: 3)
         raw.outstanding = BackupOutstandingSnapshot(count: 3, issue: .remoteService)
         let proton = BackupStatusPresentation(BackupStatus(progress: raw, isScanning: false))
-        XCTAssertEqual(proton.headlineKey, "backup.phase_waiting_proton")
-        XCTAssertEqual(proton.localizedWaitingDetail, L10n.string("backup.progress_waiting \(3)"))
+        XCTAssertEqual(proton.headlineKey, "backup.summary_waiting")
+        XCTAssertEqual(proton.localizedWaitExplanation, L10n.string("backup.phase_waiting_proton"))
 
         for issue in [BackupIssueKind.network, .deviceStorage, .unknown] {
             raw.outstanding = BackupOutstandingSnapshot(count: 3, issue: issue)

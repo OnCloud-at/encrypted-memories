@@ -70,26 +70,21 @@ public struct BackupStatusInfoButton: View {
             Text(BackupStatusPresentation.localizedInfoTitle)
                 .font(.headline)
             ForEach(lines) { line in
-                if line.opensList {
-                    Button {
-                        opensListAfterClose = true
-                        isPresented = false
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(line.text)
-                            Spacer(minLength: 8)
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .contentShape(Rectangle())
+                Button {
+                    opensListAfterClose = true
+                    isPresented = false
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(line.text)
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("backup.info.\(line.group.rawValue)")
-                } else {
-                    Text(line.text)
-                        .accessibilityIdentifier("backup.info.\(line.group.rawValue)")
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("backup.info.\(line.group.rawValue)")
             }
         }
         .fixedSize(horizontal: false, vertical: true)
