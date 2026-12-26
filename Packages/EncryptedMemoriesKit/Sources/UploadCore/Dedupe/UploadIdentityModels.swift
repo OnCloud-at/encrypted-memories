@@ -1003,11 +1003,23 @@ extension RemoteLinkVisibility {
         case notFinal
     }
 
-    public var rootCopyAnswer: RootCopyAnswer {
+    enum CopyAnswer { case active, trashed, elsewhere, notFinal }
+
+    /// A related copy must name its expected main. Trash under another main never proves deletion here.
+    func copyAnswer(expectedMainLinkID: String?) -> CopyAnswer {
         guard hasExplicitState, hasExplicitPhotoState, !isExplicitDraft else { return .notFinal }
-        guard isActive else { return trashTime != nil && mainPhotoLinkID == nil ? .trashed : .notFinal }
+        guard isActive else { return trashTime != nil && mainPhotoLinkID == expectedMainLinkID ? .trashed : .notFinal }
         guard trashTime == nil else { return .notFinal }
-        return isActiveMain ? .activeMain : .elsewhere
+        return mainPhotoLinkID == expectedMainLinkID ? .active : .elsewhere
+    }
+
+    public var rootCopyAnswer: RootCopyAnswer {
+        switch copyAnswer(expectedMainLinkID: nil) {
+        case .active: .activeMain
+        case .trashed: .trashed
+        case .elsewhere: .elsewhere
+        case .notFinal: .notFinal
+        }
     }
 }
 
