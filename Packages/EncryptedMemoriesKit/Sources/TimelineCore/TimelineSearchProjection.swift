@@ -5,6 +5,7 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
     public let query: String
     public let context: TimelineSearchContext
     public let semanticMatches: Set<PhotoUID>?
+    public let nameOnlyMatches: Set<PhotoUID>
     public let refinement: TimelineRefinement
     /// Resolved result set of a selected structured suggestion; `nil` for ordinary text search.
     public let requiredUIDs: Set<PhotoUID>?
@@ -14,13 +15,16 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
         query: String,
         context: TimelineSearchContext,
         semanticMatches: Set<PhotoUID>?,
+        nameOnlyMatches: Set<PhotoUID> = [],
         refinement: TimelineRefinement = .all,
         requiredUIDs: Set<PhotoUID>? = nil
     ) {
         self.sourceRevision = sourceRevision
         self.query = query
         self.context = context
-        self.semanticMatches = semanticMatches
+        self.semanticMatches =
+            nameOnlyMatches.isEmpty ? semanticMatches : (semanticMatches ?? []).union(nameOnlyMatches)
+        self.nameOnlyMatches = nameOnlyMatches
         self.refinement = refinement
         self.requiredUIDs = requiredUIDs
     }
@@ -28,7 +32,14 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
 
 /// One authoritative, indexed result for a settled query. Both Apple hosts consume this value instead of
 /// independently filtering or flattening the full library during view rendering.
-public struct TimelineSearchProjection: Sendable {
+public final class TimelineSearchProjection: Sendable {
+    /// A grid awaiting its replacement may keep an ordinary result, never a revoked name match.
+    public func retained(for request: TimelineSearchProjectionKey) -> TimelineSearchProjection {
+        guard let ordinary else { return self }
+        return key.nameOnlyMatches.isSubset(of: request.nameOnlyMatches) ? self : ordinary
+    }
+
+    private let ordinary: TimelineSearchProjection?
     public let key: TimelineSearchProjectionKey
     public let sections: [TimelineSection]
     public let snapshot: TimelineSnapshot
@@ -62,6 +73,16 @@ public struct TimelineSearchProjection: Sendable {
             isDateOrdered = true
         }
         self.revision = revision
+        if key.nameOnlyMatches.isEmpty {
+            ordinary = nil
+        } else {
+            // Keep lexical and independently ranked matches ready while a changed name is resolved.
+            let plain = TimelineSearchProjectionKey(
+                sourceRevision: key.sourceRevision, query: key.query, context: key.context,
+                semanticMatches: key.semanticMatches?.subtracting(key.nameOnlyMatches),
+                refinement: key.refinement, requiredUIDs: key.requiredUIDs)
+            ordinary = TimelineSearchProjection(key: plain, sections: filtered, revision: revision ^ (1 << 62))
+        }
     }
 
     /// For a query that reads as a file name, the photos whose name matches lead, newest first; the other results
