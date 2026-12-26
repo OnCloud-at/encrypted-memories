@@ -23,13 +23,10 @@ public struct UndoNoticeOverlay: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding private var notice: UndoNoticeContent?
     private let bottomPadding: CGFloat
-    private let leadingObstructionInset: CGFloat
 
-    public init(notice: Binding<UndoNoticeContent?>, bottomPadding: CGFloat = 20, leadingObstructionInset: CGFloat = 0)
-    {
+    public init(notice: Binding<UndoNoticeContent?>, bottomPadding: CGFloat = 20) {
         _notice = notice
         self.bottomPadding = bottomPadding
-        self.leadingObstructionInset = max(0, leadingObstructionInset)
     }
 
     public var body: some View {
@@ -47,7 +44,6 @@ public struct UndoNoticeOverlay: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.leading, leadingObstructionInset)
         .animation(reduceMotion ? .easeInOut(duration: 0.12) : .spring(duration: 0.3), value: notice?.id)
     }
 

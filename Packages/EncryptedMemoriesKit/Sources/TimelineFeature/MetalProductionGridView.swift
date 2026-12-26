@@ -6,20 +6,6 @@ import PhotosCore
 import SwiftUI
 import TimelineCore
 
-/// Leading event-inset (in points) for the grid: while a translucent sidebar overlays the grid's leading
-/// edge, the host declines hit-testing for `x < inset` so those events reach the sidebar. The grid still
-/// renders + lays out full-width (photos animate behind the sidebar). Set by the shell; 0 by default.
-public struct GridLeadingEventInsetKey: EnvironmentKey {
-    public static let defaultValue: CGFloat = 0
-}
-
-public extension EnvironmentValues {
-    var gridLeadingEventInset: CGFloat {
-        get { self[GridLeadingEventInsetKey.self] }
-        set { self[GridLeadingEventInsetKey.self] = newValue }
-    }
-}
-
 /// The window's translucent toolbar height. The grid bakes it into the engine's top layout margin so the first
 /// row rests below the toolbar instead of being tucked under it. Set by the shell; 0 by default.
 public struct GridTopBarInsetKey: EnvironmentKey {
