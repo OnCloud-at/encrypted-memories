@@ -942,13 +942,17 @@ final class MobileLibraryModel {
     /// failure instead of being permanently deleted. The revision refreshes every album presentation on success.
     func deleteAlbum(_ albumID: String) async throws {
         guard let facade else { return }
+        let actions = albumActions
         try await facade.albums.deleteAlbum(albumID: albumID)
+        actions?.ownedAlbumsDidChange()
         albumCatalogRevision &+= 1
     }
 
     func removeItems(_ uids: [PhotoUID], fromAlbum albumID: String) async throws {
         guard let facade else { return }
+        let actions = albumActions
         try await facade.albums.removePhotos(uids, from: albumID)
+        actions?.ownedAlbumsDidChange()
         albumCatalogRevision &+= 1
     }
 

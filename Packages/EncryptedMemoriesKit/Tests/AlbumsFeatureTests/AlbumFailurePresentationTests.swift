@@ -20,8 +20,10 @@ final class AlbumFailurePresentationTests: XCTestCase {
             backend.listError = error
             backend.sharedListError = error
 
-            await coordinator.refresh()
-            await coordinator.refreshSharedAlbums()
+            let owned = await coordinator.refreshCatalog(shared: false)
+            let shared = await coordinator.refreshCatalog(shared: true)
+            XCTAssertFalse(owned)
+            XCTAssertFalse(shared)
 
             XCTAssertEqual(coordinator.albums.map(\.id), ["existing"])
             XCTAssertEqual(coordinator.sharedAlbums.map(\.node.nodeID), ["shared"])
@@ -76,6 +78,32 @@ final class AlbumFailurePresentationTests: XCTestCase {
         XCTAssertEqual(coordinator.loadErrorMessage, L10n.string("albums.load_failed_message"))
         XCTAssertEqual(coordinator.loadFailure?.canRetry, true)
         XCTAssertEqual(backend.listAlbumRequests, 2)
+
+        // A read already in flight cannot overwrite the next mutation's rows or its reload error.
+        for failReload in [false, true] {
+            let (old, release) = await heldAlbumRead(backend, coordinator)
+            let joined = Task.immediate { await coordinator.refreshCatalog(shared: false) }
+            backend.listError = failReload ? URLError(.timedOut) : nil
+            let created = await coordinator.createAlbum(name: "Next")
+            XCTAssertNotNil(created)
+            let expected = coordinator.albums
+            XCTAssertEqual(coordinator.loadFailure != nil, failReload)
+            backend.listError = nil
+            backend.albums = []
+            release.finish()
+            let publishedOld = await old.value
+            XCTAssertFalse(publishedOld)
+            let published = await joined.value
+            XCTAssertFalse(published)
+            XCTAssertEqual(coordinator.albums, expected)
+            XCTAssertEqual(coordinator.loadFailure != nil, failReload)
+        }
+
+        backend.listError = CancellationError()
+        let refreshed = await coordinator.refreshCatalog(shared: false)
+        XCTAssertFalse(refreshed)
+        XCTAssertEqual(coordinator.loadFailure?.canRetry, true)
+        XCTAssertEqual(coordinator.albums.map(\.id), ["existing", "album-0", "album-1"])
     }
 
     @MainActor
@@ -100,7 +128,7 @@ final class AlbumFailurePresentationTests: XCTestCase {
 
     @MainActor
     func testAReplacementReadIsNotDroppedWhenTheFirstReadIsCancelled() async {
-        for shared in [false, true] {
+        for (shared, cancelReplacement) in [(false, false), (true, false), (false, true), (true, true)] {
             let backend = FakeAlbumBackend(
                 capabilities: .sdkCatalogAndWrites,
                 albums: [AlbumSummary(id: "replacement", title: "Trip", photoCount: 2, coverPhotoID: nil)]
@@ -109,33 +137,46 @@ final class AlbumFailurePresentationTests: XCTestCase {
             let gate = CancelledAlbumReadGate()
             backend.listHold = { await gate.hold() }
             let coordinator = AlbumActionCoordinator(repository: repository(backend))
-            let first = readTask {
+            @MainActor func refresh() async {
                 if shared { await coordinator.refreshSharedAlbums() } else { await coordinator.refresh() }
+            }
+            let first = readTask {
+                await refresh()
+                XCTAssertTrue(shared ? coordinator.isLoadingShared : coordinator.isLoading)
             }
             await fulfillment(of: [gate.heldExpectation], timeout: 5)
             first.cancel()
-            let entered = expectation(description: "replacement caller started")
-            let replacement = readTask {
-                entered.fulfill()
-                if shared { await coordinator.refreshSharedAlbums() } else { await coordinator.refresh() }
-            }
-            let secondEntered = expectation(description: "another replacement caller started")
+            // Join before releasing the cancelled read, including a caller that cancels while waiting.
+            let cancelled = readTask { await refresh() }
+            let replacement = readTask { await refresh() }
             let secondReplacement = readTask {
-                secondEntered.fulfill()
-                if shared { await coordinator.refreshSharedAlbums() } else { await coordinator.refresh() }
+                let fresh = await coordinator.refreshCatalog(shared: shared)
+                XCTAssertEqual(fresh, !cancelReplacement)
             }
-            await fulfillment(of: [entered, secondEntered], timeout: 5)
+            cancelled.cancel()
+            backend.listHold = {
+                if cancelReplacement { withUnsafeCurrentTask { $0?.cancel() } }
+            }
             await gate.open()
-            await finish([first, replacement, secondReplacement])
+            await finish([first, cancelled, replacement, secondReplacement])
+            XCTAssertFalse(shared ? coordinator.isLoadingShared : coordinator.isLoading)
 
+            XCTAssertEqual(shared ? backend.listSharedAlbumRequests : backend.listAlbumRequests, 2)
+            if cancelReplacement {
+                XCTAssertFalse(
+                    shared ? coordinator.hasCompletedInitialSharedAlbumLoad : coordinator.hasCompletedInitialAlbumLoad)
+                XCTAssertNil(shared ? coordinator.sharedLoadFailure : coordinator.loadFailure)
+                backend.listHold = nil
+                let retried = await coordinator.refreshCatalog(shared: shared)
+                XCTAssertTrue(retried)
+                continue
+            }
             if shared {
-                XCTAssertEqual(backend.listSharedAlbumRequests, 2)
                 XCTAssertEqual(coordinator.sharedAlbums.map(\.node.nodeID), ["shared"])
                 XCTAssertTrue(coordinator.hasCompletedInitialSharedAlbumLoad)
                 XCTAssertNil(coordinator.sharedLoadFailure)
                 XCTAssertFalse(coordinator.showsSharedAlbumLoadingPlaceholder)
             } else {
-                XCTAssertEqual(backend.listAlbumRequests, 2)
                 XCTAssertEqual(coordinator.albums.map(\.id), ["replacement"])
                 XCTAssertTrue(coordinator.hasCompletedInitialAlbumLoad)
                 XCTAssertNil(coordinator.loadFailure)
@@ -149,7 +190,7 @@ final class AlbumFailurePresentationTests: XCTestCase {
         _ operation: @escaping @MainActor @Sendable () async -> Void
     ) -> AlbumReadTestTask {
         let finished = expectation(description: "album read caller completed")
-        let task = Task { @MainActor in
+        let task = Task.immediate { @MainActor in
             await operation()
             finished.fulfill()
         }

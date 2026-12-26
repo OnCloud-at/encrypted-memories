@@ -1692,12 +1692,13 @@ struct MainView: View {
     private func loadAlbums() async {
         albumLoadGeneration &+= 1
         let loadGeneration = albumLoadGeneration
-        async let owned: Void = albumActions.refresh()
+        async let owned = albumActions.refreshCatalog(shared: false)
         async let shared: Void = albumActions.refreshSharedAlbums()
         await reloadFavorites()
-        let (_, _) = await (owned, shared)
+        let (fresh, _) = await (owned, shared)
         guard !Task.isCancelled, loadGeneration == albumLoadGeneration else { return }
         if albumActions.loadErrorMessage == nil {
+            guard fresh else { return }
             albums = albumActions.albums
             uploadCoordinator.albums = albumActions.albums.map {
                 UploadAlbumDestination(id: $0.id, title: $0.title)
@@ -1847,6 +1848,7 @@ struct MainView: View {
             defer { isSettingAlbumCover = false }
             do {
                 try await facade.albums.setAlbumCover(albumID: albumID, photoUID: uid)
+                albumActions.ownedAlbumsDidChange()
                 await loadAlbums()
             } catch {
                 albumCoverFailureMessage = AlbumFailurePresentation.coverMessage(
@@ -1862,6 +1864,7 @@ struct MainView: View {
             defer { isDeletingAlbum = false }
             do {
                 try await facade.albums.deleteAlbum(albumID: albumID)
+                albumActions.ownedAlbumsDidChange()
                 selectionMode = false
                 selectedUIDs.removeAll()
                 selection = .all
@@ -1891,6 +1894,7 @@ struct MainView: View {
             defer { isTrashMutating = false }
             do {
                 try await facade.albums.removePhotos(uids, from: albumID)
+                albumActions.ownedAlbumsDidChange()
                 await timelineModel.select(selection)
                 await loadAlbums()
                 selectionMode = false

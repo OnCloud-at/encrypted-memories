@@ -61,6 +61,10 @@ class RetryExhausted(SetupError):
 class StartupFailure(SetupError):
     """The simulator or XCTest failed before a test could run."""
 
+    def __init__(self, message, *, startup_log=None):
+        super().__init__(message)
+        self.startup_log = startup_log
+
 
 class CaseRetry:
     def __init__(self, label):
@@ -675,6 +679,13 @@ def ui_run(runner, destination, point, phase, evidence, app_path=None, launch_ar
     return process, log
 
 
+def require_clean_startup_log(log, label):
+    if not log.is_file():
+        raise SetupError(f'{label}: missing XCTest log')
+    if re.search(r"Test Case ['\"]|: error: |XCTAssert", log.read_text(errors='replace')):
+        raise JourneyError(f'{label}: XCTest reported a failure before startup completed')
+
+
 def wait_ui_test_start(process, log, label, reached=None, timeout=UI_STARTUP_SECONDS, app_check=None):
     """Return the seconds until XCTest started a test case, the run exited, or the app reached its checkpoint.
 
@@ -694,11 +705,8 @@ def wait_ui_test_start(process, log, label, reached=None, timeout=UI_STARTUP_SEC
             event = 'started its first test case'
             break
         if time.monotonic() - started >= timeout:
-            if not log.is_file():
-                raise SetupError(f'{label}: missing XCTest log')
-            if re.search(r"Test Case ['\"]|: error: |XCTAssert", log.read_text(errors='replace')):
-                raise JourneyError(f'{label}: XCTest reported a failure before startup completed')
-            raise StartupFailure(f'{label}: xcodebuild did not start the UI test within {timeout} s')
+            require_clean_startup_log(log, label)
+            raise StartupFailure(f'{label}: xcodebuild did not start the UI test within {timeout} s', startup_log=log)
         time.sleep(0.5)
     elapsed = round(time.monotonic() - started)
     print(f'{label}: the UI run {event} after {elapsed} s', flush=True)
@@ -770,10 +778,13 @@ def run_with_retry(case, label, execute):
     while True:
         case.mkdir(parents=True)
         try:
-            return execute(retry)
+            return execute(case, retry)
         except StartupFailure as error:
+            # A test can start or fail between the last startup check and shutdown.
+            if (log := error.startup_log) is not None:
+                require_clean_startup_log(log, label)
             retry.consume(error)
-            case.rename(case.with_name(case.name + '-attempt-1'))
+            case = case.with_name(case.name + '-attempt-2')
 
 
 def verify_ui(runner, app, platform, point, case, retry):
@@ -905,7 +916,7 @@ def main():
 
         def execute(tag, point):
             case = evidence_root / args.platform / tag / point
-            run_with_retry(case, f'{tag} / {point}', lambda retry: run_case(tag, point, case, retry))
+            run_with_retry(case, f'{tag} / {point}', lambda path, retry: run_case(tag, point, path, retry))
 
         def run_case(tag, point, case, retry):
             timing = {'started': time.strftime('%H:%M:%S')}

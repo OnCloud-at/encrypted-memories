@@ -125,20 +125,6 @@ public final class SmartSearchDiscoveryScheduler {
         @ObservationIgnored var foregroundRowsWillStoreForTesting: (() async -> Void)?
         @ObservationIgnored var previewWarmNowForTesting: (@Sendable () -> Duration)?
         @ObservationIgnored var waitForPreviewWarmTimeoutForTesting: (@Sendable (Duration) async -> Void)?
-        /// Ends when every saved-row read, check and write has finished, also those that a finished one started.
-        /// Ends when no read, restore, check or refresh task is left and every saved-row write has finished, also
-        /// those that a finished task started. The write handle stays set after the write, so it is awaited once.
-        func settleForTesting() async {
-            while true {
-                let running = [cacheTask, task, firstPaintTask, firstPaintCheckTask].compactMap { $0 }
-                if running.isEmpty { break }
-                for task in running { await task.value }
-            }
-            await waitForFirstPaintForTesting()
-            if cacheTask != nil || task != nil || firstPaintTask != nil || firstPaintCheckTask != nil {
-                await settleForTesting()
-            }
-        }
 
         func waitForFirstPaintForTesting() async {
             while !firstPaintTasksForTesting.isEmpty {
@@ -150,6 +136,22 @@ public final class SmartSearchDiscoveryScheduler {
         var cachedEvidenceAssetCount: Int { evidence?.scannedUIDs.count ?? 0 }
         var libraryRowBuildCount: Int { libraryRows.buildCount }
     #endif
+
+    /// Join work started by a cache restore, including any refresh it schedules.
+    func settleForTesting() async {
+        while true {
+            let running = [cacheTask, task, firstPaintTask, firstPaintCheckTask].compactMap { $0 }
+            if running.isEmpty { break }
+            for task in running { await task.value }
+        }
+        #if DEBUG
+            // Debug also tracks saved-row work whose handle was dropped by a reset.
+            await waitForFirstPaintForTesting()
+            if cacheTask != nil || task != nil || firstPaintTask != nil || firstPaintCheckTask != nil {
+                await settleForTesting()
+            }
+        #endif
+    }
 
     public init(
         runtimeState: LibraryRuntimeState = .shared,

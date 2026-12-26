@@ -748,7 +748,8 @@ import TimelineCore
                 cacheAccess: { await cache.access() })
         }
         apply(Array(items.prefix(8)), revision: 1, libraryIsSettled: true)
-        try await waitUntilHangLimit { scheduler.discovery.lastRefreshCompleted && !scheduler.isRefreshing }
+        await scheduler.settleForTesting()
+        try #require(scheduler.discovery.lastRefreshCompleted && !scheduler.isRefreshing)
         try #require(await cache.saves >= 1)
         let before = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: [])
         try #require(
@@ -760,9 +761,8 @@ import TimelineCore
 
         runtime.update { $0.activeSearchCount = 1 }
         apply(items, revision: 2, libraryIsSettled: false)
-        for _ in 0..<400 where await cache.reads == reads { try await Task.sleep(for: .milliseconds(5)) }
+        await scheduler.settleForTesting()
         try #require(await cache.reads > reads, "the changed library read the saved suggestions again")
-        try await Task.sleep(for: .milliseconds(100))
         #expect(
             scheduler.discovery.resolvableSuggestions(content: before, snapshot: visual).contains { $0.kind == .place },
             "the places on screen stay until a finished refresh replaces them")
@@ -791,7 +791,8 @@ import TimelineCore
                 cacheContentIsSettled: true, cacheAccess: { await cache.access() })
         }
         apply(items, revision: 1, libraryIsSettled: true)
-        try await waitUntilHangLimit { scheduler.discovery.lastRefreshCompleted && !scheduler.isRefreshing }
+        await scheduler.settleForTesting()
+        try #require(scheduler.discovery.lastRefreshCompleted && !scheduler.isRefreshing)
         try #require(await cache.saves >= 1)
         runtime.update { $0.activeSearchCount = 1 }
 
@@ -802,9 +803,8 @@ import TimelineCore
         try #require(!scheduler.discovery.isSettled(content: identity(2)), "SETUP: the change unsettled the rows")
         let reads = await cache.reads
         apply(items, revision: 3, libraryIsSettled: false)
-        for _ in 0..<400 where await cache.reads == reads { try await Task.sleep(for: .milliseconds(5)) }
+        await scheduler.settleForTesting()
         try #require(await cache.reads > reads)
-        try await Task.sleep(for: .milliseconds(100))
         #expect(scheduler.discovery.isSettled(content: identity(3)))
     }
 
