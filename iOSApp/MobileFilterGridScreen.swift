@@ -47,11 +47,7 @@ struct MobileFilterGridScreen: View {
 
     private enum Phase: Equatable {
         case loading, loaded
-        case failed(String)
-
-        var isFailure: Bool {
-            if case .failed = self { true } else { false }
-        }
+        case failed
     }
 
     /// The open smart collection; nil on every other route.
@@ -95,7 +91,7 @@ struct MobileFilterGridScreen: View {
                 reconcileCompletedViewerMutation(mutation)
             }
             .onChange(of: networkMonitor.didRecentlyRestoreConnection) { _, restored in
-                guard restored, phase.isFailure else { return }
+                guard restored, phase == .failed else { return }
                 Task { await load() }
             }
             .onDisappear {
@@ -144,15 +140,10 @@ struct MobileFilterGridScreen: View {
                 guard let id = filter.smartCollection else { return }
                 Task { await smartCollections.refresh(id, in: model.smartSearch) }
             }
-        case .failed(let message):
-            ContentUnavailableView {
-                Label(String(localized: "albums.detail_load_failed"), systemImage: "exclamationmark.icloud")
-            } description: {
-                Text(message)
-            } actions: {
-                RetryButton(.prominent) { Task { await load() } }
-            }
-            .remoteFailure(.prominent)
+        case .failed:
+            LibraryLoadErrorView(
+                title: L10n.string("error.load_photos_title"), message: "", retryable: networkMonitor.isOnline
+            ) { Task { await load() } }
         case .loaded:
             if isRouteEmpty {
                 LibraryEmptyView(copy: emptyCopy)
@@ -421,7 +412,7 @@ struct MobileFilterGridScreen: View {
             phase = .loaded
         } catch {
             guard !Task.isCancelled, snapshotReconciler.isCurrent(token) else { return }
-            phase = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+            phase = .failed
         }
     }
 
@@ -429,11 +420,11 @@ struct MobileFilterGridScreen: View {
     private func show(_ collection: ShownSmartCollection) async {
         guard !Task.isCancelled else { return }
         guard collection.content != .failed else {
-            phase = .failed("")
+            phase = .failed
             return
         }
         guard let photos = collection.photos, !model.loadState.isLoading else {
-            if phase.isFailure { phase = .loading }
+            if phase == .failed { phase = .loading }
             return
         }
         await snapshotReconciler.prepareAndPublish {
