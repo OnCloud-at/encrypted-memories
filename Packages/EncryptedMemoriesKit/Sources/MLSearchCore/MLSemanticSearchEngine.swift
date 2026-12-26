@@ -156,6 +156,33 @@ public actor MLSemanticSearchEngine {
         return MLSearchBatchResults(results: results, scannedUIDs: scannedUIDs)
     }
 
+    /// The least cosine similarity of two photos that count as similar. Public photo sets gave the same value for
+    /// both shipped models.
+    static let similarPhotosFloor: Float32 = 0.875
+    /// The most similar photos that one answer holds.
+    public static let similarPhotosLimit = 50
+
+    /// The photos most similar to `uid`, best first. The query is the stored vector of the photo, so it needs no model
+    /// request. Only photos that `isEligible` accepts compete for the places of the answer. A photo without a stored
+    /// vector has no similar photos.
+    public func similarPhotoUIDs(
+        to uid: PhotoUID, descriptor: MLModelDescriptor, limit: Int, isEligible: @escaping @Sendable (PhotoUID) -> Bool
+    ) throws -> [PhotoUID] {
+        guard limit > 0, let stored = try store.vector(for: uid, descriptor: descriptor),
+            let query = MLVectorNormalization.normalized(stored)
+        else { return [] }
+        var matches: [MLSearchResult] = []
+        try store.forEachVectorBlock(for: descriptor, maximumRows: queryBlockRowLimit) { block in
+            let blockMatches = scorer.rank(block: block, query: query, limit: limit) { candidate, score in
+                score >= Self.similarPhotosFloor && candidate != uid && isEligible(candidate)
+            }
+            matches = Self.mergeTopResults(matches, blockMatches.results, limit: limit)
+        }
+        // A cancelled scan ends early and holds only a part of the matches.
+        try Task.checkCancellation()
+        return matches.map(\.uid)
+    }
+
     public func coverage(for descriptor: MLModelDescriptor, allAssets: [PhotoUID]) throws -> MLIndexCoverage {
         try store.coverage(for: descriptor, allAssets: allAssets)
     }

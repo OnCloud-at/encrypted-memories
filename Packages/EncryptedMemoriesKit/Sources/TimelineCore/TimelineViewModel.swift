@@ -754,10 +754,13 @@ public final class TimelineViewModel {
 
     /// What All Photos shows, whichever route is shown: the Proton library with the photos that are still backing
     /// up. Empty until a whole-library snapshot exists, so pending photos never stand in for the library.
-    public var wholeLibraryGridItems: [PhotoItem] {
-        if wholeLibraryHasPendingPhotos { return pendingPresentation.items }
-        return allRouteSnapshot == nil ? [] : wholeLibrarySnapshot.items
+    public var wholeLibraryGridTimeline: TimelineSnapshot {
+        // The snapshot itself is not observed; its revision lets a view that draws from it follow the library.
+        _ = wholeLibraryContentRevision
+        if wholeLibraryHasPendingPhotos { return pendingPresentation.snapshot }
+        return allRouteSnapshot == nil ? TimelineSnapshot() : wholeLibrarySnapshot
     }
+    public var wholeLibraryGridItems: [PhotoItem] { wholeLibraryGridTimeline.items }
 
     /// The whole library for location work, or nil until a whole-library load succeeded. Unlike
     /// `wholeLibraryItemsForViewer`, it never falls back to the open route or to a cached snapshot.

@@ -79,20 +79,3 @@ public enum ViewerReplacementFollow {
         return newest
     }
 }
-
-extension ViewerReplacementFollow {
-    /// The new index of a kept page's photo after a follow, or nil when the photo left. A follow moves a photo by at
-    /// most the few pages that left before it, so the search starts near the old index, inside the new range.
-    public static func newIndex(of uid: PhotoUID, near old: Int, count: Int, uidAt: (Int) -> PhotoUID) -> Int? {
-        guard count > 0 else { return nil }
-        let origin = min(max(old, 0), count - 1)
-        for distance in 0..<count {
-            let below = origin - distance
-            let above = origin + distance
-            if below >= 0, uidAt(below) == uid { return below }
-            if distance > 0, above < count, uidAt(above) == uid { return above }
-            if below < 0 && above >= count { break }
-        }
-        return nil
-    }
-}

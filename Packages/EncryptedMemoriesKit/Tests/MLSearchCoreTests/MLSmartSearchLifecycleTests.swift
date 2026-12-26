@@ -2709,6 +2709,7 @@ import Testing
         #expect(semantic.first != nativeOnly)
         #expect(combined.first == semantic.first)
         #expect(combined.dropFirst().first == nativeOnly)
+        #expect(try await harness.lifecycle.similarPhotoUIDs(to: assets[0], isEligible: { _ in true }) == [assets[1]])
 
         await harness.lifecycle.shutdown()
         #expect(nativeSearch.shutdownCount == 1)

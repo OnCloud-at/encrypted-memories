@@ -161,6 +161,25 @@ struct TestMLVectorCipher: MLVectorCipher {
         }
     }
 
+    /// The vector of one photo reads only from its own model epoch. A damaged row reads as no vector and stays, because
+    /// only the block scan removes rows.
+    @Test func oneVectorReadsFromItsEpochAndADamagedRowReadsAsNone() throws {
+        try withStore { store, url in
+            store.upsert([record("a0", descriptorV1, [1, 0, 0, 0]), record("a1", descriptorV1, [0, 1, 0, 0])])
+            var handle: OpaquePointer?
+            #expect(sqlite3_open(url.path, &handle) == SQLITE_OK)
+            defer { sqlite3_close(handle) }
+            let damage = "UPDATE ml_embeddings SET vector=x'0102' WHERE node_id='a0';"
+            #expect(sqlite3_exec(handle, damage, nil, nil, nil) == SQLITE_OK)
+
+            let intact = try store.vector(for: uid("a1"), descriptor: descriptorV1)
+            #expect(intact == [0, 1, 0, 0])
+            #expect(try store.vector(for: uid("a1"), descriptor: descriptorV2) == nil)
+            #expect(try store.vector(for: uid("a0"), descriptor: descriptorV1) == nil)
+            #expect(store.count(for: descriptorV1) == 2)
+        }
+    }
+
     @Test func batchUpsertStoresManyInOneTransaction() throws {
         try withStore { store, _ in
             let records = (0..<500).map { record("a\($0)", descriptorV1, [Float32($0), 0, 0, 0]) }

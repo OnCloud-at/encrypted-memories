@@ -547,7 +547,14 @@ struct MainView: View {
                     isDismissing: zoom?.interactive == true,
                     // A group of duplicates shows its photos in the filmstrip of the viewer.
                     itemFilmstripLabel: viewerGroup(of: viewerModel) == nil
-                        ? nil : L10n.string("duplicates.viewer_filmstrip_label")
+                        ? nil : L10n.string("duplicates.viewer_filmstrip_label"),
+                    similarPhotos: viewerGroup(of: viewerModel) == nil
+                        && ViewerCollectionContext(filter: selection) == .library
+                        ? SimilarPhotosSource(
+                            library: { timelineModel.wholeLibraryGridTimeline },
+                            isIndexComplete: { model.smartSearch?.snapshot.isVisualIndexComplete ?? false },
+                            find: { await model.smartSearch?.similarPhotos(to: $0, in: $1) ?? [] }
+                        ) : nil
                 )
                 // Keep the viewer beside the floating sidebar. The inset matches the zoom overlay's content rect.
                 .padding(.leading, leadingObstructionInset)
@@ -2566,19 +2573,21 @@ struct MainView: View {
 
         ToolbarItem(placement: .navigation) {
             Button {
-                if viewerModel != nil {
-                    closePhoto()
+                if let viewerModel {
+                    if !viewerModel.goBack() { closePhoto() }
                 } else if shownReviewList != nil {
                     duplicatesRoute.back()
                 } else {
                     closeMapCluster()
                 }
             } label: {
-                Label("toolbar.back", systemImage: "chevron.left")
+                Label(L10n.string("toolbar.back"), systemImage: "chevron.left")
             }
             .help(
-                viewerModel == nil && shownReviewList != nil
-                    ? L10n.string("duplicates.title") : String(localized: "toolbar.back_to_library"))
+                viewerModel?.canGoBack == true
+                    ? L10n.string("toolbar.back")
+                    : viewerModel == nil && shownReviewList != nil
+                        ? L10n.string("duplicates.title") : String(localized: "toolbar.back_to_library"))
         }
         .hidden(viewerModel == nil && !(selection == .map && mapClusterPresentation != nil) && shownReviewList == nil)
         .sharedBackgroundVisibility(.visible)

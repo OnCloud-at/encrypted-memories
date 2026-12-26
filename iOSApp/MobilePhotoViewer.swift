@@ -91,6 +91,7 @@ struct MobilePhotoViewer: View {
     @State private var shareReread: Task<Void, Never>?
     /// The presented "Select Favorites" mode of the current series.
     @State private var seriesModel: MobileSeriesFavoritesModel?
+    @State private var returnTrail = ViewerReturnTrail()
     /// Bounded, shared image loader for the pages (thumbnail to screen-bounded preview, off-main and cached).
     /// the shared `PhotoViewerUIKitAdapter` store, wired to the feed's RAM tier via a closure so the
     /// adapter never depends on a concrete feed type.
@@ -173,7 +174,7 @@ struct MobilePhotoViewer: View {
                 // `.id` was a hard cut instead). UIPageViewController participates in the size transition and keeps
                 // the current page centred through the whole rotation - the Photos-app behavior.
                 MobileViewerPager(
-                    count: items.count, revision: itemsRevision, id: { items[$0].uid },
+                    count: items.count, revision: itemsRevision, id: { items[$0].uid }, position: pageIndex.index(of:),
                     bottomInset: isDivided ? 0 : chromeLayoutProfile.stackedLowerPartHeight, index: $index
                 ) { i, isCurrent in
                     // The page of an edited photo shows its original while the person asks for it.
@@ -307,7 +308,13 @@ struct MobilePhotoViewer: View {
                     placeName: mapAndPlacesEnabled ? titleMetadataState.resolution?.placeName : nil,
                     onRetry: retryCurrentMetadata,
                     onClose: { showInfo = false }
-                )
+                ) {
+                    if showInfo, context == .library, duplicateGroup == nil, let feed = libraryModel.thumbnailFeed {
+                        ViewerSimilarPhotosSection(
+                            uid: item.uid, feed: feed.feedCore, source: libraryModel.similarPhotos,
+                            onOpen: openSimilarPhoto)
+                    }
+                }
                 .inspectorColumnWidth(min: 300, ideal: 360, max: 480)
             }
         }
@@ -526,15 +533,15 @@ struct MobilePhotoViewer: View {
         .accessibilityIdentifier("duplicates.viewer.merge")
     }
 
-    /// Close is the primary navigation control: it stays at the top of a vertical bar and never overflows.
+    /// Close is the primary navigation control: it stays at the top of a vertical bar and never overflows. It is Back
+    /// while the person looks at the similar photos of another photo.
     private var viewerCloseItem: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
-            Button {
-                dismiss()
-            } label: {
-                Label(String(localized: "viewer.close_a11y"), systemImage: "chevron.left")
+        let title = returnTrail.isEmpty ? String(localized: "viewer.close_a11y") : L10n.string("toolbar.back")
+        return ToolbarItem(placement: .cancellationAction) {
+            Button(action: leave) {
+                Label(title, systemImage: "chevron.left")
             }
-            .accessibilityLabel(String(localized: "viewer.close_a11y"))
+            .accessibilityLabel(title)
             #if DEBUG
                 // The system captures the menu when it opens. The fixture signals the lookup on the visible bar.
                 .accessibilityIdentifier(
@@ -1087,30 +1094,49 @@ struct MobilePhotoViewer: View {
         index = selected
     }
 
+    /// Shows `match` with all similar photos as pages, and keeps the way back to the shown photo. The Info covers the
+    /// photo in a compact width, so it closes there.
+    private func openSimilarPhoto(_ match: PhotoItem, in matches: [PhotoItem]) {
+        guard let opened = returnTrail.open(match, in: matches, leaving: items, pages: pageIndex, current: index)
+        else { return }
+        show(opened)
+        if horizontalSizeClass == .compact { showInfo = false }
+    }
+
+    /// Back to the photo that the person left for a similar one, or out of the viewer.
+    private func leave() {
+        if let left = returnTrail.goBack() { show(left.pages) } else { dismiss() }
+    }
+
+    private func show(_ pages: ViewerReplacementFollow.Followed) {
+        // A returning UID, such as the tile of a second edit, must not show the image of its last showing.
+        imageStore.forget(pages.arrived)
+        items = pages.items
+        itemsRevision &+= 1
+        pageIndex = pages.pages
+        index = pages.current
+    }
+
     /// Swaps photos that the backup replaced for their replacement; see `ViewerReplacementFollow`.
     private func followLibraryReplacements() {
         guard followsLibraryReplacements else { return }
         let presentation = libraryModel.pendingPresentation
+        returnTrail.follow(presentation.replacements, in: presentation.snapshot)
         guard
             let followed = ViewerReplacementFollow.follow(
                 items, pages: pageIndex, current: index, replacements: presentation.replacements,
                 timeline: presentation.snapshot)
         else { return }
-        // A returning UID, such as the tile of a second edit, must not show the image of its last showing.
-        imageStore.forget(followed.arrived)
-        items = followed.items
-        itemsRevision &+= 1
-        pageIndex = followed.pages
-        index = followed.current
+        show(followed)
     }
 
-    /// Hardware-keyboard parity with the macOS viewer: arrow keys page, Escape closes. The buttons render
+    /// Hardware-keyboard parity with the macOS viewer: arrow keys page, Escape goes back or closes. The buttons render
     /// nothing; they only register shortcuts for the presented viewer.
     private var keyboardCommands: some View {
         Group {
             Button("") { stepPage(-1) }.keyboardShortcut(.leftArrow, modifiers: [])
             Button("") { stepPage(1) }.keyboardShortcut(.rightArrow, modifiers: [])
-            Button("") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("", action: leave).keyboardShortcut(.cancelAction)
             Button("") { videoTransport?.togglePlayback() }.keyboardShortcut(.space, modifiers: [])
         }
         .frame(width: 0, height: 0)
@@ -1217,6 +1243,7 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
     /// Changes when the collection changes. A page keeps its controller while its photo stays in the collection.
     let revision: Int
     let id: (Int) -> PhotoUID
+    let position: (PhotoUID) -> Int?
     /// The height of the filmstrip above the bottom bar. The card of a failed video stays clear of it.
     let bottomInset: CGFloat
     @Binding var index: Int
@@ -1310,16 +1337,13 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
         }
 
         /// Moves each live page to the new index of its photo and drops the pages whose photo left; true when the
-        /// collection changed. Only the few live pages are looked up, near their old index first.
+        /// collection changed.
         func remapPagesIfCollectionChanged() -> Bool {
             guard parent.revision != revision else { return false }
             revision = parent.revision
             var remapped: [Int: HostedPage] = [:]
             for page in live.values {
-                guard
-                    let i = ViewerReplacementFollow.newIndex(
-                        of: page.pageID, near: page.pageIndex, count: parent.count, uidAt: parent.id)
-                else { continue }
+                guard let i = parent.position(page.pageID) else { continue }
                 page.pageIndex = i
                 remapped[i] = page
             }

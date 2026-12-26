@@ -1031,12 +1031,37 @@ public actor MLSmartSearchLifecycle {
 
     // MARK: - Search
 
-    /// Epoch-guarded semantic query against the active model. Results from a superseded model
-    /// generation are discarded, never returned.
+    /// Epoch-guarded semantic query against the active model.
     public func search(
         _ text: String,
         limit: Int = 50
     ) async throws -> MLSearchResults {
+        let (results, inventory) = try await guardedQuery {
+            try await $0.search(text, limit: limit, shouldContinue: { true })
+        }
+        let allowedUIDs = Set(inventory.uids)
+        return MLSearchResults(
+            descriptor: results.descriptor,
+            queryText: results.queryText,
+            results: results.results.filter { allowedUIDs.contains($0.uid) },
+            durationMs: results.durationMs
+        )
+    }
+
+    /// The photos most similar to `uid` that `isEligible` accepts, best first. It runs as interactive work like a
+    /// typed search, because the coordinator holds all other work back while a photo is on screen.
+    public func similarPhotoUIDs(
+        to uid: PhotoUID, limit: Int = MLSemanticSearchEngine.similarPhotosLimit,
+        isEligible: @escaping @Sendable (PhotoUID) -> Bool
+    ) async throws -> [PhotoUID] {
+        try await guardedQuery { try await $0.similarPhotoUIDs(to: uid, limit: limit, isEligible: isEligible) }.answer
+    }
+
+    /// Runs one query that a person waits for, and returns it with the library inventory after it. Results from a
+    /// superseded model generation are discarded, never returned.
+    private func guardedQuery<Answer: Sendable>(
+        _ run: @escaping @Sendable (any MLSmartSearchSession) async throws -> Answer
+    ) async throws -> (answer: Answer, inventory: MLAssetInventorySnapshot) {
         guard !isShutDown, persistent.isEnabled, let session, lastCoverage.indexed > 0 else {
             throw MLSmartSearchQueryError.unavailable
         }
@@ -1045,13 +1070,10 @@ public actor MLSmartSearchLifecycle {
         guard generation == sessionGeneration, !isShutDown else {
             throw MLSmartSearchQueryError.staleEpoch
         }
-        let results = try await deps.resourceCoordinator.withHeavyPermit(
+        let answer = try await deps.resourceCoordinator.withHeavyPermit(
             LibraryWorkRequest(workload: .mlInference, intent: .interactive, memoryClass: .small)
         ) { _ in
-            try await session.search(
-                text, limit: limit,
-                shouldContinue: { true }
-            )
+            try await run(session)
         }
         guard generation == sessionGeneration else {
             throw MLSmartSearchQueryError.staleEpoch
@@ -1060,13 +1082,7 @@ public actor MLSmartSearchLifecycle {
         guard generation == sessionGeneration, !isShutDown,
             currentInventory.sourceEpoch == initialInventory.sourceEpoch
         else { throw MLSmartSearchQueryError.staleEpoch }
-        let allowedUIDs = Set(currentInventory.uids)
-        return MLSearchResults(
-            descriptor: results.descriptor,
-            queryText: results.queryText,
-            results: results.results.filter { allowedUIDs.contains($0.uid) },
-            durationMs: results.durationMs
-        )
+        return (answer, currentInventory)
     }
 
     /// Suggestion prompts share one scan of the active index. The sensitive gate needs a complete result.

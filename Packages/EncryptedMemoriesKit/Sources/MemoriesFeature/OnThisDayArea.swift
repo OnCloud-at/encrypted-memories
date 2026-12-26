@@ -272,7 +272,8 @@ struct OnThisDayStackView: View {
     private var cards: some View {
         ZStack {
             ForEach(behindCards.reversed(), id: \.item.uid) { card in
-                OnThisDayCardImage(uid: card.item.uid, thumbnails: thumbnails, side: side)
+                SquareThumbnail(uid: card.item.uid, feed: thumbnails, side: side)
+                    .clipShape(OnThisDayMotion.cardShape)
                     .scaleEffect(1 - OnThisDayMotion.cardBehindScaleStep * CGFloat(card.depth))
                     .rotationEffect(.degrees(rotation(depth: card.depth)))
                     .offset(
@@ -377,7 +378,8 @@ struct OnThisDayStackView: View {
         if isPlaying, let avPlayer = player?.playback.player {
             OnThisDayCardVideo(player: avPlayer, side: side)
         } else {
-            OnThisDayCardImage(uid: current.uid, thumbnails: thumbnails, side: side)
+            SquareThumbnail(uid: current.uid, feed: thumbnails, side: side)
+                .clipShape(OnThisDayMotion.cardShape)
         }
     }
 

@@ -4,17 +4,6 @@ import XCTest
 @testable import PhotoViewerCore
 
 final class ViewerReplacementFollowTests: XCTestCase {
-    /// A kept page finds its photo after a follow; two pages that became one keep the open page.
-    func testKeptPageFindsItsPhotoAfterTheCollectionShrank() {
-        let after = ["t"].map(uid)
-        XCTAssertEqual(ViewerReplacementFollow.newIndex(of: uid("t"), near: 1, count: 1, uidAt: { after[$0] }), 0)
-        let shifted = ["a", "b", "t", "c"].map(uid)
-        XCTAssertEqual(ViewerReplacementFollow.newIndex(of: uid("t"), near: 3, count: 4, uidAt: { shifted[$0] }), 2)
-        XCTAssertEqual(ViewerReplacementFollow.newIndex(of: uid("c"), near: 0, count: 4, uidAt: { shifted[$0] }), 3)
-        XCTAssertNil(ViewerReplacementFollow.newIndex(of: uid("gone"), near: 2, count: 4, uidAt: { shifted[$0] }))
-        XCTAssertNil(ViewerReplacementFollow.newIndex(of: uid("t"), near: 0, count: 0, uidAt: { _ in uid("x") }))
-    }
-
     func testOpenPhotoFollowsItsEditAtTheSamePage() throws {
         let items = [item("a"), item("u0"), item("b")]
         let followed = try XCTUnwrap(

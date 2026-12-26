@@ -126,8 +126,10 @@ public struct BurstSelectionModel: Equatable, Sendable {
             selectedIndex = nil
             return
         }
+        // A frame that the person chose while the series loaded stays the shown one.
+        let shown = current(fallback: item).uid
         items = group
-        selectedIndex = group.firstIndex(where: { $0.uid == item.uid }) ?? 0
+        selectedIndex = group.firstIndex { $0.uid == shown } ?? group.firstIndex { $0.uid == item.uid } ?? 0
         isGroupConfirmed = true
     }
 
