@@ -111,11 +111,9 @@ public final class AppleLibraryRuntimeAdapter {
         // the app returns to the foreground) from letting the backup read the previous network.
         let runtimeState = runtimeState
         networkMonitor.pathUpdateHandler = { path in
-            let state = LibraryNetworkState(path: Self.networkPath(path))
-            runtimeState.update {
-                $0.network = state
-                $0.network.requiresConnection = path.status == .requiresConnection
-            }
+            var state = LibraryNetworkState(path: Self.networkPath(path))
+            state.requiresConnection = path.status == .requiresConnection
+            runtimeState.update { $0.network = state }
         }
         networkMonitor.start(queue: networkQueue)
     }

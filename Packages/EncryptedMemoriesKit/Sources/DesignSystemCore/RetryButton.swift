@@ -84,9 +84,13 @@ struct OfflineRetry: ViewModifier {
     func body(content: Content) -> some View {
         let online = canProceed(online: NetworkMonitor.shared.isOnline)
         Group {
-            if online || style == nil { content }
-            else if style == .prominent { OfflineContentUnavailableView() }
-            else { Text(L10n.string("offline.content_title")).foregroundStyle(.secondary) }
+            if online || style == nil {
+                content
+            } else if style == .prominent {
+                OfflineContentUnavailableView()
+            } else {
+                Text(L10n.string("offline.content_title")).foregroundStyle(.secondary)
+            }
         }
         .task(id: online) {
             guard let reload, needsNetwork else { return }

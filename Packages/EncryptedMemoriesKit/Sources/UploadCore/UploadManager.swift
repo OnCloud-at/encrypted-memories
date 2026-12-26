@@ -1083,19 +1083,16 @@ public actor UploadManager {
     /// buffer prevents one unstructured Task per byte/block callback, while finishing and joining the stream
     /// guarantees that the latest progress is applied before the terminal upload state is published.
     private func upload(
-        _ request: PhotoUploadRequest,
-        reportingProgressFor id: UploadQueueItemID
+        _ request: PhotoUploadRequest, reportingProgressFor id: UploadQueueItemID
     ) async throws -> PhotoUID {
-        // The item keeps its current state while it waits for a running backup transfer to end.
         try await uploader.ensureRemoteCapacity(forBytes: request.fileSize, filename: request.name)
+        // The item keeps its current state while it waits for a running backup transfer to end.
         let reservation = try await uploader.reserveNetwork(allowsExpensiveNetwork: request.allowsExpensiveNetwork)
         defer { reservation.release() }
         var request = request
         request.networkReservation = reservation
         let (stream, continuation) = AsyncStream.makeStream(
-            of: UploadProgress.self,
-            bufferingPolicy: .bufferingNewest(1)
-        )
+            of: UploadProgress.self, bufferingPolicy: .bufferingNewest(1))
         let consumer = Task { [weak self] in
             for await progress in stream {
                 guard !Task.isCancelled else { return }
@@ -1365,7 +1362,8 @@ public actor UploadManager {
             let size = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
             let original = jobs[id]?.fileNumber
             let readable = size > 0 && FileManager.default.isReadableFile(atPath: item.fileURL.path)
-            jobs[id]?.item.obstructionCleared = readable
+            jobs[id]?.item.obstructionCleared =
+                readable
                 && (original == nil || original == (attrs?[.systemFileNumber] as? NSNumber))
                 && (item.byteCount == 0 || size == item.byteCount)
                 && (item.failureCause != .accountStorage || (available ?? -1) >= size)
