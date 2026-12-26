@@ -38,41 +38,6 @@ struct MobileAlbumOverviewScreen: View {
     }
 }
 
-/// Cells in columns. On a partly open iPhone Duo the middle gap lies over the fold.
-struct MobileCollectionsGrid<Content: View>: View {
-    let grid: AlbumCoverGrid
-    let columns: Int
-    var spacing: CGFloat = 8
-    var rowSpacing: CGFloat = 8
-    var equalCells = false
-    @ViewBuilder let content: Content
-    @State private var span: ClosedRange<CGFloat>?
-
-    private var items: [GridItem] {
-        guard let span, let cells = grid.cells(columns: columns, spacing: spacing, equal: equalCells, in: span) else {
-            return Array(repeating: GridItem(.flexible(), spacing: spacing, alignment: .top), count: columns)
-        }
-        let half = max(columns / 2, 1)
-        return (1...2 * half).map {
-            GridItem(
-                .fixed($0 > half ? cells.trailing : cells.leading), spacing: $0 == half ? cells.middleGap : spacing,
-                alignment: .top)
-        }
-    }
-
-    var body: some View {
-        LazyVGrid(columns: items, spacing: rowSpacing) { content }
-            // Without the minimum, rounded columns can widen the span that they are computed from.
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .onGeometryChange(for: ClosedRange<CGFloat>.self) {
-                let frame = $0.frame(in: .albumCovers)
-                return frame.minX...frame.maxX
-            } action: {
-                span = $0
-            }
-    }
-}
-
 /// Album covers in columns. Each cover is a button of its own.
 struct MobileAlbumCovers: View {
     @Environment(MobileLibraryModel.self) private var model
@@ -82,7 +47,7 @@ struct MobileAlbumCovers: View {
     let open: (PhotoFilter) -> Void
 
     var body: some View {
-        MobileCollectionsGrid(grid: grid, columns: grid.columns, spacing: 12, rowSpacing: 16, equalCells: true) {
+        CollectionsGrid(grid: grid, columns: grid.columns, spacing: 12, rowSpacing: 16, equalCells: true) {
             ForEach(albums) { album in
                 Button {
                     open(.album(id: album.id, title: album.title))

@@ -66,7 +66,7 @@ public struct ExactDuplicateFingerprint: Sendable, Hashable {
     /// The fingerprint comes from `matchingOnly(_:)`.
     var matchesOnlyItsNode: Bool { onlyNode != nil }
 
-    /// The values of `detail` are equal in both fingerprints. `livePhoto` is no value of a fingerprint, so it is equal.
+    /// The values of `detail` are equal in both fingerprints.
     func equals(_ other: ExactDuplicateFingerprint, in detail: ExactDuplicateDetail) -> Bool {
         switch detail {
         case .date: captureTime == other.captureTime
@@ -75,7 +75,6 @@ public struct ExactDuplicateFingerprint: Sendable, Hashable {
         case .dimensions: pixelWidth == other.pixelWidth && pixelHeight == other.pixelHeight
         case .duration: durationSeconds == other.durationSeconds
         case .fileType: mimeType == other.mimeType
-        case .livePhoto: true
         }
     }
 
@@ -106,9 +105,6 @@ public enum ExactDuplicateDetail: String, CaseIterable, Sendable {
     case duration
     /// The MIME type.
     case fileType
-    /// One copy is a Live Photo and another is not. The fingerprint does not hold it, so it never decides alone that
-    /// copies differ; see `ExactDuplicateReviewGroup.differences(with:)`.
-    case livePhoto
 }
 
 extension ExactDuplicateGroup {

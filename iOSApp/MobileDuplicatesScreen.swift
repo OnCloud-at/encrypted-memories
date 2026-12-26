@@ -22,10 +22,9 @@ struct MobileDuplicatesScreen: View {
     private static let tile = ExactDuplicateTileLayout(side: 104, cornerRadius: 10)
 
     var body: some View {
-        let snapshot = libraryModel.snapshot
         ExactDuplicatesView(
             model: model, route: $route, confirmsMergeAll: $confirmsMergeAll, accent: ProtonColor.primary,
-            tile: Self.tile, item: { snapshot.item(for: $0) },
+            tile: Self.tile, item: { libraryModel.snapshot.item(for: $0) },
             thumbnails: ExactDuplicateThumbnails(feedCore: feed?.feedCore),
             libraryRevision: libraryModel.timelineRevision, onOpen: openPhoto
         )
@@ -34,7 +33,7 @@ struct MobileDuplicatesScreen: View {
             if route.offersMergeAll(of: model) {
                 ToolbarItem(placement: .topBarTrailing) {
                     ExactDuplicatesMergeAllButton(
-                        model: model, list: route.shown(of: model), item: { snapshot.item(for: $0) },
+                        model: model, item: { libraryModel.snapshot.item(for: $0) },
                         libraryRevision: libraryModel.timelineRevision, confirms: $confirmsMergeAll)
                 }
             }

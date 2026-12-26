@@ -693,12 +693,6 @@ import os
             Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0.members) })
         }
 
-        func captureDates(of members: [PhotoUID]) async -> [PhotoUID: Date] {
-            Dictionary(
-                members.compactMap { member in dates[member].map { (member, $0) } },
-                uniquingKeysWith: { first, _ in first })
-        }
-
         func rankMembers(
             of groups: [ExactDuplicateGroup], ranked: @escaping @Sendable (ExactDuplicateRankingPage) async -> Void
         ) async {

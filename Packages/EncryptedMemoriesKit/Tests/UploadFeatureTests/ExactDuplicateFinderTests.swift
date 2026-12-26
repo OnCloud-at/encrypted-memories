@@ -1859,7 +1859,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
     }
 
     @MainActor
-    func testEachGroupShowsTheSpaceItsMergeFreesFromTheManifestOrTheNodeAndNoneWhenUnknown() async throws {
+    func testEachGroupGetsItsSizeFromTheManifestOrTheNodeWhenKnown() async throws {
         let manifest = (0..<3).map { _ in server.seedLink(digest: digest("manifest")) }
         let node = (0..<2).map { _ in server.seedLink(digest: digest("node")) }
         _ = (0..<2).map { _ in server.seedLink(digest: digest("unknown")) }
@@ -1872,13 +1872,10 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
         let model = ExactDuplicatesModel(finder: finder)
         await model.load()
-        let sizes = Dictionary(uniqueKeysWithValues: model.groups.map { ($0.id, $0.freedBytes) })
-        XCTAssertEqual(sizes[hash("manifest")], 8_000, "two duplicates of 4,000 bytes")
+        let sizes = Dictionary(uniqueKeysWithValues: model.groups.map { ($0.id, $0.byteSize) })
+        XCTAssertEqual(sizes[hash("manifest")], 4_000)
         XCTAssertEqual(sizes[hash("node")], 1_500, "the node read of the ranking gives the size")
         XCTAssertEqual(sizes[hash("unknown")] ?? nil, nil, "no size until it is known")
-        XCTAssertEqual(model.totalFreedBytes, 9_500)
-        let unknown = try XCTUnwrap(model.groups.first { $0.id == hash("unknown") })
-        XCTAssertNil(unknown.freedText)
     }
 
     func testRelatedFilesOfAProvenCompoundAreNoCandidates() throws {
@@ -6550,7 +6547,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(
             confirming.keepResult,
             ExactDuplicateMergeResult(
-                title: L10n.string("duplicates.kept_title \(2)"), message: L10n.string("duplicates.keep_none_shared")),
+                title: L10n.string("duplicates.kept_title \(2)"), message: ""),
             "both copies that stayed count")
         XCTAssertEqual(Set(alone.stayed ?? []), [shared[1], shared[2]])
         XCTAssertNil(confirming.notice, "only the screen that confirmed shows the notice")
@@ -6565,7 +6562,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             confirming.keepResult,
             ExactDuplicateMergeResult(
                 title: L10n.string("duplicates.kept_title \(1)"),
-                message: L10n.string("duplicates.kept_reason_copy_failed")),
+                message: ""),
             "the run counts the merged group and the changed group")
         confirming.dismissMergeResult()
         // The new read after the changed group checks the groups again; a confirmation waits for that check.
@@ -7378,7 +7375,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
             _ = try await finder.merge([request])[0].get()
 
             XCTAssertEqual(
-                copies.map(state(of:)), change == "none" ? [.active, .trashed, .trashed] : [.active, .active, .active],
+                copies.map(state(of:)),
+                change == "none" ? [.active, .trashed, .trashed] : [.active, .active, .active],
                 change)
             XCTAssertEqual(mergeJournal.pendingMerges(), [])
         }

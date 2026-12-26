@@ -1,30 +1,71 @@
 import Foundation
+import PhotosCore
 
-/// The list that the Duplicates screen shows, on every platform: the identical copies, or a review list. Once the last
-/// group of a review list left, the identical copies show until the person selects a list again.
 @MainActor
 public struct ExactDuplicatesRoute {
-    /// The review list that the person selected. Nil for the identical copies.
-    public var selected: ExactDuplicateReviewList?
-
+    public var similar = false
     public init() {}
 
-    /// The review list that shows. Nil for the identical copies.
-    public func shown(of model: ExactDuplicatesModel) -> ExactDuplicateReviewList? {
-        selected.flatMap { model.reviewGroupCount($0) > 0 ? $0 : nil }
+    public func hasSimilar(in model: ExactDuplicatesModel) -> Bool {
+        model.isListed(.possible) || model.isListed(.moments)
     }
 
-    /// The lists that the person can switch between: the identical copies first, and each review list with groups.
-    public func choices(of model: ExactDuplicatesModel) -> [ExactDuplicateReviewList?] {
-        [nil] + ExactDuplicateReviewList.allCases.filter { model.isListed($0) || $0 == shown(of: model) }
-    }
-
-    /// Merge All belongs to the identical copies and to the list with suggested copies.
     public func offersMergeAll(of model: ExactDuplicatesModel) -> Bool {
-        let list = shown(of: model)
-        return list == nil || list == ExactDuplicatesModel.keepSuggestionList
+        !similar || !hasSimilar(in: model)
+    }
+}
+
+extension ExactDuplicatesModel {
+    /// Each content hash appears once, even when some copies also form an equal subset.
+    public struct Card: Identifiable, Equatable {
+        public let index: Int
+        public let exact: Group?
+        public let review: ExactDuplicateReviewGroup?
+        public let list: ExactDuplicateReviewList?
+        public let suggestion: KeepSuggestion?
+        public let rotated: Set<PhotoUID>
+        public let reason: String?
+        public let canMerge: Bool
+        public var id: String { exact?.id ?? review?.id ?? "" }
+        public var members: [PhotoUID] { exact?.members ?? review?.members ?? [] }
+        public var marked: PhotoUID? { exact?.kept ?? suggestion?.keep }
+        public var identifier: String { list?.identifier ?? "duplicates" }
+        public var offersComparison: Bool { !rotated.isEmpty || (!canMerge && suggestion == nil) }
+        public var needsReview: Bool {
+            offersComparison || suggestion?.givesUpDetails == true
+        }
     }
 
-    /// Call when the listed groups change.
-    public mutating func follow(_ model: ExactDuplicatesModel) { selected = shown(of: model) }
+    public func cards(
+        in list: ExactDuplicateReviewList?, libraryRevision: UInt64, item: (PhotoUID) -> PhotoItem?
+    ) -> [Card] {
+        let rotatedText = L10n.string("duplicates.orientation")
+        if let list {
+            return reviewGroups(list).enumerated().map { index, group in
+                Card(
+                    index: index, exact: nil, review: group, list: list, suggestion: nil,
+                    rotated: [], reason: nil, canMerge: false)
+            }
+        }
+        let differing = isListed(.differing) ? differingGroups : []
+        let suggestions = presentedKeepSuggestions(in: .differing, libraryRevision: libraryRevision, item: item)
+        let hashes = Set(differing.map(\.id))
+        let exact = visibleGroups.filter { !hashes.contains($0.scanGroup.contentHash) }
+        return exact.enumerated().map { index, group in
+            Card(
+                index: index, exact: group, review: nil, list: nil, suggestion: Self.keepToConfirm(of: group),
+                rotated: group.rotated, reason: group.rotated.isEmpty ? group.keptReasonMessage : rotatedText,
+                canMerge: group.rotated.isEmpty && group.keptReason != .albumRefusesFile)
+        }
+            + differing.enumerated().map { index, group in
+                let rotated = rotatedCopies(in: group.members)
+                let suggestion = suggestions[group.id]
+                let reason =
+                    rotated.isEmpty
+                    ? (suggestion == nil ? keepAbsenceLine(of: group, in: .differing, item: item) : nil) : rotatedText
+                return Card(
+                    index: index, exact: nil, review: group, list: .differing, suggestion: suggestion,
+                    rotated: rotated, reason: reason, canMerge: false)
+            }
+    }
 }

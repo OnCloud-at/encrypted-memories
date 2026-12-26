@@ -1,4 +1,4 @@
-import AlbumsFeature
+import DesignSystemCore
 import SwiftUI
 import Testing
 

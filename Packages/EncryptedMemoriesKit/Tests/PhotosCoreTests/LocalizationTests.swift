@@ -436,20 +436,6 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
-    func testPartialMergeFailureReasonIsEnglishAndGerman() throws {
-        for (language, text) in [
-            ("en", "These groups could not be merged."),
-            ("de", "Diese Gruppen konnten nicht zusammengeführt werden."),
-        ] {
-            let path = try XCTUnwrap(L10n.resourceBundle.path(forResource: language, ofType: "lproj"), language)
-            let bundle = try XCTUnwrap(Bundle(path: path), language)
-            XCTAssertEqual(
-                String(
-                    localized: "duplicates.merge_unavailable_reason", bundle: bundle,
-                    locale: Locale(identifier: language)), text)
-        }
-    }
-
     func testDuplicateThumbnailUnavailableLabelIsEnglishAndGerman() throws {
         let key = "duplicates.thumbnail_unavailable"
         XCTAssertEqual(try localizedValue(key, language: "en", in: packageCatalog), "Thumbnail unavailable")

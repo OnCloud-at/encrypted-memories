@@ -358,7 +358,7 @@ struct MainView: View {
                     mapClusterPresentation = nil
                 }
                 if newValue != .duplicates {
-                    duplicatesRoute.selected = nil
+                    duplicatesRoute = ExactDuplicatesRoute()
                 }
                 // Switching sidebar route while a photo/video is open: close the viewer INSTANTLY so the new tab's
                 // grid (or Map) just shows. No zoom-back-to-cell - the photo's cell usually isn't in the new
@@ -2748,7 +2748,7 @@ struct MainView: View {
             if selection == .duplicates, let duplicates, duplicatesRoute.offersMergeAll(of: duplicates) {
                 ToolbarItem(placement: .primaryAction) {
                     ExactDuplicatesMergeAllButton(
-                        model: duplicates, list: duplicatesRoute.shown(of: duplicates),
+                        model: duplicates,
                         item: { timelineModel.allLibraryItem(matching: $0) },
                         libraryRevision: timelineModel.wholeLibraryContentRevision,
                         confirms: $confirmsDuplicateMergeAll)
@@ -2758,7 +2758,7 @@ struct MainView: View {
             ToolbarItem(placement: .primaryAction) { uploadToolbarMenu }
             // Duplicates has no grid and no selection, so the switch between its lists replaces their controls.
             if selection == .duplicates {
-                if let duplicates, duplicatesRoute.choices(of: duplicates).count > 1 {
+                if let duplicates, duplicatesRoute.hasSimilar(in: duplicates) {
                     ToolbarItem(placement: .principal) {
                         ExactDuplicatesListPicker(model: duplicates, route: $duplicatesRoute)
                     }
