@@ -38,7 +38,7 @@ struct SidebarView: View {
             smartCollections: smartSearch?.smartCollections ?? [],
             offersSmartSearch: smartSearch?.canBeTurnedOn == true,
             duplicateCount: duplicates?.collectionBadge,
-            showsLibrary: true,
+            showsPeople: smartSearch?.isEnabled == true, showsLibrary: true,
             showsMap: mapAndPlacesEnabled)
     }
 

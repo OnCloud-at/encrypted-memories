@@ -590,6 +590,10 @@ private struct MobileAdaptiveTabShell: View {
                 MobileTimelineScreen(
                     surface: .library,
                     isActive: selection == .photos,
+                    openPeople: {
+                        collectionsPath = [.people]
+                        selection = .collections
+                    },
                     scrollToLatestSignal: photosScrollSignal
                 )
             }

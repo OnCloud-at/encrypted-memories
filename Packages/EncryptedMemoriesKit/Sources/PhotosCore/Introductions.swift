@@ -73,7 +73,19 @@ public final class Introductions {
         guard session == .usable, libraryReady, releaseOwner == nil, let day = waitUntilTomorrow else { return nil }
         if releasePending { return .release }
         guard !external else { return nil }
-        return calendar.compare(day, to: now, toGranularity: .day) == .orderedAscending && backupAvailableAndOff()
-            ? .backup : nil
+        return isLaterDay(day, than: now, calendar: calendar) && backupAvailableAndOff() ? .backup : nil
+    }
+
+    public func offersPeople(
+        session: AppRouteSessionState, external: Bool, libraryReady: Bool, now: Date, calendar: Calendar = .current
+    ) -> Bool {
+        guard session == .usable, libraryReady, !external, releaseOwner == nil, !releasePending,
+            let day = waitUntilTomorrow
+        else { return false }
+        return isLaterDay(day, than: now, calendar: calendar)
+    }
+
+    private func isLaterDay(_ day: Date, than now: Date, calendar: Calendar) -> Bool {
+        calendar.compare(day, to: now, toGranularity: .day) == .orderedAscending
     }
 }

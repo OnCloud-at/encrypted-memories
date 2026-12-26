@@ -68,15 +68,30 @@ enum IntroductionLaunch {
 
     static let tips: TipGroup? = {
         guard (try? Tips.configure([.displayFrequency(.daily)])) != nil else { return nil }
-        return TipGroup(.firstAvailable) { BackupTip() }
+        return TipGroup(.firstAvailable) {
+            BackupTip()
+            PeopleTip()
+        }
     }()
 }
 
 private struct BackupTip: Tip {
+    @Parameter static var eligible = false
+    var rules: [Rule] { #Rule(Self.$eligible) { $0 == true } }
     var title: Text { Text(L10n.string("intro.backup")) }
     var message: Text? { Text(L10n.string("intro.backup_tip")) }
     var image: Image? { Image(systemName: "arrow.up.circle") }
     var actions: [Action] { Action(title: L10n.string("empty.set_up_backup")) }
+    var options: [any TipOption] { MaxDisplayCount(1) }
+}
+
+private struct PeopleTip: Tip {
+    @Parameter static var eligible = false
+    var rules: [Rule] { #Rule(Self.$eligible) { $0 == true } }
+    var title: Text { Text(L10n.string("people.tip_title")) }
+    var message: Text? { Text(L10n.string("people.tip_message")) }
+    var image: Image? { Image(systemName: "person.2") }
+    var actions: [Action] { Action(title: L10n.string("people.view")) }
     var options: [any TipOption] { MaxDisplayCount(1) }
 }
 
@@ -150,9 +165,13 @@ struct LibraryIntroductions: ViewModifier {
     let backup: () -> LibraryEmptyBackupAction?
     let automaticBackupIsRunning: Bool
     let backupIsOff: Bool
+    var search: MLSmartSearchController?
+    var openPeople: () -> Void = {}
     @Environment(\.scenePhase) private var phase
     @State private var place = PhotoLibraryContinuedBackupPrompt.Asker(marker: .stored())
     @State private var showsTip = false
+    @State private var currentTip: (any Tip)?
+    @State private var peopleSource: ObjectIdentifier?
     #if os(iOS)
         @Environment(\.introductionProbe) private var probe
     #endif
@@ -170,29 +189,79 @@ struct LibraryIntroductions: ViewModifier {
         #endif
     }
 
-    private var canShowTip: Bool {
-        guard ready, phase == .active, !interrupted, let history = IntroductionLaunch.history else { return false }
+    private var commonAdmission: Bool { ready && phase == .active && IntroductionLaunch.admitted }
+
+    private var canShowBackup: Bool {
+        guard commonAdmission, !interrupted, let history = IntroductionLaunch.history else { return false }
         return history.offer(
             session: AppRoutes.inbox.session, external: AppRoutes.inbox.hasExternalArrival,
             libraryReady: true, backupAvailableAndOff: backupIsOff, now: .now) == .backup
-            && IntroductionLaunch.tips?.currentTip != nil
+            && backup()?.isOffered(for: .all) == true
+    }
+
+    private var peopleSearch: MLSmartSearchController? {
+        guard commonAdmission, let history = IntroductionLaunch.history,
+            history.offersPeople(
+                session: AppRoutes.inbox.session, external: AppRoutes.inbox.hasExternalArrival,
+                libraryReady: true, now: .now),
+            let search, search.snapshot.isEnabled, search.snapshot.removal == .none
+        else { return nil }
+        return search
+    }
+
+    private var canShowPeople: Bool {
+        peopleSearch.map(ObjectIdentifier.init) == peopleSource && peopleSource != nil
+    }
+
+    private var canShowTip: Bool {
+        if currentTip is BackupTip { return canShowBackup }
+        if currentTip is PeopleTip { return canShowPeople }
+        return false
     }
 
     func body(content: Content) -> some View {
         let canShow = canShowTip
         content
             .safeAreaInset(edge: .top, alignment: .leading, spacing: 0) {
-                if showsTip, canShow, let tip = IntroductionLaunch.tips?.currentTip {
+                if showsTip, canShow, let tip = currentTip {
                     TipView(tip) { _ in
                         tip.invalidate(reason: .actionPerformed)
-                        if let action = backup(), action.isOffered(for: .all) { action.perform() }
+                        if tip is PeopleTip, canShowPeople { openPeople() }
+                        if tip is BackupTip, let action = backup(), action.isOffered(for: .all) { action.perform() }
                     }
                     .frame(maxWidth: 350)
                     .padding(.horizontal)
                 }
             }
-            .task(id: canShow) { await presentTip() }
+            .task {
+                guard let group = IntroductionLaunch.tips else { return }
+                for await tip in group.currentTipUpdates { currentTip = tip }
+            }
+            .onChange(of: canShowBackup, initial: true) { _, eligible in
+                if phase == .active { BackupTip.eligible = eligible }
+            }
+            .onChange(of: canShowPeople, initial: true) { _, eligible in
+                if phase == .active { PeopleTip.eligible = eligible }
+            }
+            .task(id: peopleSearch.map(ObjectIdentifier.init)) { await findVisiblePeople() }
+            .task(id: canShow ? currentTip?.id : nil) { await presentTip() }
             .onDisappear { place.questionClosed() }
+    }
+
+    private func findVisiblePeople() async {
+        peopleSource = nil
+        guard let search = peopleSearch, let changes = await search.lifecycleActor.peopleChanges() else { return }
+        let source = ObjectIdentifier(search)
+        for await _ in changes {
+            guard !Task.isCancelled, peopleSearch === search else { return }
+            if let directory = try? await search.lifecycleActor.peopleDirectory(), !Task.isCancelled,
+                peopleSearch === search, !directory.visible.isEmpty
+            {
+                peopleSource = source
+                return
+            }
+            try? await Task.sleep(for: .seconds(2))
+        }
     }
 
     private func presentTip() async {
@@ -210,7 +279,7 @@ struct LibraryIntroductions: ViewModifier {
             switch place.nextWhenCalm(at: .now) {
             case .none: return
             case .ask:
-                showsTip = canShowTip && backup()?.isOffered(for: .all) == true
+                showsTip = canShowTip
                 if !showsTip { place.questionClosed() }
                 return
             case .held, .wait:

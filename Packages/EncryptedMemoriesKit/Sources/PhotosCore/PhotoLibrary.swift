@@ -58,6 +58,8 @@ public enum PhotoFilter: Equatable, Hashable, Sendable {
     case sharedAlbum(volumeID: String, nodeID: String, title: String)
     /// The library photos that the on-device analysis found for one collection.
     case smartCollection(SmartCollectionID)
+    case people
+    case person(Int64)
     case trash
     /// The whole-library Map view - no timeline load; the detail shows the map instead.
     case map
@@ -76,10 +78,17 @@ public enum PhotoFilter: Equatable, Hashable, Sendable {
         return nil
     }
 
+    public var personID: Int64? {
+        if case .person(let id) = self { return id }
+        return nil
+    }
+
+    public var needsSmartSearch: Bool { self == .people || personID != nil || smartCollection != nil }
+
     /// Whether selecting this route should load timeline sections into the Metal grid.
     public var hasTimeline: Bool {
         switch self {
-        case .albums, .sharedAlbums, .map, .duplicates: false
+        case .albums, .sharedAlbums, .map, .duplicates, .people: false
         default: true
         }
     }
@@ -108,6 +117,7 @@ public extension PhotoFilter {
         case .albums: L10n.string("collections.section_albums")
         case .sharedAlbums: L10n.string("collections.section_shared_with_me")
         case .album(_, let title), .sharedAlbum(_, _, let title): title
+        case .people, .person: L10n.string("people.title")
         case .smartCollection(let id): id.title
         case .trash: L10n.string("collections.trash")
         case .map: L10n.string("collections.map")
@@ -120,6 +130,7 @@ public extension PhotoFilter {
         case .all: "photo.on.rectangle.angled"
         case .tag(let tag): tag.systemImage
         case .albums, .sharedAlbums, .album, .sharedAlbum: "rectangle.stack"
+        case .people, .person: "person.2"
         case .smartCollection(let id): id.systemImage
         case .trash: "trash"
         case .map: "map"
@@ -132,6 +143,7 @@ public extension PhotoFilter {
         switch self {
         case .albums: "collections.seeAllAlbums"
         case .sharedAlbums: "collections.seeAllSharedAlbums"
+        case .people: "people.entry"
         case .duplicates: "duplicates.entry"
         case .smartCollection(let id): "smartcollections.\(id.rawValue)"
         default: ""
@@ -158,7 +170,7 @@ public extension PhotoFilter {
                 description: L10n.string("empty.album_description"),
                 systemImage: systemImage
             )
-        case .smartCollection:
+        case .smartCollection, .people, .person:
             PhotoFilterEmptyStateCopy(
                 title: title,
                 description: L10n.string("smartcollections.empty_description"),

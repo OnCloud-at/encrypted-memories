@@ -48,6 +48,7 @@ struct MobileTimelineScreen: View {
     /// Whether the Photos tab is the active surface. Threaded into the grid so a hidden grid stops its
     /// render loop; defaults to true so previews/other embeds keep the grid live.
     var isActive: Bool = true
+    private var openPeople: () -> Void
     /// Extra points reserved between the safe-area top and the first grid row while the search scope
     /// picker is presented (issue #944). Passed straight through to `UIKitTimelineGrid.scopeBarGap`;
     /// zero on every surface without a scope picker.
@@ -109,6 +110,7 @@ struct MobileTimelineScreen: View {
     init(
         surface: MobileTimelineSurface = .library,
         isActive: Bool = true,
+        openPeople: @escaping () -> Void = {},
         scopeBarGap: CGFloat = 0,
         scrollToLatestSignal: Int = 0,
         searchText: Binding<String> = .constant(""),
@@ -118,6 +120,7 @@ struct MobileTimelineScreen: View {
     ) {
         self.surface = surface
         self.isActive = isActive
+        self.openPeople = openPeople
         self.scopeBarGap = scopeBarGap
         self.scrollToLatestSignal = scrollToLatestSignal
         _searchText = searchText
@@ -613,10 +616,11 @@ struct MobileTimelineScreen: View {
             LibraryIntroductions(
                 ready: launchChromeVisible && model.allowsFirstPaintSuggestions && onThisDayHostState.allowsArea
                     && !onThisDayCover.isCovered && !showsOnThisDayArea && !sceneContext.settingsPresented
-                    && !showEmptyLibraryBackupSettings,
+                    && !showEmptyLibraryBackupSettings && isActive && surface == .library,
                 uploads: model.facade?.uploadCoordinator.stats, backup: { emptyLibraryBackupAction },
                 automaticBackupIsRunning: model.photoBackup?.isSyncing == true,
-                backupIsOff: model.photoBackup?.isEnabled == false)
+                backupIsOff: model.photoBackup?.isEnabled == false, search: model.smartSearch,
+                openPeople: openPeople)
         )
         .overlay(alignment: .top) { TopFrostBar(height: topFrostHeight) }
         .task(id: verticalSizeClass) {

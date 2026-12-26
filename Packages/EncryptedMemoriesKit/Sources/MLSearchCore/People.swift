@@ -6,8 +6,11 @@ public struct PeopleDirectory: Sendable {
     public let hidden: [FacePerson]
     public let named: [FacePerson]
     public let progress: Double?
+    public enum Availability: Sendable { case pending, offline, unavailable }
+    public let availability: Availability
 
-    init(_ people: [FacePerson], progress: Double?) {
+    init(_ people: [FacePerson], progress: Double?, availability: Availability = .pending) {
+        self.availability = availability
         self.progress = progress
         hidden = people.filter { $0.isHidden && !$0.areDetailsUnreadable && $0.photoCount > 0 }
         named = people.filter { !$0.isHidden && $0.details.name != nil }

@@ -478,7 +478,7 @@ public final class TimelineViewModel {
     /// from the direct endpoints. A smart collection is a part of the library, which the grid narrows. No-op if already
     /// showing that filter.
     public func select(_ route: PhotoFilter) async {
-        let newFilter = route.smartCollection == nil ? route : .all
+        let newFilter = route.smartCollection != nil || route.personID != nil ? .all : route
         guard newFilter != filter else { return }
         filter = newFilter
         if route.smartCollection != nil, let allRouteSnapshot {
@@ -1580,6 +1580,8 @@ public final class TimelineViewModel {
         case .trash: return "trash"
         case .map: return "map"
         case .duplicates: return "duplicates"
+        case .people: return "people"
+        case .person: return "person"
         }
     }
 

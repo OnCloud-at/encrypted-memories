@@ -78,6 +78,7 @@
         private let onSelectionChanged: ((Set<PhotoUID>) -> Void)?
         private let dragOutProvider: (any OriginalFileProvider)?
         private let onDragOutFailed: ((DragOutFailureKind) -> Void)?
+        private let additionalActions: (([PhotoItem]) -> [UIAction])?
         private let contextMenuActions: (([PhotoItem]) -> [PhotoContextMenuAction])?
         private let onContextMenuAction: ((PhotoContextMenuAction, [PhotoItem]) -> Void)?
         private let onSystemPresentationChange: ((Bool) -> Void)?
@@ -121,6 +122,7 @@
             onSelectionChanged: ((Set<PhotoUID>) -> Void)? = nil,
             dragOutProvider: (any OriginalFileProvider)? = nil,
             onDragOutFailed: ((DragOutFailureKind) -> Void)? = nil,
+            additionalActions: (([PhotoItem]) -> [UIAction])? = nil,
             contextMenuActions: (([PhotoItem]) -> [PhotoContextMenuAction])? = nil,
             onContextMenuAction: ((PhotoContextMenuAction, [PhotoItem]) -> Void)? = nil,
             onSystemPresentationChange: ((Bool) -> Void)? = nil
@@ -160,6 +162,7 @@
             self.onSelectionChanged = onSelectionChanged
             self.dragOutProvider = dragOutProvider
             self.onDragOutFailed = onDragOutFailed
+            self.additionalActions = additionalActions
             self.contextMenuActions = contextMenuActions
             self.onContextMenuAction = onContextMenuAction
             self.onSystemPresentationChange = onSystemPresentationChange
@@ -203,6 +206,7 @@
             view.onSelectionChanged = allowsPhotoActions ? onSelectionChanged : nil
             view.dragOutProvider = allowsPhotoActions ? dragOutProvider : nil
             view.onDragOutFailed = onDragOutFailed
+            view.additionalActions = allowsPhotoActions ? additionalActions : nil
             view.contextMenuActions = allowsPhotoActions ? contextMenuActions : nil
             view.onContextMenuAction = allowsPhotoActions ? onContextMenuAction : nil
             view.onSystemPresentationChange = onSystemPresentationChange
@@ -647,6 +651,7 @@
 
         /// Called on the main actor when a drag-out cannot be delivered, with the coarse failure cause.
         public var onDragOutFailed: ((DragOutFailureKind) -> Void)?
+        var additionalActions: (([PhotoItem]) -> [UIAction])?
         var contextMenuActions: (([PhotoItem]) -> [PhotoContextMenuAction])?
         var onContextMenuAction: ((PhotoContextMenuAction, [PhotoItem]) -> Void)?
         /// Called on the main actor with true while the grid's context menu or its share sheet covers the screen,

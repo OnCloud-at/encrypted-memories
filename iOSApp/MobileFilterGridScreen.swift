@@ -16,6 +16,7 @@ struct MobileFilterGridScreen: View {
     @Environment(MobileLibraryModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let filter: PhotoFilter
+    var people: PeopleModel? = nil
 
     @Environment(MobileViewerRouter.self) private var viewerRouter
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -55,7 +56,10 @@ struct MobileFilterGridScreen: View {
     }
 
     /// The open smart collection; nil on every other route.
-    private var collection: ShownSmartCollection? { filter.smartCollection.map(smartCollections.collection) }
+    private var collection: ShownSmartCollection? {
+        if let id = filter.personID { return people?.collection(for: id) ?? .init(route: filter, content: .loading) }
+        return filter.smartCollection.map(smartCollections.collection)
+    }
 
     /// What a smart collection shows depends on its photos and on the library that holds them.
     private struct CollectionSource: Equatable {
@@ -75,6 +79,7 @@ struct MobileFilterGridScreen: View {
         alertContent
             .mobileGridContextMenu(contextMenu, model: model, onRemoved: removeContextItems)
             .task(id: filter) {
+                if filter.personID != nil { return await load() }
                 guard let id = filter.smartCollection else {
                     snapshotReconciler.reset()
                     return await load()
@@ -107,7 +112,9 @@ struct MobileFilterGridScreen: View {
             ProtonColor.backgroundNorm.ignoresSafeArea()
             gridContent
         }
-        .mobileNavigationTitle(selection.barTitle(default: filter.title))
+        .mobileNavigationTitle(
+            selection.barTitle(default: filter.title), isVisible: people == nil || selection.isSelecting
+        )
         .navigationSubtitle(selection.isSelecting ? "" : collection?.hint ?? "")
         .mobileSelectionBars(isSelecting: selection.isSelecting)
         .toolbar(content: routeToolbarContent)
@@ -134,6 +141,10 @@ struct MobileFilterGridScreen: View {
         switch phase {
         case .loading:
             GridLoadingMark()
+        case .failed where filter.personID != nil:
+            ContentUnavailableView {
+                Label(L10n.string("people.unavailable"), systemImage: "person.2")
+            }
         case .failed where collection != nil:
             LibraryLoadErrorView {
                 guard let id = filter.smartCollection else { return }
@@ -165,6 +176,14 @@ struct MobileFilterGridScreen: View {
                     onDragOutFailed: {
                         actionErrorTitle = L10n.string("dragout.error.title")
                         actionError = $0.localizedMessage
+                    },
+                    additionalActions: { items in
+                        guard let people else { return [] }
+                        return people.actions(for: Set(items.map(\.uid))).map { action in
+                            UIAction(title: action.title, image: UIImage(systemName: action.systemImage)) { _ in
+                                Task { _ = await action.perform() }
+                            }
+                        }
                     },
                     // Shared albums offer only reading actions and Save to Library; the shared policy decides.
                     contextMenuActions: {
@@ -276,6 +295,16 @@ struct MobileFilterGridScreen: View {
     }
 
     @ToolbarContentBuilder private func routeToolbarContent() -> some ToolbarContent {
+        if let people {
+            if !selection.isSelecting {
+                ToolbarItem(placement: .principal) { PersonTitle(model: people) }
+            }
+            ToolbarItem(placement: .bottomBar) {
+                PersonPhotoActions(model: people, selection: selection.selected) { selection.finish() }
+                    .mobileSelectionItemVisibility(selection.isSelecting)
+            }
+            .sharedBackgroundVisibility(selection.isSelecting ? .automatic : .hidden)
+        }
         ProminentToolbarItem(placement: .topBarTrailing, isProminent: selection.isSelecting) {
             topTrailingToolbarAction
         }
@@ -421,6 +450,11 @@ struct MobileFilterGridScreen: View {
 
     /// Shows the photos of the collection that the library holds. Without the library nothing is known yet.
     private func show(_ collection: ShownSmartCollection) async {
+        if filter.personID != nil && collection.photos == nil {
+            snapshotReconciler.reset()
+            phase = collection.content == .failed ? .failed("") : .loading
+            return
+        }
         guard collection.content != .failed else {
             phase = .failed("")
             return

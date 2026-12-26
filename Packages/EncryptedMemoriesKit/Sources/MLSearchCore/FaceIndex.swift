@@ -41,6 +41,12 @@ public actor FaceIndex {
         return fraction
     }
 
+    private var missingInstallation: MLModelCatalogEntry? {
+        didSet { if missingInstallation != oldValue { notifyObservers() } }
+    }
+
+    func awaitsDownload(_ model: MLModelCatalogEntry) -> Bool { missingInstallation == model }
+
     private let layout: MLModelInstallLayout
     private let installer: MLModelInstaller
     private let makeStore: @Sendable () -> SQLiteFaceStore?
@@ -130,6 +136,7 @@ public actor FaceIndex {
         await releaseMemory()
         active = nil
         verified = nil
+        missingInstallation = nil
         prepared = nil
         stopped = nil
         retryAt = nil
@@ -177,11 +184,13 @@ public actor FaceIndex {
             guard let record = installer.installedRecord(for: entry, revision: plan.revision) else {
                 active = nil
                 prepared = nil
+                missingInstallation = entry
                 if allowsInstallation, permitsDownload() {
                     install(entry, revision: plan.revision, admitted: admitted, installed)
                 }
                 return .rest(retry)
             }
+            missingInstallation = nil
             verified = (entry, record)
         }
         return .analysis
@@ -235,6 +244,7 @@ public actor FaceIndex {
             do {
                 let record = try await installer.install(entry) { _ in }
                 try Task.checkCancellation()
+                missingInstallation = nil
                 verified = (entry, record)
                 nextInstallation = nil
                 await installer.removeInstalledRevisions(of: entry.id, keeping: revision)

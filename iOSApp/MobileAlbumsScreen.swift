@@ -25,6 +25,11 @@ struct MobileCollectionsScreen: View {
     @Binding var path: [PhotoFilter]
     @State private var albumGrid = AlbumCoverGrid(width: 0)
     @State private var showCreateAlbum = false
+    @State private var people = PeopleModel()
+
+    private var portrait: PeopleThumbnail {
+        { await model.thumbnailFeed?.feedCore.cachedDecoded(for: $0)?.image }
+    }
 
     private struct AlbumsReloadKey: Equatable {
         var backendReady: Bool
@@ -37,7 +42,8 @@ struct MobileCollectionsScreen: View {
             showsSharedAlbums: model.albumActions?.showsSharedAlbumsSection == true,
             smartCollections: model.smartSearch?.snapshot.smartCollections ?? [],
             offersSmartSearch: model.smartSearch?.snapshot.canBeTurnedOn == true,
-            duplicateCount: model.duplicates?.collectionBadge)
+            duplicateCount: model.duplicates?.collectionBadge,
+            showsPeople: model.smartSearch?.snapshot.isEnabled == true)
     }
 
     var body: some View {
@@ -99,6 +105,9 @@ struct MobileCollectionsScreen: View {
             .onChange(of: model.smartSearch?.snapshot.smartCollections ?? []) { _, available in
                 path.removeAll { route in route.smartCollection.map { !available.contains($0) } ?? false }
             }
+            .onChange(of: model.smartSearch?.snapshot.isEnabled) { _, enabled in
+                if enabled != true { path.removeAll { $0.needsSmartSearch } }
+            }
             // A page with all albums shows the failures itself.
             .albumActionFailureAlert(
                 path.contains(.albums) || path.contains(.sharedAlbums) ? nil : model.albumActions
@@ -114,6 +123,9 @@ struct MobileCollectionsScreen: View {
                     )
                 }
             }
+        }
+        .followPeople(people, route: path.last, search: model.smartSearch) {
+            if path.last?.personID != nil { path.removeLast() }
         }
     }
 
@@ -150,6 +162,12 @@ struct MobileCollectionsScreen: View {
         switch route {
         case .albums, .sharedAlbums:
             MobileAlbumOverviewScreen(route: route, open: open)
+        case .people:
+            PeopleScreen(model: people, thumbnail: portrait) { open(.person($0.id.rawValue)) }
+                .personSheets(people, thumbnail: portrait) { AnyView(PersonContactPicker(select: $0)) }
+        case .person:
+            MobileFilterGridScreen(filter: route, people: people)
+                .personSheets(people, thumbnail: portrait) { AnyView(PersonContactPicker(select: $0)) }
         case .duplicates:
             if let duplicates = model.duplicates {
                 MobileDuplicatesScreen(model: duplicates, feed: model.thumbnailFeed)

@@ -70,6 +70,11 @@ struct MainView: View {
     @State private var showAlbumDestination = false
     @State private var selection: PhotoFilter = .all
     @State private var smartCollections = SmartCollectionModel()
+    @State private var people = PeopleModel()
+
+    private var portrait: PeopleThumbnail {
+        { await feed.feedCore.cachedDecoded(for: $0)?.image }
+    }
     /// Identifies this window for the shared route inbox.
     @State private var routeWindow = UUID()
     /// On This Day of the signed-in account in this window.
@@ -470,6 +475,14 @@ struct MainView: View {
                 .ignoresSafeArea()
             }
 
+            if selection == .people {
+                PeopleScreen(model: people, thumbnail: portrait) { selection = .person($0.id.rawValue) }
+                    .padding(.top, topBarInset)
+                    .padding(.leading, leadingObstructionInset)
+                    .background(.background)
+                    .ignoresSafeArea()
+            }
+
             if selection == .duplicates, let duplicates {
                 MacDuplicatesView(
                     model: duplicates,
@@ -571,13 +584,14 @@ struct MainView: View {
             LibraryIntroductions(
                 ready: model.libraryReady && timelineModel.initialLibraryLoadState.knownCount != nil
                     && onThisDayHostState.allowsArea && !onThisDayCover.isCovered
-                    && !showsOnThisDayArea && !uploadCoordinator.isDestinationSheetPresented,
+                    && !showsOnThisDayArea && !uploadCoordinator.isDestinationSheetPresented && selection == .all,
                 uploads: uploadCoordinator.stats,
                 backup: { model.photoBackupController?.isEnabled == true ? nil : emptyLibraryBackupAction },
                 automaticBackupIsRunning: model.photoBackupController?.isSyncing == true
                     || model.backupController?.isSyncing == true,
                 backupIsOff: model.photoBackupController?.isEnabled != true
-                    && model.backupController?.folders.isEmpty == true)
+                    && model.backupController?.folders.isEmpty == true,
+                search: model.smartSearch, openPeople: { selection = .people })
         )
         .modifier(
             ReleaseIntroductionSheet(
@@ -1466,6 +1480,7 @@ struct MainView: View {
         }
         switch selection {
         case .all: return L10n.string("library.title")
+        case .person: return people.title
         case .duplicates: return shownReviewList?.title ?? selection.title
         default: return selection.title
         }
@@ -2364,12 +2379,20 @@ struct MainView: View {
     }
 
     private var shownSmartCollection: ShownSmartCollection? {
-        selection.smartCollection.map(smartCollections.collection)
+        if let id = selection.personID { return people.collection(for: id) }
+        return selection.smartCollection.map(smartCollections.collection)
     }
 
     /// Leave an open collection if the device no longer offers it.
     private func smartCollectionLifecycle<Content: View>(_ view: Content) -> some View {
         view
+            .followPeople(people, route: selection, search: model.smartSearch) {
+                if selection.personID != nil { selection = .people }
+            }
+            .personSheets(people, thumbnail: portrait)
+            .onChange(of: model.smartSearch?.snapshot.isEnabled) { _, enabled in
+                if enabled != true && selection.needsSmartSearch { selection = .all }
+            }
             .task(id: selection.smartCollection) {
                 await smartCollections.follow(selection.smartCollection, in: model.smartSearch)
             }
@@ -2571,15 +2594,19 @@ struct MainView: View {
 
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
-            Text(title)
-                .font(.headline)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 12)
-                .contentTransition(.interpolate)
-                .accessibilityAddTraits(.isHeader)
-                // Refresh the native title's measurement and accessibility label when its text changes.
-                .id(title)
+            if selection.personID != nil {
+                PersonTitle(model: people)
+            } else {
+                Text(title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 12)
+                    .contentTransition(.interpolate)
+                    .accessibilityAddTraits(.isHeader)
+                    // Refresh the native title's measurement and accessibility label when its text changes.
+                    .id(title)
+            }
         }
         .hidden(viewerModel != nil)
         .sharedBackgroundVisibility(.visible)
@@ -2588,6 +2615,8 @@ struct MainView: View {
             Button {
                 if viewerModel != nil {
                     closePhoto()
+                } else if selection.personID != nil {
+                    selection = .people
                 } else if shownReviewList != nil {
                     duplicatesRoute.back()
                 } else {
@@ -2597,10 +2626,15 @@ struct MainView: View {
                 Label("toolbar.back", systemImage: "chevron.left")
             }
             .help(
-                viewerModel == nil && shownReviewList != nil
-                    ? L10n.string("duplicates.title") : String(localized: "toolbar.back_to_library"))
+                viewerModel == nil && selection.personID != nil
+                    ? L10n.string("people.title")
+                    : viewerModel == nil && shownReviewList != nil
+                        ? L10n.string("duplicates.title") : String(localized: "toolbar.back_to_library"))
         }
-        .hidden(viewerModel == nil && !(selection == .map && mapClusterPresentation != nil) && shownReviewList == nil)
+        .hidden(
+            viewerModel == nil && !(selection == .map && mapClusterPresentation != nil) && shownReviewList == nil
+                && selection.personID == nil
+        )
         .sharedBackgroundVisibility(.visible)
 
         if let viewerModel {
@@ -2743,6 +2777,11 @@ struct MainView: View {
             if case .album = selection {
                 ToolbarItem(placement: .primaryAction) { albumActionsToolbarMenu }
                 ToolbarSpacer(.fixed, placement: .primaryAction)
+            }
+            if selection.personID != nil && !selectedUIDs.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    PersonPhotoActions(model: people, selection: selectedUIDs, completed: endSelection)
+                }
             }
             if selection == .duplicates, let duplicates, duplicatesRoute.offersMergeAll(of: duplicates) {
                 ToolbarItem(placement: .primaryAction) {

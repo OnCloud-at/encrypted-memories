@@ -132,9 +132,17 @@ public struct TimelineView: View {
                         .padding(.leading, leadingInset)
                 }
             case .empty where collection?.content == .failed, .loaded where collection?.content == .failed:
-                LibraryLoadErrorView(retryCollection: onRetryCollection)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.leading, leadingInset)
+                Group {
+                    if collection?.route.personID != nil {
+                        ContentUnavailableView {
+                            Label(L10n.string("people.unavailable"), systemImage: "person.2")
+                        }
+                    } else {
+                        LibraryLoadErrorView(retryCollection: onRetryCollection)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.leading, leadingInset)
             case .empty:
                 emptyState
                     .padding(.leading, leadingInset)
@@ -355,7 +363,7 @@ public struct TimelineView: View {
         return AnyHashable(
             TimelineScrollDateLabelList(
                 query: projectionQuery, filter: model.filter, refinement: refinement, requiredUIDs: requiredUIDs,
-                collection: collection?.id))
+                collection: collection?.route))
     }
 
     private var markerRequest: TimelineMarkerRequest {
@@ -411,7 +419,7 @@ private struct TimelineScrollDateLabelList: Hashable {
     let filter: PhotoFilter
     let refinement: TimelineRefinement
     let requiredUIDs: Set<PhotoUID>?
-    let collection: SmartCollectionID?
+    let collection: PhotoFilter?
 }
 
 struct TimelineDateScrubber: View {
