@@ -916,7 +916,6 @@ public actor MLSmartSearchLifecycle {
             await startRecommended(intent: startIntentSequence, work: intent)
             return
         }
-        guard persistent.isEnabled else { return }
         if case .model(let id) = operation, id != persistent.selectedModelID, persistent.pendingOperation == nil {
             await select(id, intent: intent)
             return

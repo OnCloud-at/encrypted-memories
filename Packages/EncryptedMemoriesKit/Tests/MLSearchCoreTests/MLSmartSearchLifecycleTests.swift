@@ -4550,7 +4550,7 @@ import Testing
         }
     }
 
-    @Test @MainActor func failedEnableJournalWriteIsHonestAndRetryable() async throws {
+    @Test @MainActor func failedFirstSaveKeepsSearchOffUntilTheNextSwitchOn() async throws {
         let payload = Data("model-a-bytes".utf8)
         let (entryA, urlA) = downloadableEntry(id: "model-a", payload: payload)
         let assets = (0..<3).map { uid("asset-\($0)") }
