@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "modelID": "sface-face-embedder",
+  "compatibilityKey": "sface-face-embedding-v1",
+  "sourceRevision": "48b10fa505aeb51fbd127fc60a5c660040e823b7",
+  "descriptorVersion": 1,
+  "embeddingDimension": 128,
+  "role": "regionEmbedder",
+  "capabilities": [
+    "regionEmbedding"
+  ],
+  "licenseIdentifier": "Apache-2.0"
+}
