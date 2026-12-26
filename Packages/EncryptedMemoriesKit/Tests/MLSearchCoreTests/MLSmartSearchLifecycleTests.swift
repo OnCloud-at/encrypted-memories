@@ -1546,8 +1546,10 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: harness.layout.faceDatabaseURL.path))
     }
 
-    @Test func libraryChangesDoNotStopARunningFacePass() async throws {
-        final class Host: @unchecked Sendable { weak var lifecycle: MLSmartSearchLifecycle? }
+    /// The pass ends with the library that it started with. The changed library follows when the rest is over.
+    @Test(arguments: [Duration.seconds(3600), .milliseconds(100)])
+    func aLibraryChangeWaitsForTheRunningFacePass(rest: Duration) async throws {
+        final class Host: @unchecked Sendable { var changeLibrary: (@Sendable () async -> Void)? }
         let host = Host()
         let payload = Data("model".utf8)
         let (search, searchURL) = downloadableEntry(id: "search", payload: payload)
@@ -1555,18 +1557,24 @@ import Testing
         let library = (0..<5).map { uid("photo-\($0)") }
         let harness = try makeHarness(
             catalog: .init(entries: [face, search]), payloads: [searchURL: payload, faceURL: payload],
-            assets: library, restBetweenFaceSweeps: .seconds(3600),
+            assets: library, restBetweenFaceSweeps: rest,
             makeFaceAnalyzer: {
                 OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) {
-                    await host.lifecycle?.noteLibraryChanged()
+                    await host.changeLibrary?()
                 }
             })
-        host.lifecycle = harness.lifecycle
+        let changed = library + [uid("new")]
+        host.changeLibrary = { [weak lifecycle = harness.lifecycle, assets = harness.assets] in
+            guard assets.current.uids.count == library.count else { return }
+            assets.set(changed)
+            await lifecycle?.noteLibraryChanged()
+        }
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
         let faces = try #require(harness.faces)
         await harness.lifecycle.start()
         await harness.lifecycle.enable(with: search.id)
-        #expect(await waitUntil { (try? await faces.read { try $0.analyzedPhotos() }) == Set(library) })
+        let expected = Set(rest < .seconds(1) ? changed : library)
+        #expect(await waitUntil { (try? await faces.read { try $0.analyzedPhotos() }) == expected })
         await harness.lifecycle.shutdown()
     }
 
