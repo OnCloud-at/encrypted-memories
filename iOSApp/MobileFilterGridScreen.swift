@@ -147,8 +147,9 @@ struct MobileFilterGridScreen: View {
         case .failed(let failure):
             LibraryLoadErrorView(
                 title: L10n.string("error.load_photos_title"), message: failure.message,
-                retryable: failure.isRetryable && networkMonitor.isOnline
+                retryable: failure.isRetryable
             ) { Task { await load() } }
+            .remoteFailure(.prominent, retryable: failure.isRetryable)
         case .loaded:
             if isRouteEmpty {
                 LibraryEmptyView(copy: emptyCopy)
