@@ -94,7 +94,7 @@ final class DriveSession: @unchecked Sendable {
         path: String,
         method: String,
         body: [String: Any]? = nil,
-        stopAfterRefresh: DriveBatchActionError? = nil,
+        stopAfterRefresh: Int? = nil,
         reportAccountRefreshFailure: Bool = false,
         retryOn429: Bool, beforeSend: (@Sendable () throws -> Void)? = nil
     ) async throws -> Data {
@@ -120,8 +120,9 @@ final class DriveSession: @unchecked Sendable {
                 retryAfterRateLimit: { _ in try makeRequest() },
                 refreshAfterUnauthorized: { attempt in
                     let outcome = await self.refreshOutcome(after: attempt.credentialGeneration)
-                    if let stopAfterRefresh {
-                        throw UploadError.retryableBackend(code: 401, message: stopAfterRefresh.localizedDescription)
+                    if let count = stopAfterRefresh {
+                        throw UploadError.retryableBackend(
+                            code: 401, message: DriveBatchActionError.message(failed: count, total: count))
                     }
                     switch outcome {
                     case .refreshed:
@@ -651,11 +652,9 @@ extension DriveSession {
             let data: Data
             do {
                 // Only the caller can prove that a keeper still exists after an interrupted trash request.
-                let interrupted =
-                    action == "trash"
-                    ? DriveBatchActionError(failed: chunk.count, retryableLinkIDs: Set(chunk), total: chunk.count) : nil
                 data = try await authedData(
-                    path: path, method: method, body: ["LinkIDs": chunk], stopAfterRefresh: interrupted,
+                    path: path, method: method, body: ["LinkIDs": chunk],
+                    stopAfterRefresh: action == "trash" ? chunk.count : nil,
                     retryOn429: false, beforeSend: beforeSend.map { send in { @Sendable in try send(chunk) } })
             } catch {
                 // A single request keeps its own error for the caller. Otherwise every link settles on its own: a final
@@ -925,7 +924,9 @@ struct DriveBatchActionError: LocalizedError {
     let retryableLinkIDs: Set<String>
     let total: Int
 
-    var errorDescription: String? {
+    var errorDescription: String? { Self.message(failed: failed, total: total) }
+
+    static func message(failed: Int, total: Int) -> String {
         L10n.string("error.batch_action_incomplete \(failed) \(total)")
     }
 }
