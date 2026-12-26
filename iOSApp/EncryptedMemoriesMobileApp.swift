@@ -392,7 +392,8 @@ private struct MobileMainTabView: View {
                     && (sceneContext.onThisDay.model != nil || libraryModel.onThisDayAccount == nil),
                 presentationBlocked: viewerRouter.presentation != nil
                     || (sceneContext.presentsOverContent && !settingsTakesRoute)
-                    || blockedByAppLock || IntroductionLaunch.releaseTakesPriority
+                    || blockedByAppLock
+                    || (libraryModel.backend != nil && IntroductionLaunch.releaseTakesPriority)
             )
             if let route {
                 show(route)

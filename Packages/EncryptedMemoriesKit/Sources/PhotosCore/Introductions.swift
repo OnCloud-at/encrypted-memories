@@ -15,7 +15,7 @@ public final class Introductions {
 
     private var releasePending: Bool { waitUntilTomorrow != nil && (seen ?? 0) < release }
 
-    public var releaseTakesPriority: Bool { releasePending || releaseOwner != nil }
+    public var releaseTakesPriority: Bool { releasePending }
 
     public func claimRelease(for window: UUID) -> Bool {
         guard releasePending, releaseOwner == nil else { return false }

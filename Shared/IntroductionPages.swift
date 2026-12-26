@@ -320,6 +320,7 @@ struct ReleasePage: View {
                 #endif
             }
             .scrollBounceBehavior(.basedOnSize)
+            .accessibilityIdentifier("introduction.picture.\(position)")
         }
     }
 }

@@ -59,22 +59,38 @@ final class MobileLibraryUITests: XCTestCase {
     }
 
     func testUpdateShowsTheNewFeaturesOnce() {
-        launch(
-            "-EncryptedMemoriesIntroductionUpdate", "-EncryptedMemoriesIntroductionReset",
-            "-EncryptedMemoriesContinuedBackupPromptFixture")
-        let question = app.alerts["Keep backing up in the background?"]
+        app = UITestApplication.make()
+        app.launchArguments += [
+            "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesIntroductionUpdate",
+            "-EncryptedMemoriesIntroductionReset", "-EncryptedMemoriesContinuedBackupPromptFixture",
+            "-AppleLanguages", "(de)", "-AppleLocale", "de_AT",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+        ]
+        app.launch()
+        let question = app.alerts["Backup im Hintergrund fortsetzen?"]
         let close = app.buttons["introduction.done"]
         XCTAssertTrue(close.waitForHostedExistence(), "The update appears while the backup is running")
         XCTAssertFalse(question.exists)
         let title = app.staticTexts["introduction.title.0"]
         XCTAssertTrue(title.waitForHostedExistence())
         title.swipeLeft()
-        XCTAssertTrue(app.staticTexts["introduction.title.1"].waitForHostedExistence())
+        let picture = app.scrollViews["introduction.picture.1"]
+        XCTAssertTrue(picture.waitForHostedExistence())
+        let copy = picture.staticTexts["Identische Fotos auf einmal zusammenführen, ähnliche selbst vergleichen."]
+        XCTAssertTrue(copy.waitForHostedExistence())
+        if !picture.frame.contains(copy.frame) { picture.swipeUp() }
+        XCTAssertGreaterThan(copy.frame.height, 100, "The journey uses the largest text size")
+        XCTAssertTrue(picture.frame.insetBy(dx: -1, dy: -1).contains(copy.frame), "The sentence fits after scrolling")
+        XCTAssertTrue(close.isHittable)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Duplicates at the largest text size"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
         close.tap()
         XCTAssertTrue(close.waitForHostedDisappearance())
         XCTAssertTrue(question.waitForHostedExistence(), "The backup question follows the update")
-        question.buttons["Not Now"].tap()
-        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        question.buttons["Nicht jetzt"].tap()
+        XCTAssertTrue(question.waitForHostedDisappearance())
         app.terminate()
 
         launch("-EncryptedMemoriesIntroductionUpdate")
