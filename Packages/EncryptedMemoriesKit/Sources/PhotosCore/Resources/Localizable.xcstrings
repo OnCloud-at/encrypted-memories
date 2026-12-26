@@ -8635,8 +8635,8 @@
     "intro.library": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "All photos and videos from your Proton Drive." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Alle Fotos und Videos aus deinem Proton Drive." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Photos and videos from your Proton Drive photo library." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Fotos und Videos aus deiner Fotomediathek in Proton Drive." } }
       }
     },
     "intro.backup": {
@@ -8709,11 +8709,11 @@
         "de": { "stringUnit": { "state": "translated", "value": "Alben stehen oben und zeigen ihr Titelbild. Darunter Medienarten und Werkzeuge." } }
       }
     },
-    "intro.smart": {
+    "intro.smart %@ %@": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "They fill by themselves: Cats & Dogs, Documents & Receipts." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Füllen sich von selbst: Katzen & Hunde, Dokumente & Belege." } }
+        "en": { "stringUnit": { "state": "translated", "value": "They fill by themselves: %@, %@." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Füllen sich von selbst: %@, %@." } }
       }
     },
     "intro.off": {
@@ -8730,7 +8730,7 @@
         "de": { "stringUnit": { "state": "translated", "value": "Mit der intelligenten Suche erkennt die App Menschen, Katzen, Hunde und Dokumente." } }
       }
     },
-    "intro.settings": {
+    "action.open_settings": {
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Open Settings" } },
@@ -8740,8 +8740,8 @@
     "intro.duplicates": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Faster and easier to review." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Schneller und übersichtlicher." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Easier to review." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Übersichtlicher." } }
       }
     },
     "smartcollections.documents_receipts": {

@@ -7,17 +7,17 @@ struct MobileLoginView: View {
     @Environment(MobileSceneContext.self) private var sceneContext
 
     var body: some View {
-        if !sessionModel.isSigningIn, IntroductionLaunch.welcomes {
+        if !sessionModel.isSigningIn, sessionModel.errorText == nil, IntroductionLaunch.welcomes {
             WelcomePage {
-                if let error = sessionModel.errorText {
-                    Text(error).font(.footnote).foregroundStyle(.red)
-                }
                 notices
             } signIn: {
                 signIn
             }
         } else {
-            login
+            ViewThatFits(in: .vertical) {
+                login
+                ScrollView { login }
+            }
         }
     }
 

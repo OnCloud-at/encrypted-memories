@@ -5,26 +5,6 @@ import Testing
 @testable import MLSearchCore
 
 @Suite struct MLSmartSearchPresentationTests {
-    @Test func theIntroductionOffersOnlyAUsableSmartSearchSwitch() {
-        func picture(
-            enabled: Bool = false, verified: Bool = true, available: Bool = true, deleting: Bool = false
-        ) -> Bool? {
-            MLSmartSearchSnapshot(
-                isEnabled: enabled, hasRestoredState: true, selectedModelID: nil,
-                phase: deleting ? .deleting : .disabled,
-                installedModelBytes: 0, hasVerifiedCatalog: verified,
-                mlFeature: available ? .available : .paused(notice: "Paused"), availableModels: [],
-                isSearchAvailable: false
-            ).introductionEnabledState
-        }
-        #expect(picture(enabled: true) == true)
-        #expect(picture() == false)
-        #expect(picture(verified: false) == nil)
-        #expect(picture(available: false) == nil)
-        #expect(picture(deleting: true) == nil)
-        #expect(MLSmartSearchSnapshot.disabled.introductionEnabledState == nil)
-    }
-
     @Test func finishedIndexStaysCalmAndKeepsUnanalyzedMediaBehindTheInfo() {
         let progress = MLSmartSearchAggregateProgress(
             totalWorkUnits: 100, settledWorkUnits: 100, permanentlyUnavailableAssets: 8)

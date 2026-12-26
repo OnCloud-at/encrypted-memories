@@ -573,7 +573,11 @@ struct MainView: View {
                     && !showsOnThisDayArea && !uploadCoordinator.isDestinationSheetPresented,
                 uploads: uploadCoordinator.stats,
                 backup: { model.photoBackupController?.isEnabled == true ? nil : emptyLibraryBackupAction },
-                smartSearch: { model.smartSearch?.snapshot.introductionEnabledState },
+                automaticBackupIsRunning: model.photoBackupController?.isSyncing == true
+                    || model.backupController?.isSyncing == true,
+                backupIsOff: model.photoBackupController?.isEnabled != true
+                    && model.backupController?.folders.isEmpty == true,
+                smartSearch: { model.smartSearch },
                 openSearch: {
                     model.selectedSettingsTab = .smartSearch
                     openSettings()
