@@ -1987,6 +1987,14 @@ final class UploadDedupePipelineTests: XCTestCase {
         let draft = RemoteLinkVisibility(
             isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, isExplicitDraft: true)
         let links = ["main": draft]
+        var active = draft
+        active.isExplicitDraft = false
+        var child = draft
+        child.mainPhotoLinkID = "main"
+        for root in [active, draft, child, RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)] {
+            let pair = ["main": root, "video": child]
+            XCTAssertEqual(pair.confirmsBackup(main: "main", related: ["video"]), root.rootCopyAnswer == .activeMain)
+        }
         XCTAssertFalse(links.confirmsBackup(main: "main", related: []))
         XCTAssertTrue(links.confirmsBackup(main: "main", related: [], rejectDraftMain: false))
         XCTAssertFalse(links.confirmsBackup(main: "main", related: ["main"], rejectDraftMain: false))
