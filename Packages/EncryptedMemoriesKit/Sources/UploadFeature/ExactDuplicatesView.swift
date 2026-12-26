@@ -396,7 +396,6 @@ private struct ExactDuplicatesGroupList: View, Equatable {
             actions: ExactDuplicateGroupActions(
                 canOpen: canOpen,
                 open: onOpen,
-                keep: { model.keep($0, inGroup: $1) },
                 merge: { groupID in Task { await model.merge(groupID: groupID) } },
                 confirm: { confirming = $0 },
                 appeared: { model.groupAppeared($0) }),
@@ -671,7 +670,7 @@ private struct ExactDuplicateReviewMembers: View {
                                 KeptCopyBorder(isMarked: isMarked, accent: accent, cornerRadius: tile.cornerRadius)
                             )
                             .overlay(alignment: .topTrailing) {
-                                if isMarked { CopyMark(isMarked: true, accent: accent) }
+                                if isMarked { CopyMark(accent: accent) }
                             }
                         ForEach(details, id: \.detail) {
                             ExactDuplicateDetailLine(detail: $0, sharesDay: comparison.sharesDay)
@@ -853,7 +852,6 @@ private struct ExactDuplicateGroupActions {
     /// The library shows the photo, so the viewer can open it.
     let canOpen: (PhotoUID) -> Bool
     let open: (PhotoUID, String) -> Void
-    let keep: (PhotoUID, String) -> Void
     let merge: (String) -> Void
     /// Asks before the merge that gives up details.
     let confirm: (KeepSuggestion) -> Void
@@ -928,7 +926,6 @@ private struct ExactDuplicateGroupPart: View, Equatable {
     }
 }
 
-/// The copies of one group, side by side. A tap or click opens the photo; its circle or the context menu keeps it.
 private struct ExactDuplicateMembers: View {
     let group: ExactDuplicatesModel.Group
     let groupIndex: Int
@@ -943,55 +940,22 @@ private struct ExactDuplicateMembers: View {
         ExactDuplicateTileRow {
             ForEach(Array(group.members.enumerated()), id: \.element) { index, uid in
                 let isKept = uid == group.kept
-                let keepTitle = group.keepTitle(for: uid)
-                member(uid, isKept: isKept, keepTitle: keepTitle)
+                let isReady = ready.contains(uid)
+                Button {
+                    if isReady { actions.open(uid, group.id) }
+                } label: {
+                    ExactDuplicateTile(
+                        group: group, member: uid, accent: accent, layout: tile, isReady: isReady, thumbnails: thumbnails)
+                }
+                .buttonStyle(.plain)
                     .accessibilityLabel(group.accessibilityLabel(of: uid))
                     .accessibilityAddTraits(isKept ? .isSelected : [])
                     .accessibilityIdentifier("duplicates.member.\(groupIndex).\(index)")
                     .overlay(alignment: .topTrailing) {
-                        CopyCircle(
-                            isMarked: isKept, accent: accent,
-                            label: ExactDuplicatesModel.keepLabel(of: uid, in: group.members)
-                        ) { actions.keep(uid, group.id) }
-                        .accessibilityIdentifier("duplicates.choose.\(groupIndex).\(index)")
+                        if isKept { CopyMark(accent: accent) }
                     }
             }
         }
-    }
-
-    /// A tap or click opens the photo; a long press or a secondary click offers Keep This Copy.
-    @ViewBuilder private func member(_ uid: PhotoUID, isKept: Bool, keepTitle: String) -> some View {
-        // Right after launch the library may not show a copy yet; its tile shows that it is not ready.
-        let isReady = ready.contains(uid)
-        let open = { if isReady { actions.open(uid, group.id) } }
-        let photo = ExactDuplicateTile(
-            group: group, member: uid, accent: accent, layout: tile, isReady: isReady, thumbnails: thumbnails)
-        let keep = Button {
-            actions.keep(uid, group.id)
-        } label: {
-            Label(keepTitle, systemImage: "checkmark.circle")
-        }
-        .disabled(isKept)
-        .accessibilityIdentifier("duplicates.keepMenu")
-        #if os(iOS)
-            // A context menu inside a List row becomes the menu of the whole row, so a long press on any copy showed
-            // the menu of the first one. A menu with a primary action belongs to its own copy.
-            Menu {
-                keep
-            } label: {
-                photo
-            } primaryAction: {
-                open()
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-        #else
-            Button(action: open) {
-                photo
-            }
-            .buttonStyle(.plain)
-            .contextMenu { keep }
-        #endif
     }
 }
 
@@ -1013,44 +977,15 @@ private struct KeptCopyBorder: ViewModifier {
 
 /// The circle at the top right of a copy, with a checkmark on the copy that stays, in both lists.
 private struct CopyMark: View {
-    let isMarked: Bool
     let accent: Color
 
     var body: some View {
-        Image(systemName: isMarked ? "checkmark.circle.fill" : "circle")
+        Image(systemName: "checkmark.circle.fill")
             .font(.title3)
             .symbolRenderingMode(.palette)
             .foregroundStyle(.white, accent)
-            .shadow(color: .black.opacity(isMarked ? 0.3 : 0.55), radius: 1.5)
+            .shadow(color: .black.opacity(0.3), radius: 1.5)
             .padding(5)
-    }
-}
-
-/// The selection circle of an identical copy. A tap or click chooses the copy; the rest of the picture opens it.
-private struct CopyCircle: View {
-    let isMarked: Bool
-    let accent: Color
-    let label: String
-    let choose: () -> Void
-
-    /// The part of the picture that belongs to the circle: a touch target on iOS and iPadOS.
-    private static var target: CGFloat {
-        #if os(iOS)
-            44
-        #else
-            28
-        #endif
-    }
-
-    var body: some View {
-        Button(action: choose) {
-            CopyMark(isMarked: isMarked, accent: accent)
-                .frame(width: Self.target, height: Self.target, alignment: .topTrailing)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(isMarked ? .isSelected : [])
     }
 }
 

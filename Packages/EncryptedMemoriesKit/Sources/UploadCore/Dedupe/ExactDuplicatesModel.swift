@@ -250,14 +250,12 @@ public final class ExactDuplicatesModel {
         public internal(set) var scanGroup: ExactDuplicateGroup
         /// The members, the photo that the ranking keeps first.
         public internal(set) var members: [PhotoUID]
-        /// The photo that a merge keeps. The ranking chooses it until the person taps another member.
+        /// The photo that a merge keeps.
         public internal(set) var kept: PhotoUID
         /// Why the last merge of this group left duplicates in the library. Nil before a merge.
         public internal(set) var keptReason: ExactDuplicateKeepReason?
         /// False while `members` holds the fallback order, before the ranking read the facts of the group.
         public internal(set) var isRanked = false
-        /// The person tapped the photo to keep, so the ranking no longer changes it.
-        public internal(set) var isKeptChosen = false
         /// The size of one copy in bytes. Nil until the manifest or a node read of the ranking knows it.
         public internal(set) var byteSize: Int64?
         /// The members that the person shares, as the ranking read them. Empty before the ranking.
@@ -270,8 +268,8 @@ public final class ExactDuplicatesModel {
         public internal(set) var captureDates: [PhotoUID: Date] = [:]
         /// The photos that a merge moves to Recently Deleted.
         public var duplicateCount: Int { members.count - 1 }
-        /// A group that an album keeps from merging stays out of Merge All until the person chooses another copy.
-        var joinsMergeAll: Bool { keptReason != .albumRefusesFile || isKeptChosen }
+        /// A group that an album keeps from merging stays out of Merge All.
+        var joinsMergeAll: Bool { keptReason != .albumRefusesFile }
 
         /// The size of `member` in bytes: its own size, else the size of one copy. Nil while unknown.
         public func byteSize(of member: PhotoUID) -> Int64? { memberByteSizes[member] ?? byteSize }
@@ -336,11 +334,6 @@ public final class ExactDuplicatesModel {
         /// The title above the group: its date, else its number of copies.
         public var title: String { dateText ?? ExactDuplicatesModel.countText(of: members) }
 
-        /// The title of the action that keeps `member`: "Keep This Copy", or "Kept" when a merge keeps it already.
-        public func keepTitle(for member: PhotoUID) -> String {
-            kept == member ? L10n.string("duplicates.kept") : L10n.string("duplicates.keep_this_copy")
-        }
-
         /// The spoken label of `member`: its position, whether it is kept, its badges, and its size.
         public func accessibilityLabel(of member: PhotoUID) -> String {
             guard members.contains(member) else { return "" }
@@ -349,12 +342,6 @@ public final class ExactDuplicatesModel {
             parts += badges(of: member).map(\.title)
             if let size = byteSize(of: member) { parts.append(ExactDuplicatesModel.byteText(size)) }
             return ExactDuplicatesModel.spokenLabel(parts)
-        }
-
-        /// The choice of the person holds for `part`: no copy joined, and no detail that the list showed changed.
-        func keepsChoice(in part: ExactDuplicateGroup) -> Bool {
-            isKeptChosen && part.members.contains(kept) && Set(part.members).isSubset(of: members)
-                && (scanGroup.fingerprint == nil || scanGroup.fingerprint == part.fingerprint)
         }
 
         /// Drops the photos that a merge moved to Recently Deleted. False when fewer than two members remain.
@@ -369,14 +356,13 @@ public final class ExactDuplicatesModel {
         }
 
         /// The parts of this group whose members have equal metadata, two or more, as `ExactDuplicateGroup.split`
-        /// forms them. The part with the photo shown as kept comes first and keeps the ID and the person's choice.
+        /// forms them. The part with the photo shown as kept comes first and keeps the ID.
         /// Every other part keeps its first member until the ranking orders it.
         func parts(by fingerprints: [PhotoUID: ExactDuplicateFingerprint], isTaken: (String) -> Bool) -> [Group] {
             let split = scanGroup.split(by: fingerprints, keepingIDWith: kept, isTaken: isTaken)
             return (split.filter { $0.id == id } + split.filter { $0.id != id }).map { part in
                 var group = self
                 group.scanGroup = part
-                group.isKeptChosen = keepsChoice(in: part)
                 // Mostly every copy has the same metadata, and the group stays whole.
                 guard part.members.count < members.count else { return group }
                 let current = Set(part.members)
@@ -391,7 +377,7 @@ public final class ExactDuplicatesModel {
             }
         }
 
-        /// Takes the ranked order. The photo to keep follows it unless the person chose one.
+        /// Takes the ranked order. The photo to keep follows it.
         mutating func rank(
             _ order: [PhotoUID], shared: Set<PhotoUID>, facts: [PhotoUID: ExactDuplicateKeepFacts] = [:],
             sizes: [PhotoUID: Int64] = [:]
@@ -406,7 +392,6 @@ public final class ExactDuplicatesModel {
                 if let date = fact.captureDate { captureDates[member] = date }
             }
             isRanked = true
-            guard !isKeptChosen else { return }
             kept = members[0]
         }
     }
@@ -1484,12 +1469,6 @@ public final class ExactDuplicatesModel {
                     order, shared: page.shared[hash] ?? [], facts: page.facts[hash] ?? [:],
                     sizes: page.memberByteSizes[hash] ?? [:])
             }
-            for index in parts.indices {
-                if let chosen = existing.first(where: { $0.keepsChoice(in: parts[index].scanGroup) }) {
-                    parts[index].kept = chosen.kept
-                    parts[index].isKeptChosen = true
-                }
-            }
             let isUnchanged =
                 parts.count == existing.count
                 && existing.allSatisfy { old in
@@ -1570,11 +1549,6 @@ public final class ExactDuplicatesModel {
         }
     }
 
-    /// The spoken label of the circle that marks `member` as the copy to keep.
-    public static func keepLabel(of member: PhotoUID, in members: [PhotoUID]) -> String {
-        spokenLabel([L10n.string("duplicates.keep_this_copy"), positionLabel(of: member, in: members)])
-    }
-
     /// The spoken label of the button that keeps the suggested copy of `suggestion`: its action and the position
     /// of the suggested copy in its group, so each button of the list says which group it acts on.
     public static func keepButtonAccessibilityLabel(for suggestion: KeepSuggestion) -> String {
@@ -1653,28 +1627,6 @@ public final class ExactDuplicatesModel {
         groups.first { $0.members.contains(member) }
     }
 
-    /// The title of the action that keeps `member`: "Keep This Copy", or "Kept" when a merge keeps it already.
-    public func keepTitle(for member: PhotoUID) -> String {
-        group(containing: member)?.keepTitle(for: member) ?? L10n.string("duplicates.keep_this_copy")
-    }
-
-    /// The symbol of the action that keeps `member`: a filled checkmark once a merge keeps it.
-    public func keepSymbol(for member: PhotoUID) -> String {
-        group(containing: member)?.kept == member ? "checkmark.circle.fill" : "checkmark.circle"
-    }
-
-    /// The person can keep `member` instead: it is in a group, not kept yet, and no merge runs.
-    public func canKeep(_ member: PhotoUID) -> Bool {
-        guard !isMerging, let group = group(containing: member) else { return false }
-        return group.kept != member
-    }
-
-    /// Keeps `member` instead of the photo shown as kept in its group.
-    public func keep(_ member: PhotoUID) {
-        guard let groupID = group(containing: member)?.id else { return }
-        keep(member, inGroup: groupID)
-    }
-
     /// The title and the symbol of the action that merges a group.
     public var mergeTitle: String { L10n.string("duplicates.merge") }
     public var mergeSymbol: String { "arrow.triangle.merge" }
@@ -1727,9 +1679,7 @@ public final class ExactDuplicatesModel {
             for (offset, original) in groupSlots[slot].enumerated()
             where original.members.contains(where: trashed.contains) {
                 var group = original
-                let keptLeft = trashed.contains(group.kept)
                 let remains = group.remove(uids, keptReason: group.keptReason)
-                if keptLeft { group.isKeptChosen = false }
                 replacements[GroupPosition(slot: slot, offset: offset)] = remains ? [group] : []
             }
         }
@@ -1971,7 +1921,7 @@ public final class ExactDuplicatesModel {
                         part.members.compactMap { member in dates[member].map { (member, $0) } },
                         uniquingKeysWith: { first, _ in first })
                     let size = scan.byteSizes[part.contentHash]
-                    // A group keeps its ranking and the person's choice while its members and metadata stay, also when
+                    // A group keeps its ranking while its members and metadata stay, also when
                     // another part of its bytes took its place meanwhile, for example after that part merged.
                     let isSame = { (earlier: Group) in
                         earlier.scanGroup.hashKeyEpoch == part.hashKeyEpoch && Set(earlier.members) == Set(part.members)
@@ -1991,9 +1941,7 @@ public final class ExactDuplicatesModel {
                     }
                     let members =
                         group.members.count == order.count ? order : order.filter(Set(group.members).contains)
-                    let choice = earlier[group.id].flatMap { $0.keepsChoice(in: group) ? $0.kept : nil }
-                    var new = Group(scanGroup: group, members: members, kept: choice ?? members[0])
-                    new.isKeptChosen = choice != nil
+                    var new = Group(scanGroup: group, members: members, kept: members[0])
                     new.byteSize = size ?? earlier[group.id]?.byteSize
                     new.captureDates = groupDates
                     shown.append(new)
@@ -2197,7 +2145,7 @@ public final class ExactDuplicatesModel {
 
     /// Takes the ranked order, the size, and the metadata of each group in `page`. Only copies with equal metadata
     /// stay one group: a group splits in place, and leaves when no two copies match. The part with the photo shown
-    /// as kept keeps the group's ID and the person's choice. Only active rankings can publish a page.
+    /// as kept keeps the group's ID. Only active rankings can publish a page.
     private func apply(_ page: ExactDuplicateRankingPage, token: UUID, revision: UInt64) {
         if page.connectionLost, token == mergeRankingToken { mergeRankingLostConnection = true }
         guard rankingPublication.owns(token), revision == scanRevision else { return }
@@ -2440,17 +2388,6 @@ public final class ExactDuplicatesModel {
         L10n.string("duplicates.checking_progress \(completed.formatted()) \(total.formatted())")
     }
 
-    /// Keeps `uid` instead of the ranked photo when the group is merged.
-    public func keep(_ uid: PhotoUID, inGroup groupID: String) {
-        guard !isMerging, let index = groups.firstIndex(where: { $0.id == groupID }),
-            groups[index].members.contains(uid)
-        else { return }
-        var group = groups[index]
-        group.kept = uid
-        group.isKeptChosen = true
-        groups[index] = group
-    }
-
     /// Merges one group and keeps the photo that the screen shows as kept, or, in a group that is not ranked yet,
     /// the copy that the rule ranks first. A photo that the screen preselected stays a preselection for the finder,
     /// which keeps it only while the rule still marks it.
@@ -2459,8 +2396,7 @@ public final class ExactDuplicatesModel {
         await merge([groups[index]], all: false)
     }
 
-    /// The marked copy of a group of identical copies, to confirm, when details leave with the others. Nil for another
-    /// copy that the person chose: that merge gives up nothing.
+    /// The marked copy needs confirmation when details leave with the others.
     public static func keepToConfirm(of group: Group) -> KeepSuggestion? {
         guard group.kept == group.members.first, let details = group.scanGroup.fingerprint,
             let givenUp = group.memberFacts[group.kept]?.givenUp, !givenUp.isEmpty
@@ -2582,7 +2518,7 @@ public final class ExactDuplicatesModel {
         retryMergeTotal = 0
         // The groups that nobody scrolled to rank page by page, with progress. The merge keeps the copy that the rule
         // ranks first in such a group, as every device does: the person saw no preselection there, only the order
-        // that needs no request. A photo that the person chose stays.
+        // that needs no request.
         let unranked = requested.filter { !$0.isRanked }.map(\.scanGroup)
         if !unranked.isEmpty {
             let token = UUID()
@@ -2609,7 +2545,7 @@ public final class ExactDuplicatesModel {
                     : group.joinsMergeAll && requestedHashes.contains(group.scanGroup.contentHash)
             }
             guard let request = requestedByID[group.id] else { return false }
-            let followsRanking = !request.isRanked && !request.isKeptChosen
+            let followsRanking = !request.isRanked
             return Set(request.members) == Set(group.members) && (followsRanking || request.kept == group.kept)
         }
         // Never a group whose metadata are unknown.
@@ -2630,7 +2566,7 @@ public final class ExactDuplicatesModel {
                 ExactDuplicateMergeRequest(
                     group: $0.scanGroup, confirmedChoice: $0.kept, shown: shown, givenUp: confirmed.givenUp)
             } else {
-                ExactDuplicateMergeRequest(group: $0.scanGroup, kept: $0.kept, isKeptChosen: $0.isKeptChosen)
+                ExactDuplicateMergeRequest(group: $0.scanGroup, kept: $0.kept)
             }
         }
         let end = await runMergeBatches(requests, all: all, in: run) { range, results in

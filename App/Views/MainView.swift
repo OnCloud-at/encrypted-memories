@@ -1912,26 +1912,12 @@ struct MainView: View {
         }
     }
 
-    /// The merge tools of a group of duplicates in the viewer toolbar, as one glass group before the photo actions:
-    /// Keep This Copy for the photo shown, and Merge, which merges the group with the photo shown as kept.
     @ToolbarContentBuilder
     private func duplicateViewerToolbar(_ viewerModel: PhotoViewerModel) -> some ToolbarContent {
         if let duplicates, viewerGroup(of: viewerModel) != nil {
             let uid = viewerModel.baseCurrent.uid
-            let keepTitle = duplicates.keepTitle(for: uid)
             let mergeTitle = duplicates.mergeTitle
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    duplicates.keep(uid)
-                } label: {
-                    Label(keepTitle, systemImage: duplicates.keepSymbol(for: uid))
-                        .labelStyle(.iconOnly)
-                }
-                .help(keepTitle)
-                .accessibilityLabel(keepTitle)
-                .disabled(!duplicates.canKeep(uid))
-                .accessibilityIdentifier("duplicates.viewer.keep")
-
+            ToolbarItem(placement: .primaryAction) {
                 Button {
                     closePhoto()
                     // The group is found at the tap: it can have split since the viewer opened.

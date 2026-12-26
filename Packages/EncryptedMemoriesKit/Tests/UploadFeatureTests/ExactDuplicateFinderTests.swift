@@ -3260,11 +3260,11 @@ final class ExactDuplicateFinderTests: XCTestCase {
     }
 
     /// Two identical copies and a third one with other details, whose file cannot be read. The mark does not wait for the
-    /// third copy, and another choice than the marked copy gives up no detail.
+    /// third copy.
     @MainActor
     func testAnUnreadableCopyWithOtherDetailsDoesNotBlockTheIdenticalOnes() async throws {
         let place = StoredDetail(section: "Location", field: "Latitude", value: Data("[47]".utf8))
-        for (bothHaveTheFile, chooses) in [(false, false), (true, false), (true, true)] {
+        for bothHaveTheFile in [false, true] {
             let base = EditScenarioServer()
             server = base
             let copies = (0..<3).map { _ in base.seedLink(digest: digest("still")) }
@@ -3278,16 +3278,9 @@ final class ExactDuplicateFinderTests: XCTestCase {
             XCTAssertEqual(model.groups.map(\.kept), [copies[1]])
             XCTAssertEqual(model.groups.compactMap(ExactDuplicatesModel.keepToConfirm), [], "no detail leaves")
 
-            if chooses {
-                model.keep(copies[0])
-                let group = try XCTUnwrap(model.groups.first)
-                await model.merge(groupID: group.id)
-            } else {
-                await model.mergeAll()
-            }
+            await model.mergeAll()
 
-            XCTAssertEqual(
-                copies.map(state(of:)), chooses ? [.active, .active, .active] : [.trashed, .active, .active])
+            XCTAssertEqual(copies.map(state(of:)), [.trashed, .active, .active])
             XCTAssertEqual(mergeJournal.pendingMerges(), [])
         }
     }
@@ -7389,13 +7382,6 @@ final class ExactDuplicateFinderTests: XCTestCase {
         await model.load()
         await model.merge(confirming: try XCTUnwrap(model.groups.first.flatMap(ExactDuplicatesModel.keepToConfirm)))
         XCTAssertEqual(model.notice, .keptDuplicates(count: 1, reason: .differentDetails))
-        // Another device keeps the other copy.
-        await model.load()
-        let pair = try XCTUnwrap(model.groups.first)
-        model.keep(copies[2], inGroup: pair.id)
-        await model.merge(groupID: pair.id)
-        XCTAssertEqual(model.notice, .keptDuplicates(count: 1, reason: .differentDetails))
-        XCTAssertEqual(copies.map(state(of:)), [.active, .trashed, .active])
         XCTAssertEqual(violations, [])
     }
 
@@ -7416,31 +7402,6 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
         XCTAssertEqual(chosen, .merged(kept: first, trashed: [second], keptDuplicates: [:]))
         XCTAssertEqual(server.links.first { $0.linkID == first.nodeID }?.favorite, true)
-    }
-
-    @MainActor
-    func testACopyThatThePersonChoseIsKeptEvenWhenTheRuleRanksAnotherFirst() async throws {
-        let favorite = server.seedLink(digest: digest("a"))
-        let chosen = server.seedLink(digest: digest("a"))
-        let otherFavorite = server.seedLink(digest: digest("b"))
-        let otherChosen = server.seedLink(digest: digest("b"))
-        try await server.markFavorite([favorite, otherFavorite])
-        indexServer()
-        let model = ExactDuplicatesModel(finder: finder)
-        await model.load()
-        XCTAssertEqual(model.group(containing: chosen)?.kept, favorite)
-        XCTAssertEqual(model.group(containing: otherChosen)?.kept, otherFavorite)
-        model.keep(chosen)
-        model.keep(otherChosen)
-
-        // The viewer merges one group, Merge All the other.
-        await model.merge(containing: chosen)
-        await model.mergeAll()
-
-        XCTAssertEqual(activeMains(hash("a")), [chosen])
-        XCTAssertEqual(activeMains(hash("b")), [otherChosen])
-        XCTAssertEqual(server.links.first { $0.linkID == chosen.nodeID }?.favorite, true, "the favorite moved")
-        XCTAssertEqual(violations, [])
     }
 
     // MARK: - Possibly the same photo

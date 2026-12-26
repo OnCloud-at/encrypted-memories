@@ -310,7 +310,7 @@ public struct ExactDuplicateMergeRequest: Sendable {
     public let details: ExactDuplicateDetailRule
 
     /// A merge of copies with equal metadata.
-    public init(group: ExactDuplicateGroup, kept: PhotoUID, isKeptChosen: Bool) {
+    public init(group: ExactDuplicateGroup, kept: PhotoUID, isKeptChosen: Bool = false) {
         self.group = group
         self.kept = kept
         self.isKeptChosen = isKeptChosen

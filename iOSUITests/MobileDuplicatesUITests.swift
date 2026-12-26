@@ -531,24 +531,18 @@ final class MobileDuplicatesUITests: XCTestCase {
 
         other.tap()
 
-        let keep = app.buttons["duplicates.viewer.keep"]
-        XCTAssertTrue(keep.waitForHostedExistence(), "a tap opens the photo with the merge tools")
-        waitUntil(keep, "label == 'Keep This Copy'", "the Keep button names its action")
-        XCTAssertEqual(keep.label, "Keep This Copy")
+        XCTAssertTrue(app.buttons["duplicates.viewer.merge"].waitForHostedExistence())
+        XCTAssertFalse(app.buttons["duplicates.viewer.keep"].exists)
         for action in ["Favorite", "Info"] {
             XCTAssertTrue(
                 app.buttons[action].firstMatch.waitForHostedExistence(),
                 "the viewer keeps the library action \(action)")
         }
-        keep.tap()
-        waitUntil(keep, "label == 'Kept'", "the shown photo is kept")
-
         app.buttons["Close"].firstMatch.tap()
-        XCTAssertTrue(other.waitForHostedExistence())
-        waitUntil(other, "isSelected == true", "the list keeps the photo chosen in the viewer")
-        XCTAssertFalse(ranked.isSelected)
-        waitUntil(other, "label CONTAINS ', kept'", "the kept copy says so")
-        XCTAssertTrue(other.label.contains(", kept"), "the kept copy says so, got \(other.label)")
+        XCTAssertTrue(ranked.waitForHostedExistence())
+        XCTAssertTrue(ranked.isSelected)
+        XCTAssertFalse(other.isSelected)
+        XCTAssertTrue(ranked.label.contains(", kept"))
     }
 
     func testMergeInTheViewerMergesTheGroupAndClosesTheViewer() {
@@ -574,22 +568,5 @@ final class MobileDuplicatesUITests: XCTestCase {
         pullToRefresh()
 
         waitUntilGone(group(1), "a refresh scans again and the fixture drops the last group")
-    }
-
-    /// The circle of a copy chooses it, and Merge keeps it.
-    func testTheCircleChoosesAnotherCopyForTheMerge() {
-        openDuplicates()
-        let other = member(0, 1)
-        XCTAssertTrue(other.waitForHostedExistence())
-
-        app.tapOnScreen(app.buttons["duplicates.choose.0.1"])
-        waitUntil(other, "isSelected == true", "the circle chooses its copy and does not open it")
-        XCTAssertFalse(member(0, 0).isSelected)
-        XCTAssertFalse(app.buttons["duplicates.keepChosen.0"].exists, "no detail leaves, so nothing asks")
-        keepScreenshot("duplicates-ios-choice")
-        app.tapOnScreen(app.buttons["duplicates.merge.0"])
-
-        waitUntilGone(group(1), "the merged group leaves the list")
-        XCTAssertTrue(group(0).waitForHostedExistence(), "the other group stays")
     }
 }
