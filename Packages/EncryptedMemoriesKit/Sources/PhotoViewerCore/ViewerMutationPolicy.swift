@@ -30,7 +30,26 @@ public enum ViewerMutationAction: Equatable, Sendable {
     case saveToLibrary
 }
 
-public enum ViewerMutationPolicy {
+/// A filmstrip can contain independent photos as well as related frames. An edit's display variant never enters.
+public struct ViewerMutationPolicy {
+    public let trashItem: PhotoItem?
+    public let libraryItem: PhotoItem
+    private let frames: [PhotoItem]
+
+    public init(
+        page: PhotoItem, frames: [PhotoItem], selected: PhotoItem? = nil, isPage: (PhotoUID) -> Bool = { _ in false }
+    ) {
+        self.frames = frames
+        let photo = selected ?? page
+        libraryItem = photo
+        trashItem = photo.uid == page.uid || isPage(photo.uid) ? photo : (photo.burstParentUID == page.uid ? page : nil)
+    }
+
+    public var burstMessage: String? {
+        guard let uid = trashItem?.uid, frames.contains(where: { $0.burstParentUID == uid }) else { return nil }
+        return L10n.string("trash.whole_burst")
+    }
+
     public static func action(for context: ViewerCollectionContext) -> ViewerMutationAction {
         switch context {
         case .library: .moveToTrash

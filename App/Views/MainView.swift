@@ -69,7 +69,7 @@ struct MainView: View {
     @State private var albumLoadGeneration: UInt64 = 0
     @State private var albumActions: AlbumActionCoordinator
     @State private var showCreateAlbum = false
-    @State private var showAlbumDestination = false
+    @State private var albumAddRequest: AlbumAddRequest?
     @State private var selection: PhotoFilter = .all
     /// Identifies this window for the shared route inbox.
     @State private var routeWindow = UUID()
@@ -151,6 +151,7 @@ struct MainView: View {
     private struct TrashRequest {
         let items: [PhotoItem]
         let closeViewer: Bool
+        let burstMessage: String?
         let pending: PendingGridSession.Deletion?
         weak var facade: ProtonClientFacade?
     }
@@ -624,7 +625,7 @@ struct MainView: View {
             }
             Button(L10n.string("action.cancel"), role: .cancel) {}
         } message: { request in
-            Text(trashConfirmationMessage(count: request.items.count))
+            Text(request.burstMessage ?? trashConfirmationMessage(count: request.items.count))
         }
         .confirmationDialog(
             L10n.string("albums.remove_photos_title"),
@@ -1275,6 +1276,7 @@ struct MainView: View {
             editedOriginalProvider: backend as? any EditedPhotoOriginalProviding,
             editedPhotoReverter: facade.editedPhotoReverter,
             mutationAction: viewerMutationAction,
+            isLibraryPage: { timelineModel.wholeLibraryTimeline.item(for: $0) != nil },
             onReverted: { main in
                 // The edited photo moved to the Trash: it leaves the grid and the Duplicates screen at once, and the
                 // refresh brings the restored original, a new library photo, into the grid.
@@ -2523,6 +2525,7 @@ struct MainView: View {
         let local = items.filter(\.uid.isLocalPending).map(\.uid)
         trashRequest = TrashRequest(
             items: items, closeViewer: closeViewer,
+            burstMessage: closeViewer ? viewerModel?.mutations.burstMessage : nil,
             pending: local.isEmpty ? nil : model.pendingGrid?.prepareDeletion(local), facade: facade)
     }
 
@@ -2635,31 +2638,28 @@ struct MainView: View {
                 if viewerMutationAction == .saveToLibrary {
                     saveToLibraryButton(uids: [viewerModel.current.uid])
                 } else {
+                    let uid = viewerModel.mutations.libraryItem.uid
+                    let _ = model.pendingFavoriteRevision
+                    let favorite = model.pendingGrid?.pendingSnapshot.favoriteIntents[uid] ?? favorites.contains(uid)
+                    let title: LocalizedStringKey = favorite ? "toolbar.remove_favorite" : "toolbar.favorite"
                     Button {
-                        mutateFavorites([viewerModel.current.uid])
+                        mutateFavorites([uid])
                     } label: {
-                        Label(
-                            favorites.contains(viewerModel.current.uid)
-                                ? "toolbar.remove_favorite" : "toolbar.favorite",
-                            systemImage: favorites.contains(viewerModel.current.uid) ? "heart.fill" : "heart"
-                        )
-                        .labelStyle(.iconOnly)
+                        Label(title, systemImage: favorite ? "heart.fill" : "heart")
+                            .labelStyle(.iconOnly)
                     }
-                    .help(
-                        favorites.contains(viewerModel.current.uid) ? "toolbar.remove_favorite" : "toolbar.favorite"
-                    )
-                    .accessibilityLabel(
-                        favorites.contains(viewerModel.current.uid) ? "toolbar.remove_favorite" : "toolbar.favorite")
+                    .help(title)
+                    .accessibilityLabel(title)
                 }
 
                 if viewerMutationAction == .moveToTrash {
-                    // The grid's album button for the open photo. The grid toolbar is hidden while the viewer is
-                    // open, so both share one popover state.
+                    let uid = viewerModel.mutations.libraryItem.uid
                     AlbumAddButton(
                         coordinator: albumActions,
-                        photoUIDs: [viewerModel.current.uid],
-                        isPresented: $showAlbumDestination,
-                        onAlbumsChanged: { Task { await loadAlbums() } }
+                        photoUIDs: [uid],
+                        request: $albumAddRequest,
+                        onAlbumsChanged: { Task { await loadAlbums() } },
+                        onCompleted: { _ in viewerModel.loadAlbumMemberships(for: uid) }
                     )
                     .labelStyle(.iconOnly)
                     // A photo that is moving to the Trash cannot join an album.
@@ -2682,13 +2682,14 @@ struct MainView: View {
                     switch viewerMutationAction {
                     case .restore:
                         Button {
-                            performViewerMutation(viewerModel.current)
+                            viewerModel.requestTrashChange(restorePhotos)
                         } label: {
                             Label("toolbar.restore_from_trash", systemImage: "arrow.uturn.backward")
                         }
+                        .disabled(viewerModel.mutations.trashItem == nil)
                     case .saveToLibrary:
                         Button {
-                            performViewerMutation(viewerModel.current)
+                            saveToLibrary([viewerModel.current.uid])
                         } label: {
                             Label(
                                 L10n.string("library.save_to_library"),
@@ -2697,10 +2698,11 @@ struct MainView: View {
                         .disabled(isSavingToLibrary)
                     case .moveToTrash:
                         Button(role: .destructive) {
-                            performViewerMutation(viewerModel.current)
+                            viewerModel.requestTrashChange(requestTrash)
                         } label: {
                             Label("toolbar.move_to_trash", systemImage: "trash")
                         }
+                        .disabled(viewerModel.mutations.trashItem == nil)
                     }
                 } label: {
                     Label(L10n.string("albums.more_actions"), systemImage: "ellipsis")
@@ -2768,7 +2770,7 @@ struct MainView: View {
                 AlbumAddButton(
                     coordinator: albumActions,
                     photoUIDs: Array(selectedUIDs),
-                    isPresented: $showAlbumDestination,
+                    request: $albumAddRequest,
                     onAlbumsChanged: { Task { await loadAlbums() } },
                     onCompleted: { _ in endSelection() }
                 )
@@ -2890,17 +2892,6 @@ struct MainView: View {
 
     private var viewerMutationAction: ViewerMutationAction {
         ViewerMutationPolicy.action(for: ViewerCollectionContext(filter: selection))
-    }
-
-    private func performViewerMutation(_ item: PhotoItem) {
-        switch viewerMutationAction {
-        case .moveToTrash:
-            requestTrash([item], closeViewer: true)
-        case .restore:
-            restorePhotos([item], closeViewer: true)
-        case .saveToLibrary:
-            saveToLibrary([item.uid])
-        }
     }
 
     /// Copies photos from a shared album into the own library. The shared originals stay unchanged.

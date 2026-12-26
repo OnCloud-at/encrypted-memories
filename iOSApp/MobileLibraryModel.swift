@@ -649,15 +649,16 @@ final class MobileLibraryModel {
 
     struct TrashRequest {
         let uids: Set<PhotoUID>
+        let burstMessage: String?
         fileprivate let owner: MobileLibraryMutationLease?
         fileprivate let pending: PendingGridSession.Deletion?
     }
 
     /// Capture the selection before presenting the alert. Its photos can finish backup while it is open.
-    func prepareTrash(_ uids: Set<PhotoUID>) -> TrashRequest {
+    func prepareTrash(_ uids: Set<PhotoUID>, burstMessage: String? = nil) -> TrashRequest {
         let local = uids.filter(\.isLocalPending)
         return TrashRequest(
-            uids: uids, owner: currentMutationLease(),
+            uids: uids, burstMessage: burstMessage, owner: currentMutationLease(),
             pending: local.isEmpty ? nil : pendingGrid?.prepareDeletion(Array(local)))
     }
 
@@ -870,7 +871,10 @@ final class MobileLibraryModel {
             guard let pendingGrid, await pendingGrid.restore(local.map(\.uid)) else { throw CancellationError() }
         }
         let items = items.filter { !$0.uid.isLocalPending }
-        guard let backend, let mutationLease = currentMutationLease(), !items.isEmpty else { return }
+        guard !items.isEmpty else { return }
+        guard let backend, let mutationLease = currentMutationLease() else {
+            throw UploadError.backend(String(localized: "alert.restore_failed_message"))
+        }
         try Task.checkCancellation()
         let locationStoreLease = locationStore.captureSessionLease()
         let uids = Set(items.map(\.uid))

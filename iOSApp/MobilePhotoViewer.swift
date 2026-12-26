@@ -74,7 +74,7 @@ struct MobilePhotoViewer: View {
     @State private var infoReshow: MobileViewerInfoReshow
     @State private var metadataLoadState: PhotoMetadataLoadState = .idle
     @State private var metadataRequestGeneration: UInt64 = 0
-    @State private var showAlbumPicker = false
+    @State private var albumAddRequest: AlbumAddRequest?
     @State private var albumTitles: [String] = []
     @State private var isLoadingAlbumMemberships = false
     @State private var albumMembershipsLoadFailed = false
@@ -679,7 +679,7 @@ struct MobilePhotoViewer: View {
     }
 
     private var viewerFavoriteButton: some View {
-        let uid = currentBaseItem?.uid
+        let uid = mutations?.libraryItem.uid
         let favorite = uid.map { libraryModel.displayedFavoriteUIDs.contains($0) } ?? false
         let busy = uid.map { libraryModel.favoriteMutationsInFlight.contains($0) } ?? false
         let title =
@@ -705,8 +705,8 @@ struct MobilePhotoViewer: View {
         if viewerMutationAction == .moveToTrash, let coordinator = libraryModel.albumActions {
             AlbumAddButton(
                 coordinator: coordinator,
-                photoUIDs: currentBaseItem.map { [$0.uid] } ?? [],
-                isPresented: $showAlbumPicker,
+                photoUIDs: mutations.map { [$0.libraryItem.uid] } ?? [],
+                request: $albumAddRequest,
                 arrowEdge: .bottom,
                 onAlbumsChanged: { libraryModel.noteAlbumsChanged() },
                 // The more-actions menu lists the photo's albums; read them again after adding.
@@ -808,24 +808,11 @@ struct MobilePhotoViewer: View {
 
         Divider()
 
-        switch viewerMutationAction {
-        case .restore, .saveToLibrary:
-            Button {
-                requestViewerMutation()
-            } label: {
-                Label(
-                    viewerMutationTitle(viewerMutationAction),
-                    systemImage: viewerMutationSystemImage(viewerMutationAction))
-            }
-            .disabled(currentBaseItem == nil || isRestoring || isSavingToLibrary || selection.isBusy)
-        case .moveToTrash:
-            Button(role: .destructive) {
-                requestViewerMutation()
-            } label: {
-                Label(String(localized: "viewer.move_to_trash_action"), systemImage: "trash")
-            }
-            .disabled(currentBaseItem == nil || isRestoring || selection.isBusy)
+        let action = viewerMutationAction
+        Button(role: action == .moveToTrash ? .destructive : nil, action: requestViewerMutation) {
+            Label(viewerMutationTitle(action), systemImage: viewerMutationSystemImage(action))
         }
+        .disabled(currentBaseItem == nil || isRestoring || isSavingToLibrary || selection.isBusy)
     }
 
     private var viewerMutationAction: ViewerMutationAction {
@@ -846,7 +833,7 @@ struct MobilePhotoViewer: View {
         metadataLoadState = .idle
         albumTitles = []
         albumMembershipsLoadFailed = false
-        guard let item = currentBaseItem else { return }
+        guard let item = mutations?.libraryItem else { return }
         let uid = item.uid
         titleMetadataState = titleMetadataCoordinator.state(for: uid)
         metadataLoadState = .loading
@@ -959,12 +946,16 @@ struct MobilePhotoViewer: View {
         }
     }
 
+    private var mutations: ViewerMutationPolicy? {
+        currentBaseItem.map { ViewerMutationPolicy(page: $0, frames: currentSeriesItems ?? []) }
+    }
+
     private func requestViewerMutation() {
-        guard let item = currentBaseItem else { return }
+        guard let mutations, let item = mutations.trashItem else { return }
         switch viewerMutationAction {
         case .moveToTrash:
             selection.selected = [item.uid]
-            selection.requestTrash(in: libraryModel)
+            selection.requestTrash(in: libraryModel, burstMessage: mutations.burstMessage)
         case .restore:
             restore(item)
         case .saveToLibrary:

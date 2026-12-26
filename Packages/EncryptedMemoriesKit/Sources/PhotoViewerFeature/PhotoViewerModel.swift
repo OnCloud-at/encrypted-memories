@@ -111,9 +111,9 @@ public final class PhotoViewerModel {
     package private(set) var startedLoadCount = 0
     package private(set) var finishedLoadCount = 0
     private var metadataTask: Task<Void, Never>?
-    private var albumMembershipTask: Task<Void, Never>?
+    package private(set) var albumMembershipTask: Task<Void, Never>?
     private var placeTask: Task<Void, Never>?
-    private var burstTask: Task<Void, Never>?
+    package private(set) var burstTask: Task<Void, Never>?
     private var loadedSharpPixelSize = 0
     private var requestedSharpPixelSize = 0
     private var originalLoadGeneration: UInt64 = 0
@@ -128,6 +128,7 @@ public final class PhotoViewerModel {
     private let editedPhotoReverter: (any EditedPhotoReverting)?
     /// The viewer's mutation for its context: only the own library ("Move to Trash") offers the revert.
     private let mutationAction: ViewerMutationAction?
+    private let isLibraryPage: (PhotoUID) -> Bool
     /// Host work after a revert, for example the removal of the edited photo from the timeline.
     private let onReverted: (@MainActor @Sendable (PhotoItem) async -> Void)?
     /// Host reaction to a revert that fails after this viewer closed: the host shows the failure, because no viewer is left.
@@ -153,7 +154,7 @@ public final class PhotoViewerModel {
         allowsVisibleDuplicateThumbnails: Bool = false,
         editedOriginalProvider: (any EditedPhotoOriginalProviding)? = nil,
         editedPhotoReverter: (any EditedPhotoReverting)? = nil,
-        mutationAction: ViewerMutationAction? = nil,
+        mutationAction: ViewerMutationAction? = nil, isLibraryPage: @escaping (PhotoUID) -> Bool = { _ in false },
         onReverted: (@MainActor @Sendable (PhotoItem) async -> Void)? = nil,
         onRevertFailedAfterClose: (@MainActor () -> Void)? = nil,
         editedOriginalLookup: EditedPhotoOriginalLookup = EditedPhotoOriginalLookup(),
@@ -184,6 +185,7 @@ public final class PhotoViewerModel {
         self.editedOriginalLookup = editedOriginalLookup
         self.editedPhotoReverter = editedPhotoReverter
         self.mutationAction = mutationAction
+        self.isLibraryPage = isLibraryPage
         self.onReverted = onReverted
         self.onRevertFailedAfterClose = onRevertFailedAfterClose
         self.previewCache = previewCache
@@ -219,7 +221,6 @@ public final class PhotoViewerModel {
         showInfo.toggle()
         if showInfo {
             loadMetadata()
-            loadAlbumMemberships()
         } else {
             // A silent repeat that waits for a closed Info has no reader.
             metadataTask?.cancel()
@@ -231,7 +232,6 @@ public final class PhotoViewerModel {
         titleMetadataCoordinator.invalidate(current.uid)
         resolvePlaceName(for: current)
         loadMetadata()
-        loadAlbumMemberships()
     }
 
     public func refreshPlaceNames() {
@@ -240,34 +240,26 @@ public final class PhotoViewerModel {
         resolvePlaceName(for: current)
     }
 
-    private func loadAlbumMemberships() {
+    public func loadAlbumMemberships(for uid: PhotoUID) {
+        guard showInfo, mutations.libraryItem.uid == uid else { return }
         albumMembershipTask?.cancel()
         albumTitles = []
         albumMembershipsLoadFailed = false
-        guard let albumMembershipProvider else {
-            isLoadingAlbumMemberships = false
-            return
-        }
-        let item = current
-        isLoadingAlbumMemberships = true
+        isLoadingAlbumMemberships = albumMembershipProvider != nil
+        guard let albumMembershipProvider else { return }
         albumMembershipTask = Task { [weak self, albumMembershipProvider] in
-            do {
-                let titles = try await albumMembershipProvider.albumMembershipTitles(for: item.uid)
-                guard !Task.isCancelled, let self, self.isDisplaying(item) else { return }
-                self.albumTitles = titles
-                self.isLoadingAlbumMemberships = false
-            } catch {
-                guard !Task.isCancelled, let self, self.isDisplaying(item) else { return }
-                self.isLoadingAlbumMemberships = false
-                self.albumMembershipsLoadFailed = true
-            }
+            let titles = try? await albumMembershipProvider.albumMembershipTitles(for: uid)
+            guard !Task.isCancelled, let self, self.mutations.libraryItem.uid == uid else { return }
+            self.albumTitles = titles ?? []
+            self.albumMembershipsLoadFailed = titles == nil
+            self.isLoadingAlbumMemberships = false
         }
     }
 
     /// Loads metadata for the current item (only while the panel is open). Cancels on navigation.
     private func loadMetadata() {
         metadataTask?.cancel()
-        albumMembershipTask?.cancel()
+        loadAlbumMemberships(for: mutations.libraryItem.uid)
         let item = current
         // A cached failure is final only after the Info repeated the read; until then the Info reads once more.
         if let resolution = titleMetadataCoordinator.state(for: item.uid).resolution,
@@ -306,6 +298,16 @@ public final class PhotoViewerModel {
     public var baseCurrent: PhotoItem { items[index] }
     public var current: PhotoItem {
         burstSelection.current(fallback: editedOriginal.displayed(baseCurrent))
+    }
+    public var mutations: ViewerMutationPolicy {
+        ViewerMutationPolicy(
+            page: baseCurrent, frames: burstItems, selected: burstSelection.current(fallback: baseCurrent)
+        ) {
+            pageIndex.index(of: $0) != nil || isLibraryPage($0)
+        }
+    }
+    public func requestTrashChange(_ send: ([PhotoItem], _ closeViewer: Bool) -> Void) {
+        if let item = mutations.trashItem { send([item], true) }
     }
     /// The page is an edited photo whose original this viewer found.
     public var canShowOriginal: Bool { editedOriginal.canShowOriginal(of: baseCurrent.uid) }
@@ -379,6 +381,7 @@ public final class PhotoViewerModel {
     /// Called when the viewer closes: cancels any in-flight load and tears the player down so closing
     /// stops playback/audio immediately and cancels unnecessary streaming/download work.
     public func stop() {
+        showInfo = false
         visibleThumbnail?.end()
         originalLoadGeneration &+= 1
         loadTask?.cancel()
@@ -619,10 +622,7 @@ public final class PhotoViewerModel {
         originalLoadFailed = false
         loadedSharpPixelSize = 0
         requestedSharpPixelSize = 0
-        if showInfo {
-            loadMetadata()
-            loadAlbumMemberships()
-        }  // keep the open panel in sync when navigating
+        if showInfo { loadMetadata() }  // keep the open panel in sync when navigating
         resolvePlaceName(for: item)  // top-bar POI headline (debounced; skips photos flicked past)
         guard sessionIsCurrent() else {
             image = nil
