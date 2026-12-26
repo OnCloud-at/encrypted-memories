@@ -260,7 +260,7 @@ private struct ProblemGrid: View {
     private var causes: [Snapshot.Cause] { snapshot.causes.filter { $0.reason == reason } }
     private var count: Int { snapshot.counts[reason] ?? 0 }
     private var selectedKeys: Set<Snapshot.Key>? { selection.isEmpty ? nil : Set(selection.keys) }
-    private var uploadAllowed: Bool { reason == .deletedInProton && controller.canOfferBackUpAgain }
+    private var uploadAllowed: Bool { reason == .deletedInProton && controller.canOfferBackUpAgain(in: snapshot) }
     private struct Access: Equatable {
         let keys: [Snapshot.Cause: [Snapshot.Key]]
         let retry: Int

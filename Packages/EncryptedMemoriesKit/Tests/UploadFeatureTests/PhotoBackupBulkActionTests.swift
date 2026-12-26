@@ -189,6 +189,16 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         XCTAssertNotEqual(changed.availabilityID, refresh.availabilityID)
         XCTAssertEqual(snapshot.targets(.backUpAgain, selected: keys)?.total, 1)
         XCTAssertEqual(keys.first, snapshot.rows.first { $0.item.source?.identifier == "here" }?.key)
+        for issue in [BackupIssueKind.accountStorage, .deviceStorage, .permission] {
+            let error = BackupIssueRecord(kind: issue, detail: "Blocked").persistedValue
+            XCTAssertTrue(
+                queue.updateState(
+                    source: waiting.source, revision: waiting.revision, state: .discovered, attempts: nil,
+                    lastError: error, updatedAt: date))
+            let mixed = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue))
+            let offered = try await fixture.controller.availablePhotos(in: mixed, using: library)
+            XCTAssertEqual(offered, issue == .permission ? keys : [], "\(issue)")
+        }
         XCTAssertTrue(library.resolutions.isEmpty)
         await fixture.controller.shutdown()
     }
@@ -316,7 +326,7 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         defer { fixture.cleanup() }
         try fixture.park("photo", at: date)
         let confirmation = try await fixture.requirePrepared()
-        XCTAssertFalse(fixture.controller.canOfferBackUpAgain)
+        XCTAssertFalse(try fixture.controller.canOfferBackUpAgain(in: XCTUnwrap(confirmation.scope)))
         XCTAssertFalse(fixture.controller.isBulkBackUpAgainAvailable)
         XCTAssertFalse(fixture.controller.startProblemAction(confirmation))
         await fixture.controller.bulkPhotoActions.waitUntilFinished()

@@ -60,23 +60,13 @@ let storageFaultCases: [any StorageFaultCase] = [
 ]
 
 /// A deletion decision on the real queue and journal, by its production operations. By `start`:
-/// - `noIntent`: launch replay, then the decision, then launch replay again. The second replay also settles a
-///   best-effort settle that failed after the queue committed. The separate unit test pins that retained intent before
-///   the next launch.
-/// - `ownIntent`: launch replay of this choice's recorded intent.
-/// - `stuckOppositeIntent`: the opposite choice is recorded and its rows still wait (its queue write failed). The
-///   person's tap runs as `PhotoLibraryBackupController.resolveRemoteDeletion` does: `prepareLatestChoice`, then
-///   `record` (#1482). The next launch's replay follows, without another tap. A tap that reached `record` must be the
-///   choice that this replay applies, even when `record` failed: a take-back would bring the opposite choice back.
-///   The tap is a model of the controller: it reads the row with `entry`, while the controller reads it with
-///   `decisionEntry` and `decisionRows`. Check the pinned points again when the controller's tap changes.
-///   Scope: a restart here taps again before its replay, while a real launch replays first. When one of the four
-///   reads of the tap before `record` fails (points 1 to 4), or its journal append (point 5, accepted below), nothing
-///   durable records the new choice. A real launch then applies the earlier choice, which the person recorded
-///   durably before; the sweep checks this outcome only at point 5. The two reads of `prepareLatestChoice` share one
-///   SQL text, so one acceptance per point cannot name them.
-/// - `appliedOppositeIntent`: the opposite choice moved the rows, but its clear failed. The tap's `prepareLatestChoice`
-///   settles that intent, and the rows no longer wait, so the tap records nothing.
+/// - `noIntent`: replay, decide and replay again to clear any intent left after a committed queue change.
+/// - `ownIntent`: replay this recorded choice.
+/// - `stuckOppositeIntent`: replace an unapplied choice, then replay without another tap. After the new journal
+///   append the earlier choice must never return, even if the queue write fails. A restart here taps again before
+///   replay. A real launch replays first, so a failed health, photo or entry read (1–3) or journal append (4)
+///   leaves the earlier choice in force. The sweep accepts this outcome only at the append.
+/// - `appliedOppositeIntent`: settle an applied choice without recording another one.
 struct DeletionDecisionCase: StorageFaultCase {
     enum Start: Sendable {
         case noIntent, ownIntent, stuckOppositeIntent, appliedOppositeIntent
@@ -101,10 +91,8 @@ struct DeletionDecisionCase: StorageFaultCase {
     }
     let atomicity = StorageFaultAtomicity.convergesAfterRestart
 
-    /// An inherent limit, not a defect: when the journal append of the new choice itself fails, nothing durable
-    /// records it. The person sees the local-state error, and the last durably recorded choice stands at the next
-    /// launch; the rows then no longer wait, so the tap cannot repeat it. A retry in the same session can still
-    /// succeed.
+    /// If the new journal append fails, the person sees an error and can retry before the next launch.
+    /// On relaunch only the earlier durable choice can be applied.
     var acceptances: [StorageFaultAcceptance] {
         guard start == .stuckOppositeIntent else { return [] }
         let point = "append \(EditReplacementJournalFileStore.logFileName)"

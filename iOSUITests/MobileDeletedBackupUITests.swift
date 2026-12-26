@@ -56,7 +56,7 @@ final class MobileDeletedBackupUITests: XCTestCase {
     func testKeepDeletedCountsThePhotoInTheDeletedInProtonGroup() throws {
         launch()
         openDecision()
-        try app.tapDialogButton("backup.bulk.keepDeleted")
+        try app.hittableDialogButton("backup.bulk.keepDeleted").tap()
         XCTAssertTrue(app.alerts.firstMatch.waitForHostedExistence())
         try app.tapDialogButton("backup.bulk.confirm")
         XCTAssertEqual(app.buttons["backup.bulk.keepDeleted"].waitUntilGone(timeout: 20), .completed)

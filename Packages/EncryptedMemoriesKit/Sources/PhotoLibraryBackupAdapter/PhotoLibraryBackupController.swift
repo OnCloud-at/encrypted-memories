@@ -1083,20 +1083,21 @@ public final class PhotoLibraryBackupController {
             && inputs.canEndWiFiWait && bulkReadPolicyAllowsWork
     }
 
-    public var canOfferBackUpAgain: Bool {
+    public func canOfferBackUpAgain(in snapshot: BackupProblemSnapshot) -> Bool {
         guard isBulkBackUpAgainAvailable, currentAccessState().allowsBackup,
             pendingReplacementJournal != nil, queueStore != nil,
             status.phase != .paused, status.phase != .waitingForWiFi
         else { return false }
-        let blockers: Set<BackupIssueKind> = [.accountStorage, .deviceStorage, .permission, .localState]
+        let blockers: Set<BackupIssueKind> = [.accountStorage, .deviceStorage, .localState]
         return blockers.isDisjoint(with: [status.attentionIssue, status.outstandingIssue].compactMap { $0 })
+            && blockers.isDisjoint(with: snapshot.causes.compactMap(\.attentionIssue))
     }
 
     /// One metadata pass for both the buttons and the menus. The actual choice still resolves its original.
     public func availablePhotos(
         in snapshot: BackupProblemSnapshot, using library: any PhotoLibraryAssetEnumerator = PhotoKitAssetEnumerator()
     ) async throws -> Set<BackupProblemSnapshot.Key> {
-        guard canOfferBackUpAgain, let scope = snapshot.targets(.backUpAgain) else { return [] }
+        guard canOfferBackUpAgain(in: snapshot), let scope = snapshot.targets(.backUpAgain) else { return [] }
         return try await Self.matchingPhotos(scope, library: library, resolver: bulkResourceResolver)
     }
 

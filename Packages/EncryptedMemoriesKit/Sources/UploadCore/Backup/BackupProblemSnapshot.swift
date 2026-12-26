@@ -24,11 +24,13 @@ public struct BackupProblemSnapshot: Sendable {
 
     public struct Cause: Hashable, Sendable {
         public let reason: Reason
+        package let attentionIssue: BackupIssueKind?
         public let text: String
         public let actions: [BulkPhotoActionRunner.Action]
 
         init(_ item: BackupFailedItem, reason: Reason) {
             self.reason = reason
+            attentionIssue = reason == .actionNeeded ? item.issue : nil
             text = item.reason
             if item.offersKeepDeleted {
                 actions = [.backUpAgain, .keepDeleted]

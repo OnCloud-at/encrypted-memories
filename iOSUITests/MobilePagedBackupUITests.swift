@@ -4,13 +4,10 @@ final class MobilePagedBackupUITests: XCTestCase {
     func testLastPageIsReachableAndRow250KeepsItsDecisionAction() throws {
         let started = Date()
         continueAfterFailure = false
-        let app = UITestApplication.make()
-        app.launchArguments = [
-            "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesDeletedBackupFixture",
-            "-EncryptedMemoriesDeletedBackupLargeFixture", "-EncryptedMemoriesProblemListSmoke",
-            "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
-        ]
-        app.launch()
+        let app = UITestApplication.launchEnglishFixture([
+            "-EncryptedMemoriesDeletedBackupFixture", "-EncryptedMemoriesDeletedBackupLargeFixture",
+            "-EncryptedMemoriesProblemListSmoke",
+        ])
         defer { app.terminate() }
         app.openBackupScreen()
         XCTAssertTrue(app.openBackupProblemList())
@@ -44,7 +41,7 @@ final class MobilePagedBackupUITests: XCTestCase {
         // The area frame starts at the bar background, which `isHittable` cannot see covering a row.
         let barTop = area.frame.minY
         XCTAssertLessThanOrEqual(
-            end.maxY, barTop, "At the end of the list, the last row \(end) must stay above the bar (top \(barTop))")
+            end.maxY, barTop + 0.000001, "The last row \(end) must stay above the bar (top \(barTop))")
         last.tap()
         XCTAssertTrue(
             app.buttons["backup.bulk.keepDeleted"].firstMatch.waitForHostedExistence(

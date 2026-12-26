@@ -4,13 +4,9 @@ final class MobileBulkBackupUITests: XCTestCase {
     /// One short native journey covers new consent, cancellation, unchanged result and acknowledgement actions.
     func testBulkBackUpAgainConfirmsTheFullCountAndKeepsAnUnavailablePhoto() throws {
         continueAfterFailure = false
-        let app = UITestApplication.make()
-        app.launchArguments = [
-            "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesDeletedBackupFixture",
-            "-EncryptedMemoriesDeletedBackupPair",
-            "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
-        ]
-        app.launch()
+        let app = UITestApplication.launchEnglishFixture([
+            "-EncryptedMemoriesDeletedBackupFixture", "-EncryptedMemoriesDeletedBackupPair",
+        ])
         defer { app.terminate() }
         app.openBackupScreen()
         XCTAssertTrue(app.openBackupProblemList())
@@ -33,6 +29,9 @@ final class MobileBulkBackupUITests: XCTestCase {
         XCTAssertTrue(app.buttons["backup.failedItem.Deleted 0002 fixture.heic"].firstMatch.waitForHostedExistence())
         XCTAssertFalse(app.buttons["backup.failedItem.Deleted 0001 fixture.heic"].firstMatch.exists)
         app.buttons["backup.bulk.dismissResult"].tap()
+        let deleted = app.buttons["backup.issueSection.deletedInProton"]
+        XCTAssertTrue(deleted.waitForHostedExistence())
+        deleted.tap()
         XCTAssertTrue(bulk.waitForExistence(timeout: XCUIApplication.dialogWaitTimeout))
         XCTAssertFalse(result.exists)
     }
