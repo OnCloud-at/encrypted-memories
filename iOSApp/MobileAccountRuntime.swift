@@ -197,6 +197,13 @@ final class MobileAccountRuntime {
             smartSearchForegroundChanged(false)
         }
 
+        sceneObservers.append(
+            center.addObserver(
+                forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
+            ) {
+                [weak self] _ in
+                Task { @MainActor [weak self] in self?.libraryModel.smartSearch?.noteConditionsChanged() }
+            })
         for (name, phase) in MobileScenePhase.transitions {
             sceneObservers.append(
                 center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in

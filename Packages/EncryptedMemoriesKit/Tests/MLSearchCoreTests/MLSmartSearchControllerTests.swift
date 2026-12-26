@@ -413,7 +413,7 @@ import Testing
         #expect(throws: (any Error).self) {
             try store.save(MLSmartSearchPersistentState(isEnabled: true))
         }
-        #expect(try store.load() == nil)
+        #expect(throws: (any Error).self) { try store.load() }
     }
 
     @Test func saveIsAtomicAndRoundTrips() throws {

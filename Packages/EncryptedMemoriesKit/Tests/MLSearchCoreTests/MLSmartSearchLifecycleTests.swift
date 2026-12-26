@@ -4465,7 +4465,8 @@ import Testing
         #expect(relaunched.provider.attemptCount == 1)
     }
 
-    @Test func corruptStateIsReportedAndCanBePurgedWithoutStartingWork() async throws {
+    @Test(arguments: [0, 1, 2]) func corruptStateIsReportedAndCanBePurgedWithoutStartingWork(recovery: Int) async throws
+    {
         let payload = Data("model-a-bytes".utf8)
         let (entryA, urlA) = downloadableEntry(id: "model-a", payload: payload)
         let harness = try makeHarness(
@@ -4477,11 +4478,25 @@ import Testing
 
         await harness.lifecycle.start()
 
-        #expect(await waitForStorageFailure(harness))
+        let snapshot = await harness.lifecycle.currentSnapshot()
+        let status = MLSmartSearchPresentation(snapshot: snapshot)
+        #expect(status.statusText == L10n.string("mlsearch.purge_incomplete"))
+        #expect(snapshot.needsRemovalConfirmation && snapshot.removal == .unknown)
+        #expect(!status.canRetry && !snapshot.isSearchAvailable)
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
         #expect(harness.provider.builtCount == 0)
         #expect(harness.transport.downloadCount == 0)
 
-        await harness.lifecycle.disableAndPurge()
+        if recovery == 0 {
+            await harness.lifecycle.disableAndPurge()
+        } else {
+            try harness.stateStore.save(.init(pendingOperation: .purge))
+            if recovery == 1 {
+                await harness.lifecycle.noteSettingsVisible()
+            } else {
+                await harness.lifecycle.noteConditionsChanged()
+            }
+        }
         #expect(await harness.lifecycle.currentSnapshot().phase == .disabled)
         #expect(!FileManager.default.fileExists(atPath: harness.layout.rootDirectory.path))
     }
