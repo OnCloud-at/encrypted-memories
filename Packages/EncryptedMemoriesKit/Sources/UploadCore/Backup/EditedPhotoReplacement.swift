@@ -250,7 +250,7 @@ public struct EditedPhotoReplacement: Sendable {
                         continue
                     }
                     do {
-                        guard try await isInLibrary(replacement) else { return .waiting }
+                        guard try await isInLibrary(replacement) else { return .replacementGone }
                     } catch {
                         try UploadError.rethrowIfCancelled(error)
                         return .waiting
@@ -258,12 +258,11 @@ public struct EditedPhotoReplacement: Sendable {
                     kept.insert(target.nodeID)
                     continue
                 }
-                // A waiting pass records the new edit. The original under either compound proves the earlier edit.
+                // A waiting pass records the new edit. The original under the new photo proves the earlier edit.
                 let originals = try await originalHashes(for: originalSHA1Hex)
                 let replacesEdit =
                     !originals.contains(earlier.main.contentHash)
-                    && (earlier.related.contains { originals.contains($0.contentHash) }
-                        || newer.related.contains { originals.contains($0.contentHash) })
+                    && newer.related.contains { originals.contains($0.contentHash) }
                 let named = linked.subtracting(unnamed)
                 guard
                     UploadRemoteReplacementSafety.successors(
@@ -453,7 +452,7 @@ enum UploadRemoteReplacementSafety {
 
     /// The files of `replacement` that take the place of `related`, or nil when one of them has no successor. A
     /// successor has the same content. When the earlier photo was an edit, the one edit file of
-    /// `source` with the same name also counts: the new edit wrote it again.
+    /// `source` with the same name and type also counts: the new edit wrote it again.
     static func successors(
         of related: [UploadRemoteCompound.File], under replacement: UploadRemoteCompound,
         source: UploadSourceIdentity, identities: any UploadIdentityStore,
@@ -465,7 +464,7 @@ enum UploadRemoteReplacementSafety {
             if contentTwin(of: file, among: files, used: &used) != nil { continue }
             guard !files.contains(where: { $0.contentHash == file.contentHash }) else { return nil }
             let derived = replacement.related.filter { candidate in
-                guard candidate.nameHash == file.nameHash,
+                guard candidate.nameHash == file.nameHash, candidate.mimeType == file.mimeType,
                     let rows = identities.sources(withRemoteLinkID: candidate.linkID)
                 else { return false }
                 return rows.contains { row in

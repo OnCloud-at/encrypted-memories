@@ -7772,15 +7772,13 @@ final class BackupSyncRunnerTests: XCTestCase {
         _ = await runner.runUntilDrained(mode: .eligibleOnly)
         XCTAssertEqual(state(of: edited), .discovered)
 
-        let uploads = harness.remote.uploads
-        harness.remote.uploads = nil
-        harness.remote.active = [testUID("IMG_1.HEIC")]
+        harness.remote.unreadable = [testUID("IMG_1.JPG")]
         clock.advance(by: BackupItemOutcome.longWaitThreshold)
         _ = await runner.runUntilDrained(mode: .eligibleOnly)
         XCTAssertEqual(state(of: edited), .discovered)
         XCTAssertFalse(harness.journal.entry(for: edited.source).allSuperseded.isEmpty)
 
-        harness.remote.uploads = uploads
+        harness.remote.unreadable = []
         clock.advance(by: 6 * 3600)
         _ = await runner.runUntilDrained(mode: .eligibleOnly)
         XCTAssertEqual(state(of: edited)?.isTerminalSuccess, true)

@@ -588,6 +588,9 @@ extension DriveSessionStubSuite {
                         isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1_790_000_000))
             #expect(links["original"] == .init(isActive: true, mainPhotoLinkID: "trashed-edit", hasExplicitState: true))
             #expect(links["deleted"] == nil, "a link that the server no longer knows is absent")
+            let active = try await makeSession().fetchActiveLinkIDs(
+                shareID: "share1", among: ["trashed-edit", "original"])
+            #expect(active == ["original"])
         }
 
         @Test(arguments: ["{}", #"{"LinkID":"unknown"}"#, #"{"LinkID":"photo"},{"LinkID":"photo"}"#])
