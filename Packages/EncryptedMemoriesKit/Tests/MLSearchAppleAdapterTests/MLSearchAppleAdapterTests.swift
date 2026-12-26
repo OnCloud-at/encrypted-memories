@@ -71,8 +71,7 @@ import Testing
 
     @Test func gateWakePolicyWakesOnlyForAnOpeningOfAClosedGate() {
         var policy = SmartSearchGateWakePolicy(permits: true)
-        // A runtime change that leaves the open gate open, such as the network path, wakes nothing. A change that
-        // closes the gate cannot start indexing. Only the change that opens the closed gate wakes, once.
+        // Only the change that opens the closed indexing gate wakes, once.
         let wakes = [
             policy.runtimeChanged(permits: true, gateIsOpenNow: true),
             policy.runtimeChanged(permits: false, gateIsOpenNow: false),

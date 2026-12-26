@@ -6,6 +6,7 @@ import SQLite3
 import Synchronization
 import Testing
 
+@testable import MLSearchAppleAdapter
 @testable import MLSearchCore
 
 /// Universal lifecycle state machine: enable/download/activate/index, transactional model
@@ -1509,6 +1510,42 @@ import Testing
         #expect(await waitForCompleteIndex(harness, total: 1))
         #expect(harness.transport.downloadCount == 1)
         #expect(!(await harness.lifecycle.currentSnapshot().isStartPending))
+
+        // The saved choice must also start after a relaunch before the first network path arrives.
+        let runtime = LibraryRuntimeState.makeProcessState()
+        let pending = try makeHarness(
+            catalog: .init(entries: [smallEntry]), payloads: [smallURL: small], assets: [uid("asset")],
+            runtime: runtime)
+        defer { try? FileManager.default.removeItem(at: pending.layout.rootDirectory) }
+        try pending.stateStore.save(.init(isEnabled: true, selectedModelID: smallEntry.id))
+        await pending.lifecycle.start()
+        #expect(await pending.lifecycle.currentSnapshot().phase == .notInstalled(downloadable: true))
+        #expect(pending.transport.downloadCount == 0)
+
+        let gate = AppleSmartSearchWorkGate(visibleMediaDemandActive: { false }, runtimeState: runtime)
+        for path in [LibraryNetworkState(isConstrained: true), .init(isExpensive: true), .undetermined] {
+            runtime.update { $0.network = path }
+            #expect(gate.permitsIndexing())
+            await pending.lifecycle.noteConditionsChanged()
+            #expect(pending.transport.downloadCount == 0)
+        }
+        let wakes = AsyncStream<Void>.makeStream()
+        let observer = gate.setIndexingWake(
+            updates: {
+                // The path changes between reading the baseline and subscribing to the current value.
+                runtime.update { $0.network = .init() }
+                return AsyncStream {
+                    $0.yield(runtime.snapshot())
+                    $0.finish()
+                }
+            }, { wakes.continuation.yield(()) })
+        await observer.value
+        wakes.continuation.finish()
+        for await _ in wakes.stream { await pending.lifecycle.noteConditionsChanged() }
+        try #require(pending.transport.downloadCount == 1)
+        #expect(await pending.lifecycle.performBackgroundCatchUp() == .complete)
+        #expect(try await pending.lifecycle.searchUIDs("receipt", scope: .semantic) == [uid("asset")])
+        await pending.lifecycle.shutdown()
     }
 
     private func faceEntry(payload: Data) -> (MLModelCatalogEntry, URL) {
