@@ -817,6 +817,10 @@ extension Array where Element == String {
 }
 
 extension Array where Element == AlbumPhotoLinkBody {
+    func matchesRequest(_ ids: [String]) -> Bool {
+        count == ids.count && Set(compactMap(\.linkID)) == Set(ids)
+    }
+
     /// Check identities and both directions of membership before removing any trashed child.
     func confirmsMembers(of main: String, related: Set<String>, state: Int) -> Bool {
         var missing = related.union([main])
@@ -964,13 +968,19 @@ struct AlbumMetadataResponse<Row: Decodable>: Decodable {
 
     var isComplete: Bool { code == 1000 && envelope.isComplete && links != nil }
 
-    func mainPhoto(_ id: String, state: Int) -> AlbumPhotoMetadata? where Row == AlbumPhotoMetadata {
-        guard isComplete, let links, links.count == 1, let main = links.first, main.link.linkID == id,
-            main.link.state == nil || main.link.matches(state: state),
-            let photo = main.photo, photo.allowsMainRole, photo.hasCompleteRelatedPhotoLinkIDs,
-            photo.relatedPhotoLinkIDs.areChildren(of: id)
-        else { return nil }
-        return main
+    func mainPhotos(_ ids: [String], state: Int) -> [String: AlbumPhotoMetadata.Photo]?
+    where Row == AlbumPhotoMetadata {
+        guard isComplete, let links, links.count == ids.count else { return nil }
+        var result: [String: AlbumPhotoMetadata.Photo] = [:]
+        for main in links {
+            guard let id = main.link.linkID, ids.contains(id), result[id] == nil,
+                main.link.state == nil || main.link.matches(state: state),
+                let photo = main.photo, photo.allowsMainRole, photo.hasCompleteRelatedPhotoLinkIDs,
+                photo.relatedPhotoLinkIDs.areChildren(of: id)
+            else { return nil }
+            result[id] = photo
+        }
+        return result
     }
 
     func rows(requiringCompleteResponse: Bool) throws -> [Row] {

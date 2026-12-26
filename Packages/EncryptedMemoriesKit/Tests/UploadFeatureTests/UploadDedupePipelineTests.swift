@@ -273,7 +273,14 @@ final class FakeChecker: UploadDuplicateChecking, @unchecked Sendable {
     /// Runs before a compound read can fail.
     var onCompoundRead: (@Sendable (String) -> Void)?
 
-    func libraryCompound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
+    func editCompounds(earlier: String, replacement: String, own: Bool) async throws -> [String: UploadRemoteCompound] {
+        var pair: [String: UploadRemoteCompound] = [:]
+        pair[earlier] = own ? try await libraryCompound(ofMainLink: earlier) : try await compound(ofMainLink: earlier)
+        pair[replacement] = try await libraryCompound(ofMainLink: replacement)
+        return pair
+    }
+
+    private func libraryCompound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
         if let compound = lock.withLock({ partlyTrashedCompounds[linkID] }) { return compound }
         return try await compound(ofMainLink: linkID)
     }

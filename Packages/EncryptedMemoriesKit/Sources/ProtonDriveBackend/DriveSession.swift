@@ -543,7 +543,7 @@ extension DriveSession {
     /// Only a complete answer for this main can prove that it has no attached files.
     func fetchRelatedPhotoLinkIDs(volumeID: String, mainLinkID: String) async throws -> [String] {
         let response = try await readAlbumPhotoMetadata(volumeID: volumeID, linkIDs: [mainLinkID])
-        guard let main = response.mainPhoto(mainLinkID, state: 1)
+        guard let main = response.mainPhotos([mainLinkID], state: 1)?[mainLinkID]
         else { throw UploadError.internalFailure(.relatedPhotosUnavailable) }
         return main.relatedPhotoLinkIDs
     }
@@ -557,10 +557,7 @@ extension DriveSession {
         for batch in linkIDs.chunked(by: Self.metadataBatchSize) {
             let rows = try await fetchPhotoLinksMetadata(
                 shareID: shareID, linkIDs: batch, requiringCompleteResponse: true)
-            let requested = Set(batch)
-            guard rows.count == requested.count, Set(rows.compactMap(\.linkID)) == requested else {
-                throw AlbumReadIncompleteError()
-            }
+            guard rows.matchesRequest(batch) else { throw AlbumReadIncompleteError() }
             links += rows
         }
         guard links.confirmsMembers(of: main, related: Set(linkIDs.dropFirst()), state: 1),

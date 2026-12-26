@@ -111,11 +111,8 @@ public struct EditedPhotoReplacement: Sendable {
         func proof(_ id: String) async throws -> Decision {
             let fromIndex = remoteTargets.contains(id)
             let own = !fromIndex && (entry.proven ?? []).contains(id)
-            let earlier =
-                own
-                ? try await relations.libraryCompound(ofMainLink: id)
-                : try await relations.compound(ofMainLink: id)
-            guard let earlier else { return .unresolved }
+            let pair = try await relations.editCompounds(earlier: id, replacement: replacement.nodeID, own: own)
+            guard let earlier = pair[id], let newer = pair[replacement.nodeID] else { return .unresolved }
             if fromIndex {
                 guard externalIdentifierIsUnique, let identifier = externalIdentifier, let date = localCreationDate,
                     let remoteID = earlier.externalIdentifier, let capture = earlier.captureDate
@@ -131,9 +128,6 @@ public struct EditedPhotoReplacement: Sendable {
                     UploadRemoteReplacementSafety.isNewerVersion(
                         localDate: localEditTime, remoteDate: earlier.modificationDate)
                 else { return .keep }
-            }
-            guard let newer = try await relations.libraryCompound(ofMainLink: replacement.nodeID) else {
-                return .unresolved
             }
             let children = Set(earlier.related.map(\.linkID))
             let links = children.union([id])

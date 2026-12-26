@@ -307,15 +307,16 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
     }
 
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
-        try await compound(of: linkID, trashed: false)
+        try await readCompounds([linkID]).compounds[linkID]
     }
 
-    func libraryCompound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
-        try await readCompound(of: linkID, trashed: false, confirmsPhotosRole: false, skipsTrashedFiles: true).compound
+    func editCompounds(earlier: String, replacement: String, own: Bool) async throws -> [String: UploadRemoteCompound] {
+        let pair = [earlier, replacement]
+        return try await readCompounds(pair, library: own ? pair : [replacement]).compounds
     }
 
     func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound? {
-        try await compound(of: linkID, trashed: true)
+        try await readCompounds([linkID], trashed: true).compounds[linkID]
     }
 
     func mergeCompound(ofMainLink linkID: String, trashed: Bool) async throws -> UploadRemoteCompound? {
@@ -325,64 +326,60 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
     func mergeCompoundSnapshot(
         ofMainLink linkID: String, trashed: Bool
     ) async throws -> (compound: UploadRemoteCompound?, named: Set<String>) {
-        try await readCompound(of: linkID, trashed: trashed, confirmsPhotosRole: true)
+        let snapshot = try await readCompounds([linkID], trashed: trashed, strict: true)
+        return (snapshot.compounds[linkID], snapshot.named)
     }
 
-    private func compound(of linkID: String, trashed: Bool) async throws -> UploadRemoteCompound? {
-        try await readCompound(of: linkID, trashed: trashed, confirmsPhotosRole: false).compound
-    }
-
-    private func readCompound(
-        of linkID: String, trashed: Bool, confirmsPhotosRole: Bool, skipsTrashedFiles: Bool = false
-    ) async throws -> (compound: UploadRemoteCompound?, named: Set<String>) {
+    /// One edit asks for both mains together. A merge asks for one and keeps even incomplete evidence.
+    private func readCompounds(
+        _ mains: [String], library: [String] = [], trashed: Bool = false, strict: Bool = false
+    ) async throws -> (compounds: [String: UploadRemoteCompound], named: Set<String>) {
         let material = try await resolveMaterial()
-        let expectedState = trashed ? 2 : 1
-        let response = try await session.readAlbumPhotoMetadata(volumeID: material.context.volumeID, linkIDs: [linkID])
+        let state = trashed ? 2 : 1
+        let response = try await session.readAlbumPhotoMetadata(volumeID: material.context.volumeID, linkIDs: mains)
         let rows = response.links ?? []
-        var named = Set(rows.filter { $0.link.linkID == linkID }.flatMap { $0.relatedPhotoLinkIDs })
-        named.remove(linkID)
-        guard let main = response.mainPhoto(linkID, state: expectedState), let photo = main.photo,
-            !confirmsPhotosRole || (main.link.state == expectedState && photo.carriesMainPhotoLinkID)
-        else { return (nil, named) }
-        let related = named
-        let ids = related.union([linkID]).sorted()
+        var named = Set(rows.filter { mains.contains($0.link.linkID ?? "") }.flatMap(\.relatedPhotoLinkIDs))
+        named.subtract(mains)
+        guard let photos = response.mainPhotos(mains, state: state),
+            !strict || rows.allSatisfy({ $0.link.state == state && $0.photo?.carriesMainPhotoLinkID == true })
+        else { return ([:], named) }
+        let ids = named.union(mains)
         var resources: [AlbumPhotoLinkBody] = []
-        for start in stride(from: 0, to: ids.count, by: UploadDedupePipeline.protonDuplicateBatchSize) {
-            let end = min(start + UploadDedupePipeline.protonDuplicateBatchSize, ids.count)
-            let metadata: AlbumMetadataResponse<AlbumPhotoLinkBody>
-            do {
-                metadata = try await session.readPhotoLinksMetadata(
-                    shareID: material.context.shareID, linkIDs: Array(ids[start..<end]))
-            } catch {
-                try Task.checkCancellation()
-                if !confirmsPhotosRole { throw error }
-                return (nil, named)
-            }
-            for row in metadata.links ?? [] {
-                let revision = row.fileProperties?.activeRevision
-                if row.linkID == linkID { named.formUnion(revision?.observedRelatedPhotoLinkIDs ?? []) }
-                if let child = row.linkID, revision?.photo?.mainPhotoLinkID == linkID { named.insert(child) }
-            }
-            named.remove(linkID)
-            guard metadata.isComplete else {
-                if !confirmsPhotosRole { _ = try metadata.rows(requiringCompleteResponse: true) }
-                return (nil, named)
-            }
-            resources.append(contentsOf: metadata.links ?? [])
-        }
-        guard related == named, !confirmsPhotosRole || photo.hasValidCaptureTime else { return (nil, named) }
-        guard resources.confirmsMembers(of: linkID, related: related, state: expectedState) else { return (nil, named) }
-        if skipsTrashedFiles { resources.removeAll { $0.state == 2 } }
         do {
-            let compound = try decodeCompound(
-                of: linkID, resources: resources, photo: photo,
-                related: related.intersection(resources.compactMap(\.linkID)),
-                material: material,
-                expectedState: expectedState, strict: confirmsPhotosRole)
-            return (compound, named)
+            for batch in ids.sorted().chunked(by: UploadDedupePipeline.protonDuplicateBatchSize) {
+                let metadata = try await session.readPhotoLinksMetadata(
+                    shareID: material.context.shareID, linkIDs: batch)
+                for row in metadata.links ?? [] where strict {
+                    let revision = row.fileProperties?.activeRevision
+                    if row.linkID == mains.first { named.formUnion(revision?.observedRelatedPhotoLinkIDs ?? []) }
+                    if let child = row.linkID, revision?.photo?.mainPhotoLinkID == mains.first { named.insert(child) }
+                }
+                named.subtract(mains)
+                let page = try metadata.rows(requiringCompleteResponse: true)
+                guard page.matchesRequest(batch) else { return ([:], named) }
+                resources += page
+            }
+            var compounds: [String: UploadRemoteCompound] = [:]
+            for (id, photo) in photos {
+                let related = Set(photo.relatedPhotoLinkIDs)
+                var family = resources.filter { $0.linkID == id || related.contains($0.linkID ?? "") }
+                guard !strict || (photo.hasValidCaptureTime && related == named),
+                    family.confirmsMembers(of: id, related: related, state: state)
+                else { return ([:], named) }
+                if library.contains(id) { family.removeAll { $0.state == 2 } }
+                guard
+                    let compound = try decodeCompound(
+                        of: id, resources: family, photo: photo,
+                        related: related.intersection(family.compactMap(\.linkID)),
+                        material: material, expectedState: state, strict: strict)
+                else { return ([:], named) }
+                compounds[id] = compound
+            }
+            return (compounds, named)
         } catch {
-            if !confirmsPhotosRole { throw error }
-            return (nil, named)
+            try Task.checkCancellation()
+            if !strict { throw error }
+            return ([:], named)
         }
     }
 
@@ -401,10 +398,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         }
         var files: [String: UploadRemoteCompound.File] = [:]
         for resource in resources {
-            guard let resourceID = resource.linkID, related.contains(resourceID) || resourceID == linkID
-            else { return nil }
-            guard !strict || resource.photoProperties?.hasValidTags != false else { return nil }
-            guard resource.state == 1 || (expectedState == 2 && resource.state == 2),
+            guard let resourceID = resource.linkID, !strict || resource.photoProperties?.hasValidTags != false,
+                resource.state == 1 || (expectedState == 2 && resource.state == 2),
                 let photo = resource.fileProperties?.activeRevision?.photo,
                 let armoredName = resource.name, let mimeType = resource.mimeType, !mimeType.isEmpty,
                 let sha1 = try attributes(of: resource, material: material)?.common?.digests?.sha1,

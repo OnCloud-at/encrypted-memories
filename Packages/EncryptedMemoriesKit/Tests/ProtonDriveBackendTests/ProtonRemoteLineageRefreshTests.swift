@@ -111,27 +111,52 @@ extension DriveSessionStubSuite {
             StubURLProtocol.route(route, json: activePhotos)
             let verified = try #require(try await service.mergeCompound(ofMainLink: "main", trashed: false))
             #expect(verified.related.map(\.linkID) == ["video"])
+            var next = active
+            next["LinkID"] = "next"
+            let row = "{" + activeLink + "," + activeRole + "}"
+            let other = row.replacingOccurrences(of: "main", with: "next").replacingOccurrences(
+                of: #"["video"]"#, with: "[]")
+            let both = #"{"Code":1000,"Links":[\#(other),\#(row)]}"#
+            StubURLProtocol.route(route, json: both)
+            try routeMetadata([next, activeVideo, active])
+            let before = StubURLProtocol.requests().count
+            let pair = try await service.editCompounds(earlier: "main", replacement: "next", own: true)
+            #expect(pair["main"]?.related.map(\.linkID) == ["video"])
+            #expect(pair["next"]?.related.isEmpty == true)
+            #expect(StubURLProtocol.requests().count == before + 2)
+            for invalid in [row, row + "," + row, row + "," + other + "," + other] {
+                StubURLProtocol.route(route, json: #"{"Code":1000,"Links":[\#(invalid)]}"#)
+                #expect(try await service.editCompounds(earlier: "main", replacement: "next", own: true).isEmpty)
+            }
+            StubURLProtocol.route(route, json: both)
+            var extraFile = activeVideo
+            extraFile["LinkID"] = "stranger"
+            var reparented = activeVideo
+            reparented["FileProperties"] = ["ActiveRevision": ["Photo": ["MainPhotoLinkID": "next"]]]
             var conflictingVideo = activeVideo
             conflictingVideo["Trashed"] = 123
-            try routeMetadata([active, conflictingVideo])
-            #expect(try await service.libraryCompound(ofMainLink: "main") == nil)
+            for invalid in [
+                [active, conflictingVideo], [active, reparented], [active, video, activeVideo],
+                [main, video], [active], [active, activeVideo, extraFile],
+            ] {
+                try routeMetadata(invalid + [next])
+                #expect(try await service.editCompounds(earlier: "main", replacement: "next", own: true).isEmpty)
+            }
             for children in [[], ["video", "video"]] {
                 var changed = active
                 let role: [String: Any] = ["MainPhotoLinkID": NSNull(), "RelatedPhotosLinkIDs": children]
                 changed["FileProperties"] = ["ActiveRevision": ["Photo": role]]
-                try routeMetadata([changed, activeVideo])
-                #expect(try await service.libraryCompound(ofMainLink: "main") == nil)
+                try routeMetadata([changed, activeVideo, next])
+                #expect(try await service.editCompounds(earlier: "main", replacement: "next", own: true).isEmpty)
             }
-            // A related file in the trash blocks a merge, but it is no file that an edit replacement must keep.
+            // Only a proven own upload can omit an already trashed file.
+            try routeMetadata([active, video, next])
+            #expect(try await service.editCompounds(earlier: "main", replacement: "next", own: false).isEmpty)
+            let library = try await service.editCompounds(earlier: "main", replacement: "next", own: true)
+            #expect(library["main"]?.related.isEmpty == true)
+            StubURLProtocol.route(route, json: activePhotos)
             try routeMetadata([active, video])
             #expect(try await service.compound(ofMainLink: "main") == nil)
-            #expect(try await service.libraryCompound(ofMainLink: "main")?.related.isEmpty == true)
-            try routeMetadata([active, video, activeVideo])
-            #expect(try await service.libraryCompound(ofMainLink: "main") == nil)
-            try routeMetadata([main, video])
-            #expect(try await service.libraryCompound(ofMainLink: "main") == nil)
-            try routeMetadata([active])
-            #expect((try? await service.libraryCompound(ofMainLink: "main")) == nil, "an omitted file proves nothing")
             try routeMetadata([active, activeVideo])
             let datedPhotos = activePhotos.replacingOccurrences(
                 of: #""Tags":[9999]"#, with: #""Tags":[9999],"CaptureTime":1"#)
