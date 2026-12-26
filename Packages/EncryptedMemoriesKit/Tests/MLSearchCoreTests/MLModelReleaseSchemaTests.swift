@@ -18,9 +18,32 @@ import Testing
             let version = try #require(properties["schemaVersion"] as? [String: Any])
             #expect(version["const"] as? Int == 1)
             let required = try #require(schema["required"] as? [String])
-            // The conversion source of a part is the one optional field.
-            let optional: Set<String> = name == "part-manifest.schema.json" ? ["conversionSource"] : []
-            #expect(Set(required) == Set(properties.keys).subtracting(optional))
+            var optional: Set<String> = name == "part-manifest.schema.json" ? ["conversionSource"] : []
+            if name == "release-qualification.schema.json" {
+                optional = ["textP95Milliseconds"]
+                let gates = try #require(properties["gates"] as? [String: Any])
+                let common = try #require(gates["required"] as? [String])
+                let all = try #require(gates["properties"] as? [String: Any])
+                let search: Set<String> = ["tokenizerCompatibility", "searchQuality", "modelTokenizerPair"]
+                let face: Set<String> = ["faceQuality"]
+                #expect(Set(common).isDisjoint(with: search.union(face)))
+                #expect(Set(common).union(search).union(face) == Set(all.keys))
+                let branches = try #require(schema["oneOf"] as? [[String: Any]])
+                try #require(branches.count == 2)
+                for (branch, expected) in zip(branches, [search, face]) {
+                    let fields = try #require(branch["properties"] as? [String: Any])
+                    let specific = try #require(fields["gates"] as? [String: Any])
+                    let keys = try #require(specific["required"] as? [String])
+                    #expect(Set(keys) == expected)
+                    if expected == search {
+                        #expect(branch["required"] as? [String] == ["textP95Milliseconds"])
+                    } else {
+                        #expect(fields["textP95Milliseconds"] as? Bool == false)
+                    }
+                }
+            }
+            #expect(Set(required).isDisjoint(with: optional))
+            #expect(Set(required).union(optional) == Set(properties.keys))
             if name == "release-manifest.schema.json" {
                 let descriptorVersion = try #require(properties["descriptorVersion"] as? [String: Any])
                 #expect(descriptorVersion["minimum"] as? Int == 1)

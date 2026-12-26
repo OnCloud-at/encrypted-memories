@@ -20,16 +20,18 @@ private struct CatalogQualification: Codable, Equatable {
     let neuralEngineExecutionVerified: Bool
     let passed: Bool
 
-    init(_ qualification: Qualification) {
+    init?(validated qualification: Qualification) {
+        // Existing readers require a text time whenever the catalog includes this summary.
+        guard let textTime = qualification.textP95Milliseconds else { return nil }
         artifactRevision = qualification.artifactRevision
         hardwareModel = qualification.hardwareModel
         osVersion = qualification.osVersion
         peakResidentBytes = qualification.peakResidentBytes
         imageP95Milliseconds = qualification.imageP95Milliseconds
-        textP95Milliseconds = qualification.textP95Milliseconds
+        textP95Milliseconds = textTime
         reachedSeriousThermalState = qualification.reachedSeriousThermalState
         neuralEngineExecutionVerified = qualification.neuralEngineExecutionVerified
-        passed = qualification.gates.allPassed
+        passed = true
     }
 }
 
@@ -251,19 +253,14 @@ private struct MLFeaturesManifest: Decodable {
 private struct Qualification: Codable {
     struct Gates: Codable {
         let sourceCoreMLNumerics: Bool
-        let tokenizerCompatibility: Bool
-        let searchQuality: Bool
-        let modelTokenizerPair: Bool
+        let tokenizerCompatibility: Bool?
+        let searchQuality: Bool?
+        let modelTokenizerPair: Bool?
+        let faceQuality: Bool?
         let licenseAndProvenance: Bool
         let artifactSizeAndDisk: Bool
         let runtimeMacOS: Bool
         let runtimeIOSPhysical: Bool
-
-        var allPassed: Bool {
-            sourceCoreMLNumerics && tokenizerCompatibility && searchQuality
-                && modelTokenizerPair && licenseAndProvenance && artifactSizeAndDisk
-                && runtimeMacOS && runtimeIOSPhysical
-        }
     }
 
     let schemaVersion: Int
@@ -278,10 +275,26 @@ private struct Qualification: Codable {
     let osVersion: String
     let peakResidentBytes: Int64
     let imageP95Milliseconds: Double
-    let textP95Milliseconds: Double
+    let textP95Milliseconds: Double?
     let reachedSeriousThermalState: Bool
     let neuralEngineExecutionVerified: Bool
     let gates: Gates
+
+    func passes(for role: String) -> Bool {
+        guard gates.sourceCoreMLNumerics, gates.licenseAndProvenance, gates.artifactSizeAndDisk,
+            gates.runtimeMacOS, gates.runtimeIOSPhysical
+        else { return false }
+        switch role {
+        case "dualEncoder":
+            return gates.searchQuality == true && gates.tokenizerCompatibility == true
+                && gates.modelTokenizerPair == true && (textP95Milliseconds ?? 0) > 0 && gates.faceQuality == nil
+        case "regionEmbedder":
+            return gates.faceQuality == true && gates.searchQuality == nil && gates.tokenizerCompatibility == nil
+                && gates.modelTokenizerPair == nil && textP95Milliseconds == nil
+        default:
+            return false
+        }
+    }
 }
 
 private struct ArtifactManifest: Decodable {
@@ -1638,12 +1651,11 @@ private func prepareModel(input: ModelInput, options: Options) throws -> Prepare
         qualification.artifactRevision == revision,
         isImmutableRevision(qualification.converterRevision),
         isImmutableRevision(qualification.qualificationCorpusRevision),
-        qualification.gates.allPassed,
+        qualification.passes(for: manifest.role),
         qualification.neuralEngineExecutionVerified,
         !qualification.reachedSeriousThermalState,
         qualification.peakResidentBytes > 0,
         qualification.imageP95Milliseconds > 0,
-        qualification.textP95Milliseconds > 0,
         !qualification.hardwareModel.isEmpty,
         !qualification.osVersion.isEmpty,
         !qualification.xcodeBuild.isEmpty,
@@ -1664,7 +1676,7 @@ private func prepareModel(input: ModelInput, options: Options) throws -> Prepare
             source: row.source
         )
     }
-    let catalogQualification = CatalogQualification(qualification)
+    let catalogQualification = CatalogQualification(validated: qualification)
     let v1 =
         legacyCompatibilityKeys[input.id] == nil
         ? nil

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -38,6 +39,31 @@ def run_block(workflow: str, step: str) -> str:
 
 
 class MLReleasePrepareStepTests(unittest.TestCase):
+    def test_conversion_refuses_existing_or_overlapping_output(self) -> None:
+        converter = runpy.run_path(str(ROOT / "Tools/MLModels/SFace/convert_sface.py"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "work"
+            source.mkdir()
+            (root / "distribution").mkdir()
+            sentinel = root / "distribution" / "keep"
+            sentinel.write_bytes(b"keep")
+            for name in converter["SOURCE_SHA256"]:
+                path = source / name
+                path.write_bytes(b"fixture")
+                converter["SOURCE_SHA256"][name] = converter["sha256"](path)
+            alias = root / "alias"
+            alias.symlink_to(source)
+            empty = root / "empty"
+            empty.mkdir()
+            for output in (root, empty, source, source / "nested", alias / "nested"):
+                with self.subTest(output=output), self.assertRaises((FileExistsError, ValueError)):
+                    converter["convert"](source, output)
+            self.assertEqual(sentinel.read_bytes(), b"keep")
+            self.assertEqual((source / "LICENSE").read_bytes(), b"fixture")
+            self.assertFalse((source / "nested").exists())
+            self.assertFalse(any(empty.iterdir()))
+
     def test_a_candidate_with_only_ml_features_and_no_previous_pair_reaches_the_release_tool(self) -> None:
         cases = [
             ("ml-model-release.yml", "Prepare and verify signed release", {"MODEL_BUCKET": "bucket", "MODEL_BASE_URL": "https://example.invalid/models/"}),

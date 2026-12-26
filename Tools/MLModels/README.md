@@ -26,6 +26,16 @@ Use the schemas in this directory for the release manifest, release approval, an
 report. The artifact manifest must list every runtime file with its exact byte count and SHA-256.
 The notice hash in the release approval must match the corresponding notice file.
 
+The release manifest must match a shipped recipe. Its role determines the required qualification:
+
+- `dualEncoder` needs `searchQuality`, `tokenizerCompatibility`, `modelTokenizerPair` and a positive
+  `textP95Milliseconds`.
+- `regionEmbedder` needs `faceQuality` instead of those four fields. The catalog omits the optional
+  qualification summary for this role because existing readers require a text time in that summary.
+
+Both roles need the remaining gates and measurements, including a run on a physical iOS device.
+Use a new output directory outside the source directory for each face conversion, even after a failure.
+
 The release workflow rejects links, hidden files, archive traversal, undeclared sidecars, mutable
 source revisions, incomplete rights, failed device gates, and contracts that the app does not know.
 It merges the candidate with the current signed catalogs and publishes a new monotonic sequence.
