@@ -7383,7 +7383,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
     /// orientation on another photo or on an attached file is a new loss, even with an identical twin.
     func testConfirmedOrientationDoesNotCoverLaterPhotoOrAttachmentDetails() async throws {
         let turned = StoredDetail(section: "Camera", field: "Orientation", value: Data("[1]".utf8))
-        for change in ["none", "photo", "attachment"] {
+        for change in ["none", "photo", "attachment", "after trash"] {
             let copies = (0..<3).map { _ in server.seedLink(digest: digest(change)) }
             for copy in copies { server.setFingerprint(described, of: copy) }
             server.setStoredDetails([turned], of: copies[0])
@@ -7398,6 +7398,18 @@ final class ExactDuplicateFinderTests: XCTestCase {
             if change == "photo" { server.setStoredDetails([orientation], of: copies[2]) }
             if change == "attachment" { server.setStoredDetails([orientation], of: attachment) }
 
+            if change == "after trash" {
+                let base = try XCTUnwrap(server)
+                let remote = AfterTrashRemote(base: base) { [orientation] in
+                    base.setStoredDetails([orientation], of: copies[2])
+                }
+                _ = await finder(remote: remote).merge([request])
+                XCTAssertEqual(state(of: copies[2]), .active)
+                XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
+                _ = await finder.confirmNoPendingMerges()
+                XCTAssertEqual(state(of: copies[2]), .active)
+                continue
+            }
             _ = try await finder.merge([request])[0].get()
 
             XCTAssertEqual(

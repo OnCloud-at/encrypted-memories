@@ -2037,10 +2037,10 @@ public struct ExactDuplicateFinder: Sendable {
             let carried = try Self.recoveryRequirements(
                 for: kept, facts: keptFacts, related: childDetails, sharedChild: false
             ).mainDetails.union(RecoveryRequirements.detailDigests(keeperValues.preserved))
-            waived.formUnion(
-                plan.trashable.reduce(into: Set<Data>()) {
-                    $0.formUnion(proof.requirements[$1.nodeID]?.mainDetails ?? [])
-                }.subtracting(carried))
+            for source in plan.trashable {
+                let lost = (proof.requirements[source.nodeID]?.mainDetails ?? []).subtracting(carried)
+                waived.formUnion(lost.map { RecoveryRequirements.waiver(of: $0, on: source.nodeID) })
+            }
         }
         if !waived.isEmpty { proof.waivedDetails = waived }
         return proof
@@ -2793,7 +2793,7 @@ public struct ExactDuplicateFinder: Sendable {
             var planned = keeperFiles(snapshot)
             planned.files.insert(.init(link: keeper, hash: snapshot.contentHash))
             for member in snapshot.members {
-                let required = snapshot.recoveryRequirements?[member.link]?.waiving(waived)
+                let required = snapshot.recoveryRequirements?[member.link]?.waiving(waived, on: member.link)
                 for move in member.moves {
                     planned.files.insert(.init(link: move.to, hash: move.contentHash))
                     if let signature = required?.relatedDetails[move.from] {
@@ -2801,7 +2801,9 @@ public struct ExactDuplicateFinder: Sendable {
                     }
                 }
             }
-            return requirements.allSatisfy { copy.carries($0.required.waiving(waived), from: $0.source) }
+            return requirements.allSatisfy {
+                copy.carries($0.required.waiving(waived, on: $0.source), from: $0.source)
+            }
                 && copy.carries(planned, from: keeper)
         }
         let requirements = sourceRequirements(intent)
