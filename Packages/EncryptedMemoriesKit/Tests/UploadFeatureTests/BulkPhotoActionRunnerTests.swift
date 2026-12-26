@@ -112,12 +112,14 @@ final class BulkPhotoActionRunnerTests: XCTestCase {
         }
         let confirmation = try XCTUnwrap(captured)
         XCTAssertEqual(confirmation.count, 1, "two revisions are one photo")
-        let item = try XCTUnwrap(confirmation.scope?.page()?.rows.first?.item)
-        XCTAssertEqual(item.revision, .init(rawValue: 2), "consent names the newest version")
-        XCTAssertEqual(confirmation.scope?.revisions(for: item), [.init(rawValue: 1), .init(rawValue: 2)])
+        let row = try XCTUnwrap(confirmation.scope?.page()?.rows.first)
+        XCTAssertEqual(row.item.revision, .init(rawValue: 2), "consent names the newest version")
+        XCTAssertEqual(confirmation.scope?.proof(for: row)?.keys.sorted(), [.init(rawValue: 1), .init(rawValue: 2)])
         var calls = 0
         XCTAssertTrue(
-            runner.start(confirmation) { _ in
+            runner.start(
+                confirmation, journal: try XCTUnwrap(EditReplacementJournalFileStore(accountDataDirectory: directory))
+            ) { _ in
                 calls += 1
                 return calls == 1
             })
@@ -166,7 +168,9 @@ final class BulkPhotoActionRunnerTests: XCTestCase {
                     updatedAt: Date())))
         var touched: [String] = []
         XCTAssertTrue(
-            runner.start(confirmation) {
+            runner.start(
+                confirmation, journal: try XCTUnwrap(EditReplacementJournalFileStore(accountDataDirectory: directory))
+            ) {
                 XCTAssertEqual($0.issue, .deletedElsewhere)
                 touched.append($0.id)
                 return true
