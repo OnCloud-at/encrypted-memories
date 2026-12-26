@@ -83,10 +83,10 @@ struct MobileSelectionToolbarItems<AlbumPicker: View>: ToolbarContent {
         ToolbarSpacer(.flexible, placement: .bottomBar)
         ToolbarItem(placement: .bottomBar) {
             Button(role: .destructive, action: onTrash) {
-                Label(String(localized: "viewer.move_to_trash_action"), systemImage: "trash")
+                Label(L10n.string("action.delete"), systemImage: "trash")
             }
             .disabled(actionsDisabled || isTrashBusy)
-            .accessibilityLabel(String(localized: "selection.trash_a11y"))
+            .accessibilityIdentifier("selection.delete")
             .mobileSelectionItemVisibility(isSelecting)
         }
         .sharedBackgroundVisibility(isSelecting ? .automatic : .hidden)

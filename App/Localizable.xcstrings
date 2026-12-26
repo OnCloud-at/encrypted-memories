@@ -328,23 +328,6 @@
         }
       }
     },
-    "action.delete": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delete"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Löschen"
-          }
-        }
-      }
-    },
     "albums.cover_failed_title": {
       "extractionState": "manual",
       "localizations": {
@@ -372,23 +355,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Aktion fehlgeschlagen"
-          }
-        }
-      }
-    },
-    "alert.trash_failed_message": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Moving to Trash did not finish."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Verschieben in den Papierkorb wurde nicht abgeschlossen."
           }
         }
       }
@@ -611,96 +577,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Exportieren"
-          }
-        }
-      }
-    },
-    "alert.trash_confirmation_title_one": {
-      "extractionState": "manual",
-      "comment": "Trash confirmation title (single photo).",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move photo to Trash?"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Foto in den Papierkorb verschieben?"
-          }
-        }
-      }
-    },
-    "alert.trash_confirmation_title_other %lld": {
-      "extractionState": "manual",
-      "comment": "Trash confirmation title (multiple photos). %lld is the count.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move %lld photos to Trash?"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld Fotos in den Papierkorb verschieben?"
-          }
-        }
-      }
-    },
-    "alert.trash_confirmation_message_one": {
-      "extractionState": "manual",
-      "comment": "Trash confirmation message (single photo).",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The photo will move to Recently Deleted."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Foto wird nach „Zuletzt gelöscht“ verschoben."
-          }
-        }
-      }
-    },
-    "alert.trash_confirmation_message_other": {
-      "extractionState": "manual",
-      "comment": "Trash confirmation message (multiple photos).",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The selected photos will move to Recently Deleted."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die ausgewählten Fotos werden nach „Zuletzt gelöscht“ verschoben."
-          }
-        }
-      }
-    },
-    "alert.move_to_trash": {
-      "extractionState": "manual",
-      "comment": "Destructive confirmation button.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move to Trash"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "In den Papierkorb verschieben"
           }
         }
       }
@@ -939,60 +815,6 @@
         }
       }
     },
-    "toolbar.move_to_trash": {
-      "extractionState": "manual",
-      "comment": "Move-to-trash button in the viewer/grid.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move to trash"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "In den Papierkorb verschieben"
-          }
-        }
-      }
-    },
-    "toolbar.restore_from_trash": {
-      "extractionState": "manual",
-      "comment": "Restore button in the trash view.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Restore from trash"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aus dem Papierkorb wiederherstellen"
-          }
-        }
-      }
-    },
-    "toolbar.move_selected_to_trash": {
-      "extractionState": "manual",
-      "comment": "Delete-selected button in the grid.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move selected to trash"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Auswahl in den Papierkorb verschieben"
-          }
-        }
-      }
-    },
     "toolbar.smaller_thumbnails": {
       "extractionState": "manual",
       "comment": "Zoom-out button.",
@@ -1174,13 +996,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Restore selected from trash"
+            "value": "Restore selected from Recently Deleted"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ausgewählte aus dem Papierkorb wiederherstellen"
+            "value": "Ausgewählte aus „Zuletzt gelöscht“ wiederherstellen"
           }
         }
       }
@@ -1195,13 +1017,13 @@
               "one": {
                 "stringUnit": {
                   "state": "translated",
-                  "value": "Restore %lld selected from trash"
+                  "value": "Restore %lld selected from Recently Deleted"
                 }
               },
               "other": {
                 "stringUnit": {
                   "state": "translated",
-                  "value": "Restore %lld selected from trash"
+                  "value": "Restore %lld selected from Recently Deleted"
                 }
               }
             }
@@ -1213,13 +1035,13 @@
               "one": {
                 "stringUnit": {
                   "state": "translated",
-                  "value": "%lld ausgewähltes Element aus dem Papierkorb wiederherstellen"
+                  "value": "%lld ausgewähltes Element aus „Zuletzt gelöscht“ wiederherstellen"
                 }
               },
               "other": {
                 "stringUnit": {
                   "state": "translated",
-                  "value": "%lld ausgewählte Elemente aus dem Papierkorb wiederherstellen"
+                  "value": "%lld ausgewählte Elemente aus „Zuletzt gelöscht“ wiederherstellen"
                 }
               }
             }

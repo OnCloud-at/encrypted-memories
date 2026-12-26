@@ -231,9 +231,9 @@ final class LocalizationTests: XCTestCase {
             ("albumsync.bulk_title_other %@", "Restore %@ photos?", "%@ Fotos wiederherstellen?"),
             (
                 "albumsync.bulk_message",
-                "Photos that are still in the Proton Drive trash are restored. Album sync then adds them to the album. "
+                "Photos that are still in Recently Deleted are restored. Album sync then adds them to the album. "
                     + "Photos that were deleted permanently stay unchanged.",
-                "Fotos, die noch im Proton-Papierkorb liegen, werden wiederhergestellt. Die Album-Synchronisierung "
+                "Fotos, die noch in „Zuletzt gelöscht“ liegen, werden wiederhergestellt. Die Album-Synchronisierung "
                     + "fügt sie danach zum Album hinzu. Endgültig gelöschte Fotos bleiben unverändert."
             ),
             (
@@ -264,8 +264,8 @@ final class LocalizationTests: XCTestCase {
             ("viewer.revert_original_title", "Revert to Original", "Zum Original zurückkehren"),
             (
                 "viewer.revert_original_message",
-                "The original becomes a new photo. The edited version moves to the Trash.",
-                "Das Original wird ein neues Foto. Die bearbeitete Version wandert in den Papierkorb."
+                "The original becomes a new photo. The edited version moves to Recently Deleted.",
+                "Das Original wird ein neues Foto. Die bearbeitete Version kommt in „Zuletzt gelöscht“."
             ),
             ("viewer.revert_original_confirm", "Revert", "Zurückkehren"),
             (
@@ -535,7 +535,6 @@ final class LocalizationTests: XCTestCase {
                 "App", appCatalog,
                 [
                     "login.tagline", "settings.library_tab", "menu.upload_photos",
-                    "alert.trash_confirmation_title_other %lld",
                     "a11y.download_count_selected_originals %lld",
                 ]
             ),
@@ -544,12 +543,13 @@ final class LocalizationTests: XCTestCase {
                 [
                     "tab.collections", "loading.library_title", "loading.preparing_count %lld",
                     "auth.sign_in_prompt",
-                    "viewer.share_action", "viewer.move_to_trash_action", "viewer.restore_action",
+                    "viewer.share_action", "viewer.restore_action",
                 ]
             ),
             (
                 "Package", packageCatalog,
                 [
+                    "action.delete", "trash.delete_other %lld",
                     "tag.favorites", "collections.all_photos", "collections.map", "collections.section_albums",
                     "collections.section_media_types", "collections.section_utilities", "collections.trash",
                     "error.video.not_a_video", "upload.state_queued",

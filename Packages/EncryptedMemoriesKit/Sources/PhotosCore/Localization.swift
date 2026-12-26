@@ -23,6 +23,14 @@ public enum L10n {
         Bundle.module.localizedString(forKey: key, value: key, table: nil)
     }
 
+    public static func deleteTitle(count: Int) -> String {
+        count == 1 ? string("trash.delete_one") : string("trash.delete_other \(count)")
+    }
+
+    public static func deleteMessage(count: Int) -> String {
+        count == 1 ? string("trash.message_one") : string("trash.message_other")
+    }
+
     /// Shared selection-toolbar copy so every native shell uses the same pluralization and prompt.
     public static func selectionCenterText(selectedCount: Int) -> String {
         switch max(0, selectedCount) {

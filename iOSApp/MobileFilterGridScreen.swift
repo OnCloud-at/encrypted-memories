@@ -241,7 +241,7 @@ struct MobileFilterGridScreen: View {
                 Button(L10n.string("albums.remove_photos_action")) {
                     removeSelectedFromAlbum()
                 }
-                Button(L10n.string("albums.move_photos_to_trash"), role: .destructive) {
+                Button(L10n.string("action.delete"), role: .destructive) {
                     selection.requestTrash(in: model)
                 }
                 Button(L10n.string("action.cancel"), role: .cancel) {}

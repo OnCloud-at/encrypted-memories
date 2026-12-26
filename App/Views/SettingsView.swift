@@ -528,7 +528,7 @@ private struct LibrarySettingsTab: View {
         }
         .alert("alert.delete_offline_cache_title", isPresented: $confirmDelete) {
             Button(L10n.string("action.cancel"), role: .cancel) {}
-            Button("action.delete", role: .destructive) { delete() }
+            Button(L10n.string("action.delete"), role: .destructive) { delete() }
         } message: {
             Text("alert.delete_offline_cache_message \(L10n.fileSize(cacheSize))")
         }

@@ -679,10 +679,10 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(showOriginal.waitForHostedExistence())
         showOriginal.tap()
         XCTAssertTrue(badge.waitForHostedExistence())
-        let trash = app.buttons["Move to Trash"].firstMatch
+        let trash = app.buttons["viewer.mutation"].firstMatch
         XCTAssertTrue(trash.waitForHostedExistence())
         trash.tap()
-        let confirm = app.alerts.buttons["Move to Trash"].firstMatch
+        let confirm = app.alerts.buttons["trash.confirmDelete"].firstMatch
         XCTAssertTrue(confirm.waitForHostedExistence(timeout: XCUIApplication.dialogWaitTimeout))
         confirm.tap()
         XCTAssertTrue(firstPhoto.waitForHostedExistence())
@@ -716,7 +716,7 @@ final class MobileLibraryUITests: XCTestCase {
 
         XCTAssertTrue(wait(for: selectedPhoto, "isSelected == true"), "the tapped photo is not selected")
         XCTAssertTrue(app.buttons["Share selected items"].waitForHostedExistence())
-        XCTAssertTrue(app.buttons["Move selected items to Trash"].isEnabled)
+        XCTAssertTrue(app.buttons["selection.delete"].isEnabled)
 
         app.buttons["Done"].tap()
         XCTAssertTrue(app.buttons["Select"].waitForHostedExistence())

@@ -1,6 +1,108 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "trash.delete_failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deletion did not finish."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Löschen wurde nicht abgeschlossen."
+          }
+        }
+      }
+    },
+    "trash.message_other": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can find them in Recently Deleted afterwards."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Du findest sie danach in „Zuletzt gelöscht“."
+          }
+        }
+      }
+    },
+    "trash.message_one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can find it in Recently Deleted afterwards."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Du findest es danach in „Zuletzt gelöscht“."
+          }
+        }
+      }
+    },
+    "trash.delete_other %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete %lld Photos?"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld Fotos löschen?"
+          }
+        }
+      }
+    },
+    "trash.delete_one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Photo?"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Foto löschen?"
+          }
+        }
+      }
+    },
+    "action.delete": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Löschen"
+          }
+        }
+      }
+    },
     "error.load_photos_title": {
       "extractionState": "manual",
       "localizations": {
@@ -75,13 +177,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Photos that are still in the Proton Drive trash are restored. Album sync then adds them to the album. Photos that were deleted permanently stay unchanged."
+            "value": "Photos that are still in Recently Deleted are restored. Album sync then adds them to the album. Photos that were deleted permanently stay unchanged."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fotos, die noch im Proton-Papierkorb liegen, werden wiederhergestellt. Die Album-Synchronisierung fügt sie danach zum Album hinzu. Endgültig gelöschte Fotos bleiben unverändert."
+            "value": "Fotos, die noch in „Zuletzt gelöscht“ liegen, werden wiederhergestellt. Die Album-Synchronisierung fügt sie danach zum Album hinzu. Endgültig gelöschte Fotos bleiben unverändert."
           }
         }
       }
@@ -1203,12 +1305,6 @@
       "localizations": {
         "de": { "stringUnit": { "state": "translated", "value": "Informationen" } },
         "en": { "stringUnit": { "state": "translated", "value": "Info" } }
-      }
-    },
-    "contextmenu.trash": {
-      "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "In den Papierkorb" } },
-        "en": { "stringUnit": { "state": "translated", "value": "Move to Trash" } }
       }
     },
     "contextmenu.restore": {
@@ -4282,13 +4378,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Deleted photos will appear here before they are permanently removed."
+            "value": "Deleted photos appear here."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Gelöschte Fotos erscheinen hier, bevor sie endgültig entfernt werden."
+            "value": "Gelöschte Fotos erscheinen hier."
           }
         }
       }
@@ -4856,16 +4952,16 @@
     "error.series_copy_not_confirmed": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "A saved favorite could not be confirmed. The burst was not moved to the trash." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Ein gesicherter Favorit konnte nicht bestätigt werden. Die Serie wurde nicht in den Papierkorb bewegt." } }
+        "en": { "stringUnit": { "state": "translated", "value": "A saved favorite could not be confirmed. The burst was not moved to Recently Deleted." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ein gesicherter Favorit konnte nicht bestätigt werden. Die Serie wurde nicht nach „Zuletzt gelöscht“ verschoben." } }
       }
     },
     "error.series_trash_not_confirmed": {
       "extractionState": "manual",
       "comment": "The trash request returned, but the burst photos were still in the library.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The burst could not be moved to the trash. Your favorites are saved, and the app tries again." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Die Serie konnte nicht in den Papierkorb bewegt werden. Die Favoriten sind gesichert, die App versucht es erneut." } }
+        "en": { "stringUnit": { "state": "translated", "value": "The burst could not be moved to Recently Deleted. Your favorites are saved, and the app tries again." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die Serie konnte nicht nach „Zuletzt gelöscht“ verschoben werden. Die Favoriten sind gesichert, die App versucht es erneut." } }
       }
     },
     "error.upload_file_missing %@": {
@@ -5485,13 +5581,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "More album actions" } },
         "de": { "stringUnit": { "state": "translated", "value": "Weitere Albumaktionen" } }
-      }
-    },
-    "albums.move_photos_to_trash": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "In Papierkorb verschieben" } },
-        "en": { "stringUnit": { "state": "translated", "value": "Move to Trash" } }
       }
     },
     "albums.remove_photos_action": {
@@ -6262,7 +6351,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Papierkorb leeren"
+            "value": "„Zuletzt gelöscht“ leeren"
           }
         }
       }
@@ -6327,7 +6416,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Papierkorb konnte nicht geleert werden"
+            "value": "„Zuletzt gelöscht“ konnte nicht geleert werden"
           }
         }
       }
@@ -6361,7 +6450,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Papierkorb endgültig leeren?"
+            "value": "„Zuletzt gelöscht“ leeren?"
           }
         }
       }
@@ -8055,8 +8144,8 @@
       "comment": "Message of the confirmation alert of the revert to original. The trash word is the one that the app uses elsewhere.",
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The original becomes a new photo. The edited version moves to the Trash." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Das Original wird ein neues Foto. Die bearbeitete Version wandert in den Papierkorb." } }
+        "en": { "stringUnit": { "state": "translated", "value": "The original becomes a new photo. The edited version moves to Recently Deleted." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Das Original wird ein neues Foto. Die bearbeitete Version kommt in „Zuletzt gelöscht“." } }
       }
     },
     "viewer.revert_original_confirm": {

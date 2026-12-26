@@ -354,12 +354,7 @@ struct MobilePhotoViewer: View {
             MobileSeriesFavoritesScreen(model: model, libraryModel: libraryModel)
         }
         .mobileSharePresentation(selection: selection)
-        .mobileSelectionAlerts(
-            selection: selection,
-            trashTitle: String(localized: "viewer.trash_title"),
-            trashMessage: String(localized: "viewer.trash_message"),
-            trashConfirm: String(localized: "viewer.trash_confirm")
-        ) { confirmMoveToTrash($0) }
+        .mobileSelectionAlerts(selection: selection, onConfirmTrash: confirmMoveToTrash)
         .alert(String(localized: "viewer.restore_failed_title"), isPresented: $showRestoreError) {
             Button(L10n.string("action.ok"), role: .cancel) {}
         } message: {
@@ -759,11 +754,12 @@ struct MobilePhotoViewer: View {
         }
         .disabled(viewerMutationDisabled)
         .accessibilityLabel(title)
+        .accessibilityIdentifier("viewer.mutation")
     }
 
     private func viewerMutationTitle(_ action: ViewerMutationAction) -> String {
         switch action {
-        case .moveToTrash: String(localized: "viewer.move_to_trash_action")
+        case .moveToTrash: L10n.string("action.delete")
         case .restore: String(localized: "viewer.restore_action")
         case .saveToLibrary: L10n.string("library.save_to_library")
         }
@@ -831,6 +827,7 @@ struct MobilePhotoViewer: View {
         Button(role: action == .moveToTrash ? .destructive : nil, action: requestViewerMutation) {
             Label(viewerMutationTitle(action), systemImage: viewerMutationSystemImage(action))
         }
+        .accessibilityIdentifier("viewer.mutation")
         .disabled(viewerMutationDisabled)
     }
 
@@ -1047,7 +1044,7 @@ struct MobilePhotoViewer: View {
     }
 
     private func confirmMoveToTrash(_ request: MobileLibraryModel.TrashRequest) {
-        selection.performTrash(request, in: libraryModel, failureMessage: String(localized: "viewer.trash_failed")) {
+        selection.performTrash(request, in: libraryModel) {
             uids in
             guard let uid = uids.first else { return }
             viewerRouter.noteCompletedMutation(uid: uid)

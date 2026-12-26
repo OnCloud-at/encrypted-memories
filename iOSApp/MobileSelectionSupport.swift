@@ -112,7 +112,6 @@ final class MobileGridSelectionController {
 
     func performTrash(
         _ request: MobileLibraryModel.TrashRequest, in model: MobileLibraryModel,
-        failureMessage: String = String(localized: "selection.trash_failed"),
         onSuccess: @escaping @MainActor (Set<PhotoUID>) async -> Void = { _ in }
     ) {
         guard !request.uids.isEmpty, !isBusy else { return }
@@ -124,7 +123,7 @@ final class MobileGridSelectionController {
                 await onSuccess(request.uids)
                 finish()
             } catch {
-                actionError = MobileSelectionError(message: failureMessage)
+                actionError = MobileSelectionError(message: L10n.string("trash.delete_failed"))
             }
         }
     }
@@ -196,9 +195,6 @@ struct MobilePartialShare: Identifiable {
 @MainActor
 private struct MobileSelectionAlertsModifier: ViewModifier {
     let selection: MobileGridSelectionController
-    let trashTitle: String
-    let trashMessage: String
-    let trashConfirm: String
     let onConfirmTrash: (MobileLibraryModel.TrashRequest) -> Void
 
     func body(content: Content) -> some View {
@@ -224,18 +220,19 @@ private struct MobileSelectionAlertsModifier: ViewModifier {
                         : String(localized: "selection.share_partial_message \(info.failed)"))
             }
             .alert(
-                trashTitle,
+                L10n.deleteTitle(count: selection.trashRequest?.uids.count ?? 0),
                 isPresented: Binding(
                     get: { selection.trashRequest != nil },
                     set: { if !$0 { selection.trashRequest = nil } }
                 ), presenting: selection.trashRequest
             ) { request in
-                Button(trashConfirm, role: .destructive) {
+                Button(L10n.string("action.delete"), role: .destructive) {
                     onConfirmTrash(request)
                 }
+                .accessibilityIdentifier("trash.confirmDelete")
                 Button(L10n.string("action.cancel"), role: .cancel) {}
             } message: { request in
-                Text(request.burstMessage ?? trashMessage)
+                Text(request.burstMessage ?? L10n.deleteMessage(count: request.uids.count))
             }
             .alert(
                 selection.actionError?.message ?? "",
@@ -254,17 +251,11 @@ extension View {
     @MainActor
     func mobileSelectionAlerts(
         selection: MobileGridSelectionController,
-        trashTitle: String = String(localized: "selection.trash_title"),
-        trashMessage: String = String(localized: "selection.trash_message"),
-        trashConfirm: String = String(localized: "selection.trash_confirm"),
         onConfirmTrash: @escaping (MobileLibraryModel.TrashRequest) -> Void
     ) -> some View {
         modifier(
             MobileSelectionAlertsModifier(
                 selection: selection,
-                trashTitle: trashTitle,
-                trashMessage: trashMessage,
-                trashConfirm: trashConfirm,
                 onConfirmTrash: onConfirmTrash
             ))
     }

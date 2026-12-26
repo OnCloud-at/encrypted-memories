@@ -528,17 +528,17 @@ struct MainView: View {
                 makeGridModel: { TimelineViewModel(repository: backend, feed: feed.feedCore, library: backend) })
         }
         .alert(
-            trashConfirmationTitle,
+            L10n.deleteTitle(count: trashRequest?.items.count ?? 0),
             isPresented: Binding(
                 get: { trashRequest != nil }, set: { if !$0 { trashRequest = nil } }),
             presenting: trashRequest
         ) { request in
-            Button("alert.move_to_trash", role: .destructive) {
+            Button(L10n.string("action.delete"), role: .destructive) {
                 trashPhotos(request)
             }
             Button(L10n.string("action.cancel"), role: .cancel) {}
         } message: { request in
-            Text(request.burstMessage ?? trashConfirmationMessage(count: request.items.count))
+            Text(request.burstMessage ?? L10n.deleteMessage(count: request.items.count))
         }
         .confirmationDialog(
             L10n.string("albums.remove_photos_title"),
@@ -546,7 +546,7 @@ struct MainView: View {
             titleVisibility: .visible
         ) {
             Button(L10n.string("albums.remove_photos_action")) { removeSelectedFromCurrentAlbum() }
-            Button(L10n.string("albums.move_photos_to_trash"), role: .destructive) { trashSelected() }
+            Button(L10n.string("action.delete"), role: .destructive) { trashSelected() }
             Button(L10n.string("action.cancel"), role: .cancel) {}
         } message: {
             Text(L10n.string("albums.remove_photos_message"))
@@ -997,7 +997,7 @@ struct MainView: View {
                 }
             }
             .disabled(selectedUIDs.isEmpty || isTrashMutating)
-            .help("toolbar.restore_from_trash")
+            .help(L10n.string("contextmenu.restore"))
             .accessibilityLabel(
                 selectedUIDs.isEmpty
                     ? "a11y.restore_selected_from_trash" : "a11y.restore_count_from_trash \(selectedUIDs.count)")
@@ -2010,7 +2010,7 @@ struct MainView: View {
             // A changed account ends the action with the same failure notice as a failed trash.
             @MainActor func facadeIsCurrent() -> Bool {
                 guard model.facade === facade else {
-                    trashActionFailureMessage = String(localized: "alert.trash_failed_message")
+                    trashActionFailureMessage = L10n.string("trash.delete_failed")
                     return false
                 }
                 return true
@@ -2018,7 +2018,7 @@ struct MainView: View {
             guard facadeIsCurrent() else { return }
             if items.count != request.items.count {
                 guard let pending = request.pending, await excludeFromBackup(pending) else {
-                    trashActionFailureMessage = String(localized: "alert.trash_failed_message")
+                    trashActionFailureMessage = L10n.string("trash.delete_failed")
                     return
                 }
                 if uids.isEmpty {
@@ -2052,7 +2052,7 @@ struct MainView: View {
                 if closeViewer { closePhoto() }
             } catch {
                 DebugLog.log("trash: FAILED n=\(uids.count) - \(error)")
-                trashActionFailureMessage = String(localized: "alert.trash_failed_message")
+                trashActionFailureMessage = L10n.string("trash.delete_failed")
             }
         }
     }
@@ -2549,19 +2549,6 @@ struct MainView: View {
         }
     }
 
-    private var trashConfirmationTitle: String {
-        let count = trashRequest?.items.count ?? 0
-        return count == 1
-            ? String(localized: "alert.trash_confirmation_title_one")
-            : String(localized: "alert.trash_confirmation_title_other \(count)")
-    }
-
-    private func trashConfirmationMessage(count: Int) -> String {
-        count == 1
-            ? String(localized: "alert.trash_confirmation_message_one")
-            : String(localized: "alert.trash_confirmation_message_other")
-    }
-
     /// Applies detail controls at split-view scope. NavigationSplitView owns its default sidebar control so macOS
     /// places it in the sidebar's title-bar region, matching Apple Photos.
     private func synchronizedToolbar<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -2705,7 +2692,7 @@ struct MainView: View {
                         Button {
                             viewerModel.requestTrashChange(restorePhotos)
                         } label: {
-                            Label("toolbar.restore_from_trash", systemImage: "arrow.uturn.backward")
+                            Label(L10n.string("contextmenu.restore"), systemImage: "arrow.uturn.backward")
                         }
                         .disabled(viewerModel.mutations.trashItem == nil)
                     case .saveToLibrary:
@@ -2721,7 +2708,7 @@ struct MainView: View {
                         Button(role: .destructive) {
                             requestViewerTrash(viewerModel)
                         } label: {
-                            Label("toolbar.move_to_trash", systemImage: "trash")
+                            Label(L10n.string("action.delete"), systemImage: "trash")
                         }
                         .disabled(!viewerModel.mutations.canRequestMoveToTrash)
                     }
@@ -2808,14 +2795,13 @@ struct MainView: View {
                 Button {
                     requestSelectedRemovalOrTrash()
                 } label: {
-                    Label("toolbar.move_selected_to_trash", systemImage: "trash").labelStyle(.iconOnly)
+                    Label(L10n.string("action.delete"), systemImage: "trash").labelStyle(.iconOnly)
                 }
                 // Command-Delete is the system-wide delete key equivalent. It opens the same confirmation
                 // as the button, so no selection leaves the library without the user confirming it.
                 .keyboardShortcut(.delete, modifiers: .command)
                 .disabled(selectedUIDs.isEmpty || isTrashMutating)
-                .help("toolbar.move_to_trash")
-                .accessibilityLabel("toolbar.move_selected_to_trash")
+                .help(L10n.string("action.delete"))
                 Button {
                     mutateFavorites(selectedUIDs)
                 } label: {

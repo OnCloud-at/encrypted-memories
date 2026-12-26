@@ -83,7 +83,7 @@ import SwiftUI
         _ request: MobileLibraryModel.TrashRequest, model: MobileLibraryModel,
         onRemoved: @escaping (Set<PhotoUID>) -> Void
     ) {
-        mutate(failure: String(localized: "selection.trash_failed"), removed: request.uids, onRemoved: onRemoved) {
+        mutate(failure: L10n.string("trash.delete_failed"), removed: request.uids, onRemoved: onRemoved) {
             try await model.trashItems(request)
         }
     }
@@ -123,18 +123,19 @@ private struct MobileGridContextMenuPresentation: ViewModifier {
                     onCompleted: { controller.albumItems = nil })
             }
             .alert(
-                String(localized: "viewer.trash_title"),
+                L10n.deleteTitle(count: controller.trashItems?.uids.count ?? 0),
                 isPresented: Binding(
                     get: { controller.trashItems != nil },
                     set: { if !$0 { controller.trashItems = nil } }
                 ), presenting: controller.trashItems
             ) { payload in
-                Button(String(localized: "viewer.trash_confirm"), role: .destructive) {
+                Button(L10n.string("action.delete"), role: .destructive) {
                     controller.confirmTrash(payload, model: model, onRemoved: onRemoved)
                 }
+                .accessibilityIdentifier("trash.confirmDelete")
                 Button(L10n.string("action.cancel"), role: .cancel) { controller.trashItems = nil }
-            } message: { _ in
-                Text(String(localized: "viewer.trash_message"))
+            } message: { request in
+                Text(L10n.deleteMessage(count: request.uids.count))
             }
             .alert(
                 controller.error ?? "",

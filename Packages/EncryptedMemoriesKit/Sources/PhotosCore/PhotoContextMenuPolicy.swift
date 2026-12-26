@@ -14,7 +14,7 @@ public enum PhotoContextMenuAction: String, CaseIterable, Sendable {
             case .addToAlbum: "albums.add_selection_title"
             case .information: "contextmenu.information"
             case .removeFromAlbum: "albums.remove_photos_action"
-            case .trash: "contextmenu.trash"
+            case .trash: "action.delete"
             case .restore: "contextmenu.restore"
             case .saveToLibrary: "library.save_to_library"
             }

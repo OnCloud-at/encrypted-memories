@@ -480,91 +480,6 @@
         }
       }
     },
-    "selection.trash_a11y": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ausgewählte Objekte in den Papierkorb verschieben"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move selected items to Trash"
-          }
-        }
-      }
-    },
-    "selection.trash_confirm": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "In den Papierkorb verschieben"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move to Trash"
-          }
-        }
-      }
-    },
-    "selection.trash_failed": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Verschieben in den Papierkorb wurde nicht abgeschlossen."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Moving to Trash did not finish."
-          }
-        }
-      }
-    },
-    "selection.trash_message": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die ausgewählten Objekte werden in den Papierkorb verschoben und können von dort wiederhergestellt werden."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The selected items move to Trash and can be restored from there."
-          }
-        }
-      }
-    },
-    "selection.trash_title": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "In den Papierkorb verschieben?"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move to Trash?"
-          }
-        }
-      }
-    },
     "trash.restore_button": {
       "extractionState": "manual",
       "localizations": {
@@ -1235,23 +1150,6 @@
         }
       }
     },
-    "viewer.move_to_trash_action": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "In den Papierkorb"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move to Trash"
-          }
-        }
-      }
-    },
     "viewer.restore_action": {
       "extractionState": "manual",
       "localizations": {
@@ -1401,74 +1299,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "The video couldn’t be prepared for sharing."
-          }
-        }
-      }
-    },
-    "viewer.trash_confirm": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "In den Papierkorb"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move to Trash"
-          }
-        }
-      }
-    },
-    "viewer.trash_failed": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dieses Objekt konnte nicht in den Papierkorb verschoben werden."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This item could not be moved to Trash."
-          }
-        }
-      }
-    },
-    "viewer.trash_message": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Objekt wird in den Papierkorb verschoben und kann später wiederhergestellt werden."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The item will be moved to Trash and can be restored later."
-          }
-        }
-      }
-    },
-    "viewer.trash_title": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "In den Papierkorb verschieben?"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move to Trash?"
           }
         }
       }
