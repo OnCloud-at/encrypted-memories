@@ -891,12 +891,13 @@ import Testing
             holdRefresh: {
                 if clock.now - origin == .seconds(30) { await monitor.setWindowInFront(false) }
                 return false
+            },
+            onChange: {
+                let token = await provider.currentToken()
+                await timeline.record(clock.now - origin, token: token)
+                return .refreshed(token: token)
             }
-        ) {
-            let token = await provider.currentToken()
-            await timeline.record(clock.now - origin, token: token)
-            return .refreshed(token: token)
-        }
+        )
         #expect(await clock.waitForSleepCount(1))
         for tick in 1...7 {
             switch tick {
