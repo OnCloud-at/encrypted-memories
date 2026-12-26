@@ -21,17 +21,18 @@ final class MobilePeopleUITests: XCTestCase {
         let field = app.textFields["people.name"]
         XCTAssertTrue(field.waitForHostedExistence())
         field.tap()
-        field.typeText("Mila")
+        XCTAssertTrue(field.typeHostedText("Mila"))
         app.buttons["people.save"].tap()
         XCTAssertTrue(title.waitForHostedExistence())
-        XCTAssertEqual(title.label, "Mila")
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Mila", timeout: hostedUIWaitLimit))
 
-        app.pressOnScreen(app.firstPhoto, forDuration: 1)
+        app.firstPhoto.pressForGridPhotoMenu()
         let correction = app.buttons["Not Mila"].firstMatch
         XCTAssertTrue(correction.waitForHostedExistence())
         correction.tap()
         let undo = app.buttons["Undo"].firstMatch
         XCTAssertTrue(undo.waitForHostedExistence())
+        XCTAssertTrue(app.photos.element(boundBy: 3).waitForHostedDisappearance())
         XCTAssertEqual(app.photos.count, 3)
         undo.tap()
         XCTAssertTrue(app.photos.element(boundBy: 3).waitForHostedExistence())

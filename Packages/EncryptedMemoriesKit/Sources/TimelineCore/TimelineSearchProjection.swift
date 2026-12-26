@@ -41,7 +41,7 @@ public final class TimelineSearchProjection: Sendable {
         if (key.filtersPeople || request.filtersPeople)
             && (key.filtersPeople != request.filtersPeople || key.requiredUIDs != request.requiredUIDs)
         {
-            return TimelineSearchProjection(key: request, sections: [], revision: revision &+ 2)
+            return TimelineSearchProjection(key: request, sections: [], revision: revision &+ 4)
         }
         guard let ordinary else { return self }
         return key.semanticMatches === request.semanticMatches ? self : ordinary

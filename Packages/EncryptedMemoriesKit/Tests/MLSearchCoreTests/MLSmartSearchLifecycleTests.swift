@@ -1662,12 +1662,12 @@ import Testing
         let token = try await harness.lifecycle.queryMatches("", scope: .all, limit: 1, person: person.id)
         #expect(token.current?.all == [uid("a"), uid("b")])
         let updated = try #require(try await harness.lifecycle.person(person.id))
-        let hidden = try #require(try await harness.lifecycle.editPerson(.hide(updated, true)))
+        let tokenHiding = try #require(try await harness.lifecycle.editPerson(.hide(updated, true)))
         #expect(token.current == nil)
         let afterHide = try await harness.lifecycle.queryMatches("receipt", scope: .all, limit: 20, person: person.id)
         #expect(afterHide.person?.photos.isEmpty == true)
         #expect(afterHide.current?.all.isEmpty == true)
-        try await harness.lifecycle.editPerson(.undo(hidden))
+        try await harness.lifecycle.editPerson(.undo(tokenHiding))
         try await FixedTextEncoder.$unavailable.withValue(true) { () async throws -> Void in
             #expect(Set(try await harness.lifecycle.searchUIDs("anna")) == [uid("a"), uid("b")])
             await #expect(throws: FaceStoreError.unavailable) {
