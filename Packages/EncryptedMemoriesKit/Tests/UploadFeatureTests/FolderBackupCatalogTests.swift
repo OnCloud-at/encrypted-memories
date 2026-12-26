@@ -233,7 +233,8 @@ final class FolderBackupCatalogTests: XCTestCase {
         try writeFiles(["a.jpg", "b.jpg", "z.jpg"])
         // The listing reads every resource value, so only the attribute read of b.jpg fails.
         let failedReads = ReadCounter()
-        let skipped = FolderBackupSkippedFiles()
+        var result = FolderBackupSkippedCount()
+        let skipped = result.beginScan()
         let catalog = FolderBackupCatalog(folder: tempDir, includeHidden: false, skippedFiles: skipped) { path in
             guard (path as NSString).lastPathComponent == "b.jpg" else {
                 return try FileManager.default.attributesOfItem(atPath: path)
@@ -245,6 +246,22 @@ final class FolderBackupCatalogTests: XCTestCase {
         let skippedPermission = PhotoDiagnostics.shared.counter("folderScan.unreadableEntrySkips.permissionDenied")
         let candidates = try await collect(catalog)
 
+        let first = WatchedFolder(bookmark: Data(), path: tempDir.path, needsRenewal: false)
+        let second = WatchedFolder(bookmark: Data(), path: "/second", needsRenewal: false)
+        result.record(first.id, in: skipped, failed: false)
+        result.record(second.id, in: skipped, failed: false)
+        XCTAssertTrue(result.showsIncompleteNotice(for: first))
+        XCTAssertFalse(result.showsIncompleteNotice(for: second))
+        let incomplete = result.applied(to: BackupStatus())
+        XCTAssertEqual(incomplete.phase, .needsAttention)
+        XCTAssertEqual(BackupStatusPresentation(folder: incomplete).headlineKey, "backup.phase_attention")
+        result.remove(first.id)
+        XCTAssertEqual(result.applied(to: BackupStatus()).phase, .idle)
+        result.record(second.id, in: skipped, failed: true)
+        XCTAssertTrue(result.showsIncompleteNotice(for: second))
+        _ = result.beginScan()
+        XCTAssertFalse(result.showsIncompleteNotice(for: second))
+        XCTAssertEqual(result.applied(to: BackupStatus(), needsAttention: true).phase, .needsAttention)
         XCTAssertEqual(skipped.unreadableCount, 1)
         XCTAssertEqual(skipped.count(replacing: 3), 3, "a partial scan keeps the previous complete count")
         XCTAssertEqual(failedReads.value, 1, "the skip must happen at the attribute read")

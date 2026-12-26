@@ -2,6 +2,23 @@ import DesignSystemCore
 import SwiftUI
 import UploadCore
 
+public struct BackupWaitExplanation: View {
+    private let display: BackupStatusPresentation
+
+    public init(_ display: BackupStatusPresentation) { self.display = display }
+
+    public var body: some View {
+        if let reason = display.localizedWaitExplanation {
+            Text(reason)
+                .font(.caption)
+                .foregroundStyle(ProtonColor.textWeak)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+    }
+}
+
 /// The one icon of the backup status row on macOS, iOS and iPadOS. Only `.activity` spins, so the row never shows a
 /// second activity indicator. Each symbol is its own view: a running spin ends with its symbol and never turns the
 /// symbol that replaces it.

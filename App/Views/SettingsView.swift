@@ -191,7 +191,7 @@ private struct BackupSettingsTab: View {
                                 .font(.system(size: 12))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
-                            if backup.incompleteFolders.contains(folder.id), folder.notice == nil {
+                            if backup.skippedCount.showsIncompleteNotice(for: folder) {
                                 Text(L10n.string("backup.folder_incomplete"))
                                     .font(.footnote)
                                     .foregroundStyle(.orange)
@@ -302,19 +302,17 @@ private struct BackupSettingsTab: View {
     @ViewBuilder
     private var folderSyncStatus: some View {
         let status = backup.status
-        let display = BackupStatusPresentation(status)
+        let display = BackupStatusPresentation(folder: status)
         HStack(alignment: .firstTextBaseline) {
             if status.phase == .waitingForWiFi {
                 Image(systemName: BackupStatus.waitingForWiFiSymbolName)
                     .foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(status.phase == .waiting ? display.localizedHeadline : status.localizedTitle)
+                Text(display.localizedHeadline)
                     .font(.system(size: 12, weight: .medium))
-                if let reason = display.localizedWaitExplanation {
-                    Text(reason).font(.footnote).foregroundStyle(.secondary)
-                }
-                if let detail = status.localizedDetail {
+                BackupWaitExplanation(display)
+                if let detail = display.localizedFolderDetail {
                     Text(detail)
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -627,13 +625,7 @@ private struct PhotoLibraryBackupSection: View {
                             .contentTransition(.opacity)
                         subtitleSlot(display)
                         leftSlot(display)
-                        if let reason = display.localizedWaitExplanation {
-                            Text(reason)
-                                .font(.caption)
-                                .foregroundStyle(ProtonColor.textWeak)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .transition(.opacity.combined(with: .move(edge: .top)))
-                        }
+                        BackupWaitExplanation(display)
                         if let systemIssue = display.localizedSystemIssue {
                             Text(systemIssue)
                                 .font(.caption)

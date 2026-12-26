@@ -134,6 +134,15 @@ public struct BackupStatusPresentation: Sendable, Equatable {
 
     // MARK: - Mapping from the shared status
 
+    /// Folders keep the file-specific failure title. The shared wait row already explains a Wi-Fi hold.
+    public init(folder status: BackupStatus) {
+        self.init(status)
+        if status.phase == .needsAttention, status.attentionIssue == nil { headlineKey = status.titleKey }
+        if status.phase != .waitingForWiFi { localizedFolderDetail = status.localizedDetail }
+    }
+
+    public private(set) var localizedFolderDetail: String?
+
     public init(_ status: BackupStatus) {
         let backupTarget = status.backupTargetCount ?? 0
         switch status.phase {

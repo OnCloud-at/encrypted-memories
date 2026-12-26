@@ -259,14 +259,7 @@ private struct MobilePhotoBackupSections: View {
 
                 statusDetails(display)
 
-                if let reason = display.localizedWaitExplanation {
-                    Text(reason)
-                        .font(.caption)
-                        .foregroundStyle(ProtonColor.textWeak)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
+                BackupWaitExplanation(display)
 
                 if let systemIssue = display.localizedSystemIssue {
                     Text(systemIssue)
