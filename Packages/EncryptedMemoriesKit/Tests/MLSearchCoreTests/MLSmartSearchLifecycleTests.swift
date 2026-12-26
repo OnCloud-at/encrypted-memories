@@ -4550,7 +4550,8 @@ import Testing
         }
     }
 
-    @Test @MainActor func failedFirstSaveKeepsSearchOffUntilTheNextSwitchOn() async throws {
+    @Test("A failed first save keeps search off until the next switch-on")
+    @MainActor func failedEnableJournalWriteIsHonestAndRetryable() async throws {
         let payload = Data("model-a-bytes".utf8)
         let (entryA, urlA) = downloadableEntry(id: "model-a", payload: payload)
         let assets = (0..<3).map { uid("asset-\($0)") }
