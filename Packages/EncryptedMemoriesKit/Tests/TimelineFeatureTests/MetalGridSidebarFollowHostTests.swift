@@ -79,9 +79,7 @@ struct MetalGridSidebarFollowHostTests {
         let fixture = try SafeAreaHostFixture(sidebar: Self.open)
         let host = fixture.host
         let coordinator = host.coordinator
-        let centre = CGPoint(x: host.bounds.midX, y: host.bounds.midY)
-        coordinator.beginLiveZoom(
-            cursorContentPoint: CGPoint(x: centre.x, y: coordinator.scrollOriginY + centre.y), viewportPoint: centre)
+        fixture.beginZoom()
         try #require(coordinator.isZoomingLive)
 
         fixture.setSidebar(0)
@@ -92,6 +90,23 @@ struct MetalGridSidebarFollowHostTests {
         host.step()
         fixture.layout()
         #expect(host.followsSidebar, "the grid takes the edge when the zoom has ended")
+    }
+
+    /// A window resize that begins during a zoom shows no presentation. A sidebar that moves meanwhile must not be lost.
+    @Test func aSidebarThatMovesDuringAWindowResizeWithoutAPresentationIsTakenAtItsEnd() throws {
+        let fixture = try SafeAreaHostFixture(sidebar: Self.open)
+        let host = fixture.host
+        let coordinator = host.coordinator
+        fixture.beginZoom()
+        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: fixture.window)
+        coordinator.commitPinchChain(toLevel: coordinator.level, viewportSize: host.bounds.size)
+        fixture.setSidebar(0)
+        #expect(coordinator.sidebarObstructionInset == Self.open, "the window's resize keeps the grid from following")
+
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: fixture.window)
+        fixture.layout()
+        for _ in 0..<MetalGridScrollHost.quietTicksBeforeSidebarSettle { host.step() }
+        #expect(coordinator.sidebarObstructionInset == 0)
     }
 
     @Test func aWindowResizeTakesOverFromAMovingSidebar() throws {
@@ -140,6 +155,12 @@ private final class SafeAreaHostFixture {
     }
 
     func layout() { container.layoutSubtreeIfNeeded() }
+
+    func beginZoom() {
+        let centre = CGPoint(x: host.bounds.midX, y: host.bounds.midY)
+        let content = CGPoint(x: centre.x, y: host.coordinator.scrollOriginY + centre.y)
+        host.coordinator.beginLiveZoom(cursorContentPoint: content, viewportPoint: centre)
+    }
 
     /// Moves the sidebar through `edges` and lets it rest until the grid has settled.
     func move(through edges: [CGFloat]) {

@@ -1074,7 +1074,6 @@ final class MetalGridScrollHost: NSView {
 
     @objc func step() {
         guard framePump.isActive else {
-            settleSidebarPresentation()
             updateDisplayLinkIdleState()
             return
         }
