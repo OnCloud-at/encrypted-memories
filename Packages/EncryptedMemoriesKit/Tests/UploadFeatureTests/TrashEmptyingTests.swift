@@ -249,7 +249,7 @@ private struct Merger: ExactDuplicateMerging {
     func prepareIndex(
         progress: @escaping @Sendable (UploadRemoteIndexPreparationProgress) async -> Void
     ) async throws -> Bool { throw Failure.exclusion }
-    func fallbackMembers(of groups: [ExactDuplicateGroup]) async -> [String: [PhotoUID]] { [:] }
+    func fallbackMembers(of groups: [ExactDuplicateGroup], dates: [PhotoUID: Date]) -> [String: [PhotoUID]] { [:] }
     func rankMembers(
         of groups: [ExactDuplicateGroup], ranked: @escaping @Sendable (ExactDuplicateRankingPage) async -> Void
     ) async {}

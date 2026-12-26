@@ -1110,6 +1110,18 @@ struct SDKNodeBatchReadTests {
         #expect(await client.getNodeCalls == 0)
     }
 
+    @Test(arguments: [false, true])
+    func uncertainNodeBatchesFailBeforeReturningAnyFacts(repeated: Bool) async throws {
+        let client = FakeSDKPhotoCatalogClient()
+        let all = photos(3)
+        await configured(all, client: client)
+        await client.addEnumerationAnswer(for: all[repeated ? 0 : 2].uid)
+
+        await #expect(throws: SDKAlbumCatalogError.self) {
+            _ = try await SDKAlbumCatalogBackend(client: client).nodeFacts(of: uids(Array(all.prefix(2))))
+        }
+    }
+
     /// A node that the SDK could not read may still exist, so its error fails the read and is never a missing node.
     @Test func aNodeThatFailsFailsTheReadWithItsOwnError() async throws {
         let client = FakeSDKPhotoCatalogClient()
@@ -1196,6 +1208,7 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient {
     private var nodeFailures: [String: ProtonDriveSDKError] = [:]
     private var enumerationDeliversReversed = false
     private var enumerationFailure: (any Error)?
+    private var extraEnumerationAnswers: [SDKNodeUid] = []
 
     enum FakeNodeFailure: Error { case enumeration }
 
@@ -1310,6 +1323,7 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient {
     func failEnumeration(with error: any Error) { enumerationFailure = error }
     func failNode(_ uid: String, with error: ProtonDriveSDKError) { nodeFailures[uid] = error }
     func deliverEnumerationReversed() { enumerationDeliversReversed = true }
+    func addEnumerationAnswer(for uid: SDKNodeUid) { extraEnumerationAnswers.append(uid) }
 
     func enumerateNodes(
         nodeUids: [SDKNodeUid], cancellationToken: UUID, onNodeEnumerated: @escaping NodeCallback
@@ -1326,7 +1340,8 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient {
         }
         if let enumerationFailure { throw enumerationFailure }
         // The SDK answers every UID once: with its node, its error, or as a missing node.
-        for uid in enumerationDeliversReversed ? Array(nodeUids.reversed()) : nodeUids {
+        let requested = enumerationDeliversReversed ? Array(nodeUids.reversed()) : nodeUids
+        for uid in requested + extraEnumerationAnswers {
             let id = uid.sdkCompatibleIdentifier
             if let error = nodeFailures[id] {
                 onNodeEnumerated(.success(.failure(uid: uid, error: error)))

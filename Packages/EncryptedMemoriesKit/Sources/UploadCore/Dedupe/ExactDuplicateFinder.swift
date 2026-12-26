@@ -600,10 +600,9 @@ public struct ExactDuplicateFinder: Sendable {
         fingerprintCache?.details(of: groups) ?? [:]
     }
 
-    /// The members of each group in an order that needs no request: the earliest capture date that the device knows,
-    /// then the smallest link ID. The screens show it until the ranking has read the facts of the group.
-    public func fallbackMembers(of groups: [ExactDuplicateGroup]) async -> [String: [PhotoUID]] {
-        let dates = await remote.captureDates(of: groups.flatMap(\.members))
+    /// The members of each group in an order that needs no request: the earliest of `dates`, the capture dates that the
+    /// device knows, then the smallest link ID. The screens show it until the ranking has read the facts of the group.
+    public func fallbackMembers(of groups: [ExactDuplicateGroup], dates: [PhotoUID: Date]) -> [String: [PhotoUID]] {
         var facts: [PhotoUID: ExactDuplicateKeepFacts] = [:]
         for (uid, date) in dates {
             facts[uid] = ExactDuplicateKeepFacts(
@@ -619,11 +618,10 @@ public struct ExactDuplicateFinder: Sendable {
         await remote.captureDates(of: members)
     }
 
-    /// Ranks the members of each group, page by page, and hands each page to `ranked`. One favorites listing
-    /// and one manifest scan serve all groups; each group reads the albums and the sharing state of
-    /// its own members, and the attached files when more than one copy has some, `rankingConcurrency` groups at once. A
-    /// failed read leaves only its group in the fallback
-    /// order. Stops after a cancellation.
+    /// Ranks the members of each group, page by page, and hands each page to `ranked`. One favorites listing and one
+    /// manifest scan serve all groups. Each page reads album membership and sharing state together. Attached file reads
+    /// run by group when more than one copy has files. A failed group read leaves its group in the fallback order.
+    /// A lost connection or cancellation stops the ranking.
     public func rankMembers(
         of groups: [ExactDuplicateGroup], ranked: @escaping @Sendable (ExactDuplicateRankingPage) async -> Void
     ) async {
@@ -648,7 +646,7 @@ public struct ExactDuplicateFinder: Sendable {
         for pageStart in stride(from: 0, to: groups.count, by: Self.rankingPageSize) {
             guard !Task.isCancelled else { return }
             let page = Array(groups[pageStart..<min(pageStart + Self.rankingPageSize, groups.count)])
-            guard let facts = await groupFacts(of: page),
+            guard let facts = try? await groupFacts(of: page),
                 let fileLosses = await attachedFileLosses(of: page, facts: facts, volumeID: context.volumeID)
             else {
                 guard !Task.isCancelled else { return }
@@ -862,20 +860,28 @@ public struct ExactDuplicateFinder: Sendable {
 
     private typealias GroupFacts = [PhotoUID: ExactDuplicateNodeFacts]
 
-    /// The node facts of the members of each group by group ID, albums and metadata included, `rankingConcurrency`
-    /// groups at once: one node read for each member. A group whose read failed, or missed a member, is missing.
-    /// Nil after a lost connection.
-    private func groupFacts(of groups: [ExactDuplicateGroup]) async -> [String: GroupFacts]? {
-        let remote = remote
-        let reads = try? await BoundedConcurrency.throwingMap(groups, limit: Self.rankingConcurrency) { group in
-            try await Self.unlessOffline { try await remote.nodeFacts(of: group.members) }
+    /// The node facts of the members of each group by group ID, albums and metadata included: one read for all groups.
+    /// After an ordinary failure, read each group once, `rankingConcurrency` groups at a time. Use only a complete
+    /// answer for the requested members. A lost connection stops the ranking.
+    private func groupFacts(of groups: [ExactDuplicateGroup]) async throws -> [String: GroupFacts] {
+        if let page = try await readGroupFacts(of: groups.flatMap(\.members)) {
+            return groups.reduce(into: [:]) { facts, group in
+                facts[group.id] = group.members.reduce(into: [:]) { $0[$1] = page[$1] }
+            }
         }
-        guard let reads else { return nil }
-        var facts: [String: GroupFacts] = [:]
-        for (group, read) in zip(groups, reads) {
-            if let read, group.members.allSatisfy({ read[$0] != nil }) { facts[group.id] = read }
+        let reads = try await BoundedConcurrency.throwingMap(groups, limit: Self.rankingConcurrency) { group in
+            try await readGroupFacts(of: group.members)
         }
-        return facts
+        return zip(groups, reads).reduce(into: [:]) { facts, entry in
+            facts[entry.0.id] = entry.1
+        }
+    }
+
+    private func readGroupFacts(of members: [PhotoUID]) async throws -> GroupFacts? {
+        guard let read = try await Self.unlessOffline({ try await remote.nodeFacts(of: members) }),
+            Set(read.keys) == Set(members)
+        else { return nil }
+        return read
     }
 
     /// What keeping one copy means for the attached files of the others.

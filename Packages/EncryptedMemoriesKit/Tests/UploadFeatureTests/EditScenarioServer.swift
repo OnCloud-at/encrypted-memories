@@ -96,6 +96,7 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
     /// The photos of the device's stored timeline.
     private var storedLibrary: [PhotoItem]? = []
     private var missingNodes: Set<String> = []
+    private var failsNextNodeRead = false
     private var offline = false
     private var covers: [String: String] = [:]
     private var failCoverWrite = false
@@ -300,6 +301,7 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
         var albumMembers = 0
         /// Photos whose node was read for its sharing state and size, one for each photo.
         var sharingMembers = 0
+        var nodeCalls = 0
         var albumListings = 0
     }
     var readCounts: ReadCounts { lock.withLock { counted } }
@@ -1108,7 +1110,12 @@ extension EditScenarioServer: ExactDuplicateRemote {
     func nodeFacts(of uids: [PhotoUID]) async throws -> [PhotoUID: ExactDuplicateNodeFacts] {
         try lock.withLock {
             counted.sharingMembers += uids.count
+            counted.nodeCalls += 1
             if offline { throw URLError(.notConnectedToInternet) }
+            if failsNextNodeRead {
+                failsNextNodeRead = false
+                throw UploadError.backend("The scenario node read failed once")
+            }
             if uids.contains(where: { missingNodes.contains($0.nodeID) }) {
                 throw UploadError.backend("The scenario node is missing")
             }
@@ -1170,6 +1177,8 @@ extension EditScenarioServer: ExactDuplicateRemote {
 
     /// Every node read of the photo fails, as for a node that the SDK cannot return.
     func loseNode(_ uid: PhotoUID) { lock.withLock { _ = missingNodes.insert(uid.nodeID) } }
+
+    func failNextNodeRead() { lock.withLock { failsNextNodeRead = true } }
 
     /// Sets the cover of an own album, as the person does in Albums.
     func setAlbumCover(_ albumID: String, to uid: PhotoUID) { lock.withLock { covers[albumID] = uid.nodeID } }

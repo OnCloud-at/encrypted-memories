@@ -549,6 +549,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         XCTAssertEqual(model.content, .groups, "the list never waits for the ranking")
         XCTAssertEqual(model.groups.first?.kept, a2, "the fallback order chooses the photo to keep until then")
+        XCTAssertEqual(finder.dateReads, 1, "the fallback and the list share one local date read")
         XCTAssertNil(model.copyCountText, "an unchecked count is hidden")
         XCTAssertNotNil(model.rankingLine, "the metadata check shows progress")
         XCTAssertTrue(model.canMerge)
@@ -3701,6 +3702,7 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
     private let lock = NSLock()
     private var scans: [ExactDuplicateScan]
     private var _scanCalls = 0
+    private var _dateReads = 0
     private var _rankCalls = 0
     private var _merges: [Merge] = []
     private var _choices: [String: Bool] = [:]
@@ -3813,6 +3815,7 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
     func replaceScans(_ replacement: [ExactDuplicateScan]) { lock.withLock { scans = replacement } }
 
     var scanCalls: Int { lock.withLock { _scanCalls } }
+    var dateReads: Int { lock.withLock { _dateReads } }
     var rankCalls: Int { lock.withLock { _rankCalls } }
     var merges: [Merge] { lock.withLock { _merges } }
     /// Whether the person chose the photo to keep, by group, as the last merge of the group told.
@@ -3852,7 +3855,10 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
     }
 
     func captureDates(of members: [PhotoUID]) async -> [PhotoUID: Date] {
-        lock.withLock { dates.filter { members.contains($0.key) } }
+        lock.withLock {
+            _dateReads += 1
+            return dates.filter { members.contains($0.key) }
+        }
     }
 
     func storedFingerprints(of groups: [ExactDuplicateGroup]) async -> [PhotoUID: ExactDuplicateFingerprint] {
@@ -3860,7 +3866,7 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
         return lock.withLock { stored.filter { members.contains($0.key) } }
     }
 
-    func fallbackMembers(of groups: [ExactDuplicateGroup]) async -> [String: [PhotoUID]] {
+    func fallbackMembers(of groups: [ExactDuplicateGroup], dates: [PhotoUID: Date]) -> [String: [PhotoUID]] {
         lock.withLock {
             Dictionary(uniqueKeysWithValues: groups.map { ($0.id, fallback[$0.id] ?? $0.members) })
         }

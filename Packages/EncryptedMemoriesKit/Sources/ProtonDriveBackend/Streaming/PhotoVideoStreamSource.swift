@@ -114,6 +114,9 @@ actor PhotoVideoStreamSource {
 
     private let cache: VideoByteRangeCache
 
+    /// The maximum number of blocks of one original that load ahead or wait, including the one being written.
+    private static let originalBlockWindow = 4
+
     init(session: DriveSession, crypto: DriveCrypto, shareID: String, cache: VideoByteRangeCache = .shared) {
         self.session = session
         self.crypto = crypto
@@ -154,7 +157,7 @@ actor PhotoVideoStreamSource {
             onProgress: onProgress, onChunk: onChunk)
     }
 
-    /// Fetches and decrypts the blocks of `prepared` in order and hands each decrypted block to `onChunk`.
+    /// Fetches the blocks of `prepared` ahead, decrypts them in order, and hands each decrypted block to `onChunk`.
     private func decryptBlocks(
         of prepared: PreparedVideo,
         allowsExpensiveNetwork: Bool,
@@ -165,14 +168,17 @@ actor PhotoVideoStreamSource {
         let total = max(prepared.totalSize, 1)
         var streamed = 0
         onProgress(0)
-        for block in prepared.blocks {
-            try Task.checkCancellation()
-            guard block.clearSize > 0 else { continue }
-            let (encrypted, hit) =
-                if let owner { try await storedBlock(block, of: prepared, ownerGeneration: owner) } else {
-                    (try await encryptedBlockData(block, allowsExpensiveNetwork: allowsExpensiveNetwork), false)
-                }
-            let clear = try prepared.decrypt(encrypted, of: block, crypto: crypto, readFrom: hit ? cache : nil)
+        try await BoundedConcurrency.forEachInOrder(
+            prepared.blocks.filter { $0.clearSize > 0 }, limit: Self.originalBlockWindow
+        ) { block in
+            if let owner { return try await self.storedBlock(block, of: prepared, ownerGeneration: owner) }
+            return (
+                data: try await self.encryptedBlockData(block, allowsExpensiveNetwork: allowsExpensiveNetwork),
+                hit: false
+            )
+        } consume: { block, encrypted in
+            let clear = try prepared.decrypt(
+                encrypted.data, of: block, crypto: crypto, readFrom: encrypted.hit ? cache : nil)
             try await onChunk(Data(clear.prefix(block.clearSize)))
             streamed += block.clearSize
             onProgress(min(1, Double(streamed) / Double(total)))

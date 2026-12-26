@@ -672,7 +672,7 @@ import os
                     uniquingKeysWith: { first, _ in first }))
         }
 
-        func fallbackMembers(of groups: [ExactDuplicateGroup]) async -> [String: [PhotoUID]] {
+        func fallbackMembers(of groups: [ExactDuplicateGroup], dates: [PhotoUID: Date]) -> [String: [PhotoUID]] {
             Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0.members) })
         }
 
