@@ -47,18 +47,7 @@ public final class PeopleModel {
             shouldCloseDetail = false
             photos = .loading
         }
-        if !enabled || self.search !== search {
-            failed = false
-            directory = nil
-            notice = nil
-            mergeProgress = nil
-            editing = nil
-            merging = nil
-            participants = []
-            candidates = []
-            editFailure = nil
-            self.search = search
-        }
+        bind(enabled ? search : nil)
         guard let search, search.snapshot.isEnabled else { return }
         let changes = await search.lifecycleActor.peopleChanges()
         guard !Task.isCancelled, self.search === search, detailID == person else { return }
@@ -72,6 +61,22 @@ public final class PeopleModel {
             await refresh()
             // Indexing can report after each photo. Only a visible page follows it.
             try? await Task.sleep(for: SmartCollectionModel.refreshInterval)
+        }
+    }
+
+    func bind(_ search: MLSmartSearchController?) {
+        if self.search !== search {
+            request &+= 1
+            failed = false
+            directory = nil
+            notice = nil
+            mergeProgress = nil
+            editing = nil
+            merging = nil
+            participants = []
+            candidates = []
+            editFailure = nil
+            self.search = search
         }
     }
 
@@ -125,7 +130,13 @@ public final class PeopleModel {
     }
 
     public func separate(_ selection: Set<PhotoUID>) async -> Bool {
-        guard let selected, !selection.isEmpty else { return false }
+        guard let selected else { return false }
+        return await separate(selection, from: selected)
+    }
+
+    @discardableResult
+    func separate(_ selection: Set<PhotoUID>, from selected: FacePerson) async -> Bool {
+        guard !selection.isEmpty else { return false }
         let message =
             selected.details.name.map { L10n.string("people.removed \($0)") } ?? L10n.string("people.separated")
         return await save(.separate(selected, selection), feedback: message)

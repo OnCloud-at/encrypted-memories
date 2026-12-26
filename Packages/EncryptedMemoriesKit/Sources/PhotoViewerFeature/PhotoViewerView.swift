@@ -191,6 +191,7 @@ public struct PhotoViewerView: View {
     /// The spoken name of a filmstrip of the photos of this viewer, for a small set of photos such as a group of
     /// duplicates. Nil shows no such filmstrip.
     private let itemFilmstripLabel: String?
+    private let extraInfo: (PhotoItem) -> AnyView
 
     private let mediaTransition = ViewerMediaTransitionStyle.standard
 
@@ -201,7 +202,8 @@ public struct PhotoViewerView: View {
         onPinchDismissChanged: @escaping (CGFloat) -> Void = { _ in },
         onPinchDismissEnded: @escaping (Bool) -> Void = { _ in },
         isDismissing: Bool = false,
-        itemFilmstripLabel: String? = nil
+        itemFilmstripLabel: String? = nil,
+        extraInfo: @escaping (PhotoItem) -> AnyView = { _ in AnyView(EmptyView()) }
     ) {
         _model = State(initialValue: model)
         self.onClose = onClose
@@ -210,6 +212,7 @@ public struct PhotoViewerView: View {
         self.onPinchDismissEnded = onPinchDismissEnded
         self.isDismissing = isDismissing
         self.itemFilmstripLabel = itemFilmstripLabel
+        self.extraInfo = extraInfo
     }
 
     public var body: some View {
@@ -234,7 +237,7 @@ public struct PhotoViewerView: View {
                 canLoadAlbumMemberships: model.canLoadAlbumMemberships,
                 isLoadingAlbumMemberships: model.isLoadingAlbumMemberships,
                 albumMembershipsLoadFailed: model.albumMembershipsLoadFailed,
-                onRetry: { model.retryMetadata() }
+                onRetry: { model.retryMetadata() }, extraInfo: extraInfo(model.current)
             )
             .inspectorColumnWidth(min: 300, ideal: 340, max: 480)
         }

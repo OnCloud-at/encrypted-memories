@@ -21,6 +21,7 @@ struct MobileViewerInfoSheet: View {
     let placeName: String?
     let onRetry: () -> Void
     let onClose: () -> Void
+    var extraInfo: AnyView = AnyView(EmptyView())
 
     private var metadata: PhotoMetadata? {
         metadataLoadState.metadata
@@ -31,6 +32,7 @@ struct MobileViewerInfoSheet: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 24) {
                     captureSection
+                    extraInfo
                     fileSection
                     locationSection
                     albumsSection

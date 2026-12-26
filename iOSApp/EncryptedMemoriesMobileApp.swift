@@ -541,7 +541,12 @@ private struct MobileMainTabView: View {
                     viewerRouter: viewerRouter,
                     showsInfoInitially: presentation.showsInfoInitially,
                     followsLibraryReplacements: presentation.followsLibraryReplacements,
-                    duplicateGroup: presentation.duplicateGroup
+                    duplicateGroup: presentation.duplicateGroup,
+                    openPerson: { person in
+                        viewerRouter.presentation = nil
+                        collectionsPath = [.people, .person(person.rawValue)]
+                        selection = .collections
+                    }
                 )
             }
             // A revert that failed after its viewer closed. The alert waits until no viewer is up, because an alert
@@ -641,6 +646,19 @@ private struct MobileSearchTabScreen: View {
     @Binding var searchText: String
     @Binding var searchScope: MLSearchScope
     @State private var history = TimelineSearchHistory()
+    @State private var peopleTokens: [PeopleSearchToken] = []
+    @State private var peopleSuggestions = PeopleSearchSuggestions()
+
+    private var portrait: PeopleThumbnail {
+        { await libraryModel.thumbnailFeed?.feedCore.cachedDecoded(for: $0)?.image }
+    }
+
+    private func selectPerson(_ person: PeopleSearchToken) {
+        activeSuggestion = nil
+        pendingSavedSuggestion = nil
+        peopleTokens = [person]
+        searchText = ""
+    }
     @FocusState private var isSearchFocused: Bool
     /// Structured suggestions that were selected from the landing, keyed by their title in the history.
     @State private var historySuggestions: [String: TimelineSearchSuggestion] = [:]
@@ -660,19 +678,37 @@ private struct MobileSearchTabScreen: View {
             searchScope: $searchScope,
             searchLanding: MobileSearchLandingContent(
                 recents: recents,
+                people: peopleSuggestions.matching("", search: libraryModel.smartSearch),
+                peopleThumbnail: portrait,
+                onSelectPerson: selectPerson,
                 discovery: discovery,
                 isUpdatingSuggestions: libraryModel.searchSuggestions.isRefreshing,
                 onSelectRecent: selectRecent,
                 onSelectSuggestion: select,
                 onClearHistory: clearHistory
             ),
-            activeSearchSuggestion: activeSuggestion
+            activeSearchSuggestion: activeSuggestion,
+            searchPerson: peopleTokens.first?.id
         )
         .searchable(
             text: $searchText,
+            tokens: $peopleTokens,
             placement: tabBarPlacement == .topBar ? .navigationBarDrawer(displayMode: .always) : .automatic,
             prompt: Text(L10n.string("search.prompt \(L10n.string("library.title"))"))
-        )
+        ) { person in
+            Label(person.name, systemImage: "person.crop.circle")
+        }
+        .searchSuggestions {
+            if peopleTokens.isEmpty, !searchText.isEmpty {
+                PeopleSearchChoices(
+                    peopleSuggestions.matching(searchText, search: libraryModel.smartSearch),
+                    thumbnail: portrait, select: selectPerson)
+            }
+        }
+        .task(id: isActive ? PeopleSearchSuggestions.sourceID(libraryModel.smartSearch) : nil) {
+            if isActive { await peopleSuggestions.follow(libraryModel.smartSearch) }
+        }
+        .onChange(of: PeopleSearchSuggestions.sourceID(libraryModel.smartSearch)) { _, _ in peopleTokens = [] }
         .searchFocused($isSearchFocused)
         .onChange(of: isActive, initial: true) { _, active in
             isSearchFocused = active && tabBarPlacement == .topBar

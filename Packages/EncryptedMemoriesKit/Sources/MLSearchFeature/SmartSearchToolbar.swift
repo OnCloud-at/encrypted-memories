@@ -28,7 +28,10 @@ public extension View {
         recentSearches: [String] = [],
         suggestions: [SmartSearchSuggestionItem] = [],
         isUpdatingSuggestions: Bool = false,
-        onClearRecentSearches: @escaping () -> Void = {}
+        onClearRecentSearches: @escaping () -> Void = {},
+        peopleTokens: Binding<[PeopleSearchToken]> = .constant([]),
+        peopleSearch: MLSmartSearchController? = nil,
+        peopleThumbnail: @escaping PeopleThumbnail = { _ in nil }
     ) -> some View {
         modifier(
             SmartSearchToolbarModifier(
@@ -42,7 +45,8 @@ public extension View {
                 recentSearches: recentSearches,
                 suggestions: suggestions,
                 isUpdatingSuggestions: isUpdatingSuggestions,
-                onClearRecentSearches: onClearRecentSearches
+                onClearRecentSearches: onClearRecentSearches,
+                peopleTokens: peopleTokens, peopleSearch: peopleSearch, peopleThumbnail: peopleThumbnail
             ))
     }
 
@@ -73,6 +77,10 @@ private struct SmartSearchToolbarModifier: ViewModifier {
     let suggestions: [SmartSearchSuggestionItem]
     let isUpdatingSuggestions: Bool
     let onClearRecentSearches: () -> Void
+    @Binding var peopleTokens: [PeopleSearchToken]
+    let peopleSearch: MLSmartSearchController?
+    let peopleThumbnail: PeopleThumbnail
+    @State private var peopleSuggestions = PeopleSearchSuggestions()
 
     func body(content: Content) -> some View {
         #if os(iOS)
@@ -89,16 +97,31 @@ private struct SmartSearchToolbarModifier: ViewModifier {
         content
             .searchable(
                 text: $text,
+                tokens: $peopleTokens,
                 isPresented: $isPresented,
                 placement: placement,
                 prompt: prompt
-            )
+            ) { person in
+                Label(person.name, systemImage: "person.crop.circle")
+            }
+            .task(id: isPresented ? PeopleSearchSuggestions.sourceID(peopleSearch) : nil) {
+                if isPresented { await peopleSuggestions.follow(peopleSearch) }
+            }
+            .onChange(of: PeopleSearchSuggestions.sourceID(peopleSearch)) { _, _ in peopleTokens = [] }
             .smartSearchScopes(
                 scope: $scope,
                 availableScopes: availableScopes,
                 isEnabled: isEnabled
             )
             .searchSuggestions {
+                if peopleTokens.isEmpty {
+                    PeopleSearchChoices(
+                        peopleSuggestions.matching(text, search: peopleSearch), thumbnail: peopleThumbnail
+                    ) { person in
+                        peopleTokens = [person]
+                        text = ""
+                    }
+                }
                 if isUpdatingSuggestions {
                     Text(L10n.string("search.suggestions_loading"))
                 }
@@ -126,6 +149,7 @@ private struct SmartSearchToolbarModifier: ViewModifier {
     }
 
     private func reconcileSearchQueryChange(from oldQuery: String, to newQuery: String) {
+        guard peopleTokens.isEmpty else { return }
         apply(
             SmartSearchToolbarPresentationPolicy.queryChangeAction(
                 oldQuery: oldQuery,

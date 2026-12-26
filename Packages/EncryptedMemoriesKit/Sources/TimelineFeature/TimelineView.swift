@@ -21,6 +21,7 @@ public struct TimelineView: View {
     private let routeScrollGeneration: Int
     private let routeInitialScrollAnchor: GridScrollAnchor<PhotoUID>?
     private let searchText: String
+    private let searchTerms: String?
     /// True while the semantic engine is resolving the current non-empty query. During this
     /// phase the timeline must not expose lexical fallback content or a premature empty state.
     private let isSearchPending: Bool
@@ -28,6 +29,7 @@ public struct TimelineView: View {
     private let semanticMatches: PhotoSearchMatches?
     /// Resolved result set of a selected structured suggestion. `searchText` is then its display title only.
     private let requiredUIDs: Set<PhotoUID>?
+    private let filtersPeople: Bool
     private let collection: ShownSmartCollection?
     private let onRetryCollection: () -> Void
     /// Library filters (favorites, photos, videos). They narrow the same projection as a search query.
@@ -66,9 +68,11 @@ public struct TimelineView: View {
         routeScrollGeneration: Int = 0,
         routeInitialScrollAnchor: GridScrollAnchor<PhotoUID>? = nil,
         searchText: String = "",
+        searchTerms: String? = nil,
         isSearchPending: Bool = false,
         semanticMatches: PhotoSearchMatches? = nil,
         requiredUIDs: Set<PhotoUID>? = nil,
+        filtersPeople: Bool = false,
         collection: ShownSmartCollection? = nil,
         onRetryCollection: @escaping () -> Void = {},
         refinement: TimelineRefinement = .all,
@@ -96,9 +100,11 @@ public struct TimelineView: View {
         self.routeScrollGeneration = routeScrollGeneration
         self.routeInitialScrollAnchor = routeInitialScrollAnchor
         self.searchText = searchText
+        self.searchTerms = searchTerms
         self.isSearchPending = isSearchPending
         self.semanticMatches = semanticMatches
         self.requiredUIDs = requiredUIDs
+        self.filtersPeople = filtersPeople
         self.collection = collection
         self.onRetryCollection = onRetryCollection
         self.refinement = refinement
@@ -293,7 +299,7 @@ public struct TimelineView: View {
 
     /// A structured suggestion replaces the text query: its title is display text, not search terms.
     private var projectionQuery: String {
-        requiredUIDs == nil ? normalizedSearchText : ""
+        searchTerms ?? (requiredUIDs == nil ? normalizedSearchText : "")
     }
 
     private var searchKey: TimelineSearchProjectionKey {
@@ -302,9 +308,10 @@ public struct TimelineView: View {
             query: projectionQuery,
             context: TimelineSearchContext(
                 activeFilter: model.filter, favoriteUIDs: favoriteUIDs, photoNames: photoNames),
-            semanticMatches: requiredUIDs == nil ? semanticMatches : nil,
+            semanticMatches: searchTerms != nil || requiredUIDs == nil ? semanticMatches : nil,
             refinement: refinement,
             requiredUIDs: requiredUIDs,
+            filtersPeople: filtersPeople,
             collectionUIDs: collection?.photos
         )
     }
@@ -327,12 +334,13 @@ public struct TimelineView: View {
             return [TimelineSection(id: "grid-presentation", date: first.captureTime, title: "", items: items)]
         }
         guard hasSearchQuery else { return model.gridSections }
-        return searchProjection?.retained(for: searchKey).sections ?? model.currentSections
+        return searchProjection?.retained(for: searchKey).sections ?? (filtersPeople ? [] : model.currentSections)
     }
 
     private var displayedItems: [PhotoItem] {
         guard hasSearchQuery else { return model.gridItems }
-        return searchProjection?.retained(for: searchKey).presentationItems ?? model.presentationItems
+        return searchProjection?.retained(for: searchKey).presentationItems
+            ?? (filtersPeople ? [] : model.presentationItems)
     }
 
     /// The result on screen. While an open smart collection grows, its last result stays until the next one is ready.

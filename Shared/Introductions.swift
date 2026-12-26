@@ -76,7 +76,7 @@ enum IntroductionLaunch {
 }
 
 private struct BackupTip: Tip {
-    @Parameter static var eligible = false
+    @Parameter static var eligible: Bool = false
     var rules: [Rule] { #Rule(Self.$eligible) { $0 == true } }
     var title: Text { Text(L10n.string("intro.backup")) }
     var message: Text? { Text(L10n.string("intro.backup_tip")) }
@@ -86,7 +86,7 @@ private struct BackupTip: Tip {
 }
 
 private struct PeopleTip: Tip {
-    @Parameter static var eligible = false
+    @Parameter static var eligible: Bool = false
     var rules: [Rule] { #Rule(Self.$eligible) { $0 == true } }
     var title: Text { Text(L10n.string("people.tip_title")) }
     var message: Text? { Text(L10n.string("people.tip_message")) }

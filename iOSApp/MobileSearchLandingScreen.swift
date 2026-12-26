@@ -22,6 +22,9 @@ struct MobileSearchRecentEntry: Identifiable, Equatable {
 /// owned by the Search tab; the landing only scrolls above it.
 struct MobileSearchLandingContent {
     var recents: [MobileSearchRecentEntry] = []
+    var people: [PeopleSearchToken] = []
+    var peopleThumbnail: PeopleThumbnail = { _ in nil }
+    var onSelectPerson: (PeopleSearchToken) -> Void = { _ in }
     var discovery: SmartSearchDiscoveryModel?
     var isUpdatingSuggestions = false
     var onSelectRecent: (MobileSearchRecentEntry) -> Void = { _ in }
@@ -63,6 +66,7 @@ struct MobileSearchLandingScreen: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 28) {
+                if !content.people.isEmpty { peopleSection }
                 if !content.recents.isEmpty {
                     recentSection
                 }
@@ -82,6 +86,32 @@ struct MobileSearchLandingScreen: View {
     }
 
     // MARK: Sections
+
+    private var peopleSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(L10n.string("people.title")).font(.headline).accessibilityAddTraits(.isHeader)
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(content.people) { person in
+                        Button {
+                            content.onSelectPerson(person)
+                        } label: {
+                            VStack(spacing: 4) {
+                                PeoplePortrait(
+                                    face: person.cover, name: person.name, thumbnail: content.peopleThumbnail
+                                )
+                                .frame(width: 64, height: 64)
+                                Text(person.name).lineLimit(2)
+                            }
+                            .frame(width: 82)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("people.searchSuggestion")
+                    }
+                }
+            }
+        }
+    }
 
     private var recentSection: some View {
         VStack(alignment: .leading, spacing: 10) {

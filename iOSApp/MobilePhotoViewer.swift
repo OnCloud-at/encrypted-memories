@@ -4,6 +4,8 @@ import AlbumCore
 import AlbumsFeature
 import Combine
 import DesignSystemCore
+import MLSearchCore
+import MLSearchFeature
 import MapUIKitAdapter
 import MediaByteCache
 import MediaCacheUIKitAdapter
@@ -38,6 +40,7 @@ struct MobilePhotoViewer: View {
     @State private var pageIndex: ViewerPageIndex
 
     @Environment(\.dismiss) private var dismiss
+    private let openPerson: (FacePersonID) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -106,7 +109,8 @@ struct MobilePhotoViewer: View {
         viewerRouter: MobileViewerRouter,
         showsInfoInitially: Bool = false,
         followsLibraryReplacements: Bool = false,
-        duplicateGroup: MobileDuplicateViewerGroup? = nil
+        duplicateGroup: MobileDuplicateViewerGroup? = nil,
+        openPerson: @escaping (FacePersonID) -> Void = { _ in }
     ) {
         _showInfo = State(initialValue: showsInfoInitially)
         _infoReshow = State(
@@ -119,6 +123,7 @@ struct MobilePhotoViewer: View {
         self.viewerRouter = viewerRouter
         self.followsLibraryReplacements = followsLibraryReplacements
         self.duplicateGroup = duplicateGroup
+        self.openPerson = openPerson
         _pageIndex = State(initialValue: ViewerPageIndex(orderedUIDs: items.map(\.uid)))
         _index = State(initialValue: min(max(startIndex, 0), max(items.count - 1, 0)))
         _titleMetadataCoordinator = State(
@@ -306,7 +311,13 @@ struct MobilePhotoViewer: View {
                     albumMembershipsLoadFailed: albumMembershipsLoadFailed,
                     placeName: mapAndPlacesEnabled ? titleMetadataState.resolution?.placeName : nil,
                     onRetry: retryCurrentMetadata,
-                    onClose: { showInfo = false }
+                    onClose: { showInfo = false },
+                    extraInfo: AnyView(
+                        PeoplePhotoSection(
+                            item: item, search: libraryModel.smartSearch,
+                            thumbnail: { await libraryModel.thumbnailFeed?.feedCore.cachedDecoded(for: $0)?.image },
+                            picker: { AnyView(PersonContactPicker(select: $0)) },
+                            open: openPerson))
                 )
                 .inspectorColumnWidth(min: 300, ideal: 360, max: 480)
             }

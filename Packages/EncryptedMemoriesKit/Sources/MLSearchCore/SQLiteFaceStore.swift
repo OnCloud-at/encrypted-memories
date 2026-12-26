@@ -575,6 +575,39 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         return uids
     }
 
+    /// The longest complete name at the start of the query distinguishes a name followed by search words.
+    /// Two people with that exact name both qualify. Selecting a person in the search field uses the identifier.
+    func nameFilter(in text: String) throws -> (terms: String, photos: Set<PhotoUID>)? {
+        let parts = text.split(whereSeparator: \.isWhitespace)
+        guard parts.count > 1 else { return nil }
+        let people = try connection.withLock { try enteredPersons() }
+        let names = Set(
+            people.values.compactMap { person -> [String]? in
+                guard !person.isHidden, let name = person.details?.name else { return nil }
+                let tokens = MLTextIndexNormalizer.tokens(in: name)
+                return tokens.isEmpty ? nil : tokens
+            })
+        let full = MLTextIndexNormalizer.tokens(in: text)
+        guard !names.contains(full) else { return nil }
+        let longest = names.lazy.filter { full.starts(with: $0) }.map(\.count).max()
+        guard let longest else { return nil }
+        var matched = 0
+        for (index, part) in parts.enumerated() {
+            matched += MLTextIndexNormalizer.tokens(in: String(part)).count
+            guard matched == longest, index + 1 < parts.count else { continue }
+            let terms = String(text[parts[index + 1].startIndex...])
+            let name = Array(full.prefix(longest))
+            var photos: Set<PhotoUID> = []
+            for (id, person) in people where !person.isHidden {
+                if MLTextIndexNormalizer.tokens(in: person.details?.name ?? "") == name {
+                    photos.formUnion(try photoIDs(of: id))
+                }
+            }
+            return (terms, photos)
+        }
+        return nil
+    }
+
     /// Reject a vanished group and never overwrite a row that cannot be read.
     private func original(_ person: FacePersonID) throws -> (row: Original, value: Record) {
         var row: Original?

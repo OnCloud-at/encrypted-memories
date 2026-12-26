@@ -159,6 +159,8 @@ public final class MLSmartSearchQueryCoordinator {
     @ObservationIgnored private let debounce: Duration
     /// Memory bound for candidate ranking. The model-calibrated Core policy chooses the final count.
     @ObservationIgnored private let maximumCandidateResults: Int
+    private var requestedPerson: FacePersonID?
+    private var resolvedPerson: FacePersonID?
     @ObservationIgnored private var querySequence: UInt64 = 0
     @ObservationIgnored private var pendingTask: Task<Void, Never>?
 
@@ -184,12 +186,13 @@ public final class MLSmartSearchQueryCoordinator {
         text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    public func update(query: String) {
+    public func update(query: String, person: FacePersonID? = nil) {
         pendingTask?.cancel()
         querySequence &+= 1
         let sequence = querySequence
         let trimmed = Self.normalized(query)
-        guard !trimmed.isEmpty else {
+        requestedPerson = person
+        guard !trimmed.isEmpty || person != nil else {
             result = nil
             isSearching = false
             requestedQuery = nil
@@ -206,12 +209,13 @@ public final class MLSmartSearchQueryCoordinator {
             let results = try? await lifecycle.queryMatches(
                 trimmed,
                 scope: scope,
-                limit: maximumCandidateResults
+                limit: maximumCandidateResults, person: person
             )
             guard !Task.isCancelled, sequence == self.querySequence else { return }
             self.result = results
             self.observeNames(for: trimmed, matches: results)
             self.resolvedQuery = trimmed
+            self.resolvedPerson = person
             self.isSearching = false
         }
     }
@@ -229,7 +233,12 @@ public final class MLSmartSearchQueryCoordinator {
     }
 
     private func refreshNames(for text: String, previous: MLNameRevision) async {
-        guard scope == .all, requestedQuery == text, let result, result.names === previous else { return }
+        guard requestedQuery == text, let result, result.names === previous else { return }
+        if result.person != nil {
+            update(query: text, person: requestedPerson)
+            return
+        }
+        guard scope == .all else { return }
         let refreshed = try? await lifecycle.nameMatches(for: text, ordinary: result.matches.ordinary)
         guard scope == .all, requestedQuery == text, self.result?.names === previous else { return }
         self.result = refreshed ?? MLQueryMatches(matches: result.matches.ordinary, names: nil)
@@ -237,19 +246,27 @@ public final class MLSmartSearchQueryCoordinator {
     }
 
     /// A committed query keeps its result while the next query resolves. Revocation takes effect synchronously.
-    public func matches(forCommittedQuery query: String) -> PhotoSearchMatches? {
-        resolvedQuery == query ? result?.current : nil
+    public func matches(forCommittedQuery query: String, person: FacePersonID? = nil) -> PhotoSearchMatches? {
+        resolvedQuery == query && resolvedPerson == person ? result?.current : nil
+    }
+
+    public func personFilter(forCommittedQuery query: String, person: FacePersonID? = nil) -> MLPeopleQueryFilter? {
+        if resolvedQuery == query, resolvedPerson == person, let filter = result?.person {
+            if result?.names?.valid == false { return .init(terms: filter.terms, photos: []) }
+            return filter
+        }
+        return person.map { _ in .init(terms: query, photos: []) }
     }
 
     /// True while `query` itself is still being resolved, so a host keeps its grid on the last result.
-    public func isResolving(committedQuery query: String) -> Bool {
-        requestedQuery == query && isSearching
+    public func isResolving(committedQuery query: String, person: FacePersonID? = nil) -> Bool {
+        requestedQuery == query && requestedPerson == person && isSearching
     }
 
     public func setScope(_ scope: MLSearchScope) {
         guard scope != self.scope else { return }
         self.scope = scope
-        if let requestedQuery { update(query: requestedQuery) }
+        if let requestedQuery { update(query: requestedQuery, person: requestedPerson) }
     }
 
     public func clear() {
@@ -276,8 +293,25 @@ public final class MLSmartSearchQueryCoordinator {
     }
 }
 
+/// Search terms after an optional name plus the photos permitted by the person filter.
+public struct MLPeopleQueryFilter: Sendable {
+    public let terms: String
+    public let photos: Set<PhotoUID>
+}
+
 struct MLQueryMatches: Sendable {
     let matches: PhotoSearchMatches
     let names: MLNameRevision?
-    var current: PhotoSearchMatches { names?.valid == false ? matches.ordinary : matches }
+    let person: MLPeopleQueryFilter?
+
+    init(matches: PhotoSearchMatches, names: MLNameRevision?, person: MLPeopleQueryFilter? = nil) {
+        self.matches = matches
+        self.names = names
+        self.person = person
+    }
+
+    var current: PhotoSearchMatches? {
+        if names?.valid == false { return person == nil ? matches.ordinary : nil }
+        return matches
+    }
 }

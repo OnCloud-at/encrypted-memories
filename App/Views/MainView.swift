@@ -104,6 +104,7 @@ struct MainView: View {
     /// Route changes set it before loading sections.
     @State private var routeInitialScrollAnchor: GridScrollAnchor<PhotoUID>? = nil
     @State private var searchText = ""
+    @State private var peopleTokens: [PeopleSearchToken] = []
     @State private var committedSearchText = ""
     /// Debounced, epoch-guarded semantic query pipeline (shared Core). Created once Smart Search
     /// is configured; publishes ranked UIDs the timeline widens its lexical results with.
@@ -515,9 +516,11 @@ struct MainView: View {
                     routeScrollGeneration: mapClusterRouteGeneration,
                     routeInitialScrollAnchor: nil,
                     searchText: committedSearchText,
+                    searchTerms: committedPeopleFilter?.terms,
                     isSearchPending: isCommittedSemanticSearchPending,
                     semanticMatches: committedSemanticMatches,
-                    requiredUIDs: committedSuggestionMatches,
+                    requiredUIDs: committedPeopleFilter?.photos ?? committedSuggestionMatches,
+                    filtersPeople: committedPeopleFilter != nil,
                     selectionMode: selectionMode,
                     media: backend,
                     metadataProvider: backend,
@@ -550,7 +553,14 @@ struct MainView: View {
                     isDismissing: zoom?.interactive == true,
                     // A group of duplicates shows its photos in the filmstrip of the viewer.
                     itemFilmstripLabel: viewerGroup(of: viewerModel) == nil
-                        ? nil : L10n.string("duplicates.viewer_filmstrip_label")
+                        ? nil : L10n.string("duplicates.viewer_filmstrip_label"),
+                    extraInfo: { item in
+                        AnyView(
+                            PeoplePhotoSection(item: item, search: model.smartSearch, thumbnail: portrait) { id in
+                                closePhoto()
+                                selection = .person(id.rawValue)
+                            })
+                    }
                 )
                 // Keep the viewer beside the floating sidebar. The inset matches the zoom overlay's content rect.
                 .padding(.leading, leadingObstructionInset)
@@ -820,9 +830,11 @@ struct MainView: View {
                     routeScrollGeneration: routeScrollGeneration,
                     routeInitialScrollAnchor: routeInitialScrollAnchor,
                     searchText: committedSearchText,
+                    searchTerms: committedPeopleFilter?.terms,
                     isSearchPending: isCommittedSemanticSearchPending,
                     semanticMatches: committedSemanticMatches,
-                    requiredUIDs: committedSuggestionMatches,
+                    requiredUIDs: committedPeopleFilter?.photos ?? committedSuggestionMatches,
+                    filtersPeople: committedPeopleFilter != nil,
                     collection: shownSmartCollection,
                     onRetryCollection: {
                         guard let id = selection.smartCollection else { return }
@@ -884,7 +896,8 @@ struct MainView: View {
                 SmartSearchSuggestionItem(id: $0.id, title: $0.title, query: $0.query)
             },
             isUpdatingSuggestions: model.searchSuggestions.isRefreshing,
-            onClearRecentSearches: clearSearchHistory
+            onClearRecentSearches: clearSearchHistory,
+            peopleTokens: $peopleTokens, peopleSearch: model.smartSearch, peopleThumbnail: portrait
         )
         .onSubmit(of: .search) { recordSearchHistory(searchText) }
         .onChange(of: searchScope) { _, scope in
@@ -894,10 +907,12 @@ struct MainView: View {
         // Keep the native Liquid Glass toolbar. The real insets keep grid and viewer geometry aligned.
         .environment(\.gridLeadingEventInset, leadingObstructionInset)
         .environment(\.gridTopBarInset, topBarInset)
+        .onChange(of: searchPerson) { _, _ in scheduleSearchCommit(searchText) }
         .onChange(of: searchText) { _, value in
-            if searchDebounce.shouldCommitFieldEdit(
-                value, committedText: committedSearchText,
-                selectedSuggestionOwnsText: committedSuggestion?.owns(searchText: value) == true)
+            if searchPerson != nil
+                || searchDebounce.shouldCommitFieldEdit(
+                    value, committedText: committedSearchText,
+                    selectedSuggestionOwnsText: committedSuggestion?.owns(searchText: value) == true)
             {
                 scheduleSearchCommit(value)
             } else {
@@ -1529,7 +1544,7 @@ struct MainView: View {
     }
 
     private var gridFillOrder: GridFillOrder {
-        selection == .all && committedSearchText.isEmpty && !activeRefinement.isActive
+        selection == .all && committedSearchText.isEmpty && searchPerson == nil && !activeRefinement.isActive
             ? .newestBottomTrailing : .topLeading
     }
 
@@ -1612,6 +1627,7 @@ struct MainView: View {
     /// The grid shows the whole library without a search, a suggestion, or a filter.
     private var showsUnfilteredLibrary: Bool {
         selection == .all
+            && searchPerson == nil
             && committedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && committedSuggestionMatches == nil
             && !activeRefinement.isActive
@@ -1619,6 +1635,7 @@ struct MainView: View {
 
     private var showsTemporalBrowser: Bool {
         selection == .all
+            && searchPerson == nil
             && committedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !activeRefinement.isActive
             && temporalMode != .allPhotos
@@ -2180,6 +2197,10 @@ struct MainView: View {
             )
         }
         clearPendingSuggestionText()
+        if searchPerson != nil {
+            scheduleTextCommit(value)
+            return
+        }
         switch searchDiscovery.commitDecision(
             for: value, content: searchDiscoveryContent, snapshot: model.smartSearch?.snapshot, scope: searchScope)
         {
@@ -2285,8 +2306,8 @@ struct MainView: View {
 
     private func scheduleTextCommit(_ value: String) {
         searchDebounce.cancel()
-        semanticQuery?.update(query: value)
-        if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        semanticQuery?.update(query: value, person: searchPerson)
+        if searchPerson == nil && value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             committedSuggestion = nil
             committedSearchText = ""
             // Clearing the search returns the full timeline to its newest item.
@@ -2456,7 +2477,8 @@ struct MainView: View {
 
     /// The committed suggestion while the committed text still shows its title.
     private var activeCommittedSuggestion: TimelineSearchSuggestion? {
-        guard let committedSuggestion, committedSuggestion.owns(searchText: normalizedCommittedSearchText)
+        guard searchPerson == nil, let committedSuggestion,
+            committedSuggestion.owns(searchText: normalizedCommittedSearchText)
         else { return nil }
         return committedSuggestion
     }
@@ -2538,17 +2560,23 @@ struct MainView: View {
         searchHistory.clear()
     }
 
+    private var searchPerson: FacePersonID? { peopleTokens.first?.id }
+
+    private var committedPeopleFilter: MLPeopleQueryFilter? {
+        semanticQuery?.personFilter(forCommittedQuery: normalizedCommittedSearchText, person: searchPerson)
+    }
+
     private var normalizedCommittedSearchText: String {
         MLSmartSearchQueryCoordinator.normalized(committedSearchText)
     }
 
     private var isCommittedSemanticSearchPending: Bool {
         committedSuggestionMatches == nil
-            && semanticQuery?.isResolving(committedQuery: normalizedCommittedSearchText) == true
+            && semanticQuery?.isResolving(committedQuery: normalizedCommittedSearchText, person: searchPerson) == true
     }
 
     private var committedSemanticMatches: PhotoSearchMatches? {
-        semanticQuery?.matches(forCommittedQuery: normalizedCommittedSearchText)
+        semanticQuery?.matches(forCommittedQuery: normalizedCommittedSearchText, person: searchPerson)
     }
 
     private func trashSelected() {

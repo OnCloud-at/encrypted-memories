@@ -17,6 +17,7 @@ struct InfoPanelView: View {
     let isLoadingAlbumMemberships: Bool
     let albumMembershipsLoadFailed: Bool
     let onRetry: () -> Void
+    let extraInfo: AnyView
 
     private var metadata: PhotoMetadata? { metadataLoadState.metadata }
 
@@ -24,6 +25,7 @@ struct InfoPanelView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 captureSection
+                extraInfo
                 locationSection
                 fileSection
                 if canLoadAlbumMemberships {
