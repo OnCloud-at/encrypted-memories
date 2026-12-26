@@ -2051,9 +2051,11 @@ final class ExactDuplicatesModelTests: XCTestCase {
             [L10n.string("duplicates.member_label \(1) \(2)"), L10n.string("duplicates.member_label \(2) \(2)")])
     }
 
-    func testACopyWithOtherDetailsIsListedWithEveryCopyOfItsBytes() async {
+    func testACopyWithOtherDetailsIsListedWithEveryCopyOfItsBytes() async throws {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
         finder.fingerprints = [a1: described, a2: described, a3: other]
+        let rotation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
+        finder.storedDetails = [a1: [rotation], a2: [rotation], a3: []]
         let (model, _) = makeModel(finder)
         await model.load()
 
@@ -2061,6 +2063,25 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(
             model.differingGroups,
             [ExactDuplicateReviewGroup(id: "A", members: [a1, a2, a3], differences: differences)])
+
+        XCTAssertTrue(model.mergePlan(libraryRevision: 0, item: libraryItem()).isEmpty)
+        model.didTrashElsewhere([a3])
+        XCTAssertEqual(model.groups.first?.rotated, [])
+        XCTAssertTrue(model.canMerge(containing: a1))
+        XCTAssertFalse(model.mergePlan(libraryRevision: 1, item: libraryItem()).isEmpty)
+
+        let intact = FakeDuplicateFinder(scans: [.init(groups: [groupB], coverage: .complete)])
+        intact.facts = ["B": [b1: facts(), b2: facts()]]
+        intact.storedDetails = [b1: [rotation], b2: []]
+        let (pair, _) = makeModel(intact)
+        await pair.load()
+        let card = try XCTUnwrap(pair.cards(in: nil, libraryRevision: 0, item: libraryItem()).first)
+        XCTAssertTrue(card.needsReview)
+        XCTAssertTrue(pair.mergePlan(libraryRevision: 0, item: libraryItem()).isEmpty)
+        let suggestion = try XCTUnwrap(card.suggestion)
+        XCTAssertFalse(suggestion.givesUpDetails)
+        await pair.merge(confirming: suggestion)
+        XCTAssertEqual(intact.requests["B"]?.details, .equal)
     }
 
     func testOnlyTheEqualSubsetOfAGroupWithConflictsMerges() async {
@@ -2473,7 +2494,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let suggestions = model.keepSuggestions(in: .differing, item: libraryItem(live: [a2]))
         XCTAssertEqual(suggestions, [KeepSuggestion(groupID: "A", members: [a1, a2, a3], keep: a2)])
         XCTAssertEqual(
-            ExactDuplicatesModel.keepButtonAccessibilityLabel(for: suggestions[0]),
+            ExactDuplicatesModel.keepButtonAccessibilityLabel(for: suggestions[0], title: model.mergeTitle),
             L10n.string("duplicates.merge") + ", " + L10n.string("duplicates.member_label \(2) \(3)"),
             "the button names the copy of its group that stays")
 

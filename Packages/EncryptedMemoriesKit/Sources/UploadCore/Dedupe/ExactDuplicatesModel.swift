@@ -239,8 +239,7 @@ public final class ExactDuplicatesModel {
         public internal(set) var memberByteSizes: [PhotoUID: Int64] = [:]
         public internal(set) var rotated: Set<PhotoUID> = []
         var joinsMergeAll: Bool {
-            rotated.isEmpty && keptReason != .albumRefusesFile
-                && ExactDuplicatesModel.keepToConfirm(of: self) == nil
+            rotated.isEmpty && keptReason != .albumRefusesFile && (memberFacts[kept]?.givenUp.isEmpty ?? true)
         }
 
         /// The size of `member` in bytes: its own size, else the size of one copy. Nil while unknown.
@@ -268,7 +267,6 @@ public final class ExactDuplicatesModel {
         /// Drops the photos that a merge moved to Recently Deleted. False when fewer than two members remain.
         mutating func remove(_ trashed: [PhotoUID], keptReason reason: ExactDuplicateKeepReason?) -> Bool {
             let remaining = members.filter { !trashed.contains($0) }
-            rotated.subtract(trashed)
             guard remaining.count > 1 else { return false }
             members = remaining
             scanGroup = scanGroup.keeping(remaining)
@@ -1451,16 +1449,8 @@ public final class ExactDuplicatesModel {
 
     /// The spoken label of the button that keeps the suggested copy of `suggestion`: its action and the position
     /// of the suggested copy in its group, so each button of the list says which group it acts on.
-    public static func keepButtonAccessibilityLabel(for suggestion: KeepSuggestion) -> String {
-        spokenLabel([
-            keepButtonTitle(for: suggestion), positionLabel(of: suggestion.keep, in: suggestion.members),
-        ])
-    }
-
-    /// The title of the button that keeps the copy of `suggestion`.
-    public static func keepButtonTitle(for suggestion: KeepSuggestion) -> String {
-        suggestion.givesUpDetails
-            ? L10n.string("duplicates.review_details") : L10n.string("duplicates.merge")
+    public static func keepButtonAccessibilityLabel(for suggestion: KeepSuggestion, title: String) -> String {
+        spokenLabel([title, positionLabel(of: suggestion.keep, in: suggestion.members)])
     }
 
     /// The message of the confirmation of one group: the shown copy stays, and what moves.
@@ -2148,8 +2138,9 @@ public final class ExactDuplicatesModel {
             for member in shown where differingSizes[member] != scannedSizes[hash] {
                 differingSizes[member] = scannedSizes[hash]
             }
-            for member in scanned?.members ?? [] where !shown.contains(member) {
-                knownStoredDetails[member] = nil
+            // The reference copy can leave in the viewer. Keep the facts of a rotated group until it agrees.
+            if let scanned, current == nil, rotatedCopies(in: scanned.members).isEmpty {
+                for member in scanned.members { knownStoredDetails[member] = nil }
             }
         }
     }
@@ -2169,10 +2160,19 @@ public final class ExactDuplicatesModel {
         let hashes = Set(trashed.flatMap { scannedHashesByMember[$0] ?? [] })
         guard !hashes.isEmpty else { return }
         scanRevision &+= 1
+        var replacements: [GroupPosition: [Group]] = [:]
         for hash in hashes {
             guard let group = scannedByHash[hash] else { continue }
             let remaining = group.members.filter { !trashed.contains($0) }
             scannedByHash[hash] = group.keeping(remaining)
+            let rotated = rotatedCopies(in: remaining)
+            for slot in groupSlotsByHash[hash] ?? [] {
+                for (offset, part) in groupSlots[slot].enumerated() where part.rotated != rotated {
+                    var updated = part
+                    updated.rotated = rotated
+                    replacements[GroupPosition(slot: slot, offset: offset)] = [updated]
+                }
+            }
             freshlyRankedGroups[hash] = nil
             refusedKeepSuggestions[hash] = nil
         }
@@ -2186,6 +2186,7 @@ public final class ExactDuplicatesModel {
             reviewFacts[member] = nil
             checkedRawTagMembers.remove(member)
         }
+        publishGroupChanges(replacements)
         updateDifferingGroups(for: hashes)
     }
 
@@ -2279,8 +2280,12 @@ public final class ExactDuplicatesModel {
     /// Only the first ranked copy can give up details after confirmation.
     nonisolated public static func keepToConfirm(of group: Group) -> KeepSuggestion? {
         guard group.kept == group.members.first, let details = group.scanGroup.fingerprint,
-            let givenUp = group.memberFacts[group.kept]?.givenUp, !givenUp.isEmpty
+            let givenUp = group.memberFacts[group.kept]?.givenUp
         else { return nil }
+        if givenUp.isEmpty {
+            guard !group.rotated.isEmpty else { return nil }
+            return KeepSuggestion(groupID: group.id, members: group.members, keep: group.kept)
+        }
         return KeepSuggestion(
             groupID: group.id, members: group.members, keep: group.kept,
             shown: group.members.reduce(into: [:]) { $0[$1] = details },

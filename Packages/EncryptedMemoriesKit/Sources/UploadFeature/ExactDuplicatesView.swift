@@ -467,12 +467,13 @@ private struct DuplicateCard: View, Equatable {
             .accessibilityIdentifier("duplicates.merge.\(card.index)")
         }
         if let suggestion = card.suggestion {
+            let title = card.needsReview ? L10n.string("duplicates.review_details") : model.mergeTitle
             Button {
                 confirm(suggestion)
             } label: {
-                actionTitle(ExactDuplicatesModel.keepButtonTitle(for: suggestion))
+                actionTitle(title)
             }
-            .accessibilityLabel(ExactDuplicatesModel.keepButtonAccessibilityLabel(for: suggestion))
+            .accessibilityLabel(ExactDuplicatesModel.keepButtonAccessibilityLabel(for: suggestion, title: title))
             .disabled(!enabled)
             .accessibilityIdentifier("\(card.identifier).keepSuggested.\(card.index)")
         }
