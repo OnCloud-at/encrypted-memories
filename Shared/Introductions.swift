@@ -120,7 +120,12 @@ struct ReleaseIntroductionSheet: ViewModifier {
                 pictures = ReleaseIntroduction.pictures(search: smartSearch())
                 isPresented = true
             }
-            .onChange(of: IntroductionLaunch.admitted) { _, admitted in if !admitted { isPresented = false } }
+            .onChange(of: IntroductionLaunch.admitted) { _, admitted in
+                if !admitted {
+                    isPresented = false
+                    releaseClaim()
+                }
+            }
             .onDisappear { releaseClaim() }
     }
 

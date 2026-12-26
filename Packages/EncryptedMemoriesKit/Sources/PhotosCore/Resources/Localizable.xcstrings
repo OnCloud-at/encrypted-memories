@@ -8464,8 +8464,8 @@
     "intro.duplicates": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Easier to review." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Übersichtlicher." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Merge identical photos in one go and compare similar ones yourself." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Identische Fotos auf einmal zusammenführen, ähnliche selbst vergleichen." } }
       }
     },
     "smartcollections.documents_receipts": {
