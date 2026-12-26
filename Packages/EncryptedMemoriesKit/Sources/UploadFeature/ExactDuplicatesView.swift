@@ -111,16 +111,13 @@ public struct ExactDuplicatesView: View {
         case .loading:
             loadingContent(model.loadingLine)
         case .failed(let message):
-            if NetworkMonitor.shared.isOnline {
-                ContentUnavailableView {
-                    Label(message, systemImage: "exclamationmark.icloud")
-                } actions: {
-                    if model.canRetryRead { RetryButton(.prominent) { Task { await model.load() } } }
-                }
-                .frame(maxWidth: Self.readableWidth)
-            } else {
-                OfflineContentUnavailableView()
+            ContentUnavailableView {
+                Label(message, systemImage: "exclamationmark.icloud")
+            } actions: {
+                if model.canRetryRead { RetryButton(.prominent) { Task { await model.load() } } }
             }
+            .remoteFailure(.prominent, retryable: model.canRetryRead)
+            .frame(maxWidth: Self.readableWidth)
         case .noDuplicates:
             let copy = model.emptyStateCopy
             ContentUnavailableView {
@@ -306,14 +303,11 @@ private struct ExactDuplicatesMergeBar: View {
                     .accessibilityIdentifier("duplicates.result.message")
             }
             if model.canRetryFailedMerges(item: item) {
-                if NetworkMonitor.shared.isOnline {
-                    Button(L10n.string("duplicates.retry_merge")) { Task { await model.retryFailedMerges(item: item) } }
-                        .buttonStyle(.bordered)
-                        .padding(.top, 4)
-                        .accessibilityIdentifier("duplicates.retryMerge")
-                } else {
-                    Text(L10n.string("offline.content_title")).foregroundStyle(.secondary)
-                }
+                Button(L10n.string("duplicates.retry_merge")) { Task { await model.retryFailedMerges(item: item) } }
+                    .buttonStyle(.bordered)
+                    .padding(.top, 4)
+                    .accessibilityIdentifier("duplicates.retryMerge")
+                    .remoteFailure(.compact)
             }
         }
         .controlSize(.regular)
@@ -639,14 +633,13 @@ private struct DuplicateReadFailure: View {
     let model: ExactDuplicatesModel
     var body: some View {
         if let note = model.checkFailedNote {
-            if NetworkMonitor.shared.isOnline {
+            Group {
                 Label(note, systemImage: "exclamationmark.icloud")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 if model.canRetryRead { RetryButton(.compact) { Task { await model.load() } } }
-            } else {
-                Text(L10n.string("offline.content_title")).foregroundStyle(.secondary)
             }
+            .remoteFailure(.compact, retryable: model.canRetryRead)
         }
     }
 }
