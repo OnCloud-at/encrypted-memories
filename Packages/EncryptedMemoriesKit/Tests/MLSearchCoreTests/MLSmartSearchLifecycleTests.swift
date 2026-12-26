@@ -740,11 +740,18 @@ import Testing
     private actor FailingOnceCatalogProvider: MLModelCatalogProvider {
         private let value: MLModelCatalog
         private var failed = false
+        let gate: OneShotEmbeddingBarrier?
+        let fails: Bool
 
-        init(_ value: MLModelCatalog) { self.value = value }
+        init(_ value: MLModelCatalog, gate: OneShotEmbeddingBarrier? = nil, fails: Bool = true) {
+            self.value = value
+            self.gate = gate
+            self.fails = fails
+        }
 
         func catalog() async throws -> MLModelCatalog {
-            guard failed else {
+            await gate?.waitIfArmed()
+            guard failed || !fails else {
                 failed = true
                 throw FailingCatalogProvider.Failure()
             }
@@ -1344,6 +1351,7 @@ import Testing
         nativeSearch: RecordingNativeSearch? = nil,
         nativeSearchFactoryOverride: (@Sendable () async -> (any MLNativeSearchServing)?)? = nil,
         advertisedNativeSearchBackends: Set<MLSearchBackend> = [],
+        runtime: LibraryRuntimeState = LibraryRuntimeState(),
         resourceCoordinator: LibraryResourceCoordinator? = nil,
         featureAvailability: AppFeatureAvailability = .available,
         indexingCapacityProfile: MLIndexingCapacityProfile = .constrained,
@@ -1366,7 +1374,7 @@ import Testing
         let governor = ToggleGovernor()
         let resourceCoordinator =
             resourceCoordinator
-            ?? LibraryResourceCoordinator(runtimeState: LibraryRuntimeState())
+            ?? LibraryResourceCoordinator(runtimeState: runtime)
         let stateStore = stateStoreOverride ?? FileMLSmartSearchStateStore(layout: layout)
         let nativeSearchFactory: (@Sendable () async -> (any MLNativeSearchServing)?)?
         if let nativeSearchFactoryOverride {
@@ -1402,6 +1410,7 @@ import Testing
                 nativeSearchFactory: nativeSearchFactory,
                 advertisedNativeSearchBackends: advertisedNativeSearchBackends,
                 governor: governor,
+                runtime: runtime,
                 resourceCoordinator: resourceCoordinator,
                 allowsDeveloperModels: allowsDeveloperModels,
                 featureAvailability: featureAvailability,
@@ -2559,6 +2568,10 @@ import Testing
         await harness.lifecycle.select(entryB.id)
         #expect(try flaky.load()?.pendingOperation == .switchModel(from: entryA.id, to: entryB.id))
 
+        let blocked = await harness.lifecycle.currentSnapshot()
+        #expect(!MLSmartSearchPresentation(snapshot: blocked).presentsAsReady)
+        #expect(MLSmartSearchPresentation(snapshot: blocked).canRetry)
+        #expect(!blocked.allowsModelChoice)
         await harness.lifecycle.select(entryC.id)
 
         let stored = try #require(try flaky.load())
@@ -2633,8 +2646,12 @@ import Testing
         #expect(await waitUntil { await harness.lifecycle.currentSnapshot().isSearchAvailable })
         #expect(try await harness.lifecycle.searchUIDs("receipt", scope: .text, limit: 5) == [nativeOnly])
 
+        let blocked = await harness.lifecycle.currentSnapshot()
+        #expect(!MLSmartSearchPresentation(snapshot: blocked).canRetry)
+        #expect(!MLSmartSearchModelPresentation(snapshot: blocked).canRetry)
         freeSpace.value = required
-        await harness.lifecycle.retry()
+        await harness.lifecycle.noteSettingsVisible()
+        try #require(try harness.stateStore.load()?.activatedRevision != nil)
         #expect(await waitForCompleteIndex(harness, total: 1))
     }
 
@@ -3140,6 +3157,40 @@ import Testing
         await harness.lifecycle.retry()
         #expect(await waitForCompleteIndex(harness, total: assets.count))
         #expect(harness.transport.downloadCount == 2)
+
+        let (replacement, urlB) = downloadableEntry(id: "replacement", payload: payload)
+        let catalog = MLModelCatalog(entries: [entryA, replacement])
+        let runtime = LibraryRuntimeState()
+        let next = try makeHarness(
+            catalog: catalog, payloads: [urlA: payload, urlB: payload], assets: assets, failFirst: [urlB: 1],
+            runtime: runtime)
+        defer { try? FileManager.default.removeItem(at: next.layout.rootDirectory) }
+        await next.lifecycle.start()
+        await next.lifecycle.enable(with: entryA.id)
+        await next.lifecycle.select(replacement.id)
+        #expect(try next.stateStore.load()?.selectedModelID == entryA.id)
+        #expect(await next.lifecycle.currentSnapshot().selectedModelID == entryA.id)
+        await next.lifecycle.setIndexingExecutionAllowed(false)
+        await next.lifecycle.noteSettingsVisible()
+        #expect(next.transport.downloadCount == 2)
+        runtime.update { $0.isLowPowerMode = true }
+        await next.lifecycle.setIndexingExecutionAllowed(true)
+        await next.lifecycle.noteSettingsVisible()
+        #expect(next.transport.downloadCount == 2)
+        runtime.update {
+            $0.isLowPowerMode = false
+            $0.network = .init(isReachable: false)
+        }
+        await next.lifecycle.noteSettingsVisible()
+        let offline = MLSmartSearchPresentation(snapshot: await next.lifecycle.currentSnapshot())
+        #expect(!offline.canRetry && offline.statusText == L10n.string("library.title_offline"))
+        runtime.update { $0.network = .init(isExpensive: true) }
+        await next.lifecycle.noteConditionsChanged()
+        #expect(next.transport.downloadCount == 2)
+        runtime.update { $0.network = .init() }
+        await next.lifecycle.noteConditionsChanged()
+        #expect(try next.stateStore.load()?.activatedDescriptor == replacement.descriptor)
+        await next.lifecycle.shutdown()
     }
 
     @Test func checksumMismatchFailsVerificationAndNeverActivates() async throws {
@@ -4186,7 +4237,9 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: root.path))
     }
 
-    @Test func crashBetweenInstallAndActivationRecoversWithoutRedownload() async throws {
+    @Test(arguments: [true, false]) func crashBetweenInstallAndActivationRecoversWithoutRedownload(
+        interrupted: Bool
+    ) async throws {
         let payload = Data("model-a-bytes".utf8)
         let (entryA, urlA) = downloadableEntry(
             id: "model-a",
@@ -4214,15 +4267,21 @@ import Testing
             )
         )
 
-        // Relaunch: activation resumes from the verified install with zero downloads.
+        // An interrupted session load leaves a verified installation and a fresh catalog.
         let harness = try makeHarness(
             catalog: MLModelCatalog(entries: [entryA]), payloads: [urlA: payload], assets: assets, root: root)
+        if interrupted { harness.provider.failNext() }
         await harness.lifecycle.start()
+        if interrupted {
+            #expect(try harness.stateStore.load()?.activatedRevision == nil)
+            await harness.lifecycle.noteSettingsVisible()
+        }
+        try #require(try harness.stateStore.load()?.activatedRevision != nil)
         #expect(await waitForCompleteIndex(harness, total: assets.count))
         #expect(harness.transport.downloadCount == 0)
     }
 
-    @Test func crashMidSwitchRetiresOldEpochOnNextStart() async throws {
+    @Test(arguments: [false, true]) func crashMidSwitchRetiresOldEpochOnNextStart(offline: Bool) async throws {
         let payloadA = Data("model-a-bytes".utf8)
         let payloadB = Data("model-b-bytes".utf8)
         let (entryA, urlA) = downloadableEntry(id: "model-a", payload: payloadA)
@@ -4253,7 +4312,8 @@ import Testing
             catalog: MLModelCatalog(entries: [driftedEntryA, entryB]),
             payloads: [urlA: payloadA, urlB: payloadB],
             assets: assets,
-            root: root
+            root: root,
+            catalogProvider: offline ? FailingOnceCatalogProvider(.init(entries: [driftedEntryA, entryB])) : nil
         )
         // Seed old-epoch rows that the recovery must remove.
         harness.storeProvider.store.upsert([
@@ -4261,6 +4321,10 @@ import Testing
         ])
 
         await harness.lifecycle.start()
+        if offline {
+            await harness.lifecycle.noteConditionsChanged()
+            try #require(try harness.stateStore.load()?.pendingOperation == nil)
+        }
         #expect(await waitForCompleteIndex(harness, total: assets.count))
         #expect(harness.storeProvider.store.count(for: entryA.descriptor) == 0)
         #expect(harness.storeProvider.store.count(for: entryB.descriptor) == assets.count)
@@ -4344,7 +4408,18 @@ import Testing
         #expect(harness.transport.downloadCount == 0)
         #expect(try flaky.load() == nil)
 
-        // Retry stores the intent and the chosen model again, then downloads and indexes.
+        for error in [CocoaError(.fileWriteOutOfSpace), CocoaError(.fileWriteNoPermission)] {
+            flaky.setFailing(true, error: error)
+            await harness.lifecycle.noteSettingsVisible()
+            let status = MLSmartSearchPresentation(snapshot: await harness.lifecycle.currentSnapshot())
+            #expect(!status.canRetry)
+            if error.code == .fileWriteOutOfSpace {
+                #expect(status.statusText == L10n.string("mlsearch.status_failed_space"))
+            }
+        }
+        flaky.setFailing(true)
+        await harness.lifecycle.noteSettingsVisible()
+        #expect(await waitForStorageFailure(harness))
         flaky.setFailing(false)
         await harness.lifecycle.retry()
         #expect(await waitForCompleteIndex(harness, total: assets.count))
@@ -4535,24 +4610,46 @@ import Testing
         flaky.setFailing(false)
         await harness.lifecycle.retry()
         #expect(await waitForCompleteIndex(harness, total: assets.count))
-        #expect(await harness.lifecycle.currentSnapshot().selectedModelID == entryA.id)
+        #expect(await harness.lifecycle.currentSnapshot().selectedModelID == entryB.id)
+        #expect(try flaky.load()?.activatedDescriptor == entryB.descriptor)
     }
 
-    @Test func failedPurgeJournalDeletesNothingAndRetryCompletesThePurge() async throws {
+    @Test(arguments: [true, false]) func failedPurgeJournalDeletesNothingAndRetryCompletesThePurge(
+        catalogFails: Bool
+    ) async throws {
         let payload = Data("model-a-bytes".utf8)
         let (entryA, urlA) = downloadableEntry(id: "model-a", payload: payload)
         let assets = (0..<3).map { uid("asset-\($0)") }
-        let (harness, flaky) = try makeFlakyHarness(
+        let (initial, flaky) = try makeFlakyHarness(
             catalog: MLModelCatalog(entries: [entryA]),
             payloads: [urlA: payload],
             assets: assets
         )
-        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        defer { try? FileManager.default.removeItem(at: initial.layout.rootDirectory) }
 
-        await harness.lifecycle.start()
-        await harness.lifecycle.enable(with: entryA.id)
-        #expect(await waitForCompleteIndex(harness, total: assets.count))
+        await initial.lifecycle.start()
+        await initial.lifecycle.enable(with: entryA.id)
+        #expect(await waitForCompleteIndex(initial, total: assets.count))
 
+        await initial.lifecycle.shutdown()
+        let gate = OneShotEmbeddingBarrier()
+        await gate.arm()
+        let catalog = MLModelCatalog(entries: [entryA])
+        let next = try makeHarness(
+            catalog: catalog, payloads: [urlA: payload], assets: assets, root: initial.layout.rootDirectory,
+            stateStoreOverride: flaky,
+            catalogProvider: FailingOnceCatalogProvider(catalog, gate: gate, fails: catalogFails))
+        let startup = Task { await next.lifecycle.start() }
+        await gate.waitUntilBlocked()
+        flaky.setFailing(true, error: CocoaError(.fileWriteOutOfSpace))
+        await next.lifecycle.disableAndPurge()
+        let before = await next.lifecycle.currentSnapshot()
+        await gate.release()
+        await startup.value
+        #expect(await next.lifecycle.currentSnapshot() == before)
+        await next.lifecycle.retry()
+        #expect(await next.lifecycle.currentSnapshot() == before)
+        let harness = next
         for error in [
             CocoaError(.fileWriteOutOfSpace), CocoaError(.fileWriteNoPermission), CocoaError(.fileWriteUnknown),
         ] {

@@ -32,7 +32,7 @@ public struct MLSmartSearchPresentation: Sendable, Equatable {
         var unavailable: String?
 
         let aggregateStatus: String?
-        if snapshot.isEnabled {
+        if snapshot.isEnabled, snapshot.failure == nil {
             switch snapshot.indexingState {
             case .idle:
                 aggregateStatus = nil
@@ -56,7 +56,6 @@ public struct MLSmartSearchPresentation: Sendable, Equatable {
                 unavailable = Self.unavailableNote(count: progress.permanentlyUnavailableAssets)
             case .failed(let failure):
                 aggregateStatus = Self.failureStatus(failure)
-                retry = failure.isRetryable
             }
         } else {
             aggregateStatus = nil
@@ -128,10 +127,9 @@ public struct MLSmartSearchPresentation: Sendable, Equatable {
             case .deleting:
                 status = L10n.string("mlsearch.status_deleting")
             case .failed(let failure):
-                status =
-                    snapshot.removal != .none ? L10n.string("mlsearch.purge_incomplete") : Self.failureStatus(failure)
+                status = Self.operationStatus(snapshot, failure)
                 detail = Self.failureDetail(failure)
-                retry = failure.isRetryable
+                retry = snapshot.canRetry
             }
         }
 
@@ -191,7 +189,14 @@ public struct MLSmartSearchPresentation: Sendable, Equatable {
         return L10n.string("mlsearch.unavailable_note \(count)")
     }
 
-    fileprivate static func failureStatus(_ failure: MLSmartSearchFailure) -> String {
+    fileprivate static func operationStatus(
+        _ snapshot: MLSmartSearchSnapshot, _ failure: MLSmartSearchFailure
+    ) -> String {
+        if snapshot.removal != .none { return L10n.string("mlsearch.purge_incomplete") }
+        return snapshot.offline ? L10n.string("library.title_offline") : failureStatus(failure)
+    }
+
+    private static func failureStatus(_ failure: MLSmartSearchFailure) -> String {
         switch failure.kind {
         case .catalog: L10n.string("mlsearch.status_failed_catalog")
         case .download: L10n.string("mlsearch.status_failed_download")
@@ -250,9 +255,9 @@ public struct MLSmartSearchModelPresentation: Sendable, Equatable {
         case .switchingModel:
             status = L10n.string("mlsearch.status_switching")
         case .failed(let failure) where failure.kind != .storage:
-            status = MLSmartSearchPresentation.failureStatus(failure)
+            status = MLSmartSearchPresentation.operationStatus(snapshot, failure)
             detail = MLSmartSearchPresentation.failureDetail(failure)
-            canRetry = failure.isRetryable
+            canRetry = snapshot.canRetry
         case .disabled, .selectingModel, .indexing, .waiting, .ready, .deleting, .failed:
             break
         }

@@ -104,8 +104,7 @@ public final class AppleSmartSearchWorkGate: @unchecked Sendable {
     }
 
     func permitsAutomaticDownload() -> Bool {
-        let path = runtimeState.snapshot().network
-        return path.isDetermined && path.isReachable && !path.isConstrained && !path.isExpensive
+        runtimeState.snapshot().network.permitsAutomaticModelTransfer
     }
 
     public func permitsIndexing() -> Bool {
@@ -126,7 +125,8 @@ public final class AppleSmartSearchWorkGate: @unchecked Sendable {
             hasVisibleMediaDemand: inputs.hasVisibleMediaDemand || inputs.isPlayingVideo || inputs.isSearching,
             hasActiveUserInitiatedTransfer: inputs.hasUserTransfer
         )
-        return !governor.budget(for: .backgroundSemanticIndexing, signals: signals).shouldYield
+        return inputs.admitsPreparation
+            && !governor.budget(for: .backgroundSemanticIndexing, signals: signals).shouldYield
     }
 
     private func publishCurrentVisibleDemand() -> Bool {
@@ -154,6 +154,7 @@ public final class AppleSmartSearchWorkGate: @unchecked Sendable {
     /// indexing loop.
     private struct GateInputs {
         let thermalLevel: LibraryThermalLevel
+        let admitsPreparation: Bool
         let isLowPowerMode: Bool
         let hasVisibleMediaDemand: Bool
         let isPlayingVideo: Bool
@@ -161,6 +162,7 @@ public final class AppleSmartSearchWorkGate: @unchecked Sendable {
         let hasUserTransfer: Bool
 
         init(_ snapshot: LibraryRuntimeSnapshot, visibleDemand: Bool? = nil) {
+            admitsPreparation = snapshot.permitsAutomaticModelPreparation
             thermalLevel = snapshot.thermalLevel
             isLowPowerMode = snapshot.isLowPowerMode
             hasVisibleMediaDemand = visibleDemand ?? snapshot.hasVisibleMediaDemand

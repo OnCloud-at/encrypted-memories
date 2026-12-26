@@ -13,11 +13,13 @@ import Testing
 /// Adapter tests that do not require a model artifact. A local opt-in smoke covers the real model.
 @Suite struct MLSearchAppleAdapterTests {
     private enum GateSignal: CaseIterable, Sendable {
-        case thermal, lowPower, playback, search, userTransfer
+        case thermal, serious, memory, lowPower, playback, search, userTransfer
 
         func setActive(_ active: Bool, in snapshot: inout LibraryRuntimeSnapshot) {
             switch self {
             case .thermal: snapshot.thermalLevel = active ? .critical : .nominal
+            case .serious: snapshot.thermalLevel = active ? .serious : .nominal
+            case .memory: snapshot.memoryPressure = active ? .critical : .normal
             case .lowPower: snapshot.isLowPowerMode = active
             case .playback: snapshot.activeVideoPlaybackCount = active ? 1 : 0
             case .search: snapshot.activeSearchCount = active ? 1 : 0
