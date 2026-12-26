@@ -98,10 +98,15 @@ public final class TimelineViewModel {
     /// that listing completes. It turns on `launchRefreshActivityDelay` after that state began, so a quick check never
     /// shows the pill. It ends only after the last caller that waits for the first load continued: that caller hands
     /// the new photos to the thumbnail work without a gap.
-    public private(set) var isRefreshingAtLaunch = false
+    private var isRefreshingAtLaunch = false
+    public var showsRefreshActivity: Bool { isRefreshingAtLaunch || isCatchingUp }
+    private var isCatchingUp = false
+    private static let minimumCatchUpActivity: Duration = .seconds(1)
+    @ObservationIgnored private var hideCatchUpActivity: Task<Void, Never>?
+
     /// How long the library stays unconfirmed before the hosts show the pill.
     public static let launchRefreshActivityDelay: Duration = .milliseconds(800)
-    @ObservationIgnored var launchRefreshActivityClock = TimelineRefreshClock.continuous
+    @ObservationIgnored var refreshActivityClock = TimelineRefreshClock.continuous
     @ObservationIgnored private(set) var launchLoadWaiters = 0
     @ObservationIgnored private(set) var launchRefreshRetired = false
     @ObservationIgnored private var launchRefreshActivityTask: Task<Void, Never>?
@@ -636,7 +641,7 @@ public final class TimelineViewModel {
             return
         }
         guard !isRefreshingAtLaunch, launchRefreshActivityTask == nil else { return }
-        let clock = launchRefreshActivityClock
+        let clock = refreshActivityClock
         launchRefreshActivityTask = Task { @MainActor [weak self] in
             do { try await clock.sleep(Self.launchRefreshActivityDelay) } catch { return }
             // The sleep can end just before a cancellation that a newer task follows; this task must not clear the
@@ -847,8 +852,30 @@ public final class TimelineViewModel {
 
     /// Reload for a remote library change or a backup upload. No person waits for it, so a failure stays silent.
     @discardableResult
-    public func refreshLibraryInBackground() async -> TimelineRefreshResult {
-        await refreshCurrent(uploadedUID: nil, situation: .background)
+    public func refreshLibraryInBackground(
+        afterChangeFrom monitor: LibraryChangeMonitor? = nil,
+        reconcileThumbnails: @MainActor ([PhotoUID]) -> Void = { _ in }
+    ) async -> TimelineRefreshResult {
+        let catchingUp = await monitor?.takeForegroundReturn() == true
+        let clock = refreshActivityClock
+        let minimumEnd = clock.now() + Self.minimumCatchUpActivity
+        if catchingUp {
+            hideCatchUpActivity?.cancel()
+            isCatchingUp = true
+        }
+        let result = await refreshCurrent(uploadedUID: nil, situation: .background)
+        if result.failureReason != .scopeAccessLost { reconcileThumbnails(result.addedUIDs) }
+        if catchingUp {
+            if clock.now() >= minimumEnd {
+                isCatchingUp = false
+            } else {
+                hideCatchUpActivity = Task { @MainActor [weak self] in
+                    try? await clock.sleepUntil(minimumEnd)
+                    if !Task.isCancelled { self?.isCatchingUp = false }
+                }
+            }
+        }
+        return result
     }
 
     /// Reloads the current timeline after a manual upload and warms the new UID's thumbnail cache if known.

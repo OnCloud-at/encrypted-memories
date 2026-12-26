@@ -4,15 +4,40 @@ import Testing
 
 @testable import TimelineCore
 
-/// The event probe of an idle library, counted over one virtual hour (#1099). The foreground policy probes every five
-/// seconds; each probe is one request, so the rate is the request rate of an idle library. A slower interval would
-/// lower these counts; whether to slow it down is the owner's choice and these tests do not decide it.
+/// Each event probe costs one request, even when the library is idle.
 @Suite struct LibraryChangeMonitorProbeRateTests {
-    @Test func theForegroundPolicyProbesEveryFiveSeconds() {
-        #expect(LibraryChangePollingPolicy.foreground.interval == .seconds(5))
-    }
-
     #if DEBUG
+        @Test(.timeLimit(.minutes(1)))
+        func theWindowChangesTheIntervalSinceTheLastProbe() async throws {
+            let clock = TimelineRefreshTestClock()
+            let provider = IdleProbeCounter()
+            let monitor = LibraryChangeMonitor(clock: clock.dependency)
+            await monitor.setWindowInFront(true)
+            await monitor.start(provider: provider, initialToken: "idle") {
+                Issue.record("An unchanged token must not start a refresh")
+                return .retry
+            }
+            try #require(await clock.waitForSleepCount(1))
+            #expect(clock.requestedSleeps.last == .seconds(5))
+            clock.advance(by: .seconds(2))
+            await monitor.setWindowInFront(false)
+            try #require(await clock.waitForSleepCount(2))
+            #expect(clock.requestedSleeps.last == .seconds(58))
+            clock.advance(by: .seconds(58))
+            try #require(await clock.waitForSleepCount(3))
+            #expect(await provider.count == 1)
+            #expect(clock.requestedSleeps.last == .seconds(60))
+            clock.advance(by: .seconds(2))
+            await monitor.setWindowInFront(true)
+            try #require(await clock.waitForSleepCount(4))
+            #expect(clock.requestedSleeps.last == .seconds(3))
+            clock.advance(by: .seconds(3))
+            try #require(await clock.waitForSleepCount(5))
+            #expect(await provider.count == 2)
+            #expect(await !monitor.takeForegroundReturn(), "An unchanged check ends the return")
+            await monitor.stop()
+        }
+
         @Test(.timeLimit(.minutes(1)), arguments: [(5, 720), (15, 240), (30, 120)])
         func anIdleLibraryIsProbedOncePerIntervalAndNeverRefreshed(seconds: Int, probesPerHour: Int) async {
             let clock = TimelineRefreshTestClock()

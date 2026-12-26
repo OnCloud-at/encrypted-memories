@@ -288,8 +288,8 @@ struct RecentlyDeletedIdentities: Sendable, Equatable {
     private var trashedAwaitingLibrary: [PhotoUID: Date] = [:]
     /// Files that volume events showed as removed, with the moment a refresh first read that event. A refresh that
     /// commits moves the event cursor past the event, so a later refresh, also after a relaunch, no longer sees it
-    /// while the listing can still return the file. They end like a trash here; `libraryLagLimit` bounds the age, and
-    /// every accepted listing prunes them, so only the removals of the last `libraryLagLimit` stay.
+    /// while the listing can still return the file. They end like a trash here: a listing leaves them out for at most
+    /// `libraryLagLimit`, and every accepted listing prunes them. An update without a listing does not prune them.
     private var removedElsewhereAwaitingLibrary: [PhotoUID: Date] = [:]
     /// A photo that a library listing still returns this long after the trash was restored elsewhere.
     static let libraryLagLimit: TimeInterval = 600
@@ -475,6 +475,10 @@ struct RecentlyDeletedIdentities: Sendable, Equatable {
     }
 
     var hasPhotosAwaitingLibrary: Bool { !trashedAwaitingLibrary.isEmpty || !removedElsewhereAwaitingLibrary.isEmpty }
+
+    var photosAwaitingLibrary: Set<PhotoUID> {
+        photosTrashedHereAwaitingLibrary.union(removedElsewhereAwaitingLibrary.keys)
+    }
 
     /// The photos trashed here or removed by an event that a listing still returns; the caller leaves them out.
     func lagging(in read: LibraryListingRead, now: Date) -> Set<PhotoUID> {

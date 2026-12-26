@@ -190,7 +190,7 @@ extension TimelineEventDeltaCheckInput {
         storedValidationToken: () -> String?, motionRuleIsCurrent: () -> Bool, savedItems: () -> [PhotoItem]?
     ) -> Self? {
         guard let qualification, qualification.mayCheck, endEventToken == startEventToken,
-            conditions == TimelineEventDelta.Conditions(), !pages.isEmpty,
+            conditions.fallback == nil, !pages.isEmpty,
             TimelineLocalRebuild.storedInventoryIsOf(
                 eventToken: cachedEventToken, storedValidationToken: storedValidationToken()),
             motionRuleIsCurrent(),

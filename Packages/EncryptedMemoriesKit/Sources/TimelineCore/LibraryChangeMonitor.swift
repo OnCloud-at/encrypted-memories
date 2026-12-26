@@ -14,7 +14,7 @@ struct TimelineRefreshClock: Sendable {
     )
 }
 
-/// Shared foreground polling policy for remote library mutations. The probe is deliberately cheap
+/// Shared polling policy for remote library mutations. The probe is deliberately cheap
 /// (an opaque server event token); a full timeline refresh runs only after that token changes.
 public struct LibraryChangePollingPolicy: Sendable, Equatable {
     public let interval: Duration
@@ -45,6 +45,8 @@ public struct LibraryChangePollingPolicy: Sendable, Equatable {
         self.maxTrailingInterval = maxTrailingInterval
         self.maxHoldInterval = maxHoldInterval
     }
+
+    static let backgroundInterval: Duration = .seconds(60)
 
     /// Probes every five seconds and refreshes the first isolated change immediately after detection.
     /// Trailing changes wait for twenty-five seconds of quiet or sixty seconds from the first deferred change.
@@ -103,7 +105,7 @@ public enum LibraryChangeRefreshOutcome: Sendable, Equatable {
 }
 
 /// One platform-neutral monitor shared by macOS, iOS and iPadOS. Hosts only express lifecycle by
-/// starting/stopping it; token comparison, cadence, failure backoff and refresh coalescing live here.
+/// starting, stopping and reporting window focus. Token comparison, cadence and refresh coalescing live here.
 public actor LibraryChangeMonitor {
     private struct StartRequest: Sendable {
         let provider: any LibraryChangeTokenProvider
@@ -129,6 +131,16 @@ public actor LibraryChangeMonitor {
     private var nextTaskID: UInt64 = 0
     private var desiredLifecycle: DesiredLifecycle = .stopped(resetBaseline: false)
     private var lastToken: String?
+    /// When the last probe started, or when the load that seeded the baseline was handed over.
+    private var lastProbeAt: ContinuousClock.Instant?
+    /// A return belongs to the first admitted change. An older probe finding nothing cannot consume it.
+    private enum Presence: Equatable {
+        case mobile(returned: Bool)
+        case background
+        case front(UUID?)
+    }
+    private var presence = Presence.mobile(returned: false)
+    private var probeWait: Task<Void, Error>?
     /// The token whose refresh succeeded on a route that could not confirm it. It is not refreshed again.
     private var deferredToken: String?
     /// Counts host resumes, so a resume during a refresh keeps that refresh's token pending.
@@ -145,6 +157,45 @@ public actor LibraryChangeMonitor {
     #if DEBUG
         func testingBaseline() -> String? { lastToken }
     #endif
+
+    /// Only the ordinary wait follows window focus. Holds, bursts, retries and loads keep their deadlines.
+    public func setWindowInFront(_ inFront: Bool) {
+        switch (presence, inFront) {
+        case (.front, true), (.background, false): return
+        case (.background, true): presence = .front(UUID())
+        default: presence = inFront ? .front(nil) : .background
+        }
+        probeWait?.cancel()
+    }
+
+    @discardableResult
+    func takeForegroundReturn() -> Bool {
+        switch presence {
+        case .front(.some): presence = .front(nil)
+        case .mobile(true): presence = .mobile(returned: false)
+        default: return false
+        }
+        return true
+    }
+
+    private func waitForProbe(_ policy: LibraryChangePollingPolicy, resuming: Bool = false) async throws {
+        guard let lastProbeAt else { return }
+        if case .mobile = presence {
+            try await clock.sleep(resuming ? max(.zero, lastProbeAt + policy.interval - clock.now()) : policy.interval)
+            return
+        }
+        while !Task.isCancelled {
+            let interval = presence == .background ? LibraryChangePollingPolicy.backgroundInterval : policy.interval
+            let deadline = lastProbeAt + interval
+            guard deadline > clock.now() else { return }
+            let wait = Task { try await clock.sleepUntil(deadline) }
+            probeWait = wait
+            defer { probeWait = nil }
+            let result = await wait.result
+            if !wait.isCancelled { return try result.get() }
+        }
+        throw CancellationError()
+    }
 
     public func start(
         provider: any LibraryChangeTokenProvider,
@@ -172,31 +223,36 @@ public actor LibraryChangeMonitor {
         applyDesiredLifecycleIfPossible()
     }
 
+    private func clearBaseline() {
+        takeForegroundReturn()
+        lastToken = nil
+        deferredToken = nil
+    }
+
     private func launch(_ request: StartRequest) {
-        if request.resetBaseline {
-            lastToken = nil
-            deferredToken = nil
-        }
+        if request.resetBaseline { clearBaseline() }
         // A startup seed fills only an unknown baseline. Reappearing views must not overwrite a newer token the
         // same monitor already observed while the app was running.
-        if lastToken == nil, let initialToken = request.initialToken { lastToken = initialToken }
+        if lastToken == nil, let initialToken = request.initialToken {
+            lastToken = initialToken
+            lastProbeAt = clock.now()
+        }
         // Inactive startup still installs the published snapshot's seed. Foreground reuses it.
         guard request.isActive else {
             desiredLifecycle = .stopped(resetBaseline: false)
             return
         }
-        let delayFirstProbe = lastToken != nil
+        // A validated/full load just observed a seeded revision. Polling it again immediately adds an API call to the
+        // launch critical path without increasing correctness. A monitor that starts again later, for example when the
+        // app returns to the foreground, probes at once when the interval has passed since its last probe.
         nextTaskID &+= 1
         let taskID = nextTaskID
         activeTaskID = taskID
         desiredLifecycle = .active
         task = Task {
-            // A validated/full load just observed this revision. Polling it again immediately adds an API call
-            // to the launch critical path without increasing correctness; the seeded baseline still detects
-            // every later mutation on the normal foreground cadence.
-            if delayFirstProbe {
+            if lastToken != nil {
                 do {
-                    try await clock.sleep(request.policy.interval)
+                    try await waitForProbe(request.policy, resuming: true)
                 } catch {
                     return
                 }
@@ -214,12 +270,15 @@ public actor LibraryChangeMonitor {
             }
             while !Task.isCancelled {
                 do {
+                    let atProbe = presence
+                    lastProbeAt = clock.now()
                     let token = try await request.provider.libraryChangeToken()
                     try Task.checkCancellation()
                     if let lastToken, token != lastToken {
                         // A filtered route already refreshed for this token. Wait for a newer token or a resume.
                         if token == deferredToken {
-                            try await clock.sleep(request.policy.interval)
+                            if atProbe == presence { takeForegroundReturn() }
+                            try await waitForProbe(request.policy)
                             continue
                         }
                         // The host holds refreshes while its own bulk write runs. The change stays pending and the baseline
@@ -263,7 +322,7 @@ public actor LibraryChangeMonitor {
                             try Task.checkCancellation()
                             firstDeferredAt = nil
                             if generation == resumeGeneration { deferredToken = token }
-                            try await clock.sleep(request.policy.interval)
+                            try await waitForProbe(request.policy)
                             continue
                         case .refreshed(let publishedToken):
                             try Task.checkCancellation()
@@ -275,7 +334,7 @@ public actor LibraryChangeMonitor {
                             }
                             retryCount.reset()
                             firstDeferredAt = nil
-                            try await clock.sleep(request.policy.interval)
+                            try await waitForProbe(request.policy)
                             continue
                         case .retry:
                             // A successful token probe with an inventory that has not converged is not a
@@ -297,7 +356,8 @@ public actor LibraryChangeMonitor {
                     heldSince = nil
                     observedToken = token
                     lastToken = token
-                    try await clock.sleep(request.policy.interval)
+                    if atProbe == presence { takeForegroundReturn() }
+                    try await waitForProbe(request.policy)
                 } catch is CancellationError {
                     break
                 } catch let error as any LibraryChangeTerminalError {
@@ -340,12 +400,14 @@ public actor LibraryChangeMonitor {
         provider: any LibraryChangeTokenProvider,
         policy: LibraryChangePollingPolicy = .foreground,
         isActive: Bool = true,
+        returningFromBackground: Bool = false,
         resetBaseline: Bool = false,
         initialToken: String? = nil,
         holdRefresh: @Sendable @escaping () async -> Bool = { false },
         onTerminal: @Sendable @escaping (any LibraryChangeTerminalError) async -> Void = { _ in },
         onChange: @Sendable @escaping () async -> LibraryChangeRefreshOutcome
     ) async {
+        if returningFromBackground { presence = .mobile(returned: true) }
         desiredLifecycle = .start(
             StartRequest(
                 provider: provider,
@@ -375,8 +437,7 @@ public actor LibraryChangeMonitor {
         guard activeTaskID == taskID, retiringTaskID == nil else { return }
         task = nil
         activeTaskID = nil
-        lastToken = nil
-        deferredToken = nil
+        clearBaseline()
         desiredLifecycle = .stopped(resetBaseline: false)
         await onTerminal(error)
     }
@@ -393,6 +454,7 @@ public actor LibraryChangeMonitor {
 
         retiringTaskID = taskID
         retiringTask.cancel()
+        probeWait?.cancel()
         await retiringTask.value
 
         // Several lifecycle callers can join the same task. Only the first completion for that exact task
@@ -408,10 +470,7 @@ public actor LibraryChangeMonitor {
         guard task == nil, retiringTaskID == nil else { return }
         switch desiredLifecycle {
         case .stopped(let resetBaseline):
-            if resetBaseline {
-                lastToken = nil
-                deferredToken = nil
-            }
+            if resetBaseline { clearBaseline() }
             desiredLifecycle = .stopped(resetBaseline: false)
         case .start(let request):
             launch(request)

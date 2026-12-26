@@ -31,7 +31,7 @@ enum MobileTimelineSurface: Equatable {
     ) -> Bool {
         LibraryActivityBannerPresentation.isPresented(
             connectivity: connectivity, hasRefreshMessage: false,
-            isRefreshingAtLaunch: library.isRefreshingAtLaunch, hasThumbnailWork: library.isBackgroundLoading,
+            showsRefreshActivity: library.showsRefreshActivity, hasThumbnailWork: library.isBackgroundLoading,
             showsLibrary: self == .library)
     }
 }

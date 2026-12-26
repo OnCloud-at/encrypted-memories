@@ -90,7 +90,7 @@ import Testing
                     let items = try await load.value
                     #expect(Set(items.map(\.uid.nodeID)) == ["p0", "p3", "p4", "p5"])
                     #expect(store.validationToken()?.hasSuffix("event-2") == true)
-                    #expect(await Self.listings(governor) >= listings + 2)
+                    #expect(await Self.listings(governor) == listings + 1)
                 }
             }
 
@@ -460,6 +460,18 @@ import Testing
                     #expect(support?.lastSuccessfulLoad?.sourcePath == .localStore)
                     #expect(await Self.listings(governor) == before)
                     #expect(Cadence(stored: store.eventDeltaCadence())?.updates == 1, "a rebuild is no listing")
+
+                    // A saved photo of another volume with a known link ID: the saved library is not used.
+                    try Self.saveForeignPhoto(in: store)
+                    #expect(store.publishMediaTypeEvidenceRevision())
+                    await bridge.setSDKTimelineItemsForTesting([
+                        PhotoTimelineItem(
+                            nodeUid: SDKNodeUid(volumeID: "vol1", nodeID: "p1"), captureTime: 11,
+                            activeRevisionUid: SDKRevisionUid(volumeID: "vol1", nodeID: "p1", revisionID: "revision"))
+                    ])
+                    _ = try await bridge.loadTimelineSnapshot { _ in }
+                    let next = await bridge.librarySyncSupportSnapshot(now: Date())
+                    #expect(next?.lastSuccessfulLoad?.sourcePath == .sdkCache)
                 }
             }
 
@@ -556,10 +568,16 @@ import Testing
                 }
             }
 
-            @Test func aLoadThatCannotPrepareTheUpdateSaysWhy() async throws {
+            /// The saved library was not built with the current rule for the videos of Live Photos, or it holds a photo of
+            /// another volume.
+            @Test(arguments: [false, true])
+            func aLoadThatCannotPrepareTheUpdateSaysWhy(holdsForeignPhoto: Bool) async throws {
                 try await Self.run { bridge, store, governor in
-                    // The saved library was not built with the current rule for the videos of Live Photos.
-                    #expect(store.markRelatedVideosChosen(by: "another rule"))
+                    if holdsForeignPhoto {
+                        try Self.saveForeignPhoto(in: store)
+                    } else {
+                        #expect(store.markRelatedVideosChosen(by: "another rule"))
+                    }
                     let before = await Self.listings(governor)
                     let mark = StubURLProtocol.requests().count
                     _ = try await Fixture.loadWithNewPhotos(bridge)
@@ -711,18 +729,25 @@ import Testing
                 }
             }
 
-            @Test func aRemovalIsUpdatedAndTheNextLoadListsWhileItsWaitLasts() async throws {
-                try await Self.run { bridge, _, governor in
+            @Test func aRemovedPhotoStaysOutOfTheNextUpdateAndOfALateListing() async throws {
+                try await Self.run { bridge, store, governor in
                     let before = await Self.listings(governor)
                     let trashed =
-                        #"{"EventType":2,"ContextShareID":"share1","Link":{"LinkID":"p0","Type":2,"State":2}}"#
-                    let loaded = try await Fixture.loadWithNewPhotos(
-                        bridge, events: [trashed], listing: ["p1", "p2", "p3", "p4"])
+                        #"{"EventType":3,"ContextShareID":"share1","Link":{"LinkID":"p0","Type":2,"State":2}}"#
+                    let loaded = try await Fixture.loadWithNewPhotos(bridge, events: [trashed])
                     #expect(loaded.map(\.uid.nodeID).sorted() == ["p1", "p2", "p3", "p4"])
                     #expect(await Self.listings(governor) == before, "the removal needed no listing")
-                    // The photo that left may still show in a listing for a while: the wait is kept, so the next load lists.
-                    _ = try await Fixture.loadWithNewPhotos(bridge, from: 2)
+                    let updated = try await Fixture.loadWithNewPhotos(bridge, from: 2)
+                    #expect(updated.map(\.uid.nodeID).sorted() == ["p1", "p2", "p3", "p4", "p5"])
+                    #expect(await Self.listings(governor) == before, "the wait of the removed photo needs no listing")
+                    // An unknown event kind lists the whole library, and this listing still returns the removed photo.
+                    let unknown =
+                        #"{"EventType":99,"ContextShareID":"share1","Link":{"LinkID":"p5","Type":2,"State":1}}"#
+                    let listed = try await Fixture.loadWithNewPhotos(
+                        bridge, from: 3, events: [unknown], listing: (0..<6).map { "p\($0)" })
                     #expect(await Self.listings(governor) == before + 1)
+                    #expect(listed.map(\.uid.nodeID).sorted() == ["p1", "p2", "p3", "p4", "p5"])
+                    #expect(Set(try store.load().map(\.uid.nodeID)) == ["p1", "p2", "p3", "p4", "p5"])
                 }
             }
 
@@ -848,6 +873,16 @@ import Testing
                     #expect(store.setEventDeltaCadence(cadence ?? count.stored ?? ""))
                     try await body(bridge, store, governor)
                 }
+            }
+
+            /// Replaces the saved `p2` with a photo that has the same link ID in another volume.
+            private static func saveForeignPhoto(in store: TimelineMetadataStore) throws {
+                let saved = try store.load()
+                let foreign = PhotoItem(
+                    uid: PhotoUID(volumeID: "vol2", nodeID: "p2"), captureTime: .distantPast, mediaType: "image/jpeg")
+                let items = saved.filter { $0.uid.nodeID != "p2" } + [foreign]
+                #expect(store.save(items, validationToken: store.validationToken()).succeeded)
+                #expect(store.markRelatedVideosChosen(by: LivePhotoMotionLinks.rule))
             }
 
             /// Whether the requests since `mark` read link details before any listing: a load that tries the update does, a
