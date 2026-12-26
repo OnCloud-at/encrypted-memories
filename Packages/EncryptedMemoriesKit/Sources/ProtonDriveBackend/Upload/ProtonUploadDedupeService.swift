@@ -1247,15 +1247,13 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         session: DriveSession
     ) async throws -> RemoteMetadataFetch {
         guard !ids.isEmpty else { return RemoteMetadataFetch(links: [:], endpointFailureIDs: []) }
-        let chunks = stride(from: 0, to: ids.count, by: UploadDedupePipeline.protonDuplicateBatchSize).map { start in
-            Array(ids[start..<min(start + UploadDedupePipeline.protonDuplicateBatchSize, ids.count)])
-        }
+        let chunks = ids.chunked(by: UploadDedupePipeline.protonDuplicateBatchSize)
         var links: [String: AlbumPhotoLinkBody] = [:]
         links.reserveCapacity(ids.count)
         var endpointFailureIDs: Set<String> = []
+        var conflicts: Set<String> = []
 
-        let reads = try await BoundedConcurrency.throwingMap(chunks, limit: Self.remoteMetadataRequestConcurrency) {
-            chunk -> [AlbumPhotoLinkBody]? in
+        @Sendable func read(_ chunk: [String]) async throws -> [AlbumPhotoLinkBody]? {
             try Task.checkCancellation()
             do {
                 let links = try await session.fetchPhotoLinksMetadata(shareID: shareID, linkIDs: chunk)
@@ -1266,45 +1264,46 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
                 return nil
             }
         }
-        // A failed or unstarted chunk becomes endpoint failures; the targeted re-fetch below tries it once more.
-        for (chunk, read) in zip(chunks, reads) {
-            guard let batch = read else {
+        func record(_ reply: [AlbumPhotoLinkBody]?, for chunk: [String]) {
+            guard let reply else {
                 endpointFailureIDs.formUnion(chunk)
-                continue
+                return
             }
-            for link in batch {
-                if let id = link.linkID { links[id] = link }
-            }
-        }
-
-        // One immediate targeted re-fetch repairs partial/missed metadata responses without ever
-        // downloading originals. A second failure becomes a typed unresolved row below; it does not
-        // turn an otherwise readable remote index into a global backup stop.
-        let missing = ids.filter { links[$0] == nil }
-        for start in stride(from: 0, to: missing.count, by: UploadDedupePipeline.protonDuplicateBatchSize) {
-            try Task.checkCancellation()
-            let batch = Array(
-                missing[start..<min(start + UploadDedupePipeline.protonDuplicateBatchSize, missing.count)])
-            let retry: [AlbumPhotoLinkBody]
-            do {
-                retry = try await session.fetchPhotoLinksMetadata(shareID: shareID, linkIDs: batch)
-                try Task.checkCancellation()
-            } catch {
-                try UploadError.rethrowIfCancelled(error, nativeCancellation: .preserveOriginal)
-                endpointFailureIDs.formUnion(batch)
-                continue
-            }
-            for link in retry {
-                if let id = link.linkID {
+            let requested = Set(chunk)
+            for link in reply {
+                guard let id = link.linkID, requested.contains(id), !conflicts.contains(id) else { continue }
+                if let first = links[id] {
+                    guard !sameIndexMetadata(first, link) else { continue }
+                    links[id] = nil
+                    conflicts.insert(id)
+                } else {
                     links[id] = link
                     endpointFailureIDs.remove(id)
                 }
             }
         }
+
+        let reads = try await BoundedConcurrency.throwingMap(chunks, limit: remoteMetadataRequestConcurrency, read)
+        for (chunk, reply) in zip(chunks, reads) { record(reply, for: chunk) }
+
+        // Retry missing metadata once. Conflicting rows are unreadable, never evidence of an omitted link.
+        let missing = ids.filter { links[$0] == nil && !conflicts.contains($0) }
+        for chunk in missing.chunked(by: UploadDedupePipeline.protonDuplicateBatchSize) {
+            record(try await read(chunk), for: chunk)
+        }
         if links.count < ids.count {
             DebugLog.log("[Dedupe] metadata re-fetch unresolved=\(ids.count - links.count)")
         }
-        return RemoteMetadataFetch(links: links, endpointFailureIDs: endpointFailureIDs)
+        return RemoteMetadataFetch(links: links, endpointFailureIDs: endpointFailureIDs.union(conflicts))
+    }
+
+    private static func sameIndexMetadata(_ lhs: AlbumPhotoLinkBody, _ rhs: AlbumPhotoLinkBody) -> Bool {
+        let left = lhs.fileProperties?.activeRevision
+        let right = rhs.fileProperties?.activeRevision
+        return lhs.state == rhs.state && lhs.type == rhs.type && lhs.name == rhs.name
+            && lhs.nodeKey == rhs.nodeKey && lhs.nodePassphrase == rhs.nodePassphrase
+            && (lhs.xAttr ?? left?.xAttr) == (rhs.xAttr ?? right?.xAttr)
+            && left?.photo.map(\.mainPhotoLinkID) == right?.photo.map(\.mainPhotoLinkID)
     }
 
     private struct RemoteContentIndexRows {
