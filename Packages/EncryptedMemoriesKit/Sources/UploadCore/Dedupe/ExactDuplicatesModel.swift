@@ -1389,26 +1389,37 @@ public final class ExactDuplicatesModel {
         await merge(groupID: groupID)
     }
 
+    /// An exact group keeps its filmstrip and thumbnail access even when it only allows comparison.
+    @MainActor public struct ViewerGroup {
+        public let model: ExactDuplicatesModel
+        public let offersMerge: Bool
+        public var filmstripLabel: String { L10n.string("duplicates.viewer_filmstrip_label") }
+
+        public func canMerge(containing member: PhotoUID) -> Bool {
+            offersMerge && model.canMerge(containing: member)
+        }
+    }
+
     /// Keep the group order even when the library returns another order. Review lists never offer a merge.
     public func viewerItems(
         opening member: PhotoUID, in list: ExactDuplicateReviewList? = nil, groupID: String,
         lookup: (Set<PhotoUID>) -> [PhotoItem]
-    ) -> (items: [PhotoItem], index: Int, offersMerge: Bool)? {
+    ) -> (items: [PhotoItem], index: Int, group: ViewerGroup?)? {
         let members: [PhotoUID]
-        let offersMerge: Bool
+        let context: ViewerGroup?
         if let list {
             guard let group = reviewGroup(list, id: groupID) else { return nil }
             members = group.members
-            offersMerge = false
+            context = nil
         } else {
             guard let group = group(withID: groupID) else { return nil }
             members = group.members
-            offersMerge = exactAction(group)
+            context = ViewerGroup(model: self, offersMerge: exactAction(group))
         }
-        let found = Dictionary(lookup(Set(members)).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        let found = Dictionary(lookup(Set(members)).lazy.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
         let items = members.compactMap { found[$0] }
         guard let index = items.firstIndex(where: { $0.uid == member }) else { return nil }
-        return (items, index, offersMerge)
+        return (items, index, context)
     }
 
     /// The person moved photos to Recently Deleted elsewhere, for example in the viewer. They leave their groups at

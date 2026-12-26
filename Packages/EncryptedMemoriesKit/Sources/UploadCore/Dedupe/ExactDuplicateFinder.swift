@@ -1769,12 +1769,11 @@ public struct ExactDuplicateFinder: Sendable {
         _ member: PhotoUID, after error: any Error, in plan: inout PlannedMerge, run: ExactDuplicateMergeRun
     ) throws {
         try Task.checkCancellation()
-        if error is CancellationError {
-            guard run.copiesStopped else { throw error }
+        if run.copiesStopped && UploadError.isCancellation(error) {
             plan.keptDuplicates[member] = .copyStopped
             return
         }
-        if ConnectionLossWait.isConnectionFailure(error) { throw error }
+        if error is CancellationError || ConnectionLossWait.isConnectionFailure(error) { throw error }
         // The transfer names no cause, so the network state does.
         if error as? ExactDuplicateRelatedFileTransferError == .copyFailed(.transfer),
             !copyNetwork().isNetworkAvailable

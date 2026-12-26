@@ -975,7 +975,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
     @MainActor
     func testMergeAllResumesWithFreshCopyOwnershipAfterStop() async throws {
         let remote = CopyingDuplicateRemote(base: server)
-        copyRemotes.append((remote, 3, 3))
+        copyRemotes.append((remote, 4, 3))
         for name in ["first", "second"] {
             for index in 0..<2 {
                 let uid = server.seedLink(digest: digest(name))
@@ -983,7 +983,15 @@ final class ExactDuplicateFinderTests: XCTestCase {
             }
         }
         indexServer()
-        let model = ExactDuplicatesModel(finder: copyingFinder(remote))
+        let gate = FinderGate()
+        let checker = CopyBoundaryChecker(
+            base: server,
+            beforeVisibility: {
+                guard remote.downloads.count == 3 else { return }
+                await gate.pass()
+                if Task.isCancelled { throw URLError(.cancelled) }
+            })
+        let model = ExactDuplicatesModel(finder: finder(remote: remote, checker: checker))
         remote.beforeUpload = { [unowned remote, unowned model] _ in
             if remote.requests.count == 1 { throw ExactDuplicateRelatedFileTransferError.copyFailed(.transfer) }
             if remote.requests.count == 2 { await model.stopMergeAll() }
@@ -996,6 +1004,15 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertFalse(model.canMerge(containing: groups[0].kept))
         XCTAssertTrue(model.canMerge(containing: groups[1].kept))
 
+        // The next Stop interrupts the visibility read after staging, before the upload.
+        let retry = Task { await model.mergeAll() }
+        await gate.waitForArrival()
+        model.stopMergeAll()
+        gate.open()
+        await retry.value
+        XCTAssertEqual(model.refusals[groups[0].id], .refused(.copyFailed))
+        XCTAssertTrue(model.canMerge(containing: groups[1].kept))
+        XCTAssertEqual(remote.trashes, [])
         await model.mergeAll()
 
         let source = try XCTUnwrap(groups[1].members.last)
@@ -8120,7 +8137,7 @@ private struct CopyBoundaryChecker: UploadDuplicateChecking {
     /// Replaces the answer of a compound read, for example a main file whose content changed on the server.
     var compoundRewrite: (@Sendable (String, UploadRemoteCompound?) -> UploadRemoteCompound?)?
     var trashedCompoundRewrite: (@Sendable (String, UploadRemoteCompound?) -> UploadRemoteCompound?)?
-    var beforeVisibility: (@Sendable () async -> Void)?
+    var beforeVisibility: (@Sendable () async throws -> Void)?
     /// Observes every link-state read, for example to count them.
     var visibilityRead: (@Sendable ([String]) -> Void)?
     /// Replaces the answer of a link-state read, for example an answer that omits a link.
@@ -8150,7 +8167,7 @@ private struct CopyBoundaryChecker: UploadDuplicateChecking {
     func linkVisibility(
         of linkIDs: [String], requiresCompleteResponse: Bool
     ) async throws -> [String: RemoteLinkVisibility] {
-        await beforeVisibility?()
+        try await beforeVisibility?()
         visibilityRead?(linkIDs)
         if requiresCompleteResponse
             && (answersIncompletely || malformedVisibilityFor.map(linkIDs.contains) == true)

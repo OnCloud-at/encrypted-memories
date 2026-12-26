@@ -47,7 +47,6 @@ struct MobileDuplicatesScreen: View {
                 opening: uid, in: list, groupID: groupID, lookup: libraryModel.snapshot.items(withUIDs:))
         else { return }
         viewerRouter.presentation = MobileViewerPresentation(
-            index: opened.index, items: opened.items, context: .library,
-            duplicateGroup: opened.offersMerge ? MobileDuplicateViewerGroup(model: model) : nil)
+            index: opened.index, items: opened.items, context: .library, duplicateGroup: opened.group)
     }
 }

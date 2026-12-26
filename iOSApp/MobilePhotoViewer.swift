@@ -33,8 +33,7 @@ struct MobilePhotoViewer: View {
     let viewerRouter: MobileViewerRouter
     /// True for a library viewer: it follows a photo that the backup replaced, such as an edit in Apple Photos.
     let followsLibraryReplacements: Bool
-    /// A group of duplicates: the bottom bar keeps a copy and merges the group instead of the library actions.
-    let duplicateGroup: MobileDuplicateViewerGroup?
+    let duplicateGroup: ExactDuplicatesModel.ViewerGroup?
     @State private var pageIndex: ViewerPageIndex
 
     @Environment(\.dismiss) private var dismiss
@@ -105,7 +104,7 @@ struct MobilePhotoViewer: View {
         viewerRouter: MobileViewerRouter,
         showsInfoInitially: Bool = false,
         followsLibraryReplacements: Bool = false,
-        duplicateGroup: MobileDuplicateViewerGroup? = nil
+        duplicateGroup: ExactDuplicatesModel.ViewerGroup? = nil
     ) {
         _showInfo = State(initialValue: showsInfoInitially)
         _infoReshow = State(
@@ -489,7 +488,7 @@ struct MobilePhotoViewer: View {
     }
 
     /// Finds the current group at the tap, since it can split while the viewer is open.
-    private func duplicateMergeButton(_ group: MobileDuplicateViewerGroup) -> some View {
+    private func duplicateMergeButton(_ group: ExactDuplicatesModel.ViewerGroup) -> some View {
         let title = group.model.mergeTitle
         let uid = currentBaseItem?.uid
         return Button {
@@ -499,7 +498,7 @@ struct MobilePhotoViewer: View {
         } label: {
             Label(title, systemImage: group.model.mergeSymbol)
         }
-        .disabled(!(uid.map { group.model.canMerge(containing: $0) } ?? false))
+        .disabled(!(uid.map { group.canMerge(containing: $0) } ?? false))
         .accessibilityLabel(title)
         .accessibilityIdentifier("duplicates.viewer.merge")
     }

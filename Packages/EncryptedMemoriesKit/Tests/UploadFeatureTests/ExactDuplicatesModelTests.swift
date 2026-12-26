@@ -690,7 +690,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let lookup = { (ids: Set<PhotoUID>) in ids.compactMap(item) }
         let opened = model.viewerItems(opening: a3, groupID: "A", lookup: lookup)
         XCTAssertEqual(opened?.items.map(\.uid), [a1, a3], "a copy that the library does not show yet stays out")
-        XCTAssertEqual(opened?.offersMerge, true)
+        XCTAssertEqual(opened?.group?.offersMerge, true)
         XCTAssertEqual(opened?.index, 1)
         XCTAssertNil(model.viewerItems(opening: a2, groupID: "A", lookup: lookup), "the tapped copy is not ready")
         XCTAssertNil(model.viewerItems(opening: b1, groupID: "A", lookup: lookup))
@@ -876,6 +876,10 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(card.rotated, [b2])
         XCTAssertTrue(card.needsReview)
         XCTAssertFalse(card.canMerge)
+        let item = libraryItem()
+        let opened = model.viewerItems(opening: b2, groupID: group.id) { $0.compactMap(item) }
+        XCTAssertEqual(opened?.group?.filmstripLabel, L10n.string("duplicates.viewer_filmstrip_label"))
+        XCTAssertEqual(opened?.group?.offersMerge, false)
         XCTAssertFalse(model.canMerge(containing: b2))
         XCTAssertTrue(model.mergePlan(libraryRevision: 1, item: libraryItem()).isEmpty)
         await model.merge(groupID: "B")
@@ -2032,7 +2036,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let opened = model.viewerItems(opening: a3, in: .differing, groupID: "A", lookup: lookup)
 
         XCTAssertEqual(opened?.items.map(\.uid), [a1, a3], "the copies that the library shows, a2 not yet")
-        XCTAssertEqual(opened?.offersMerge, false)
+        XCTAssertNil(opened?.group)
         XCTAssertEqual(opened?.index, 1)
         XCTAssertNil(
             model.viewerItems(opening: a2, in: .differing, groupID: "A", lookup: lookup), "the tapped copy is not ready"
@@ -2201,7 +2205,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let lookup = { (ids: Set<PhotoUID>) in ids.compactMap(item) }
         let opened = model.viewerItems(opening: x2, in: .possible, groupID: "v/x1", lookup: lookup)
         XCTAssertEqual(opened?.items.map(\.uid), [x1, x2, x3])
-        XCTAssertEqual(opened?.offersMerge, false)
+        XCTAssertNil(opened?.group)
         XCTAssertEqual(opened?.index, 1)
     }
 

@@ -552,8 +552,7 @@ struct MainView: View {
                     onPinchDismissEnded: { endInteractiveDismiss(shouldClose: $0) },
                     isDismissing: zoom?.interactive == true,
                     // A group of duplicates shows its photos in the filmstrip of the viewer.
-                    itemFilmstripLabel: viewerGroup(of: viewerModel) == nil
-                        ? nil : L10n.string("duplicates.viewer_filmstrip_label")
+                    itemFilmstripLabel: viewerGroup(of: viewerModel)?.filmstripLabel
                 )
                 // Keep the viewer beside the floating sidebar. The inset matches the zoom overlay's content rect.
                 .padding(.leading, leadingObstructionInset)
@@ -1914,7 +1913,7 @@ struct MainView: View {
 
     @ToolbarContentBuilder
     private func duplicateViewerToolbar(_ viewerModel: PhotoViewerModel) -> some ToolbarContent {
-        if let duplicates, viewerGroup(of: viewerModel) != nil {
+        if let duplicates, let group = viewerGroup(of: viewerModel), group.model === duplicates {
             let uid = viewerModel.baseCurrent.uid
             let mergeTitle = duplicates.mergeTitle
             ToolbarItem(placement: .primaryAction) {
@@ -1928,7 +1927,7 @@ struct MainView: View {
                 }
                 .help(mergeTitle)
                 .accessibilityLabel(mergeTitle)
-                .disabled(!duplicates.canMerge(containing: uid))
+                .disabled(!group.canMerge(containing: uid))
                 .accessibilityIdentifier("duplicates.viewer.merge")
             }
             ToolbarSpacer(.fixed, placement: .primaryAction)
@@ -1941,19 +1940,19 @@ struct MainView: View {
                 opening: uid, in: list, groupID: groupID, lookup: timelineModel.allLibraryItems(matching:))
         else { return }
         let viewer = makeViewer(
-            opened.items[opened.index], opened.items, allowsVisibleDuplicateThumbnails: opened.offersMerge)
+            opened.items[opened.index], opened.items, allowsVisibleDuplicateThumbnails: opened.group != nil)
         viewerFollowsReplacements = false
         viewerHasNoGridSource = false
         zoom = nil
         viewerModel = viewer
-        duplicateViewerGroup = opened.offersMerge ? DuplicateViewerGroup(viewer: viewer) : nil
+        duplicateViewerGroup = opened.group.map { DuplicateViewerGroup(viewer: viewer, context: $0) }
     }
 
     /// The group of duplicates that `viewer` shows. Nil for a viewer opened anywhere else, also after the viewer of a
     /// group closed and a new viewer took its memory.
-    private func viewerGroup(of viewer: PhotoViewerModel) -> DuplicateViewerGroup? {
+    private func viewerGroup(of viewer: PhotoViewerModel) -> ExactDuplicatesModel.ViewerGroup? {
         guard let group = duplicateViewerGroup, group.viewer === viewer else { return nil }
-        return group
+        return group.context
     }
 
     /// Builds the Duplicates route for this account, or leaves it when the account cannot merge duplicates.
@@ -3208,4 +3207,5 @@ private extension View {
 /// group of the photo on screen, because the group can split while the viewer is open.
 private struct DuplicateViewerGroup {
     weak var viewer: PhotoViewerModel?
+    let context: ExactDuplicatesModel.ViewerGroup
 }
