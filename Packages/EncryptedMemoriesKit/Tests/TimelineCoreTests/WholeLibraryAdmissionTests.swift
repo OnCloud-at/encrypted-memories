@@ -11,6 +11,40 @@ import Testing
 /// after the admission accepted it. A refused or superseded listing shows nothing; only a refused first load fails it,
 /// and a refresh stays silent.
 @Suite @MainActor struct WholeLibraryAdmissionTests {
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func returningToAChangedLibraryShowsActivityOnlyForTheLoadAndItsMinimumTime(succeeds: Bool) async throws {
+        let fixture = try await AdmissionFixture(
+            answers: [.accepted, .accepted, succeeds ? .accepted : .rejected], cached: true, holdsListing: true,
+            validatesCache: true)
+        let timeline = fixture.timeline
+        await timeline.load()
+        let clock = TimelineRefreshTestClock()
+        timeline.refreshActivityClock = clock.dependency
+        let monitor = LibraryChangeMonitor(clock: clock.dependency)
+        await monitor.setWindowInFront(false)
+        await monitor.start(provider: fixture.library, initialToken: "older") {
+            await timeline.refreshLibraryInBackground(afterChangeFrom: monitor).monitorOutcome
+        }
+        try #require(await clock.waitForSleepCount(1))
+        #expect(clock.requestedSleeps == [.seconds(60)])
+        clock.advance(by: .seconds(10))
+        #expect(!timeline.showsRefreshActivity)
+        await monitor.setWindowInFront(true)
+        try #require(await waitUntil { await fixture.library.isHoldingListing })
+        #expect(timeline.showsRefreshActivity)
+        if !succeeds { clock.advance(by: .seconds(2)) }
+        #expect(timeline.showsRefreshActivity)
+        await fixture.library.releaseListing()
+        try #require(await clock.waitForSleepCount(succeeds ? 3 : 2))
+        #expect(timeline.showsRefreshActivity == succeeds)
+        if succeeds {
+            clock.advance(by: .seconds(1))
+            #expect(await waitUntil { await !timeline.showsRefreshActivity })
+        }
+        await monitor.stop()
+        await fixture.close()
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func aRefusedFirstListingShowsNothingAndFailsTheFirstLoad() async throws {
         let fixture = try await AdmissionFixture(answers: [.rejected])

@@ -2,6 +2,7 @@ import AlbumCore
 import AlbumsFeature
 import AppKit
 import AppRouteIntents
+import Combine
 import CoreLocation
 import DesignSystem
 import DesignSystemCore
@@ -185,7 +186,7 @@ struct MainView: View {
     @State private var undoNotice: UndoNoticeContent?
     /// Refresh routes and the library activity banner state.
     @State private var libraryRefresh = MacLibraryRefreshController()
-    private let libraryChangeMonitor = LibraryChangeMonitor()
+    @State private var libraryChangeMonitor = LibraryChangeMonitor()
     private let feed: ThumbnailFeed
     private let temporalCoverImageLoader: TimelineTemporalCoverImageLoader
     private let zoomOpenSpring = (response: 0.34, damping: 0.86)
@@ -420,6 +421,10 @@ struct MainView: View {
             }
             .task { await uploadCoordinator.start() }
             .task { await startLibraryChangeMonitor() }
+            .onReceive(Self.windowChanges) { _ in
+                // Read the new key window after AppKit has finished switching between the app's windows.
+                Task { await reportWindowState() }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .encryptedMemoriesUploadPhotos)) { notification in
                 guard MacAppProtection.shared.gate.admits(.app) else { return }
                 performUploadUIAction(.uploadPhotos, trigger: uploadTrigger(from: notification))
@@ -1054,7 +1059,7 @@ struct MainView: View {
         return LibraryActivityBannerOverlay(
             isPresented: LibraryActivityBannerPresentation.isPresented(
                 connectivity: connectivityState, hasRefreshMessage: hasUploadMessage,
-                isRefreshingAtLaunch: timelineModel.isRefreshingAtLaunch,
+                showsRefreshActivity: timelineModel.showsRefreshActivity,
                 hasThumbnailWork: backgroundLibraryActivityActive,
                 showsLibrary: viewerModel == nil && selection.hasTimeline),
             message: message,
@@ -1763,6 +1768,16 @@ struct MainView: View {
         duplicates?.isMerging == true
     }
 
+    private static let windowChanges = Publishers.MergeMany(
+        [
+            NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+            NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+        ].map { NotificationCenter.default.publisher(for: $0) })
+
+    private func reportWindowState() async {
+        await libraryChangeMonitor.setWindowInFront(NSApp.isActive && NSApp.keyWindow != nil)
+    }
+
     private func startLibraryChangeMonitor() async {
         // Coalesce with the timeline view's startup task, then seed monitoring with the token observed by the
         // shared cache validator. Starting earlier would consume a mutation during launch as a fresh baseline.
@@ -1774,6 +1789,8 @@ struct MainView: View {
         libraryRefresh.reconcileNewAssetThumbnails(
             timelineModel.takeInitialAuthoritativeAddedUIDs(), host: refreshHost)
         guard let provider = backend as? any LibraryChangeTokenProvider else { return }
+        await reportWindowState()
+        guard !Task.isCancelled else { return }
         await libraryChangeMonitor.start(
             provider: provider,
             initialToken: timelineModel.initialLibraryChangeToken,
@@ -1781,7 +1798,9 @@ struct MainView: View {
             onTerminal: { [model] _ in
                 await model.recoverBackendAfterScopeAccessLoss()
             },
-            onChange: { await libraryRefresh.performRemoteLibraryRefresh(host: refreshHost) }
+            onChange: {
+                await libraryRefresh.performRemoteLibraryRefresh(host: refreshHost, monitor: libraryChangeMonitor)
+            }
         )
     }
 

@@ -71,12 +71,9 @@ final class MacLibraryRefreshController {
     }
 
     /// Runs one refresh for a remote library change. Returns `.retry` while an upload refresh owns the timeline.
-    func performRemoteLibraryRefresh(host: Host) async -> LibraryChangeRefreshOutcome {
-        // The five-second token-driven comparison is routine synchronization, not user-facing progress. Keep the
-        // gate for refresh serialization, but show the shared bottom banner only if the refreshed projection
-        // actually schedules thumbnail or GPS work (observed by `backgroundLibraryActivityActive`).
+    func performRemoteLibraryRefresh(host: Host, monitor: LibraryChangeMonitor) async -> LibraryChangeRefreshOutcome {
         guard uploadTask == nil, banner.beginRemoteRefresh() else { return .retry }
-        let result = await host.timelineModel.refreshLibraryInBackground()
+        let result = await host.timelineModel.refreshLibraryInBackground(afterChangeFrom: monitor)
         if result.failureReason == .scopeAccessLost {
             banner.finishRemoteRefresh(succeeded: false)
             return result.monitorOutcome
