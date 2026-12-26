@@ -16,6 +16,8 @@ public actor FaceIndex {
         case nothing
         /// Work waits until this time has passed.
         case rest(Duration)
+        /// The sweep is complete except for these known inputs.
+        case deferred(Duration, Step)
         /// Call `removeMissingPhotos`. It needs no model and no indexing permission.
         case removal
         /// Call `runStep` for this library.
@@ -56,7 +58,7 @@ public actor FaceIndex {
     private var prepared: Work?
     private var photos = 0
     /// Thumbnail wakes share one deadline for the next sweep.
-    private var stopped: (work: Work, leftPhotosBehind: Bool)?
+    private var stopped: Step?
     private(set) var retryAt: ContinuousClock.Instant?
     private var removal:
         (library: UInt64, inventory: MLAssetInventorySnapshot, owned: Set<PhotoUID>, cursor: PhotoUID?)?
@@ -162,11 +164,14 @@ public actor FaceIndex {
             return .removal
         }
         guard let entry, let plan = entry.downloadPlan else { return .nothing }
-        if let stopped, stopped.work == Work(model: entry, library: library, inventory: inventory) {
-            guard stopped.leftPhotosBehind else { return .nothing }
-            if now < nextSweep { return .rest(now.duration(to: nextSweep)) }
+        let idle = prepared == Work(model: entry, library: library, inventory: inventory) ? stopped : nil
+        if let idle {
+            guard idle.deferred > 0 else { return .nothing }
+            if now < nextSweep { return .deferred(now.duration(to: nextSweep), idle) }
         }
-        guard permitsWork, admitted(), !Task.isCancelled else { return .rest(retry) }
+        guard permitsWork, admitted(), !Task.isCancelled else {
+            return idle.map { .deferred(retry, $0) } ?? .rest(retry)
+        }
         if verified?.entry != entry {
             if let nextInstallation, now < nextInstallation { return .rest(now.duration(to: nextInstallation)) }
             guard let record = installer.installedRecord(for: entry, revision: plan.revision) else {
@@ -269,11 +274,12 @@ public actor FaceIndex {
             let done = photos - remaining - deferred
             fraction = photos == 0 ? 1 : Double(done) / Double(photos)
             if remaining != before || !hasMore { notifyObservers() }
+            let step = Step(photos: photos, remaining: remaining + deferred, deferred: deferred)
             if !hasMore {
-                stopped = (work, deferred > 0)
+                stopped = step
                 if deferred > 0 { nextSweep = .now + max(restBetweenSweeps, .seconds(1)) }
             }
-            return Step(photos: photos, remaining: remaining + deferred, deferred: deferred)
+            return step
         } catch {
             try Task.checkCancellation()
             // Check the installed files on the first failure, including a reload of an active model.
@@ -286,14 +292,19 @@ public actor FaceIndex {
             }
             notifyObservers()
             PhotoDiagnostics.shared.increment("ml.faces.stepFailed")
+            let step = Step(photos: photos, remaining: remaining + deferred, deferred: deferred)
             // An input error advanced the queue. A storage or load failure did not and must back off.
             if prepared != work || deferred <= earlierFailures || remaining == 0 {
                 verified = nil
-                stopped = (work, true)
-                retryAt = .now + max(retryDelay, .seconds(1))
+                if prepared == work, deferred > earlierFailures, remaining == 0 {
+                    stopped = step
+                    nextSweep = .now + max(retryDelay, restBetweenSweeps, .seconds(1))
+                } else {
+                    retryAt = .now + max(retryDelay, .seconds(1))
+                }
                 await releaseMemory()
             }
-            return Step(photos: photos, remaining: remaining + deferred, deferred: deferred)
+            return step
         }
     }
 

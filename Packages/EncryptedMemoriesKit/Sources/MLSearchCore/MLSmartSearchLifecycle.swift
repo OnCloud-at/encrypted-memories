@@ -1905,7 +1905,7 @@ public actor MLSmartSearchLifecycle {
                 installed: { [weak self] in await self?.kick() })
             {
             case .analysis: analyzeFaces = true
-            case .rest(let rest): faceRest = rest
+            case .rest(let rest), .deferred(let rest, _): faceRest = rest
             case .removal:
                 await deps.faces?.removeMissingPhotos(
                     from: faceInventory, library: observedLibraryGeneration, current: deps.assetsProvider)
