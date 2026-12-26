@@ -6855,24 +6855,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Das Bearbeiten geteilter Alben wird von dieser App noch nicht unterstützt." } }
       }
     },
-    "collections.all_photos": {
-      "extractionState": "manual",
-      "comment": "Sidebar item for the whole library.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "All Photos"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Alle Fotos"
-          }
-        }
-      }
-    },
     "collections.loading_shared_albums": {
       "extractionState": "manual",
       "localizations": {

@@ -587,7 +587,7 @@ final class LocalizationTests: XCTestCase {
                 "Package", packageCatalog,
                 [
                     "action.delete", "trash.delete_other %lld",
-                    "tag.favorites", "collections.all_photos", "collections.map", "collections.section_albums",
+                    "tag.favorites", "library.view_all_photos", "collections.map", "collections.section_albums",
                     "collections.section_media_types", "collections.section_utilities", "collections.trash",
                     "error.video.unsupported_codec", "upload.state_queued",
                     "upload.queue_stats %lld %lld %lld", "action.retry", "infopanel.dimensions",
