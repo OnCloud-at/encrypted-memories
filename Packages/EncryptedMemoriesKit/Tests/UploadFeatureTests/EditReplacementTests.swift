@@ -1167,6 +1167,15 @@ final class EditReplacementTests: XCTestCase {
         XCTAssertEqual(outcome, .kept)
         XCTAssertTrue(remote.trashCalls.isEmpty, "the trash would take the only copy of the adjustments along")
         XCTAssertTrue(journal.entry(for: asset).superseded.isEmpty)
+
+        // The adjustments are in the trash. A restore must not put them under a trashed photo.
+        try journal.addSuperseded(old, for: asset)
+        checker.compoundsByMainLinkID["old"] = nil
+        checker.partlyTrashedCompounds["old"] = compound("old", related: ["old-video": "video"])
+        let partlyTrashed = try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true)
+        XCTAssertEqual(partlyTrashed, .kept)
+        XCTAssertTrue(remote.trashCalls.isEmpty)
         XCTAssertTrue(checker.relatedLookups.isEmpty, "the compound names the related files")
 
         // With a twin of each file the trash loses nothing, so the photo leaves.

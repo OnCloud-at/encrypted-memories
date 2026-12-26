@@ -203,7 +203,8 @@ public struct EditedPhotoReplacement: Sendable {
             } else {
                 // Nothing proves an upload of this photo: a reset manifest adopts an own upload again, but an adopted
                 // copy can also be another device's upload whose related files exist only there.
-                guard let earlier = try await readCompound(ofMainLink: target.nodeID) else {
+                // A related file in the trash keeps it as well.
+                guard let earlier = try await readCompound(ofMainLink: target.nodeID, skipsTrashedFiles: false) else {
                     kept.insert(target.nodeID)
                     continue
                 }
@@ -350,9 +351,13 @@ public struct EditedPhotoReplacement: Sendable {
 
     /// An incomplete or permanently failed read keeps an unproven photo. An own upload with unnamed files
     /// waits up to a week for a readable compound. Temporary failures retry the whole replacement.
-    private func readCompound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
+    private func readCompound(
+        ofMainLink linkID: String, skipsTrashedFiles: Bool = true
+    ) async throws -> UploadRemoteCompound? {
         do {
-            return try await relations.libraryCompound(ofMainLink: linkID)
+            return skipsTrashedFiles
+                ? try await relations.libraryCompound(ofMainLink: linkID)
+                : try await relations.compound(ofMainLink: linkID)
         } catch {
             try UploadError.rethrowIfCancelled(error)
             if case UploadError.retryableBackend = error { throw error }
