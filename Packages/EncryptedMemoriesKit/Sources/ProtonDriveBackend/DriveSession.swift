@@ -94,7 +94,7 @@ final class DriveSession: @unchecked Sendable {
         path: String,
         method: String,
         body: [String: Any]? = nil,
-        retryOn401: Bool = true,
+        stopAfterRefresh: (any Error)? = nil,
         reportAccountRefreshFailure: Bool = false,
         retryOn429: Bool
     ) async throws -> Data {
@@ -115,11 +115,12 @@ final class DriveSession: @unchecked Sendable {
             result = try await BufferedHTTPExecutor.perform(
                 try makeRequest(), urlSession: urlSession, governor: requestGovernor,
                 label: .api(method: method, path: path),
-                retryOn401: retryOn401, retryOn429: retryOn429,
+                retryOn401: true, retryOn429: retryOn429, repeatsUnstartedWrites: stopAfterRefresh == nil,
                 retryAfterRateLimit: { _ in try makeRequest() },
                 refreshAfterUnauthorized: { attempt in
                     switch await self.refreshOutcome(after: attempt.credentialGeneration) {
                     case .refreshed:
+                        if let stopAfterRefresh { throw stopAfterRefresh }
                         return try makeRequest()
                     case .unavailable where reportAccountRefreshFailure:
                         throw AccountDataRefreshError.unavailable
@@ -642,7 +643,13 @@ extension DriveSession {
         for (index, chunk) in chunks.enumerated() {
             let data: Data
             do {
-                data = try await send(path, method: method, body: ["LinkIDs": chunk])
+                // Only the caller can prove that a keeper still exists after an interrupted trash request.
+                let interrupted =
+                    action == "trash"
+                    ? DriveBatchActionError(failed: chunk.count, retryableLinkIDs: Set(chunk), total: chunk.count) : nil
+                data = try await authedData(
+                    path: path, method: method, body: ["LinkIDs": chunk], stopAfterRefresh: interrupted,
+                    retryOn429: false)
             } catch {
                 // A single request keeps its own error for the caller. Otherwise every link settles on its own: a final
                 // rejection refuses this request's links, and links of a transient failure or of unsent requests retry.

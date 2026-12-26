@@ -2,6 +2,7 @@ import Foundation
 import KeychainTestSupport
 import ProtonAuth
 import Testing
+import UploadCore
 
 @testable import ProtonDriveBackend
 
@@ -82,6 +83,27 @@ struct DriveSessionRefreshTests {
         #expect(server.refreshCount == 1)
         #expect(server.authorizations(for: "/drive/tests/upload") == ["Bearer test-access", "Bearer access-1"])
         #expect(server.bodies(for: "/drive/tests/upload") == [body, body])
+    }
+
+    @Test func trashRequiresNewProofAfterRefresh() async throws {
+        let server = RefreshServer.start()
+        defer { server.releaseAll() }
+        let session = makeSession()
+        func keeperExists() async throws -> Bool {
+            let links = try await session.fetchLinkVisibility(
+                shareID: "share", linkIDs: ["keeper"], requiresCompleteResponse: true, requiresExplicitPhotoRole: true)
+            return links["keeper"]?.rootCopyAnswer == .activeMain
+        }
+        try #require(try await keeperExists())
+        do {
+            try await session.trash(volumeID: "volume", linkIDs: ["original"])
+            Issue.record("the caller must check the keeper again")
+        } catch let error as DriveBatchActionError {
+            #expect(error.retryableLinkIDs == ["original"])
+        }
+        #expect(server.refreshCount == 1)
+        #expect(try await !keeperExists())
+        #expect(server.bodies(for: "/drive/v2/volumes/volume/trash_multiple").count == 1)
     }
 
     @Test func aFailedRefreshReturnsThe401AndTheNextRequestRefreshesAgain() async throws {
@@ -305,6 +327,12 @@ private final class RefreshServer: @unchecked Sendable {
                 Recorded(
                     path: path, authorization: request.value(forHTTPHeaderField: "Authorization"),
                     uid: request.value(forHTTPHeaderField: "x-pm-uid"), body: body))
+            // The keeper disappears while the rejected trash request refreshes its credentials.
+            if path == "/drive/shares/share/links/fetch_metadata" {
+                let keeper =
+                    #"{"LinkID":"keeper","State":1,"FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":null}}}}"#
+                return (200, #"{"Code":1000,"Links":[\#(issued == 0 ? keeper : "")]}"#)
+            }
             if path == Self.refreshPath {
                 if refreshFails { return (401, "{}") }
                 issued += 1
