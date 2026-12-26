@@ -1935,36 +1935,18 @@ struct MainView: View {
         }
     }
 
-    /// Opens `uid` in the viewer with the other photos of its group, without the zoom from a grid cell. For a group of
-    /// `list`, the viewer offers Move to Trash and no merge tools.
     private func openDuplicate(_ uid: PhotoUID, inGroup groupID: String, of list: ExactDuplicateReviewList?) {
-        if let list {
-            openDuplicateCopies(duplicates?.reviewGroup(list, id: groupID)?.members, asGroup: false) { item in
-                duplicates?.viewerItems(opening: uid, in: list, groupID: groupID, item: item)
-            }
-        } else {
-            openDuplicateCopies(duplicates?.group(withID: groupID)?.members, asGroup: true) { item in
-                duplicates?.viewerItems(opening: uid, inGroup: groupID, item: item)
-            }
-        }
-    }
-
-    /// Opens the copies that `opened` picks among `members`. Only a group of duplicates gets the merge tools.
-    private func openDuplicateCopies(
-        _ members: [PhotoUID]?, asGroup: Bool,
-        opened: ((PhotoUID) -> PhotoItem?) -> (items: [PhotoItem], index: Int)?
-    ) {
-        guard let members else { return }
-        let found = Dictionary(
-            timelineModel.allLibraryItems(matching: Set(members)).map { ($0.uid, $0) },
-            uniquingKeysWith: { first, _ in first })
-        guard let opened = opened({ found[$0] }) else { return }
-        let viewer = makeViewer(opened.items[opened.index], opened.items, allowsVisibleDuplicateThumbnails: asGroup)
+        guard
+            let opened = duplicates?.viewerItems(
+                opening: uid, in: list, groupID: groupID, lookup: timelineModel.allLibraryItems(matching:))
+        else { return }
+        let viewer = makeViewer(
+            opened.items[opened.index], opened.items, allowsVisibleDuplicateThumbnails: opened.offersMerge)
         viewerFollowsReplacements = false
         viewerHasNoGridSource = false
         zoom = nil
         viewerModel = viewer
-        duplicateViewerGroup = asGroup ? DuplicateViewerGroup(viewer: viewer) : nil
+        duplicateViewerGroup = opened.offersMerge ? DuplicateViewerGroup(viewer: viewer) : nil
     }
 
     /// The group of duplicates that `viewer` shows. Nil for a viewer opened anywhere else, also after the viewer of a

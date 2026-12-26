@@ -1389,30 +1389,26 @@ public final class ExactDuplicatesModel {
         await merge(groupID: groupID)
     }
 
-    /// The photos to show in the viewer when the person opens `member`: the members of its group that `item` finds,
-    /// in the order of the group, and the position of `member` among them. Nil while `item` does not find `member`,
-    /// for example right after launch before the library shows it.
+    /// Keep the group order even when the library returns another order. Review lists never offer a merge.
     public func viewerItems(
-        opening member: PhotoUID, inGroup groupID: String, item: (PhotoUID) -> PhotoItem?
-    ) -> (items: [PhotoItem], index: Int)? {
-        group(withID: groupID).flatMap { Self.viewerItems(opening: member, among: $0.members, item: item) }
-    }
-
-    /// The photos to show in the viewer when the person opens `member` of group `groupID` of `list`, as
-    /// `viewerItems(opening:inGroup:item:)` finds them. The viewer offers no merge for them.
-    public func viewerItems(
-        opening member: PhotoUID, in list: ExactDuplicateReviewList, groupID: String, item: (PhotoUID) -> PhotoItem?
-    ) -> (items: [PhotoItem], index: Int)? {
-        reviewGroup(list, id: groupID).flatMap { Self.viewerItems(opening: member, among: $0.members, item: item) }
-    }
-
-    private static func viewerItems(
-        opening member: PhotoUID, among members: [PhotoUID], item: (PhotoUID) -> PhotoItem?
-    ) -> (items: [PhotoItem], index: Int)? {
-        guard members.contains(member) else { return nil }
-        let items = members.compactMap(item)
+        opening member: PhotoUID, in list: ExactDuplicateReviewList? = nil, groupID: String,
+        lookup: (Set<PhotoUID>) -> [PhotoItem]
+    ) -> (items: [PhotoItem], index: Int, offersMerge: Bool)? {
+        let members: [PhotoUID]
+        let offersMerge: Bool
+        if let list {
+            guard let group = reviewGroup(list, id: groupID) else { return nil }
+            members = group.members
+            offersMerge = false
+        } else {
+            guard let group = group(withID: groupID) else { return nil }
+            members = group.members
+            offersMerge = exactAction(group)
+        }
+        let found = Dictionary(lookup(Set(members)).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        let items = members.compactMap { found[$0] }
         guard let index = items.firstIndex(where: { $0.uid == member }) else { return nil }
-        return (items, index)
+        return (items, index, offersMerge)
     }
 
     /// The person moved photos to Recently Deleted elsewhere, for example in the viewer. They leave their groups at

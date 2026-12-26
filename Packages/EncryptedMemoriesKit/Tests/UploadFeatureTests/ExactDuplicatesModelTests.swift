@@ -687,11 +687,13 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let shown = [a1, a3].map { PhotoItem(uid: $0, captureTime: date(0), mediaType: "image/jpeg") }
         let item = { (uid: PhotoUID) in shown.first { $0.uid == uid } }
 
-        let opened = model.viewerItems(opening: a3, inGroup: "A", item: item)
+        let lookup = { (ids: Set<PhotoUID>) in ids.compactMap(item) }
+        let opened = model.viewerItems(opening: a3, groupID: "A", lookup: lookup)
         XCTAssertEqual(opened?.items.map(\.uid), [a1, a3], "a copy that the library does not show yet stays out")
+        XCTAssertEqual(opened?.offersMerge, true)
         XCTAssertEqual(opened?.index, 1)
-        XCTAssertNil(model.viewerItems(opening: a2, inGroup: "A", item: item), "the tapped copy is not ready")
-        XCTAssertNil(model.viewerItems(opening: b1, inGroup: "A", item: item))
+        XCTAssertNil(model.viewerItems(opening: a2, groupID: "A", lookup: lookup), "the tapped copy is not ready")
+        XCTAssertNil(model.viewerItems(opening: b1, groupID: "A", lookup: lookup))
     }
 
     // MARK: - Facts of each copy
@@ -2026,15 +2028,18 @@ final class ExactDuplicatesModelTests: XCTestCase {
             uid == self.a2 ? nil : PhotoItem(uid: uid, captureTime: Date(), mediaType: "image/heic")
         }
 
-        let opened = model.viewerItems(opening: a3, in: .differing, groupID: "A", item: item)
+        let lookup = { (ids: Set<PhotoUID>) in ids.compactMap(item) }
+        let opened = model.viewerItems(opening: a3, in: .differing, groupID: "A", lookup: lookup)
 
         XCTAssertEqual(opened?.items.map(\.uid), [a1, a3], "the copies that the library shows, a2 not yet")
+        XCTAssertEqual(opened?.offersMerge, false)
         XCTAssertEqual(opened?.index, 1)
         XCTAssertNil(
-            model.viewerItems(opening: a2, in: .differing, groupID: "A", item: item), "the tapped copy is not ready")
-        XCTAssertNil(model.viewerItems(opening: a1, in: .differing, groupID: "B", item: item))
+            model.viewerItems(opening: a2, in: .differing, groupID: "A", lookup: lookup), "the tapped copy is not ready"
+        )
+        XCTAssertNil(model.viewerItems(opening: a1, in: .differing, groupID: "B", lookup: lookup))
         XCTAssertEqual(
-            model.viewerItems(opening: a1, inGroup: "A", item: item)?.items.map(\.uid), [a1],
+            model.viewerItems(opening: a1, groupID: "A", lookup: lookup)?.items.map(\.uid), [a1],
             "the identical group shows only its own copies")
     }
 
@@ -2193,8 +2198,10 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.fileType(of: x3, in: .possible), "HEIC")
         XCTAssertEqual(model.byteSize(of: x2, in: .possible), 2)
         let item = { (uid: PhotoUID) in PhotoItem(uid: uid, captureTime: Date(), mediaType: "image/jpeg") }
-        let opened = model.viewerItems(opening: x2, in: .possible, groupID: "v/x1", item: item)
+        let lookup = { (ids: Set<PhotoUID>) in ids.compactMap(item) }
+        let opened = model.viewerItems(opening: x2, in: .possible, groupID: "v/x1", lookup: lookup)
         XCTAssertEqual(opened?.items.map(\.uid), [x1, x2, x3])
+        XCTAssertEqual(opened?.offersMerge, false)
         XCTAssertEqual(opened?.index, 1)
     }
 

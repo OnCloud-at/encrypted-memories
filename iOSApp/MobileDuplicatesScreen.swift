@@ -42,17 +42,12 @@ struct MobileDuplicatesScreen: View {
 
     /// Opens `uid` with the other photos of its group that the library shows.
     private func openPhoto(_ uid: PhotoUID, groupID: String, in list: ExactDuplicateReviewList?) {
-        let snapshot = libraryModel.snapshot
-        let item = { (uid: PhotoUID) in snapshot.item(for: uid) }
-        let opened =
-            if let list {
-                model.viewerItems(opening: uid, in: list, groupID: groupID, item: item)
-            } else {
-                model.viewerItems(opening: uid, inGroup: groupID, item: item)
-            }
-        guard let opened else { return }
+        guard
+            let opened = model.viewerItems(
+                opening: uid, in: list, groupID: groupID, lookup: libraryModel.snapshot.items(withUIDs:))
+        else { return }
         viewerRouter.presentation = MobileViewerPresentation(
             index: opened.index, items: opened.items, context: .library,
-            duplicateGroup: list == nil ? MobileDuplicateViewerGroup(model: model) : nil)
+            duplicateGroup: opened.offersMerge ? MobileDuplicateViewerGroup(model: model) : nil)
     }
 }
