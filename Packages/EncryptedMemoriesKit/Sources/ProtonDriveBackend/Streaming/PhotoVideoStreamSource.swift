@@ -332,6 +332,8 @@ actor PhotoVideoStreamSource {
     /// so a later streaming play serves entirely from local encrypted bytes. Used after a Live Photo motion
     /// request and before playback starts. Idempotent: skips blocks already cached.
     func prefetchEncrypted(uid: PhotoUID) async throws {
+        try Task.checkCancellation()
+        guard cache.storesBlocks else { return }
         let ownerGeneration = cache.captureOwnerGeneration()
         let prepared = try await prepare(uid: uid)
         for block in prepared.blocks
