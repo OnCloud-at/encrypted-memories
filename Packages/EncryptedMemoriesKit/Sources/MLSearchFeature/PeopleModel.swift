@@ -28,7 +28,10 @@ public final class PeopleModel {
     public var editingFace: FaceInPhoto?
     var editingAvailable = true
     var merging: FacePerson?
-    var proposal: PersonMergeProposal?
+    private var shownProposal: (value: PersonMergeProposal, revision: MLNameRevision)?
+    var proposal: PersonMergeProposal? { shownProposal?.revision.valid == true ? shownProposal?.value : nil }
+
+    func cancelMergeChoice() { shownProposal = nil }
     var mergeDraft: PersonMergeDraft?
     var candidates: [FacePerson] { mergeCandidates?.current ?? [] }
 
@@ -74,7 +77,7 @@ public final class PeopleModel {
         editing = nil
         editingFace = nil
         merging = nil
-        proposal = nil
+        cancelMergeChoice()
         mergeDraft = nil
         mergeCandidates = nil
         editFailure = nil
@@ -249,7 +252,7 @@ public final class PeopleModel {
             editing = nil
             editingFace = nil
             merging = nil
-            proposal = nil
+            cancelMergeChoice()
         }
         await refresh()
         return true
@@ -266,7 +269,10 @@ public final class PeopleModel {
         do {
             let proposal = try PersonMergeProposal(people, draft: draft)
             if proposal.needsChoice {
-                self.proposal = proposal
+                guard let revision = directory?.revision ?? detailRead?.revision, revision.valid else {
+                    throw FaceStoreError.changed
+                }
+                shownProposal = (proposal, revision)
             } else {
                 Task { await merge(proposal, choices: nil) }
             }
@@ -286,7 +292,7 @@ public final class PeopleModel {
             feedback: L10n.string("people.merged")))
         {
             // Require a fresh pick after the participants changed. The form draft remains open.
-            self.proposal = nil
+            cancelMergeChoice()
             merging = nil
         }
     }

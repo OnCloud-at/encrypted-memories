@@ -266,6 +266,7 @@
                 // In selection mode a hold on an unselected photo selects a range instead of lifting it.
                 !host.swipeSelection.ownsLongPress(on: pressed)
             else { return [] }
+            host.cancelPhotoTap()
             let items = liftItems(around: pressed)
             // A Live Photo leaves as its still and its motion video.
             let files = OutboundMedia.files(for: items)
@@ -338,6 +339,7 @@
             willDisplayMenuFor configuration: UIContextMenuConfiguration,
             animator: (any UIContextMenuInteractionAnimating)?
         ) {
+            host?.cancelPhotoTap()
             systemPresentations += 1
         }
 

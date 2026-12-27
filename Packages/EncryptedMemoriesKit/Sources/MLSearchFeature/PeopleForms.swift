@@ -187,7 +187,7 @@ private struct MergeChoices: View {
             .navigationTitle(L10n.string("people.choose_details"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.string("action.cancel")) { model.proposal = nil }
+                    Button(L10n.string("action.cancel")) { model.cancelMergeChoice() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L10n.string("duplicates.merge")) { Task { await model.merge(proposal, choices: choices) } }
@@ -221,7 +221,7 @@ private struct PeopleMergeSheets: ViewModifier {
     }
 
     private var hasChoices: Binding<Bool> {
-        Binding(get: { enabled && model.proposal != nil }, set: { if !$0 && enabled { model.proposal = nil } })
+        Binding(get: { enabled && model.proposal != nil }, set: { if !$0 && enabled { model.cancelMergeChoice() } })
     }
 
     func body(content: Content) -> some View {
