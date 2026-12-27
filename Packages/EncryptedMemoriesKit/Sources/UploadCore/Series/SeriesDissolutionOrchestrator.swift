@@ -439,7 +439,7 @@ public actor SeriesDissolutionOrchestrator {
             throw SeriesDissolutionError.copyNotConfirmed
         }
         try Task.checkCancellation()
-        // Keep Everything remains possible until the backend finishes its local restore checks.
+        // Save the choice only when the first request has a permit and is ready to leave.
         let saved = journal
         journal.phase = .trashingSeries
         do {
@@ -450,12 +450,16 @@ public actor SeriesDissolutionOrchestrator {
                 if saved.phase == .copyingFavorites { try journalStore.save(journal) }
             }
         } catch {
-            if saved.phase == .copyingFavorites, case UploadError.retryableBackend(401, _) = error,
-                try journalStore.journal(forSeries: journal.seriesMainUID) == journal
-            {
+            let cause: any Error
+            switch error {
+            case ConnectionLossWait.WriteFailure.neverStarted(let failure): cause = failure
+            case UploadError.retryableBackend(401, _): cause = error
+            default: throw error
+            }
+            if saved.phase == .copyingFavorites, try journalStore.journal(forSeries: journal.seriesMainUID) == journal {
                 try journalStore.save(saved)
             }
-            throw error
+            throw cause
         }
         guard try await remote.activeUIDs(among: batch).isEmpty else {
             throw SeriesDissolutionError.trashNotConfirmed

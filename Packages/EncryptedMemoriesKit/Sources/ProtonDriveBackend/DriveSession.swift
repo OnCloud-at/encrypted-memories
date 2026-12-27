@@ -96,7 +96,7 @@ final class DriveSession: @unchecked Sendable {
         body: [String: Any]? = nil,
         stopAfterRefresh: DriveBatchActionError? = nil,
         reportAccountRefreshFailure: Bool = false,
-        retryOn429: Bool
+        retryOn429: Bool, beforeSend: (@Sendable () throws -> Void)? = nil
     ) async throws -> Data {
         func makeRequest() throws -> BufferedHTTPExecutor.Request {
             var request = URLRequest(url: makeURL(path))
@@ -116,6 +116,7 @@ final class DriveSession: @unchecked Sendable {
                 try makeRequest(), urlSession: urlSession, governor: requestGovernor,
                 label: .api(method: method, path: path),
                 retryOn401: true, retryOn429: retryOn429, repeatsUnstartedWrites: stopAfterRefresh == nil,
+                beforeSend: beforeSend,
                 retryAfterRateLimit: { _ in try makeRequest() },
                 refreshAfterUnauthorized: { attempt in
                     let outcome = await self.refreshOutcome(after: attempt.credentialGeneration)
@@ -617,10 +618,12 @@ extension DriveSession {
     /// This endpoint is a multistatus batch. It returns HTTP 200 with per-item result codes
     /// in `Responses[].Response`. A failed move must be detected from the body; ignoring it turns every
     /// failure into a silent "success" (photo gone from the grid, never in Recently Deleted).
-    func trash(volumeID: String, linkIDs: [String]) async throws {
+    func trash(
+        volumeID: String, linkIDs: [String], beforeSend: (@Sendable ([String]) throws -> Void)? = nil
+    ) async throws {
         try await batchLinkAction(
             "trash", volumeID: volumeID, linkIDs: linkIDs,
-            path: "/drive/v2/volumes/\(volumeID)/trash_multiple", method: "POST")
+            path: "/drive/v2/volumes/\(volumeID)/trash_multiple", method: "POST", beforeSend: beforeSend)
     }
 
     /// Restores photos from trash (batch). Same multistatus contract as `trash`.
@@ -635,7 +638,8 @@ extension DriveSession {
     /// partial move for success. The error names the links worth another attempt: links without an unambiguous
     /// answer, and links whose request failed for a transient reason or was never sent.
     private func batchLinkAction(
-        _ action: String, volumeID: String, linkIDs: [String], path: String, method: String
+        _ action: String, volumeID: String, linkIDs: [String], path: String, method: String,
+        beforeSend: (@Sendable ([String]) throws -> Void)? = nil
     ) async throws {
         guard !linkIDs.isEmpty else { return }
         var succeeded = 0
@@ -652,7 +656,7 @@ extension DriveSession {
                     ? DriveBatchActionError(failed: chunk.count, retryableLinkIDs: Set(chunk), total: chunk.count) : nil
                 data = try await authedData(
                     path: path, method: method, body: ["LinkIDs": chunk], stopAfterRefresh: interrupted,
-                    retryOn429: false)
+                    retryOn429: false, beforeSend: beforeSend.map { send in { @Sendable in try send(chunk) } })
             } catch {
                 // A single request keeps its own error for the caller. Otherwise every link settles on its own: a final
                 // rejection refuses this request's links, and links of a transient failure or of unsent requests retry.

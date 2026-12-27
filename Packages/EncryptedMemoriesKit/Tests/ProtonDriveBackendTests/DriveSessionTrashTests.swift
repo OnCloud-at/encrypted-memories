@@ -219,6 +219,22 @@ extension DriveSessionStubSuite {
             #expect(try posts.map(linkIDs(inBodyOf:)) == [["main", "late"]])
             #expect(await fixture.effects.restore([main, foreign]) == .done)
             #expect(try fixture.restoredLinkIDs() == [["main"], ["frame"]])
+
+            let route = "POST /drive/v2/volumes/own-volume/trash_multiple"
+            for code in [URLError.Code.dataNotAllowed, .internationalRoamingOff, .notConnectedToInternet] {
+                StubURLProtocol.fail(route, code: code.rawValue)
+                #expect(await fixture.effects.trash([main]) == .refused([main]))
+            }
+            await #expect(throws: URLError.self) { try await fixture.bridge.trash([main]) }
+            await #expect(throws: ConnectionLossWait.WriteFailure.self) {
+                try await fixture.bridge.trashSeries([main]) {}
+            }
+            // A refusal before URLSession created a task has no start metrics.
+            await #expect(throws: URLError.self) {
+                try await fixture.bridge.trashSeries([main]) { throw URLError(.notConnectedToInternet) }
+            }
+            StubURLProtocol.fail(route, code: NSURLErrorNetworkConnectionLost)
+            #expect(await fixture.effects.trash([main]) == .retrying([main]))
         }
 
         @Test func trashPostsLinkIDsToV2VolumeTrashMultiple() async throws {
@@ -377,12 +393,16 @@ extension DriveSessionStubSuite {
             #expect(allRefused == .permanentFailure)
             #expect(transport == .retrying([answered, refused]))
             #expect(transport.notApplied.isEmpty)
-            let lost = await ProtonPendingRemoteEffects.runBatch([answered, refused]) {
-                throw URLError(.networkConnectionLost)
+            for code in [
+                URLError.Code.notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost,
+                .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff,
+            ] {
+                let bare = await ProtonPendingRemoteEffects.runBatch([answered, refused]) { throw URLError(code) }
+                #expect(bare == transport)
             }
-            #expect(lost == transport)
             for error: any Error in [
-                URLError(.notConnectedToInternet), ProtonAuthError.apiError(code: 429, message: ""),
+                ConnectionLossWait.WriteFailure.neverStarted(URLError(.notConnectedToInternet)),
+                ProtonAuthError.apiError(code: 429, message: ""),
                 ProtonAuthError.apiError(code: 503, message: ""),
                 UploadError.retryableBackend(code: 401, message: ""), DriveBridgeError.noPhotosShare,
                 TrashedSeriesRestoreJournal.unavailable,

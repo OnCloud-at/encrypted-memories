@@ -170,15 +170,18 @@ final class SeriesDissolutionTests: XCTestCase {
     }
 
     func testAbandonKeepsAJournalWhoseTrashStepStarted() async throws {
-        for rejected in [false, true] {
-            server.preparationFails = !rejected
-            server.unauthorized = rejected
+        for failure: (any Error)? in [
+            nil, UploadError.retryableBackend(code: 401, message: "rejected"),
+            ConnectionLossWait.WriteFailure.neverStarted(URLError(.notConnectedToInternet)),
+        ] {
+            server.preparationFails = failure == nil
+            server.dispatchError = failure
             _ = try? await makeOrchestrator().keepOnlyFavorites(
                 seriesMainUID: main, seriesUIDs: series, favoriteUIDs: [member("m3")])
             XCTAssertEqual(try journalStore.journal(forSeries: main)?.phase, .copyingFavorites)
             try await makeOrchestrator().abandon(seriesMainUID: main)
             server.preparationFails = false
-            server.unauthorized = false
+            server.dispatchError = nil
             let resumed = try await makeOrchestrator().resumePending()
             XCTAssertTrue(resumed.isEmpty)
             XCTAssertTrue(server.trashCalls.isEmpty)
@@ -953,11 +956,11 @@ final class SeriesDissolutionTests: XCTestCase {
         XCTAssertEqual(try journalStore.journal(forSeries: photos[0]), saved)
 
         server.restoreFromTrash(copy.nodeID)
-        server.unauthorized = true
+        server.dispatchError = UploadError.retryableBackend(code: 401, message: "rejected")
         _ = try await makeOrchestrator().resumePending()
         XCTAssertEqual(
             try journalStore.journal(forSeries: photos[0]), saved, "a later refusal cannot undo the first batch")
-        server.unauthorized = false
+        server.dispatchError = nil
         let other = member("other")
         server.addRemoteRow(name: "other", contentOf: "m2", state: .active, linkID: other.nodeID, clientUID: nil)
         try journalStore.save(
@@ -1510,11 +1513,11 @@ private final class FakeSeriesServer: SeriesDissolutionRemote, SeriesAlbumCarryO
     }
 
     var preparationFails = false
-    var unauthorized = false
+    var dispatchError: (any Error)?
     func trashSeries(_ uids: [PhotoUID], beforeSend: @escaping @Sendable () throws -> Void) async throws {
         if preparationFails { throw SeriesDissolutionError.libraryUnavailable }
         try beforeSend()
-        if unauthorized { throw UploadError.retryableBackend(code: 401, message: "rejected") }
+        if let dispatchError { throw dispatchError }
         try lock.withLock {
             if trashFailures > 0 {
                 trashFailures -= 1

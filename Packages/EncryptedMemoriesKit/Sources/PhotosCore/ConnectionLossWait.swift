@@ -6,6 +6,8 @@ import Foundation
 /// never refuses one: after the wait the request runs and fails as it does without this type. A device that was
 /// offline from the start lost no connection, so nothing waits there.
 public struct ConnectionLossWait: Sendable {
+    package enum WriteFailure: Error { case neverStarted(any Error) }
+
     public static let shared = ConnectionLossWait(state: .shared)
 
     /// How long requests wait for the network, counted once from the loss.

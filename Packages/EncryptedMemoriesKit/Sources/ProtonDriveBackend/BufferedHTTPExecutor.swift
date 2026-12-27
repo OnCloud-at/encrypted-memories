@@ -25,6 +25,7 @@ enum BufferedHTTPExecutor {
         retryOn401: Bool,
         retryOn429: Bool,
         repeatsUnstartedWrites: Bool = true,
+        beforeSend: (@Sendable () throws -> Void)? = nil,
         retryAfterRateLimit: (Request) throws -> Request,
         refreshAfterUnauthorized: (Request) async throws -> Request?
     ) async throws -> Response {
@@ -34,7 +35,7 @@ enum BufferedHTTPExecutor {
         while true {
             let result = try await send(
                 attempt.request, urlSession: urlSession, governor: governor,
-                label: label, repeatsUnstartedWrites: repeatsUnstartedWrites)
+                label: label, repeatsUnstartedWrites: repeatsUnstartedWrites, beforeSend: beforeSend)
             if result.response.statusCode == 429, canRetryRateLimit {
                 canRetryRateLimit = false
                 attempt = try retryAfterRateLimit(attempt)
@@ -58,22 +59,22 @@ enum BufferedHTTPExecutor {
         urlSession: URLSession,
         governor: ProtonRequestGovernor,
         label: ProtonRequestLabel,
-        repeatsUnstartedWrites: Bool
+        repeatsUnstartedWrites: Bool, beforeSend: (@Sendable () throws -> Void)?
     ) async throws -> Response {
         var start = RequestStartRecorder()
         let attempt = {
             start = RequestStartRecorder()
-            return try await sendOnce(
-                request, urlSession: urlSession, governor: governor, label: label, taskDelegate: start)
+            do {
+                return try await sendOnce(
+                    request, urlSession: urlSession, governor: governor, label: label, taskDelegate: start,
+                    beforeSend: beforeSend)
+            } catch  where beforeSend != nil && !repeatsUnstartedWrites && start.provesNoStart(error) {
+                throw ConnectionLossWait.WriteFailure.neverStarted(error)
+            }
         }
-        return try await governor.connectionLoss.run(
-            attempt,
-            canRepeat: { error in
-                if label.isRead { return true }
-                // A lost connection existed, so the write can have left on it.
-                return repeatsUnstartedWrites && start.neverStarted
-                    && (error as? URLError)?.code != .networkConnectionLost
-            })
+        return try await governor.connectionLoss.run(attempt) { error in
+            label.isRead || (repeatsUnstartedWrites && start.provesNoStart(error))
+        }
     }
 
     /// Each attempt releases its own permit before any retry policy or refresh callback runs.
@@ -82,13 +83,14 @@ enum BufferedHTTPExecutor {
         urlSession: URLSession,
         governor: ProtonRequestGovernor,
         label: ProtonRequestLabel,
-        taskDelegate: any URLSessionTaskDelegate
+        taskDelegate: any URLSessionTaskDelegate, beforeSend: (@Sendable () throws -> Void)?
     ) async throws -> Response {
         let permit = try await governor.acquire(
             scope: .api, priority: ProtonRequestContext.fixedAPIPriority, label: label)
         let data: Data
         let response: URLResponse
         do {
+            try beforeSend?()
             (data, response) = try await urlSession.data(for: request, delegate: taskDelegate)
         } catch {
             await governor.finish(
@@ -111,7 +113,15 @@ private final class RequestStartRecorder: NSObject, URLSessionTaskDelegate, @unc
     private var started: Bool?
 
     /// False without metrics: only a proof allows a second write.
-    var neverStarted: Bool { lock.withLock { started == false } }
+    func provesNoStart(_ error: any Error) -> Bool {
+        // A lost connection existed, so the write can have left on it.
+        guard lock.withLock({ started == false }), let failure = error as? URLError else { return false }
+        switch failure.code {
+        case .networkConnectionLost: return false
+        case .dataNotAllowed, .internationalRoamingOff: return true
+        default: return ConnectionLossWait.isConnectionFailure(error)
+        }
+    }
 
     func urlSession(
         _ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics

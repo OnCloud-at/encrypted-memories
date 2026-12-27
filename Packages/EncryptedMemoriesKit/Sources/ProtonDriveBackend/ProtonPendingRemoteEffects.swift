@@ -24,7 +24,13 @@ public struct ProtonPendingRemoteEffects: PendingRemoteEffects {
     }
 
     public func trash(_ uids: [PhotoUID]) async -> PendingBatchEffectResult {
-        await runOwnBatch(uids) { try await $0.trash($1) }
+        await runOwnBatch(uids) { provider, photos in
+            if let bridge = provider as? DriveSDKBridge {
+                try await bridge.trashPending(photos)
+            } else {
+                try await provider.trash(photos)
+            }
+        }
     }
 
     public func restore(_ uids: [PhotoUID]) async -> PendingBatchEffectResult {
@@ -84,9 +90,8 @@ public struct ProtonPendingRemoteEffects: PendingRemoteEffects {
         }
         if case .retryableBackend(401, _)? = error as? UploadError { return true }
         if case .noPhotosShare? = error as? DriveBridgeError { return true }
-        if error as? UploadError == TrashedSeriesRestoreJournal.unavailable { return true }
-        return ConnectionLossWait.isConnectionFailure(error)
-            && (error as NSError).code != NSURLErrorNetworkConnectionLost
+        if case ConnectionLossWait.WriteFailure.neverStarted = error { return true }
+        return error as? UploadError == TrashedSeriesRestoreJournal.unavailable
     }
 
     /// Transport errors and the statuses that `ProtonFailureClassifier.httpStatus` calls temporary retry, as do
