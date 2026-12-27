@@ -7208,6 +7208,13 @@
         "en": { "stringUnit": { "state": "translated", "value": "Favorites from %@" } }
       }
     },
+    "people.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": { "stringUnit": { "state": "translated", "value": "Personen" } },
+        "en": { "stringUnit": { "state": "translated", "value": "People" } }
+      }
+    },
     "search.concept.people": {
       "localizations": {
         "de": { "stringUnit": { "state": "translated", "value": "Menschen" } },
@@ -8347,6 +8354,41 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Cats & Dogs" } },
         "de": { "stringUnit": { "state": "translated", "value": "Katzen & Hunde" } }
+      }
+    },
+    "intro.art.dog": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Dog" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Hund" } }
+      }
+    },
+    "intro.art.seaside": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Seaside" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Am Meer" } }
+      }
+    },
+    "intro.art.mountains": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Mountains" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Berge" } }
+      }
+    },
+    "intro.art.trips": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Trips" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Unterwegs" } }
+      }
+    },
+    "intro.art.home": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Home" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Zuhause" } }
       }
     },
     "intro.subtitle": {

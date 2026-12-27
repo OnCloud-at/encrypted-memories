@@ -7,22 +7,40 @@ struct WelcomePage<SignIn: View, Notices: View>: View {
     @ViewBuilder let notices: Notices
     @ViewBuilder let signIn: SignIn
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.appearsActive) private var windowActive
+    @State private var act = WelcomePhotoWall.Act.library
+    @State private var autoplayStep = 0
+    @State private var tapped: WelcomePhotoWall.Act?
+    @State private var replay = 0
+    @State private var lastReplay = 0
+    @State private var showsLibrary = true
+    @State private var scrollArtworkVisible = false
+
+    private enum ScrollTarget { case artwork }
+
+    private struct Playback: Equatable {
+        let act: WelcomePhotoWall.Act?
+        let replay: Int
+        let reduced: Bool
+    }
 
     var body: some View {
         GeometryReader { proxy in
             let fold = proxy.activeDivisions
             if let hinge = fold.horizontalFold {
                 VStack(spacing: hinge.height) {
-                    art.frame(height: max(0, hinge.minY))
+                    art(fadeTo: .bottom).frame(height: max(0, hinge.minY))
                     panel()
                 }
             } else if fold.verticalFold != nil || proxy.size.width >= 720 {
                 HStack(spacing: fold.verticalFold?.width ?? 0) {
-                    art.frame(width: fold.verticalFold?.minX ?? proxy.size.width / 2)
+                    art(fadeTo: .trailing).frame(width: fold.verticalFold?.minX ?? proxy.size.width / 2)
                     panel()
                 }
             } else {
-                panel(artHeight: min(310, proxy.size.height / 3))
+                panel(artHeight: min(type.isAccessibilitySize ? 140 : 310, proxy.size.height * 0.4))
             }
         }
         .multilineTextAlignment(.center)
@@ -30,146 +48,209 @@ struct WelcomePage<SignIn: View, Notices: View>: View {
 
     private func panel(artHeight: CGFloat? = nil) -> some View {
         VStack(spacing: 12) {
-            ScrollView {
-                VStack(spacing: 16) {
-                    if let artHeight, !type.isAccessibilitySize { art.frame(height: artHeight) }
-                    MemoriesBrandMark(height: 48).accessibilityHidden(true)
-                    Text(ProductBrand.displayName).font(.title.bold()).accessibilityAddTraits(.isHeader)
-                    Text(L10n.string("intro.subtitle")).foregroundStyle(.secondary)
-                    point("photo.stack", "library.title", "intro.library")
-                    point("arrow.up.circle", "intro.backup", "intro.backup_description")
-                    point("magnifyingglass", "intro.search", "intro.search_description")
-                    if type.isAccessibilitySize { notices }
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(spacing: 16) {
+                        if let artHeight {
+                            art(fadeTo: .bottom, visible: scrollArtworkVisible).frame(height: artHeight)
+                                .onScrollVisibilityChange(threshold: 0.35) { scrollArtworkVisible = $0 }
+                                .id(ScrollTarget.artwork).padding(.bottom, -20)
+                        }
+                        VStack(spacing: 8) {
+                            Text(ProductBrand.displayName).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                            Text(L10n.string("intro.subtitle")).foregroundStyle(.secondary)
+                            point(.library, "photo.stack", "library.title", "intro.library") { reveal(in: scroll) }
+                            point(.backup, "arrow.up.circle", "intro.backup", "intro.backup_description") {
+                                reveal(in: scroll)
+                            }
+                            point(.search, "magnifyingglass", "intro.search", "intro.search_description") {
+                                reveal(in: scroll)
+                            }
+                            if type.isAccessibilitySize { notices }
+                        }
+                        .padding(.horizontal, 20).frame(maxWidth: 450)
+                    }
                 }
+                .scrollBounceBehavior(.basedOnSize)
+                .defaultScrollAnchor(artHeight == nil ? .center : .top, for: .alignment)
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .defaultScrollAnchor(.center, for: .alignment)
-            signIn
-            if !type.isAccessibilitySize { notices }
+            VStack(spacing: 12) {
+                signIn
+                if !type.isAccessibilitySize { notices }
+            }
+            .padding(.horizontal, 20).frame(maxWidth: 410)
         }
-        .frame(maxWidth: 410).padding(20).frame(maxWidth: .infinity)
+        .padding(.bottom, 12).frame(maxWidth: .infinity)
+    }
+
+    private func reveal(in scroll: ScrollViewProxy) {
+        guard !scrollArtworkVisible else { return }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.28)) {
+            scroll.scrollTo(ScrollTarget.artwork, anchor: .top)
+        }
     }
 
     private func point(
-        _ icon: String, _ title: String.LocalizationValue, _ copy: String.LocalizationValue
-    )
-        -> some View
-    {
-        Label {
-            VStack(alignment: .leading) {
-                Text(L10n.string(title)).font(.headline)
-                Text(L10n.string(copy)).font(.subheadline).foregroundStyle(.secondary)
+        _ selection: WelcomePhotoWall.Act, _ icon: String, _ title: String.LocalizationValue,
+        _ copy: String.LocalizationValue, revealArtwork: @escaping () -> Void
+    ) -> some View {
+        Button {
+            tapped = selection
+            replay += 1
+            revealArtwork()
+        } label: {
+            Label {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(L10n.string(title)).font(.headline)
+                    Text(L10n.string(copy)).font(.subheadline).foregroundStyle(.secondary)
+                }
+            } icon: {
+                Image(systemName: icon).foregroundStyle(ProtonColor.primary).frame(width: 24)
             }
-        } icon: {
-            Image(systemName: icon).foregroundStyle(ProtonColor.primary)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .multilineTextAlignment(.leading).padding(.horizontal, 10).padding(.vertical, 4)
+            .background(
+                (tapped ?? act) == selection ? ProtonColor.primary.opacity(0.13) : .clear, in: .rect(cornerRadius: 13)
+            )
+            .contentShape(.rect)
         }
-        .frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
-        .accessibilityElement(children: .combine)
+        .buttonStyle(.plain)
+        .accessibilityAddTraits((tapped ?? act) == selection ? .isSelected : [])
     }
 
-    private var art: some View {
-        ZStack {
-            DrawnScreen(kind: .backup).scaleEffect(0.82).rotationEffect(.degrees(-8)).offset(x: -114, y: 30)
-            DrawnScreen(kind: .search).scaleEffect(0.82).rotationEffect(.degrees(8)).offset(x: 114, y: 30)
-            DrawnScreen(kind: .library)
+    private func art(fadeTo end: UnitPoint, visible: Bool = true) -> some View {
+        let playback =
+            visible && phase == .active && windowActive
+            ? Playback(act: tapped, replay: replay, reduced: reduceMotion) : nil
+        return WelcomePhotoWall(act: act, showsLibrary: showsLibrary, active: playback != nil)
+            .task(id: playback) {
+                showsLibrary = true
+                if let playback { await play(playback) }
+            }
+            .mask {
+                LinearGradient(
+                    stops: [.init(color: .black, location: 0.64), .init(color: .clear, location: 1)],
+                    startPoint: end == .bottom ? .top : .leading, endPoint: end)
+            }
+    }
+
+    private func play(_ playback: Playback) async {
+        let sequence: [WelcomePhotoWall.Act] = [.backup, .search, .library]
+        if playback.reduced {
+            act = playback.act ?? .library
+            lastReplay = playback.replay
+            autoplayStep = sequence.count
+        } else if let selection = playback.act {
+            guard playback.replay != lastReplay else { return }
+            if selection == .library || selection == act {
+                act = .library
+                showsLibrary = selection != .library
+                do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            act = selection
+            showsLibrary = true
+            lastReplay = playback.replay
+        } else {
+            for next in sequence.dropFirst(autoplayStep) {
+                do { try await Task.sleep(for: .seconds(2.6)) } catch { return }
+                guard !Task.isCancelled else { return }
+                act = next
+                autoplayStep += 1
+            }
         }
-        .frame(width: 410, height: 340).fitDrawing(410, 340)
     }
 }
 
-private extension View {
-    func fitDrawing(_ width: CGFloat, _ height: CGFloat) -> some View {
-        GeometryReader { proxy in
-            scaleEffect(min(proxy.size.width / width, proxy.size.height / height))
-                .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
-        }
-        .accessibilityHidden(true)
-    }
-}
+private struct WelcomePhotoWall: View {
+    enum Act { case library, backup, search }
 
-private struct DrawnScreen: View {
-    enum Kind { case library, backup, search, collections, smart, off, duplicates }
-    let kind: Kind
-    var desktop = false
-    private let accent = ProtonColor.primary
+    let act: Act
+    let showsLibrary: Bool
+    let active: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var photos = IntroductionPhotos()
+    @State private var allowsDrift = false
+    @State private var drifts = false
+
+    private static let scenery = [
+        "beach", "alps", "street", "tulips", "cat2", "lake", "balloon", "dusk", "kitten",
+        "peak", "coffee", "trees", "waves", "dunes", "tulip", "hike", "kitten2",
+    ]
+    private static let dogs = ["dog", "puppy", "dog2", "dog3"]
 
     var body: some View {
-        HStack(spacing: 0) {
-            if desktop, kind != .off {
-                VStack(spacing: 6) {
-                    ForEach(0..<13) { index in
-                        bar(index == 7 && kind == .smart || index == 11 && kind == .duplicates)
-                    }
-                }
-                .frame(width: 120).padding(10).background(.quaternary)
-            }
-            VStack(spacing: 9) {
-                if kind == .search { Label("", systemImage: "magnifyingglass").labelStyle(.iconOnly) }
-                bar()
-                switch kind {
-                case .library: tiles(3, 5)
-                case .search: tiles(2, 3)
-                case .backup:
-                    tiles(3, 1)
-                    Spacer()
-                    icon("arrow.up.circle")
-                    bar(true)
-                case .collections:
-                    tiles(desktop ? 6 : 2, desktop ? 5 : 1)
-                    if !desktop { ForEach(0..<6) { _ in bar() } }
-                case .smart:
-                    tiles(desktop ? 6 : 3, desktop ? 5 : 2, symbol: "pawprint.fill")
-                    if !desktop { tiles(3, 2, symbol: "doc.text.fill") }
-                case .off:
-                    HStack {
-                        ForEach(["person.2.fill", "pawprint.fill", "doc.text"], id: \.self) { icon($0) }
-                    }.padding(.vertical, 16)
-                    HStack {
-                        icon("sparkle.magnifyingglass")
-                        bar()
-                        Capsule().fill(.tertiary).frame(width: 30, height: 16)
-                            .overlay(alignment: .leading) { Circle().fill(.white).padding(2) }
-                    }
-                    bar()
-                case .duplicates:
-                    ForEach(0..<3) { group in
-                        HStack(alignment: .center) {
-                            tiles(group == 0 ? 2 : 3, 1, sameScene: true)
-                            if desktop { bar(true) }
+        GeometryReader { proxy in
+            let size = proxy.size
+            let columns = size.width > 520 ? 5 : 4
+            let side = max(6, size.width * 1.16 / CGFloat(columns))
+            let rows = Int((size.height * 1.45 / side).rounded(.up)) + 2
+            HStack(spacing: 6) {
+                ForEach(0..<columns, id: \.self) { column in
+                    VStack(spacing: 6) {
+                        ForEach(0..<rows, id: \.self) { row in
+                            tile(row: row, column: column, columns: columns, side: side - 6)
                         }
-                        .padding(5).background(.quaternary, in: .rect(cornerRadius: 8))
                     }
+                    .offset(y: (drifts ? 0.55 : -0.55) * side * (column.isMultiple(of: 2) ? 1 : -1))
                 }
-                Spacer(minLength: 0)
             }
-            .padding(10)
-        }
-        .font(.system(size: 12))
-        .frame(width: desktop ? 400 : 152, height: desktop ? 248 : 296)
-        .background(.background, in: .rect(cornerRadius: 18))
-        .clipShape(.rect(cornerRadius: 18)).shadow(color: .black.opacity(0.18), radius: 10, y: 4)
-    }
-
-    private func icon(_ name: String) -> some View {
-        Image(systemName: name).foregroundStyle(accent).frame(width: 30, height: 30)
-            .background(accent.opacity(0.15), in: .circle)
-    }
-
-    private func bar(_ selected: Bool = false) -> some View {
-        Capsule().fill(selected ? accent.opacity(0.5) : Color.secondary.opacity(0.25)).frame(height: 8)
-    }
-
-    private func tiles(_ columns: Int, _ rows: Int, symbol: String? = nil, sameScene: Bool = false) -> some View {
-        let colors: [Color] = [.blue, .mint, .orange, .purple, .teal]
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: columns), spacing: 3) {
-            ForEach(0..<(columns * rows)) { index in
-                let color = colors[sameScene ? 1 : index % colors.count]
-                Rectangle().fill(color.gradient).aspectRatio(1, contentMode: .fit).overlay {
-                    Image(systemName: symbol ?? "mountain.2.fill").foregroundStyle(.white.opacity(0.95))
+            .rotationEffect(.degrees(-9))
+            .position(x: size.width / 2, y: size.height / 2)
+            .overlay {
+                if act != .library {
+                    Label(
+                        L10n.string(act == .backup ? "intro.backup" : "intro.art.dog"),
+                        systemImage: act == .backup ? "arrow.up.circle.fill" : "magnifyingglass"
+                    )
+                    .font(.subheadline.weight(.semibold)).padding(.horizontal, 14).padding(.vertical, 9)
+                    .glassEffect(.regular, in: .capsule)
+                    .position(x: size.width / 2, y: size.height * 0.63)
                 }
-                .clipShape(.rect(cornerRadius: 5))
             }
         }
+        .clipped().accessibilityHidden(true).allowsHitTesting(false)
+        .task {
+            let loaded = await IntroductionPhotos.load(Self.scenery + Self.dogs, pixels: 380)
+            if !Task.isCancelled { photos = loaded }
+        }
+        .task {
+            for await runtime in LibraryRuntimeState.shared.updates() {
+                allowsDrift = !runtime.isLowPowerMode && runtime.thermalLevel < .serious
+            }
+        }
+        .onChange(
+            of: active && allowsDrift && !reduceMotion && !photos.tiles.isEmpty, initial: true
+        ) {
+            _, shouldDrift in
+            withAnimation(shouldDrift ? .linear(duration: 26).repeatForever(autoreverses: true) : nil) {
+                drifts = shouldDrift
+            }
+        }
+    }
+
+    private func tile(row: Int, column: Int, columns: Int, side: CGFloat) -> some View {
+        let found = (row * 3 + column) % 4 == 1
+        let photo =
+            found
+            ? Self.dogs[row % Self.dogs.count]
+            : Self.scenery[(row * columns + column * 3 + row) % Self.scenery.count]
+        let motion: Animation? = reduceMotion ? nil : .spring(duration: 0.55, bounce: 0.18)
+        return IntroductionPhotoTile(image: photos.tiles[photo])
+            .frame(width: side, height: side)
+            .clipShape(.rect(cornerRadius: 11))
+            .overlay(alignment: .bottomTrailing) {
+                Image(systemName: "checkmark.circle.fill").font(.system(size: 19)).symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, ProtonColor.primary).padding(7)
+                    .scaleEffect(act == .backup ? 1 : 0.2).opacity(act == .backup ? 1 : 0)
+                    .animation(
+                        motion?.delay(act == .backup ? Double(row) * 0.14 + Double(column) * 0.05 : 0), value: act)
+            }
+            .scaleEffect(act == .search ? (found ? 1.06 : 0.9) : 1)
+            .opacity(act == .search && !found ? 0.22 : 1)
+            .animation(motion, value: act)
+            .scaleEffect(showsLibrary ? 1 : 0.87)
+            .animation(motion?.delay(Double(column) * 0.03), value: showsLibrary)
     }
 }
 
@@ -179,20 +260,82 @@ enum ReleaseIntroduction {
 
     static func pictures(search: MLSmartSearchController?) -> [ReleasePage.Picture] {
         #if os(macOS)
-            let collections = ReleasePage.Picture(.collections, "intro.sidebar", "intro.covers")
+            let collections = ReleasePage.Picture(collectionsScene, "intro.sidebar", "intro.covers")
         #else
-            let collections = ReleasePage.Picture(.collections, "intro.collections", "intro.albums")
+            let collections = ReleasePage.Picture(collectionsScene, "intro.collections", "intro.albums")
         #endif
         let pets = SmartCollectionID.pets.title
         let documents = SmartCollectionID.documents.title
         let searchPicture: ReleasePage.Picture? =
             search?.snapshot.smartCollections.isEmpty == false && search?.snapshot.hasUsableCatalog == true
-            ? .init(.smart, "smartcollections.section", "intro.smart \(pets) \(documents)")
+            ? .init(searchScene(enabled: true), "smartcollections.section", "intro.smart \(pets) \(documents)")
             : canOpenSearch(search)
-                ? .init(.off, "intro.off", "intro.recognition", action: "action.open_settings") : nil
-        return [collections, searchPicture, .init(.duplicates, "duplicates.title", "intro.duplicates")].compactMap {
-            $0
+                ? .init(searchScene(enabled: false), "intro.off", "intro.recognition", action: "action.open_settings")
+                : nil
+        let duplicates = ReleasePage.Picture(duplicatesScene, "duplicates.title", "intro.duplicates")
+        return [collections, searchPicture, duplicates].compactMap { $0 }
+    }
+
+    private static func items(_ groups: [[String]]) -> [IntroductionScene.Item] {
+        groups.enumerated().flatMap { group, names in names.map { .init(photo: $0, group: group) } }
+    }
+
+    private static var collectionsScene: IntroductionScene {
+        let titles: [IntroductionScene.Caption] = [
+            .init(title: L10n.string("intro.art.seaside"), detail: L10n.string("albums.photo_count \(248)")),
+            .init(title: L10n.string("intro.art.mountains"), detail: L10n.string("albums.photo_count \(131)")),
+            .init(title: L10n.string("intro.art.trips"), detail: L10n.string("albums.photo_count \(96)")),
+            .init(title: L10n.string("intro.art.home"), detail: L10n.string("albums.photo_count \(412)")),
+        ]
+        let controls: [IntroductionScene.Caption] = [
+            .init(title: L10n.string("tag.videos"), symbol: "video"),
+            .init(title: L10n.string("tag.live_photos"), symbol: "livephoto"),
+            .init(title: L10n.string("tag.selfies"), symbol: "person.crop.square"),
+            .init(title: L10n.string("duplicates.title"), symbol: "square.on.square"),
+        ]
+        #if os(macOS)
+            let arranged = IntroductionScene.Arrangement.sidebar(titles)
+        #else
+            let arranged = IntroductionScene.Arrangement.covers(titles)
+        #endif
+        return IntroductionScene(
+            items: items([
+                ["beach", "waves", "dunes", "shore"],
+                ["alps", "lake", "peak", "trees"],
+                ["street", "balloon", "hike", "dusk"],
+                ["kitten", "coffee", "cat2", "tulip"],
+            ]), steps: [.scattered, arranged], ambient: "beach", controls: controls)
+    }
+
+    private static func searchScene(enabled: Bool) -> IntroductionScene {
+        let pets = IntroductionScene.Caption(title: SmartCollectionID.pets.title, symbol: "pawprint")
+        let documents = IntroductionScene.Caption(title: SmartCollectionID.documents.title, symbol: "doc.text")
+        let people = IntroductionScene.Caption(title: L10n.string("people.title"), symbol: "person.2")
+        let animals = ["dog", "cat", "kitten", "puppy"]
+        let papers = ["receipt", "ticket", "letter", "receipt2"]
+        let groups =
+            enabled
+            ? [animals, papers, ["lake", "tulip", "coffee", "balloon"]]
+            : [["hike", "hikers", "walk"], animals, papers, ["lake", "tulip"]]
+        let mixed = (0..<(groups.map(\.count).max() ?? 0)).flatMap { rank in
+            groups.indices.compactMap { group -> IntroductionScene.Item? in
+                guard groups[group].indices.contains(rank) else { return nil }
+                return .init(photo: groups[group][rank], group: group)
+            }
         }
+        return IntroductionScene(
+            items: mixed, steps: [.grid, .piles(enabled ? [pets, documents] : [people, pets, documents])],
+            ambient: "lake")
+    }
+
+    private static var duplicatesScene: IntroductionScene {
+        let titles: [IntroductionScene.Caption] = [
+            .init(title: L10n.string("duplicates.tab_identical"), symbol: "square.on.square"),
+            .init(title: L10n.string("duplicates.tab_similar"), symbol: "rectangle.split.2x1"),
+        ]
+        return IntroductionScene(
+            items: items([["balloon", "balloon"], ["puppyb", "puppy"]]),
+            steps: [.pairs(titles, merged: []), .pairs(titles, merged: [0])], ambient: "dusk")
     }
 
     static func canOpenSearch(_ search: MLSmartSearchController?) -> Bool {
@@ -204,17 +347,17 @@ enum ReleaseIntroduction {
 
 struct ReleasePage: View {
     struct Picture {
-        fileprivate let kind: DrawnScreen.Kind
+        fileprivate let scene: IntroductionScene
         let title: String.LocalizationValue
         let detail: String.LocalizationValue
 
         let action: String.LocalizationValue?
 
         fileprivate init(
-            _ kind: DrawnScreen.Kind, _ title: String.LocalizationValue, _ detail: String.LocalizationValue,
+            _ scene: IntroductionScene, _ title: String.LocalizationValue, _ detail: String.LocalizationValue,
             action: String.LocalizationValue? = nil
         ) {
-            self.kind = kind
+            self.scene = scene
             self.title = title
             self.detail = detail
             self.action = action
@@ -294,15 +437,8 @@ struct ReleasePage: View {
         return GeometryReader { proxy in
             ScrollView {
                 VStack(alignment: leading ? .leading : .center, spacing: 8) {
-                    #if os(macOS)
-                        DrawnScreen(kind: picture.kind, desktop: true).fitDrawing(400, 248)
-                            .padding(16).frame(height: 236)
-                            .background(ProtonColor.primary.opacity(0.13).gradient, in: .rect(cornerRadius: 18))
-                    #else
-                        DrawnScreen(kind: picture.kind).fitDrawing(152, 296).padding(16)
-                            .frame(height: type.isAccessibilitySize ? 180 : max(180, min(470, proxy.size.height - 185)))
-                            .background(ProtonColor.primary.opacity(0.13).gradient, in: .rect(cornerRadius: 22))
-                    #endif
+                    IntroductionStage(scene: picture.scene, selected: position == index)
+                        .frame(height: artworkHeight(available: proxy.size.height))
                     Text(L10n.string(picture.title)).font(.title.bold()).accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("introduction.title.\(position)")
                     Text(L10n.string(picture.detail)).foregroundStyle(.secondary)
@@ -322,5 +458,13 @@ struct ReleasePage: View {
             .scrollBounceBehavior(.basedOnSize)
             .accessibilityIdentifier("introduction.picture.\(position)")
         }
+    }
+
+    private func artworkHeight(available: CGFloat) -> CGFloat {
+        #if os(macOS)
+            236
+        #else
+            type.isAccessibilitySize ? 180 : max(180, min(470, available - 155))
+        #endif
     }
 }

@@ -6,6 +6,8 @@ import subprocess
 import tempfile
 import unittest
 
+import xcodegen_project
+
 SCRIPT = Path(__file__).with_name('queue_path_policy.py')
 REPO_ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('queue_path_policy', SCRIPT)
@@ -337,10 +339,9 @@ class UiSourcesDriftTests(unittest.TestCase):
 
     @staticmethod
     def target_sources(target):
-        text = (REPO_ROOT / 'project.yml').read_text()
-        block = text[text.index(f'\n  {target}:\n'):]
-        sources = re.search(r'\n    sources:\n((?:      - .+\n)+)', block)
-        return [line.strip()[2:] for line in sources.group(1).splitlines()]
+        project = xcodegen_project.load((REPO_ROOT / 'project.yml').read_text())
+        sources = xcodegen_project.target(project, target)['sources']
+        return [source if isinstance(source, str) else source['path'] for source in sources]
 
     def test_the_app_and_ui_test_sources_are_ui_relevant(self):
         for target in ('EncryptedMemoriesMobile', 'EncryptedMemoriesMobileWidget', 'EncryptedMemoriesMobileUITests'):
