@@ -2884,6 +2884,29 @@ final class ExactDuplicatesModelTests: XCTestCase {
             let current = model.mergePlan(libraryRevision: 2, item: item)
             XCTAssertEqual(current.title, L10n.string("duplicates.merge_all_title \(sameGroup ? 2 : 4)"))
         }
+
+        // A rescan after B changed finds that another device removed a copy of A.
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
+        finder.rawCategoryMembers = Set(groupA.members)
+        finder.fingerprints[b2] = described
+        let (model, _) = makeModel(finder)
+        await model.load(checkAllGroups: true)
+        finder.heldGroups = ["A"]
+        finder.holdGate.close()
+        let reload = Task { await model.load() }
+        await finder.holdGate.waitForArrival()
+        finder.heldGroups = []
+        finder.replaceScans([.init(groups: [groupA.keeping([a1, a2]), groupB], coverage: .complete)])
+        finder.outcomes["B"] = .skipped(.groupChanged)
+        await model.mergeAll()
+        XCTAssertEqual(finder.rankedGroups, [["A", "B"], ["A"], ["B"]])
+        XCTAssertFalse(model.hasMergeCandidates(libraryRevision: 1, item: libraryItem()))
+        await model.mergeAll()
+        XCTAssertEqual(finder.merges.map(\.group), ["B"])
+        finder.holdGate.open()
+        await reload.value
+        XCTAssertEqual(finder.rankedGroups.last, ["A"])
+        XCTAssertTrue(model.hasMergeCandidates(libraryRevision: 2, item: libraryItem()))
     }
 
     func testReloadChecksTheNewSuggestedKeeperAfterAnEditRefusal() async throws {
@@ -2901,19 +2924,43 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.eligibleKeepRetries.insert("A")
         finder.requiredRetryKeeper = a1
         finder.replaceScans([.init(groups: [groupA, groupB], coverage: .complete)])
-        finder.retryGate.close()
+        let retryGate = BuildGate()
+        retryGate.close()
+        finder.beforeRetry = { _ in await retryGate.pass() }
         let check = Task { await model.load(checkAllGroups: true) }
-        await finder.retryGate.waitForArrival()
+        await retryGate.waitForArrival()
         finder.mergeGate.close()
         let merge = Task { await model.mergeAll() }
         await finder.mergeGate.waitForArrival()
-        finder.retryGate.open()
+        retryGate.open()
         await check.value
         finder.mergeGate.open()
         await merge.value
 
         XCTAssertEqual(finder.batches.last, ["B"])
         XCTAssertEqual(model.keepSuggestions(in: .differing, item: libraryItem()).map(\.keep), [a1])
+
+        let extra = manyGroups(1)[0]
+        let retry = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
+        retry.outcomes = ["A": .skipped(.keptUnreadable), "B": .skipped(.keptUnreadable)]
+        let (pair, _) = makeModel(retry)
+        await pair.load(checkAllGroups: true)
+        await pair.mergeAll()
+        retry.replaceScans([.init(groups: [groupA, groupB, extra], coverage: .complete)])
+        retry.eligibleKeepRetries = ["A", "B"]
+        var attempts: [String] = []
+        retry.beforeRetry = { [weak pair] id in
+            attempts.append(id)
+            guard attempts.count == 2, let pair else { return }
+            // The first group is available again. Its next merge refuses the keeper before the next pass.
+            pair.didTrashElsewhere([extra.members[0]])
+            await pair.mergeAll()
+        }
+        await pair.load()
+        let first = try XCTUnwrap(attempts.first)
+        XCTAssertEqual(retry.batches.last, [first])
+        XCTAssertEqual(attempts.filter { $0 == first }.count, 1)
+        XCTAssertEqual(pair.refusals, [first: .refused(nil)])
     }
 
     func testAReloadAfterARefusalPreselectsByTheSharingOfNow() async throws {
@@ -3418,10 +3465,10 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
 
     func currentKeepSuggestionItems() async -> [PhotoItem]? { lock.withLock { keepSuggestionItems } }
 
-    let retryGate = BuildGate()
+    var beforeRetry: (@MainActor @Sendable (String) async -> Void)?
 
     func canRetryKeepSuggestion(_ request: ExactDuplicateMergeRequest) async -> Bool {
-        await retryGate.pass()
+        await beforeRetry?(request.group.id)
         return lock.withLock {
             eligibleKeepRetries.contains(request.group.id)
                 && (requiredRetryKeeper == nil || requiredRetryKeeper == request.kept)
