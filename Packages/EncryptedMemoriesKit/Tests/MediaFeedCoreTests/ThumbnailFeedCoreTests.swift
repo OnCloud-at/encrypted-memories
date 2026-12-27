@@ -2507,7 +2507,7 @@ struct ThumbnailFeedCoreTests {
         }
 
         @Test func aHeldCoverageCheckGoesOnWhenTheAppReturnsBeforeTheWorkersStop() async throws {
-            let (feed, runtimeState, steps, uids) = Self.suspendingCoverageFeed("coverage-wake-first")
+            let (feed, runtimeState, steps, uids) = await Self.suspendingCoverageFeed("coverage-wake-first")
             defer { feed.setCoverageScanStepHookForTesting(nil) }
             let stopGate = BlockingDiskProbeHook()
             let firstStop = FirstCall()
@@ -2534,7 +2534,7 @@ struct ThumbnailFeedCoreTests {
         }
 
         @Test func aHeldCoverageCheckGoesOnWhenTheAppReturnsAfterTheWorkersStop() async throws {
-            let (feed, runtimeState, steps, uids) = Self.suspendingCoverageFeed("coverage-stop-first")
+            let (feed, runtimeState, steps, uids) = await Self.suspendingCoverageFeed("coverage-stop-first")
             defer { feed.setCoverageScanStepHookForTesting(nil) }
             await feed.startPrefetch(uids)
             try await Self.waitUntil {
@@ -6189,36 +6189,28 @@ struct ThumbnailFeedCoreTests {
         return box.value
     }
 
-    /// A feed over photos that are not on disk, so every coverage scan step probes them.
-    /// 2,000 photos of which every second arrives, so each batch completes and half the coverage stays open.
-    private static func halfDeliveredUIDs(_ prefix: String) -> (uids: [PhotoUID], payloads: [PhotoUID: Data]) {
-        let uids = (0..<2_000).map { Self.uid("\(prefix)-\($0)") }
-        let payload = Self.pngData(width: 8, height: 8)
-        let payloads = Dictionary(
-            uniqueKeysWithValues: uids.enumerated().filter { $0.offset % 2 == 0 }.map { ($0.element, payload) })
-        return (uids, payloads)
-    }
-
     #if DEBUG
-        /// A foreground feed over `halfDeliveredUIDs(prefix)` whose first coverage step suspends the app.
+        /// A foreground feed whose first coverage step suspends the app.
         private static func suspendingCoverageFeed(
             _ prefix: String
-        ) -> (ThumbnailFeedCore, LibraryRuntimeState, Counter, [PhotoUID]) {
+        ) async -> (ThumbnailFeedCore, LibraryRuntimeState, Counter, [PhotoUID]) {
             let runtimeState = LibraryRuntimeState(
                 initial: LibraryRuntimeSnapshot(executionOpportunity: .foregroundActive))
-            let photos = Self.halfDeliveredUIDs(prefix)
+            // One more than a 512-photo coverage step, with no writes or backoff before the check.
+            let uids = (0..<513).map { Self.uid("\(prefix)-\($0)") }
             let feed = ThumbnailFeedCore(
                 cache: Self.cache(prefix, runtimeState: runtimeState),
-                loader: RecordingLoader(payloads: photos.payloads),
-                configuration: Self.configuration(downloadConcurrencyLimit: 1, batchSize: 16)
+                loader: RecordingLoader(),
+                configuration: Self.configuration(downloadConcurrencyLimit: 1, batchSize: 16, crawlBackoffSeconds: 0)
             )
+            await Self.holdBatchDeadline(for: feed)
             let steps = Counter()
             let first = FirstCall()
             feed.setCoverageScanStepHookForTesting {
                 steps.increment()
                 if first.take() { runtimeState.update { $0.executionOpportunity = .suspended } }
             }
-            return (feed, runtimeState, steps, photos.uids)
+            return (feed, runtimeState, steps, uids)
         }
     #endif
 
