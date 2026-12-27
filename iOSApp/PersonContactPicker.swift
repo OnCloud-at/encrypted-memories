@@ -6,12 +6,13 @@ import SwiftUI
 
 struct PersonContactPicker: UIViewControllerRepresentable {
     let select: (FaceContact) -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    init(select: @escaping (FaceContact) -> Void) { self.select = select }
+    let close: () -> Void
 
     @MainActor static let present: PickPersonContact = { shown, select in
-        AnyView(Color.clear.sheet(isPresented: shown) { Self(select: select) })
+        AnyView(
+            Color.clear.sheet(isPresented: shown) {
+                Self(select: select, close: { shown.wrappedValue = false })
+            })
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(owner: self) }
@@ -26,11 +27,11 @@ struct PersonContactPicker: UIViewControllerRepresentable {
         private let owner: PersonContactPicker
         init(owner: PersonContactPicker) { self.owner = owner }
 
-        func contactPickerDidCancel(_ picker: CNContactPickerViewController) { owner.dismiss() }
+        func contactPickerDidCancel(_ picker: CNContactPickerViewController) { owner.close() }
 
         func contactPicker(_ picker: CNContactPickerViewController, didSelect contact: CNContact) {
             owner.select(FaceContact(contact))
-            owner.dismiss()
+            owner.close()
         }
     }
 }
