@@ -1887,16 +1887,26 @@ extension DriveSessionStubSuite {
         /// Proton leaves a link that is deleted for good out of the metadata response. Two repair reads one sweep
         /// interval apart that both leave it out settle it, and the index can become complete.
         @Test func aLinkLeftOutOfTwoRepairReadsLeavesTheIndex() async throws {
-            let fixture = try RepairFixture(unresolved: ["gone"])
+            let fixture = try RepairFixture(unresolved: ["gone", "edited"])
             defer { fixture.close() }
             try routeMetadata([])
             try await fixture.refresh(to: "two")
             #expect(fixture.lineage.health(hashKeyEpoch: "epoch", contentCheckpoint: checkpoint("two")) == .incomplete)
 
-            fixture.clock.advance(ProtonUploadDedupeService.lineageRepairSweepInterval)
-            try await fixture.refresh(to: "three")
+            let event = #"{"EventType":2,"ContextShareID":"share1","Link":{"LinkID":"edited","Type":2,"State":1}}"#
+            routeEventPage(
+                from: "two", json: #"{"Code":1000,"EventID":"edit","More":0,"Refresh":0,"Events":[\#(event)]}"#)
+            let edited = try fixture.keys.activePhoto("edited", attributes: #"{"iOS.photos":{"ICloudID":"cloud"}}"#)
+            try routeMetadata([["LinkID": "edited", "State": 2], edited])
+            try await fixture.refresh(to: "edit", routesEvents: false)
+            try routeMetadata([])
+            for next in ["three", "four"] {
+                fixture.clock.advance(ProtonUploadDedupeService.lineageRepairSweepInterval)
+                try await fixture.refresh(to: next)
+                let health = fixture.lineage.health(hashKeyEpoch: "epoch", contentCheckpoint: checkpoint(next))
+                #expect(health == (next == "three" ? .incomplete : .complete))
+            }
             #expect(try metadataRequestLinkIDs().filter { $0 == "gone" }.count == 4, "two reads with one retry each")
-            #expect(fixture.lineage.health(hashKeyEpoch: "epoch", contentCheckpoint: checkpoint("three")) == .complete)
 
             for body in [#"{"Code":2000,"Links":[]}"#, #"{"Code":1000}"#, #"{"Code":1000,"Links":[{}]}"#] {
                 let pending = try RepairFixture(unresolved: ["gone"])

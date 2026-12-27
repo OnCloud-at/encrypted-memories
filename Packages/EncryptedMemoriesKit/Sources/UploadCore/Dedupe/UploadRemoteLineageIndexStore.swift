@@ -254,6 +254,8 @@ public final class UploadRemoteLineageIndexStore: @unchecked Sendable {
             guard !writesDisabled, checkpointLocked(hashKeyEpoch: hashKeyEpoch) == expectedEventID else { return false }
             return transactionLocked(expectedCheckpoint: (hashKeyEpoch, expectedEventID)) {
                 for linkID in removingRemoteLinkIDs {
+                    // An event starts a new observation. A repair at the same cursor continues the sweep.
+                    if eventID != expectedEventID { omittedSince[hashKeyEpoch]?[linkID] = nil }
                     guard
                         executeLocked(
                             "DELETE FROM remote_link_identity WHERE key_epoch=? AND remote_link=?;",
@@ -347,6 +349,7 @@ public final class UploadRemoteLineageIndexStore: @unchecked Sendable {
 
     /// A new unresolved set is read at once, not after the interval of the previous sweep.
     private func restartRepairSweepLocked(_ epoch: String) {
+        omittedSince[epoch] = nil
         repairCursors[epoch] = nil
         nextRepairSweeps[epoch] = nil
     }
