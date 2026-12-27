@@ -751,18 +751,20 @@ final class UploadIdentityManifestTests: XCTestCase {
             }
         )
         XCTAssertEqual(reopened.remoteContentIndexBuildCheckpoint(hashKeyEpoch: epoch)?.cursor, 1)
+        func staged() -> [String: UploadBackupExternalIdentity]? {
+            reopened.stagedRemoteExternalIdentities(hashKeyEpoch: epoch, buildID: resumed.buildID)
+        }
+        XCTAssertEqual(staged(), ["link-1": identity])
         XCTAssertTrue(
             reopened.appendRemoteContentIndexBuild(
                 records: [.init(contentHash: "hash-2", hashKeyEpoch: epoch, remoteLinkID: "link-2")],
                 unresolvedIssues: [
                     remoteIssue("link-2", generation: "event-1", observedAt: Date(timeIntervalSince1970: 4))
                 ],
-                externalIdentities: [], hashKeyEpoch: epoch, buildID: resumed.buildID,
+                externalIdentities: [.init(remoteLinkID: "link-2", externalIdentity: identity)],
+                hashKeyEpoch: epoch, buildID: resumed.buildID,
                 nextCursor: 2, updatedAt: Date(timeIntervalSince1970: 4)))
-        XCTAssertEqual(
-            reopened.stagedRemoteExternalIdentities(hashKeyEpoch: epoch, buildID: resumed.buildID)?["link-1"],
-            identity
-        )
+        XCTAssertEqual(staged(), [:], "the unresolved link also rules out its twin in the earlier window")
         XCTAssertTrue(
             reopened.finishRemoteContentIndexBuild(
                 remoteAssetRecords: [],

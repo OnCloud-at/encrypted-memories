@@ -839,17 +839,26 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
             var result: [String: UploadBackupExternalIdentity] = [:]
             let read: Bool? = connection.readTransaction {
                 guard readBuildCheckpointLocked(hashKeyEpoch: hashKeyEpoch)?.buildID == buildID else { return nil }
-                let sql =
-                    "SELECT remote_link,external_id,revision_us FROM remote_content_build_external WHERE key_epoch=?;"
+                let sql = """
+                    SELECT remote_link,external_id,revision_us,remote_link IN (
+                      SELECT remote_link FROM remote_content_build_unresolved AS issues WHERE key_epoch=?1
+                    ) FROM remote_content_build_external WHERE key_epoch=?1;
+                    """
+                var disputed: Set<UploadBackupExternalIdentity> = []
                 let complete = readBuildRowsLocked(sql, hashKeyEpoch: hashKeyEpoch) { stmt in
                     guard let link = columnText(stmt, 0), !link.isEmpty, let identifier = columnText(stmt, 1),
                         !identifier.isEmpty, sqlite3_column_type(stmt, 2) == SQLITE_INTEGER
                     else { return false }
-                    result[link] = UploadBackupExternalIdentity(
+                    let identity = UploadBackupExternalIdentity(
                         identifier: identifier, revision: .init(rawValue: sqlite3_column_int64(stmt, 2)))
+                    if sqlite3_column_int(stmt, 3) != 0 { disputed.insert(identity) }
+                    result[link] = identity
                     return true
                 }
-                if complete { return true }
+                if complete {
+                    if !disputed.isEmpty { result = result.filter { !disputed.contains($0.value) } }
+                    return true
+                }
                 return discardUnreadableBuildLocked(hashKeyEpoch) ? false : nil
             }
             return read == true ? result : nil

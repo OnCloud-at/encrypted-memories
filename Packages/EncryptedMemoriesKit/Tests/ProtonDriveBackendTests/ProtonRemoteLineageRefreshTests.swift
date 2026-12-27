@@ -279,6 +279,7 @@ extension DriveSessionStubSuite {
                 ["LinkID": "live", "CaptureTime": 2, "Tags": [3], "RelatedPhotos": [["LinkID": "live-video"]]],
                 ["LinkID": "simple", "CaptureTime": 1, "Tags": [], "RelatedPhotos": []],
                 ["LinkID": "split", "CaptureTime": 1, "Tags": [], "RelatedPhotos": []],
+                ["LinkID": "twin", "CaptureTime": 1, "Tags": [], "RelatedPhotos": []],
             ]
             let listing = try JSONSerialization.data(withJSONObject: ["Code": 1000, "Photos": listed])
             StubURLProtocol.route(
@@ -287,12 +288,16 @@ extension DriveSessionStubSuite {
             let first = try keys.activePhoto("split", attributes: attributes("first"))
             var second = first
             second["XAttr"] = try keys.activePhoto("split", attributes: attributes("second"))["XAttr"]
+            let last = feed == .quiet || feed == .moreEvents ? "second" : "first"
             let valid = [
+                try keys.activePhoto("twin", attributes: attributes(last)),
                 try keys.activePhoto("live", attributes: attributes("cloud-live")),
                 try keys.activePhoto("live-video", attributes: attributes("cloud-live")), single, single,
             ]
             var conflict = feed == .quiet ? [first, second] : [second, first]
             if feed == .moreEvents { conflict.append(second) }
+            if feed == .refresh { conflict = [first, first.merging(["Name": "changed"]) { _, new in new }] }
+            if feed == .otherCursor { conflict = [first, ["LinkID": "split", "State": 1]] }
             if feed == .oneEvent {
                 // A reply to a retry of "split" cannot contradict a different link from the first request.
                 try routeMetadata(valid, retry: conflict + [["LinkID": "simple", "State": 2]])
@@ -322,10 +327,11 @@ extension DriveSessionStubSuite {
             let simple = UploadBackupExternalIdentity(identifier: "cloud-simple", modificationDate: modified)
             if feed == .resumedBuildOnQuietFeed {
                 // An earlier run staged the window of the first link and stopped.
-                let fingerprint = SHA256.hash(data: Data("live\0live-video\0simple\0split\0".utf8)).lowercaseHexString
+                let fingerprint = SHA256.hash(data: Data("live\0live-video\0simple\0split\0twin\0".utf8))
+                    .lowercaseHexString
                 let build = try #require(
                     content.beginRemoteContentIndexBuild(
-                        hashKeyEpoch: "epoch", eventID: "one", sourceFingerprint: fingerprint, total: 4,
+                        hashKeyEpoch: "epoch", eventID: "one", sourceFingerprint: fingerprint, total: 5,
                         updatedAt: Date()))
                 #expect(
                     content.appendRemoteContentIndexBuild(
@@ -342,7 +348,8 @@ extension DriveSessionStubSuite {
             let hash = ProtonPhotoHMAC.hex(message: "abcd", key: material.hashKey)
             let matches = try await service.findDuplicates(contentHash: hash, limit: 10)
             let expected: Set<String> =
-                feed == .resumedBuildOnQuietFeed ? ["live-video", "simple"] : ["live", "live-video", "simple"]
+                feed == .resumedBuildOnQuietFeed
+                ? ["live-video", "simple", "twin"] : ["live", "live-video", "simple", "twin"]
             #expect(Set(matches.compactMap(\.linkID)) == expected)
             #expect(try await service.findDuplicate(contentHash: "new") == nil)
             #expect(try metadataRequestLinkIDs().filter { $0 == "split" }.count == (feed == .oneEvent ? 2 : 1))
@@ -1199,26 +1206,12 @@ extension DriveSessionStubSuite {
         }
 
         @Test func lineageWriteFailureDisablesFurtherWritesWhileContentKeepsRefreshing() async throws {
-            let (directory, content) = try IndexStores.makeContent()
-            defer { IndexStores.closeContent(content, in: directory) }
-            let url = directory.appendingPathComponent("lineage.sqlite")
-            let lineage = try #require(UploadRemoteLineageIndexStore(url: url))
-            defer { lineage.close() }
-            #expect(seedMain(in: content))
-            #expect(
-                lineage.replaceRows(
-                    identities: [], lineage: [], hashKeyEpoch: "epoch", eventID: "one", unresolvedRemoteLinkIDs: []))
+            let stores = try failingLineageSaveFixture()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             var db: OpaquePointer?
-            #expect(sqlite3_open(url.path, &db) == SQLITE_OK)
+            #expect(sqlite3_open(stores.directory.appendingPathComponent("lineage.sqlite").path, &db) == SQLITE_OK)
             defer { sqlite3_close(db) }
-            #expect(
-                sqlite3_exec(
-                    db,
-                    """
-                    CREATE TRIGGER reject_checkpoint BEFORE INSERT ON lineage_checkpoint
-                    BEGIN SELECT RAISE(ABORT, 'test write failure'); END;
-                    """, nil, nil, nil) == SQLITE_OK)
-            StubURLProtocol.reset()
             routeEmptyEvents(from: "one", to: "two")
             try await refresh(content: content, lineage: lineage)
             #expect(content.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch")?.eventID == "two")
@@ -1241,25 +1234,9 @@ extension DriveSessionStubSuite {
         }
 
         @Test func lineageSaveFailureMarksTheEventUpdatePassAsPartial() async throws {
-            let stores = try IndexStores()
+            let stores = try failingLineageSaveFixture()
             defer { stores.close() }
             let (content, lineage) = (stores.content, stores.lineage)
-            #expect(seedMain(in: content))
-            #expect(
-                lineage.replaceRows(
-                    identities: [], lineage: [], hashKeyEpoch: "epoch", eventID: "one", unresolvedRemoteLinkIDs: []))
-            var db: OpaquePointer?
-            #expect(
-                sqlite3_open(stores.directory.appendingPathComponent("lineage.sqlite").path, &db) == SQLITE_OK)
-            defer { sqlite3_close(db) }
-            #expect(
-                sqlite3_exec(
-                    db,
-                    """
-                    CREATE TRIGGER reject_checkpoint BEFORE INSERT ON lineage_checkpoint
-                    BEGIN SELECT RAISE(ABORT, 'test write failure'); END;
-                    """, nil, nil, nil) == SQLITE_OK)
-            StubURLProtocol.reset()
             routeEmptyEvents(from: "one", to: "two")
             let collector = SupportWorkMeasurements()
             try await refresh(content: content, lineage: lineage, workMeasurements: collector)
@@ -1271,15 +1248,9 @@ extension DriveSessionStubSuite {
         }
 
         /// The store, the lineage store and the failing-checkpoint trigger that an early lineage save failure needs.
-        private func failingLineageSaveFixture() throws -> (
-            content: UploadIdentityManifestStore, lineage: UploadRemoteLineageIndexStore, directory: URL
-        ) {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
+        private func failingLineageSaveFixture() throws -> IndexStores {
+            let stores = try IndexStores()
+            let (content, lineage, directory) = (stores.content, stores.lineage, stores.directory)
             #expect(seedMain(in: content))
             #expect(
                 lineage.replaceRows(
@@ -1297,7 +1268,7 @@ extension DriveSessionStubSuite {
                     """, nil, nil, nil) == SQLITE_OK)
             // Clear requests from earlier passes, including a control pass in the same test.
             StubURLProtocol.reset()
-            return (content, lineage, directory)
+            return stores
         }
 
         /// The events of a first page whose lineage save fails, with one more page after it.
@@ -1309,11 +1280,7 @@ extension DriveSessionStubSuite {
 
         @Test func laterPagesStillCountAfterAnEarlyLineageSaveFailure() async throws {
             let fixture = try failingLineageSaveFixture()
-            defer {
-                fixture.content.close()
-                fixture.lineage.close()
-                try? FileManager.default.removeItem(at: fixture.directory)
-            }
+            defer { fixture.close() }
             let keys = try LineageKeys()
             routeFirstPageWithFailedLineageSave()
             StubURLProtocol.route(
@@ -1340,11 +1307,7 @@ extension DriveSessionStubSuite {
 
         @Test func earlyLineageSaveFailureAndALaterPageFailureMarkThePassFailed() async throws {
             let fixture = try failingLineageSaveFixture()
-            defer {
-                fixture.content.close()
-                fixture.lineage.close()
-                try? FileManager.default.removeItem(at: fixture.directory)
-            }
+            defer { fixture.close() }
             routeFirstPageWithFailedLineageSave()
             // The second events page stays unrouted: its fetch fails after the lineage save failed.
             let collector = SupportWorkMeasurements()
@@ -1373,11 +1336,7 @@ extension DriveSessionStubSuite {
         /// above: it needs no hanging request, only the stubbed transport error.
         @Test func laterPageURLErrorCancelledClassifiesThePassAsCancelled() async throws {
             let fixture = try failingLineageSaveFixture()
-            defer {
-                fixture.content.close()
-                fixture.lineage.close()
-                try? FileManager.default.removeItem(at: fixture.directory)
-            }
+            defer { fixture.close() }
             routeFirstPageWithFailedLineageSave()
             StubURLProtocol.fail("GET /drive/volumes/vol1/events/two")
             let collector = SupportWorkMeasurements()
@@ -2021,15 +1980,10 @@ extension DriveSessionStubSuite {
         }
 
         @Test func contentPageFailureKeepsBothCheckpointsAndRows() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let contentURL = directory.appendingPathComponent("content.sqlite")
-            let content = try #require(UploadIdentityManifestStore(url: contentURL))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
+            let contentURL = stores.directory.appendingPathComponent("content.sqlite")
             #expect(seedMain(in: content))
             #expect(
                 lineage.replaceRows(
@@ -2346,12 +2300,8 @@ extension DriveSessionStubSuite {
         #if DEBUG
             @Test(arguments: [false, true])
             func backupProofMetadataRunsAfterQueuedForegroundAndBackgroundReads(deletionSnapshot: Bool) async throws {
-                let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                defer { try? FileManager.default.removeItem(at: directory) }
-                let content = try #require(
-                    UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-                defer { content.close() }
+                let (directory, content) = try IndexStores.makeContent()
+                defer { IndexStores.closeContent(content, in: directory) }
                 StubURLProtocol.reset()
                 try routeMetadata([])
 
