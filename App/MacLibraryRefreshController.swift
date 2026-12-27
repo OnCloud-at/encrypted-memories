@@ -125,7 +125,10 @@ final class MacLibraryRefreshController {
             guard generation == uploadGeneration, !Task.isCancelled else { return }
             if delay > .zero {
                 banner.waitForUploadRefresh()
-                try? await Task.sleep(for: delay)
+                guard
+                    await TimelineRefreshRetrySchedule.waitForRetry(
+                        delay, whileCurrent: { generation == uploadGeneration })
+                else { return }
             }
             let result = await host.timelineModel.refreshAfterUpload(uploadedUID: event.uploadedUID)
             guard generation == uploadGeneration, !Task.isCancelled else { return }

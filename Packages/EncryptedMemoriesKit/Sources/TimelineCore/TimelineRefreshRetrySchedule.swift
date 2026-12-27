@@ -7,6 +7,20 @@ public struct TimelineRefreshRetrySchedule: Sendable, Equatable {
         self.delays = delays
     }
 
+    @MainActor
+    public static func waitForRetry(
+        _ delay: Duration,
+        whileCurrent isCurrent: () -> Bool,
+        sleep: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async -> Bool {
+        do {
+            try await sleep(delay)
+        } catch {
+            return false
+        }
+        return !Task.isCancelled && isCurrent()
+    }
+
     /// Immediate refresh, then bounded eventual-consistency retries. Total wait: about 30 seconds.
     ///
     /// The early steps are short on purpose. A photo that the user just created locally - a manual upload, or
