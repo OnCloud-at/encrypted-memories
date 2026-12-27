@@ -297,7 +297,8 @@ public struct TimelineView: View {
             semanticMatches: requiredUIDs == nil ? semanticMatches : nil,
             refinement: refinement,
             requiredUIDs: requiredUIDs,
-            collectionUIDs: collection?.photos
+            collectionUIDs: collection?.photos,
+            collectionID: collection?.id
         )
     }
 

@@ -119,6 +119,31 @@ import Testing
         #expect(trips.first?.matchingUIDs == Set(onTripDays.map(\.uid)))
     }
 
+    @Test
+    func documentCollectionExcludesOnlyTaggedScreenshots() {
+        let day = date(2026, 12, 27)
+        let screenshot = PhotoItem(
+            uid: uid("screenshot"), captureTime: day, mediaType: "image/png", tags: [.screenshots])
+        let untaggedScan = item("scan", day, mediaType: "image/png")
+        let section = TimelineSection(id: "all", date: day, title: "", items: [screenshot, untaggedScan])
+        let members: Set<PhotoUID> = [screenshot.uid, untaggedScan.uid]
+        let context = TimelineSearchContext()
+
+        let documents = TimelineSearchProjection(
+            key: .init(
+                sourceRevision: 0, query: "", context: context, semanticMatches: nil,
+                collectionUIDs: members, collectionID: .documents),
+            sections: [section])
+        #expect(documents.snapshot.items == [untaggedScan])
+
+        let pets = TimelineSearchProjection(
+            key: .init(
+                sourceRevision: 0, query: "", context: context, semanticMatches: nil,
+                collectionUIDs: members, collectionID: .pets),
+            sections: [section])
+        #expect(Set(pets.snapshot.items.map(\.uid)) == members)
+    }
+
     // MARK: Fixtures
 
     private func context(now: Date) -> TimelineSearchDiscoveryContext {

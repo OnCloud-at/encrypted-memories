@@ -10,6 +10,7 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
     public let requiredUIDs: Set<PhotoUID>?
     /// The photos of the open smart collection; `nil` outside one.
     public let collectionUIDs: Set<PhotoUID>?
+    public let collectionID: SmartCollectionID?
 
     public init(
         sourceRevision: UInt64,
@@ -18,7 +19,8 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
         semanticMatches: Set<PhotoUID>?,
         refinement: TimelineRefinement = .all,
         requiredUIDs: Set<PhotoUID>? = nil,
-        collectionUIDs: Set<PhotoUID>? = nil
+        collectionUIDs: Set<PhotoUID>? = nil,
+        collectionID: SmartCollectionID? = nil
     ) {
         self.sourceRevision = sourceRevision
         self.query = query
@@ -27,6 +29,7 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
         self.refinement = refinement
         self.requiredUIDs = requiredUIDs
         self.collectionUIDs = collectionUIDs
+        self.collectionID = collectionID
     }
 }
 
@@ -53,7 +56,8 @@ public struct TimelineSearchProjection: Sendable {
             semanticMatches: key.semanticMatches,
             refinement: key.refinement,
             requiredUIDs: key.requiredUIDs,
-            collectionUIDs: key.collectionUIDs
+            collectionUIDs: key.collectionUIDs,
+            collectionID: key.collectionID
         )
         let projection = TimelineContentProjection(sections: filtered)
         self.sections = projection.sections

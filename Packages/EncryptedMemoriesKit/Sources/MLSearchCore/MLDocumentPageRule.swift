@@ -1,19 +1,23 @@
-/// Which photos count as a document. Readable text alone does not: a street sign has some, too.
-///
-/// A photo counts with many words, or when Vision finds a document in it and the stored thumbnail, read again at its full
-/// size, has some words. New limits need a new schema epoch of the document page stage; then only this stage runs again.
+/// A document needs readable text and a stronger document label than competing visual labels.
 public enum MLDocumentPageRule {
-    /// Different words at the size of the analysis that need no further evidence.
-    public static let certainWords = 15
-    /// Different words in a found document at `readingPixels`.
     public static let minimumWords = 8
-    public static let minimumConfidence: Float = 0.9
-    /// The part of the photo that the found document covers. A road sign covers less.
-    public static let minimumArea = 0.15
-    /// The analysis reads grid thumbnails, where the print of a letter is too small. Stored thumbnails hold up to this.
-    public static let readingPixels: Double = 512
+    private static let minimumDocumentScore: Float = 0.20
+    private static let minimumLead: Float = 0.10
+    private static let documentLabels: Set<String> = ["document", "printed_page", "receipt", "handwriting", "ticket"]
+    // Vision may label a borderless scan as a screenshot. The library tag handles screenshot exclusion.
+    private static let competingLabels: Set<String> = [
+        "sign", "street_sign", "billboards", "whiteboard", "chalkboard", "book", "newspaper", "cardboard_box",
+    ]
 
-    public static func isWorthReading(confidence: Float, area: Double) -> Bool {
-        confidence >= minimumConfidence && area >= minimumArea
+    public static func matches(_ classifications: [MLClassificationObservation]) -> Bool {
+        let documentScore = maximumScore(in: documentLabels, classifications: classifications)
+        let competingScore = maximumScore(in: competingLabels, classifications: classifications)
+        return documentScore >= minimumDocumentScore && documentScore - competingScore >= minimumLead
+    }
+
+    private static func maximumScore(
+        in labels: Set<String>, classifications: [MLClassificationObservation]
+    ) -> Float {
+        classifications.lazy.filter { labels.contains($0.identifier) }.map(\.confidence).max() ?? 0
     }
 }

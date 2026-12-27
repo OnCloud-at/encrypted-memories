@@ -16,6 +16,11 @@ public enum SmartCollectionID: String, Sendable, CaseIterable, Hashable {
         case .documents: "doc.text"
         }
     }
+
+    /// Apply library tags when presenting indexed members, including tags received after indexing.
+    public func allowsMember(_ item: PhotoItem) -> Bool {
+        self != .documents || !item.tags.contains(.screenshots)
+    }
 }
 
 /// What is known about the photos of a smart collection. Unknown and failed are never shown as empty, and a running

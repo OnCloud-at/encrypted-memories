@@ -432,7 +432,7 @@ struct MobileFilterGridScreen: View {
         let token = snapshotReconciler.beginLoad()
         let library = model.snapshot
         let shown = await Task.detached(priority: .userInitiated) {
-            TimelineSnapshot(trustingOrderOf: library.items(withUIDs: photos))
+            TimelineSnapshot(trustingOrderOf: library.items(withUIDs: photos).filter(collection.id.allowsMember))
         }.value
         guard snapshotReconciler.publishLoaded(shown, token: token) else { return }
         phase = .loaded

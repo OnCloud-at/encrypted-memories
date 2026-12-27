@@ -72,9 +72,9 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
         var artifacts: Set<MLDerivedArtifactIdentity> = []
         for stage in Self.analysisStages {
             let kind = stage.kind
-            // A document page needs the text of the stage before it.
-            let text = kind == .documentSegmentation ? mapping.first { $0.value == .documentText }?.key : nil
-            guard kind != .documentSegmentation || text != nil,
+            let isDocumentPage = stage.stageID == SmartCollectionID.documents.stageID
+            let text = isDocumentPage ? mapping.first { $0.value == .documentText }?.key : nil
+            guard !isDocumentPage || text != nil,
                 let capability = capabilitySnapshot.capability(for: kind),
                 capability.isAvailable,
                 capability.executionMode == .indexed,
@@ -114,7 +114,7 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
 
     private static let documentTextStageID = MLStageID(rawValue: "structured-document")
 
-    /// The stage whose words tell whether a photo is a document.
+    /// The text stage that supplies the distinct word count for document classification.
     public var documentTextArtifact: MLDerivedArtifactIdentity? {
         executionKey.artifacts.first { $0.stageID == Self.documentTextStageID }
     }
@@ -198,8 +198,8 @@ public struct MLNativeSearchConfiguration: Sendable, Equatable {
             kind: .documentRecognition, output: .structuredDocument, backend: .documentText,
             stageID: Self.documentTextStageID),
         .init(
-            kind: .documentSegmentation, output: .geometry, backend: nil,
-            stageID: SmartCollectionID.documents.stageID),
+            kind: .imageClassification, output: .classifications, backend: nil,
+            stageID: SmartCollectionID.documents.stageID, schemaEpoch: 2),
         .init(
             kind: .barcodeDetection, output: .barcodePayload, backend: .barcodePayload,
             stageID: .init(rawValue: "barcode-payload")),
@@ -255,7 +255,7 @@ public extension MLNativeSearchServing {
     }
 }
 
-extension SmartCollectionID {
+package extension SmartCollectionID {
     /// The stage whose stored result makes a photo part of the collection.
     var stageID: MLStageID {
         switch self {

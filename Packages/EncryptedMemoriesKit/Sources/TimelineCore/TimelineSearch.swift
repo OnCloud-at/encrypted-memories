@@ -67,7 +67,8 @@ public enum TimelineSearch {
         semanticMatches: Set<PhotoUID>? = nil,
         refinement: TimelineRefinement = .all,
         requiredUIDs: Set<PhotoUID>? = nil,
-        collectionUIDs: Set<PhotoUID>? = nil
+        collectionUIDs: Set<PhotoUID>? = nil,
+        collectionID: SmartCollectionID? = nil
     ) -> [TimelineSection] {
         let query = TimelineSearchQuery(rawQuery)
         guard !query.isEmpty || refinement.isActive || requiredUIDs != nil || collectionUIDs != nil else {
@@ -83,7 +84,11 @@ public enum TimelineSearch {
             for item in section.items {
                 guard !Task.isCancelled else { return [] }
                 if let requiredUIDs, !requiredUIDs.contains(item.uid) { continue }
-                if let collectionUIDs, !collectionUIDs.contains(item.uid) { continue }
+                if let collectionUIDs,
+                    !collectionUIDs.contains(item.uid) || collectionID?.allowsMember(item) == false
+                {
+                    continue
+                }
                 let matchesQuery =
                     query.isEmpty
                     || query.matches(item: item, in: section, context: context)

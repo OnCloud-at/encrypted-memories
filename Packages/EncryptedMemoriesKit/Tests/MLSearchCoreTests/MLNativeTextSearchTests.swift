@@ -49,7 +49,7 @@ import Testing
             accountIdentifier: "account",
             capabilitySnapshot: capabilitySnapshot(kinds: [
                 .textRecognition,
-                .documentSegmentation,
+                .imageClassification,
                 .documentRecognition,
                 .barcodeDetection,
             ])
@@ -64,10 +64,15 @@ import Testing
         #expect(configuration.key(for: .documents)?.artifacts.count == 1)
         #expect(configuration.executionKey.artifacts.count == 4)
         #expect(configuration.smartCollections == [.documents], "no collection without an animal analysis")
+        #expect(configuration.artifact(for: .documents)?.schemaEpoch == 2)
         let withoutDocumentText = try MLNativeSearchConfiguration(
             accountIdentifier: "account",
-            capabilitySnapshot: capabilitySnapshot(kinds: [.textRecognition, .documentSegmentation]))
+            capabilitySnapshot: capabilitySnapshot(kinds: [.textRecognition, .imageClassification]))
         #expect(withoutDocumentText.smartCollections.isEmpty, "nothing would tell its words")
+        let withoutClassification = try MLNativeSearchConfiguration(
+            accountIdentifier: "account",
+            capabilitySnapshot: capabilitySnapshot(kinds: [.documentRecognition]))
+        #expect(withoutClassification.smartCollections.isEmpty, "text alone is not enough")
     }
 
     @Test func activeConfigurationExcludesAvailableNonIndexedCapabilities() throws {
@@ -114,7 +119,7 @@ import Testing
                         supportedLanguages: languages
                     ),
                     capability(.animalRecognition, mode: .indexed),
-                    capability(.documentSegmentation, mode: .indexed),
+                    capability(.imageClassification, mode: .indexed),
                     MLNativeAnalysisCapability(
                         kind: .documentRecognition, implementationIdentifier: "RecognizeDocumentsRequest",
                         availability: .available, selectedRevision: documentRevision,

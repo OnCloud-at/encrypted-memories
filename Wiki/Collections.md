@@ -27,7 +27,7 @@ Each collection opens the same shared timeline, filtered to its photos. Use the 
 
 While Smart Search is off, the section shows one button that opens the Smart Search settings. If you turn Smart Search off while a smart collection is open, the collection closes.
 
-**Documents & Receipts** holds photos with many readable words, and photos in which the app finds a page with readable text. The app reads the small pictures on this device, so it can miss a page with small print. A photo of a poster or a menu can appear, too.
+**Documents & Receipts** holds photos that look like documents and have readable text. Photos tagged as screenshots are excluded. The app reads the small pictures on this device, so it can miss small print. A photo of a menu can still appear.
 
 The app can miss a photo or show a wrong one.
 

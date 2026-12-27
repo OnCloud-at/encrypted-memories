@@ -15,19 +15,17 @@ enum CachedThumbnailMLImageSourceFailureReason: String, Sendable {
 /// native and semantic indexing. Its small ML-only cache does not enter the grid decoded LRU.
 public struct CachedThumbnailMLImageSource: CoreMLImageSource {
     private let coordinator: CachedThumbnailMLImageSourceCoordinator
-    private let resolveStored: @Sendable (PhotoUID, CGFloat) async -> CoreMLImageSourceOutcome
 
     public init(feed: ThumbnailFeedCore) {
         self.init(
             lease: { feed.analysisThumbnailLease(for: $0) },
-            resolve: { await Self.outcome(for: $0, pixels: nil, feed: feed) },
-            resolveStored: { await Self.outcome(for: $0, pixels: $1, feed: feed) })
+            resolve: { await Self.outcome(for: $0, feed: feed) })
     }
 
     private static func outcome(
-        for uid: PhotoUID, pixels: CGFloat?, feed: ThumbnailFeedCore
+        for uid: PhotoUID, feed: ThumbnailFeedCore
     ) async -> CoreMLImageSourceOutcome {
-        switch await feed.backgroundThumbnailDecodeResult(for: uid, pixels: pixels) {
+        switch await feed.backgroundThumbnailDecodeResult(for: uid) {
         case .decoded(let thumbnail):
             return .image(CoreMLSourceImage(cgImage: thumbnail.image))
         case .undecodable:
@@ -49,21 +47,13 @@ public struct CachedThumbnailMLImageSource: CoreMLImageSource {
 
     init(
         lease: @escaping @Sendable (PhotoUID) -> (@Sendable () -> Bool)? = { _ in { true } },
-        resolve: @escaping @Sendable (PhotoUID) async -> CoreMLImageSourceOutcome,
-        resolveStored: @escaping @Sendable (PhotoUID, CGFloat) async -> CoreMLImageSourceOutcome = { _, _ in
-            .transientFailure
-        }
+        resolve: @escaping @Sendable (PhotoUID) async -> CoreMLImageSourceOutcome
     ) {
         self.coordinator = CachedThumbnailMLImageSourceCoordinator(lease: lease, resolve: resolve)
-        self.resolveStored = resolveStored
     }
 
     public func image(for uid: PhotoUID) async -> CoreMLImageSourceOutcome {
         await coordinator.image(for: uid)
-    }
-
-    public func storedImage(for uid: PhotoUID, pixels: CGFloat) async -> CoreMLImageSourceOutcome {
-        await resolveStored(uid, pixels)
     }
 
     public func releaseMemory() async {

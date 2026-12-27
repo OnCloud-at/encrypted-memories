@@ -73,14 +73,18 @@ import Vision
 
     @Test(
         arguments: [
-            // Words at the analysis size, found document, words at the full size: is it a document?
-            (15, nil, 0, true), (14, nil, 99, false), (0, (0.95, 0.5), 8, true), (0, (0.95, 0.5), 7, false),
-            (0, (0.95, 0.14), 99, false), (0, (0.89, 0.5), 99, false),
-        ] as [(Int, (Float, Double)?, Int, Bool)])
-    func aDocumentHasManyWordsOrIsFoundAndReadable(
-        words: Int, found: (Float, Double)?, sharpWords: Int, isDocument: Bool
+            (30, [:], false),
+            (7, ["receipt": 0.90], false),
+            (8, ["receipt": 0.20], true),
+            (12, ["printed_page": 0.19], false),
+            (28, ["document": 0.70, "sign": 0.63], false),
+            (16, ["handwriting": 0.60, "chalkboard": 0.40], true),
+            (23, ["document": 0.88, "screenshot": 0.88], true),
+        ] as [(Int, [String: Float], Bool)])
+    func aDocumentHasReadableTextAndAConfidenceLead(
+        words: Int, scores: [String: Float], isDocument: Bool
     ) async throws {
-        let outcome = try await documentPageOutcome(storedWords: words, found: found, sharpWords: sharpWords)
+        let outcome = try await documentPageOutcome(storedWords: words, scores: scores)
         guard isDocument else {
             #expect(outcome == .completedEmpty)
             return
@@ -89,34 +93,55 @@ import Vision
             Issue.record("not stored: \(outcome)")
             return
         }
-        #expect(output.normalizedSearchTokens.isEmpty, "these words never enter the search index")
+        #expect(output.normalizedSearchTokens.isEmpty, "document membership does not add search tokens")
+        let artifact = try JSONDecoder().decode(MLNativeClassificationArtifact.self, from: output.payload)
+        #expect(
+            Dictionary(uniqueKeysWithValues: artifact.classifications.map { ($0.identifier, $0.confidence) }) == scores)
     }
 
     @Test func aDocumentPageWaitsForItsTextOnlyWhileMoreAttemptsFollow() async throws {
         #expect(
-            try await documentPageOutcome(storedWords: nil, found: (0.95, 0.5), sharpWords: 99)
+            try await documentPageOutcome(storedWords: nil, scores: ["receipt": 0.80])
                 == .deferred(reason: .dependencyNotSettled, retryAfter: nil))
         for (text, waits) in [
             (AppleVisionPipelineExecutor.ArtifactAnalysisResult.retryableFailure(.analysisFailed), true),
             (.permanentFailure(.analysisFailed), false), (.completedEmpty, false),
         ] {
-            let outcome = try await documentPageOutcome(text: text, storedWords: nil, found: nil, sharpWords: 0)
+            let outcome = try await documentPageOutcome(text: text, storedWords: nil, scores: ["receipt": 0.80])
             #expect(outcome == (waits ? .deferred(reason: .dependencyNotSettled, retryAfter: nil) : .completedEmpty))
+        }
+        let recognized = MLDerivedPipelineOutput(
+            payload: Data(), normalizedSearchTokens: (0..<8).map { "word\($0)" })
+        let outcome = try await documentPageOutcome(
+            text: .completed(recognized), storedWords: nil, scores: ["receipt": 0.80])
+        guard case .completed = outcome else {
+            Issue.record("Expected a recognized document, got \(outcome)")
+            return
         }
     }
 
     /// Runs the document page stage alone, or after `text` in the same pass.
     private func documentPageOutcome(
-        text: AppleVisionPipelineExecutor.ArtifactAnalysisResult? = nil, storedWords: Int?, found: (Float, Double)?,
-        sharpWords: Int
+        text: AppleVisionPipelineExecutor.ArtifactAnalysisResult? = nil, storedWords: Int?, scores: [String: Float]
     ) async throws -> MLPipelineStageOutcome {
+        let labels = scores.map { MLClassificationObservation(identifier: $0.key, confidence: $0.value) }
         let executor = AppleVisionPipelineExecutor(
             imageSource: CountingVisionImageSource(outcome: .image(try sourceImage())),
-            resultAnalyzer: { _, _ in text.map { [.documentRecognition: $0] } ?? [:] },
-            documentPageVision: .init(detect: { _, _ in found }, countWords: { _ in sharpWords }),
+            resultAnalyzer: { _, contexts in
+                guard let context = contexts[.imageClassification] else {
+                    return text.map { [.documentRecognition: $0] } ?? [:]
+                }
+                guard let artifact = try? MLNativeClassificationArtifact(context: context, classifications: labels),
+                    let payload = try? JSONEncoder().encode(artifact)
+                else {
+                    Issue.record("Could not encode classification fixture")
+                    return [:]
+                }
+                return [.imageClassification: .completed(.init(payload: payload, normalizedSearchTokens: []))]
+            },
             storedWords: { _ in storedWords })
-        let kinds: [MLNativeAnalysisKind] = (text == nil ? [] : [.documentRecognition]) + [.documentSegmentation]
-        return try #require(await executor.execute(try makePlan(kinds: kinds)).last).outcome
+        let kinds: [MLNativeAnalysisKind] = (text == nil ? [] : [.documentRecognition]) + [.imageClassification]
+        return try #require(await executor.execute(try makePlan(kinds: kinds, documentPage: true)).last).outcome
     }
 
     @Test func unavailableCachedImageDefersAllStagesWithoutConsumingFailureBudget() async throws {
@@ -402,7 +427,8 @@ import Vision
     private func makePlan(
         kinds: [MLNativeAnalysisKind],
         revisions: [MLNativeAnalysisKind: String] = [:],
-        nodeID: String = "photo"
+        nodeID: String = "photo",
+        documentPage: Bool = false
     ) throws -> MLAssetAnalysisPlan {
         let asset = try MLPipelineAssetRevision(
             uid: PhotoUID(volumeID: "volume", nodeID: nodeID),
@@ -415,14 +441,15 @@ import Vision
                 case .documentRecognition: .structuredDocument
                 case .barcodeDetection: .barcodePayload
                 case .imageFeaturePrint: .featurePrint
-                case .rectangles, .documentSegmentation: .geometry
+                case .rectangles: .geometry
                 case .imageClassification: .classifications
                 case .imageAesthetics: .qualityMetrics
                 default: .recognizedText
                 }
             let artifact = try MLDerivedArtifactIdentity(
                 pipelineID: .nativeSearch,
-                stageID: MLStageID(rawValue: kind.rawValue),
+                stageID: documentPage && kind == .imageClassification
+                    ? SmartCollectionID.documents.stageID : MLStageID(rawValue: kind.rawValue),
                 producer: .native(
                     providerIdentifier: "apple.vision",
                     kind: kind,
