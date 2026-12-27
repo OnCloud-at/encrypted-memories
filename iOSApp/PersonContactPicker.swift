@@ -5,33 +5,33 @@ import MLSearchFeature
 import SwiftUI
 
 struct PersonContactPicker: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
     let select: (FaceContact) -> Void
-    let close: () -> Void
 
     @MainActor static let present: PickPersonContact = { shown, select in
-        AnyView(
-            Color.clear.sheet(isPresented: shown) {
-                Self(select: select, close: { shown.wrappedValue = false })
-            })
+        AnyView(Self(isPresented: shown, select: select))
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(owner: self) }
-    func makeUIViewController(context: Context) -> CNContactPickerViewController {
+    func makeUIViewController(context: Context) -> UIViewController { UIViewController() }
+
+    func updateUIViewController(_ host: UIViewController, context: Context) {
+        context.coordinator.owner = self
+        guard isPresented, host.viewIfLoaded?.window != nil, host.presentedViewController == nil else { return }
         let picker = CNContactPickerViewController()
         picker.delegate = context.coordinator
-        return picker
+        host.present(picker, animated: true)
     }
-    func updateUIViewController(_ controller: CNContactPickerViewController, context: Context) {}
 
     final class Coordinator: NSObject, CNContactPickerDelegate {
-        private let owner: PersonContactPicker
+        var owner: PersonContactPicker
         init(owner: PersonContactPicker) { self.owner = owner }
 
-        func contactPickerDidCancel(_ picker: CNContactPickerViewController) { owner.close() }
+        func contactPickerDidCancel(_ picker: CNContactPickerViewController) { owner.isPresented = false }
 
         func contactPicker(_ picker: CNContactPickerViewController, didSelect contact: CNContact) {
             owner.select(FaceContact(contact))
-            owner.close()
+            owner.isPresented = false
         }
     }
 }
