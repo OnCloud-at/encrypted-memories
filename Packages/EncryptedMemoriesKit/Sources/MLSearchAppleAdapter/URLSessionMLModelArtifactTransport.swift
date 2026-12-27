@@ -306,6 +306,7 @@ private final class RangeDownloadClient: @unchecked Sendable {
         if isBackground {
             request.allowsCellularAccess = false
             request.allowsExpensiveNetworkAccess = false
+            request.allowsConstrainedNetworkAccess = false
         }
         // Check the response before the system downloads a body for a background range.
         let task: URLSessionTask = isBackground ? session.dataTask(with: request) : session.downloadTask(with: request)

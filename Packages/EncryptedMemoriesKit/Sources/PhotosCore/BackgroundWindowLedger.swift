@@ -40,18 +40,6 @@ public enum BackgroundWindowOutcome: String, Codable, Sendable, CaseIterable, Co
 
     /// The window ended by itself: it did its work, had none, or could do no more. The OS hears success only then.
     public var reportsSuccess: Bool { self == .ran || self == .notNeeded || self == .deferred }
-
-    /// The end of a window whose work started. An expiry decides first: a window that expired never counts as a run.
-    public static func afterWork(didExpire: Bool, didComplete: Bool) -> Self {
-        if didExpire { return .expired }
-        return didComplete ? .ran : .failed
-    }
-
-    /// The outcome once the end's wait for the requests returned: a window that expired during that wait is recorded as
-    /// expired, not as a run. Other outcomes stay.
-    public func afterTheEndWait(didExpire: Bool) -> Self {
-        didExpire && reportsSuccess ? .expired : self
-    }
 }
 
 /// One background window: its kind, how it ended, and its start rounded down to the minute. The record holds nothing

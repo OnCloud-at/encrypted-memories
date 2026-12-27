@@ -38,14 +38,14 @@ public final class AppleSmartSearchSession {
             },
             state: { [weak self] kind in
                 guard kind == .smartSearch, let self, windows != nil else { return .idle }
+                if windows?.isKnownOff == true, controller?.snapshot.isEnabled != true { return .idle }
                 let request = LibraryWorkRequest(workload: .mlIndexing, intent: .automatic)
                 if LibraryResourcePolicy.permits(.searchIndex, request, LibraryRuntimeState.shared.snapshot()) {
                     return .ready
                 }
-                let snapshot = controller?.snapshot
-                return snapshot?.isEnabled == true && snapshot?.isVisualIndexComplete == false ? .blocked : .idle
+                return .blocked
             },
-            run: { [weak self] _ in await self?.windows?.runWindow() ?? .finished })
+            run: { [weak self] _ in await self?.windows?.runWindow() ?? .deferred })
     }
 
     /// Stops any existing lifecycle (ordered shutdown chain) and builds the account-scoped lifecycle.

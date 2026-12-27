@@ -51,8 +51,7 @@ extension LibraryResourcePolicy {
             return snapshot.executionOpportunity != .suspended && snapshot.thermalLevel != .critical ? base : 0
 
         case .photoNames:
-            return snapshot.executionOpportunity != .suspended && network.isDetermined && network.isReachable
-                && !network.isConstrained && !network.isExpensive ? base : 0
+            return snapshot.executionOpportunity != .suspended && network.allowsAutomaticMetadataTraffic ? base : 0
 
         case .thumbnailCrawl:
             // A video that plays or loads shares the connection with the crawl. A nearly full device cannot keep what
@@ -80,9 +79,8 @@ extension LibraryResourcePolicy {
             // the interface below it, and then the download waits, too.
             return isInForeground
                 || (snapshot.executionOpportunity == .backgroundPermitted
-                    && snapshot.backgroundTurns.contains(.searchIndex) && mayAnalyze(snapshot) && network.isReachable
-                    && !network.isExpensive
-                    && network.usedInterfaces.contains(.wifi))
+                    && snapshot.backgroundTurns.contains(.searchIndex) && mayAnalyze(snapshot)
+                    && network.allowsAutomaticMetadataTraffic && network.usedInterfaces.contains(.wifi))
                 ? base : 0
 
         case .searchSuggestions:
@@ -111,5 +109,11 @@ extension LibraryResourcePolicy {
     private static func isInUse(_ snapshot: LibraryRuntimeSnapshot) -> Bool {
         snapshot.hasVisibleMediaDemand || snapshot.activeVideoPlaybackCount > 0 || snapshot.activeSearchCount > 0
             || snapshot.activeUserTransferCount > 0
+    }
+}
+
+extension LibraryNetworkState {
+    package var allowsAutomaticMetadataTraffic: Bool {
+        isDetermined && isReachable && !isConstrained && !isExpensive
     }
 }

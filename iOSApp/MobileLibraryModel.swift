@@ -1428,11 +1428,18 @@ final class MobileLibraryModel {
     /// Hands the current library to the suggestions. A window and a background launch without a scene share it.
     func updateSearchSuggestions() {
         let showsPlaces = MapAndPlacesPolicy.isEnabled()
+        let inBackground = LibraryRuntimeState.shared.snapshot().executionOpportunity == .backgroundPermitted
+        let currentInventory =
+            initialLibraryLoadSettled && primaryInventoryAuthority == .authoritative
+            && !isRefreshingLibrary && !isRecoveringScope && !isSigningOut
         searchSuggestions.update(
             sections: sections, timelineRevision: timelineRevision, favoriteUIDs: favoriteUIDs,
             coordinates: MapAndPlacesPolicy.suggestionCoordinates(locationIndex.coordinates, enabled: showsPlaces),
-            smartSearch: smartSearch, libraryIsSettled: allowsAutomaticSuggestionRefresh,
-            cacheContentIsSettled: allowsSuggestionCacheRestore, firstPaintIsSettled: allowsFirstPaintSuggestions,
+            smartSearch: smartSearch,
+            libraryIsSettled: inBackground ? currentInventory : allowsAutomaticSuggestionRefresh,
+            cacheContentIsSettled: inBackground
+                ? currentInventory && favoriteFilterAvailability == .available : allowsSuggestionCacheRestore,
+            firstPaintIsSettled: allowsFirstPaintSuggestions,
             inventoryAuthority: primaryInventoryAuthority,
             inventoryAuthorityRevision: primaryInventoryAuthorityRevision,
             placeRevision: showsPlaces ? locationIndex.placeRevision : nil,
@@ -1456,7 +1463,8 @@ final class MobileLibraryModel {
             locationCrawl.backgroundWorkUnit(
                 canCrawl: { [weak self] in
                     guard let self else { return false }
-                    return !applicationIsActive && !items.isEmpty
+                    return LibraryRuntimeState.shared.snapshot().executionOpportunity == .backgroundPermitted
+                        && !items.isEmpty
                 },
                 setWindowOpen: { [weak self] open in
                     guard let self else { return }

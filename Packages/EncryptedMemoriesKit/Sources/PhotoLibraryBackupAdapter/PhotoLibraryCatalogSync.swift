@@ -244,6 +244,7 @@ public struct PhotoLibraryCatalogSync: Sendable {
         prepareQueue: @Sendable (PhotoLibraryCatalogSync) async throws -> Void = { _ in },
         onLibraryChange: @Sendable () async -> Void = {},
         onCatalogPageWritten: @Sendable () async -> Void = {},
+        shouldYield: @Sendable () async -> Bool = { false },
         commitChanges: @Sendable () -> Void
     ) async throws {
         guard store.isOperational() else {
@@ -315,7 +316,9 @@ public struct PhotoLibraryCatalogSync: Sendable {
             }
             return
         }
-        _ = try await runFullScan(engine: engine, onSnapshotReady: commitChanges, onPageWritten: onCatalogPageWritten)
+        _ = try await runFullScan(
+            engine: engine, onSnapshotReady: commitChanges, onPageWritten: onCatalogPageWritten,
+            shouldYield: shouldYield)
         await onLibraryChange()
     }
 
@@ -537,7 +540,8 @@ public struct PhotoLibraryCatalogSync: Sendable {
     private func runFullScan(
         engine: any UploadBackupCandidateEnqueueing,
         onSnapshotReady: @Sendable () -> Void,
-        onPageWritten: @Sendable () async -> Void = {}
+        onPageWritten: @Sendable () async -> Void = {},
+        shouldYield: @Sendable () async -> Bool = { false }
     ) async throws -> PhotoLibraryCatalogProgress {
         let observedAt = now()
         var progress = PhotoLibraryCatalogProgress()
@@ -603,6 +607,8 @@ public struct PhotoLibraryCatalogSync: Sendable {
         onProgress?(progress)
         while cursor < total {
             try Task.checkCancellation()
+            // A voluntary yield can reuse this published snapshot and the previous page's saved cursor.
+            if await shouldYield() { throw CancellationError() }
             // An unknown page keeps the snapshot and its cursor; only a page that answers empty proves it incomplete.
             guard let identifiers = store.fullScanSnapshotIdentifiers(startingAt: cursor, limit: chunkSize),
                 store.isOperational()

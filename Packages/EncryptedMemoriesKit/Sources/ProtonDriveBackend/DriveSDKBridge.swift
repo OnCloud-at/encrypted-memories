@@ -616,12 +616,16 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     // Async like the requirement: a direct call would otherwise reach the empty default of the protocol.
     func personAwaitsLibrary() async { continuityRecovery.listAtOnce() }
 
-    nonisolated var hasUnfinishedLibraryOrder: Bool { metadataReconciliation.isUnfinished }
+    nonisolated var hasUnfinishedLibraryOrder: Bool {
+        metadataReconciliation.isUnfinished || !photoNameBackfill.finished
+    }
 
-    func libraryCompletionEnded() async {
+    func libraryCompletionEnded() async -> Bool {
+        if let deferred = metadataReconciliation.deferredInventory { scheduleTimelineMetadata(deferred) }
         // The pass schedules the names before it ends.
         await metadataReconciliation.waitForCurrentPassOrCancellation()
         if !Task.isCancelled { await photoNameBackfill.waitOrCancellation() }
+        return !Task.isCancelled && !hasUnfinishedLibraryOrder
     }
 
     func loadTimeline() async throws -> [TimelineSection] {
@@ -2124,29 +2128,37 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         items: [PhotoItem], alreadyClassifiedNodeIDs: Set<String>
     ) {
         guard timelineStore != nil, !isShutDown else { return }
-        let inventory = TimelineMetadataReconciliation.Inventory(
-            items: items, classifiedNodeIDs: alreadyClassifiedNodeIDs,
-            libraryID: items.first?.uid.volumeID ?? photosRoot?.volumeID)
+        scheduleTimelineMetadata(
+            .init(
+                items: items, classifiedNodeIDs: alreadyClassifiedNodeIDs,
+                libraryID: items.first?.uid.volumeID ?? photosRoot?.volumeID))
+    }
+
+    private func scheduleTimelineMetadata(_ inventory: TimelineMetadataReconciliation.Inventory) {
         metadataReconciliation.schedule(inventory) { [weak self] pass in
             guard let self else { return }
-            _ = try? await self.withOpenSession(cause: .reconcile, replacing: true) { bridge in
-                await bridge.reconcileTimelineMetadata(pass: pass)
+            let complete = try? await self.withOpenSession(cause: .reconcile, replacing: true) { bridge in
+                let complete = await bridge.reconcileTimelineMetadata(pass: pass)
                 // After the pass published its pages; the backfill never holds up a newer pass.
                 if bridge.metadataReconciliation.isCurrent(pass) {
                     bridge.schedulePhotoNameBackfill(items: pass.inventory.items)
                 }
+                guard let store = bridge.timelineOrderStore else { return complete }
+                return complete && (try? store.hasCompletedInventory()) == true
             }
+            if complete != true { self.metadataReconciliation.deferRetry(pass) }
         }
     }
 
-    private func reconcileTimelineMetadata(pass: TimelineMetadataReconciliation.Pass) async {
-        guard metadataReconciliation.isCurrent(pass), !Task.isCancelled else { return }
+    private func reconcileTimelineMetadata(pass: TimelineMetadataReconciliation.Pass) async -> Bool {
+        guard metadataReconciliation.isCurrent(pass), !Task.isCancelled else { return false }
         let measurement = workMeasurements.begin(.timelineReconcile)
         var measurementOutcome = SupportMeasurementOutcome.failure
         defer { measurement?.finish(Task.isCancelled ? .cancelled : measurementOutcome) }
         let pageReader = TimelineMetadataPageReader(
             inventory: pass.inventory, orderStore: timelineOrderStore, timelineStore: timelineStore)
         var changed = false
+        var complete = true
         defer {
             if !isShutDown, !Task.isCancelled, metadataReconciliation.isCurrent(pass), changed,
                 timelineStore?.publishMediaTypeEvidenceRevision() == false
@@ -2272,8 +2284,14 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 {
                     throw TimelineOrderMetadataError.unavailable
                 }
+                complete =
+                    complete
+                    && candidates.allSatisfy {
+                        (!$0.needsOrder || order[$0.uid] != nil)
+                    }
             }
             measurementOutcome = .success
+            return complete && (timelineOrderStore == nil || pageReader.useOrderCache)
         } catch is CancellationError {
             measurementOutcome = .cancelled
             DebugLog.log("timeline: metadata reconciliation cancelled; persisted pages will resume")
@@ -2283,6 +2301,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         } catch {
             DebugLog.log("timeline: metadata reconciliation paused after a recoverable failure")
         }
+        return false
     }
 
     private func orderedSections(_ sections: [TimelineSection]) -> [TimelineSection] {
@@ -2481,13 +2500,14 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     private func schedulePhotoNameBackfill(items: [PhotoItem]) {
         guard let photoNames, !isShutDown else { return }
         photoNameBackfill.schedule { [weak self] in
-            _ = try? await self?.withOpenSession(cause: .photoNames, replacing: true) { bridge in
+            let namesComplete = try? await self?.withOpenSession(cause: .photoNames, replacing: true) { bridge in
                 await bridge.backfillPhotoNames(items: items, store: photoNames)
             }
+            return namesComplete == true
         }
     }
 
-    private func backfillPhotoNames(items: [PhotoItem], store: PhotoNameStore) async {
+    private func backfillPhotoNames(items: [PhotoItem], store: PhotoNameStore) async -> Bool {
         do {
             let context = try await photosShareContextImpl()
             let outcome = try await PhotoNameFill.backfill(
@@ -2510,7 +2530,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 fetch: { linkIDs in
                     try await LibraryBackgroundWindowPermit.step(.timeline, LibraryBackgroundWorkTuning.metadataRequest)
                     {
-                        try await self.driveSession.fetchPhotoLinksMetadata(shareID: context.shareID, linkIDs: linkIDs)
+                        guard LibraryResourcePolicy.lanes(for: .photoNames, LibraryRuntimeState.shared.snapshot()) > 0
+                        else { throw CancellationError() }
+                        return try await self.driveSession.fetchPhotoLinksMetadata(
+                            shareID: context.shareID, linkIDs: linkIDs)
                     }
                 })
             if outcome.requests > 0 {
@@ -2519,11 +2542,13 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                         + "deferred=\(outcome.deferred)"
                 )
             }
+            return !outcome.deferred && outcome.superseded == 0
         } catch is CancellationError {
             DebugLog.log("timeline: file name read cancelled; the next pass resumes it")
         } catch {
             DebugLog.log("timeline: file name read paused after a recoverable failure; the next pass resumes it")
         }
+        return false
     }
 
     // MARK: - ThumbnailProvider

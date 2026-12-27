@@ -2198,9 +2198,10 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             signals.setAppInBackground(true)
             signals.setWaitsForWiFi(false)
 
-            await controller.backgroundCatchUp(owner: .iOSBackgroundTask)
+            let outcome = await controller.backgroundCatchUp(owner: .iOSBackgroundTask)
 
             XCTAssertFalse(controller.isSyncing, "another run holds the lock")
+            XCTAssertEqual(outcome, .deferred)
             XCTAssertTrue(controller.isManualWiFiRetryPendingForTesting, "a declined start keeps the person's retry")
             XCTAssertTrue(lock.release(runID: "other-live-run"))
             await controller.shutdown()
@@ -3681,7 +3682,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             controller.replaceScanForTesting {
                 start.yield()
                 for await _ in held {}
-                XCTAssertTrue(Task.isCancelled, "the running scan must be cancelled at its next saved boundary")
+                XCTAssertFalse(Task.isCancelled, "a soft yield lets the scan reach its next saved boundary")
                 try Task.checkCancellation()
             }
             let unit = controller.backgroundWorkUnit(owner: .iOSBackgroundTask)
@@ -3937,34 +3938,33 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             return ParkedVisitPass(fixture: fixture, runtime: runtime)
         }
 
-        /// The long window expired while the scan it stopped came to its end: it starts no pass.
+        /// The long window expires while the short scan gives up its turn at a saved boundary.
         func testAnExpiredLongWindowStartsNoPassAfterTheRefreshScanEnded() async throws {
             let fixture = try makeRefreshFixture(prefix: "refresh-scan-yield-expired")
             defer { fixture.cleanup() }
             let controller = fixture.controller
-            let scans = PassCounter()
-            let release = LockedFlag(false)
+            let (started, start) = AsyncStream<Void>.makeStream()
+            let (held, release) = AsyncStream<Void>.makeStream()
             controller.replaceScanForTesting {
-                // The first scan ends only when the test releases it, also after a stop.
-                if scans.increment() == 1 {
-                    while !release.value { try? await Task.sleep(for: .milliseconds(10)) }
-                }
+                start.yield()
+                for await _ in held {}
+                XCTAssertFalse(Task.isCancelled, "the long window must not cancel the short scan")
             }
             let refresh = Task { @MainActor in await controller.backgroundRefreshScan() }
-            let scanning = await waitUntil { scans.count == 1 }
-            XCTAssertTrue(scanning)
+            var scan = started.makeAsyncIterator()
+            _ = await scan.next()
             let window = Task { @MainActor in await controller.backgroundCatchUp(owner: .iOSBackgroundTask) }
-            let stopping = await waitUntil { controller.isRunnerStopPendingForTesting }
-            XCTAssertTrue(stopping, "the long window stopped the scan")
+            let yielding = await waitUntil { controller.isRefreshScanYieldingForTesting }
+            XCTAssertTrue(yielding, "the long window asked the scan to yield")
 
             // The iOS expiration handler cancels the long window's work while it waits for the scan's end.
             window.cancel()
-            release.value = true
-
-            await window.value
-            _ = await refresh.value
+            let outcome = await window.value
+            release.finish()
+            let refreshEnd = await refresh.value
+            XCTAssertEqual(outcome, .deferred)
+            XCTAssertEqual(refreshEnd, .yielded)
             XCTAssertEqual(controller.reconcileStartsForTesting, 0, "an expired window starts no pass")
-            XCTAssertEqual(scans.count, 1)
             await controller.shutdown()
         }
 

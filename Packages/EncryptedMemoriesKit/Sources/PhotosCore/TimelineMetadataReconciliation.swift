@@ -53,7 +53,17 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
     var heldSnapshotCount: Int { lock.withLock { heldSnapshots } }
 
     /// A pass runs or waits for its turn.
-    public var isUnfinished: Bool { lock.withLock { task != nil } }
+    public var isUnfinished: Bool { lock.withLock { task != nil || input != nil } }
+
+    package var deferredInventory: Inventory? { lock.withLock { task == nil ? input : nil } }
+
+    /// Leaves the inventory for a later window, without immediately retrying a failed read.
+    package func deferRetry(_ pass: Pass) {
+        lock.withLock {
+            guard !retired, pass.generation == generation else { return }
+            input = pass.inventory
+        }
+    }
 
     /// Repeated offers for the active inventory do not repeat its metadata requests.
     public func schedule(
@@ -164,7 +174,7 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
     }
 
     private func hasOwedInput(generation: UInt64) -> Bool {
-        lock.withLock { !retired && self.generation == generation && !Task.isCancelled && input != nil }
+        lock.withLock { !retired && self.generation == generation && !Task.isCancelled && task != nil && input != nil }
     }
 
     private func takeInput(generation: UInt64) -> Pass? {
@@ -200,7 +210,7 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
             guard generation == pass.generation else { return }
             if retired || Task.isCancelled || !takePendingInventory() {
                 pending = nil
-                input = nil
+                if retired || Task.isCancelled { input = nil }
                 task = nil
                 activeSignature = nil
                 activeLibraryID = nil

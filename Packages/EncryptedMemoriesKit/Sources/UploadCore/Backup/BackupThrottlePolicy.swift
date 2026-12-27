@@ -75,6 +75,8 @@ public struct BackupThrottleInputs: Sendable, Equatable {
         !isNetworkDetermined && !usesMobileData
     }
 
+    var backgroundTurnEnded: Bool { isAppInBackground && isBackgroundTurnOver }
+
     public static let unconstrained = BackupThrottleInputs()
 }
 
@@ -90,8 +92,7 @@ public struct BackupThrottlePolicy: Sendable, Equatable {
     }
 
     public func maxConcurrentItems(for inputs: BackupThrottleInputs) -> Int {
-        guard inputs.isNetworkAvailable, !inputs.waitsForWiFi,
-            !(inputs.isAppInBackground && inputs.isBackgroundTurnOver)
+        guard inputs.isNetworkAvailable, !inputs.waitsForWiFi, !inputs.backgroundTurnEnded
         else { return 0 }
         return LibraryResourcePolicy.lanes(
             for: .backup,

@@ -559,6 +559,7 @@ public actor LibraryResourceCoordinator {
         let generation: UInt64
         let request: LibraryWorkRequest
         let enqueuedAt: UInt64
+        let isStillOwed: @Sendable () -> Bool
         var hasRecordedPolicyPause: Bool
         let continuation: CheckedContinuation<LibraryWorkLease, any Error>
     }
@@ -652,16 +653,20 @@ public actor LibraryResourceCoordinator {
 
     public func withHeavyPermit<T: Sendable>(
         _ request: LibraryWorkRequest,
+        while isStillOwed: @escaping @Sendable () -> Bool = { true },
         operation: @Sendable (LibraryWorkLease) async throws -> T
     ) async throws -> T {
         let permitID = UUID()
-        let lease = try await acquire(id: permitID, request: request)
+        let lease = try await acquire(id: permitID, request: request, isStillOwed: isStillOwed)
         defer { release(id: permitID) }
         try Task.checkCancellation()
+        guard isStillOwed() else { throw CancellationError() }
         return try await operation(lease)
     }
 
-    private func acquire(id: UUID, request: LibraryWorkRequest) async throws -> LibraryWorkLease {
+    private func acquire(
+        id: UUID, request: LibraryWorkRequest, isStillOwed: @escaping @Sendable () -> Bool
+    ) async throws -> LibraryWorkLease {
         try Task.checkCancellation()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -669,7 +674,7 @@ public actor LibraryResourceCoordinator {
                 waiters.append(
                     Waiter(
                         id: id, sequence: sequence, generation: effectiveSnapshot.generation,
-                        request: request, enqueuedAt: monotonicNow(),
+                        request: request, enqueuedAt: monotonicNow(), isStillOwed: isStillOwed,
                         hasRecordedPolicyPause: false, continuation: continuation
                     ))
                 if let activePermit, request.intent > activePermit.request.intent {
@@ -687,6 +692,11 @@ public actor LibraryResourceCoordinator {
         let waiter = waiters.remove(at: index)
         collectedMetrics.cancelledWaiters += 1
         waiter.continuation.resume(throwing: CancellationError())
+    }
+
+    package func discardRevokedWaiters() {
+        let revoked = waiters.filter { !$0.isStillOwed() }
+        for waiter in revoked { cancelWaiting(id: waiter.id) }
     }
 
     private func release(id: UUID) {
@@ -708,6 +718,7 @@ public actor LibraryResourceCoordinator {
     }
 
     private func admitNextIfPossible() {
+        discardRevokedWaiters()
         guard activePermit == nil, !waiters.isEmpty else { return }
         let ordered = waiters.indices.sorted {
             let lhs = waiters[$0]

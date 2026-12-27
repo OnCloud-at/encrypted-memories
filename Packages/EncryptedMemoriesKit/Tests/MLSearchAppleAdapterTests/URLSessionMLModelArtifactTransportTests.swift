@@ -402,8 +402,8 @@ import Testing
         #expect(try Data(contentsOf: destination) == payload)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
-    func aNetworkOrExecutionChangeCancelsAnInFlightRange(startedInForeground: Bool) async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [(false, false), (false, true), (true, false)])
+    func aNetworkOrExecutionChangeCancelsAnInFlightRange(startedInForeground: Bool, lowDataMode: Bool) async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("model-lost-wifi-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -434,7 +434,9 @@ import Testing
         #expect(await iterator.next() != nil)
         runtime.update {
             $0.executionOpportunity = .backgroundPermitted
-            if !startedInForeground {
+            if lowDataMode {
+                $0.network = LibraryNetworkState(isConstrained: true, usedInterfaces: [.wifi])
+            } else if !startedInForeground {
                 $0.network = LibraryNetworkState(isExpensive: true, usedInterfaces: [.cellular])
             }
         }
@@ -444,6 +446,7 @@ import Testing
         #expect(RangeProtocol.requests.count == 1)
         #expect(RangeProtocol.requests.first?.allowsCellularAccess == startedInForeground)
         #expect(RangeProtocol.requests.first?.allowsExpensiveNetworkAccess == startedInForeground)
+        #expect(RangeProtocol.requests.first?.allowsConstrainedNetworkAccess == startedInForeground)
     }
 
     @Test func aBackgroundServerThatIgnoresRangeKeepsTheSavedBytes() async throws {

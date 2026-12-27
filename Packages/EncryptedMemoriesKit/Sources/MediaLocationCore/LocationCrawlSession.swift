@@ -147,7 +147,8 @@ public final class LocationCrawlSession {
 
     /// The crawl read the latest inventory and finished it.
     public var isComplete: Bool {
-        isStarted && index.scanProgress.phase == .completed && crawlInventoryRevision == inventoryRevision
+        isStarted && index.scanProgress.phase == .completed && index.scanProgress.failed == 0
+            && crawlInventoryRevision == inventoryRevision
     }
 
     /// Returns when the started crawl ended, or at once when the caller is cancelled.
@@ -170,12 +171,18 @@ public final class LocationCrawlSession {
                     isOwed: isStarted, runtime: runtimeState)
             },
             run: { [weak self] _ in
-                guard let self, canCrawl() else { return .finished }
+                guard let self, canCrawl() else { return .deferred }
+                if isStarted,
+                    index.scanProgress.phase == .failed
+                        || (index.scanProgress.phase == .completed && !isComplete)
+                {
+                    prepareRestart()
+                }
                 setWindowOpen(true)
                 defer { setWindowOpen(false) }
                 start()
                 await scanEnded()
-                return isComplete ? .finished : .deferred
+                return isComplete && !Task.isCancelled ? .finished : .deferred
             })
     }
 

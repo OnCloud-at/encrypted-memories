@@ -610,16 +610,33 @@ private final class OmissionNoteRecorder: BackupResourceResolving, @unchecked Se
 }
 
 /// Wraps a resolver and reports a file claim filter, as the resolver of the macOS folder backup does.
+private final class ClaimFilterReads: @unchecked Sendable {
+    private let lock = NSLock()
+    private var hasRead = false
+
+    func isAfterLookahead() -> Bool {
+        lock.withLock {
+            defer { hasRead = true }
+            return hasRead
+        }
+    }
+}
+
 private final class FileFilteringResolver: BackupResourceResolving, @unchecked Sendable {
     private let inner: any BackupResourceResolving
-    private let filter: BackupFileClaimFilter
+    private let filter: @Sendable () -> BackupFileClaimFilter?
 
     init(inner: any BackupResourceResolving, filter: BackupFileClaimFilter) {
+        self.inner = inner
+        self.filter = { filter }
+    }
+
+    init(inner: any BackupResourceResolving, filter: @escaping @Sendable () -> BackupFileClaimFilter?) {
         self.inner = inner
         self.filter = filter
     }
 
-    func fileClaimFilter() -> BackupFileClaimFilter? { filter }
+    func fileClaimFilter() -> BackupFileClaimFilter? { filter() }
 
     func resolve(_ entry: UploadBackupSyncQueueEntry) async throws -> BackupResolvedResource? {
         try await inner.resolve(entry)
@@ -3954,20 +3971,15 @@ final class BackupSyncRunnerTests: XCTestCase {
     func testRunningWaveFinishesThenNoNewUploadStartsOnExpensiveNetwork() async throws {
         let first = seedEntry("a-first.jpg")
         let second = seedEntry("b-second.jpg")
-        // Samples: the pass start, the first wave, the check before the copy, the first transfer, the check after its
-        // wait for the network, then the next wave on cellular data.
-        let inputs = BackupThrottleSequence([
-            .unconstrained,
-            BackupThrottleInputs(),
-            BackupThrottleInputs(),
-            BackupThrottleInputs(),
-            BackupThrottleInputs(),
-            BackupThrottleInputs(isNetworkExpensive: true, usesMobileData: false),
-        ])
+        let network = BackupNetworkBox(BackupThrottleInputs(usesMobileData: false))
+        let leaving = NetworkChangingUploader(inner: uploader) {
+            network.set(BackupThrottleInputs(isNetworkExpensive: true, usesMobileData: false))
+        }
 
         let progress = await makeRunner(
+            uploader: leaving,
             throttle: BackupThrottlePolicy(baseConcurrency: 1),
-            throttleInputs: { inputs.next() }
+            throttleInputs: { network.current }
         ).runUntilDrained(mode: .eligibleOnly)
 
         let states = [state(of: first), state(of: second)]
@@ -6558,6 +6570,27 @@ final class BackupSyncRunnerTests: XCTestCase {
         _ = await runner.runUntilDrained(mode: .eligibleOnly)
 
         XCTAssertEqual(Set(fake.primedFilenames.first ?? []), Set(waiting), "the window holds the waiting photos")
+    }
+
+    func testATurnThatEndsDuringClaimPreparationLeavesTheRowUnclaimed() async {
+        let entry = seedEntry("wait-for-next-turn.jpg")
+        var initial = BackupThrottleInputs()
+        initial.isAppInBackground = true
+        let runtime = BackupNetworkBox(initial)
+        let reads = ClaimFilterReads()
+        let filtered = FileFilteringResolver(inner: resolver) {
+            if reads.isAfterLookahead() {
+                var yielded = runtime.current
+                yielded.isBackgroundTurnOver = true
+                runtime.set(yielded)
+            }
+            return nil
+        }
+        let runner = makeRunner(resolver: filtered, throttleInputs: { runtime.current })
+        let end = await runner.runUntilDrained(mode: .eligibleOnly)
+        XCTAssertTrue(end.isPausedByPolicy)
+        XCTAssertEqual(state(of: entry), .discovered)
+        XCTAssertTrue(uploader.requests.isEmpty)
     }
 
     /// A photo that the person dismissed needs a check and no duplicate check. It leaves the look-ahead before the

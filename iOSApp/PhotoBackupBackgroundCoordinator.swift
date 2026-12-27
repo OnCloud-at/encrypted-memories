@@ -20,7 +20,8 @@ final class PhotoBackupBackgroundCoordinator {
     private var continuedBackupObserver: Task<Void, Never>?
 
     private init() {
-        BackgroundWorkHost.shared.onRegistered = { [weak self] accepted in
+        BackgroundWorkHost.shared.onRegistered = { [weak self] kind, accepted in
+            guard kind == .photoBackup else { return }
             self?.registrationIssue = accepted ? nil : .registrationFailed
             self?.publishExecutionIssue()
         }

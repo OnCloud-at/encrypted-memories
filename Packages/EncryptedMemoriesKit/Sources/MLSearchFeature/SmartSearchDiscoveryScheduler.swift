@@ -90,6 +90,8 @@ public final class SmartSearchDiscoveryScheduler {
     @ObservationIgnored private var evidenceKey: String?
     @ObservationIgnored private var evidence: MLSearchBatchResults?
     @ObservationIgnored private var cacheTask: Task<Void, Never>?
+    @ObservationIgnored private var cacheCompletion: WorkCompletion?
+    @ObservationIgnored private var refreshCompletion: WorkCompletion?
     @ObservationIgnored private var cacheGeneration: UInt64 = 0
     @ObservationIgnored private var preparedCacheKey: String?
     @ObservationIgnored private var cacheAccess: MLSearchSuggestionCacheAccess?
@@ -649,22 +651,33 @@ public final class SmartSearchDiscoveryScheduler {
             state: { [runtimeState] kind in
                 let hasLane =
                     LibraryResourcePolicy.lanes(for: .searchSuggestions, runtimeState.snapshot(), hasTurn: true) > 0
-                return kind == .smartSearch && hasLane ? .ready : .idle
+                guard kind == .smartSearch else { return .idle }
+                return hasLane ? .ready : .blocked
             },
             run: { [weak self] _ in
                 prepare()
-                await self?.runWindow()
-                return .finished
+                return await self?.runWindow() ?? .deferred
             })
     }
 
     /// Prepares the suggestions of the last `update` in a background window. Returns when no refresh is left, or at once
     /// when the caller is cancelled; the refresh then stops.
-    public func runWindow() async {
+    @discardableResult
+    public func runWindow() async -> BackgroundWorkUnit.End {
         conditionsChanged(runtimeState.snapshot())
-        while let work = cacheTask ?? task {
-            guard (try? await work.valueUntilCancelled()) != nil, work != (cacheTask ?? task) else { return }
+        while let work = windowCompletion {
+            await work.wait()
+            guard !Task.isCancelled else { return .deferred }
+            if work === windowCompletion { break }
         }
+        guard let input, input.libraryIsSettled, input.cacheContentIsSettled, !Task.isCancelled,
+            completedKey == input.contentKey || completedKey == input.generationKey
+        else { return .deferred }
+        return .finished
+    }
+
+    private var windowCompletion: WorkCompletion? {
+        cacheTask != nil ? cacheCompletion : (task == nil ? nil : refreshCompletion)
     }
 
     /// One line, at most every 10 seconds per distinct state, that names which gate keeps the refresh from
@@ -764,7 +777,10 @@ public final class SmartSearchDiscoveryScheduler {
         guard !discovery.hasComputed || (!runtime.isLowPowerMode && runtime.thermalLevel < .serious) else { return }
         let owner = cacheGeneration
         let modelKey = Self.persistedModelKey(input)
+        let completion = WorkCompletion()
+        cacheCompletion = completion
         cacheTask = Task(priority: .utility) { [weak self] in
+            defer { completion.finish() }
             let started = ContinuousClock.now
             let writeLease = await input.firstPaintAccess?(false)
             var access = await load()
@@ -1156,7 +1172,10 @@ public final class SmartSearchDiscoveryScheduler {
         guard failedPersistenceKey != input.cacheKey else { return }
         guard input.cacheAccess == nil || preparedCacheKey == input.cacheKey else { return }
         let generation = generation
+        let completion = WorkCompletion()
+        refreshCompletion = completion
         task = Task(priority: .utility) { [weak self] in
+            defer { completion.finish() }
             do { try await Task.sleep(for: delay) } catch {}
             guard let self, self.generation == generation else { return }
             var succeeded = false

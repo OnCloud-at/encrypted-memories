@@ -79,8 +79,12 @@ public final class EditedPhotoOriginalLookup {
     /// The ask is a low-priority extra: only in the foreground on an unconstrained network. On the
     /// Mac the foreground includes an app behind the window of another app.
     public nonisolated static func admits(_ snapshot: LibraryRuntimeSnapshot) -> Bool {
-        snapshot.executionOpportunity < .backgroundPermitted && snapshot.network.isReachable
-            && !snapshot.network.isConstrained
+        #if os(macOS)
+            let foreground = snapshot.executionOpportunity < .backgroundPermitted
+        #else
+            let foreground = snapshot.executionOpportunity == .foregroundActive
+        #endif
+        return foreground && snapshot.network.isReachable && !snapshot.network.isConstrained
     }
 
     /// Yields on every change of the shared runtime state, and once at the start.

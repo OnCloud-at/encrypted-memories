@@ -12,7 +12,7 @@ final class BackgroundWorkHost: BackgroundWindowRequesting {
     private let logger = Logger(subsystem: "at.oncloud.encryptedmemories", category: "BackgroundWork")
     private var submitters: [BackgroundWindowKind: BackgroundTaskRequestSubmitter] = [:]
     /// The answer of iOS to the registration (true: accepted) and to each request (nil: accepted).
-    var onRegistered: (Bool) -> Void = { _ in }
+    var onRegistered: (BackgroundWindowKind, Bool) -> Void = { _, _ in }
     var onSubmitted: (BackgroundWindowKind, (any Error)?) -> Void = { _, _ in }
 
     private init() {}
@@ -20,7 +20,6 @@ final class BackgroundWorkHost: BackgroundWindowRequesting {
     /// Runs during app initialization, before iOS can deliver a window.
     func register() {
         BackgroundWorkScheduler.shared.requester = self
-        var isRegistered = true
         for kind in BackgroundWorkScheduler.requestedKinds {
             submitters[kind] = BackgroundTaskRequestSubmitter(
                 cancelRequest: {
@@ -42,10 +41,11 @@ final class BackgroundWorkHost: BackgroundWindowRequesting {
                     }
                 }
             }
-            isRegistered = isRegistered && accepted
+            if !accepted {
+                logger.error("Background task registration failed for \(kind.rawValue, privacy: .public)")
+            }
+            onRegistered(kind, accepted)
         }
-        if !isRegistered { logger.error("Background task registration failed") }
-        onRegistered(isRegistered)
     }
 
     // MARK: - BackgroundWindowRequesting

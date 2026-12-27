@@ -584,8 +584,7 @@ public actor BackupSyncRunner {
                 let policyLimit = configuration.throttle.maxConcurrentItems(for: throttleSnapshot)
                 // Back off concurrency while a marginal connection is dropping requests, but never below 1
                 // (never stall - a single in-flight item keeps making progress and probes recovery).
-                let limit = policyLimit == 0 ? 0 : max(1, policyLimit - networkErrorStreak)
-                if limit == 0 {
+                if policyLimit == 0 {
                     // Items that already run finish first: the limit applies only to new starts.
                     if claimedItemCount > 0 {
                         await waitForSchedulerWake()
@@ -618,6 +617,10 @@ public actor BackupSyncRunner {
                 // Checked once per round, off this actor: a stalled network volume must not block it (#1583).
                 let files = await fileClaimFilterOffActor()
                 roundFileClaimFilter = files
+                // Both preparation steps above suspend. The claim itself must use the current turn and policy.
+                let currentLimit = configuration.throttle.maxConcurrentItems(for: throttleInputs())
+                guard !stopRequested, !Task.isCancelled, currentLimit > 0 else { continue }
+                let limit = max(1, currentLimit - networkErrorStreak)
                 if runningSources.count < limit {
                     // A failed claim changed nothing. A later health check can pass again, so only the claim's own
                     // result shows it; the pass ends as unknown instead of retrying the claim at once (#1004). The pass
@@ -1237,7 +1240,7 @@ public actor BackupSyncRunner {
                 }
             }
             resolved = try await resourceCoordinator.withHeavyPermit(
-                Self.materializationRequest(workIntent)
+                Self.materializationRequest(workIntent), while: { !inputs().backgroundTurnEnded }
             ) { _ in
                 try readAdmission(.sourceRead)
                 return try await resolver.resolve(
@@ -1664,7 +1667,11 @@ public actor BackupSyncRunner {
                 forBytes: resource.descriptor.fileSize, filename: resource.descriptor.filename)
         }
         guard resource.hasDeferredMaterialization else { return resource.descriptor }
-        let descriptor = try await resourceCoordinator.withHeavyPermit(Self.materializationRequest(workIntent)) { _ in
+        let inputs = throttleInputs
+        let isPrimary = resource.descriptor.source.resource == .primary
+        let descriptor = try await resourceCoordinator.withHeavyPermit(
+            Self.materializationRequest(workIntent), while: { !isPrimary || !inputs().backgroundTurnEnded }
+        ) { _ in
             try await resource.materializedDescriptor(onPreparationProgress: await preparationProgress())
         }
         guard descriptor.precomputedSHA1Digest == result.identity.sha1Digest else { throw BackupWorkDeferredError() }

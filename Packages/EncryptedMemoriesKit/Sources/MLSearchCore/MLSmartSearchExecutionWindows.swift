@@ -30,12 +30,13 @@ public final class MLSmartSearchExecutionWindows {
         await applyExecution().value
         // The window can come before the controller's start; the start is idempotent and reads the saved state.
         await lifecycle.start()
-        isKnownOff = await !lifecycle.currentSnapshot().isEnabled
+        isKnownOff = await lifecycle.restoredEnablement == false
         let result = await lifecycle.performBackgroundCatchUp()
         windowIsOpen = false
         await applyExecution().value
         if !isForeground { await lifecycle.releaseMemory() }
-        return result == .complete ? .finished : .deferred
+        if isKnownOff { return .notNeeded }
+        return result == .complete && !Task.isCancelled ? .finished : .deferred
     }
 
     /// The transitions run in order and each reads the latest state, so the end of a window cannot stop the indexer of

@@ -1089,10 +1089,12 @@ public actor ThumbnailFeedCore {
             },
             run: { [weak self] _ in
                 await waitForStart()
-                try? await self?.waitForPrefetchToFinish()
-                return .finished
+                guard let self, (try? await waitForPrefetchToFinish()) != nil else { return .deferred }
+                return await self.crawlDidFinish() ? .finished : .deferred
             })
     }
+
+    private func crawlDidFinish() -> Bool { coverageSettled && !hasPendingThumbnailWork() }
 
     public func hasPendingThumbnailWork() -> Bool {
         guard prefetchEnabled else { return false }

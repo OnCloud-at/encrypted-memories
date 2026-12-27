@@ -23,6 +23,20 @@ final class TimelineMetadataReconciliationTests: XCTestCase {
 
     // MARK: - Background window
 
+    func testAnIncompletePassWaitsForAnotherOpportunity() async throws {
+        let reconciliation = TimelineMetadataReconciliation(
+            runtimeState: runtimeState(.foregroundActive), taskPriority: .userInitiated)
+        reconciliation.schedule(inventory(1)) { pass in reconciliation.deferRetry(pass) }
+        await reconciliation.waitForCurrentPass()
+
+        XCTAssertTrue(reconciliation.isUnfinished)
+        let deferred = try XCTUnwrap(reconciliation.deferredInventory)
+        XCTAssertEqual(deferred.items.first?.uid.nodeID, "0000")
+        reconciliation.schedule(deferred) { _ in }
+        await reconciliation.waitForCurrentPass()
+        XCTAssertFalse(reconciliation.isUnfinished)
+    }
+
     private func runtimeState(_ opportunity: LibraryExecutionOpportunity) -> LibraryRuntimeState {
         LibraryRuntimeState(
             initial: LibraryRuntimeSnapshot(executionOpportunity: opportunity, backgroundTurns: [.timeline]))

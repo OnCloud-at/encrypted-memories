@@ -12,14 +12,14 @@ extension PhotoLibraryBackupController {
             .backup, needsLibrary: false,
             requests: { [weak self] in
                 guard let self, isEnabled, !isUserPaused else { return [:] }
-                let next = Date(timeIntervalSinceNow: BackgroundWorkScheduler.nextWindowDelay)
                 return [
-                    .photoBackup: nextAutomaticAttemptAt ?? .distantPast, .smartSearch: next, .libraryRefresh: next,
+                    .photoBackup: nextAutomaticAttemptAt ?? .distantPast,
+                    .libraryRefresh: Date(timeIntervalSinceNow: BackgroundWorkScheduler.nextWindowDelay),
                 ]
             },
             state: { [weak self] in self?.windowState(isShort: $0 == .libraryRefresh) ?? .idle },
             run: { [weak self] kind in
-                guard let self else { return .finished }
+                guard let self else { return .deferred }
                 if kind != .libraryRefresh { setTurnIsOver(false) }
                 let attempt = PhotoLibraryBackupWindowAttempt(owner: owner, endShortGrace: endShortGrace)
                 let work = Task {
@@ -38,15 +38,17 @@ extension PhotoLibraryBackupController {
                 }
                 if kind == .libraryRefresh {
                     switch attempt.scanEnd {
-                    case .scanned, .yielded, .notNeeded: return .finished
-                    case .stopped, .failed, .couldNotStart, nil: return .failed
+                    case .scanned: return .finished
+                    case .failed: return .failed
+                    case .stopped, .yielded, .notNeeded, .couldNotStart, nil: return .deferred
                     }
                 }
                 return attempt.passEnd
             },
             endTurn: { [weak self] kind in
                 // The running uploads end, so no byte is sent twice for a turn. The scan of a short window stops.
-                guard let self, kind != .libraryRefresh else { return false }
+                guard let self else { return false }
+                if kind == .libraryRefresh { return yieldRefreshScan() }
                 setTurnIsOver(true)
                 return true
             })

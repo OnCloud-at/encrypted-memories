@@ -198,7 +198,7 @@ struct BackgroundWorkSchedulerTests {
         #expect(backup.runs == 1, "a pass outlasts a short network change")
     }
 
-    @Test func aLongBackupGivesTheOthersATurnAndComesBackInTheNextRound() async throws {
+    @Test func aLongBackupGivesTheOthersATurnWithoutRepeatingFinishedWork() async throws {
         runtime.update { $0.executionOpportunity = .backgroundPermitted }
         let scheduler = makeScheduler()
         let backup = Work(.backup)
@@ -233,12 +233,11 @@ struct BackgroundWorkSchedulerTests {
         await thumbnails.waitForRun()
         #expect(runtime.snapshot().backgroundTurns == [.thumbnails])
         #expect(await clock.nextLimit() == LibraryBackgroundWorkTuning.otherTurn)
-        thumbnails.holds = false
-        clock.end(LibraryBackgroundWorkTuning.otherTurn)
+        thumbnails.release()
 
         #expect(try await window.valueUntilCancelled() == .ran)
-        #expect(backup.runsAndStops == [2, 0])
-        #expect(thumbnails.runsAndStops == [2, 1])
+        #expect(backup.runsAndStops == [1, 0])
+        #expect(thumbnails.runsAndStops == [1, 0])
         #expect(runtime.snapshot().backgroundTurns.isEmpty)
     }
 
@@ -335,6 +334,8 @@ struct BackgroundWorkSchedulerTests {
         scheduler.requester = system
         let later = Date(timeIntervalSinceNow: 3_600)
         system.pending[.photoBackup] = later
+        scheduler.requestWindows()
+        #expect(system.pending[.photoBackup] == later, "an unopened account keeps its pending request")
         let backup = Work(.backup)
         scheduler.accountStarted([
             backup.unit(requests: [.photoBackup: later, .smartSearch: later, .libraryRefresh: later])
@@ -353,6 +354,8 @@ struct BackgroundWorkSchedulerTests {
         #expect(system.pending[.photoBackup] == later, "expiry does not advance a delayed retry")
 
         scheduler.accountStarted([backup.unit(requests: [.libraryRefresh: later])])
+        scheduler.requestWindows([.photoBackup, .libraryRefresh])
+        #expect(Set(system.pending.keys) == [.smartSearch, .libraryRefresh], "backup settings leave search requests")
         scheduler.requestWindows()
         #expect(Set(system.pending.keys) == [.libraryRefresh], "work that is off now takes its requests back")
 
@@ -417,6 +420,10 @@ struct BackgroundWorkSchedulerTests {
             index.release()
         }
         await index.waitForRun()
+        backup.state = .blocked
+        #expect(await scheduler.run(.photoBackup, endsAfterBackup: true) == .deferred)
+        #expect(index.stops == 0, "a blocked Mac backup leaves the index running")
+        backup.state = .ready
         for _ in 0..<2 {
             let recurring = Task { await scheduler.run(.photoBackup, endsAfterBackup: true) }
             defer { recurring.cancel() }
@@ -436,7 +443,7 @@ struct BackgroundWorkSchedulerTests {
         var starts = 0
         launch.install { starts += 1 }
         runtime.update { $0.isLowPowerMode = true }
-        #expect(await scheduler.run(.libraryRefresh) == .notNeeded)
+        #expect(await scheduler.run(.libraryRefresh) == .deferred)
         #expect(starts == 0)
     }
 }

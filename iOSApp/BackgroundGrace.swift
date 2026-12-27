@@ -6,6 +6,7 @@ import UIKit
 final class BackgroundGrace {
     private var identifier: UIBackgroundTaskIdentifier = .invalid
     private var generation: UUID?
+    private var observation: Task<Void, Never>?
     private let beginTask: (@escaping @MainActor @Sendable () -> Void) -> UIBackgroundTaskIdentifier
     private let endTask: (UIBackgroundTaskIdentifier) -> Void
 
@@ -38,15 +39,18 @@ final class BackgroundGrace {
 
     /// Holds the app until `work` returned.
     func hold(until work: @escaping @MainActor () async -> Void) {
+        guard observation == nil else { return }
         begin()
         let held = generation
-        Task {
+        observation = Task { [weak self] in
             await work()
-            if generation == held { end() }
+            if let self, generation == held, !Task.isCancelled { end() }
         }
     }
 
     func end() {
+        observation?.cancel()
+        observation = nil
         generation = nil
         guard identifier != .invalid else { return }
         endTask(identifier)

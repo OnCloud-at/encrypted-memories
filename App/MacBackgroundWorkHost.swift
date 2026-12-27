@@ -11,10 +11,12 @@ final class MacBackgroundWorkHost {
         (.smartSearch, "at.oncloud.encryptedmemories.smart-search.processing", .background),
     ]
     private var activities: [NSBackgroundActivityScheduler] = []
+    private var generation = UUID()
 
     func start(_ units: [BackgroundWorkUnit]) {
         stop()
         BackgroundWorkScheduler.shared.accountStarted(units)
+        let started = generation
         activities = Self.kinds.map { kind, identifier, quality in
             let activity = NSBackgroundActivityScheduler(identifier: identifier)
             activity.interval = BackgroundWorkScheduler.nextWindowDelay
@@ -23,13 +25,15 @@ final class MacBackgroundWorkHost {
             activity.qualityOfService = quality
             activity.schedule { completion in
                 Task { @MainActor [weak self] in
-                    let current = self?.activities.first { $0.identifier == identifier }
+                    guard let self, generation == started else { return completion(.finished) }
+                    guard BackgroundWorkScheduler.shared.needsWindow(kind) else { return completion(.finished) }
+                    let current = activities.first { $0.identifier == identifier }
                     guard current?.shouldDefer == false else { return completion(.deferred) }
                     let assertion = ProcessInfo.processInfo.beginActivity(
                         options: .background, reason: "Backing up and preparing the photo library")
-                    await BackgroundWorkScheduler.shared.run(kind, endsAfterBackup: kind == .photoBackup)
+                    let outcome = await BackgroundWorkScheduler.shared.run(kind, endsAfterBackup: kind == .photoBackup)
                     ProcessInfo.processInfo.endActivity(assertion)
-                    completion(.finished)
+                    completion(outcome.reportsSuccess ? .finished : .deferred)
                 }
             }
             return activity
@@ -37,6 +41,7 @@ final class MacBackgroundWorkHost {
     }
 
     func stop() {
+        generation = UUID()
         activities.forEach { $0.invalidate() }
         activities = []
         BackgroundWorkScheduler.shared.stop()

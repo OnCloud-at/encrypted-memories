@@ -76,7 +76,7 @@ public final class OnThisDayWidgetExporter {
     private let calendar: () -> Calendar
     private let windowDeadline: @Sendable () async -> Void
     /// Runs after each export while a background window waits for one.
-    private var exportWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+    private var windowExportCompletion: WorkCompletion?
     private let defaults: UserDefaults
     private let thumbnail: CachedThumbnail
     private let reloadTimelines: () -> Void
@@ -516,12 +516,12 @@ public final class OnThisDayWidgetExporter {
 
     private func finish(_ result: ExportResult, of request: ExportRequest, run: Int, tries: Int) {
         if result.changed { folderChanged() }
-        for waiter in exportWaiters.values { waiter.yield() }
         // A replaced export ends here, also one with the same request; only what it wrote counts, and the reload above
         // told the widget.
         guard run == exportRun, request == lastRequest else { return }
         exportTask = nil
         lastExportIncomplete = result.missing || result.failed
+        windowExportCompletion?.finish()
         guard result.missing, !result.failed, tries < Self.retryLimit else { return }
         let retryDelay = retryDelay
         retryTask = Task { [weak self] in
@@ -542,36 +542,44 @@ public final class OnThisDayWidgetExporter {
             requests: { [weak self] in
                 guard let self, isEnabled else { return [:] }
                 let next = Date(timeIntervalSinceNow: BackgroundWorkScheduler.nextWindowDelay)
-                return [.libraryRefresh: storedDayEnd ?? next]
+                return [.libraryRefresh: completedDayEnd ?? next]
             },
             state: { [weak self] _ in
-                guard let self, isEnabled, case .signedIn = account, storedDayEnd == nil else { return .idle }
+                guard let self else { return .blocked }
+                guard isEnabled else { return account == .unknown ? .blocked : .idle }
+                guard case .signedIn = account else { return .blocked }
+                guard completedDayEnd == nil else { return .idle }
                 return .ready
             },
-            run: { [weak self] _ in await self?.exportNewDay() ?? .finished })
+            run: { [weak self] _ in await self?.exportNewDay() ?? .deferred })
     }
 
-    /// The end of the day in the widget folder; nil when the folder does not hold today.
-    private var storedDayEnd: Date? {
-        worker.store.folder.read(now: now(), timeZone: calendar().timeZone, includePhotos: false).validUntil
+    /// A valid day alone cannot prove that the cached thumbnails for every card were available.
+    private var completedDayEnd: Date? {
+        guard let lastRequest, exportTask == nil, !lastExportIncomplete,
+            lastRequest.timeZone == calendar().timeZone, lastRequest.day.contains(now())
+        else { return nil }
+        return lastRequest.day.end
     }
 
     private func exportNewDay() async -> BackgroundWorkUnit.End {
-        let id = UUID()
-        let (ends, end) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let startsExport = exportWaiters.isEmpty
-        exportWaiters[id] = end
-        let deadline = Task { [windowDeadline] in
-            await windowDeadline()
-            end.finish()
+        if let completion = windowExportCompletion {
+            await completion.wait()
+        } else {
+            let completion = WorkCompletion()
+            windowExportCompletion = completion
+            let deadline = Task { [windowDeadline] in
+                await windowDeadline()
+                completion.finish()
+            }
+            defer {
+                deadline.cancel()
+                windowExportCompletion = nil
+            }
+            sceneDidBecomeActive()
+            if completedDayEnd == nil { await completion.wait() }
         }
-        defer {
-            deadline.cancel()
-            exportWaiters[id] = nil
-        }
-        if startsExport { sceneDidBecomeActive() }
-        for await _ in ends where storedDayEnd != nil { return .finished }
-        return .deferred
+        return !Task.isCancelled && completedDayEnd != nil ? .finished : .deferred
     }
 
     // MARK: Selection

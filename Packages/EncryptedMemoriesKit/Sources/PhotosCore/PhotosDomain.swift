@@ -238,7 +238,7 @@ public protocol PhotosRepository: Sendable {
     func personAwaitsLibrary() async
     /// Returns when the work that completes the loaded library in the background ended: the order pass and the file
     /// names. A cancelled caller returns at once.
-    func libraryCompletionEnded() async
+    func libraryCompletionEnded() async -> Bool
     /// An order pass runs or waits.
     var hasUnfinishedLibraryOrder: Bool { get }
     func loadTimeline() async throws -> [TimelineSection]
@@ -274,13 +274,12 @@ public extension PhotosRepository {
                     isOwed: hasUnfinishedLibraryOrder, runtime: runtime)
             },
             run: { _ in
-                await libraryCompletionEnded()
-                return .finished
+                await libraryCompletionEnded() ? .finished : .deferred
             })
     }
 
     func personAwaitsLibrary() async {}
-    func libraryCompletionEnded() async {}
+    func libraryCompletionEnded() async -> Bool { false }
     var hasUnfinishedLibraryOrder: Bool { false }
 
     func loadTimelineSnapshot(
