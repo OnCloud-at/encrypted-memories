@@ -433,11 +433,6 @@ public final class TimelineOrderMetadataStore {
           AND (vol,node)>(?1,?2) ORDER BY vol,node LIMIT ?3;
         """
 
-    package func hasCompletedInventory() throws -> Bool {
-        guard inventoryComplete else { return false }
-        return try nextPage(limit: 1).isEmpty
-    }
-
     /// The key frontier prevents a failed or omitted link from retrying repeatedly inside one pass.
     public func nextPage(after cursor: PhotoUID? = nil, limit: Int = pageSize) throws -> [Candidate] {
         guard db != nil else { throw TimelineOrderMetadataError.unavailable }

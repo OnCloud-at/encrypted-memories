@@ -6572,7 +6572,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(Set(fake.primedFilenames.first ?? []), Set(waiting), "the window holds the waiting photos")
     }
 
-    func testATurnThatEndsDuringClaimPreparationLeavesTheRowUnclaimed() async {
+    func testALostPathDuringClaimPreparationLeavesTheRowUnclaimed() async {
         let entry = seedEntry("wait-for-next-turn.jpg")
         var initial = BackupThrottleInputs()
         initial.isAppInBackground = true
@@ -6581,7 +6581,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         let filtered = FileFilteringResolver(inner: resolver) {
             if reads.isAfterLookahead() {
                 var yielded = runtime.current
-                yielded.isBackgroundTurnOver = true
+                yielded.isNetworkAvailable = false
                 runtime.set(yielded)
             }
             return nil
@@ -6591,7 +6591,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         let runner = makeRunner(resolver: filtered, queue: queue, throttleInputs: { runtime.current })
         let end = await runner.runUntilDrained(mode: .eligibleOnly)
         XCTAssertTrue(end.isPausedByPolicy)
-        XCTAssertNil(writes.firstIndex(of: "queue.claimRunnable"), "yield must prevent the claim itself")
+        XCTAssertNil(writes.firstIndex(of: "queue.claimRunnable"), "the lost path must prevent the claim itself")
         XCTAssertEqual(state(of: entry), .discovered)
         XCTAssertTrue(uploader.requests.isEmpty)
     }
@@ -7426,7 +7426,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(metrics.permitsAcquired, metrics.permitsReleased)
     }
 
-    func testWithdrawingAWaitingBackupPermitRestoresTheSavedClaim() async throws {
+    func testCancellingBeforeMaterializationKeepsTheSavedClaim() async throws {
         let entry = seedEntry(
             "waiting-for-permit.jpg", attempts: 1,
             source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "permit-photo"))
@@ -7459,10 +7459,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         _ = await waiting.next()
         XCTAssertEqual(state(of: entry), .checking)
 
-        var yielded = inputs.current
-        yielded.isBackgroundTurnOver = true
-        inputs.set(yielded)
-        await coordinator.discardRevokedWaiters()
+        pass.cancel()
         _ = await pass.value
 
         XCTAssertEqual(resolver.resolveCount(for: entry.source.identifier), 0)

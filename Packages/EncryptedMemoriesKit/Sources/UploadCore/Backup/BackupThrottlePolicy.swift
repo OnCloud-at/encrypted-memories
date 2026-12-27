@@ -21,7 +21,6 @@ public struct BackupThrottleInputs: Sendable, Equatable {
     /// automatic pass, so a background window may run it.
     public var isAppInBackground: Bool
     /// Other work waits for the background window. Running uploads finish and no new photo starts.
-    public var isBackgroundTurnOver = false
 
     public init(
         thermalLevel: LibraryThermalLevel = .nominal,
@@ -75,8 +74,6 @@ public struct BackupThrottleInputs: Sendable, Equatable {
         !isNetworkDetermined && !usesMobileData
     }
 
-    var backgroundTurnEnded: Bool { isAppInBackground && isBackgroundTurnOver }
-
     public static let unconstrained = BackupThrottleInputs()
 }
 
@@ -92,7 +89,7 @@ public struct BackupThrottlePolicy: Sendable, Equatable {
     }
 
     public func maxConcurrentItems(for inputs: BackupThrottleInputs) -> Int {
-        guard inputs.isNetworkAvailable, !inputs.waitsForWiFi, !inputs.backgroundTurnEnded
+        guard inputs.isNetworkAvailable, !inputs.waitsForWiFi
         else { return 0 }
         return LibraryResourcePolicy.lanes(
             for: .backup,

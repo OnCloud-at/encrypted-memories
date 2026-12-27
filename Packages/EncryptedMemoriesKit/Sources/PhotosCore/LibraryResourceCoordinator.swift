@@ -1,9 +1,7 @@
 import Foundation
 
-/// A pending permit was withdrawn before the requested operation started.
-package struct LibraryWorkAdmissionRevoked: Error {
-    package init() {}
-}
+/// A task was cancelled before it could enter its protected operation.
+package struct LibraryWorkAdmissionCancelled: Error {}
 
 public enum LibraryHeavyWorkload: String, Sendable, Equatable {
     case mlModelLoading
@@ -564,7 +562,6 @@ public actor LibraryResourceCoordinator {
         let generation: UInt64
         let request: LibraryWorkRequest
         let enqueuedAt: UInt64
-        let isStillOwed: @Sendable () -> Bool
         var hasRecordedPolicyPause: Bool
         let continuation: CheckedContinuation<LibraryWorkLease, any Error>
     }
@@ -657,21 +654,23 @@ public actor LibraryResourceCoordinator {
     }
 
     public func withHeavyPermit<T: Sendable>(
-        _ request: LibraryWorkRequest,
-        while isStillOwed: @escaping @Sendable () -> Bool = { true },
+        _ request: LibraryWorkRequest, identifyAdmissionCancellation: Bool = false,
         operation: @Sendable (LibraryWorkLease) async throws -> T
     ) async throws -> T {
         let permitID = UUID()
-        let lease = try await acquire(id: permitID, request: request, isStillOwed: isStillOwed)
+        let lease: LibraryWorkLease
+        do {
+            lease = try await acquire(id: permitID, request: request)
+        } catch is CancellationError where identifyAdmissionCancellation && Task.isCancelled {
+            throw LibraryWorkAdmissionCancelled()
+        }
         defer { release(id: permitID) }
+        if identifyAdmissionCancellation && Task.isCancelled { throw LibraryWorkAdmissionCancelled() }
         try Task.checkCancellation()
-        guard isStillOwed() else { throw LibraryWorkAdmissionRevoked() }
         return try await operation(lease)
     }
 
-    private func acquire(
-        id: UUID, request: LibraryWorkRequest, isStillOwed: @escaping @Sendable () -> Bool
-    ) async throws -> LibraryWorkLease {
+    private func acquire(id: UUID, request: LibraryWorkRequest) async throws -> LibraryWorkLease {
         try Task.checkCancellation()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -679,7 +678,7 @@ public actor LibraryResourceCoordinator {
                 waiters.append(
                     Waiter(
                         id: id, sequence: sequence, generation: effectiveSnapshot.generation,
-                        request: request, enqueuedAt: monotonicNow(), isStillOwed: isStillOwed,
+                        request: request, enqueuedAt: monotonicNow(),
                         hasRecordedPolicyPause: false, continuation: continuation
                     ))
                 if let activePermit, request.intent > activePermit.request.intent {
@@ -692,16 +691,11 @@ public actor LibraryResourceCoordinator {
         }
     }
 
-    private func cancelWaiting(id: UUID, error: any Error = CancellationError()) {
+    private func cancelWaiting(id: UUID) {
         guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
         let waiter = waiters.remove(at: index)
         collectedMetrics.cancelledWaiters += 1
-        waiter.continuation.resume(throwing: error)
-    }
-
-    package func discardRevokedWaiters() {
-        let revoked = waiters.filter { !$0.isStillOwed() }
-        for waiter in revoked { cancelWaiting(id: waiter.id, error: LibraryWorkAdmissionRevoked()) }
+        waiter.continuation.resume(throwing: CancellationError())
     }
 
     private func release(id: UUID) {
@@ -723,7 +717,6 @@ public actor LibraryResourceCoordinator {
     }
 
     private func admitNextIfPossible() {
-        discardRevokedWaiters()
         guard activePermit == nil, !waiters.isEmpty else { return }
         let ordered = waiters.indices.sorted {
             let lhs = waiters[$0]

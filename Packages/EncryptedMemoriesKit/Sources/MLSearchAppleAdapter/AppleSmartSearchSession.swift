@@ -22,9 +22,15 @@ public final class AppleSmartSearchSession {
     /// The app entered or left the foreground. Returns the end of the running index quantum, if there is an index.
     /// macOS never calls it: there the index runs whenever the app does.
     @discardableResult
-    public func setForeground(_ isForeground: Bool) -> Task<Void, Never>? {
+    public func setForeground(_ isForeground: Bool) -> (@MainActor () async -> Void)? {
         self.isForeground = isForeground
         return windows?.setForeground(isForeground)
+    }
+
+    private var needsIndexWindow: Bool {
+        guard let controller, let windows else { return false }
+        let snapshot = controller.snapshot
+        return snapshot.isEnabled || snapshot.phase != .disabled || !windows.isKnownOff
     }
 
     /// The index in a background window. On iOS it runs only in the window that the charger opens.
@@ -32,20 +38,17 @@ public final class AppleSmartSearchSession {
         BackgroundWorkUnit(
             .searchIndex,
             requests: { [weak self] in
-                guard let self, let controller, let windows, controller.snapshot.isEnabled || !windows.isKnownOff
-                else { return [:] }
-                return [.smartSearch: Date(timeIntervalSinceNow: BackgroundWorkScheduler.nextWindowDelay)]
+                self?.needsIndexWindow == true ? [.smartSearch: .distantPast] : [:]
             },
             state: { [weak self] kind in
-                guard kind == .smartSearch, let self, windows != nil else { return .idle }
-                if windows?.isKnownOff == true, controller?.snapshot.isEnabled != true { return .idle }
+                guard kind == .smartSearch, self?.needsIndexWindow == true else { return .idle }
                 let request = LibraryWorkRequest(workload: .mlIndexing, intent: .automatic)
                 if LibraryResourcePolicy.permits(.searchIndex, request, LibraryRuntimeState.shared.snapshot()) {
                     return .ready
                 }
                 return .blocked
             },
-            run: { [weak self] _ in await self?.windows?.runWindow() ?? .deferred })
+            run: { [weak self] _ in await self?.windows?.runWindow() ?? .notNeeded })
     }
 
     /// Stops any existing lifecycle (ordered shutdown chain) and builds the account-scoped lifecycle.

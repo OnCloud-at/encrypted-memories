@@ -1240,7 +1240,8 @@ public actor BackupSyncRunner {
                 }
             }
             resolved = try await resourceCoordinator.withHeavyPermit(
-                Self.materializationRequest(workIntent), while: { !inputs().backgroundTurnEnded },
+                Self.materializationRequest(workIntent),
+                identifyAdmissionCancellation: checkingEntry.remoteCommitReconciliation != nil,
                 operation: { _ in
                     try readAdmission(.sourceRead)
                     return try await resolver.resolve(
@@ -1248,7 +1249,8 @@ public actor BackupSyncRunner {
                         omittingMissingPairedVideo: omitsMissingPairedVideo,
                         omittingMissingEditRecipe: omitsMissingEditRecipe)
                 })
-        } catch is LibraryWorkAdmissionRevoked {
+        } catch is LibraryWorkAdmissionCancelled {
+            _ = recordCancellation(CancellationError(), for: checkingEntry)
             restoreUnstartedClaim(checkingEntry, from: persistedState)
             return
         } catch is LocalReadFailureDeferral {
@@ -1452,9 +1454,6 @@ public actor BackupSyncRunner {
                     }
                 }
             )
-        } catch is LibraryWorkAdmissionRevoked {
-            restoreUnstartedClaim(entry, from: persistedState)
-            return
         } catch is BackupWorkDeferredError {
             guard let current = currentState(of: entry, fallback: persistedState) else { return }
             revert(entry, from: current)
@@ -1673,13 +1672,9 @@ public actor BackupSyncRunner {
                 forBytes: resource.descriptor.fileSize, filename: resource.descriptor.filename)
         }
         guard resource.hasDeferredMaterialization else { return resource.descriptor }
-        let inputs = throttleInputs
-        let isPrimary = resource.descriptor.source.resource == .primary
-        let descriptor = try await resourceCoordinator.withHeavyPermit(
-            Self.materializationRequest(workIntent), while: { !isPrimary || !inputs().backgroundTurnEnded },
-            operation: { _ in
-                try await resource.materializedDescriptor(onPreparationProgress: await preparationProgress())
-            })
+        let descriptor = try await resourceCoordinator.withHeavyPermit(Self.materializationRequest(workIntent)) { _ in
+            try await resource.materializedDescriptor(onPreparationProgress: await preparationProgress())
+        }
         guard descriptor.precomputedSHA1Digest == result.identity.sha1Digest else { throw BackupWorkDeferredError() }
         return descriptor
     }

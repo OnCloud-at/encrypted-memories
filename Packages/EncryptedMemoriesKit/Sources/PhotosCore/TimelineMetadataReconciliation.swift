@@ -52,18 +52,7 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
 
     var heldSnapshotCount: Int { lock.withLock { heldSnapshots } }
 
-    /// A pass runs or waits for its turn.
-    public var isUnfinished: Bool { lock.withLock { task != nil || input != nil } }
-
-    package var deferredInventory: Inventory? { lock.withLock { task == nil ? input : nil } }
-
-    /// Leaves the inventory for a later window, without immediately retrying a failed read.
-    package func deferRetry(_ pass: Pass) {
-        lock.withLock {
-            guard !retired, pass.generation == generation else { return }
-            input = pass.inventory
-        }
-    }
+    package var hasPass: Bool { lock.withLock { task != nil } }
 
     /// Repeated offers for the active inventory do not repeat its metadata requests.
     public func schedule(
@@ -151,7 +140,7 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
         let permit = await LibraryBackgroundWindowPermit.acquire(
             .timeline, LibraryBackgroundWorkTuning.orderPass, coordinator: coordinator, runtimeState: runtimeState)
         defer { permit?.release() }
-        guard permit != nil || runtimeState.snapshot().executionOpportunity < .backgroundPermitted,
+        guard permit != nil || Self.canStartForegroundPass(runtimeState.snapshot()),
             let pass = takeInput(generation: generation)
         else { return }
         let stopped = await withTaskGroup(of: Bool.self) { group in
@@ -162,7 +151,7 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
             group.addTask { [runtimeState] in
                 if let permit { return await permit.nextStop() != nil }
                 for await snapshot in runtimeState.updates()
-                where snapshot.executionOpportunity >= .backgroundPermitted { return true }
+                where !Self.canStartForegroundPass(snapshot) { return true }
                 return false
             }
             // The first child that ends decides: the pass, or a stop that cancels it.
@@ -173,8 +162,12 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
         if stopped { keepOwed(pass) } else { finish(pass) }
     }
 
+    private static func canStartForegroundPass(_ snapshot: LibraryRuntimeSnapshot) -> Bool {
+        snapshot.executionOpportunity < .backgroundPermitted && snapshot.executionOpportunity.permitsLibraryStep
+    }
+
     private func hasOwedInput(generation: UInt64) -> Bool {
-        lock.withLock { !retired && self.generation == generation && !Task.isCancelled && task != nil && input != nil }
+        lock.withLock { !retired && self.generation == generation && !Task.isCancelled && input != nil }
     }
 
     private func takeInput(generation: UInt64) -> Pass? {
@@ -210,7 +203,7 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
             guard generation == pass.generation else { return }
             if retired || Task.isCancelled || !takePendingInventory() {
                 pending = nil
-                if retired || Task.isCancelled { input = nil }
+                input = nil
                 task = nil
                 activeSignature = nil
                 activeLibraryID = nil

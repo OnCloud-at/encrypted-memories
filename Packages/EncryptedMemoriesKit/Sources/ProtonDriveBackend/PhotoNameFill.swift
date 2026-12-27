@@ -93,36 +93,27 @@ enum PhotoNameFillError: Error {
 /// publishes its page results, and a newer inventory starts its pass, without waiting for name reads. A newer backfill
 /// cancels the running one and starts after it ended; nothing starts after `close()`.
 final class PhotoNameBackfillQueue: @unchecked Sendable {
-    private typealias Operation = @Sendable () async -> Bool
     private let lock = NSLock()
     private var task: Task<Void, Never>?
     private var completion: WorkCompletion?
-    private var pending: Operation?
     private var closed = false
 
-    var finished: Bool { lock.withLock { completion != nil && pending == nil } }
+    var isRunning: Bool { lock.withLock { task != nil } }
 
-    func schedule(_ operation: @escaping @Sendable () async -> Bool) {
+    func schedule(_ operation: @escaping @Sendable () async -> Void) {
         lock.withLock {
             guard !closed else { return }
-            task?.cancel()
-            pending = operation
-            startLocked(after: task)
-        }
-    }
-
-    private func startLocked(after previous: Task<Void, Never>?) {
-        guard !closed, let pending else { return }
-        let completion = WorkCompletion()
-        self.completion = completion
-        task = Task(priority: .background) { [weak self] in
-            defer { completion.finish() }
-            await previous?.value
-            let finished = !Task.isCancelled ? await pending() : false
-            self?.lock.withLock {
-                guard let self, self.completion === completion else { return }
-                task = nil
-                if finished { self.pending = nil }
+            let previous = task
+            previous?.cancel()
+            let completion = WorkCompletion()
+            self.completion = completion
+            task = Task(priority: .background) { [weak self] in
+                defer { completion.finish() }
+                await previous?.value
+                if !Task.isCancelled { await operation() }
+                self?.lock.withLock {
+                    if self?.completion === completion { self?.task = nil }
+                }
             }
         }
     }
@@ -131,7 +122,6 @@ final class PhotoNameBackfillQueue: @unchecked Sendable {
     func close() {
         let current = lock.withLock {
             closed = true
-            pending = nil
             return task
         }
         current?.cancel()
@@ -144,10 +134,7 @@ final class PhotoNameBackfillQueue: @unchecked Sendable {
     }
 
     func waitOrCancellation() async {
-        let current = lock.withLock {
-            if task == nil { startLocked(after: nil) }
-            return completion
-        }
+        let current = lock.withLock { completion }
         await current?.wait()
     }
 }

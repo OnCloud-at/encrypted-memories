@@ -49,15 +49,12 @@ struct ThumbnailCrawlBudgetTests {
         #expect(lanes(LibraryRuntimeSnapshot(), base: 10) == 10)
     }
 
-    @Test func theSearchIndexKeepsItsLaneAtSeriousHeatAndYieldsToThePersonAndToPressure() {
+    @Test func searchAndItsModelKeepTheirLaneUntilTheDeviceUnplugs() {
         func index(_ snapshot: LibraryRuntimeSnapshot) -> Int {
             LibraryResourcePolicy.lanes(for: .searchIndex, snapshot)
         }
         #expect(index(LibraryRuntimeSnapshot(thermalLevel: .serious)) == 1)
-        #expect(index(LibraryRuntimeSnapshot(thermalLevel: .critical)) == 0)
-        #expect(index(LibraryRuntimeSnapshot(isLowPowerMode: true)) == 0)
         #expect(index(LibraryRuntimeSnapshot(hasVisibleMediaDemand: true)) == 0)
-        #expect(index(LibraryRuntimeSnapshot(activeUserTransferCount: 1)) == 0)
         #expect(index(LibraryRuntimeSnapshot(isOnExternalPower: false)) == 1)
         // In the background the analysis, its model and the suggestions stop when the person unplugs the device.
         for work in [LibraryLaneWork.searchIndex, .modelDownload, .searchSuggestions] {

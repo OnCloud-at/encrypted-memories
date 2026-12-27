@@ -95,11 +95,6 @@ final class BackupThrottlePolicyTests: XCTestCase {
         XCTAssertEqual(policy.maxConcurrentItems(for: .init(isNetworkConstrained: true)), 1)
         XCTAssertEqual(policy.maxConcurrentItems(for: .init(isNetworkExpensive: true)), 1)
         XCTAssertEqual(policy.maxConcurrentItems(for: .init(isNetworkAvailable: false)), 0)
-        var turnIsOver = BackupThrottleInputs(isAppInBackground: true)
-        turnIsOver.isBackgroundTurnOver = true
-        XCTAssertEqual(policy.maxConcurrentItems(for: turnIsOver), 0)
-        turnIsOver.isAppInBackground = false
-        XCTAssertEqual(policy.maxConcurrentItems(for: turnIsOver), 2, "the app on the screen waits for no turn")
     }
 
     func testThermalPressureKeepsProgressButReducesConcurrentHeavyWork() {

@@ -142,7 +142,7 @@ final class MobileAccountRuntime {
         guard opportunity != appliedOpportunity else { return }
         appliedOpportunity = opportunity
         AppleLibraryRuntimeAdapter.shared.setExecutionOpportunity(opportunity)
-        libraryModel.setSmartSearchForeground(opportunity < .backgroundPermitted)
+        libraryModel.setSmartSearchForeground(opportunity == .foregroundActive)
         switch opportunity {
         case .backgroundPermitted, .suspended:
             wasInBackground = true

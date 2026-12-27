@@ -10,17 +10,6 @@ public enum LibraryBackgroundWorkTuning {
     /// One crawl batch decodes a few thumbnails.
     public static let crawlBatchMemoryClass: LibraryWorkMemoryClass = .small
 
-    /// How long one kind of work keeps a background window while other work is ready to run in it. The backup comes first
-    /// in each round and keeps the longest turn, and a long first backup still leaves time for the rest.
-    public static let backupTurn: Duration = .seconds(180)
-    public static let otherTurn: Duration = .seconds(60)
-    /// The system gives the short window about 30 seconds in total.
-    public static let shortWindowTurn: Duration = .seconds(10)
-
-    static func turn(of rank: BackgroundWorkRank, isShort: Bool) -> Duration {
-        isShort ? shortWindowTurn : rank == .backup ? backupTurn : otherTurn
-    }
-
     public static var orderPass: LibraryWorkRequest {
         LibraryWorkRequest(workload: .timelineOrderPass, intent: intent, memoryClass: orderPassMemoryClass)
     }
@@ -115,11 +104,21 @@ public final class LibraryBackgroundWindowPermit: Sendable {
         while runtimeState.snapshot().executionOpportunity == .backgroundPermitted {
             if let permit = await acquire(rank, request, coordinator: coordinator, runtimeState: runtimeState) {
                 defer { permit.release() }
-                return try await operation()
+                try Task.checkCancellation()
+                let snapshot = runtimeState.snapshot()
+                if snapshot.executionOpportunity == .backgroundPermitted,
+                    snapshot.backgroundTurns.contains(rank)
+                {
+                    return try await operation()
+                }
+                continue
             }
             // The wait also ends without a permit when the app returned to the foreground.
             try Task.checkCancellation()
         }
+        let opportunity = runtimeState.snapshot().executionOpportunity
+        guard opportunity < .backgroundPermitted, opportunity.permitsLibraryStep else { throw CancellationError() }
+        try Task.checkCancellation()
         return try await operation()
     }
 

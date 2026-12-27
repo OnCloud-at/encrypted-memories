@@ -656,7 +656,7 @@ public final class SmartSearchDiscoveryScheduler {
             },
             run: { [weak self] _ in
                 prepare()
-                return await self?.runWindow() ?? .deferred
+                return await self?.runWindow() ?? .notNeeded
             })
     }
 
@@ -665,15 +665,13 @@ public final class SmartSearchDiscoveryScheduler {
     @discardableResult
     public func runWindow() async -> BackgroundWorkUnit.End {
         conditionsChanged(runtimeState.snapshot())
+        guard windowCompletion != nil else { return .notNeeded }
         while let work = windowCompletion {
             await work.wait()
-            guard !Task.isCancelled else { return .deferred }
+            guard !Task.isCancelled else { return .interrupted }
             if work === windowCompletion { break }
         }
-        guard let input, input.libraryIsSettled, input.cacheContentIsSettled, !Task.isCancelled,
-            completedKey == input.contentKey || completedKey == input.generationKey
-        else { return .deferred }
-        return .finished
+        return .ran
     }
 
     private var windowCompletion: WorkCompletion? {

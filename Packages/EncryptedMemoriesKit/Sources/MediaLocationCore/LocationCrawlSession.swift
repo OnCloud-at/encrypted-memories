@@ -168,10 +168,10 @@ public final class LocationCrawlSession {
                 guard let self, canCrawl(), isEnabled(), !isComplete else { return .idle }
                 return BackgroundWorkUnit.libraryState(
                     in: kind, work: .locationCrawl, request: LibraryBackgroundWorkTuning.metadataRequest,
-                    isOwed: isStarted, runtime: runtimeState)
+                    isOwed: true, runtime: runtimeState)
             },
             run: { [weak self] _ in
-                guard let self, canCrawl() else { return .deferred }
+                guard let self, canCrawl() else { return .notNeeded }
                 if isStarted,
                     index.scanProgress.phase == .failed
                         || (index.scanProgress.phase == .completed && !isComplete)
@@ -182,7 +182,7 @@ public final class LocationCrawlSession {
                 defer { setWindowOpen(false) }
                 start()
                 await scanEnded()
-                return isComplete && !Task.isCancelled ? .finished : .deferred
+                return Task.isCancelled ? .interrupted : .ran
             })
     }
 

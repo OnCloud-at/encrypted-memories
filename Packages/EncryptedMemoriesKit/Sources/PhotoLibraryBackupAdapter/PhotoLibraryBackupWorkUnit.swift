@@ -11,16 +11,15 @@ extension PhotoLibraryBackupController {
         BackgroundWorkUnit(
             .backup, needsLibrary: false,
             requests: { [weak self] in
-                guard let self, isEnabled, !isUserPaused else { return [:] }
+                guard let self, isEnabled else { return [:] }
                 return [
                     .photoBackup: nextAutomaticAttemptAt ?? .distantPast,
-                    .libraryRefresh: Date(timeIntervalSinceNow: BackgroundWorkScheduler.nextWindowDelay),
+                    .libraryRefresh: .distantPast,
                 ]
             },
             state: { [weak self] in self?.windowState(isShort: $0 == .libraryRefresh) ?? .idle },
             run: { [weak self] kind in
-                guard let self else { return .deferred }
-                if kind != .libraryRefresh { setTurnIsOver(false) }
+                guard let self else { return .notNeeded }
                 let attempt = PhotoLibraryBackupWindowAttempt(owner: owner, endShortGrace: endShortGrace)
                 let work = Task {
                     if kind == .libraryRefresh {
@@ -36,21 +35,7 @@ extension PhotoLibraryBackupController {
                 } onCancel: {
                     Task { @MainActor in attempt.expire() }
                 }
-                if kind == .libraryRefresh {
-                    switch attempt.scanEnd {
-                    case .scanned: return .finished
-                    case .failed: return .failed
-                    case .stopped, .yielded, .notNeeded, .couldNotStart, nil: return .deferred
-                    }
-                }
-                return attempt.passEnd
-            },
-            endTurn: { [weak self] kind in
-                // The running uploads end, so no byte is sent twice for a turn. The scan of a short window stops.
-                guard let self else { return false }
-                if kind == .libraryRefresh { return yieldRefreshScan() }
-                setTurnIsOver(true)
-                return true
+                return attempt.result
             })
     }
 }

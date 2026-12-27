@@ -1,14 +1,13 @@
 import PhotosCore
 
-/// Grants the shared indexer its execution time: while the app is in the foreground, and while a background window runs
-/// it. The indexer, its index and its model stay the same; a window creates no second one.
+/// Grants the shared indexer time while the app is active or a background window owns the index turn.
 @MainActor
 public final class MLSmartSearchExecutionWindows {
     private let lifecycle: MLSmartSearchLifecycle
     private var isForeground: Bool
     private var windowIsOpen = false
-    private var transition: Task<Void, Never>?
-    /// A window read the saved state and found Smart Search off. Before that read, nobody knows.
+    private var transition: WorkCompletion?
+    /// A window read the saved state and found Smart Search off, including any pending cleanup.
     public private(set) var isKnownOff = false
 
     public init(lifecycle: MLSmartSearchLifecycle, isForeground: Bool) {
@@ -17,39 +16,53 @@ public final class MLSmartSearchExecutionWindows {
         applyExecution()
     }
 
-    /// Returns when the indexer followed: in the background its current quantum has ended.
+    /// The observer can leave when its grace expires even if the current index quantum is still stopping.
     @discardableResult
-    public func setForeground(_ isForeground: Bool) -> Task<Void, Never> {
+    public func setForeground(_ isForeground: Bool) -> @MainActor () async -> Void {
         self.isForeground = isForeground
-        return applyExecution()
+        let completion = applyExecution()
+        return { await completion.wait() }
     }
 
-    /// Runs the index until it is complete, cannot continue, or the task is cancelled.
     public func runWindow() async -> BackgroundWorkUnit.End {
         windowIsOpen = true
-        await applyExecution().value
-        // The window can come before the controller's start; the start is idempotent and reads the saved state.
-        await lifecycle.start()
-        isKnownOff = await lifecycle.restoredEnablement == false
-        let result = await lifecycle.performBackgroundCatchUp()
+        await applyExecution().wait()
+        let result: MLBackgroundProcessingResult
+        if Task.isCancelled {
+            result = .cancelled
+        } else {
+            await lifecycle.start()
+            isKnownOff = await lifecycle.restoredEnablement == false
+            result = isKnownOff ? .complete : await lifecycle.performBackgroundCatchUp()
+        }
         windowIsOpen = false
-        await applyExecution().value
+        await applyExecution().wait()
+        guard !Task.isCancelled else { return .interrupted }
         if !isForeground { await lifecycle.releaseMemory() }
         if isKnownOff { return .notNeeded }
-        return result == .complete && !Task.isCancelled ? .finished : .deferred
+        switch result {
+        case .complete: return .ran
+        case .deferred: return .notNeeded
+        case .cancelled: return .interrupted
+        }
     }
 
-    /// The transitions run in order and each reads the latest state, so the end of a window cannot stop the indexer of
-    /// an app that returned to the foreground.
+    /// One worker applies the latest requested state. Losing an observer never queues another worker.
     @discardableResult
-    private func applyExecution() -> Task<Void, Never> {
-        let previous = transition
-        let task = Task { [weak self, lifecycle] in
-            await previous?.value
-            guard let self else { return }
-            await lifecycle.setIndexingExecutionAllowed(isForeground || windowIsOpen)
+    private func applyExecution() -> WorkCompletion {
+        if let transition { return transition }
+        let completion = WorkCompletion()
+        transition = completion
+        Task { [weak self, lifecycle] in
+            defer { completion.finish() }
+            while let self {
+                let allowed = isForeground || windowIsOpen
+                await lifecycle.setIndexingExecutionAllowed(allowed)
+                guard allowed == (isForeground || windowIsOpen) else { continue }
+                transition = nil
+                return
+            }
         }
-        transition = task
-        return task
+        return completion
     }
 }

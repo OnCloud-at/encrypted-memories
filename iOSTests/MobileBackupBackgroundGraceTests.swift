@@ -776,22 +776,16 @@ import UploadCore
         await fixture.close()
     }
 
-    @Test func finishingAnEarlierHoldLeavesTheNewAssertionActive() async {
+    @Test func anEarlierExpirationLeavesTheNewAssertionActive() throws {
         let system = GraceSystem()
         let grace = system.makeSharedGrace()
         let first = system.identifier
-        let (held, release) = AsyncStream<Void>.makeStream()
-        let (ended, end) = AsyncStream<Void>.makeStream()
-        grace.hold {
-            for await _ in held {}
-            end.yield()
-        }
+        grace.begin()
+        let expireFirst = try #require(system.expiration)
         grace.end()
         system.identifier = UIBackgroundTaskIdentifier(rawValue: 48)
         grace.begin()
-        release.finish()
-        var completions = ended.makeAsyncIterator()
-        _ = await completions.next()
+        expireFirst()
 
         #expect(grace.isHolding)
         #expect(system.ended == [first])

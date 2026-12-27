@@ -236,11 +236,9 @@ public final class ProvisionalTimelineDemand: @unchecked Sendable {
 public protocol PhotosRepository: Sendable {
     /// A person asked for the library: the next load lists it at once, where an automatic reload would have to wait.
     func personAwaitsLibrary() async
-    /// Returns when the work that completes the loaded library in the background ended: the order pass and the file
-    /// names. A cancelled caller returns at once.
-    func libraryCompletionEnded() async -> Bool
-    /// An order pass runs or waits.
-    var hasUnfinishedLibraryOrder: Bool { get }
+    /// Joins the current timeline metadata pass without delaying its other observers when cancelled.
+    func waitForLibraryMetadata() async
+    var isPreparingLibraryMetadata: Bool { get }
     func loadTimeline() async throws -> [TimelineSection]
     /// Loads one authoritative inventory and its paired server revision as a single result. Repositories that
     /// cannot expose a revision may use the default nil token; cache validation will then fail closed.
@@ -271,16 +269,17 @@ public extension PhotosRepository {
             state: {
                 BackgroundWorkUnit.libraryState(
                     in: $0, work: .timelineOrderPass, request: LibraryBackgroundWorkTuning.orderPass,
-                    isOwed: hasUnfinishedLibraryOrder, runtime: runtime)
+                    isOwed: isPreparingLibraryMetadata, runtime: runtime)
             },
             run: { _ in
-                await libraryCompletionEnded() ? .finished : .deferred
+                await waitForLibraryMetadata()
+                return Task.isCancelled ? .interrupted : .ran
             })
     }
 
     func personAwaitsLibrary() async {}
-    func libraryCompletionEnded() async -> Bool { false }
-    var hasUnfinishedLibraryOrder: Bool { false }
+    func waitForLibraryMetadata() async {}
+    var isPreparingLibraryMetadata: Bool { false }
 
     func loadTimelineSnapshot(
         onProvisional: @escaping @Sendable (ProvisionalTimelineSnapshot) async -> Void

@@ -125,22 +125,6 @@ import Testing
             ])
     }
 
-    @Test(arguments: [
-        (LibraryExecutionOpportunity.foregroundActive, LibraryNetworkState(), true),
-        (.backgroundPermitted, LibraryNetworkState(), true),
-        (.suspended, LibraryNetworkState(), false),
-        (.foregroundActive, LibraryNetworkState(isConstrained: true), false),
-        (.foregroundActive, LibraryNetworkState(isExpensive: true), false),
-        (.foregroundActive, LibraryNetworkState(isReachable: false), false),
-        (.foregroundActive, LibraryNetworkState.undetermined, false),
-    ])
-    func theBackfillRunsOnlyOnAnOrdinaryNetwork(
-        opportunity: LibraryExecutionOpportunity, network: LibraryNetworkState, expected: Bool
-    ) {
-        let runtime = LibraryRuntimeSnapshot(network: network, executionOpportunity: opportunity)
-        #expect((LibraryResourcePolicy.lanes(for: .photoNames, runtime) > 0) == expected)
-    }
-
     private func backfill(
         _ nodeIDs: [String], store: PhotoNameStore, server: FakeServer
     ) async throws -> PhotoNameFill.Outcome {
@@ -174,22 +158,6 @@ import Testing
 }
 
 @Suite(.timeLimit(.minutes(1))) struct PhotoNameBackfillQueueTests {
-    @Test func theNextWindowRetriesAnIncompleteNameFill() async {
-        let queue = PhotoNameBackfillQueue()
-        let reads = Mutex(0)
-        queue.schedule {
-            reads.withLock {
-                $0 += 1
-                return $0 == 2
-            }
-        }
-        await queue.wait()
-        #expect(!queue.finished)
-        await queue.waitOrCancellation()
-        #expect(queue.finished)
-        #expect(reads.withLock { $0 } == 2)
-    }
-
     /// The caller (the metadata pass) returns while its backfill still runs.
     @Test func scheduleReturnsBeforeTheBackfillEnds() async {
         let queue = PhotoNameBackfillQueue()
@@ -200,7 +168,6 @@ import Testing
             startedSignal.yield()
             for await _ in release { break }
             finished.store(true, ordering: .relaxed)
-            return true
         }
         for await _ in started { break }
         let finishedBeforeRelease = finished.load(ordering: .relaxed)
@@ -220,12 +187,10 @@ import Testing
             startedSignal.yield()
             while !Task.isCancelled { await Task.yield() }
             order.withLock { $0.append("first ended cancelled") }
-            return false
         }
         for await _ in started { break }
         queue.schedule {
             order.withLock { $0.append("second") }
-            return true
         }
         await queue.wait()
         let observed = order.withLock { $0 }
@@ -240,13 +205,11 @@ import Testing
             startedSignal.yield()
             while !Task.isCancelled { await Task.yield() }
             ran.withLock { $0.append("cancelled") }
-            return false
         }
         for await _ in started { break }
         queue.close()
         queue.schedule {
             ran.withLock { $0.append("after close") }
-            return true
         }
         await queue.wait()
         let observed = ran.withLock { $0 }

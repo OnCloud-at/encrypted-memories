@@ -26,33 +26,15 @@ public struct BackgroundWorkUnit {
     }
 
     public enum End: String, Sendable, BackgroundLogName {
-        /// A current read or committed result proves this unit is complete.
-        case finished
-        /// A current read confirms this unit does not apply.
+        case ran
         case notNeeded
-        /// Work remains or its completion is unknown.
-        case deferred
-        case noNetwork
-        /// The unit verified an execution failure.
-        case failed
+        case interrupted
 
         fileprivate var outcome: BackgroundWindowOutcome {
             switch self {
-            case .finished: .ran
+            case .ran: .ran
             case .notNeeded: .notNeeded
-            case .deferred: .deferred
-            case .noNetwork: .noNetwork
-            case .failed: .failed
-            }
-        }
-
-        fileprivate func merging(_ other: End) -> End {
-            switch (self, other) {
-            case (.failed, _), (_, .failed): .failed
-            case (.deferred, _), (_, .deferred): .deferred
-            case (.noNetwork, _), (_, .noNetwork): .noNetwork
-            case (.finished, _), (_, .finished): .finished
-            default: .notNeeded
+            case .interrupted: .failed
             }
         }
     }
@@ -66,33 +48,29 @@ public struct BackgroundWorkUnit {
     let state: @MainActor (BackgroundWindowKind) -> State
     /// Works until nothing is left, until the device state stops it, or until the task is cancelled.
     let run: @MainActor (BackgroundWindowKind) async -> End
-    /// Lets `run` return at its next boundary, because other work waits for the window. False: `run` is cancelled.
-    let endTurn: @MainActor (BackgroundWindowKind) -> Bool
 
     public init(
         _ rank: BackgroundWorkRank, needsLibrary: Bool = true,
         requests: @escaping @MainActor () -> [BackgroundWindowKind: Date] = { [:] },
         state: @escaping @MainActor (BackgroundWindowKind) -> State,
-        run: @escaping @MainActor (BackgroundWindowKind) async -> End,
-        endTurn: @escaping @MainActor (BackgroundWindowKind) -> Bool = { _ in false }
+        run: @escaping @MainActor (BackgroundWindowKind) async -> End
     ) {
         self.rank = rank
         self.needsLibrary = needsLibrary
         self.requests = requests
         self.state = state
         self.run = run
-        self.endTurn = endTurn
     }
 
-    /// State of work that needs a long window, a reachable network and a free lane.
+    /// State of work that needs a long window and a free lane.
     package static func libraryState(
         in kind: BackgroundWindowKind, work: LibraryLaneWork, request: LibraryWorkRequest, isOwed: Bool,
         runtime: LibraryRuntimeState
     ) -> State {
         guard kind != .libraryRefresh else { return .idle }
         let snapshot = runtime.snapshot()
-        if snapshot.network.isReachable, LibraryResourcePolicy.permits(work, request, snapshot) { return .ready }
-        return isOwed ? .blocked : .idle
+        guard isOwed else { return .idle }
+        return LibraryResourcePolicy.permits(work, request, snapshot) ? .ready : .blocked
     }
 
     func isReady(in kind: BackgroundWindowKind) -> Bool { state(kind) == .ready }
@@ -112,40 +90,52 @@ public protocol BackgroundWindowRequesting: AnyObject, Sendable {
 
 /// Gives the time of every background window to the work of the account, by rank. Work that cannot run now does not
 /// hold the next one back; when it can run again, the lower work stops at its boundary and gives the window back.
-/// Work that used its turn (`LibraryBackgroundWorkTuning`) while other work is ready waits for the next round, which
-/// starts with the backup again. The scheduler gives one unit of a window the turn at a time.
-/// The scheduler stores nothing: each unit knows from its own saved state what is left.
+/// The scheduler gives one unit of a window the turn at a time. A turn's result only describes this visit.
+/// OS requests are owned by enabled features, independently of the work that ran.
 @MainActor
 public final class BackgroundWorkScheduler {
     public static let shared = BackgroundWorkScheduler()
-    /// The earliest begin of the next window that no work asked to start at a certain time, counted from its request.
+    /// Minimum delay for each new request, measured from submission.
     public static let nextWindowDelay: TimeInterval = 15 * 60
     /// The windows that the scheduler requests. A continued task starts only with the person's tap.
     public static let requestedKinds: [BackgroundWindowKind] = [.photoBackup, .smartSearch, .libraryRefresh]
     /// How long an expired window waits for its work to stop before it tells the OS that it ended. The OS suspends or
     /// ends an app that does not answer the expiry soon.
     public static let expiryLimit: Duration = .seconds(2)
+    private static let shortReadinessBudget: Duration = .seconds(15)
+    private static let processingReadinessBudget: Duration = .seconds(30)
 
     @MainActor private final class Account {
         let units: [BackgroundWorkUnit]
         let libraryLoaded: @MainActor () async -> Void
         private let libraryCompletion = WorkCompletion()
         private var libraryLoad: Task<Void, Never>?
-        var nextRank: [Bool: BackgroundWorkRank] = [:]
 
         init(units: [BackgroundWorkUnit], libraryLoaded: @escaping @MainActor () async -> Void) {
             self.units = units
             self.libraryLoaded = libraryLoaded
         }
 
-        func waitForLibrary() async {
+        func waitForLibrary(deadline: @escaping @Sendable () async -> Void) async -> Bool {
             if libraryLoad == nil {
                 libraryLoad = Task { [libraryLoaded, libraryCompletion] in
                     await libraryLoaded()
                     libraryCompletion.finish()
                 }
             }
-            await libraryCompletion.wait()
+            return await withTaskGroup(of: Bool.self) { group in
+                group.addTask { [libraryCompletion] in
+                    await libraryCompletion.wait()
+                    return !Task.isCancelled
+                }
+                group.addTask {
+                    await deadline()
+                    return false
+                }
+                let ready = await group.next() ?? false
+                group.cancelAll()
+                return ready
+            }
         }
     }
 
@@ -166,7 +156,6 @@ public final class BackgroundWorkScheduler {
         var windows: [UUID: Window] = [:]
         var work: Task<Void, Never>?
         var rank: BackgroundWorkRank?
-        var lastRank: BackgroundWorkRank?
         var refreshesBackup = false
         var reconsider: (() -> Void)?
 
@@ -195,8 +184,9 @@ public final class BackgroundWorkScheduler {
     private let launch: BackgroundLaunchAccountStart
     private let ledger: BackgroundWindowLedger
     private let log: BackgroundWorkLog
+    private let now: @MainActor () -> Date
     private let expiryDeadline: @Sendable () async -> Void
-    private let turnEnd: @Sendable (Duration) async -> Void
+    private let waitForReadinessDeadline: @Sendable (Duration) async -> Void
     private let accountReference = WeakAsyncReference<Account>()
     private var account: Account?
     private var windows: [UUID: Task<Void, Never>] = [:]
@@ -207,18 +197,22 @@ public final class BackgroundWorkScheduler {
         runtimeState: LibraryRuntimeState = .shared, readiness: BackgroundAccountReadiness = .shared,
         launch: BackgroundLaunchAccountStart = .shared, ledger: BackgroundWindowLedger = .shared,
         log: BackgroundWorkLog = .system,
+        now: @escaping @MainActor () -> Date = Date.init,
         expiryDeadline: @escaping @Sendable () async -> Void = {
             try? await Task.sleep(for: BackgroundWorkScheduler.expiryLimit)
         },
-        turnEnd: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+        waitForReadinessDeadline: @escaping @Sendable (Duration) async -> Void = {
+            try? await Task.sleep(for: $0)
+        }
     ) {
         self.runtimeState = runtimeState
         self.readiness = readiness
         self.launch = launch
         self.ledger = ledger
         self.log = log
+        self.now = now
         self.expiryDeadline = expiryDeadline
-        self.turnEnd = turnEnd
+        self.waitForReadinessDeadline = waitForReadinessDeadline
     }
 
     // MARK: - Account
@@ -234,7 +228,7 @@ public final class BackgroundWorkScheduler {
         let account = Account(units: units.sorted { $0.rank.order < $1.rank.order }, libraryLoaded: libraryLoaded)
         self.account = account
         accountReference.value = account
-        Task { await requestMissingWindows() }
+        requestWindows()
     }
 
     /// The account closes or its local data is about to go: no window may start its work, and none is requested.
@@ -254,21 +248,18 @@ public final class BackgroundWorkScheduler {
 
     // MARK: - Requests
 
-    /// Replaces the pending requests with the ones that the affected work needs now.
+    /// Reconciles only the affected request kinds. A scene change does not push an existing request farther out.
     public func requestWindows(_ kinds: [BackgroundWindowKind] = BackgroundWorkScheduler.requestedKinds) {
-        guard account != nil else { return }
+        guard let account, let requester else { return }
         let wanted = requests()
-        for kind in kinds {
-            // Nobody needs this window any more, for example after the person turned the backup off.
-            if let date = wanted[kind] { submit(kind, date) } else { requester?.cancel(kind) }
+        for kind in kinds where wanted[kind] == nil { requester.cancel(kind) }
+        Task {
+            guard let pending = await requester.pendingKinds(), self.account === account else { return }
+            let wanted = requests()
+            for kind in kinds where !pending.contains(kind) {
+                if let date = wanted[kind] { submit(kind, date) }
+            }
         }
-    }
-
-    /// Requests the windows that have no pending request, so that a window never moves the next one of another kind.
-    private func requestMissingWindows() async {
-        guard requester != nil else { return }
-        let pending = await requester?.pendingKinds() ?? []
-        for (kind, date) in requests() where !pending.contains(kind) { submit(kind, date) }
     }
 
     private func requests() -> [BackgroundWindowKind: Date] {
@@ -279,7 +270,7 @@ public final class BackgroundWorkScheduler {
 
     private func submit(_ kind: BackgroundWindowKind, _ date: Date) {
         guard !isStopped, !BackupLocalDataPurge.isPurgePending() else { return }
-        requester?.submit(kind, earliestBegin: date > Date() ? date : nil)
+        requester?.submit(kind, earliestBegin: max(date, now().addingTimeInterval(Self.nextWindowDelay)))
     }
 
     // MARK: - Windows
@@ -290,23 +281,17 @@ public final class BackgroundWorkScheduler {
         _ kind: BackgroundWindowKind, complete: @escaping (Bool) -> Void
     ) -> @Sendable () -> Void {
         // The OS consumed the request of this window. A new one is pending before anything can expire or fail.
-        let nextWindow = Date(timeIntervalSinceNow: Self.nextWindowDelay)
-        if let next = requests()[kind] ?? (account == nil ? nextWindow : nil) {
-            submit(kind, max(next, nextWindow))
+        if let next = requests()[kind] ?? (account == nil && readiness.lastRead != .absent ? .distantPast : nil) {
+            submit(kind, next)
         }
         let completion = BackgroundWindowCompletion(kind: kind, ledger: ledger, complete: complete)
         let id = UUID()
         let work = Task {
             let outcome = await run(kind, didExpire: { completion.didExpire })
             windows[id] = nil
-            if account != nil {
-                if let next = requests()[kind] {
-                    submit(kind, outcome == .ran ? next : max(next, nextWindow))
-                } else {
-                    requester?.cancel(kind)
-                }
+            if outcome == .noAccount, account == nil, readiness.lastRead == .absent {
+                for kind in Self.requestedKinds { requester?.cancel(kind) }
             }
-            if !completion.didExpire { await requestMissingWindows() }
             await completion.finish(after: { [weak self] in await self?.requester?.submissionsEnded() }) {
                 (completion.didExpire ? .expired : outcome, nil)
             }
@@ -333,10 +318,9 @@ public final class BackgroundWorkScheduler {
         // The short window does nothing in Low Power Mode, so it does not start the account either.
         if kind == .libraryRefresh, runtimeState.snapshot().isLowPowerMode { return .deferred }
         let waitStart = ContinuousClock.now
+        let readinessBudget = kind == .libraryRefresh ? Self.shortReadinessBudget : Self.processingReadinessBudget
         launch.ensureStarted(unlessCancelled: Task.isCancelled)
-        // The OS gives a short window up to 30 seconds in total.
-        let wait = await readiness.wait(
-            for: accountReference, timeout: kind == .libraryRefresh ? .seconds(15) : .seconds(30))
+        let wait = await readiness.wait(for: accountReference, timeout: readinessBudget)
         log.accountWait(kind, wait, waited: .now - waitStart)
         guard case .ready(let account) = wait else { return wait.outcomeWithoutService(didExpire: didExpire()) }
 
@@ -347,11 +331,12 @@ public final class BackgroundWorkScheduler {
         let isShort = kind == .libraryRefresh
         if endsAfterBackup, rounds[isShort]?.rank != .backup {
             guard let backup = account.units.first(where: { $0.rank == .backup }) else { return .notNeeded }
-            if !backup.isReady(in: kind) { return backup.state(kind) == .blocked ? .deferred : .notNeeded }
+            let state = backup.state(kind)
+            if state != .ready { return state == .blocked ? .deferred : .notNeeded }
         }
         // A retiring round still owns its work boundary. A new window does not queue another driver behind it.
         if rounds[isShort]?.work?.isCancelled == true { return .deferred }
-        let round = round(for: account, isShort: isShort)
+        let round = round(for: account, isShort: isShort, readinessDeadline: waitStart + readinessBudget)
         let id = UUID()
         let (outcomes, end) = AsyncStream<BackgroundWindowOutcome>.makeStream()
         round.windows[id] = Round.Window(kind: kind, endsAfterBackup: endsAfterBackup, end: end)
@@ -364,9 +349,6 @@ public final class BackgroundWorkScheduler {
 
         if !round.windows.values.contains(where: \.endsAfterBackup) { round.refreshesBackup = false }
         if round.windows.isEmpty {
-            if let rank = round.lastRank, let index = account.units.firstIndex(where: { $0.rank == rank }) {
-                account.nextRank[isShort] = account.units.dropFirst(index + 1).first?.rank
-            }
             round.rank = nil
             publishTurns()
             round.work?.cancel()
@@ -377,14 +359,16 @@ public final class BackgroundWorkScheduler {
         return didExpire() ? .expired : .deferred
     }
 
-    private func round(for account: Account, isShort: Bool) -> Round {
+    private func round(
+        for account: Account, isShort: Bool, readinessDeadline: ContinuousClock.Instant
+    ) -> Round {
         let previous = rounds[isShort]
         if let previous, previous.account === account, previous.work?.isCancelled == false { return previous }
 
         let round = Round(account: account)
         rounds[isShort] = round
         round.work = Task {
-            let outcome = await drive(round, isShort: isShort)
+            let outcome = await drive(round, readinessDeadline: readinessDeadline)
             if rounds[isShort] === round { rounds[isShort] = nil }
             for window in round.windows.values { window.finish(outcome) }
             round.work = nil
@@ -392,78 +376,71 @@ public final class BackgroundWorkScheduler {
         return round
     }
 
-    private func drive(_ round: Round, isShort: Bool) async -> BackgroundWindowOutcome {
+    private func drive(_ round: Round, readinessDeadline: ContinuousClock.Instant) async -> BackgroundWindowOutcome {
         var open = round.account.units
-        if let rank = round.account.nextRank.removeValue(forKey: isShort),
-            let index = open.firstIndex(where: { $0.rank == rank })
-        {
-            open = Array(open[index...] + open[..<index])
-        }
-        var nextRound: [BackgroundWorkUnit] = []
-        var libraryIsLoaded = false
-        var result = BackgroundWorkUnit.End.notNeeded
-        while !Task.isCancelled {
+        var libraryReady: Bool?
+        var outcome = BackgroundWindowOutcome.notNeeded
+        while !Task.isCancelled, runtimeState.snapshot().executionOpportunity.permitsLibraryStep {
             if round.refreshesBackup {
                 round.refreshesBackup = false
                 if let backup = round.backup, round.kind(for: backup) != nil {
-                    nextRound.removeAll { $0.rank == .backup }
                     if open.first?.rank != .backup { open.insert(backup, at: 0) }
                 } else {
                     round.finishBackupWindows(round.backup?.state(.photoBackup) == .blocked ? .deferred : .notNeeded)
                 }
             }
-            guard let index = open.firstIndex(where: { round.kind(for: $0) != nil }),
-                let kind = round.kind(for: open[index])
-            else {
-                guard nextRound.contains(where: { round.kind(for: $0) != nil }) else { break }
-                open = (open + nextRound).sorted { $0.rank.order < $1.rank.order }
-                nextRound = []
-                continue
-            }
-            if open[index].needsLibrary, !libraryIsLoaded {
-                await round.account.waitForLibrary()
-                libraryIsLoaded = true
-                continue
-            }
+            guard
+                let (index, kind) = open.enumerated().lazy.compactMap({ index, unit in
+                    round.kind(for: unit).map { (index, $0) }
+                }).first
+            else { break }
             let unit = open[index]
-            let (end, isTurnOver) = await run(
-                unit, in: kind, round: round, isShort: isShort, yieldingTo: open[..<index],
-                others: open.filter { $0.rank != unit.rank } + nextRound)
-            if unit.rank == .backup, let end {
-                round.finishBackupWindows(end.outcome)
+            if unit.needsLibrary {
+                if libraryReady == nil {
+                    libraryReady = await round.account.waitForLibrary { [waitForReadinessDeadline] in
+                        await waitForReadinessDeadline(ContinuousClock.now.duration(to: readinessDeadline))
+                    }
+                    continue
+                }
+                if libraryReady == false {
+                    open.remove(at: index)
+                    if outcome == .notNeeded { outcome = .deferred }
+                    continue
+                }
             }
-            if isTurnOver, end == .deferred {
-                nextRound.append(open.remove(at: index))
-            } else if let end {
-                open.remove(at: index)
-                result = result.merging(end)
-            }
+            guard let end = await run(unit, in: kind, round: round, yieldingTo: open[..<index]) else { continue }
+            if unit.rank == .backup { round.finishBackupWindows(end.outcome) }
+            open.remove(at: index)
+            if end == .interrupted || (end == .ran && outcome != .failed) { outcome = end.outcome }
         }
         if Task.isCancelled { return .deferred }
         let kinds = Set(round.windows.values.map(\.kind))
-        if (open + nextRound).contains(where: { unit in kinds.contains { unit.state($0) == .blocked } }) {
-            result = result.merging(
-                result == .notNeeded && !runtimeState.snapshot().network.isReachable ? .noNetwork : .deferred)
+        if outcome == .notNeeded, open.contains(where: { unit in kinds.contains { unit.state($0) == .blocked } }) {
+            return .deferred
         }
-        return result.outcome
+        return outcome
     }
 
     private func run(
-        _ unit: BackgroundWorkUnit, in kind: BackgroundWindowKind, round: Round, isShort: Bool,
-        yieldingTo higher: ArraySlice<BackgroundWorkUnit>, others: [BackgroundWorkUnit]
-    ) async -> (end: BackgroundWorkUnit.End?, isTurnOver: Bool) {
+        _ unit: BackgroundWorkUnit, in kind: BackgroundWindowKind, round: Round,
+        yieldingTo higher: ArraySlice<BackgroundWorkUnit>
+    ) async -> BackgroundWorkUnit.End? {
         let start = ContinuousClock.now
         round.rank = unit.rank
-        round.lastRank = unit.rank
         publishTurns()
-        let work = Task {
-            guard !Task.isCancelled else { return BackgroundWorkUnit.End.deferred }
-            return await unit.run(kind)
+        let work = Task<BackgroundWorkUnit.End?, Never> {
+            guard !Task.isCancelled else { return nil }
+            guard runtimeState.snapshot().executionOpportunity.permitsLibraryStep, unit.isReady(in: kind) else {
+                return .notNeeded
+            }
+            let end = await unit.run(kind)
+            return Task.isCancelled ? nil : end
         }
         let reconsider = {
             // Backup handles transient network changes itself. Indexing and suggestions lose their grant when the
             // charger window leaves, even when another processing window remains.
-            if round.refreshesBackup && round.backup.flatMap({ round.kind(for: $0) }) != nil
+            if !self.runtimeState.snapshot().executionOpportunity.permitsLibraryStep
+                || (round.refreshesBackup && round.backup.flatMap({ round.kind(for: $0) }) != nil)
                 || higher.contains(where: { round.kind(for: $0) != nil })
                 || (unit.rank != .backup && round.kind(for: unit) == nil)
             {
@@ -474,26 +451,12 @@ public final class BackgroundWorkScheduler {
         let watch = Task { [runtimeState] in
             for await _ in runtimeState.updates() { reconsider() }
         }
-        let limit = LibraryBackgroundWorkTuning.turn(of: unit.rank, isShort: isShort)
-        var isTurnOver = false
-        let turn = Task {
-            repeat {
-                await turnEnd(limit)
-                guard !Task.isCancelled, !work.isCancelled else { return }
-            } while runtimeState.snapshot().executionOpportunity < .backgroundPermitted
-                || !others.contains { round.kind(for: $0) != nil }
-            isTurnOver = true
-            round.rank = nil
-            publishTurns()
-            if !unit.endTurn(kind) { work.cancel() }
-        }
         let end = await withTaskCancellationHandler {
             await work.value
         } onCancel: {
             work.cancel()
         }
         watch.cancel()
-        turn.cancel()
         round.reconsider = nil
         round.rank = nil
         publishTurns()
@@ -501,10 +464,10 @@ public final class BackgroundWorkScheduler {
             BackgroundWorkLog.category(for: kind), "window.unit",
             [
                 (.init("kind"), .name(kind)), (.init("unit"), .name(unit.rank)),
-                (.init("end"), work.isCancelled && !isTurnOver ? .word("stopped") : .name(end)),
+                (.init("end"), end.map { .name($0) } ?? .word("stopped")),
                 (.init("ms"), .milliseconds(.now - start)),
             ])
-        return (work.isCancelled ? (isTurnOver ? .deferred : nil) : end, isTurnOver)
+        return end
     }
 
     private func publishTurns() {

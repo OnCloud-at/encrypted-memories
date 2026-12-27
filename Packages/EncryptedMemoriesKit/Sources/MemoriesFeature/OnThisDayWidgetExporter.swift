@@ -534,32 +534,27 @@ public final class OnThisDayWidgetExporter {
 
     // MARK: Background window
 
-    /// The widget's share of a background window: the photos of a new day, from the thumbnail cache. It asks for a short
-    /// window at the end of the stored day; the system chooses the moment.
+    /// The widget's short background visit checks whether the day changed or an export needs another try.
     public var backgroundWorkUnit: BackgroundWorkUnit {
         BackgroundWorkUnit(
             .widget,
             requests: { [weak self] in
                 guard let self, isEnabled else { return [:] }
-                let next = Date(timeIntervalSinceNow: BackgroundWorkScheduler.nextWindowDelay)
-                return [.libraryRefresh: completedDayEnd ?? next]
+                return [.libraryRefresh: .distantPast]
             },
             state: { [weak self] _ in
                 guard let self else { return .blocked }
                 guard isEnabled else { return account == .unknown ? .blocked : .idle }
                 guard case .signedIn = account else { return .blocked }
-                guard completedDayEnd == nil else { return .idle }
+                guard windowExportCompletion != nil || needsNewDayExport else { return .idle }
                 return .ready
             },
-            run: { [weak self] _ in await self?.exportNewDay() ?? .deferred })
+            run: { [weak self] _ in await self?.exportNewDay() ?? .notNeeded })
     }
 
-    /// A valid day alone cannot prove that the cached thumbnails for every card were available.
-    private var completedDayEnd: Date? {
-        guard let lastRequest, exportTask == nil, !lastExportIncomplete,
-            lastRequest.timeZone == calendar().timeZone, lastRequest.day.contains(now())
-        else { return nil }
-        return lastRequest.day.end
+    private var needsNewDayExport: Bool {
+        guard let lastRequest else { return true }
+        return lastExportIncomplete || lastRequest.timeZone != calendar().timeZone || !lastRequest.day.contains(now())
     }
 
     private func exportNewDay() async -> BackgroundWorkUnit.End {
@@ -577,9 +572,9 @@ public final class OnThisDayWidgetExporter {
                 windowExportCompletion = nil
             }
             sceneDidBecomeActive()
-            if completedDayEnd == nil { await completion.wait() }
+            await completion.wait()
         }
-        return !Task.isCancelled && completedDayEnd != nil ? .finished : .deferred
+        return Task.isCancelled ? .interrupted : .ran
     }
 
     // MARK: Selection

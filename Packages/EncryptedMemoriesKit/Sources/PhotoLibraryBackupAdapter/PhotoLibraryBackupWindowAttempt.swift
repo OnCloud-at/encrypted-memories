@@ -11,9 +11,7 @@ public final class PhotoLibraryBackupWindowAttempt {
     public var runID: String?
     /// The last run that this window carried; it stays after the run ended, so its settlement can be awaited.
     public private(set) var lastRunID: String?
-    /// How the scan of a short window ended.
-    private(set) var scanEnd: BackgroundRefreshScanEnd?
-    private(set) var passEnd: BackgroundWorkUnit.End = .deferred
+    private(set) var result: BackgroundWorkUnit.End = .interrupted
     /// The work of this window. Expiration cancels it, so a pass that still waits for the first network path ends.
     public var work: Task<Void, Never>?
     private let owner: BackupExecutionOwner
@@ -97,7 +95,7 @@ public final class PhotoLibraryBackupWindowAttempt {
     /// Refresh scans record their run for cancellation, but never protect an upload pass from the short grace.
     func scan(controller: PhotoLibraryBackupController) async {
         guard !didExpire, !Task.isCancelled else { return }
-        scanEnd = await controller.backgroundRefreshScan { self.noteRefreshRun(controller: controller, runID: $0) }
+        result = await controller.backgroundRefreshScan { self.noteRefreshRun(controller: controller, runID: $0) }
         runID = nil
     }
 

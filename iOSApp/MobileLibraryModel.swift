@@ -1481,7 +1481,7 @@ final class MobileLibraryModel {
     func setSmartSearchForeground(_ isForeground: Bool) {
         let change = smartSearchSession.setForeground(isForeground)
         guard !isForeground else { return smartSearchGrace.end() }
-        smartSearchGrace.hold { await change?.value }
+        smartSearchGrace.hold { await change?() }
     }
 
     private func configureSourceAnalysis(client: ProtonClientFacade, feed: UIKitThumbnailFeed) {

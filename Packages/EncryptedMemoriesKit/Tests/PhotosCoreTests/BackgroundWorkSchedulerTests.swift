@@ -9,7 +9,7 @@ struct BackgroundWorkSchedulerTests {
     @MainActor private final class Work {
         let rank: BackgroundWorkRank
         var state = BackgroundWorkUnit.State.ready
-        var end = BackgroundWorkUnit.End.finished
+        var end = BackgroundWorkUnit.End.ran
         var holds = false
         var ignoresCancellation = false
         private(set) var runs = 0
@@ -21,12 +21,11 @@ struct BackgroundWorkSchedulerTests {
         init(_ rank: BackgroundWorkRank) { self.rank = rank }
 
         func unit(
-            requests: [BackgroundWindowKind: Date] = [:],
-            log: @escaping @MainActor (BackgroundWorkRank) -> Void = { _ in },
-            endTurn: @escaping @MainActor (BackgroundWindowKind) -> Bool = { _ in false }
+            requests: [BackgroundWindowKind: Date] = [:], needsLibrary: Bool = false,
+            log: @escaping @MainActor (BackgroundWorkRank) -> Void = { _ in }
         ) -> BackgroundWorkUnit {
             BackgroundWorkUnit(
-                rank, needsLibrary: false, requests: { requests }, state: { [self] _ in state },
+                rank, needsLibrary: needsLibrary, requests: { requests }, state: { [self] _ in state },
                 run: { [self] _ in
                     runs += 1
                     log(rank)
@@ -39,7 +38,7 @@ struct BackgroundWorkSchedulerTests {
                     }
                     if Task.isCancelled { stops += 1 }
                     return end
-                }, endTurn: endTurn)
+                })
         }
 
         func waitForRun() async { for await _ in started.stream { return } }
@@ -54,37 +53,18 @@ struct BackgroundWorkSchedulerTests {
     @MainActor private final class System: BackgroundWindowRequesting {
         var pending: [BackgroundWindowKind: Date?] = [:]
         private(set) var submissions: [BackgroundWindowKind] = []
+        let submitted = AsyncStream<BackgroundWindowKind>.makeStream()
 
         func submit(_ kind: BackgroundWindowKind, earliestBegin: Date?) {
             submissions.append(kind)
             pending[kind] = earliestBegin
+            submitted.continuation.yield(kind)
         }
         func cancel(_ kind: BackgroundWindowKind) { pending[kind] = nil }
         func pendingKinds() async -> Set<BackgroundWindowKind>? { Set(pending.keys) }
         func submissionsEnded() async {}
     }
 
-    /// Lets a test end the turns that the scheduler limits.
-    @MainActor private final class TurnClock {
-        private let asked = AsyncStream<Duration>.makeStream()
-        private var turns: [Duration: AsyncStream<Void>.Continuation] = [:]
-
-        func wait(_ limit: Duration) async {
-            let (ends, end) = AsyncStream<Void>.makeStream()
-            turns[limit] = end
-            asked.continuation.yield(limit)
-            for await _ in ends { return }
-        }
-
-        func nextLimit() async -> Duration? {
-            for await limit in asked.stream { return limit }
-            return nil
-        }
-
-        func end(_ limit: Duration) { turns[limit]?.yield() }
-    }
-
-    private let clock = TurnClock()
     private let runtime = LibraryRuntimeState()
     private let launch = BackgroundLaunchAccountStart()
     private let ledger = BackgroundWindowLedger(
@@ -93,11 +73,13 @@ struct BackgroundWorkSchedulerTests {
 
     private func makeScheduler(
         log: BackgroundWorkLog = BackgroundWorkLog { _, _ in },
-        expiryDeadline: @escaping @Sendable () async -> Void = {}
+        now: @escaping @MainActor () -> Date = Date.init,
+        expiryDeadline: @escaping @Sendable () async -> Void = {},
+        readinessDeadline: @escaping @Sendable (Duration) async -> Void = { _ in }
     ) -> BackgroundWorkScheduler {
         BackgroundWorkScheduler(
             runtimeState: runtime, readiness: BackgroundAccountReadiness(), launch: launch, ledger: ledger,
-            log: log, expiryDeadline: expiryDeadline, turnEnd: { [clock] in await clock.wait($0) })
+            log: log, now: now, expiryDeadline: expiryDeadline, waitForReadinessDeadline: readinessDeadline)
     }
 
     /// Opens a window. `end` returns what the OS hears at its end, or nil when the time limit of the test cancels it.
@@ -128,16 +110,16 @@ struct BackgroundWorkSchedulerTests {
         #expect(order == [.backup, .searchIndex])
 
         backup.state = .blocked
-        #expect(await scheduler.run(.smartSearch) == .deferred, "the backup still owes work")
+        #expect(await scheduler.run(.smartSearch) == .ran, "the index ran while backup was blocked")
         #expect(order == [.backup, .searchIndex, .searchIndex], "blocked work does not hold the next one back")
 
         index.state = .idle
         runtime.update { $0.network = LibraryNetworkState(isReachable: false) }
-        #expect(await scheduler.run(.smartSearch) == .noNetwork)
+        #expect(await scheduler.run(.smartSearch) == .deferred)
 
         backup.state = .ready
-        backup.end = .deferred
-        #expect(await scheduler.run(.smartSearch) == .deferred, "work that is left and did not run is no run")
+        backup.end = .interrupted
+        #expect(await scheduler.run(.smartSearch) == .failed)
 
         backup.state = .idle
         #expect(await scheduler.run(.smartSearch) == .notNeeded)
@@ -167,109 +149,73 @@ struct BackgroundWorkSchedulerTests {
         #expect(index.stops == 1)
     }
 
-    @Test func workWhoseOwnStateClosesGivesTheWindowBackAndTheBackupKeepsItsPass() async throws {
+    @Test func aRunningUnitLosesItsGrantWhenItBecomesBlocked() async throws {
         let scheduler = makeScheduler()
         let backup = Work(.backup)
         let thumbnails = Work(.thumbnails)
         backup.holds = true
         thumbnails.holds = true
-        scheduler.accountStarted([backup.unit(), thumbnails.unit()])
+        let (reads, read) = AsyncStream<BackgroundWorkUnit.State>.makeStream()
+        let pass = backup.unit()
+        scheduler.accountStarted([
+            pass,
+            BackgroundWorkUnit(
+                .thumbnails, needsLibrary: false,
+                state: { _ in
+                    read.yield(thumbnails.state)
+                    return thumbnails.state
+                },
+                run: thumbnails.unit().run),
+        ])
         let window = Task { await scheduler.run(.smartSearch) }
         await backup.waitForRun()
         // Only this run holds. A backup that starts again ends by itself, and the window can end.
         backup.holds = false
-        var changes = runtime.updates().makeAsyncIterator()
-        _ = await changes.next()
-        backup.state = .blocked
-        runtime.update { $0.network = LibraryNetworkState(isReachable: false) }
-        // The scheduler subscribed first, so it saw this change before the test does.
-        _ = await changes.next()
-        await Task.yield()
-        runtime.update { $0.network = LibraryNetworkState() }
-        backup.state = .ready
         backup.release()
 
         await thumbnails.waitForRun()
         thumbnails.state = .blocked
         runtime.update { $0.thermalLevel = .critical }
         // Work that does not stop fails the test at its time limit.
-        #expect(try await window.valueUntilCancelled() == .deferred)
-        #expect(thumbnails.stops == 1)
-        #expect(backup.runs == 1, "a pass outlasts a short network change")
-    }
-
-    @Test func aLongBackupGivesTheOthersATurnWithoutRepeatingFinishedWork() async throws {
-        runtime.update { $0.executionOpportunity = .backgroundPermitted }
-        let scheduler = makeScheduler()
-        let backup = Work(.backup)
-        let thumbnails = Work(.thumbnails)
-        backup.holds = true
-        thumbnails.holds = true
-        thumbnails.state = .idle
-        let (softEnds, softEnd) = AsyncStream<Void>.makeStream()
-        var softEndings = softEnds.makeAsyncIterator()
-        scheduler.accountStarted([
-            backup.unit(endTurn: { _ in
-                softEnd.yield()
-                return true
-            }), thumbnails.unit(),
-        ])
-        let window = Task { await scheduler.run(.photoBackup) }
-        await backup.waitForRun()
-        #expect(await clock.nextLimit() == LibraryBackgroundWorkTuning.backupTurn)
-
-        clock.end(LibraryBackgroundWorkTuning.backupTurn)
-        #expect(await clock.nextLimit() == LibraryBackgroundWorkTuning.backupTurn, "nobody else waits for the window")
-        #expect(runtime.snapshot().backgroundTurns == [.backup])
-
-        thumbnails.state = .ready
-        clock.end(LibraryBackgroundWorkTuning.backupTurn)
-        await softEndings.next()
-        #expect(runtime.snapshot().backgroundTurns.isEmpty)
-        #expect(thumbnails.runs == 0, "the running uploads end first")
-        backup.holds = false
-        backup.release()
-
-        await thumbnails.waitForRun()
-        #expect(runtime.snapshot().backgroundTurns == [.thumbnails])
-        #expect(await clock.nextLimit() == LibraryBackgroundWorkTuning.otherTurn)
-        thumbnails.release()
-
+        for await state in reads where state == .blocked { break }
         #expect(try await window.valueUntilCancelled() == .ran)
-        #expect(backup.runsAndStops == [1, 0])
-        #expect(thumbnails.runsAndStops == [1, 0])
-        #expect(runtime.snapshot().backgroundTurns.isEmpty)
+        #expect(thumbnails.stops == 1)
     }
 
-    @Test func aShortWindowScansAndRenewsTheWidgetDuringALongBackup() async throws {
+    @Test func aShortWindowRenewsTheWidgetDuringALongBackup() async throws {
         runtime.update { $0.executionOpportunity = .backgroundPermitted }
         let scheduler = makeScheduler()
         let pass = Work(.backup)
-        let scan = Work(.backup)
         let widget = Work(.widget)
         pass.holds = true
-        scan.holds = true
         scheduler.accountStarted([
             BackgroundWorkUnit(
-                .backup, needsLibrary: false, state: { _ in .ready },
-                run: { await ($0 == .libraryRefresh ? scan : pass).unit().run($0) }), widget.unit(),
+                .backup, needsLibrary: false, state: { $0 == .libraryRefresh ? .blocked : .ready },
+                run: pass.unit().run),
+            widget.unit(),
         ])
         let long = Task { await scheduler.run(.photoBackup) }
         await pass.waitForRun()
-        _ = await clock.nextLimit()
-        let short = Task { await scheduler.run(.libraryRefresh) }
-        await scan.waitForRun()
-        #expect(await clock.nextLimit() == LibraryBackgroundWorkTuning.shortWindowTurn)
 
-        scan.holds = false
-        clock.end(LibraryBackgroundWorkTuning.shortWindowTurn)
-
-        #expect(try await short.valueUntilCancelled() == .ran)
-        #expect(scan.runsAndStops == [2, 1])
-        #expect(widget.runs == 1, "a long scan leaves time for the widget")
+        #expect(await scheduler.run(.libraryRefresh) == .ran)
+        #expect(widget.runs == 1)
         #expect(pass.runsAndStops == [1, 0])
         long.cancel()
         _ = try await long.valueUntilCancelled()
+    }
+
+    @Test func libraryReadinessTimeoutGivesAnIndependentUnitItsTurn() async {
+        let scheduler = makeScheduler()
+        let timeline = Work(.timeline)
+        let widget = Work(.widget)
+        scheduler.accountStarted([timeline.unit(needsLibrary: true), widget.unit()]) {
+            await waitUntilCancelled()
+        }
+        defer { scheduler.stop() }
+
+        #expect(await scheduler.run(.libraryRefresh) == .ran)
+        #expect(timeline.runs == 0)
+        #expect(widget.runs == 1)
     }
 
     @Test func anExpiredWindowTellsTheSystemAlthoughItsWorkDoesNotStop() async {
@@ -289,17 +235,6 @@ struct BackgroundWorkSchedulerTests {
         #expect(ledger.displayRecords().map(\.outcome) == [.expired])
         #expect(system.pending.keys.contains(.photoBackup), "the next window was requested at the start of this one")
         backup.release()
-    }
-
-    @Test func aFailedScanStillGivesTheWidgetItsTurnAndReportsFailure() async {
-        let scheduler = makeScheduler()
-        let scan = Work(.backup)
-        scan.end = .failed
-        let widget = Work(.widget)
-        scheduler.accountStarted([scan.unit(), widget.unit()])
-        #expect(await open(.libraryRefresh, of: scheduler).end() == false)
-        #expect(widget.runs == 1)
-        #expect(ledger.displayRecords().map(\.outcome) == [.failed])
     }
 
     @Test func twoLongWindowsShareOneRunThatStopsWithTheLastOfThem() async {
@@ -329,24 +264,30 @@ struct BackgroundWorkSchedulerTests {
     }
 
     @Test func aWindowRequestsItsNextOneAndNeverMovesTheOthers() async {
-        let scheduler = makeScheduler()
+        let now = Date(timeIntervalSinceReferenceDate: 1_000)
+        let scheduler = makeScheduler(now: { now })
         let system = System()
         scheduler.requester = system
-        let later = Date(timeIntervalSinceNow: 3_600)
+        let later = now.addingTimeInterval(3_600)
         system.pending[.photoBackup] = later
         scheduler.requestWindows()
         #expect(system.pending[.photoBackup] == later, "an unopened account keeps its pending request")
         let backup = Work(.backup)
         scheduler.accountStarted([
-            backup.unit(requests: [.photoBackup: later, .smartSearch: later, .libraryRefresh: later])
+            backup.unit(requests: [.photoBackup: later, .smartSearch: later, .libraryRefresh: .distantPast])
         ])
 
+        var submissions = system.submitted.stream.makeAsyncIterator()
+        while let kind = await submissions.next(), kind != .smartSearch {}
+        backup.state = .idle
         #expect(await open(.libraryRefresh, of: scheduler).end() == true)
+        backup.state = .ready
 
         #expect(system.pending[.photoBackup] == later, "the short window leaves the long one alone")
         #expect(Set(system.pending.keys) == [.photoBackup, .smartSearch, .libraryRefresh])
-        #expect(system.pending[.libraryRefresh] == later, "the end of a window asks for the time that the work needs")
+        #expect(system.pending[.libraryRefresh] == now.addingTimeInterval(BackgroundWorkScheduler.nextWindowDelay))
 
+        backup.end = .interrupted
         let expired = open(.photoBackup, of: scheduler)
         #expect(system.pending[.photoBackup] == later, "pre-submitting the next window respects the delayed retry")
         expired.expire()
@@ -354,19 +295,16 @@ struct BackgroundWorkSchedulerTests {
         #expect(system.pending[.photoBackup] == later, "expiry does not advance a delayed retry")
 
         scheduler.accountStarted([backup.unit(requests: [.libraryRefresh: later])])
-        scheduler.requestWindows([.photoBackup, .libraryRefresh])
-        #expect(Set(system.pending.keys) == [.smartSearch, .libraryRefresh], "backup settings leave search requests")
-        scheduler.requestWindows()
         #expect(Set(system.pending.keys) == [.libraryRefresh], "work that is off now takes its requests back")
 
         scheduler.stop()
         #expect(system.pending.isEmpty)
-        let submissions = system.submissions.count
+        let submissionCount = system.submissions.count
         scheduler.requestWindows()
         let late = open(.photoBackup, of: scheduler)
         late.expire()
         #expect(await late.end() == false)
-        #expect(system.submissions.count == submissions, "a closed account requests nothing")
+        #expect(system.submissions.count == submissionCount, "a closed account requests nothing")
     }
 
     @Test(arguments: [false, true])

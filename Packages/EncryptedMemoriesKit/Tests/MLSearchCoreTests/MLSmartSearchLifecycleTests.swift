@@ -1270,7 +1270,7 @@ import Vision
     }
 
     /// A purge whose journal could not be written leaves the files on disk. Its saved rows stay closed.
-    @Test func anUnfinishedPurgeKeepsTheSavedRowsClosed() async throws {
+    @MainActor @Test func anUnfinishedPurgeKeepsTheSavedRowsClosed() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ml-lifecycle-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -1288,6 +1288,9 @@ import Vision
             FileManager.default.fileExists(
                 atPath: root.appendingPathComponent("suggestions-first-paint-v1.enc").path))
         #expect(await harness.lifecycle.firstPaintAccess() == nil)
+        let windows = MLSmartSearchExecutionWindows(lifecycle: harness.lifecycle, isForeground: false)
+        #expect(await windows.runWindow() == .notNeeded)
+        #expect(!windows.isKnownOff, "a pending purge keeps its next window")
         await harness.lifecycle.shutdown()
     }
 
@@ -3448,11 +3451,11 @@ import Vision
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
         let windows = MLSmartSearchExecutionWindows(lifecycle: harness.lifecycle, isForeground: false)
         await harness.lifecycle.start()
-        await windows.setForeground(false).value
+        await windows.setForeground(false)()
         await harness.lifecycle.enable(with: entry.id)
         #expect(harness.provider.embedder.totalCalls == 0, "no window is open")
 
-        #expect(await windows.runWindow() == .finished)
+        #expect(await windows.runWindow() == .ran)
         #expect(harness.provider.embedder.callCount(first) == 1)
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred, "the closed window ends the index")
 
@@ -3478,7 +3481,7 @@ import Vision
         harness.assets.beginHydration()
         let windows = MLSmartSearchExecutionWindows(lifecycle: harness.lifecycle, isForeground: false)
         await harness.lifecycle.start()
-        await windows.setForeground(false).value
+        await windows.setForeground(false)()
         await harness.lifecycle.enable(with: entry.id)
         let scheduler = BackgroundWorkScheduler(runtimeState: LibraryRuntimeState())
         scheduler.accountStarted(
@@ -3496,7 +3499,8 @@ import Vision
         scheduler.accountStarted([
             BackgroundWorkUnit(.searchIndex, state: { _ in .ready }, run: { _ in await windows.runWindow() })
         ])
-        #expect(await scheduler.run(.smartSearch) == .deferred, "without the library, the work is still owed")
+        #expect(await scheduler.run(.smartSearch) == .notNeeded, "an unhydrated library offers no work on this visit")
+        #expect(!windows.isKnownOff, "this visit cannot turn Smart Search off")
         await harness.lifecycle.shutdown()
     }
 

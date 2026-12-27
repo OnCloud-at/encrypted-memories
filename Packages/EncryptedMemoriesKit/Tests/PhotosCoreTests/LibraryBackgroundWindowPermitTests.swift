@@ -63,24 +63,33 @@ final class LibraryBackgroundWindowPermitTests: XCTestCase {
         await backup.release()
     }
 
-    func testAStepWaitsBehindTheBackupAndRunsAtOnceWhenTheAppReturns() async throws {
-        let state = window()
-        let coordinator = LibraryResourceCoordinator(runtimeState: state)
-        let backup = HeldPermit(coordinator)
-        await awaitWindowEvent(backup.entered, "the backup item")
-        let step = Task<Bool, Never> {
-            let ran = try? await LibraryBackgroundWindowPermit.step(
-                .places, LibraryBackgroundWorkTuning.metadataRequest, coordinator: coordinator, runtimeState: state
-            ) { state.snapshot().executionOpportunity == .foregroundActive }
-            return ran == true
-        }
-        let queued = await waitFor { await coordinator.waitingPermitCount == 1 }
-        XCTAssertTrue(queued, "the step waits behind the backup")
+    func testAStepWaitingBehindBackupOnlyStartsWhenTheAppCanRunIt() async {
+        #if os(macOS)
+            let runsWhileInactive = true
+        #else
+            let runsWhileInactive = false
+        #endif
+        let cases: [(LibraryExecutionOpportunity, Bool)] = [
+            (.foregroundActive, true), (.foregroundInactive, runsWhileInactive), (.suspended, false),
+        ]
+        for (opportunity, shouldRun) in cases {
+            let state = window()
+            let coordinator = LibraryResourceCoordinator(runtimeState: state)
+            let backup = HeldPermit(coordinator)
+            await awaitWindowEvent(backup.entered, "the backup item")
+            let step = Task {
+                (try? await LibraryBackgroundWindowPermit.step(
+                    .places, LibraryBackgroundWorkTuning.metadataRequest, coordinator: coordinator, runtimeState: state
+                ) { true }) ?? false
+            }
+            let queued = await waitFor { await coordinator.waitingPermitCount == 1 }
+            XCTAssertTrue(queued, "the step waits behind the backup")
 
-        state.update { $0.executionOpportunity = .foregroundActive }
-        let ranInTheForeground = await boundedValue(of: step)
-        XCTAssertEqual(ranInTheForeground, true, "the foreground needs no permit")
-        await backup.release()
+            state.update { $0.executionOpportunity = opportunity }
+            let ran = await boundedValue(of: step)
+            XCTAssertEqual(ran, shouldRun, "step admission in \(opportunity)")
+            await backup.release()
+        }
     }
 
     func testAPermitStopsAtTheEndOfItsTurnAndTheNextOneWaitsForTheNextTurn() async throws {

@@ -229,7 +229,7 @@ import TimelineCore
         }
 
         @Test(arguments: [false, true])
-        func aBackgroundWindowRecognizesACompleteNewDay(missingThumbnail: Bool) async throws {
+        func aBackgroundWindowExportsTheNewDayAndRetriesMissingThumbnails(missingThumbnail: Bool) async throws {
             let world = try World(enabled: true)
             let scheduler = BackgroundWorkScheduler(
                 runtimeState: LibraryRuntimeState(), readiness: BackgroundAccountReadiness(),
@@ -242,10 +242,12 @@ import TimelineCore
             world.clock.now = world.clock.now.addingTimeInterval(86_400)
             if missingThumbnail {
                 world.thumbnails.uncached = [tomorrow.uid]
-                #expect(await scheduler.run(.libraryRefresh) == .deferred)
+                let incomplete = await scheduler.run(.libraryRefresh)
+                #expect(incomplete == .ran, "the incomplete export still ran")
                 world.thumbnails.uncached = []
             }
-            #expect(await scheduler.run(.libraryRefresh) == .ran)
+            let outcome = await scheduler.run(.libraryRefresh)
+            #expect(outcome == .ran)
             #expect(world.storedYears() == [2])
             #expect(await scheduler.run(.libraryRefresh) == .notNeeded, "one export for each day")
         }

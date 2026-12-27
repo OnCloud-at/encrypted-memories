@@ -1529,45 +1529,6 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
         XCTAssertNotNil(try queue.entry(for: z, revision: UploadBackupRevision(date: modDate)))
     }
 
-    func testSoftYieldKeepsThePublishedSnapshotAndResumesAtTheSavedPage() async throws {
-        enumerator.infos = ["A", "B", "C"].map { photoInfo($0) }
-        let readThroughFirstPage = IntBox()
-        let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator, chunkSize: 1)
-        do {
-            try await sync.runPass(
-                engine: engine,
-                changes: .init(changedIdentifiers: [], deletedIdentifiers: [], requiresFullRescan: true),
-                shouldYield: { true }, commitChanges: {})
-            XCTFail("the first turn should yield before reading metadata")
-        } catch is CancellationError {}
-        XCTAssertEqual(try catalog.fullScanProgress()?.cursor, 0)
-        XCTAssertEqual(catalog.fullScanSnapshotCount(), 3)
-        XCTAssertEqual(enumerator.readCount, 0)
-
-        do {
-            try await sync.runPass(
-                engine: engine,
-                changes: .init(changedIdentifiers: [], deletedIdentifiers: [], requiresFullRescan: false),
-                onCatalogPageWritten: { readThroughFirstPage.value = 1 },
-                shouldYield: { readThroughFirstPage.value != 0 }, commitChanges: {})
-            XCTFail("one page should leave the remaining snapshot owed")
-        } catch is CancellationError {}
-
-        catalog.close()
-        catalog = try XCTUnwrap(
-            PhotoLibraryCatalogManifestStore(
-                url: tempDir.appendingPathComponent(PhotoLibraryCatalogManifestStore.databaseFileName)))
-        XCTAssertEqual(try catalog.fullScanProgress()?.cursor, 1)
-        XCTAssertEqual(catalog.fullScanSnapshotCount(), 3)
-        enumerator.readCount = 0
-        let resumed = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator, chunkSize: 1)
-        try await resumed.runPass(
-            engine: engine, changes: .init(changedIdentifiers: [], deletedIdentifiers: [], requiresFullRescan: false),
-            commitChanges: {})
-        XCTAssertEqual(enumerator.readCount, 2)
-        XCTAssertEqual(queue.summary()?.total, 3)
-    }
-
     /// A photo taken/edited while a pass is already running must land in the durable queue and be
     /// drained this pass; not wait for the next. Models the controller's `reconcileWhileScanning`
     /// running concurrently with the scan, plus a targeted catalog sync firing from the change

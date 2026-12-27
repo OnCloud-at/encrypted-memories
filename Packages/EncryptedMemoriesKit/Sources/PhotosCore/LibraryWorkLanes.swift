@@ -17,7 +17,6 @@ public enum LibraryThermalLevel: Int, Sendable, Comparable, Equatable {
 public enum LibraryLaneWork: Sendable {
     case backup
     case timelineOrderPass
-    case photoNames
     case thumbnailCrawl
     case locationCrawl
     case searchIndex
@@ -34,8 +33,10 @@ extension LibraryResourcePolicy {
         hasTurn: Bool = false, base: Int = 1
     ) -> Int {
         let base = max(1, base)
-        let isInForeground = snapshot.executionOpportunity < .backgroundPermitted
+        let isInForeground =
+            snapshot.executionOpportunity < .backgroundPermitted && snapshot.executionOpportunity.permitsLibraryStep
         let network = snapshot.network
+        if work != .backup, !snapshot.executionOpportunity.permitsLibraryStep { return 0 }
         switch work {
         case .backup:
             // Backup always keeps one lane, so it makes progress at every heat level.
@@ -48,16 +49,13 @@ extension LibraryResourcePolicy {
 
         case .timelineOrderPass:
             // At critical heat the system asks the app to stop all work that it can defer.
-            return snapshot.executionOpportunity != .suspended && snapshot.thermalLevel != .critical ? base : 0
-
-        case .photoNames:
-            return snapshot.executionOpportunity != .suspended && network.allowsAutomaticMetadataTraffic ? base : 0
+            return snapshot.thermalLevel != .critical ? base : 0
 
         case .thumbnailCrawl:
             // A video that plays or loads shares the connection with the crawl. A nearly full device cannot keep what
             // the crawl downloads. The network does not matter.
-            if snapshot.storagePressure == .critical || snapshot.executionOpportunity == .suspended
-                || snapshot.thermalLevel == .critical || snapshot.activeVideoPlaybackCount > 0
+            if snapshot.storagePressure == .critical || snapshot.thermalLevel == .critical
+                || snapshot.activeVideoPlaybackCount > 0
             {
                 return 0
             }
@@ -80,14 +78,14 @@ extension LibraryResourcePolicy {
             return isInForeground
                 || (snapshot.executionOpportunity == .backgroundPermitted
                     && snapshot.backgroundTurns.contains(.searchIndex) && mayAnalyze(snapshot)
-                    && network.allowsAutomaticMetadataTraffic && network.usedInterfaces.contains(.wifi))
+                    && network.permitsAutomaticModelTransfer && network.usedInterfaces.contains(.wifi))
                 ? base : 0
 
         case .searchSuggestions:
             return (hasTurn || isInForeground || snapshot.backgroundTurns.contains(.suggestions))
                 && mayAnalyze(snapshot)
                 && !snapshot.isLowPowerMode
-                && snapshot.thermalLevel < .serious && snapshot.memoryPressure == .normal
+                && snapshot.allowsDuplicateCheck
                 && snapshot.memoryHeadroom < .constrained && !snapshot.hasActiveUserInteraction
                 && !isInUse(snapshot) ? base : 0
         }
@@ -113,7 +111,7 @@ extension LibraryResourcePolicy {
 }
 
 extension LibraryNetworkState {
-    package var allowsAutomaticMetadataTraffic: Bool {
+    package var permitsAutomaticModelTransfer: Bool {
         isDetermined && isReachable && !isConstrained && !isExpensive
     }
 }
