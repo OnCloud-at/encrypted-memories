@@ -1,5 +1,10 @@
 import Foundation
 
+/// A pending permit was withdrawn before the requested operation started.
+package struct LibraryWorkAdmissionRevoked: Error {
+    package init() {}
+}
+
 public enum LibraryHeavyWorkload: String, Sendable, Equatable {
     case mlModelLoading
     case mlInference
@@ -660,7 +665,7 @@ public actor LibraryResourceCoordinator {
         let lease = try await acquire(id: permitID, request: request, isStillOwed: isStillOwed)
         defer { release(id: permitID) }
         try Task.checkCancellation()
-        guard isStillOwed() else { throw CancellationError() }
+        guard isStillOwed() else { throw LibraryWorkAdmissionRevoked() }
         return try await operation(lease)
     }
 
@@ -687,16 +692,16 @@ public actor LibraryResourceCoordinator {
         }
     }
 
-    private func cancelWaiting(id: UUID) {
+    private func cancelWaiting(id: UUID, error: any Error = CancellationError()) {
         guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
         let waiter = waiters.remove(at: index)
         collectedMetrics.cancelledWaiters += 1
-        waiter.continuation.resume(throwing: CancellationError())
+        waiter.continuation.resume(throwing: error)
     }
 
     package func discardRevokedWaiters() {
         let revoked = waiters.filter { !$0.isStillOwed() }
-        for waiter in revoked { cancelWaiting(id: waiter.id) }
+        for waiter in revoked { cancelWaiting(id: waiter.id, error: LibraryWorkAdmissionRevoked()) }
     }
 
     private func release(id: UUID) {

@@ -1248,6 +1248,9 @@ public actor BackupSyncRunner {
                         omittingMissingPairedVideo: omitsMissingPairedVideo,
                         omittingMissingEditRecipe: omitsMissingEditRecipe)
                 })
+        } catch is LibraryWorkAdmissionRevoked {
+            restoreUnstartedClaim(checkingEntry, from: persistedState)
+            return
         } catch is LocalReadFailureDeferral {
             localReadFailureDeferrals.insert(sourceKey)
             revert(checkingEntry, from: persistedState)
@@ -1449,6 +1452,9 @@ public actor BackupSyncRunner {
                     }
                 }
             )
+        } catch is LibraryWorkAdmissionRevoked {
+            restoreUnstartedClaim(entry, from: persistedState)
+            return
         } catch is BackupWorkDeferredError {
             guard let current = currentState(of: entry, fallback: persistedState) else { return }
             revert(entry, from: current)
@@ -3060,6 +3066,11 @@ public actor BackupSyncRunner {
         _ entry: UploadBackupSyncQueueEntry, from oldState: UploadBackupSyncQueueState
     ) {
         rememberDeferredSource(entry)
+        restoreUnstartedClaim(entry, from: oldState)
+    }
+
+    /// Returns a claim at its expected state without discarding its earlier retry or receipt evidence.
+    private func restoreUnstartedClaim(_ entry: UploadBackupSyncQueueEntry, from oldState: UploadBackupSyncQueueState) {
         endActiveExecution(key: Self.key(entry), publish: false)
         if sourceWasRemoved(entry) { return }
         guard let restored = queue.restoreClaimed(entry, whileIn: oldState) else {
@@ -3067,7 +3078,7 @@ public actor BackupSyncRunner {
             return
         }
         guard restored else { return }
-        adjustProgress(from: oldState, to: entry.state)
+        if !entry.isDismissedSourceRecheck { adjustProgress(from: oldState, to: entry.state) }
         emitProgress()
     }
 

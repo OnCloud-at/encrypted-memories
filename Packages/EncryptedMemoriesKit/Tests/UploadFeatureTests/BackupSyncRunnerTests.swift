@@ -7426,6 +7426,50 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(metrics.permitsAcquired, metrics.permitsReleased)
     }
 
+    func testWithdrawingAWaitingBackupPermitRestoresTheSavedClaim() async throws {
+        let entry = seedEntry(
+            "waiting-for-permit.jpg", attempts: 1,
+            source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "permit-photo"))
+        let proof = UploadRemoteCommitReconciliation(
+            source: entry.source,
+            identity: UploadIdentity(
+                correctedName: entry.originalFilename, nameHash: "nh", sha1Hex: String(repeating: "0", count: 40),
+                sha1Digest: Data(repeating: 0, count: 20), contentHash: "ch"),
+            receipt: UploadRemoteCommitReceipt(remoteVolumeID: "vol", remoteLinkID: "earlier-upload"))
+        XCTAssertTrue(
+            queueStore.markNeedsRemoteReconciliation(
+                source: entry.source, revision: entry.revision, reconciliation: proof, lastError: nil,
+                updatedAt: entry.updatedAt))
+        let before = try XCTUnwrap(queueStore.entry(for: entry.source, revision: entry.revision))
+        let (enqueues, enqueued) = AsyncStream<Void>.makeStream()
+        let runtimeState = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(thermalLevel: .critical))
+        let coordinator = LibraryResourceCoordinator(
+            runtimeState: runtimeState,
+            monotonicNow: {
+                enqueued.yield()
+                return 0
+            })
+        let inputs = BackupNetworkBox(BackupThrottleInputs(isAppInBackground: true))
+        let runner = makeRunner(
+            identityResolver: FakeIdentityResolver(), resourceCoordinator: coordinator,
+            throttleInputs: { inputs.current })
+        let pass = Task { await runner.runUntilDrained(mode: .eligibleOnly) }
+        defer { pass.cancel() }
+        var waiting = enqueues.makeAsyncIterator()
+        _ = await waiting.next()
+        XCTAssertEqual(state(of: entry), .checking)
+
+        var yielded = inputs.current
+        yielded.isBackgroundTurnOver = true
+        inputs.set(yielded)
+        await coordinator.discardRevokedWaiters()
+        _ = await pass.value
+
+        XCTAssertEqual(resolver.resolveCount(for: entry.source.identifier), 0)
+        XCTAssertTrue(uploader.requests.isEmpty)
+        XCTAssertEqual(try queueStore.entry(for: entry.source, revision: entry.revision), before)
+    }
+
     func testEnforcedCoordinatorDefersAutomaticBackupHeavyWorkUntilStableRecovery() async throws {
         let entry = seedEntry("coordinated.jpg")
         let runtimeState = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(thermalLevel: .critical))
