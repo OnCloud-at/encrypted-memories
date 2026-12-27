@@ -76,6 +76,7 @@ struct VideoLoaderDiagnosticsTests {
         // A jump, as in scrubbing, loads only the two blocks at the new place.
         #expect(loader.scheduleForwardPrefetch(afterClearOffset: 4 * 64, reason: "test") == [5, 6])
         // A closed player keeps no clear content, also when a decrypt asks for its place late.
+        _ = try await loader.decryptedBlocks.block(1) { Data([1]) }
         loader.close()
         await #expect(throws: CancellationError.self) { try await loader.decryptedBlocks.block(1) { Data() } }
         #expect(!loader.decryptedBlocks.contains(1))

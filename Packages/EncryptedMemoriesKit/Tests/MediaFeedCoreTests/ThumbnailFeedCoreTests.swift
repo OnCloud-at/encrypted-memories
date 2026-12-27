@@ -3930,7 +3930,7 @@ struct ThumbnailFeedCoreTests {
             await feed.stopPrefetch()
         }
 
-        @Test func growthLowersTheRecrawlFloorSoACoverageGapRecrawlsAgain() async throws {
+        @Test func growthLowersTheRecrawlFloorSoACoverageGapRecrawlsAgain() async {
             // A crawl that already recrawled once keeps the coverage percent of that pass as its recrawl
             // floor. A growth lowers the floor again, so the post-growth refresh recrawls once more
             // instead of settling on the stale floor and never re-requesting the gap.
@@ -3946,8 +3946,8 @@ struct ThumbnailFeedCoreTests {
             // measure the effect of growth on the floor with all bytes from each pass already on disk.
             let feed = ThumbnailFeedCore(
                 cache: cache, loader: loader,
-                configuration: Self.configuration(downloadConcurrencyLimit: 1, crawlBackoffSeconds: 0),
-                resourceCoordinator: LibraryResourceCoordinator(runtimeState: runtime))
+                configuration: Self.configuration(downloadConcurrencyLimit: 1, crawlBackoffSeconds: 0)
+            )
             await Self.holdBatchDeadline(for: feed)
             let firstPass = OneShotGate()
             feed.setWorkerBatchCompletionHookForTesting { Task { await firstPass.open() } }
@@ -5758,8 +5758,8 @@ struct ThumbnailFeedCoreTests {
                 })
             let feed = ThumbnailFeedCore(
                 cache: Self.cache("slot-refusal", runtimeState: runtime), loader: loader,
-                configuration: Self.configuration(downloadConcurrencyLimit: 2, batchSize: 3, crawlBackoffSeconds: 0),
-                resourceCoordinator: LibraryResourceCoordinator(runtimeState: runtime))
+                configuration: Self.configuration(downloadConcurrencyLimit: 2, batchSize: 3, crawlBackoffSeconds: 0)
+            )
             await Self.holdBatchDeadline(for: feed)
             await feed.setDownloadSlotWaitHookForTesting { waiting.continuation.yield() }
             feed.setWorkersStoppedHookForTesting {
