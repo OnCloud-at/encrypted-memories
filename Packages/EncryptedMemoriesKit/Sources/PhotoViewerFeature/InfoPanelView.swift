@@ -24,8 +24,10 @@ struct InfoPanelView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                captureSection
-                extraInfo
+                VStack(alignment: .leading, spacing: 0) {
+                    captureSection
+                    extraInfo
+                }
                 locationSection
                 fileSection
                 if canLoadAlbumMemberships {

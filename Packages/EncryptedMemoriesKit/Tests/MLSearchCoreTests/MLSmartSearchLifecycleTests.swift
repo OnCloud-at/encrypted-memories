@@ -1709,7 +1709,7 @@ import Testing
             .init(uids: [uid("a"), uid("b")], uidsWithoutFaces: [uid("a"), uid("b")], isAuthoritative: false))
         #expect(try await harness.lifecycle.searchUIDs("anna", limit: 1).count <= 1)
         let directory = try await harness.lifecycle.peopleDirectory()
-        #expect(directory.availability == .unavailable)
+        #expect(directory.availability == .pending && directory.progress == nil)
         #expect(directory.visible.isEmpty && directory.named.first?.photoCount == 0)
         #expect(try await harness.lifecycle.personPhotos(person.id).isEmpty)
         #expect(try await harness.lifecycle.person(person.id) == nil)

@@ -58,8 +58,17 @@ public struct PeoplePhotoSection: View {
                 Text(L10n.string("people.unavailable")).foregroundStyle(.secondary)
             }
         }
+        .padding(.top, request.source != nil && (!faces.isEmpty || readFailed) ? sectionSpacing : 0)
         .task(id: request) { await follow(request, search: source) }
         .personSheets(model, thumbnail: thumbnail, picker: picker)
+    }
+
+    private var sectionSpacing: CGFloat {
+        #if os(macOS)
+            18
+        #else
+            24
+        #endif
     }
 
     private func follow(_ request: Request, search: MLSmartSearchController?) async {

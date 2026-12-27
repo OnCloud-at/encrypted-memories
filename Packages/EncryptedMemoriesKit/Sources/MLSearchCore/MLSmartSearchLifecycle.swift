@@ -403,16 +403,17 @@ public actor MLSmartSearchLifecycle {
         let (answer, newPeople) = try await readPeople(includeProgress: true) {
             store, inventory, photos, progress, revision -> (PeopleDirectory, [FacePersonID]?) in
             let authoritative = inventory.isAuthoritativeForFaces
-            let availability = authoritative ? status : .unavailable
+            let availability = authoritative ? status : .pending
+            let confirmedProgress = authoritative ? progress : nil
             if var previous, previous.revision === revision, previous.isAuthoritative == authoritative {
-                previous.progress = progress
+                previous.progress = confirmedProgress
                 previous.availability = availability
                 return (previous, nil)
             }
             let people = try store.directory(in: photos, revision: revision)
             return (
                 PeopleDirectory(
-                    people, progress: progress, availability: availability, revision: revision,
+                    people, progress: confirmedProgress, availability: availability, revision: revision,
                     isAuthoritative: authoritative
                 ),
                 people.map(\.id)

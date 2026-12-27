@@ -112,7 +112,7 @@ public struct PeopleScreen: View {
     private func content(_ directory: PeopleDirectory) -> some View {
         ScrollView {
             VStack(spacing: 20) {
-                if directory.availability == .unavailable {
+                if directory.availability == .unavailable || (!directory.isAuthoritative && !network.isOnline) {
                     ContentUnavailableView {
                         Label(L10n.string("people.unavailable"), systemImage: "person.2")
                     }

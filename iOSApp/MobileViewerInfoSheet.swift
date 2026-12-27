@@ -31,8 +31,10 @@ struct MobileViewerInfoSheet: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 24) {
-                    captureSection
-                    extraInfo
+                    VStack(alignment: .leading, spacing: 0) {
+                        captureSection
+                        extraInfo
+                    }
                     fileSection
                     locationSection
                     albumsSection
