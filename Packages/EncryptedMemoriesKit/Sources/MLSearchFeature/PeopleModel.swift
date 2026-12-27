@@ -234,14 +234,13 @@ public final class PeopleModel {
                 message: feedback, systemImage: "person.crop.circle", consumesOnTap: false,
                 canUndo: { [weak self] in
                     result.canUndo && self?.isSaving == false && Self.sourceID(self?.search) != nil
-                }
-            ) { [weak self] in
-                Task {
-                    guard let self, self.notice != nil else { return }
-                    let previous = self.notice?.id
-                    if await self.save(.undo(result)), self.notice?.id == previous { self.notice = nil }
-                }
-            }
+                },
+                undo: { [weak self] in
+                    Task {
+                        guard let self, self.notice != nil else { return }
+                        await self.save(.undo(result))
+                    }
+                })
         }
         if result?.canUndo == true && feedback == nil { notice = nil }
         if case .undo = edit {
