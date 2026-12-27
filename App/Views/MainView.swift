@@ -2534,14 +2534,11 @@ struct MainView: View {
             viewer.requestTrashChange(requestTrash)
             return
         }
-        let uid = viewer.current.uid
-        Task { @MainActor in
-            guard viewerModel === viewer, viewer.current.uid == uid,
-                await viewer.rereadBurstForTrash(), viewerModel === viewer
-            else { return }
+        viewer.rereadBurstForTrash { viewer in
+            guard viewerModel === viewer else { return }
             if viewer.mutations.needsBurstReread {
                 trashActionFailureMessage = String(localized: "alert.trash_failed_message")
-            } else if viewer.current.uid == uid {
+            } else {
                 viewer.requestTrashChange(requestTrash)
             }
         }

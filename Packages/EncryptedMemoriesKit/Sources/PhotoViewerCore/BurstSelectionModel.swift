@@ -29,7 +29,13 @@ public struct BurstSelectionModel: Equatable, Sendable {
     }
 
     public var hasFilmstrip: Bool { items.count > 1 }
-    var needsReread: Bool { loadFailed || (hasFilmstrip && !isGroupConfirmed) }
+    enum ReadStatus { case loading, failed, ready }
+
+    func readStatus(for page: PhotoItem, belongsToPage: Bool) -> ReadStatus {
+        guard belongsToPage else { return page.isBurstCandidate ? .loading : .ready }
+        if isLoading { return .loading }
+        return loadFailed || (hasFilmstrip && !isGroupConfirmed) ? .failed : .ready
+    }
     public var canMoveNext: Bool {
         hasFilmstrip && selectedIndex.map { $0 < items.count - 1 } == true
     }
@@ -59,17 +65,13 @@ public struct BurstSelectionModel: Equatable, Sendable {
         page: PhotoItem,
         belongsToPage: Bool
     ) -> BurstExportExpansion.Result {
-        guard belongsToPage else {
-            return page.isBurstCandidate ? .burstLoading : .success(items: [current], expandedSingleSeries: false)
+        switch readStatus(for: page, belongsToPage: belongsToPage) {
+        case .loading: return .burstLoading
+        case .failed: return .burstReadFailed(failedSources: [page])
+        case .ready:
+            let wholeSeries = belongsToPage && hasFilmstrip
+            return .success(items: wholeSeries ? items : [current], expandedSingleSeries: wholeSeries)
         }
-        if isLoading { return .burstLoading }
-        // A filmstrip whose group read failed is partial knowledge: its items would silently
-        // carry only part of the series.
-        if needsReread { return .burstReadFailed(failedSources: [page]) }
-        if hasFilmstrip {
-            return .success(items: items, expandedSingleSeries: true)
-        }
-        return .success(items: [current], expandedSingleSeries: false)
     }
 
     public func gridReturnCandidates(current: PhotoItem, base: PhotoItem) -> [PhotoItem] {
@@ -125,8 +127,10 @@ public struct BurstSelectionModel: Equatable, Sendable {
             selectedIndex = nil
             return
         }
+        // A frame that the person chose while the series loaded stays the shown one.
+        let shown = current(fallback: item).uid
         items = group
-        selectedIndex = group.firstIndex(where: { $0.uid == item.uid }) ?? 0
+        selectedIndex = group.firstIndex { $0.uid == shown } ?? group.firstIndex { $0.uid == item.uid } ?? 0
         isGroupConfirmed = true
     }
 

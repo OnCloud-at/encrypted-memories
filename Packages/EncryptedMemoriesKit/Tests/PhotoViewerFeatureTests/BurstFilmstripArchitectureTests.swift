@@ -185,13 +185,85 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
             )
             XCTAssertEqual(stillOffline, .burstReadFailed(failedSources: [complete[0]]), name)
 
-            if pages.count > 1 { model.selectBurstIndex(0) }
-            let finished = await model.rereadBurstForTrash()
-            XCTAssertTrue(finished)
-            XCTAssertFalse(model.mutations.needsBurstReread)
-            model.requestTrashChange { items, _ in requests.append(items) }
-            XCTAssertEqual(requests, [[page]], "Only the page can move after the read establishes its scope")
-            XCTAssertEqual(model.mutations.burstMessage, L10n.string("trash.whole_burst"))
+            model.rereadBurstForTrash { viewer in
+                XCTAssertFalse(viewer.mutations.needsBurstReread)
+                viewer.requestTrashChange { items, _ in requests.append(items) }
+            }
+            await model.burstTask?.value
+            let shown = pages.count > 1 ? plainMember : page
+            XCTAssertEqual(model.current.uid, shown.uid, "A new read keeps the shown frame")
+            XCTAssertEqual(requests, [[shown]], "The read must not retarget what the person chose")
+            XCTAssertEqual(model.mutations.burstMessage, shown.uid == page.uid ? L10n.string("trash.whole_burst") : nil)
+        }
+    }
+
+    @MainActor
+    func testViewerTrashRereadFinishesOnlyForTheShownSelection() async {
+        enum DuringRead: CaseIterable, Sendable { case zoom, selectFrame, nextPage, close, fail }
+        let members = ["a", "b", "c"]
+        let group = members.map { makeItem($0, burstMembers: members) }
+        let next = makeItem("next", burstMembers: [])
+        for action in DuringRead.allCases {
+            let gate = Gate()
+            let (started, signal) = AsyncStream<Void>.makeStream()
+            let provider = BurstProviderAfterFailure(items: group) {
+                signal.yield()
+                await gate.wait()
+                if action == .fail { throw TestError.unavailable }
+            }
+            var model: PhotoViewerModel? = PhotoViewerModel(
+                items: [group[0], group[1], next], index: 0,
+                feed: ThumbnailFeed(
+                    cache: ThumbnailCache(namespace: "burst-reread", rootDirectory: Self.cacheRoot("burst-reread")),
+                    loader: MetadataEmptyThumbnailLoader()),
+                media: FailingMediaProvider(), burstProvider: provider)
+            model?.start()
+            await model?.burstTask?.value
+
+            var finished: [Bool] = []
+            var requested: [PhotoUID] = []
+            model?.rereadBurstForTrash { viewer in
+                finished.append(viewer.mutations.needsBurstReread)
+                viewer.requestTrashChange { photos, _ in requested.append(contentsOf: photos.map(\.uid)) }
+            }
+            guard let task = model?.burstTask, model?.isLoadingBurst == true else {
+                XCTFail("The viewer must start the new read")
+                return
+            }
+            var notifications = started.makeAsyncIterator()
+            _ = await notifications.next()
+            switch action {
+            case .zoom:
+                model?.requestOriginal(maxPixelSize: nil)
+            case .selectFrame:
+                model?.selectBurstIndex(1)
+            case .nextPage:
+                XCTAssertEqual(model?.selectPage(uid: next.uid), true)
+            case .close:
+                weak var closed = model
+                model?.stop()
+                model = nil
+                for _ in 0..<20 where closed != nil { await Task.yield() }
+                XCTAssertNil(closed, "The suspended read must release a closed viewer")
+            case .fail:
+                break
+            }
+            await gate.open()
+            await task.value
+
+            switch action {
+            case .zoom:
+                XCTAssertEqual(finished, [false], "Loading original bytes does not replace the photo")
+                XCTAssertEqual(requested, [group[0].uid])
+            case .fail:
+                XCTAssertEqual(finished, [true], "The failed answer is reported for the current photo")
+                XCTAssertTrue(requested.isEmpty)
+            case .selectFrame, .nextPage, .close:
+                XCTAssertTrue(finished.isEmpty, "\(action) invalidates the first delete tap")
+                XCTAssertTrue(requested.isEmpty)
+                if action == .selectFrame { XCTAssertEqual(model?.current.uid, group[1].uid) }
+            }
+            model?.stop()
         }
     }
 
@@ -337,13 +409,18 @@ private struct StaticBurstProvider: BurstGroupProvider {
 
 private actor BurstProviderAfterFailure: BurstGroupProvider {
     let items: [PhotoItem]
+    let beforeAnswer: @Sendable () async throws -> Void
     private var didFail = false
-    init(items: [PhotoItem]) { self.items = items }
+    init(items: [PhotoItem], beforeAnswer: @escaping @Sendable () async throws -> Void = {}) {
+        self.items = items
+        self.beforeAnswer = beforeAnswer
+    }
     func burstGroup(containing uid: PhotoUID) async throws -> [PhotoItem] {
         guard didFail else {
             didFail = true
             throw TestError.unavailable
         }
+        try await beforeAnswer()
         return items
     }
 }

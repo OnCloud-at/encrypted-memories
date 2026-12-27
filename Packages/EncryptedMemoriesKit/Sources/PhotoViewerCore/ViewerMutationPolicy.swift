@@ -34,8 +34,7 @@ public enum ViewerMutationAction: Equatable, Sendable {
 public struct ViewerMutationPolicy {
     public let trashItem: PhotoItem?
     public let libraryItem: PhotoItem
-    public let needsBurstReread: Bool
-    private let isBurstScopeLoading: Bool
+    private let burstStatus: BurstSelectionModel.ReadStatus
     private let frames: [PhotoItem]
 
     public init(
@@ -43,18 +42,14 @@ public struct ViewerMutationPolicy {
         isPage: (PhotoUID) -> Bool = { _ in false }
     ) {
         frames = belongsToPage ? burst.items : []
-        isBurstScopeLoading = belongsToPage ? burst.isLoading : page.isBurstCandidate
-        needsBurstReread = belongsToPage && !burst.isLoading && burst.needsReread
+        burstStatus = burst.readStatus(for: page, belongsToPage: belongsToPage)
         let photo = selected ?? page
         libraryItem = photo
         trashItem = photo.uid == page.uid || isPage(photo.uid) ? photo : (photo.burstParentUID == page.uid ? page : nil)
     }
 
-    public var moveToTrashItem: PhotoItem? {
-        guard !isBurstScopeLoading, !needsBurstReread else { return nil }
-        return trashItem
-    }
-
+    public var needsBurstReread: Bool { burstStatus == .failed }
+    public var moveToTrashItem: PhotoItem? { burstStatus == .ready ? trashItem : nil }
     public var canRequestMoveToTrash: Bool { moveToTrashItem != nil || needsBurstReread }
 
     public var burstMessage: String? {

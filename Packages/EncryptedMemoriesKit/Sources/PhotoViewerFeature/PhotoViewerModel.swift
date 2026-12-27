@@ -313,13 +313,12 @@ public final class PhotoViewerModel {
         if let item = mutationAction == .restore ? target.trashItem : target.moveToTrashItem { send([item], true) }
     }
 
-    public func rereadBurstForTrash() async -> Bool {
-        guard mutations.needsBurstReread else { return false }
-        let displayGeneration = originalLoadGeneration
-        loadBurstGroupIfNeeded(for: baseCurrent)
-        let task = burstTask
-        await task?.value
-        return task?.isCancelled != true && displayGeneration == originalLoadGeneration
+    public func rereadBurstForTrash(then finish: @escaping @MainActor (PhotoViewerModel) -> Void) {
+        guard mutations.needsBurstReread else { return }
+        let shown = current.uid
+        loadBurstGroupIfNeeded(for: baseCurrent) { viewer in
+            if viewer.current.uid == shown { finish(viewer) }
+        }
     }
     /// The page is an edited photo whose original this viewer found.
     public var canShowOriginal: Bool { editedOriginal.canShowOriginal(of: baseCurrent.uid) }
@@ -695,21 +694,27 @@ public final class PhotoViewerModel {
         }
     }
 
-    private func loadBurstGroupIfNeeded(for item: PhotoItem) {
+    private func loadBurstGroupIfNeeded(
+        for item: PhotoItem, then finish: (@MainActor (PhotoViewerModel) -> Void)? = nil
+    ) {
         guard burstSelection.beginLoadingIfCandidate(item) else { return }
         guard let burstProvider else {
             burstSelection.failLoading()
+            finish?(self)
             return
         }
         burstTask = Task { [weak self, burstProvider] in
-            do {
-                let group = try await burstProvider.burstGroup(containing: item.uid)
-                guard !Task.isCancelled, let self, self.isBaseCurrent(item) else { return }
+            let group = try? await burstProvider.burstGroup(containing: item.uid)
+            guard !Task.isCancelled, let self, self.isBaseCurrent(item) else { return }
+            if let group {
+                let shown = self.current.uid
                 self.burstSelection.applyLoadedGroup(group, containing: item)
-            } catch {
-                guard !Task.isCancelled, let self, self.isBaseCurrent(item) else { return }
+                // The photo on screen and the photo that the actions use stay the same one.
+                if self.current.uid != shown { self.loadDisplayedItem(self.current) }
+            } else {
                 self.burstSelection.failLoading()
             }
+            finish?(self)
         }
     }
 
