@@ -114,7 +114,10 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
             captureTime: Date(timeIntervalSince1970: 1),
             mediaType: "image/jpeg"
         )
-        let complete = [makeItem("a", burstMembers: members), plainMember, makeItem("c", burstMembers: members)]
+        let page = makeItem("a", burstMembers: members)
+        var related = makeItem("c", burstMembers: members)
+        related.burstParentUID = page.uid
+        let complete = [page, plainMember, related]
         XCTAssertFalse(plainMember.isBurstCandidate)
         // Opened alone, and opened next to a second member, which seeds a partial filmstrip.
         let openedPages: [(String, [PhotoItem])] = [
@@ -132,24 +135,31 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
                     loader: MetadataEmptyThumbnailLoader()
                 ),
                 media: FailingMediaProvider(),
-                burstProvider: FailingBurstProvider()
+                burstProvider: BurstProviderAfterFailure(items: complete)
             )
             model.start()
             defer { model.stop() }
             XCTAssertTrue(model.isLoadingBurst, "opening a burst page starts its read: \(name)")
+            XCTAssertFalse(model.mutations.canRequestMoveToTrash)
+            var requests: [[PhotoItem]] = []
+            model.requestTrashChange { items, _ in requests.append(items) }
+            XCTAssertTrue(requests.isEmpty, "A pending series read cannot open a trash confirmation: \(name)")
 
             // The provider read throws, so wait until the filmstrip settles as failed.
             await model.burstTask?.value
             XCTAssertFalse(model.isLoadingBurst, "the failed read must end the loading state: \(name)")
             XCTAssertEqual(model.burstItems.count, pages.count > 1 ? 2 : 0, name)
+            requests.removeAll()
+            model.requestTrashChange { items, _ in requests.append(items) }
+            XCTAssertTrue(requests.isEmpty, "A failed series read cannot open a trash confirmation: \(name)")
+            XCTAssertTrue(model.mutations.canRequestMoveToTrash, "The viewer can read again on a delete tap")
             if pages.count > 1 {
                 // The person steps the filmstrip to the member without burst tags.
                 model.selectBurstIndex(1)
                 XCTAssertEqual(model.current, plainMember, name)
                 XCTAssertEqual(model.mutations.libraryItem, plainMember, "favorites and albums still follow the frame")
-                var requests: [[PhotoItem]] = []
                 model.requestTrashChange { items, _ in requests.append(items) }
-                XCTAssertEqual(requests, [[plainMember]], "a separate library photo stays its own target")
+                XCTAssertTrue(requests.isEmpty, "The series scope is still pending for this viewer")
             }
 
             // Download stays available and hands the page's main photo, never the shown member
@@ -174,6 +184,14 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
                 burstGroupReader: { _ in throw TestError.unavailable }
             )
             XCTAssertEqual(stillOffline, .burstReadFailed(failedSources: [complete[0]]), name)
+
+            if pages.count > 1 { model.selectBurstIndex(0) }
+            let finished = await model.rereadBurstForTrash()
+            XCTAssertTrue(finished)
+            XCTAssertFalse(model.mutations.needsBurstReread)
+            model.requestTrashChange { items, _ in requests.append(items) }
+            XCTAssertEqual(requests, [[page]], "Only the page can move after the read establishes its scope")
+            XCTAssertEqual(model.mutations.burstMessage, L10n.string("trash.whole_burst"))
         }
     }
 
@@ -317,8 +335,17 @@ private struct StaticBurstProvider: BurstGroupProvider {
     func burstGroup(containing uid: PhotoUID) async throws -> [PhotoItem] { items }
 }
 
-private struct FailingBurstProvider: BurstGroupProvider {
-    func burstGroup(containing uid: PhotoUID) async throws -> [PhotoItem] { throw TestError.unavailable }
+private actor BurstProviderAfterFailure: BurstGroupProvider {
+    let items: [PhotoItem]
+    private var didFail = false
+    init(items: [PhotoItem]) { self.items = items }
+    func burstGroup(containing uid: PhotoUID) async throws -> [PhotoItem] {
+        guard didFail else {
+            didFail = true
+            throw TestError.unavailable
+        }
+        return items
+    }
 }
 
 /// Never answers until its task is cancelled, so the viewer stays in the loading state.

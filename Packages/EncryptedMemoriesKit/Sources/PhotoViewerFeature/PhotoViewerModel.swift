@@ -166,6 +166,8 @@ public final class PhotoViewerModel {
         self.items = items
         self.index = index
         self.pageIndex = ViewerPageIndex(orderedUIDs: items.map(\.uid))
+        self.burstSelection = BurstSelectionModel(
+            isLoading: items.indices.contains(index) && items[index].isBurstCandidate)
         self.feed = feed
         self.allowsVisibleDuplicateThumbnails = allowsVisibleDuplicateThumbnails
         self.visibleThumbnail = allowsVisibleDuplicateThumbnails ? VisibleThumbnailSession(feed: feed.feedCore) : nil
@@ -301,13 +303,23 @@ public final class PhotoViewerModel {
     }
     public var mutations: ViewerMutationPolicy {
         ViewerMutationPolicy(
-            page: baseCurrent, frames: burstItems, selected: burstSelection.current(fallback: baseCurrent)
+            page: baseCurrent, burst: burstSelection, selected: burstSelection.current(fallback: baseCurrent)
         ) {
             pageIndex.index(of: $0) != nil || isLibraryPage($0)
         }
     }
     public func requestTrashChange(_ send: ([PhotoItem], _ closeViewer: Bool) -> Void) {
-        if let item = mutations.trashItem { send([item], true) }
+        let target = mutations
+        if let item = mutationAction == .restore ? target.trashItem : target.moveToTrashItem { send([item], true) }
+    }
+
+    public func rereadBurstForTrash() async -> Bool {
+        guard mutations.needsBurstReread else { return false }
+        let displayGeneration = originalLoadGeneration
+        loadBurstGroupIfNeeded(for: baseCurrent)
+        let task = burstTask
+        await task?.value
+        return task?.isCancelled != true && displayGeneration == originalLoadGeneration
     }
     /// The page is an edited photo whose original this viewer found.
     public var canShowOriginal: Bool { editedOriginal.canShowOriginal(of: baseCurrent.uid) }
@@ -684,7 +696,11 @@ public final class PhotoViewerModel {
     }
 
     private func loadBurstGroupIfNeeded(for item: PhotoItem) {
-        guard let burstProvider, burstSelection.beginLoadingIfCandidate(item) else { return }
+        guard burstSelection.beginLoadingIfCandidate(item) else { return }
+        guard let burstProvider else {
+            burstSelection.failLoading()
+            return
+        }
         burstTask = Task { [weak self, burstProvider] in
             do {
                 let group = try await burstProvider.burstGroup(containing: item.uid)

@@ -2529,6 +2529,24 @@ struct MainView: View {
             pending: local.isEmpty ? nil : model.pendingGrid?.prepareDeletion(local), facade: facade)
     }
 
+    private func requestViewerTrash(_ viewer: PhotoViewerModel) {
+        guard viewer.mutations.needsBurstReread else {
+            viewer.requestTrashChange(requestTrash)
+            return
+        }
+        let uid = viewer.current.uid
+        Task { @MainActor in
+            guard viewerModel === viewer, viewer.current.uid == uid,
+                await viewer.rereadBurstForTrash(), viewerModel === viewer
+            else { return }
+            if viewer.mutations.needsBurstReread {
+                trashActionFailureMessage = String(localized: "alert.trash_failed_message")
+            } else if viewer.current.uid == uid {
+                viewer.requestTrashChange(requestTrash)
+            }
+        }
+    }
+
     private var trashConfirmationTitle: String {
         let count = trashRequest?.items.count ?? 0
         return count == 1
@@ -2698,11 +2716,11 @@ struct MainView: View {
                         .disabled(isSavingToLibrary)
                     case .moveToTrash:
                         Button(role: .destructive) {
-                            viewerModel.requestTrashChange(requestTrash)
+                            requestViewerTrash(viewerModel)
                         } label: {
                             Label("toolbar.move_to_trash", systemImage: "trash")
                         }
-                        .disabled(viewerModel.mutations.trashItem == nil)
+                        .disabled(!viewerModel.mutations.canRequestMoveToTrash)
                     }
                 } label: {
                     Label(L10n.string("albums.more_actions"), systemImage: "ellipsis")

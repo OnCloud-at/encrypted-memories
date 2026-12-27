@@ -29,6 +29,7 @@ public struct BurstSelectionModel: Equatable, Sendable {
     }
 
     public var hasFilmstrip: Bool { items.count > 1 }
+    var needsReread: Bool { loadFailed || (hasFilmstrip && !isGroupConfirmed) }
     public var canMoveNext: Bool {
         hasFilmstrip && selectedIndex.map { $0 < items.count - 1 } == true
     }
@@ -64,11 +65,9 @@ public struct BurstSelectionModel: Equatable, Sendable {
         if isLoading { return .burstLoading }
         // A filmstrip whose group read failed is partial knowledge: its items would silently
         // carry only part of the series.
-        if loadFailed { return .burstReadFailed(failedSources: [page]) }
+        if needsReread { return .burstReadFailed(failedSources: [page]) }
         if hasFilmstrip {
-            return isGroupConfirmed
-                ? .success(items: items, expandedSingleSeries: true)
-                : .burstReadFailed(failedSources: [page])
+            return .success(items: items, expandedSingleSeries: true)
         }
         return .success(items: [current], expandedSingleSeries: false)
     }

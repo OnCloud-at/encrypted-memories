@@ -34,19 +34,31 @@ public enum ViewerMutationAction: Equatable, Sendable {
 public struct ViewerMutationPolicy {
     public let trashItem: PhotoItem?
     public let libraryItem: PhotoItem
+    public let needsBurstReread: Bool
+    private let isBurstScopeLoading: Bool
     private let frames: [PhotoItem]
 
     public init(
-        page: PhotoItem, frames: [PhotoItem], selected: PhotoItem? = nil, isPage: (PhotoUID) -> Bool = { _ in false }
+        page: PhotoItem, burst: BurstSelectionModel, belongsToPage: Bool = true, selected: PhotoItem? = nil,
+        isPage: (PhotoUID) -> Bool = { _ in false }
     ) {
-        self.frames = frames
+        frames = belongsToPage ? burst.items : []
+        isBurstScopeLoading = belongsToPage ? burst.isLoading : page.isBurstCandidate
+        needsBurstReread = belongsToPage && !burst.isLoading && burst.needsReread
         let photo = selected ?? page
         libraryItem = photo
         trashItem = photo.uid == page.uid || isPage(photo.uid) ? photo : (photo.burstParentUID == page.uid ? page : nil)
     }
 
+    public var moveToTrashItem: PhotoItem? {
+        guard !isBurstScopeLoading, !needsBurstReread else { return nil }
+        return trashItem
+    }
+
+    public var canRequestMoveToTrash: Bool { moveToTrashItem != nil || needsBurstReread }
+
     public var burstMessage: String? {
-        guard let uid = trashItem?.uid, frames.contains(where: { $0.burstParentUID == uid }) else { return nil }
+        guard let uid = moveToTrashItem?.uid, frames.contains(where: { $0.burstParentUID == uid }) else { return nil }
         return L10n.string("trash.whole_burst")
     }
 
