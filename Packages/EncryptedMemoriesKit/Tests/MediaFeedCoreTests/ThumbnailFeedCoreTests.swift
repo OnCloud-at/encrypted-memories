@@ -3938,11 +3938,25 @@ struct ThumbnailFeedCoreTests {
             let stuck = Self.uid("growth-floor-stuck")
             let grown = Self.uid("growth-floor-new")
             let payload = Self.pngData(width: 8, height: 8)
-            let cache = Self.cache("growth-floor")
+            let runtime = LibraryRuntimeState()
+            let cache = Self.cache("growth-floor", runtimeState: runtime)
             let payloads = Dictionary(uniqueKeysWithValues: healthy.map { ($0, payload) } + [(grown, payload)])
             let loader = RecordingLoader(payloads: payloads, unreportedAlways: [stuck])
+            // A coverage refresh can run while a different worker writes the last batch. Use one worker to
+            // measure the effect of growth on the floor with all bytes from each pass already on disk.
             let feed = ThumbnailFeedCore(
-                cache: cache, loader: loader, configuration: Self.configuration())
+                cache: cache, loader: loader,
+                configuration: Self.configuration(downloadConcurrencyLimit: 1, crawlBackoffSeconds: 0),
+                resourceCoordinator: LibraryResourceCoordinator(runtimeState: runtime))
+            await feed.setBatchDeadlineForTesting { _ in
+                // Only completion of the scripted response decides the batch in this test.
+                var deadline = AsyncStream<Void> { _ in }.makeAsyncIterator()
+                _ = await deadline.next()
+            }
+            let (completed, completion) = AsyncStream<Void>.makeStream()
+            defer { completion.finish() }
+            feed.setWorkerBatchCompletionHookForTesting { completion.yield(()) }
+            var passes = completed.makeAsyncIterator()
 
             let graph = LibrarySourceGraph()
             let first = Self.visibleScope(in: graph, uids: healthy + [stuck])
@@ -3950,12 +3964,10 @@ struct ThumbnailFeedCoreTests {
             _ = await feed.reconcile(
                 selected: first.selectedScope, analysis: first.analysisScope,
                 retention: first.thumbnailRetentionScope)
-            // The first refresh recrawls while early batches are still landing and may recrawl twice before
-            // coverage settles below the bar it raised. Wait for the settle, then anchor the count.
-            try await Self.waitUntil { await feed.coverageSettledForTesting() }
-            try await Self.waitForCrawl(feed)
+            _ = await passes.next()
+            #expect(await feed.coverageSettledForTesting())
             let baseline = await loader.requestCount(for: stuck)
-            #expect(baseline >= 2, "the first cycle re-requests the gap at least once")
+            #expect(baseline == 2, "the first cycle re-requests the gap once")
 
             let second = Self.visibleScope(in: graph, uids: healthy + [stuck, grown])
             _ = await feed.reconcile(
@@ -3964,13 +3976,12 @@ struct ThumbnailFeedCoreTests {
 
             // The lowered floor sends the post-growth refresh into one more recrawl, which requests the
             // stuck photo once again; the grown photo lands on disk with its single growth request.
-            try await Self.waitUntil { await loader.requestCount(for: stuck) >= baseline + 1 }
-            try await Self.waitForCrawl(feed)
-            try await Self.waitUntil { await feed.coverageSettledForTesting() }
+            _ = await passes.next()
+            #expect(await feed.coverageSettledForTesting())
             #expect(await loader.requestCount(for: stuck) == baseline + 1, "the recrawl requests the gap once")
             #expect(cache.hasUsableDiskData(grown), "the grown photo lands on disk")
             #expect(await loader.requestCount(for: grown) == 1, "the grown photo needs no retry")
-            await feed.stopPrefetch()
+            await feed.stopPrefetchAndWait()
         }
     #endif
 

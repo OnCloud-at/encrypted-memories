@@ -21,6 +21,7 @@ private struct TestActivePointerPayload: Codable {
 
 @Suite(.serialized) struct SignedRemoteMLModelCatalogProviderTests {
     private final class StubProtocol: CatalogStubProtocol, @unchecked Sendable {}
+    private final class CacheOnlyStubProtocol: CatalogStubProtocol, @unchecked Sendable {}
 
     @Test func verifiesSignatureResolvesTrustedModelAndFallsBackToVerifiedCache() async throws {
         let root = FileManager.default.temporaryDirectory
@@ -203,12 +204,14 @@ private struct TestActivePointerPayload: Codable {
             return legacyV1
                 ? [legacyURL: data, legacySignatureURL: signature] : [catalogURL: data, signatureURL: signature]
         }
-        func makeProvider() -> SignedRemoteMLModelCatalogProvider {
+        func makeProvider(
+            _ protocolClass: CatalogStubProtocol.Type = StubProtocol.self
+        ) -> SignedRemoteMLModelCatalogProvider {
             SignedRemoteMLModelCatalogProvider(
                 trustedCatalog: .builtIn,
                 cacheDirectory: root,
                 version: .v2,
-                session: catalogStubSession(for: StubProtocol.self),
+                session: catalogStubSession(for: protocolClass),
                 catalogURL: catalogURL,
                 signatureURL: signatureURL,
                 legacyCatalogURL: legacyV1 ? legacyURL : nil,
@@ -232,11 +235,10 @@ private struct TestActivePointerPayload: Codable {
         let cached = try await provider.catalog()
         #expect(cached.mlFeatures.availability(of: .smartSearch, preferredLanguages: ["en"]) == paused)
 
-        // After a restart, the verified copy serves the gate without a request.
-        StubProtocol.configure(responses: [:])
-        let fromDisk = await makeProvider().cachedCatalog()
+        // A cancelled sibling fetch from the previous provider can still reach its URL protocol.
+        let fromDisk = await makeProvider(CacheOnlyStubProtocol.self).cachedCatalog()
         #expect(fromDisk?.mlFeatures.availability(of: .smartSearch, preferredLanguages: ["en"]) == paused)
-        #expect(StubProtocol.recordedRequests.isEmpty)
+        #expect(CacheOnlyStubProtocol.recordedRequests.isEmpty)
 
         // A map of a wrong type is ignored; the new catalog itself is accepted.
         StubProtocol.configure(responses: try signed(sequence: 11, mlFeatures: [1, 2]))
