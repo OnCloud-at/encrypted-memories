@@ -242,7 +242,7 @@ struct IntroductionStage: View {
         let rows = wide ? 1 : min(count, 2)
         let row = wide || slot == 0 ? 0 : 1
         let cell = CGSize(width: size.width / CGFloat(columns), height: size.height / CGFloat(rows))
-        let side = min(cell.height - (pairs ? 44 : 60), pairs ? (cell.width - 38) / 2 : cell.width * 0.64, 190)
+        let side = min(cell.height - 60, pairs ? (cell.width - 38) / 2 : cell.width * 0.64, 190)
         return square(
             side, x: (CGFloat(column) + 0.5) * cell.width,
             y: (CGFloat(row) + 0.5) * cell.height - (pairs ? 12 : 19))
