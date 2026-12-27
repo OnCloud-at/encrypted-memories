@@ -1,6 +1,7 @@
 import Observation
 import PhotosCore
 import SwiftUI
+import TimelineCore
 import UIKit
 
 /// One iOS/iPadOS selection state machine shared by the main timeline, collection grids and map results.
@@ -54,6 +55,10 @@ final class MobileGridSelectionController {
     func replace(with uids: Set<PhotoUID>) {
         guard isSelecting, !isBusy else { return }
         selected = uids
+    }
+
+    func retain(photosIn snapshot: TimelineSnapshot) {
+        selected = selected.filter { snapshot.index(of: $0) != nil }
     }
 
     func finish() {

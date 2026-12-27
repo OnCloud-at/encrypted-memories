@@ -711,6 +711,9 @@ extension SQLiteFaceStore {
             #expect(try store.containsVisibleFace(first))
             try execute("UPDATE faces SET payload=x'\(bytes)' WHERE node_id='a'", at: url)
             #expect(throws: FaceStoreError.unavailable) { try store.containsVisibleFace(first) }
+            #expect(throws: FaceStoreError.unavailable) {
+                try store.persons(minimumPhotos: 1, in: [a], matching: first.person)
+            }
             #expect(try store.photos(ofPeopleNamed: "Anna").isEmpty)
             #expect(try store.visiblePhotos(of: first.person, in: [a]).isEmpty)
             #expect(try group(first.person, in: store).photoCount == 0)

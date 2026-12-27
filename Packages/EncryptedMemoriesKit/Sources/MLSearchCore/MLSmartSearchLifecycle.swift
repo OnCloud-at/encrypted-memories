@@ -206,6 +206,9 @@ public actor MLSmartSearchLifecycle {
         didSet { oldValue.invalidate() }
     }
     private var personAccess: [FacePersonID: MLNameRevision] = [:]
+    private var visibilityRevision = MLNameRevision() {
+        didSet { oldValue.invalidate() }
+    }
     private var semanticIndexedLibraryGeneration: UInt64?
     private var nativeIndexedLibraryGeneration: UInt64?
     /// The last authoritative inventory whose native work was enqueued, even while other stages still run.
@@ -333,6 +336,24 @@ public actor MLSmartSearchLifecycle {
     private func revokeAllPeopleAccess() {
         for access in personAccess.values { access.invalidate() }
         personAccess.removeAll()
+        visibilityRevision = MLNameRevision()
+    }
+
+    private func visibility(for people: some Sequence<FacePersonID>) -> PeopleVisibility {
+        PeopleVisibility(
+            revision: visibilityRevision,
+            people: Dictionary(uniqueKeysWithValues: Set(people).map { ($0, access(to: $0)) }))
+    }
+
+    private func revokePeopleAccess<IDs: Sequence>(_ people: IDs) where IDs.Element == FacePersonID {
+        var revoked = false
+        for id in people {
+            if let access = personAccess.removeValue(forKey: id) {
+                access.invalidate()
+                revoked = true
+            }
+        }
+        if revoked { visibilityRevision = MLNameRevision() }
     }
 
     private func readPeople<Result: Sendable>(
@@ -382,12 +403,14 @@ public actor MLSmartSearchLifecycle {
             status = .unavailable
         }
         guard model == catalog.faceModel else { throw FaceStoreError.changed }
-        return try await readPeople(includeProgress: true) {
-            store, _, photos, progress, revision in
-            try PeopleDirectory(
-                store.directory(in: photos, revision: revision), progress: progress, availability: status,
-                revision: revision)
+        let (people, progress, revision, authoritative) = try await readPeople(includeProgress: true) {
+            store, inventory, photos, progress, revision in
+            try (store.directory(in: photos, revision: revision), progress, revision, inventory.isAuthoritativeForFaces)
         }
+        var directory = PeopleDirectory(
+            people, progress: progress, availability: status, revision: revision, isAuthoritative: authoritative)
+        directory.visibility = visibility(for: people.lazy.map(\.id))
+        return directory
     }
 
     public func peopleSearchSuggestions(
@@ -424,9 +447,13 @@ public actor MLSmartSearchLifecycle {
     }
 
     public func photoPeople(_ uid: PhotoUID) async throws -> PeopleRead<[FaceInPhoto]> {
-        try await readPeople { store, _, photos, _, revision in
-            try PeopleRead(photos.contains(uid) ? store.faces(in: uid) : [], revision: revision)
+        var read = try await readPeople { store, inventory, photos, _, revision in
+            try PeopleRead(
+                photos.contains(uid) ? store.faces(in: uid, complete: true) : [],
+                revision: revision, isAuthoritative: inventory.isAuthoritativeForFaces)
         }
+        read.visibility = visibility(for: (read.current ?? []).lazy.map(\.person))
+        return read
     }
 
     public func containsPeopleAnchor(_ face: FaceInPhoto) async throws -> Bool {
@@ -462,16 +489,12 @@ public actor MLSmartSearchLifecycle {
         // No suspension between validating this library and committing the edit.
         var result = try store.apply(edit, in: Set(inventory.uidsForFaces))
         switch edit {
-        case .hide(let person, true, _):
-            personAccess.removeValue(forKey: person.id)?.invalidate()
+        case .hide(let person, _, _):
+            revokePeopleAccess([person.id])
         case .merge(let people, let winner, _, _, _):
-            for person in people where person.id != winner {
-                personAccess.removeValue(forKey: person.id)?.invalidate()
-            }
+            revokePeopleAccess(people.lazy.map(\.id).filter { $0 != winner })
         case .undo(let correction):
-            for person in correction.affectedPeople where (try? store.hasVisibleFaces(for: person)) == false {
-                personAccess.removeValue(forKey: person)?.invalidate()
-            }
+            revokePeopleAccess(correction.affectedPeople.filter { (try? store.hasVisibleFaces(for: $0)) == false })
         default: break
         }
         result?.scope = peopleScope

@@ -173,11 +173,11 @@ struct MetalProductionGridView: NSViewRepresentable {
             coord?.onSelectionChange?(set)
         }
         coord.selection = selection
-        host.setPhotoContextMenu { [weak coord, weak host] uid in
-            guard let coord, let host else { return nil }
+        host.setPhotoContextMenu(available: { [weak coord] in coord?.contextMenuForPhotos != nil }) {
+            [weak coord] uid in
+            guard let coord else { return nil }
             let selected = coord.selection?.selected ?? []
-            let visibleSelection = selected.filter { host.coordinator.flatIndex(forUID: $0) != nil }
-            return coord.contextMenuForPhotos?(visibleSelection.contains(uid) ? visibleSelection : [uid])
+            return coord.contextMenuForPhotos?(selected.contains(uid) ? selected : [uid])
         }
         coord.interaction = interaction
         // Drag-out: a threshold-crossing press on a tile starts a native NSFilePromiseProvider

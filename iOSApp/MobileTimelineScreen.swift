@@ -916,7 +916,7 @@ struct MobileTimelineScreen: View {
         withAnimation(.easeInOut(duration: 0.18)) {
             searchProjection = projection
             if key.filtersPeople {
-                selection.selected = selection.selected.filter { projection.snapshot.index(of: $0) != nil }
+                selection.retain(photosIn: projection.snapshot)
             }
             contentTransitionSignal &+= 1
             if refinementTopPlacementPending, key.refinement == refinement {

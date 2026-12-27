@@ -2423,11 +2423,6 @@ struct MainView: View {
         openSettings()
     }
 
-    private var selectedPersonPhotos: Set<PhotoUID> {
-        guard selection.personID != nil, !people.shouldCloseDetail else { return [] }
-        return selectedUIDs.filter { gridProxy.containsItem?($0) == true }
-    }
-
     private func stillShowsPersonPhotos(_ photos: Set<PhotoUID>) -> Bool {
         guard selection.personID != nil, !people.shouldCloseDetail else { return false }
         return photos.allSatisfy { gridProxy.containsItem?($0) == true }
@@ -2467,7 +2462,7 @@ struct MainView: View {
             .focusedSceneValue(
                 \.peoplePhotoActions,
                 selection.personID != nil && viewerModel == nil
-                    ? people.actions(for: selectedPersonPhotos, stillShown: stillShowsPersonPhotos) : nil
+                    ? people.actions(for: selectedUIDs, stillShown: stillShowsPersonPhotos) : nil
             )
             .onChange(of: model.smartSearch?.snapshot.isEnabled) { _, enabled in
                 if enabled != true && selection.needsSmartSearch { selection = .all }
@@ -2865,10 +2860,10 @@ struct MainView: View {
                 ToolbarItem(placement: .primaryAction) { albumActionsToolbarMenu }
                 ToolbarSpacer(.fixed, placement: .primaryAction)
             }
-            if selection.personID != nil && !selectedPersonPhotos.isEmpty {
+            if selection.personID != nil && !selectedUIDs.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
                     PersonPhotoActions(
-                        model: people, selection: selectedPersonPhotos, stillShown: stillShowsPersonPhotos,
+                        model: people, selection: selectedUIDs, stillShown: stillShowsPersonPhotos,
                         completed: endSelection)
                 }
             }

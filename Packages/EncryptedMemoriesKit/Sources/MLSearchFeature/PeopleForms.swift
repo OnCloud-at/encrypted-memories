@@ -42,7 +42,8 @@ private struct PersonForm: View {
         guard !term.isEmpty else { return [] }
         return Array(
             (model.directory?.named ?? []).lazy.filter {
-                $0.id != person.id && $0.details.name?.localizedStandardContains(term) == true
+                $0.id != person.id && model.admitsMerge($0.id)
+                    && $0.details.name?.localizedStandardContains(term) == true
             }.prefix(PeopleSearchToken.suggestionLimit))
     }
 
@@ -65,7 +66,7 @@ private struct PersonForm: View {
                                     .frame(width: 48, height: 48)
                                 Label(other.details.name ?? "", systemImage: "person.2.arrow.trianglehead.clockwise")
                             }
-                        }.disabled(!model.editingAvailable || model.isSaving)
+                        }.disabled(!model.editingAvailable)
                     }
                 } footer: {
                     Text(L10n.string("people.name_footer"))
@@ -104,12 +105,12 @@ private struct PersonForm: View {
                         Button(L10n.string("people.merge_with")) {
                             Task { await model.chooseMerge(for: person, draft: mergeDraft) }
                         }
-                        .disabled(!model.editingAvailable || model.isSaving)
+                        .disabled(!model.editingAvailable)
                     }
                     Button(L10n.string("backup.failed_item_dismiss")) {
                         Task { await model.changeVisibility(person, face: model.editingFace) }
                     }
-                    .disabled(!fields.isEmpty || !model.editingAvailable || model.isSaving)
+                    .disabled(!fields.isEmpty || !model.editingAvailable)
                 }
                 if !model.editingAvailable { Text(L10n.string("people.unavailable")) }
             }
@@ -134,6 +135,7 @@ private struct PersonForm: View {
                 }
             }
         }
+        .task(id: person.id) { await model.refresh() }
         .interactiveDismissDisabled(model.isSaving)
         .onChange(of: person.details) { previous, current in
             if draft.name == previous.name { draft.name = current.name }
@@ -194,6 +196,7 @@ private struct MergeChoices: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L10n.string("action.cancel")) { model.cancelMergeChoice() }
+                        .disabled(model.isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L10n.string("duplicates.merge")) { Task { await model.merge(proposal, choices: choices) } }
@@ -225,7 +228,7 @@ private struct PeopleMergeSheets: ViewModifier {
     func body(content: Content) -> some View {
         content.sheet(
             isPresented: Binding(
-                get: { enabled && (model.merging != nil || model.proposal != nil) },
+                get: { enabled && !model.mergeWithdrawn && (model.merging != nil || model.proposal != nil) },
                 set: { if !$0 && enabled { model.closeMergePicker() } })
         ) {
             Group {
@@ -237,6 +240,9 @@ private struct PeopleMergeSheets: ViewModifier {
             }
             .safeAreaInset(edge: .bottom) { mergeProgress(model.mergeProgress) }
             .interactiveDismissDisabled(model.isSaving)
+        }
+        .onChange(of: model.mergeWithdrawn) { _, withdrawn in
+            if withdrawn { model.closeMergePicker() }
         }
     }
 
@@ -262,6 +268,7 @@ private struct PeopleMergeSheets: ViewModifier {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L10n.string("action.cancel")) { model.closeMergePicker() }
+                        .disabled(model.isSaving)
                 }
             }
         }

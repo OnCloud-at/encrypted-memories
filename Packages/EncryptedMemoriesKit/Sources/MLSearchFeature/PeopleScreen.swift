@@ -43,20 +43,26 @@ public struct PeopleScreen: View {
 
     private var title: String { L10n.string("people.title") }
     private var hiddenTitle: String { L10n.string("people.hidden") }
+    private var withdrawnSelection: Set<FacePersonID> {
+        Set(selection.keys.filter { !model.admitsMerge($0) })
+    }
 
     public var body: some View {
         Group {
-            if model.failed {
+            if let directory = model.directory {
+                content(directory)
+            } else if model.failed {
                 ContentUnavailableView {
                     Label(L10n.string("people.unavailable"), systemImage: "person.2")
                 }
-            } else if let directory = model.directory {
-                content(directory)
             } else {
                 ProgressView().accessibilityLabel(L10n.string("people.finding"))
             }
         }
         .navigationTitle(title)
+        .onChange(of: withdrawnSelection) { _, withdrawn in
+            for id in withdrawn { selection[id] = nil }
+        }
         .sheet(isPresented: $showsHidden) {
             NavigationStack {
                 ScrollView {
@@ -87,12 +93,13 @@ public struct PeopleScreen: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L10n.string("duplicates.merge")) {
-                        let participants = selection.values.sorted { $0.id.rawValue < $1.id.rawValue }
+                        let participants = selection.values.filter { model.admitsMerge($0.id) }
+                            .sorted { $0.id.rawValue < $1.id.rawValue }
                         selection.removeAll()
                         selecting = false
                         Task { await model.prepareMerge(participants) }
                     }
-                    .disabled(selection.count < 2)
+                    .disabled(selection.count - withdrawnSelection.count < 2)
                 }
             } else if (model.directory?.visible.count ?? 0) > 1 {
                 ToolbarItem(placement: .primaryAction) {

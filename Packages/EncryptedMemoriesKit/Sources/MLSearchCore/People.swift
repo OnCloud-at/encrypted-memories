@@ -1,11 +1,31 @@
 import Foundation
 import PhotosCore
 
+struct PeopleVisibility: Sendable {
+    let revision: MLNameRevision
+    let people: [FacePersonID: MLNameRevision]
+
+    func includes(_ person: FacePersonID) -> Bool { people[person]?.valid != false }
+
+    func filter<Member>(_ members: [Member], identifiedBy id: (Member) -> FacePersonID) -> [Member] {
+        revision.valid ? members : members.filter { includes(id($0)) }
+    }
+}
+
 public struct PeopleDirectory: Sendable {
-    public let visible: [FacePerson]
-    public let hidden: [FacePerson]
-    public let named: [FacePerson]
-    public let mergeCandidateCount: Int
+    private let visiblePeople: [FacePerson]
+    private let hiddenPeople: [FacePerson]
+    private let namedPeople: [FacePerson]
+    private let mergeCandidates: Set<FacePersonID>
+    var visibility: PeopleVisibility?
+    package let isAuthoritative: Bool
+    public var visible: [FacePerson] { visibility?.filter(visiblePeople, identifiedBy: \.id) ?? visiblePeople }
+    public var hidden: [FacePerson] { visibility?.filter(hiddenPeople, identifiedBy: \.id) ?? hiddenPeople }
+    public var named: [FacePerson] { visibility?.filter(namedPeople, identifiedBy: \.id) ?? namedPeople }
+    public var mergeCandidateCount: Int {
+        guard let visibility, !visibility.revision.valid else { return mergeCandidates.count }
+        return mergeCandidates.count(where: visibility.includes)
+    }
     public let progress: Double?
     public enum Availability: Equatable, Sendable {
         case pending, awaitingDownload, unavailable
@@ -16,19 +36,24 @@ public struct PeopleDirectory: Sendable {
 
     init(
         _ people: [FacePerson], progress: Double?, availability: Availability = .pending,
-        revision: MLNameRevision = MLNameRevision()
+        revision: MLNameRevision = MLNameRevision(), isAuthoritative: Bool = true
     ) {
         self.revision = revision
         self.availability = availability
         self.progress = progress
-        mergeCandidateCount = people.count { !$0.isHidden && $0.photoCount > 0 }
-        hidden = people.filter { $0.isHidden && !$0.areDetailsUnreadable && $0.photoCount > 0 }
-        named = people.filter { !$0.isHidden && $0.details.name != nil }
-        visible =
-            named.filter { Self.showsPerson(photos: $0.photoCount, named: true) }
+        self.isAuthoritative = isAuthoritative
+        mergeCandidates = Set(people.lazy.filter { !$0.isHidden && $0.photoCount > 0 }.map(\.id))
+        hiddenPeople = people.filter { $0.isHidden && !$0.areDetailsUnreadable && $0.photoCount > 0 }
+        namedPeople = people.filter { !$0.isHidden && $0.details.name != nil }
+        visiblePeople =
+            namedPeople.filter { Self.showsPerson(photos: $0.photoCount, named: true) }
             + people.filter {
                 !$0.isHidden && $0.details.name == nil && Self.showsPerson(photos: $0.photoCount, named: false)
             }
+    }
+
+    package func admitsMerge(_ id: FacePersonID) -> Bool {
+        visibility?.includes(id) != false && (!isAuthoritative || mergeCandidates.contains(id))
     }
 
     static func showsPerson(photos: Int, named: Bool) -> Bool {
@@ -48,9 +73,16 @@ public struct PeopleRead<Value: Sendable>: Sendable {
     public let revision: MLNameRevision
     public let isAuthoritative: Bool
     private let access: MLNameRevision?
+    var visibility: PeopleVisibility?
     public var isRevoked: Bool { access?.valid == false }
     public var presented: Value? { isRevoked ? nil : value }
     public var current: Value? { revision.valid ? presented : nil }
+
+    package func retainedMembers<Member>(identifiedBy id: (Member) -> FacePersonID) -> [Member]
+    where Value == [Member] {
+        guard let presented else { return [] }
+        return visibility?.filter(presented, identifiedBy: id) ?? presented
+    }
 
     init(_ value: Value, revision: MLNameRevision, isAuthoritative: Bool = true, access: MLNameRevision? = nil) {
         self.value = value

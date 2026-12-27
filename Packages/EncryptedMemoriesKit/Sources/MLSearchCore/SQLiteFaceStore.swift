@@ -472,7 +472,8 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         {
             return cached.people
         }
-        let people = try persons(minimumPhotos: 1, in: library)
+        let people = try persons(minimumPhotos: 1, in: library, complete: true)
+        guard !people.contains(where: \.areDetailsUnreadable) else { throw FaceStoreError.unavailable }
         connection.withLock { directoryCache = (revision, library, people) }
         return people
     }
@@ -507,7 +508,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     /// Keep hidden people for the hidden list and names without photos for the name picker.
     package func persons(
         minimumPhotos: Int = SQLiteFaceStore.minimumPhotos, in library: Set<PhotoUID>? = nil,
-        matching id: FacePersonID? = nil
+        matching id: FacePersonID? = nil, complete: Bool = false
     ) throws -> [FacePerson] {
         var entered = try connection.withLock { try enteredPersons(matching: id) }
         var result: [FacePerson] = []
@@ -526,7 +527,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                     isHidden: row?.isHidden ?? false, photoCount: photos.count, cover: cover, store: peopleStoreID,
                     members: members))
         }
-        try pages(of: id) { page in
+        try pages(of: id, completeIn: complete || id != nil ? library : nil) { page in
             for row in page where library?.contains(row.face.uid) != false {
                 if current != row.person {
                     if let current { append(current) }
@@ -557,7 +558,10 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     }
 
     /// Reads release the lock after each page. Edits already hold it for the whole transaction.
-    private func pages(of id: FacePersonID?, editing: Bool = false, _ visit: ([Member]) throws -> Void) throws {
+    private func pages(
+        of id: FacePersonID?, editing: Bool = false, completeIn library: Set<PhotoUID>? = nil,
+        _ visit: ([Member]) throws -> Void
+    ) throws {
         var person = id?.rawValue ?? 0
         var face: Int64 = 0
         let condition = id == nil ? "(person_id,face_id)>(?,?)" : "person_id=? AND face_id>?"
@@ -572,7 +576,11 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 count += 1
                 person = sqlite3_column_int64($0, 1)
                 face = sqlite3_column_int64($0, 0)
-                if let row = member($0) { rows.append(row) }
+                if let row = member($0) {
+                    rows.append(row)
+                } else if library?.contains(Self.uid($0, 2)) == true {
+                    throw FaceStoreError.unavailable
+                }
             }
             return rows
         }
@@ -638,7 +646,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     }
 
     /// Photo info includes small groups but never hidden people.
-    public func faces(in uid: PhotoUID) throws -> [FaceInPhoto] {
+    public func faces(in uid: PhotoUID, complete: Bool = false) throws -> [FaceInPhoto] {
         try connection.withLock {
             var result: [FaceInPhoto] = []
             try run(
@@ -647,11 +655,18 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 WHERE volume_id=? AND node_id=?;
                 """, Self.values(of: uid)
             ) {
-                guard let row = member($0) else { return }
+                guard let row = member($0) else {
+                    if complete { throw FaceStoreError.unavailable }
+                    return
+                }
                 let id = row.person
                 var details = FacePersonDetails()
                 if let sealed = Self.blob($0, 6) {
-                    guard let value = openDetails(sealed, of: id), value.hidden != true else { return }
+                    guard let value = openDetails(sealed, of: id) else {
+                        if complete { throw FaceStoreError.unavailable }
+                        return
+                    }
+                    guard value.hidden != true else { return }
                     details = value
                 }
                 result.append(FaceInPhoto(face: row.face, person: id, details: details, store: peopleStoreID))

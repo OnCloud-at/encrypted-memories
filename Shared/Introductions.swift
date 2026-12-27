@@ -177,9 +177,7 @@ struct LibraryIntroductions: ViewModifier {
     #endif
 
     private var interrupted: Bool {
-        if !IntroductionLaunch.admitted || automaticBackupIsRunning || (uploads?.active ?? 0) > 0
-            || (uploads?.queued ?? 0) > 0
-        {
+        if automaticBackupIsRunning || (uploads?.active ?? 0) > 0 || (uploads?.queued ?? 0) > 0 {
             return true
         }
         #if os(iOS)

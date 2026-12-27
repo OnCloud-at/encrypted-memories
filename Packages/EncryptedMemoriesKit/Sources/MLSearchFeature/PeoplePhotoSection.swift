@@ -36,10 +36,9 @@ public struct PeoplePhotoSection: View {
 
     public var body: some View {
         let request = Request(source: source.map(ObjectIdentifier.init), uid: item.uid)
+        let faces = result?.request == request ? result?.faces.retainedMembers(identifiedBy: \.person) ?? [] : []
         Group {
-            if let result, result.request == request, let faces = result.faces.current, !faces.isEmpty,
-                request.source != nil
-            {
+            if !faces.isEmpty, request.source != nil {
                 let ordered = faces.filter { $0.details.name != nil } + faces.filter { $0.details.name == nil }
                 VStack(alignment: .leading, spacing: 10) {
                     Text(L10n.string("people.title")).font(.headline).accessibilityAddTraits(.isHeader)
@@ -74,12 +73,13 @@ public struct PeoplePhotoSection: View {
             do {
                 let read = try await search.lifecycleActor.photoPeople(item.uid)
                 guard model.isCurrent(search), !Task.isCancelled else { return }
-                result = (request, read)
-                readFailed = false
+                if read.isAuthoritative, read.current != nil {
+                    result = (request, read)
+                    readFailed = false
+                }
                 if model.editing != nil { await model.refresh() }
             } catch {
                 guard model.isCurrent(search), !Task.isCancelled else { return }
-                result = nil
                 readFailed = true
             }
         }

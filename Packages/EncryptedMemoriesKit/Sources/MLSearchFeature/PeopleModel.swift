@@ -11,19 +11,20 @@ public final class PeopleModel {
     private var directoryRead: PeopleDirectory?
     private var detailRead: PeopleRead<PersonPhotos>?
     private var detailID: FacePersonID?
+    private var followsOverview = false
     private var formID = UUID()
-    private var pickerRequest: UUID?
+    private var pickerRequest: (id: UUID, person: FacePersonID)?
     private var refusedForm: UUID?
     @ObservationIgnored private var request = 0
     @ObservationIgnored private weak var search: MLSmartSearchController?
 
-    public var directory: PeopleDirectory? { directoryRead?.revision.valid == true ? directoryRead : nil }
+    public var directory: PeopleDirectory? { directoryRead }
     public var selected: FacePerson? { detailRead?.presented?.person }
     public var title: String { selected?.details.name ?? L10n.string("people.add_name") }
     public private(set) var failed = false
     public var shouldCloseDetail: Bool {
         guard let detailRead else { return false }
-        return detailRead.isRevoked || detailRead.presented?.person == nil
+        return detailRead.presented?.person == nil
     }
     public private(set) var isSaving = false
     public private(set) var mergeProgress: Progress?
@@ -35,8 +36,15 @@ public final class PeopleModel {
     private(set) var merging: FacePerson?
     private(set) var proposal: PersonMergeProposal?
     private(set) var mergeDraft: PersonMergeDraft?
-    private(set) var candidates: [FacePerson] = []
+    private var offeredCandidates: [FacePerson] = []
+    var candidates: [FacePerson] { offeredCandidates.filter { admitsMerge($0.id) } }
     var locksDraft: Bool { isSaving || pickerRequest != nil || merging != nil || proposal != nil }
+    var mergeWithdrawn: Bool {
+        if let proposal { return proposal.participants.contains { !admitsMerge($0.id) } }
+        return (pickerRequest?.person ?? merging?.id).map { !admitsMerge($0) } ?? false
+    }
+
+    func admitsMerge(_ id: FacePersonID) -> Bool { directory?.admitsMerge(id) != false }
 
     func cancelMergeChoice() { proposal = nil }
 
@@ -44,7 +52,7 @@ public final class PeopleModel {
         pickerRequest = nil
         merging = nil
         mergeDraft = nil
-        candidates = []
+        offeredCandidates = []
         cancelMergeChoice()
     }
 
@@ -74,6 +82,7 @@ public final class PeopleModel {
             detailRead = nil
         }
         bind(search)
+        followsOverview = search != nil && person == nil
         guard let search, let changes = await search.lifecycleActor.peopleChanges() else {
             failed = search != nil
             return
@@ -127,16 +136,15 @@ public final class PeopleModel {
                 editingAvailable = available
                 if !available { closeMergePicker() }
             }
-            if detailID == nil || editing != nil || directory == nil {
+            if followsOverview || editing != nil, directory?.revision.valid != true {
                 let overview = try await lifecycle.peopleDirectory()
                 guard current == request, !Task.isCancelled, isCurrent(search), overview.revision.valid else { return }
-                directoryRead = overview
+                if overview.isAuthoritative || directoryRead == nil { directoryRead = overview }
             }
             failed = false
         } catch {
             guard current == request, !Task.isCancelled, isCurrent(search) else { return }
             if error as? FaceStoreError != .changed {
-                directoryRead = nil
                 failed = true
             }
         }
@@ -161,7 +169,6 @@ public final class PeopleModel {
             editing = match
             editingFace = face
             editingAvailable = true
-            await refresh()
         } catch {
             if isCurrent(search), formID == opening { editFailure = .changed }
         }
@@ -212,21 +219,22 @@ public final class PeopleModel {
     }
 
     func chooseMerge(for person: FacePerson, draft: PersonMergeDraft? = nil) async {
-        guard !locksDraft, let search, isCurrent(search), draft == nil || editingAvailable else { return }
+        guard !locksDraft, let search, isCurrent(search), admitsMerge(person.id), draft == nil || editingAvailable
+        else { return }
         closeMergePicker()
         let picking = UUID()
-        pickerRequest = picking
-        defer { if pickerRequest == picking { pickerRequest = nil } }
+        pickerRequest = (picking, person.id)
+        defer { if pickerRequest?.id == picking { pickerRequest = nil } }
         do {
             let results = try await search.lifecycleActor.mergeCandidates(for: person)
-            guard isCurrent(search), !Task.isCancelled, pickerRequest == picking,
+            guard isCurrent(search), !Task.isCancelled, pickerRequest?.id == picking, !mergeWithdrawn,
                 let offered = results.current, !offered.isEmpty
             else { return }
-            candidates = offered
+            offeredCandidates = offered
             mergeDraft = draft
             merging = person
         } catch {
-            if isCurrent(search), pickerRequest == picking { editFailure = .unavailable }
+            if isCurrent(search), pickerRequest?.id == picking { editFailure = .unavailable }
         }
     }
 
@@ -281,7 +289,9 @@ public final class PeopleModel {
     }
 
     func prepareMerge(_ people: [FacePerson], draft: PersonMergeDraft? = nil) async {
-        guard !isSaving, pickerRequest == nil, people.count > 1, draft == nil || editingAvailable else { return }
+        guard !isSaving, pickerRequest == nil, people.count > 1,
+            people.allSatisfy({ admitsMerge($0.id) }), draft == nil || editingAvailable
+        else { return }
         do {
             let proposal = try PersonMergeProposal(people, draft: draft)
             if proposal.needsChoice {
@@ -296,7 +306,7 @@ public final class PeopleModel {
 
     func merge(_ proposal: PersonMergeProposal, choices: FacePersonDetails?) async {
         let people = proposal.participants
-        guard !isSaving, proposal.draft == nil || editingAvailable,
+        guard !isSaving, people.allSatisfy({ admitsMerge($0.id) }), proposal.draft == nil || editingAvailable,
             let winner = people.max(by: { $0.photoCount < $1.photoCount })
         else { return }
         let progress = Progress(totalUnitCount: -1)

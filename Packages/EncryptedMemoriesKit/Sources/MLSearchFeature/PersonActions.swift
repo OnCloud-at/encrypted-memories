@@ -54,7 +54,7 @@ public struct PersonPhotoAction {
 
 extension PeopleModel {
     public func actions(
-        for selection: Set<PhotoUID>, stillShown: @escaping (Set<PhotoUID>) -> Bool = { _ in true }
+        for selection: Set<PhotoUID>, stillShown: @escaping (Set<PhotoUID>) -> Bool
     ) -> [PersonPhotoAction] {
         guard !selection.isEmpty, let person = selected, !isSaving, stillShown(selection) else { return [] }
         let label = person.details.name.map { L10n.string("people.remove_named \($0)") } ?? L10n.string("people.remove")
@@ -83,7 +83,7 @@ public struct PersonPhotoActions: View {
 
     public init(
         model: PeopleModel, selection: Set<PhotoUID>,
-        stillShown: @escaping (Set<PhotoUID>) -> Bool = { _ in true }, completed: @escaping () -> Void
+        stillShown: @escaping (Set<PhotoUID>) -> Bool, completed: @escaping () -> Void
     ) {
         self.model = model
         self.selection = selection
@@ -92,8 +92,9 @@ public struct PersonPhotoActions: View {
     }
 
     public var body: some View {
+        let actions = model.actions(for: selection, stillShown: stillShown)
         Menu {
-            ForEach(model.actions(for: selection, stillShown: stillShown), id: \.systemImage) { action in
+            ForEach(actions, id: \.systemImage) { action in
                 Button(action.title, systemImage: action.systemImage) {
                     Task { if await action.perform() { completed() } }
                 }
@@ -101,7 +102,7 @@ public struct PersonPhotoActions: View {
         } label: {
             Label(L10n.string("people.title"), systemImage: "person.crop.circle")
         }
-        .disabled(selection.isEmpty || model.isSaving || model.selected == nil)
+        .disabled(actions.isEmpty)
         .accessibilityIdentifier("people.photoActions")
     }
 }

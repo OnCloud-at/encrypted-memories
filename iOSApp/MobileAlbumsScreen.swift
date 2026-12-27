@@ -191,17 +191,8 @@ struct MobileCollectionsScreen: View {
     }
 
     private func header(_ title: String, of section: CollectionsSection) -> some View {
-        // Large text needs the whole width for each of the two.
-        let layout =
-            dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
-        return layout {
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(ProtonColor.textWeak)
-                .accessibilityAddTraits(.isHeader)
+        CollectionsHeader(title) {
             if let page = page(behind: section) {
-                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
                 Button(L10n.string("collections.see_all_albums")) { open(page) }
                     .font(.subheadline)
                     // A full touch target without a taller header.
@@ -210,7 +201,6 @@ struct MobileCollectionsScreen: View {
                     .accessibilityIdentifier(page.entryIdentifier)
             }
         }
-        .padding(.horizontal, 4)
     }
 
     @ViewBuilder private var albumsSection: some View {
