@@ -87,7 +87,7 @@ final class MobilePeopleUITests: XCTestCase {
         XCTAssertTrue(app.photos.element(boundBy: 3).waitForHostedExistence())
         XCTAssertEqual(app.photos.count, 4)
 
-        app.pressOnScreen(app.firstPhoto, forDuration: 0.65)
+        app.tapOnScreen(app.firstPhoto)
         let info = app.buttons["Info"].firstMatch
         XCTAssertTrue(info.waitForHostedExistence())
         info.tap()
