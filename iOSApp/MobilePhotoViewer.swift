@@ -314,7 +314,7 @@ struct MobilePhotoViewer: View {
                     onClose: { showInfo = false },
                     extraInfo: AnyView(
                         PeoplePhotoSection(
-                            item: item, search: libraryModel.smartSearch,
+                            item: editedOriginal.displayed(item), search: libraryModel.smartSearch,
                             thumbnail: libraryModel.peopleThumbnail, picker: PersonContactPicker.present,
                             open: openPerson))
                 )

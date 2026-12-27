@@ -11,7 +11,9 @@ public final class PeopleModel {
     private var directoryRead: PeopleDirectory?
     private var detailRead: PeopleRead<PersonPhotos>?
     private var detailID: FacePersonID?
-    private var mergeCandidates: PeopleRead<[FacePerson]>?
+    private var formID = UUID()
+    private var pickerRequest: UUID?
+    private var refusedForm: UUID?
     @ObservationIgnored private var request = 0
     @ObservationIgnored private weak var search: MLSmartSearchController?
 
@@ -24,16 +26,31 @@ public final class PeopleModel {
     public private(set) var mergeProgress: Progress?
     public var editFailure: FaceStoreError?
     public var notice: UndoNoticeContent?
-    public var editing: FacePerson?
-    public var editingFace: FaceInPhoto?
-    var editingAvailable = true
-    var merging: FacePerson?
-    private var shownProposal: (value: PersonMergeProposal, revision: MLNameRevision)?
-    var proposal: PersonMergeProposal? { shownProposal?.revision.valid == true ? shownProposal?.value : nil }
+    private(set) var editing: FacePerson?
+    private(set) var editingFace: FaceInPhoto?
+    private(set) var editingAvailable = true
+    private(set) var merging: FacePerson?
+    private(set) var proposal: PersonMergeProposal?
+    private(set) var mergeDraft: PersonMergeDraft?
+    private(set) var candidates: [FacePerson] = []
 
-    func cancelMergeChoice() { shownProposal = nil }
-    var mergeDraft: PersonMergeDraft?
-    var candidates: [FacePerson] { mergeCandidates?.current ?? [] }
+    func cancelMergeChoice() { proposal = nil }
+
+    func closeMergePicker() {
+        pickerRequest = nil
+        merging = nil
+        mergeDraft = nil
+        candidates = []
+        cancelMergeChoice()
+    }
+
+    func closeEditor() {
+        formID = UUID()
+        refusedForm = nil
+        editing = nil
+        editingFace = nil
+        closeMergePicker()
+    }
 
     public init() {}
 
@@ -45,6 +62,7 @@ public final class PeopleModel {
     }
 
     public func follow(_ search: MLSmartSearchController?, person id: Int64? = nil) async {
+        guard !Task.isCancelled else { return }
         let person = id.map(FacePersonID.init(rawValue:))
         request &+= 1
         if detailID != person || self.search !== search {
@@ -60,8 +78,6 @@ public final class PeopleModel {
         for await _ in changes {
             guard isCurrent(search), !Task.isCancelled, detailID == person else { return }
             await refresh()
-            // The version on every result can revoke it while ordinary progress is coalesced.
-            try? await Task.sleep(for: SmartCollectionModel.refreshInterval)
         }
     }
 
@@ -74,12 +90,7 @@ public final class PeopleModel {
         failed = false
         notice = nil
         mergeProgress = nil
-        editing = nil
-        editingFace = nil
-        merging = nil
-        cancelMergeChoice()
-        mergeDraft = nil
-        mergeCandidates = nil
+        closeEditor()
         editFailure = nil
     }
 
@@ -112,31 +123,11 @@ public final class PeopleModel {
                 directoryRead = overview
             }
             failed = false
-            if let person = editing {
-                let read = try await lifecycle.personDetail(person.id)
-                guard current == request, isCurrent(search), !Task.isCancelled, editing?.id == person.id else { return }
-                if let fresh = read.current?.person {
-                    editingAvailable = editingFace.map(fresh.contains) != false
-                } else {
-                    editingAvailable = false
-                }
-                if editingAvailable { editing = read.current?.person }
-            }
-            if let person = merging, mergeCandidates?.current == nil {
-                let currentPerson = try await lifecycle.personDetail(person.id).current?.person
-                let read: PeopleRead<[FacePerson]>?
-                if let currentPerson {
-                    read = try await lifecycle.mergeCandidates(for: currentPerson)
-                } else {
-                    read = nil
-                }
-                guard current == request, isCurrent(search), !Task.isCancelled, merging?.id == person.id else { return }
-                if read?.current?.isEmpty == false {
-                    merging = currentPerson
-                    mergeCandidates = read
-                } else {
-                    merging = nil
-                }
+            if let face = editingFace {
+                let read = try await lifecycle.photoPeople(face.face.uid)
+                guard current == request, isCurrent(search), !Task.isCancelled, editingFace == face else { return }
+                editingAvailable =
+                    read.current?.contains { $0.face.id == face.face.id && $0.person == face.person } == true
             }
         } catch {
             guard current == request, !Task.isCancelled, isCurrent(search) else { return }
@@ -149,6 +140,7 @@ public final class PeopleModel {
     }
 
     func openEditor(_ person: FacePerson) {
+        closeEditor()
         editingFace = nil
         editingAvailable = true
         editing = person
@@ -156,9 +148,12 @@ public final class PeopleModel {
 
     func openEditor(for face: FaceInPhoto) async {
         guard let search, isCurrent(search) else { return }
+        closeEditor()
+        let opening = formID
         do {
             let person = try await search.lifecycleActor.personDetail(face.person)
-            guard isCurrent(search), !Task.isCancelled, let match = person.current?.person, match.contains(face) else {
+            guard isCurrent(search), !Task.isCancelled, formID == opening else { return }
+            guard let match = person.current?.person, match.contains(face), match.details == face.details else {
                 throw FaceStoreError.changed
             }
             editing = match
@@ -166,7 +161,20 @@ public final class PeopleModel {
             editingAvailable = true
             await refresh()
         } catch {
-            if isCurrent(search) { editFailure = .changed }
+            if isCurrent(search), formID == opening { editFailure = .changed }
+        }
+    }
+
+    func refreshEditorAfterRefusal() async {
+        guard let person = editing, let search, isCurrent(search), refusedForm == formID else { return }
+        refusedForm = nil
+        let expectedForm = formID
+        let fresh = try? await search.lifecycleActor.personDetail(person.id).current?.person
+        guard isCurrent(search), formID == expectedForm, !Task.isCancelled else { return }
+        if let fresh, editingFace.map(fresh.contains) != false {
+            editing = fresh
+        } else {
+            editingAvailable = false
         }
     }
 
@@ -202,29 +210,38 @@ public final class PeopleModel {
     }
 
     func chooseMerge(for person: FacePerson, draft: PersonMergeDraft? = nil) async {
-        guard let search, isCurrent(search) else { return }
+        guard let search, isCurrent(search), draft == nil || editingAvailable else { return }
+        closeMergePicker()
+        let picking = UUID()
+        pickerRequest = picking
+        defer { if pickerRequest == picking { pickerRequest = nil } }
         do {
             let results = try await search.lifecycleActor.mergeCandidates(for: person)
-            guard isCurrent(search), !Task.isCancelled, results.current?.isEmpty == false else { return }
-            mergeCandidates = results
+            guard isCurrent(search), !Task.isCancelled, pickerRequest == picking,
+                let offered = results.current, !offered.isEmpty
+            else { return }
+            candidates = offered
             mergeDraft = draft
             merging = person
         } catch {
-            if isCurrent(search) { editFailure = .unavailable }
+            if isCurrent(search), pickerRequest == picking { editFailure = .unavailable }
         }
     }
 
     @discardableResult
     func save(_ edit: PersonEdit, feedback: String? = nil) async -> Bool {
         guard !isSaving, let search, isCurrent(search) else { return false }
+        let expectedForm = formID
         isSaving = true
         let result: PersonCorrection?
         do {
             result = try await search.lifecycleActor.editPerson(edit)
         } catch {
             isSaving = false
-            if isCurrent(search) {
-                editFailure = error as? FaceStoreError ?? .unavailable
+            if isCurrent(search), formID == expectedForm {
+                let reason = error as? FaceStoreError ?? .unavailable
+                if editing != nil && (reason == .changed || reason == .invalidFace) { refusedForm = formID }
+                editFailure = reason
                 await refresh()
             }
             return false
@@ -248,11 +265,8 @@ public final class PeopleModel {
         if result?.canUndo == true && feedback == nil { notice = nil }
         if case .undo = edit {
             notice = nil
-        } else {
-            editing = nil
-            editingFace = nil
-            merging = nil
-            cancelMergeChoice()
+        } else if formID == expectedForm {
+            closeEditor()
         }
         await refresh()
         return true
@@ -265,14 +279,11 @@ public final class PeopleModel {
     }
 
     func prepareMerge(_ people: [FacePerson], draft: PersonMergeDraft? = nil) {
-        guard people.count > 1 else { return }
+        guard people.count > 1, draft == nil || editingAvailable else { return }
         do {
             let proposal = try PersonMergeProposal(people, draft: draft)
             if proposal.needsChoice {
-                guard let revision = directory?.revision ?? detailRead?.revision, revision.valid else {
-                    throw FaceStoreError.changed
-                }
-                shownProposal = (proposal, revision)
+                self.proposal = proposal
             } else {
                 Task { await merge(proposal, choices: nil) }
             }
@@ -283,7 +294,9 @@ public final class PeopleModel {
 
     func merge(_ proposal: PersonMergeProposal, choices: FacePersonDetails?) async {
         let people = proposal.participants
-        guard !isSaving, let winner = people.max(by: { $0.photoCount < $1.photoCount }) else { return }
+        guard !isSaving, proposal.draft == nil || editingAvailable,
+            let winner = people.max(by: { $0.photoCount < $1.photoCount })
+        else { return }
         let progress = Progress(totalUnitCount: -1)
         mergeProgress = progress
         defer { mergeProgress = nil }
@@ -292,8 +305,7 @@ public final class PeopleModel {
             feedback: L10n.string("people.merged")))
         {
             // Require a fresh pick after the participants changed. The form draft remains open.
-            cancelMergeChoice()
-            merging = nil
+            closeMergePicker()
         }
     }
 }

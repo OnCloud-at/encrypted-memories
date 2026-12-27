@@ -25,11 +25,21 @@ public struct PeopleDirectory: Sendable {
         hidden = people.filter { $0.isHidden && !$0.areDetailsUnreadable && $0.photoCount > 0 }
         named = people.filter { !$0.isHidden && $0.details.name != nil }
         visible =
-            named.filter { $0.photoCount > 0 }
+            named.filter { Self.showsPerson(photos: $0.photoCount, named: true) }
             + people.filter {
-                !$0.isHidden && $0.photoCount >= SQLiteFaceStore.minimumPhotos && $0.details.name == nil
+                !$0.isHidden && $0.details.name == nil && Self.showsPerson(photos: $0.photoCount, named: false)
             }
     }
+
+    static func showsPerson(photos: Int, named: Bool) -> Bool {
+        photos > 0 && (named || photos >= SQLiteFaceStore.minimumPhotos)
+    }
+}
+
+public struct PeopleSearchToken: Identifiable, Hashable, Sendable {
+    public let id: FacePersonID
+    public let name: String
+    public let cover: StoredFace?
 }
 
 public struct PeopleRead<Value: Sendable>: Sendable {

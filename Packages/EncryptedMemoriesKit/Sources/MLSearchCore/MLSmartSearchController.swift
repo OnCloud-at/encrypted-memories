@@ -193,7 +193,7 @@ public final class MLSmartSearchQueryCoordinator {
         schedule(query: query, person: person)
     }
 
-    private func schedule(query: String, person: FacePersonID? = nil) {
+    private func schedule(query: String, person: FacePersonID? = nil, isReplay: Bool = false) {
         pendingTask?.cancel()
         querySequence &+= 1
         let sequence = querySequence
@@ -218,12 +218,23 @@ public final class MLSmartSearchQueryCoordinator {
                 guard !Task.isCancelled, sequence == self.querySequence else { return }
                 self.retainedPeople = identity
             }
-            let results = try? await lifecycle.queryMatches(
-                trimmed,
-                scope: scope,
-                limit: maximumCandidateResults, person: person, retainedPeople: self.retainedPeople,
-                resolvesNames: false
-            )
+            let results: MLQueryMatches?
+            do {
+                results = try await lifecycle.queryMatches(
+                    trimmed, scope: scope, limit: maximumCandidateResults, person: person,
+                    retainedPeople: self.retainedPeople, resolvesNames: false)
+            } catch {
+                guard !Task.isCancelled, sequence == self.querySequence else { return }
+                if let identity = self.retainedPeople {
+                    if error as? MLSmartSearchQueryError == .staleEpoch && !isReplay {
+                        self.schedule(query: trimmed, person: person, isReplay: true)
+                        return
+                    }
+                    results = await lifecycle.deferredPeopleMatches(identity)
+                } else {
+                    results = nil
+                }
+            }
             guard !Task.isCancelled, sequence == self.querySequence else { return }
             self.result = results
             self.observeNames(for: trimmed, matches: results)

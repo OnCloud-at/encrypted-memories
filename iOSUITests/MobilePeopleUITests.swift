@@ -38,5 +38,23 @@ final class MobilePeopleUITests: XCTestCase {
         undo.tap()
         XCTAssertTrue(app.photos.element(boundBy: 3).waitForHostedExistence())
         XCTAssertEqual(app.photos.count, 4)
+
+        let select = app.buttons["people.selectPhotos"]
+        XCTAssertTrue(select.waitForHostedExistence())
+        select.tap()
+        app.tapOnScreen(app.photos.element(boundBy: 0))
+        app.tapOnScreen(app.photos.element(boundBy: 1))
+        let actions = app.buttons["people.photoActions"]
+        XCTAssertTrue(actions.waitForHostedExistence())
+        actions.tap()
+        XCTAssertTrue(correction.waitForHostedExistence())
+        correction.tap()
+        XCTAssertTrue(undo.waitForHostedExistence())
+        XCTAssertTrue(app.photos.element(boundBy: 2).waitForHostedDisappearance())
+        XCTAssertTrue(app.photos.element(boundBy: 1).waitForHostedExistence())
+        XCTAssertEqual(app.photos.count, 2)
+        undo.tap()
+        XCTAssertTrue(app.photos.element(boundBy: 3).waitForHostedExistence())
+        XCTAssertEqual(app.photos.count, 4)
     }
 }

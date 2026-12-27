@@ -40,20 +40,17 @@ public struct PeoplePhotoSection: View {
             if let result, result.request == request, let faces = result.faces.current, !faces.isEmpty,
                 request.source != nil
             {
+                let ordered = faces.filter { $0.details.name != nil } + faces.filter { $0.details.name == nil }
                 VStack(alignment: .leading, spacing: 10) {
                     Text(L10n.string("people.title")).font(.headline).accessibilityAddTraits(.isHeader)
                     if size.isAccessibilitySize {
                         VStack(alignment: .leading, spacing: 10) {
-                            portraits(
-                                faces.filter { $0.details.name != nil } + faces.filter { $0.details.name == nil },
-                                horizontal: true)
+                            portraits(ordered, horizontal: true)
                         }
                     } else {
                         ScrollView(.horizontal) {
                             LazyHStack(alignment: .top, spacing: 12) {
-                                portraits(
-                                    faces.filter { $0.details.name != nil } + faces.filter { $0.details.name == nil },
-                                    horizontal: false)
+                                portraits(ordered, horizontal: false)
                             }
                         }
                     }
@@ -67,8 +64,10 @@ public struct PeoplePhotoSection: View {
     }
 
     private func follow(_ request: Request, search: MLSmartSearchController?) async {
+        guard !Task.isCancelled else { return }
         result = nil
         readFailed = false
+        model.closeEditor()
         model.bind(search)
         guard let search, let changes = await search.lifecycleActor.peopleChanges() else { return }
         for await _ in changes {

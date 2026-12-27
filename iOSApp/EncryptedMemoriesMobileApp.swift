@@ -665,6 +665,8 @@ private struct MobileSearchTabScreen: View {
     private var discovery: SmartSearchDiscoveryModel { libraryModel.searchSuggestions.discovery }
 
     var body: some View {
+        let request = PeopleSearchSuggestions.Request(
+            searchText, selected: peopleTokens.first?.id, search: isActive ? libraryModel.smartSearch : nil)
         MobileTimelineScreen(
             surface: .search,
             isActive: isActive,
@@ -703,8 +705,8 @@ private struct MobileSearchTabScreen: View {
                     thumbnail: libraryModel.peopleThumbnail, select: selectPerson)
             }
         }
-        .task(id: isActive ? PeopleModel.sourceID(libraryModel.smartSearch) : nil) {
-            await peopleSuggestions.follow(isActive ? libraryModel.smartSearch : nil)
+        .task(id: request) {
+            await peopleSuggestions.follow(request, search: libraryModel.smartSearch)
         }
         .onChange(of: libraryModel.smartSearch.map(ObjectIdentifier.init)) { oldSource, _ in
             guard oldSource != nil else { return }

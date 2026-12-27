@@ -2576,13 +2576,6 @@
         "en": { "stringUnit": { "state": "translated", "value": "Which details do you want to keep?" } }
       }
     },
-    "people.changed": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "Die Angaben haben sich geändert. Öffne die Person erneut." } },
-        "en": { "stringUnit": { "state": "translated", "value": "The details have changed. Open the person again." } }
-      }
-    },
     "people.incompatible": {
       "extractionState": "manual",
       "localizations": {

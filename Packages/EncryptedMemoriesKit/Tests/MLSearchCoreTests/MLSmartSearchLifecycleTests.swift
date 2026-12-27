@@ -1633,6 +1633,35 @@ import Testing
                     .cover(details.coverID),
                 ]))
         #expect(try await harness.lifecycle.peopleDirectory().visible.first?.details == details)
+        let named = try #require(try await harness.lifecycle.person(person.id))
+        try await harness.lifecycle.editPerson(.update(named, [.name("Änna Muster")]))
+        let reversed = try await harness.lifecycle.queryMatches("must ann", scope: .all, limit: 1)
+        #expect(reversed.current?.all == [uid("a"), uid("b")])
+        let renamed = try #require(try await harness.lifecycle.person(person.id))
+        try await harness.lifecycle.editPerson(.update(renamed, [.name(details.name)]))
+        let resolving = await MLSmartSearchQueryCoordinator(lifecycle: harness.lifecycle, debounce: .zero)
+        let firstRead = ContinuationGate()
+        let reads = CommitCounter()
+        await MutableAssets.$beforeRead.withValue(
+            {
+                reads.increment()
+                if reads.value == 1 { await firstRead.wait() }
+            },
+            operation: { await resolving.update(query: "Anna receipt") })
+        await firstRead.waitForEntry()
+        await harness.lifecycle.noteLibraryChanged()
+        @MainActor func finishReplay() async {
+            await withCheckedContinuation { done in
+                withObservationTracking {
+                    _ = resolving.resolvedQuery
+                } onChange: {
+                    done.resume()
+                }
+                firstRead.release()
+            }
+        }
+        await finishReplay()
+        #expect(await resolving.personFilter(forCommittedQuery: "Anna receipt")?.photos == [uid("a"), uid("b")])
         for hide in [true, false] {
             let reading = ContinuationGate()
             let count = CommitCounter()

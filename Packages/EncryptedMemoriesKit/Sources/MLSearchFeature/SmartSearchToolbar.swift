@@ -104,9 +104,7 @@ private struct SmartSearchToolbarModifier: ViewModifier {
             ) { person in
                 Label(peopleSuggestions.label(for: person, search: peopleSearch), systemImage: "person.crop.circle")
             }
-            .task(id: isPresented || !peopleTokens.isEmpty ? PeopleModel.sourceID(peopleSearch) : nil) {
-                await peopleSuggestions.follow(isPresented || !peopleTokens.isEmpty ? peopleSearch : nil)
-            }
+            .task(id: peopleRequest) { await peopleSuggestions.follow(peopleRequest, search: peopleSearch) }
             .smartSearchScopes(
                 scope: $scope,
                 availableScopes: availableScopes,
@@ -127,8 +125,11 @@ private struct SmartSearchToolbarModifier: ViewModifier {
                 if !recentSearches.isEmpty {
                     Section(L10n.string("search.recent")) {
                         ForEach(recentSearches, id: \.self) { query in
-                            Label(query, systemImage: "clock.arrow.circlepath")
-                                .searchCompletion(query)
+                            Button {
+                                commitSuggestion(query)
+                            } label: {
+                                Label(query, systemImage: "clock.arrow.circlepath")
+                            }
                         }
                         Button(L10n.string("search.clear"), action: onClearRecentSearches)
                     }
@@ -136,8 +137,11 @@ private struct SmartSearchToolbarModifier: ViewModifier {
                 if !suggestions.isEmpty {
                     Section(L10n.string("search.suggestions")) {
                         ForEach(suggestions) { suggestion in
-                            Label(suggestion.title, systemImage: "magnifyingglass")
-                                .searchCompletion(suggestion.query)
+                            Button {
+                                commitSuggestion(suggestion.query)
+                            } label: {
+                                Label(suggestion.title, systemImage: "magnifyingglass")
+                            }
                         }
                     }
                 }
@@ -145,6 +149,15 @@ private struct SmartSearchToolbarModifier: ViewModifier {
             .onChange(of: text) { oldQuery, newQuery in
                 reconcileSearchQueryChange(from: oldQuery, to: newQuery)
             }
+    }
+
+    private var peopleRequest: PeopleSearchSuggestions.Request? {
+        .init(text, selected: peopleTokens.first?.id, search: isPresented || !peopleTokens.isEmpty ? peopleSearch : nil)
+    }
+
+    private func commitSuggestion(_ query: String) {
+        peopleTokens = []
+        text = query
     }
 
     private func reconcileSearchQueryChange(from oldQuery: String, to newQuery: String) {

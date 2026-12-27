@@ -3,53 +3,56 @@ import Observation
 import PhotosCore
 import SwiftUI
 
-public struct PeopleSearchToken: Identifiable, Hashable, Sendable {
-    public let id: FacePersonID
-    public let name: String
-    public let cover: StoredFace?
-}
-
 @MainActor @Observable
 public final class PeopleSearchSuggestions {
-    private var directory: PeopleDirectory?
-    private var source: ObjectIdentifier?
+    public struct Request: Equatable {
+        private let source: ObjectIdentifier
+        let query: String
+        let selected: FacePersonID?
+
+        @MainActor public init?(_ query: String, selected: FacePersonID?, search: MLSmartSearchController?) {
+            guard let source = PeopleModel.sourceID(search) else { return nil }
+            self.source = source
+            self.query = selected == nil ? query.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            self.selected = selected
+        }
+    }
+
+    private var request: Request?
+    private var result: PeopleRead<[PeopleSearchToken]>?
 
     public init() {}
 
-    public func follow(_ search: MLSmartSearchController?) async {
-        let id = PeopleModel.sourceID(search)
-        if source != id { directory = nil }
-        source = id
-        guard id != nil, let search, let changes = await search.lifecycleActor.peopleChanges() else { return }
+    public func follow(_ request: Request?, search: MLSmartSearchController?) async {
+        guard !Task.isCancelled else { return }
+        if self.request != request { result = nil }
+        self.request = request
+        guard let request, let search, let changes = await search.lifecycleActor.peopleChanges() else { return }
         for await _ in changes {
-            let read = try? await search.lifecycleActor.peopleDirectory()
-            guard !Task.isCancelled, source == id, PeopleModel.sourceID(search) == id else { return }
-            directory = read
+            guard !Task.isCancelled, self.request == request else { return }
+            if result?.current == nil {
+                let read = try? await search.lifecycleActor.peopleSearchSuggestions(
+                    query: request.query, selected: request.selected)
+                guard !Task.isCancelled, self.request == request else { return }
+                result = read
+                // New analysis can signal repeatedly while a search field is open.
+                try? await Task.sleep(for: .milliseconds(250))
+            }
         }
     }
 
     public func label(for token: PeopleSearchToken, search: MLSmartSearchController?) -> String {
-        if let id = PeopleModel.sourceID(search), id == source, let directory, directory.revision.valid,
-            let person = directory.named.first(where: { $0.id == token.id }), let name = person.details.name
+        if request == Request("", selected: token.id, search: search),
+            let value = result?.current?.first
         {
-            return name
+            return value.name
         }
-        // Keep the ID as a search restriction while a removed name is no longer displayed.
         return L10n.string("people.title")
     }
 
     public func matching(_ text: String, search: MLSmartSearchController?) -> [PeopleSearchToken] {
-        guard let id = PeopleModel.sourceID(search), id == source, let directory, directory.revision.valid else {
-            return []
-        }
-        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return Array(
-            directory.named.lazy.compactMap { person -> PeopleSearchToken? in
-                guard person.photoCount > 0, let name = person.details.name,
-                    query.isEmpty || name.localizedStandardContains(query)
-                else { return nil }
-                return PeopleSearchToken(id: person.id, name: name, cover: person.cover)
-            }.prefix(8))
+        guard request == Request(text, selected: nil, search: search) else { return [] }
+        return result?.current ?? []
     }
 }
 

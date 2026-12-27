@@ -377,6 +377,14 @@ public actor MLSmartSearchLifecycle {
         }
     }
 
+    public func peopleSearchSuggestions(
+        query: String, selected: FacePersonID?
+    ) async throws -> PeopleRead<[PeopleSearchToken]> {
+        try await readPeople { store, _, photos, _, revision in
+            try PeopleRead(store.nameSuggestions(in: photos, query: query, selected: selected), revision: revision)
+        }
+    }
+
     public func hasVisiblePeople() async throws -> Bool {
         try await readPeople { store, _, photos, _, _ in try store.hasVisiblePerson(in: photos) }
     }
@@ -1338,6 +1346,12 @@ public actor MLSmartSearchLifecycle {
         // Keep a match found during a concurrent edit. It can restrict the query, even if the
         // next read can no longer confirm that the person is visible or belongs to this library.
         return (try? await faces.read { try $0.nameFilter(in: text) }) ?? nil
+    }
+
+    func deferredPeopleMatches(_ identity: MLPeopleQueryIdentity) -> MLQueryMatches {
+        MLQueryMatches(
+            matches: PhotoSearchMatches(rankedUIDs: []), names: readablePeopleRevision(),
+            person: .init(terms: identity.terms, photos: []))
     }
 
     func queryMatches(

@@ -643,6 +643,12 @@ extension SQLiteFaceStore {
             try store.apply(.hide(group(faces[1].person, in: store), true), in: store.analyzedPhotos())
 
             #expect(try store.photos(ofPeopleNamed: "must ann") == [uid("both"), uid("anna")])
+            let reversed = try #require(try store.nameFilter(in: "must ann"))
+            #expect(reversed.terms.isEmpty)
+            #expect(
+                try store.photos(ofPeople: reversed.people, in: [uid("both"), uid("anna")]) == [
+                    uid("both"), uid("anna"),
+                ])
             #expect(try store.photos(ofPeopleNamed: "anna beach").isEmpty)
             #expect(try store.photos(ofPeopleNamed: "Ben").isEmpty, "a hidden person is not found")
             #expect(try store.photos(ofPeopleNamed: " ").isEmpty)

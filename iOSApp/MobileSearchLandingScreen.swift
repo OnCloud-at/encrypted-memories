@@ -1,4 +1,5 @@
 import DesignSystemCore
+import MLSearchCore
 import MLSearchFeature
 import MediaCacheUIKitAdapter
 import PhotosCore

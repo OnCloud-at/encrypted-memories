@@ -380,6 +380,15 @@ struct MobileFilterGridScreen: View {
             } label: {
                 MobileSelectionModeLabel(isSelecting: true)
             }
+        } else if filter.personID != nil {
+            if personGridIsCurrent && phase == .loaded && !isRouteEmpty {
+                Button {
+                    selection.toggleMode()
+                } label: {
+                    MobileSelectionModeLabel(isSelecting: false)
+                }
+                .accessibilityIdentifier("people.selectPhotos")
+            }
         } else if case .album = filter {
             albumActionsMenu
         } else if filter == .trash, isEmptyingTrash {

@@ -354,7 +354,12 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     }
 
     /// Frees the groups that a pass keeps in memory.
-    public func releaseMemory() { connection.withLock { groups = nil } }
+    public func releaseMemory() {
+        connection.withLock {
+            groups = nil
+            directoryCache = nil
+        }
+    }
 
     private func priorFaces(_ uid: PhotoUID) throws -> [Member]? {
         var old: [Member]? = []
@@ -442,10 +447,15 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     }
 
     /// Every person with a name, a birth date or a hidden mark. `details` is nil when it does not open.
-    private func enteredPersons(matching id: FacePersonID? = nil) throws -> [FacePersonID: EnteredPerson] {
+    private func enteredPersons(
+        matching id: FacePersonID? = nil, withFaces: Bool = false
+    ) throws -> [FacePersonID: EnteredPerson] {
         var persons: [FacePersonID: EnteredPerson] = [:]
-        let condition = id == nil ? "" : " WHERE person_id=?"
-        try run("SELECT person_id, details FROM face_persons" + condition, id.map { [.integer($0.rawValue)] } ?? []) {
+        var conditions: [String] = []
+        if id != nil { conditions.append("person_id=?") }
+        if withFaces { conditions.append("EXISTS(SELECT 1 FROM faces WHERE faces.person_id=face_persons.person_id)") }
+        let clause = conditions.isEmpty ? "" : " WHERE " + conditions.joined(separator: " AND ")
+        try run("SELECT person_id, details FROM face_persons" + clause, id.map { [.integer($0.rawValue)] } ?? []) {
             let (id, sealed) = (FacePersonID(rawValue: sqlite3_column_int64($0, 0)), Self.blob($0, 1))
             persons[id] = EnteredPerson(details: sealed.flatMap { openDetails($0, of: id) })
         }
@@ -456,11 +466,13 @@ package final class SQLiteFaceStore: @unchecked Sendable {
 
     /// The lifecycle and face actor share one full read for the same verified library revision.
     func directory(in library: Set<PhotoUID>, revision: MLNameRevision) throws -> [FacePerson] {
-        if let directoryCache, directoryCache.revision === revision, directoryCache.library == library {
-            return directoryCache.people
+        if let cached = connection.withLock({ directoryCache }),
+            cached.revision === revision, cached.library == library
+        {
+            return cached.people
         }
         let people = try persons(minimumPhotos: 1, in: library)
-        directoryCache = (revision, library, people)
+        connection.withLock { directoryCache = (revision, library, people) }
         return people
     }
 
@@ -478,9 +490,12 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                         current = row.person
                         count.removeAll(keepingCapacity: true)
                     }
-                    if entered[row.person]?.details?.name != nil { throw FoundPerson() }
                     count.insert(row.face.uid)
-                    if count.count == Self.minimumPhotos { throw FoundPerson() }
+                    if PeopleDirectory.showsPerson(
+                        photos: count.count, named: entered[row.person]?.details?.name != nil)
+                    {
+                        throw FoundPerson()
+                    }
                 }
             }
         } catch is FoundPerson { return true }
@@ -515,8 +530,8 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 if current != row.person {
                     if let current { append(current) }
                     current = row.person
-                    photos.removeAll(keepingCapacity: true)
-                    members.removeAll(keepingCapacity: true)
+                    photos = []
+                    members = [:]
                     cover = nil
                     quality = -.infinity
                 }
@@ -646,20 +661,55 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         }
     }
 
+    /// Look up the named records first, then fetch portraits only for the short suggestion list.
+    func nameSuggestions(
+        in library: Set<PhotoUID>, query: String, selected: FacePersonID?
+    ) throws -> [PeopleSearchToken] {
+        guard !library.isEmpty else { return [] }
+        let entered = try connection.withLock { try enteredPersons(matching: selected, withFaces: true) }
+        let matches = entered.compactMap { id, person -> (FacePersonID, FacePersonDetails)? in
+            guard !person.isHidden, let details = person.details, let name = details.name,
+                selected != nil || query.isEmpty || name.localizedStandardContains(query)
+            else { return nil }
+            return (id, details)
+        }.sorted { ($0.1.name ?? "").localizedStandardCompare($1.1.name ?? "") == .orderedAscending }
+        var result: [PeopleSearchToken] = []
+        struct FoundCover: Error {}
+        for (id, details) in matches {
+            try Task.checkCancellation()
+            var cover: StoredFace?
+            if let coverID = details.coverID {
+                cover = try connection.withLock {
+                    try member(coverID).flatMap { row in
+                        row.person == id && library.contains(row.face.uid) ? row.face : nil
+                    }
+                }
+            }
+            if cover == nil {
+                do {
+                    try connection.withLock {
+                        try run(
+                            "SELECT \(Self.columns) FROM faces WHERE person_id=? ORDER BY quality DESC,face_id",
+                            [.integer(id.rawValue)]
+                        ) {
+                            guard let row = member($0), library.contains(row.face.uid) else { return }
+                            cover = row.face
+                            throw FoundCover()
+                        }
+                    }
+                } catch is FoundCover {}
+            }
+            if let cover, let name = details.name { result.append(.init(id: id, name: name, cover: cover)) }
+            if result.count == 8 { break }
+        }
+        return result
+    }
+
     /// The photos of every person whose name has, for each word of `text`, a word that starts with it. Hidden people
     /// stay out.
     public func photos(ofPeopleNamed text: String) throws -> Set<PhotoUID> {
-        let words = MLTextIndexNormalizer.tokens(in: text)
-        guard !words.isEmpty else { return [] }
-        var uids: Set<PhotoUID> = []
-        let people = try connection.withLock { try enteredPersons() }
-        for (id, person) in people where !person.isHidden {
-            let name = MLTextIndexNormalizer.tokens(in: person.details?.name ?? "")
-            if words.allSatisfy({ word in name.contains { $0.hasPrefix(word) } }) {
-                uids.formUnion(try photoIDs(of: id))
-            }
-        }
-        return uids
+        guard let match = try nameFilter(in: text), match.terms.isEmpty else { return [] }
+        return try match.people.reduce(into: Set<PhotoUID>()) { $0.formUnion(try photoIDs(of: $1)) }
     }
 
     /// Keep a complete leading name distinct from the words that follow it.
@@ -686,7 +736,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         if let match { return match }
         let prefixes = names.reduce(into: Set<FacePersonID>()) { ids, entry in
             let (words, people) = entry
-            if full.count <= words.count && zip(words, full).allSatisfy({ $0.hasPrefix($1) }) {
+            if full.allSatisfy({ prefix in words.contains { $0.hasPrefix(prefix) } }) {
                 ids.formUnion(people)
             }
         }
@@ -805,7 +855,8 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     /// Recheck the membership that was shown, inside the write transaction.
     private func checkedMembers(
         of person: FacePerson, in library: Set<PhotoUID>, exact: Bool = false,
-        photos: Set<PhotoUID>? = nil, face: FaceInPhoto? = nil, progress: Progress? = nil
+        photos: Set<PhotoUID>? = nil, face: FaceInPhoto? = nil, requirePhoto: Bool = false,
+        progress: Progress? = nil
     ) throws -> [FaceID: PhotoUID] {
         guard person.store == peopleStoreID else { throw FaceStoreError.changed }
         var actual: [FaceID: PhotoUID] = [:]
@@ -815,6 +866,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 actual[row.face.id] = row.face.uid
             }
         }
+        if requirePhoto && actual.isEmpty { throw FaceStoreError.unavailable }
         let viewed = photos.map { scope in person.members.filter { scope.contains($0.value) } } ?? person.members
         let expected = photos != nil && face != nil ? viewed.filter { $0.key == face?.face.id } : viewed
         if let face {
@@ -833,14 +885,11 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     ) throws -> PersonCorrection {
         try correct(person.id) { change in
             let original = try original(person.id)
-            guard !person.areDetailsUnreadable, try !photoIDs(of: person.id, editing: true).isDisjoint(with: library)
-            else { throw FaceStoreError.unavailable }
+            guard !person.areDetailsUnreadable else { throw FaceStoreError.unavailable }
             for case .cover(let id?) in fields {
-                guard let row = try member(id), row.person == person.id, library.contains(row.face.uid),
-                    person.members[id] == row.face.uid
-                else { throw FaceStoreError.invalidFace }
+                guard let photo = person.members[id], library.contains(photo) else { throw FaceStoreError.invalidFace }
             }
-            _ = try checkedMembers(of: person, in: library, face: face)
+            _ = try checkedMembers(of: person, in: library, face: face, requirePhoto: true)
             var value = original.value
             let old = value.details
             guard (old.hidden ?? false) == person.isHidden else { throw FaceStoreError.changed }

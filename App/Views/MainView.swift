@@ -562,7 +562,11 @@ struct MainView: View {
                     extraInfo: { item in
                         AnyView(
                             PeoplePhotoSection(item: item, search: model.smartSearch, thumbnail: portrait) { id in
-                                selection = .person(id.rawValue)
+                                if selection == .person(id.rawValue) {
+                                    closePhoto()
+                                } else {
+                                    selection = .person(id.rawValue)
+                                }
                             })
                     }
                 )
