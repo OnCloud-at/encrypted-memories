@@ -188,3 +188,11 @@ public enum TimelineFileNameSearchSource {
         return await provider.photoNameIndex()
     }
 }
+
+public extension TimelineSnapshot {
+    /// Keep selected photos still in the completed result. While a replacement is pending, keep the selection.
+    static func retainedSelection(_ selected: Set<PhotoUID>, in completedResult: TimelineSnapshot?) -> Set<PhotoUID> {
+        guard let completedResult else { return selected }
+        return selected.filter { completedResult.index(of: $0) != nil }
+    }
+}

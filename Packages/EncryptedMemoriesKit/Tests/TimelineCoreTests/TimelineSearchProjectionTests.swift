@@ -149,6 +149,17 @@ import Testing
         #expect(projection.snapshot.items.map(\.uid) == [favoriteVideo.uid])
     }
 
+    @Test func onlyACompletedResultCanRemoveSelectedPhotos() {
+        let visible = item("visible", seconds: 1)
+        let hidden = item("hidden", seconds: 2)
+        let selected: Set<PhotoUID> = [visible.uid, hidden.uid]
+        let result = TimelineSnapshot(orderedItems: [visible])
+
+        #expect(TimelineSnapshot.retainedSelection(selected, in: nil) == selected)
+        #expect(TimelineSnapshot.retainedSelection(selected, in: result) == [visible.uid])
+        #expect(TimelineSnapshot.retainedSelection(selected, in: TimelineSnapshot()).isEmpty)
+    }
+
     private func item(
         _ id: String,
         seconds: Double,
