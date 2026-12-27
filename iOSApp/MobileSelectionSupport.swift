@@ -2,6 +2,7 @@ import DesignSystemCore
 import Observation
 import PhotosCore
 import SwiftUI
+import TimelineCore
 import UIKit
 
 /// One iOS/iPadOS selection state machine shared by the main timeline, collection grids and map results.
@@ -109,6 +110,12 @@ final class MobileGridSelectionController {
     func requestTrash(in model: MobileLibraryModel, items: [PhotoItem]? = nil, burstMessage: String? = nil) {
         guard !selected.isEmpty, !isBusy else { return }
         trashRequest = model.prepareTrash(selected, items: items, burstMessage: burstMessage)
+    }
+
+    func requestTrash(in model: MobileLibraryModel, shownIn snapshot: TimelineSnapshot) {
+        guard !isBusy else { return }
+        selected = TimelineSnapshot.retainedSelection(selected, in: snapshot)
+        requestTrash(in: model, items: snapshot.items(withUIDs: selected))
     }
 
     func performTrash(

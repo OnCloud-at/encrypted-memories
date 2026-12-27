@@ -117,8 +117,12 @@ struct MobileFilterGridScreen: View {
         .mobileAlbumPicker(isPresented: $showAlbumPicker, picker: albumPicker)
     }
 
+    private var libraryLoadFailure: (message: String, retryable: Bool)? {
+        collection != nil && model.snapshot.isEmpty ? model.loadState.failure : nil
+    }
+
     @ViewBuilder private var gridContent: some View {
-        if collection != nil, model.snapshot.isEmpty, let failure = model.loadState.failure {
+        if let failure = libraryLoadFailure {
             // Without the library, nobody knows which photos the collection holds.
             LibraryLoadErrorView(message: failure.message, retryable: failure.retryable) {
                 Task { await model.retry() }
@@ -239,7 +243,7 @@ struct MobileFilterGridScreen: View {
                     removeSelectedFromAlbum()
                 }
                 Button(L10n.string("action.delete"), role: .destructive) {
-                    selection.requestTrash(in: model, items: routeItems(selection.selected))
+                    requestSelectedTrash()
                 }
                 Button(L10n.string("action.cancel"), role: .cancel) {}
             } message: {
@@ -303,7 +307,7 @@ struct MobileFilterGridScreen: View {
                 onShare: startShare,
                 onTrash: {
                     if albumID == nil {
-                        selection.requestTrash(in: model, items: routeItems(selection.selected))
+                        requestSelectedTrash()
                     } else {
                         showAlbumPhotoActions = true
                     }
@@ -465,6 +469,11 @@ struct MobileFilterGridScreen: View {
     /// Selected photos of this route, including photos deleted before upload.
     private func routeItems(_ uids: Set<PhotoUID>) -> [PhotoItem] {
         snapshot.items(withUIDs: uids) + pendingTrash.items.filter { uids.contains($0.uid) }
+    }
+
+    private func requestSelectedTrash() {
+        guard phase == .loaded, libraryLoadFailure == nil, model.thumbnailFeed != nil else { return }
+        selection.requestTrash(in: model, shownIn: snapshot)
     }
 
     private func removeContextItems(_ uids: Set<PhotoUID>) {
