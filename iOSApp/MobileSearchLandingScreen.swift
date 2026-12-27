@@ -211,7 +211,9 @@ struct MobileSearchLandingScreen: View {
     }
 
     @ViewBuilder private var notes: some View {
-        if discovery?.showsVisualSuggestionsPendingNote(libraryModel.smartSearch?.snapshot) == true {
+        if let restriction = libraryModel.smartSearch?.snapshot.restriction {
+            FeatureRestrictionNotice(restriction)
+        } else if discovery?.showsVisualSuggestionsPendingNote(libraryModel.smartSearch?.snapshot) == true {
             Label(L10n.string("search.suggestions_indexing"), systemImage: "sparkles")
                 .font(.footnote)
                 .foregroundStyle(.secondary)

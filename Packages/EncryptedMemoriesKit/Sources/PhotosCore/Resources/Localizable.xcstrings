@@ -1811,7 +1811,7 @@
         "de": { "stringUnit": { "state": "translated", "value": "Fortsetzen" } }
       }
     },
-    "backup.continued_prompt_not_now": {
+    "action.not_now": {
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Not Now" } },
@@ -1830,6 +1830,41 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Waiting for a stable connection" } },
         "de": { "stringUnit": { "state": "translated", "value": "Warten auf eine stabile Verbindung" } }
+      }
+    },
+    "feature.paused_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Feature paused" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Funktion pausiert" } }
+      }
+    },
+    "feature.paused_message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This feature is off for now to keep your photos safe. We're working on it." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Diese Funktion ist vorübergehend aus, damit deine Fotos sicher bleiben. Wir arbeiten daran." } }
+      }
+    },
+    "action.update": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Update" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Aktualisieren" } }
+      }
+    },
+    "feature.update_message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Update the app to use this feature again." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Aktualisiere die App, um diese Funktion wieder zu nutzen." } }
+      }
+    },
+    "feature.update_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Update Required" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Update nötig" } }
       }
     },
     "backup.phase_waiting_wifi": {

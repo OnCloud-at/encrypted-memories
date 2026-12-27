@@ -355,6 +355,7 @@ enum SDKNodeRead {
 /// callback stream completes, and node hydration uses a bounded task group so a large catalog
 /// cannot create one unbounded task per album.
 struct SDKAlbumCatalogBackend: AlbumCatalogBackend {
+    private let features: AppFeaturePolicy
     private let client: any SDKPhotoCatalogClient
     private let maximumConcurrentNodeLoads: Int
     private let admission: JoinedShutdownGate?
@@ -364,7 +365,7 @@ struct SDKAlbumCatalogBackend: AlbumCatalogBackend {
     private let workMeasurements: SupportWorkMeasurements?
 
     init(
-        client: any SDKPhotoCatalogClient,
+        client: any SDKPhotoCatalogClient, features: AppFeaturePolicy = .production,
         maximumConcurrentNodeLoads: Int = 4,
         admission: JoinedShutdownGate? = nil,
         sharedAlbumSnapshotCache: SDKSharedAlbumSnapshotCache = SDKSharedAlbumSnapshotCache(),
@@ -372,6 +373,7 @@ struct SDKAlbumCatalogBackend: AlbumCatalogBackend {
         requestCause: ProtonRequestCauseBinding? = nil,
         workMeasurements: SupportWorkMeasurements? = nil
     ) {
+        self.features = features
         self.client = client
         self.maximumConcurrentNodeLoads = max(1, maximumConcurrentNodeLoads)
         self.admission = admission
@@ -465,6 +467,7 @@ struct SDKAlbumCatalogBackend: AlbumCatalogBackend {
     private func performLeaveSharedAlbum(_ album: AlbumNodeIdentifier) async throws {
         let uid = SDKNodeUid(volumeID: album.volumeID, nodeID: album.nodeID)
         try await SDKCancellableOperation.run { token in
+            try features.require(.albumRemoval)
             try await client.leaveSharedNode(nodeUid: uid, cancellationToken: token)
         } cancel: { token in
             try? await client.cancelLeaveSharedNode(cancellationToken: token)

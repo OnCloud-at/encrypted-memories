@@ -37,6 +37,7 @@ struct MobileFilterGridScreen: View {
     @State private var isEmptyingTrash = false
     @State private var actionError: String?
     @State private var actionErrorTitle = ""
+    @State private var featureRestriction: AppFeatureRestriction?
     @State private var showAlbumPicker = false
     @State private var showAlbumPhotoActions = false
     @State private var isRemovingFromAlbum = false
@@ -158,6 +159,7 @@ struct MobileFilterGridScreen: View {
                 },
                 grid: addPhotosGrid
             )
+            .featureRestrictionAlert($featureRestriction)
             .alert(L10n.string("trash.empty_title"), isPresented: $confirmEmptyTrash) {
                 Button(L10n.string("trash.empty_confirm"), role: .destructive) {
                     Task { await emptyTrash() }
@@ -303,7 +305,7 @@ struct MobileFilterGridScreen: View {
                 Divider()
 
                 Button(role: .destructive) {
-                    confirmEmptyTrash = true
+                    confirmEmptyTrash = $featureRestriction.admits(.emptyTrash)
                 } label: {
                     Label(L10n.string("trash.empty_button"), systemImage: "trash.slash")
                 }
@@ -340,7 +342,7 @@ struct MobileFilterGridScreen: View {
             Divider()
 
             Button(role: .destructive) {
-                confirmDeleteAlbum = true
+                confirmDeleteAlbum = $featureRestriction.admits(.albumRemoval)
             } label: {
                 Label(L10n.string("albums.delete_action"), systemImage: "trash")
             }
@@ -431,6 +433,7 @@ struct MobileFilterGridScreen: View {
     }
 
     private func removeSelectedFromAlbum() {
+        guard $featureRestriction.admits(.albumRemoval) else { return }
         guard let albumID, !selection.selected.isEmpty, !isRemovingFromAlbum else { return }
         let uids = snapshot.orderedUIDs(including: selection.selected)
         isRemovingFromAlbum = true

@@ -54,11 +54,12 @@ actor TrashedSeriesRestoreReplay {
     }
 
     /// Ends old authority before a deliberate trash, including a repeat within the same server timestamp second.
-    func forget(_ uids: Set<PhotoUID>) throws {
+    nonisolated func forget(_ uids: Set<PhotoUID>) throws {
         guard let journal else { throw TrashedSeriesRestoreJournal.unavailable }
         for var record in try journal.records() {
+            let count = record.frames.count
             record.frames = uids.contains(record.main) ? [] : record.frames.filter { !uids.contains($0.uid) }
-            try journal.update(record)
+            if record.frames.count != count { try journal.update(record) }
         }
     }
 

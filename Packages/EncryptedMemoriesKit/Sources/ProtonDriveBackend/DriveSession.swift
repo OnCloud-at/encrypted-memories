@@ -620,7 +620,10 @@ extension DriveSession {
     /// in `Responses[].Response`. A failed move must be detected from the body; ignoring it turns every
     /// failure into a silent "success" (photo gone from the grid, never in Recently Deleted).
     func trash(
-        volumeID: String, linkIDs: [String], beforeSend: (@Sendable ([String]) throws -> Void)? = nil
+        volumeID: String, linkIDs: [String],
+        beforeSend: @escaping @Sendable ([String]) throws -> Void = { _ in
+            try AppFeaturePolicy.production.require(.trashPhotos)
+        }
     ) async throws {
         try await batchLinkAction(
             "trash", volumeID: volumeID, linkIDs: linkIDs,

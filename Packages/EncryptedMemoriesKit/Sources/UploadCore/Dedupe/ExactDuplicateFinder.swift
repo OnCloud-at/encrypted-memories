@@ -452,6 +452,7 @@ public struct ExactDuplicateFinder: Sendable {
     let mergeJournal: any ExactDuplicateMergeJournaling
     let remote: any ExactDuplicateRemote
     let albums: any SeriesAlbumCarryOver
+    private let features: AppFeaturePolicy
     /// Receives the duration and the request count of each phase, never an identifier.
     let log: @Sendable (String) -> Void
     /// The metadata of earlier rankings, valid while the content index stands at the same cursor. Nil: every
@@ -484,8 +485,10 @@ public struct ExactDuplicateFinder: Sendable {
         remote: any ExactDuplicateRemote,
         albums: any SeriesAlbumCarryOver,
         fingerprintCache: ExactDuplicateFingerprintCache? = nil,
+        features: AppFeaturePolicy = .production,
         log: @escaping @Sendable (String) -> Void = { _ in }
     ) {
+        self.features = features
         self.checker = checker
         self.resolver = resolver
         self.index = index
@@ -1113,6 +1116,11 @@ public struct ExactDuplicateFinder: Sendable {
                 // One group after the other, so each one is finished, and counted, before the next one starts.
                 var results: [Result<ExactDuplicateMergeOutcome, any Error>] = []
                 for request in requests {
+                    // The next group does not start; a refusal inside a group takes the path of a failed trash request.
+                    do { try features.require(.duplicateMerge) } catch {
+                        results += requests[results.count...].map { _ in .failure(error) }
+                        break
+                    }
                     results += await mergeInTurn([request], in: run)
                     run.finishGroup()
                     // Every later group would fail the same way, so it is not tried.

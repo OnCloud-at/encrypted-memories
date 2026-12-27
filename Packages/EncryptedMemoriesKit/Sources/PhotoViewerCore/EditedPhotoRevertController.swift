@@ -31,11 +31,13 @@ public final class EditedPhotoRevertController {
 
     /// The command shows only for a photo with a proven original, in the own library, with a backend that reverts.
     /// The own library is the context where the viewer's mutation is "Move to Trash": the Trash and a shared album
-    /// have other mutations and never offer the revert.
+    /// have other mutations and never offer the revert. A revert that the project switched off shows no command.
     public nonisolated static func isAvailable(
-        canShowOriginal: Bool, mutationAction: ViewerMutationAction?, hasReverter: Bool
+        canShowOriginal: Bool, mutationAction: ViewerMutationAction?, hasReverter: Bool,
+        features: AppFeaturePolicy = .production
     ) -> Bool {
         canShowOriginal && mutationAction == .moveToTrash && hasReverter
+            && features.switchAvailability(of: .originalRevert) == .available
     }
 
     /// True when the command may start a revert now: it is available, and no confirmation, run or failure is open.

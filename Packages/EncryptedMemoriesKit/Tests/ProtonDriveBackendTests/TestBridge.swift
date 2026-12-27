@@ -35,7 +35,7 @@ extension DriveSDKBridge {
         seriesRestoreRetry: BackupRetryPolicy = .init(baseDelay: 60, maxDelay: 900),
         checkedSeriesRestoreCandidates: [PhotoUID: [PhotoUID]]? = nil,
         seedingRecentlyDeletedWith diagnostics: PhotoDiagnostics? = nil,
-        photoNames: PhotoNameStore? = nil
+        photoNames: PhotoNameStore? = nil, features: AppFeaturePolicy = .production
     ) async throws -> DriveSDKBridge {
         let client = try await EncryptedMemoriesClient.testClient(
             session: session, governor: governor, protocols: protocols)
@@ -59,6 +59,6 @@ extension DriveSDKBridge {
                 uploadManifestURL: directory.appendingPathComponent("manifest.sqlite"),
                 uploadManifestPolicy: .conservative),
             relatedFileOperations: relatedFileOperations, seriesRestoreRetry: seriesRestoreRetry,
-            checkedSeriesRestoreCandidates: checkedSeriesRestoreCandidates)
+            checkedSeriesRestoreCandidates: checkedSeriesRestoreCandidates, features: features)
     }
 }

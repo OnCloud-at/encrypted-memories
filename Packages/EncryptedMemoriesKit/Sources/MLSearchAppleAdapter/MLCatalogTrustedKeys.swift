@@ -2,10 +2,11 @@ import CryptoKit
 import Foundation
 import PhotosCore
 
-/// The keys that may sign a model catalog, its detached signatures and the active pair pointer.
+/// The keys that may sign a kind of file of the project server: a model catalog with its detached signatures and the
+/// active pair pointer, or the feature switches. Each kind has its own list, so no key signs both.
 ///
-/// `ml-catalog-keys.json` holds the list once for the app and the release tools. A key of an algorithm that this app
-/// does not know is skipped, so a later algorithm needs only a new entry. A key with `documents` verifies only the
+/// `ml-catalog-keys.json` holds the catalog list once for the app and the release tools. A key of an algorithm that this
+/// app does not know is skipped, so a later algorithm needs only a new entry. A key with `documents` verifies only the
 /// documents with one of these SHA-256 values: the legacy Ed25519 key signs the published catalog-v1 and nothing new.
 struct MLCatalogTrustedKeys: Sendable {
     enum Algorithm: String, Sendable {
@@ -66,14 +67,19 @@ struct MLCatalogTrustedKeys: Sendable {
         return MLCatalogTrustedKeys(keys: [Key(algorithm: .ed25519, publicKey: publicKey, documents: nil)])
     }
 
-    /// The list that ships in the app. It is empty when the bundled file is missing or invalid, so nothing verifies.
-    static let production: MLCatalogTrustedKeys = {
-        guard let url = Bundle.module.url(forResource: "ml-catalog-keys", withExtension: "json"),
+    /// The list for model catalogs that ships in the app.
+    static let production = bundled("ml-catalog-keys")
+    /// The list for the feature switches that ships in the app.
+    static let featureSwitches = bundled("feature-switch-keys")
+
+    /// The list is empty when the bundled file is missing or invalid, so nothing verifies.
+    private static func bundled(_ name: String) -> MLCatalogTrustedKeys {
+        guard let url = Bundle.module.url(forResource: name, withExtension: "json"),
             let data = try? Data(contentsOf: url),
             let keys = MLCatalogTrustedKeys(listData: data)
         else { return MLCatalogTrustedKeys(keys: []) }
         return keys
-    }()
+    }
 
     func isValidSignature(_ signature: Data, algorithm: Algorithm, for document: Data) -> Bool {
         let digest = SHA256.hash(data: document).lowercaseHexString

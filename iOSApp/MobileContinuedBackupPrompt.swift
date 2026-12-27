@@ -50,7 +50,7 @@ struct MobileContinuedBackupPromptModifier: ViewModifier {
             .alert(L10n.string("backup.continued_prompt_title"), isPresented: $isPresented) {
                 Button(L10n.string("backup.continued_prompt_continue")) { answer(accepted: true) }
                     .keyboardShortcut(.defaultAction)
-                Button(L10n.string("backup.continued_prompt_not_now"), role: .cancel) { answer(accepted: false) }
+                Button(L10n.string("action.not_now"), role: .cancel) { answer(accepted: false) }
             } message: {
                 Text(L10n.string("backup.continued_prompt_message"))
             }

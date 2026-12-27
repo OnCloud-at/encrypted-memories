@@ -1,6 +1,7 @@
 import Foundation
 import PhotosCore
 import SQLite3
+import SQLiteTestSupport
 import Testing
 import UploadCore
 
@@ -343,6 +344,87 @@ extension DriveSessionStubSuite {
             try await waitUntil { try records(directory.url).isEmpty }
             await fixture.bridge.shutdown()
             #expect(try fixture.restoredLinkIDs() == [["main"], ["frame"], ["frame"]])
+        }
+
+        /// Every request that trashes or deletes photos asks for its own feature; restoring never asks.
+        @Test func aSwitchedOffFeatureSendsNoTrashRequestAndRestoringStillWorks() async throws {
+            let actions: [(AppFeatureID, @Sendable (DriveSDKBridge) async throws -> Void)] = [
+                (.trashPhotos, { try await $0.trash([main]) }),
+                (.duplicateMerge, { try await $0.trashDuplicates([main]) }),
+                (
+                    .editReplacement,
+                    {
+                        try await $0.trashReplaced([main], for: .editReplacement) {
+                            Issue.record("denied edit wrote an intent")
+                        }
+                    }
+                ),
+                (.originalRevert, { try await $0.trashReplaced([main], for: .originalRevert) {} }),
+                (
+                    .seriesKeepFavorites,
+                    { try await $0.trashSeries([main]) { Issue.record("denied series committed") } }
+                ),
+                (.emptyTrash, { try await $0.emptyTrash() }),
+            ]
+            for (feature, action) in actions {
+                let fixture = try await RestoreWithoutTrashListingTests.Fixture(
+                    frameTrashTime: 1001,
+                    features: AppFeaturePolicy(requirements: [:], switches: { AppFeatureSwitches(off: [feature]) }))
+                await #expect(throws: AppFeatureOffError(availability: .switchedOff), "\(feature)") {
+                    try await action(fixture.bridge)
+                }
+                #expect(StubURLProtocol.requests().allSatisfy { $0.method == "GET" }, "\(feature)")
+                if feature == .trashPhotos {
+                    // A delete that waits for its upload keeps its intent, and the other trash steps go on.
+                    #expect(await fixture.effects.trash([main]) == .retrying([main]))
+                    #expect(await fixture.effects.restore([main]) == .done)
+                    StubURLProtocol.route(
+                        "POST /drive/v2/volumes/own-volume/trash_multiple",
+                        json: #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":1000}}]}"#)
+                    try await fixture.bridge.trashDuplicates([main])
+                }
+                await fixture.bridge.shutdown()
+            }
+        }
+
+        @Test func aPauseBetweenTrashChunksKeepsTheUnsentPhotoAndItsRestoreDuty() async throws {
+            let directory = try TrashedSeriesRestoreJournalTests.Directory()
+            defer { directory.remove() }
+            let original = try seeded(directory.url)
+            let fixture = try await RestoreWithoutTrashListingTests.Fixture(
+                frameTrashTime: 1001, ownedDirectory: directory.url,
+                features: AppFeaturePolicy(requirements: [:]) {
+                    StubURLProtocol.requests().contains { $0.method == "POST" }
+                        ? .init(off: [.trashPhotos, .seriesKeepFavorites]) : .none
+                })
+            let first = (0..<ExactDuplicateFinder.maximumTrashRequestSize).map {
+                PhotoUID(volumeID: "own-volume", nodeID: "photo-\($0)")
+            }
+            let answers = first.map { #"{"LinkID":"\#($0.nodeID)","Response":{"Code":1000}}"# }
+            StubURLProtocol.route(
+                "POST /drive/v2/volumes/own-volume/trash_multiple",
+                json: #"{"Code":1000,"Responses":[\#(answers.joined(separator: ","))]}"#)
+            let error = await #expect(throws: DriveBatchActionError.self) {
+                try await fixture.bridge.trash(first + [main])
+            }
+            #expect(error?.retryableLinkIDs == [main.nodeID])
+            #expect(StubURLProtocol.requests().filter { $0.method == "POST" }.count == 1)
+            #expect(try records(directory.url) == [original])
+            let choices = SeriesDissolutionJournalFileStore(accountDataDirectory: directory.url)
+            let saved = SeriesDissolutionJournal(
+                seriesMainUID: main, seriesUIDs: [main], favorites: [.init(memberUID: main)])
+            try choices.save(saved)
+            await #expect(throws: AppFeatureOffError(availability: .switchedOff)) {
+                try await fixture.bridge.trashSeries([main]) {
+                    var committed = saved
+                    committed.phase = .trashingSeries
+                    try choices.save(committed)
+                }
+            }
+            #expect(try choices.journal(forSeries: main) == saved)
+            #expect(try records(directory.url) == [original])
+            #expect(StubURLProtocol.requests().filter { $0.method == "POST" }.count == 1)
+            await fixture.bridge.shutdown()
         }
 
         @Test func aLocalRepeatTrashEndsTheOldGenerationEvenWithinTheSameTimestampSecond() async throws {

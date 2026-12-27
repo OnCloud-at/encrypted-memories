@@ -4,6 +4,7 @@ import DesignSystemUIKitAdapter
 import Foundation
 import GridCore
 import LibraryRuntimeAppleAdapter
+import MLSearchAppleAdapter
 import MLSearchBackgroundAppleAdapter
 import MLSearchCore
 import MLSearchFeature
@@ -41,6 +42,9 @@ struct EncryptedMemoriesMobileApp: App {
         guard metal3Supported else { return }
 
         _ = MobileAppLockCenter.shared
+        AppFeatureSwitchUpdater.install(
+            askingAgainOn: UIApplication.willEnterForegroundNotification,
+            onUpdateRequired: FeatureRestrictionNotice.prepareUpdate)
 
         AppleLibraryRuntimeAdapter.shared.install()
         AppleMetricKitCollector.shared.install()

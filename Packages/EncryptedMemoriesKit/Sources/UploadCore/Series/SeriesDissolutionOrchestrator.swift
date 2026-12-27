@@ -238,6 +238,7 @@ public actor SeriesDissolutionOrchestrator {
     private let copier: RelatedPhotoCopier
     private let journalStore: any SeriesDissolutionJournalStore
     private let admission: JoinedShutdownGate
+    private let features: AppFeaturePolicy
     private var running: Set<PhotoUID> = []
 
     public init(
@@ -248,8 +249,10 @@ public actor SeriesDissolutionOrchestrator {
         journalStore: any SeriesDissolutionJournalStore,
         admission: JoinedShutdownGate,
         tempDirectory: URL,
-        currentClientUID: String?
+        currentClientUID: String?,
+        features: AppFeaturePolicy = .production
     ) {
+        self.features = features
         self.remote = remote
         self.albums = albums
         self.duplicateChecker = duplicateChecker
@@ -268,7 +271,9 @@ public actor SeriesDissolutionOrchestrator {
     /// photos volume, or when the check cannot answer. Shared albums live in a foreign volume, and
     /// the trash and upload writes address the own volume only. A failed volume read answers true,
     /// because it is no proof of a shared album; the real operation rechecks and reports the failure.
+    /// False while the feature is switched off, so the screen offers nothing that would be refused.
     public func canDissolve(seriesUIDs: [PhotoUID]) async -> Bool {
+        guard features.switchAvailability(of: .seriesKeepFavorites) == .available else { return false }
         do {
             try await admission.withAdmission { [self] in try await self.assertOwnLibrary(seriesUIDs) }
             return true
@@ -291,7 +296,8 @@ public actor SeriesDissolutionOrchestrator {
         favoriteUIDs: [PhotoUID],
         onProgress: @escaping @Sendable (SeriesDissolutionProgress) -> Void = { _ in }
     ) async throws -> SeriesDissolutionOutcome {
-        try await admission.withAdmission { [self] in
+        try features.require(.seriesKeepFavorites)
+        return try await admission.withAdmission { [self] in
             try await self.admittedKeepOnlyFavorites(
                 seriesMainUID: seriesMainUID,
                 seriesUIDs: seriesUIDs,

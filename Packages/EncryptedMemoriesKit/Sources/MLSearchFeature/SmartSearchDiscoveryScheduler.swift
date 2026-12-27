@@ -181,10 +181,16 @@ public final class SmartSearchDiscoveryScheduler {
         smartSearch: MLSmartSearchController?, placeRevision: Int? = nil,
         inventoryAuthorityRevision: UInt64 = 0
     ) -> String {
-        revisionKey(
+        let smartSearch = unrestricted(smartSearch)
+        return revisionKey(
             timelineRevision: timelineRevision, favoriteUIDs: favoriteUIDs, coordinateCount: coordinateCount,
             smartSearch: smartSearch, snapshot: smartSearch?.snapshot, placeRevision: placeRevision)
             + "|inventoryAuthorityRevision:\(inventoryAuthorityRevision)"
+    }
+
+    /// A Smart Search that the project restricts counts as none, so the rows come from the library alone.
+    private static func unrestricted(_ smartSearch: MLSmartSearchController?) -> MLSmartSearchController? {
+        smartSearch?.snapshot.restriction == nil ? smartSearch : nil
     }
 
     private static func revisionKey(
@@ -233,6 +239,7 @@ public final class SmartSearchDiscoveryScheduler {
         placeRevision: Int? = nil, locationEvidence: PhotoPlaceEvidence? = nil,
         previewWarmer: SmartSearchDiscoveryModel.PreviewWarmer? = nil
     ) {
+        let smartSearch = Self.unrestricted(smartSearch)
         let lifecycle = smartSearch?.lifecycleActor
         let searchEvidence: (@Sendable () async throws -> MLSearchBatchResults)?
         let cacheAccess: (@Sendable () async -> MLSearchSuggestionCacheAccess?)?

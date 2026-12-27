@@ -48,15 +48,17 @@ struct SDKAlbumWriteBackend: AlbumWriteBackend {
     /// domain and no code (upstream `ExceptionExtensions.ToProtoError`, `InteropErrorConverter`, tag cs/v0.34.0).
     static let alreadyInAlbumErrorType = "PhotoAlreadyInTargetException"
 
+    private let features: AppFeaturePolicy
     private let client: any SDKAlbumWriteClient
     private let ownVolumeID: @Sendable () async throws -> String
     private let admission: RequestAdmission
 
     init(
-        client: any SDKAlbumWriteClient,
+        client: any SDKAlbumWriteClient, features: AppFeaturePolicy = .production,
         ownVolumeID: @escaping @Sendable () async throws -> String,
         admission: RequestAdmission = RequestAdmission(gate: nil, requestCause: nil)
     ) {
+        self.features = features
         self.client = client
         self.ownVolumeID = ownVolumeID
         self.admission = admission
@@ -93,6 +95,7 @@ struct SDKAlbumWriteBackend: AlbumWriteBackend {
         try await write {
             let album = SDKNodeUid(volumeID: try await ownVolumeID(), nodeID: albumID)
             try await SDKCancellableOperation.run { [client] token in
+                try features.require(.albumRemoval)
                 try await client.deleteAlbum(
                     albumUid: album, config: .failIfContainsPhotosNotInTimeline, cancellationToken: token)
             } cancel: { [client] token in
@@ -136,6 +139,7 @@ struct SDKAlbumWriteBackend: AlbumWriteBackend {
             let sdkUIDs = photoUIDs.map { SDKNodeUid(volumeID: $0.volumeID, nodeID: $0.nodeID) }
             let collector = SDKEnumerationCollector<SDKNodeResult>()
             try await SDKCancellableOperation.run { [client] token in
+                try features.require(.albumRemoval)
                 try await client.removePhotosFromAlbum(
                     albumUid: album, photoUids: sdkUIDs, cancellationToken: token,
                     onNodeResult: { collector.receive($0) })

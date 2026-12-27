@@ -2,6 +2,7 @@ import AlbumCore
 import Foundation
 import PhotosCore
 import ProtonAuth
+import SQLiteTestSupport
 import Testing
 
 @testable import ProtonDriveBackend
@@ -41,10 +42,21 @@ struct SDKAlbumWriteBackendTests {
     @Test func deleteAlbumNeverAllowsTheSDKToRemovePhotosThatExistOnlyInTheAlbum() async throws {
         let client = FakeSDKAlbumWriteClient()
 
+        let paused = SDKAlbumWriteBackend(
+            client: client, features: AppFeaturePolicy(requirements: [:]) { .init(off: [.albumRemoval]) },
+            ownVolumeID: { "own-volume" })
+        await #expect(throws: AppFeatureOffError.self) { try await paused.deleteAlbum(albumID: "album") }
+        await #expect(throws: AppFeatureOffError.self) { try await paused.removePhotos([one], from: "album") }
+        #expect(await client.calls.isEmpty)
         try await backend(client).deleteAlbum(albumID: "album-1")
+        await client.setResults([result(one)])
+        try await paused.addPhotos([one], to: "album")
 
         #expect(
-            await client.calls == [.delete(album: "own-volume~album-1", config: .failIfContainsPhotosNotInTimeline)])
+            await client.calls == [
+                .delete(album: "own-volume~album-1", config: .failIfContainsPhotosNotInTimeline),
+                .add(album: "own-volume~album", photos: ["own-volume~one"]),
+            ])
     }
 
     @Test func theRefusalForPhotosThatExistOnlyInTheAlbumIsPermanentAndNotRetried() async throws {

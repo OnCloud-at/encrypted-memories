@@ -67,6 +67,8 @@ public struct BackupItemOutcome: Sendable, Equatable {
         } else if state == .failed && category == .userResolvable && (issue == .remoteService || issue == .unknown) {
             // The stored kind of a parked row also covers local and sign-in errors; it proves no Proton cause.
             reason = L10n.string("backup.issue_after_several_tries")
+        } else if issue == .unknown && detail == Self.pausedDetail {
+            reason = L10n.string(dynamicKey: Self.pausedDetail)
         } else if Self.isLongWait(state: state, record: record, now: now) {
             // The retries continue; after a week the specific reason no longer helps the person.
             reason = L10n.string("backup.issue_unknown_waiting")
@@ -137,6 +139,7 @@ public struct BackupItemOutcome: Sendable, Equatable {
     /// read), and of a row whose file Photos reports as missing. The runner counts the waits of each separately.
     static let sourceUnavailableDetail = "backup.issue_source_unavailable"
     static let sourceReportedMissingDetail = "backup.issue_source_unavailable.reported_missing"
+    static let pausedDetail = "feature.paused_title"
     /// The detail of a row whose photo the camera still processes.
     static let sourceNotReadyDetail = "error.upload_source_not_ready"
 

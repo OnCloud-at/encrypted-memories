@@ -3893,6 +3893,12 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         let uid = PhotoUID(localPending: .photoLibrary, identifier: "bin")
         await coordinator.exclude([uid])
 
+        let paused = await coordinator.removeFromTrashList(
+            [uid], features: AppFeaturePolicy(requirements: [:]) { .init(off: [.emptyTrash]) })
+        XCTAssertFalse(paused)
+        let retained = await coordinator.currentSnapshot()
+        XCTAssertEqual(retained.trashTiles.map(\.item.uid), [uid])
+
         let removed = await coordinator.removeFromTrashList([uid])
         XCTAssertTrue(removed)
         let snapshot = await coordinator.currentSnapshot()
