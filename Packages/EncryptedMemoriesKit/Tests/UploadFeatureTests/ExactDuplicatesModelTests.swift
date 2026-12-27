@@ -1803,6 +1803,19 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(finder.merges.map(\.group), ["B"])
         XCTAssertEqual(model.groups.map(\.id), ["A"], "the group stays for a later try")
         XCTAssertNil(model.notice, "the unreadable group was never confirmed")
+
+        finder.replaceScans([.init(groups: [groupA], coverage: .complete)])
+        finder.unreadableGroups = []
+        finder.facts["A"] = [a1: facts(shared: true), a2: facts(), a3: facts()]
+        await model.load(checkAllGroups: true)
+        finder.unreadableGroups = ["A"]
+        let calls = finder.rankCalls
+        await model.load()
+        XCTAssertEqual(finder.rankCalls, calls + 1, "an empty answer does not start another read")
+        XCTAssertTrue(model.mergePlan(libraryRevision: 1, item: libraryItem()).isEmpty)
+        XCTAssertTrue(model.canMerge(containing: a1))
+        await model.merge(groupID: "A")
+        XCTAssertEqual(finder.merges.map(\.group), ["B", "A"], "a single merge checks the copies again")
     }
 
     func testMergingOneGroupThatSplitsWhileItsMetadataArriveMergesNothing() async {
@@ -2840,36 +2853,36 @@ final class ExactDuplicatesModelTests: XCTestCase {
     #endif
 
     func testTheFirstRankingDoesNotReadRawCategoryGroupsTwice() async {
-        for survivorsFirst in [false, true] {
+        for sameGroup in [true, false] {
             let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
-            finder.rawCategoryMembers = Set(groupB.members)
+            finder.rawCategoryMembers = Set((sameGroup ? groupA : groupB).members)
+            finder.fingerprints[a3] = described
             let (model, _) = makeModel(finder)
             await model.load(checkAllGroups: true)
             XCTAssertEqual(finder.rankedGroups, [["A", "B"]])
 
-            finder.heldGroups = ["B"]
+            let held = sameGroup ? "A" : "B"
+            finder.heldGroups = [held]
             finder.holdGate.close()
             let reload = Task { await model.load() }
             await finder.holdGate.waitForArrival()
             finder.heldGroups = []
-            let survivors = BuildGate()
-            survivors.close()
-            finder.beforeRankingPage = { page in
-                if page.members.count == 1, page.members["A"] != nil { await survivors.pass() }
-            }
+            let worker = model.reranking
             model.didTrashElsewhere([a3])
-            await survivors.waitForArrival()
-            if survivorsFirst {
-                survivors.open()
-                await model.reranking?.value
-            }
+            if model.reranking != worker { await model.reranking?.value }
+            XCTAssertEqual(finder.rankedGroups, [["A", "B"], [held]])
+            let item = libraryItem()
+            let plan = model.mergePlan(libraryRevision: 1, item: item)
+            XCTAssertEqual(plan.title, L10n.string("duplicates.merge_all_title \(sameGroup ? 2 : 0)"))
+            await model.mergeAll(plan, item: item)
+            XCTAssertEqual(finder.merges.map(\.group), sameGroup ? ["B"] : [])
+
             finder.holdGate.open()
             await reload.value
-            let plan = model.mergePlan(libraryRevision: 1, item: libraryItem())
-            XCTAssertEqual(plan.title, L10n.string("duplicates.merge_all_title \(survivorsFirst ? 4 : 2)"))
-            survivors.open()
-            await model.reranking?.value
-            XCTAssertEqual(finder.rankedGroups, [["A", "B"], ["B"], ["A"], ["B"]])
+            XCTAssertEqual(finder.rankedGroups, [["A", "B"], [held], sameGroup ? ["A"] : ["A", "B"]])
+            XCTAssertEqual(finder.maximumConcurrentRankings, 1)
+            let current = model.mergePlan(libraryRevision: 2, item: item)
+            XCTAssertEqual(current.title, L10n.string("duplicates.merge_all_title \(sameGroup ? 2 : 4)"))
         }
     }
 
