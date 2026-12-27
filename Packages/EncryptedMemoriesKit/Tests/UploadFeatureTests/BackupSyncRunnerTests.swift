@@ -6586,9 +6586,12 @@ final class BackupSyncRunnerTests: XCTestCase {
             }
             return nil
         }
-        let runner = makeRunner(resolver: filtered, throttleInputs: { runtime.current })
+        let writes = BackupEventLog()
+        let queue = SpyQueueStore(inner: queueStore, log: writes)
+        let runner = makeRunner(resolver: filtered, queue: queue, throttleInputs: { runtime.current })
         let end = await runner.runUntilDrained(mode: .eligibleOnly)
         XCTAssertTrue(end.isPausedByPolicy)
+        XCTAssertNil(writes.firstIndex(of: "queue.claimRunnable"), "yield must prevent the claim itself")
         XCTAssertEqual(state(of: entry), .discovered)
         XCTAssertTrue(uploader.requests.isEmpty)
     }
