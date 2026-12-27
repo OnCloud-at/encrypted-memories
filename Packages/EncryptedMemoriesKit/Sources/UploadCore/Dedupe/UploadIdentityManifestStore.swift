@@ -849,20 +849,7 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                         identifier: identifier, revision: .init(rawValue: sqlite3_column_int64(stmt, 2)))
                     return true
                 }
-                // Compare both sets of keys in the same snapshot with the same decoding and equality.
-                let pending = "SELECT remote_link FROM remote_content_build_unresolved WHERE key_epoch=?;"
-                var disputed: Set<UploadBackupExternalIdentity> = []
-                if complete,
-                    readBuildRowsLocked(
-                        pending, hashKeyEpoch: hashKeyEpoch,
-                        consume: { _, link in
-                            if let identity = result[link] { disputed.insert(identity) }
-                            return true
-                        })
-                {
-                    if !disputed.isEmpty { result = result.filter { !disputed.contains($0.value) } }
-                    return true
-                }
+                if complete { return true }
                 return discardUnreadableBuildLocked(hashKeyEpoch) ? false : nil
             }
             return read == true ? result : nil
