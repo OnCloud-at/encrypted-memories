@@ -394,12 +394,6 @@ public protocol UploadBackupSyncQueueStore: Sendable {
     func addLocalReadFailureHints(_ sources: [UploadSourceIdentity]) -> Bool
     /// Drops the list: later background claims answer `unknown` until the next load.
     func dropLocalReadFailureHints()
-    /// Keeps this revision out of every claim and out of every read of the next runnable date, until
-    /// `releaseHeldUploads()` or the end of the process. The row itself stays as it is, so it counts as waiting. The list
-    /// lives with this connection, never in the queue file. False: the row is not held.
-    func holdUpload(of source: UploadSourceIdentity, revision: UploadBackupRevision) -> Bool
-    func releaseHeldUploads()
-    var holdsUploads: Bool { get }
     /// Nil means the write failed and changed nothing; the caller must not continue as if stale rows were requeued.
     @discardableResult
     func requeueStaleActive(before cutoff: Date, updatedAt: Date) -> Int?

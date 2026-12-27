@@ -4520,8 +4520,6 @@ final class BackupSyncRunnerTests: XCTestCase {
         leavesOutMissingLivePhotoVideos: Bool = false,
         leavesOutMissingEditRecipes: Bool = false,
         localReadFailureHints: BackupLocalReadFailureHintStore? = nil,
-        backgroundUploadLimit: @Sendable @escaping () -> Int64? = { nil },
-        estimatedBytes: (@Sendable (UploadSourceIdentity) -> Int64)? = nil,
         remoteCopyWaitJitter: @Sendable @escaping () -> Double = { 0 },
         primeLookahead: (window: Int, cadence: Int)? = nil
     ) -> BackupSyncRunner {
@@ -4552,8 +4550,6 @@ final class BackupSyncRunnerTests: XCTestCase {
             clock: schedulerClock ?? clock,
             events: events,
             localReadFailureHints: localReadFailureHints,
-            estimatedBytes: estimatedBytes,
-            backgroundUploadLimit: backgroundUploadLimit,
             now: { [clock] in clock!.now },
             remoteCopyWaitJitter: remoteCopyWaitJitter
         )
@@ -10092,80 +10088,21 @@ extension BackupSyncRunnerTests {
         XCTAssertEqual(try hintedNames(in: hints), [], "the next pass removes the hints of backed-up photos")
     }
 
-    /// More large videos than one pass sets aside for other reasons come before the photo in claim order. A window
-    /// uploads what fits and leaves the rest as it was; the app on the screen or a continued task uploads it.
-    func testABackgroundPassLeavesFilesThatAWindowCannotFinishAndStillBacksUpThePhotos() async throws {
-        func seed(
-            _ name: String, bytes: Int64, ageSeconds: TimeInterval = 90, revisionOffset: Int64 = 0
-        )
-            -> UploadBackupSyncQueueEntry
-        {
-            var entry = seedEntry(name, ageSeconds: ageSeconds, revisionOffset: revisionOffset)
-            entry.byteCount = bytes
-            XCTAssertTrue(queueStore.upsert(entry))
-            return entry
-        }
-        // The estimate of a "known" file is twice the limit, of every other file one byte less.
-        let known = (0..<65).map { seed("known-\($0).mov", bytes: 100, ageSeconds: 100) }
-        let measured = seed("measured.mov", bytes: 100)
-        let compound = seed("compound.heic", bytes: 99)
-        resolver.setSecondaries(["compound.mov"], for: compound.source.identifier)
-        resolver.setSecondaryFileSize(100, forName: "compound.mov")
-        let photo = seed("photo.heic", bytes: 99, ageSeconds: 10)
-        let committed = seed("known-committed.mov", bytes: 100)
-        let receipt = UploadRemoteCommitReconciliation(
-            source: committed.source,
-            identity: UploadIdentity(
-                correctedName: "known-committed.mov", nameHash: "nh", sha1Hex: String(repeating: "0", count: 40),
-                sha1Digest: Data(repeating: 0, count: 20), contentHash: "ch"),
-            receipt: UploadRemoteCommitReceipt(remoteVolumeID: "vol", remoteLinkID: "committed"))
-        checker.linkVisibilityByID["committed"] = RemoteLinkVisibility(
-            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
-        XCTAssertTrue(
-            queueStore.markNeedsRemoteReconciliation(
-                source: committed.source, revision: committed.revision, reconciliation: receipt, lastError: nil,
-                updatedAt: clock.now.addingTimeInterval(-90)))
-        let runtime = BackupNetworkBox(Self.inBackground())
-        let limit = LockedFlag(true)
-        let runner = makeRunner(
-            throttleInputs: { runtime.current },
-            backgroundUploadLimit: { limit.value ? 100 : nil },
-            estimatedBytes: { $0.identifier.contains("known") ? 200 : 199 })
+    func testABackgroundPassUploadsLargeVideosAndCompanions() async throws {
+        let bytes: Int64 = 600_000_001
+        var video = seedEntry("large.mov")
+        video.byteCount = bytes
+        XCTAssertTrue(queueStore.upsert(video))
+        let livePhoto = seedEntry("live.heic")
+        resolver.setSecondaries(["live.mov"], for: livePhoto.source.identifier)
+        resolver.setSecondaryFileSize(bytes, forName: "live.mov")
+        let runner = makeRunner(throttleInputs: Self.inBackground)
 
-        for _ in 0..<2 {
-            let progress = await runner.runUntilDrained(mode: .eligibleOnly)
-            XCTAssertEqual(Set(uploadOrder()), ["photo.heic", "compound.heic"], "the main file of the pair fits")
-            XCTAssertEqual(progress.waiting, 67)
-            XCTAssertEqual(progress.failed, 0)
-            XCTAssertFalse(progress.leavesNoUploadWork)
-            XCTAssertNil(try queueStore.decisionNextRunnableDate(excludingSourcesOf: []), "no wake for held files")
-            XCTAssertNil(try queueStore.decisionEarliestRunnableEntry(admittingFiles: nil))
-        }
-        XCTAssertEqual(state(of: photo), .completed)
-        XCTAssertEqual(state(of: committed), .completed, "a file that is at Proton already needs no upload")
-        XCTAssertEqual(resolver.resolveCount(for: known[0].source.identifier), 0, "a known size needs no read")
-        XCTAssertEqual(resolver.resolveCount(for: measured.source.identifier), 1, "read only once")
-        let waiting = try XCTUnwrap(queueStore.entry(for: measured.source, revision: measured.revision))
-        XCTAssertEqual(waiting.attempts, 0)
-        XCTAssertNil(waiting.lastError)
+        let progress = await runner.runUntilDrained(mode: .eligibleOnly)
 
-        // The person cut the video: the new revision fits.
-        resolver.setModified(resolver.defaultModified.addingTimeInterval(1), for: measured.source.identifier)
-        let cut = seed("measured.mov", bytes: 99, revisionOffset: 1_000_000)
-        _ = await runner.runUntilDrained(mode: .eligibleOnly)
-        XCTAssertEqual(state(of: cut), .completed)
-
-        runtime.set(.unconstrained)
-        _ = await runner.runUntilDrained(mode: .eligibleOnly)
-        assertEveryPhotoBackedUpOnce(known + [photo])
-        XCTAssertEqual(state(of: compound), .alreadyBackedUp, "its main file is at Proton since the background pass")
-        XCTAssertEqual(uploadOrder().filter { $0.hasPrefix("compound") }, ["compound.heic", "compound.mov"])
-
-        runtime.set(Self.inBackground())
-        limit.value = false
-        let carried = seed("known-carried.mov", bytes: 100)
-        _ = await runner.runUntilDrained(mode: .eligibleOnly)
-        XCTAssertEqual(state(of: carried), .completed)
+        XCTAssertEqual(Set(uploadOrder()), ["large.mov", "live.heic", "live.mov"])
+        assertEveryPhotoBackedUpOnce([video, livePhoto])
+        XCTAssertEqual(progress.waiting, 0)
     }
 
     /// A hint from an earlier background pass does not move its photo in the foreground, and no new hint is written.

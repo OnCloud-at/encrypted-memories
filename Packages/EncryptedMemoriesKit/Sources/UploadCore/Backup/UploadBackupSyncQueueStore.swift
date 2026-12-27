@@ -44,8 +44,6 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     /// True while `temp.backup_local_read_failure` holds the list that background claims read (#274). The list lives
     /// with this connection only; the queue file and its schema never contain it. Read and write under the lock.
     private var localReadFailureHintsLoaded = false
-    /// True while `temp.backup_held_upload` lists rows that no runnable-set query returns. Same lifetime and lock.
-    private var listsHeldUploads = false
 
     public init?(
         url: URL, policy: LibraryDatabasePolicy = .conservative, supportTrail: SupportEventTrail = .shared
@@ -361,7 +359,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     public func decisionNextRunnableDate(
         excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
     ) throws -> Date? {
-        let exclusion = SourceExclusion(excludedSources, admittingFiles: files, leavesOutHeld: holdsUploads)
+        let exclusion = SourceExclusion(excludedSources, admittingFiles: files)
         return try connection.withLock {
             try beginReadLocked()
             var stmt: OpaquePointer?
@@ -404,7 +402,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     public func decisionEarliestRunnableEntry(
         admittingFiles files: BackupFileClaimFilter?
     ) throws -> UploadBackupSyncQueueEntry? {
-        let exclusion = SourceExclusion([], admittingFiles: files, leavesOutHeld: holdsUploads)
+        let exclusion = SourceExclusion([], admittingFiles: files)
         let perState = Self.runnableStates
             .map { "SELECT * FROM (\(Self.earliestEntrySQL(forState: $0, filter: exclusion.clause)))" }
             .joined(separator: " UNION ALL ")
@@ -447,7 +445,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         limit: Int, claimedAt: Date, excludedSources: [UploadSourceIdentity], files: BackupFileClaimFilter?,
         ordersLocalReadFailuresLast: Bool = false
     ) -> [UploadBackupClaimedEntry]? {
-        let exclusion = SourceExclusion(excludedSources, admittingFiles: files, leavesOutHeld: holdsUploads)
+        let exclusion = SourceExclusion(excludedSources, admittingFiles: files)
         return connection.withLock {
             guard ordersLocalReadFailuresLast, localReadFailureHintsLoaded else {
                 return claimRunnableLocked(limit: limit, claimedAt: claimedAt, exclusion: exclusion).rows
@@ -714,9 +712,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     func runnableReadPlan(of state: String, walking: Bool) -> String {
         connection.withLock {
             SQLiteBinding.queryPlan(
-                of: Self.runnableStateSQL(
-                    state: state, walking: walking, exclusion: SourceExclusion([], leavesOutHeld: listsHeldUploads)),
-                in: db)
+                of: Self.runnableStateSQL(state: state, walking: walking, exclusion: SourceExclusion([])), in: db)
         }
     }
 
@@ -1511,7 +1507,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
     ) throws -> [UploadBackupSyncQueueEntry] {
         let clampedLimit = max(1, limit)
-        let exclusion = SourceExclusion(excludedSources, admittingFiles: files, leavesOutHeld: holdsUploads)
+        let exclusion = SourceExclusion(excludedSources, admittingFiles: files)
         return try connection.withLock {
             try beginReadLocked()
             var stmt: OpaquePointer?
@@ -2885,41 +2881,6 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         }
     }
 
-    public var holdsUploads: Bool { connection.withLock { listsHeldUploads } }
-
-    public func holdUpload(of source: UploadSourceIdentity, revision: UploadBackupRevision) -> Bool {
-        connection.withLock {
-            var stmt: OpaquePointer?
-            defer { sqlite3_finalize(stmt) }
-            guard let db,
-                sqlite3_exec(
-                    db,
-                    """
-                    CREATE TEMP TABLE IF NOT EXISTS backup_held_upload(
-                      source_kind TEXT NOT NULL, source_id TEXT NOT NULL, revision_us INTEGER NOT NULL,
-                      PRIMARY KEY(source_kind, source_id, revision_us)
-                    ) WITHOUT ROWID;
-                    """, nil, nil, nil) == SQLITE_OK,
-                sqlite3_prepare_v2(
-                    db, "INSERT OR IGNORE INTO temp.backup_held_upload VALUES(?, ?, ?);", -1, &stmt, nil) == SQLITE_OK,
-                SQLiteBinding.text(stmt, 1, source.kind.rawValue) == SQLITE_OK,
-                SQLiteBinding.text(stmt, 2, source.identifier) == SQLITE_OK,
-                sqlite3_bind_int64(stmt, 3, revision.rawValue) == SQLITE_OK,
-                sqlite3_step(stmt) == SQLITE_DONE
-            else { return false }
-            listsHeldUploads = true
-            return true
-        }
-    }
-
-    public func releaseHeldUploads() {
-        connection.withLock {
-            guard listsHeldUploads else { return }
-            listsHeldUploads = false
-            if let db { sqlite3_exec(db, "DELETE FROM temp.backup_held_upload;", nil, nil, nil) }
-        }
-    }
-
     /// Inserts photo keys into the temporary list. Binds with `SQLiteBinding`, not `connection.bindText`, because a
     /// failure here must not count as a queue failure. Call under the lock.
     private func insertLocalReadFailureHintsLocked(_ sources: [UploadSourceIdentity], db: OpaquePointer) -> Bool {
@@ -3097,13 +3058,8 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         var keys: [(kind: String, identifier: String)] = []
         /// Nil admits every folder row.
         var files: BackupFileClaimFilter?
-        /// Leaves out the rows that `holdUpload` lists, one primary-key lookup per row.
-        let leavesOutHeld: Bool
 
-        init(
-            _ sources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter? = nil, leavesOutHeld: Bool
-        ) {
-            self.leavesOutHeld = leavesOutHeld
+        init(_ sources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter? = nil) {
             var seen: Set<String> = []
             for source in sources where seen.insert(source.kind.rawValue + "|" + source.identifier).inserted {
                 keys.append((source.kind.rawValue, source.identifier))
@@ -3113,16 +3069,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
 
         var clause: String {
             String(repeating: "\n  AND NOT (source_kind=? AND source_id=?)", count: keys.count) + fileClause
-                + (leavesOutHeld ? Self.heldClause : "")
         }
-
-        private static let heldClause = """
-
-              AND NOT EXISTS(SELECT 1 FROM temp.backup_held_upload h
-                             WHERE h.source_kind = backup_sync_queue.source_kind
-                               AND h.source_id = backup_sync_queue.source_id
-                               AND h.revision_us = backup_sync_queue.revision_us)
-            """
 
         /// The rule of `BackupFileClaimFilter.admits(path:)`: a folder row in a present readable folder, or one that no
         /// readable or registered folder holds while every registered folder is known, and never one below a root that

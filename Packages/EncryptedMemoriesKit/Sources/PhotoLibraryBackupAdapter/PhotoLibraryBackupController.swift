@@ -39,21 +39,6 @@ private final class RefreshScanResult {
     var end = BackgroundWorkUnit.End.interrupted
 }
 
-/// What the background gives the backup of one account now. The runner reads it before each upload.
-final class BackupBackgroundGrant: Sendable {
-    enum Kind {
-        /// The continued task, from its start until its end or expiry: large files upload in the background, too.
-        case continuedTask
-        case window
-    }
-
-    private let kind = Mutex(Kind.window)
-    var now: Kind {
-        get { kind.withLock { $0 } }
-        set { kind.withLock { $0 = newValue } }
-    }
-}
-
 /// Coordinates shared Photo Library backup behavior across Apple platforms.
 ///
 /// Consent contract: backup never enables itself. `enableBackup()` is the only entry point that
@@ -326,7 +311,6 @@ public final class PhotoLibraryBackupController {
     /// The owner that started the active run. A background window may take over only an automatic foreground pass.
     private var activeRunOwner: BackupExecutionOwner?
     private var pendingSyncAfterStop = false
-    @ObservationIgnored let backgroundGrant = BackupBackgroundGrant()
     @ObservationIgnored private nonisolated let backupRecheckGeneration = Mutex<UInt64>(0)
     private var isShuttingDown = false {
         didSet {
@@ -489,15 +473,7 @@ public final class PhotoLibraryBackupController {
                 // A missing or failed hint file keeps the normal order; it never stops the backup.
                 localReadFailureHints: BackupLocalReadFailureHintStore(
                     url: directory.appendingPathComponent(BackupLocalReadFailureHintStore.databaseFileName),
-                    policy: configuration.databasePolicy),
-                estimatedBytes: { source in
-                    PhotoLibraryContinuedBackupVolume.bytes(
-                        of: catalogStore.presence(for: [source.identifier]).present[source.identifier])
-                },
-                backgroundUploadLimit: { [backgroundGrant] in
-                    backgroundGrant.now == .continuedTask
-                        ? nil : PhotoLibraryContinuedBackupPrompt.backgroundUploadLimit
-                }
+                    policy: configuration.databasePolicy)
             )
             self.runner = runner
             catalogSync = PhotoLibraryCatalogSync(
@@ -3176,16 +3152,10 @@ public final class PhotoLibraryBackupController {
         }
         // A refresh scan uploads nothing, so it never counts as a pass without progress. In the background it plans and
         // starts no pass. A scene that came to the foreground during the scan found the pass busy: its pass starts now.
-        // The same holds for a pass that still held large files back when the app came to the foreground.
-        if scannedOnly || holdsLargeFiles, !runtimeSignals.current().isAppInBackground {
-            // Once per pass that held files back: the next pass can end before it releases them itself.
-            queueStore?.releaseHeldUploads()
-            logNext(.foregroundPassAfterScan)
-            syncNow()
-            return
-        }
         if scannedOnly {
-            logNext(.none)
+            let inForeground = !runtimeSignals.current().isAppInBackground
+            logNext(inForeground ? .foregroundPassAfterScan : .none)
+            if inForeground { syncNow() }
             return
         }
         let currentBackedUp = finalProgress.backedUp
@@ -3233,8 +3203,7 @@ public final class PhotoLibraryBackupController {
         let failedRowsWake = BackupAutomaticRetryPlanner.nextFailedRowRetry(
             relaunchRetries: p.relaunchRetries, lastRun: lastAutomaticFailedRequeueAt ?? currentTime,
             jitter: .random(in: 0...1))
-        // Large files that wait for the app on the screen or a continued task have no date, and neither needs a timer.
-        guard p.hasOutstandingWork, !(holdsLargeFiles && p.outstanding.nextAttemptAt == nil) else {
+        guard p.hasOutstandingWork else {
             scheduleFailedRowRetry(at: failedRowsWake)
             return
         }
