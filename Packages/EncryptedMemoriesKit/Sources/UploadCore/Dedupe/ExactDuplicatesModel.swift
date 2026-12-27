@@ -321,6 +321,7 @@ public final class ExactDuplicatesModel {
     private struct GroupTotals: Equatable {
         var groups = 0
         var unranked = 0
+        var ranked: Int { groups - unranked }
         var copies = 0
 
         mutating func add(_ group: Group, sign: Int) {
@@ -644,7 +645,7 @@ public final class ExactDuplicatesModel {
     private var isBuilding: Bool { checkProgress != nil }
 
     public var content: Content {
-        let empty = groups.isEmpty && differingByHash.isEmpty
+        let empty = groupTotals.groups == 0 && differingByHash.isEmpty
         if isCheckingGroups { return .groups }
         return switch phase {
         case .idle, .loading: empty ? .loading : .groups
@@ -738,13 +739,13 @@ public final class ExactDuplicatesModel {
 
     /// The checked groups before the screen opens. Nil during active ranking.
     public var metadataCheckNote: String? {
-        guard phase == .loaded, !hasInvalidatedGroups, !rankingFailed, !groups.isEmpty, !hasCheckedGroups,
+        guard phase == .loaded, !hasInvalidatedGroups, !rankingFailed, groupTotals.groups > 0, !hasCheckedGroups,
             rankingProgress == nil
         else {
             return nil
         }
         return L10n.string(
-            "duplicates.groups_checked \(groups.filter(\.isRanked).count.formatted()) \(groups.count.formatted())")
+            "duplicates.groups_checked \(groupTotals.ranked.formatted()) \(groupTotals.groups.formatted())")
     }
 
     /// The progress of a merge and its Stop action.
@@ -788,7 +789,7 @@ public final class ExactDuplicatesModel {
     /// A scan, metadata read, or index build failed while groups are retained. A retry can finish the check.
     public var checkFailedNote: String? {
         guard !isMerging && !isReconciling else { return nil }
-        if phase == .failed, !groups.isEmpty || !differingByHash.isEmpty {
+        if phase == .failed, groupTotals.groups > 0 || !differingByHash.isEmpty {
             return L10n.string("duplicates.load_failed")
         }
         guard phase == .loaded, !isBuilding else { return nil }
@@ -1824,7 +1825,7 @@ public final class ExactDuplicatesModel {
 
     private func requestRanking() -> Task<Void, Never>? {
         guard !isRetired, !hasOpenedScreen || checksAllGroups else { return nil }
-        let limit = checksAllGroups ? groups.count : 2 * Self.rankingPageSize
+        let limit = checksAllGroups ? groupTotals.groups : 2 * Self.rankingPageSize
         let wanted = groups.prefix(limit).filter {
             !$0.isRanked && !rankingRequested.contains($0.id)
                 && (reranking == nil || !pendingRanks.contains($0.scanGroup.contentHash))
@@ -1853,7 +1854,7 @@ public final class ExactDuplicatesModel {
             // The groups that `reviewProgress` counts are still to be read.
             let checked =
                 checksAllGroups
-                ? max(0, groups.filter(\.isRanked).count + checkedNonDuplicates - (reviewProgress?.total ?? 0)) : 0
+                ? max(0, groupTotals.ranked + checkedNonDuplicates - (reviewProgress?.total ?? 0)) : 0
             rankingFraction = 0
             rankingProgress = ExactDuplicateScanProgress(completed: checked, total: checked + wanted.count)
         }
@@ -2163,14 +2164,14 @@ public final class ExactDuplicatesModel {
         } else if case .indexing = coverage {
             // The build finished and left no index: waiting longer cannot help, a retry can.
             buildFailed = true
-            if groups.isEmpty { phase = .failed }
+            if groupTotals.groups == 0 { phase = .failed }
         }
     }
 
     private func failBuild() {
         buildFailed = true
         // Retain shown groups; outside a merge, an empty unfinished library offers Retry instead of waiting.
-        if !isMerging, groups.isEmpty, !isComplete { phase = .failed }
+        if !isMerging, groupTotals.groups == 0, !isComplete { phase = .failed }
     }
 
     /// Runs the build of the content index, or waits for the build that already runs.

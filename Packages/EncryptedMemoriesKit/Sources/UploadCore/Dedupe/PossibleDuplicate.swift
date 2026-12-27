@@ -70,22 +70,20 @@ public struct PossibleDuplicatePolicy: Sendable, Equatable {
         of candidates: [[PhotoUID]], fingerprints: [PhotoUID: ExactDuplicateFingerprint],
         pictures: [PhotoUID: PictureSignature]? = nil
     ) -> [PossibleDuplicateGroup] {
-        let matches = { (first: PhotoUID, other: PhotoUID) -> Bool in
-            guard let details = fingerprints[first], let otherDetails = fingerprints[other],
-                self.matches(details, otherDetails)
-            else { return false }
-            guard let pictures else { return true }
-            guard let picture = pictures[first], let otherPicture = pictures[other] else { return false }
-            return picture.isSamePicture(as: otherPicture)
-        }
-        return candidates.flatMap { candidate in
+        candidates.flatMap { candidate in
             var rest = candidate.compactMap { uid in
                 fingerprints[uid].flatMap { isComparable($0) ? (uid: uid, details: $0) : nil }
             }
             var groups: [PossibleDuplicateGroup] = []
             while let first = rest.first {
                 let others = rest.dropFirst()
-                let matching = others.filter { matches(first.uid, $0.uid) }
+                let picture = pictures?[first.uid]
+                let matching = others.filter { other in
+                    guard matches(first.details, other.details) else { return false }
+                    guard let pictures else { return true }
+                    guard let picture, let otherPicture = pictures[other.uid] else { return false }
+                    return picture.isSamePicture(as: otherPicture)
+                }
                 let matched = Set(matching.map(\.uid))
                 rest = others.filter { !matched.contains($0.uid) }
                 guard !matching.isEmpty else { continue }
