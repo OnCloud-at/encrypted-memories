@@ -228,13 +228,15 @@ final class SeriesDissolutionTests: XCTestCase {
     }
 
     func testResumeReportsAFailedTrashStepAndKeepsItsJournal() async throws {
-        server.preparationError = AppFeatureOffError(availability: .switchedOff)
+        server.failNextTrash()
         _ = try? await keep("m2", "m3")
         let pending = try XCTUnwrap(try journalStore.journal(forSeries: main))
-        XCTAssertEqual(pending.phase, .copyingFavorites)
+        XCTAssertEqual(pending.phase, .trashingSeries)
         XCTAssertTrue(pending.allFavoritesConfirmed)
+
+        server.preparationError = AppFeatureOffError(availability: .switchedOff)
         let paused = try await makeOrchestrator().resumePending()
-        XCTAssertThrowsError(try paused.first?.result.get()) { XCTAssertTrue($0 is AppFeatureOffError) }
+        XCTAssertThrowsError(try XCTUnwrap(paused.first).result.get()) { XCTAssertTrue($0 is AppFeatureOffError) }
         XCTAssertEqual(try journalStore.journal(forSeries: main), pending)
         XCTAssertTrue(server.trashCalls.isEmpty)
         server.preparationError = nil
