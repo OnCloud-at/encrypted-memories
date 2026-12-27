@@ -923,6 +923,38 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(wait(for: reopenedSwitch, "value == '\(initialValue)'"))
     }
 
+    func testReselectingMapClosesTheClusterBeforeRestoringTheOpeningView() throws {
+        launch("-EncryptedMemoriesMapFixture")
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        let mapTab = try app.verifiedTab(titled: "Map")
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.frame.contains(mapTab.frame))
+        let mapTabCenter = mapTab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        mapTabCenter.tap()
+
+        let pin = window.buttons["Photos, 2"].firstMatch
+        XCTAssertTrue(pin.waitForHostedExistence(), "The map must frame the cluster")
+        let openingFrame = pin.frame
+        let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.35))
+        let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.55))
+        start.press(
+            forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(200), thenHoldForDuration: 0.2)
+        let pannedFrame = pin.frame
+        XCTAssertGreaterThan(abs(pannedFrame.midY - openingFrame.midY), 40, "Panning must move the cluster")
+
+        app.tapOnScreen(pin)
+        XCTAssertTrue(firstPhoto.waitForHostedExistence(), "The cluster must show its photos")
+        mapTabCenter.tap()
+        XCTAssertTrue(pin.waitForHostedExistence(), "Reselecting Map must close the cluster")
+        XCTAssertEqual(pin.frame.midX, pannedFrame.midX, accuracy: 4)
+        XCTAssertEqual(pin.frame.midY, pannedFrame.midY, accuracy: 4)
+
+        mapTabCenter.tap()
+        XCTAssertTrue(
+            pin.wait(for: \.frame, toEqual: openingFrame, timeout: hostedUIWaitLimit),
+            "The cluster must return to the opening view")
+    }
+
     func testPrivacySwitchHidesTheMapTab() throws {
         launch()
         XCTAssertTrue(firstPhoto.waitForHostedExistence())

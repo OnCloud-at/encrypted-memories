@@ -13,6 +13,7 @@ import SwiftUI
 /// the background GPS crawl fills the index (the `revision` binding).
 public struct LibraryMapView: NSViewRepresentable {
     let index: PhotoLocationIndex
+    private let openingViewResetSignal: Int
     private let thumbnail: (PhotoUID) -> NSImage?
     private let loadThumbnail: (PhotoUID) async -> NSImage?
     private let onSelectPhoto: (PhotoUID) -> Void
@@ -20,12 +21,14 @@ public struct LibraryMapView: NSViewRepresentable {
 
     public init(
         index: PhotoLocationIndex,
+        openingViewResetSignal: Int = 0,
         thumbnail: @escaping (PhotoUID) -> NSImage?,
         loadThumbnail: @escaping (PhotoUID) async -> NSImage?,
         onSelectPhoto: @escaping (PhotoUID) -> Void,
         onSelectCluster: @escaping ([PhotoUID], CLLocationCoordinate2D) -> Void = { _, _ in }
     ) {
         self.index = index
+        self.openingViewResetSignal = openingViewResetSignal
         self.thumbnail = thumbnail
         self.loadThumbnail = loadThumbnail
         self.onSelectPhoto = onSelectPhoto
@@ -39,7 +42,7 @@ public struct LibraryMapView: NSViewRepresentable {
         map.isPitchEnabled = false
         map.pointOfInterestFilter = .excludingAll
         map.register(PhotoAnnotationView.self, forAnnotationViewWithReuseIdentifier: PhotoAnnotationView.reuseID)
-        context.coordinator.attach(map)
+        context.coordinator.attach(map, openingViewResetSignal: openingViewResetSignal)
         return map
     }
 
@@ -48,7 +51,7 @@ public struct LibraryMapView: NSViewRepresentable {
         context.coordinator.loadThumbnail = loadThumbnail
         context.coordinator.onSelectPhoto = onSelectPhoto
         context.coordinator.onSelectCluster = onSelectCluster
-        context.coordinator.refreshIfChanged(revision: index.revision)
+        context.coordinator.refreshIfChanged(revision: index.revision, openingViewResetSignal: openingViewResetSignal)
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -90,16 +93,17 @@ public struct LibraryMapView: NSViewRepresentable {
             )
         }
 
-        func attach(_ map: MKMapView) {
+        func attach(_ map: MKMapView, openingViewResetSignal: Int) {
             self.map = map
             (map as? ResizeAwareMapView)?.onBoundsSizeChange = { [weak self] in
                 self?.loader.reloadVisible()
             }
-            loader.attach(map)
+            loader.attach(map, openingViewResetSignal: openingViewResetSignal)
         }
 
-        func refreshIfChanged(revision: Int) {
+        func refreshIfChanged(revision: Int, openingViewResetSignal: Int) {
             loader.refreshIfChanged(revision: revision)
+            loader.resetToOpeningView(on: openingViewResetSignal)
         }
 
         // MARK: MKMapViewDelegate

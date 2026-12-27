@@ -91,7 +91,8 @@ public final class PhotoMapAnnotationLoader {
     private var lastRevision = Int.min
     private var lastQueryRevision = Int.min
     private var lastScanPhase = PhotoLocationScanProgress.Phase.idle
-    private var didFrame = false
+    private var openingMapRect: MKMapRect?
+    private var lastOpeningViewResetSignal = 0
     private var frameTask: Task<Void, Never>?
     private var framingRevision: Int?
     private var lastPlan: PhotoLocationAggregationPlan?
@@ -123,8 +124,9 @@ public final class PhotoMapAnnotationLoader {
         frameTask?.cancel()
     }
 
-    public func attach(_ mapView: MKMapView) {
+    public func attach(_ mapView: MKMapView, openingViewResetSignal: Int = 0) {
         self.mapView = mapView
+        lastOpeningViewResetSignal = openingViewResetSignal
         observeScanProgress()
         frameToDenseCoreIfNeeded()
         DispatchQueue.main.async { [weak self] in self?.reloadVisible() }
@@ -159,6 +161,13 @@ public final class PhotoMapAnnotationLoader {
 
     public func annotation(for uid: PhotoUID) -> PhotoMapAnnotation? { annotationByUID[uid] }
 
+    public func resetToOpeningView(on signal: Int) {
+        guard signal != lastOpeningViewResetSignal else { return }
+        lastOpeningViewResetSignal = signal
+        guard let openingMapRect, let mapView, !index.coordinates.isEmpty else { return }
+        showFraming(openingMapRect, on: mapView, animated: true)
+    }
+
     /// Screen points kept free around the dense core when the map opens.
     public nonisolated static let framingPadding: CGFloat = 80
 
@@ -176,7 +185,7 @@ public final class PhotoMapAnnotationLoader {
     }
 
     public func frameToDenseCoreIfNeeded() {
-        guard !didFrame, mapView != nil else { return }
+        guard openingMapRect == nil, mapView != nil else { return }
         let query = index.querySnapshot()
         guard framingRevision != query.revision else { return }
         let revision = query.revision
@@ -207,30 +216,34 @@ public final class PhotoMapAnnotationLoader {
         // An admitted crawl snapshot may finish while more batches arrive. Replacements and removals retire it.
         guard index.coordinateGeneration == sourceGeneration, framingRevision == revision,
             index.revision == revision || index.scanProgress.phase == .scanning,
-            !didFrame, let mapView
+            openingMapRect == nil, let mapView
         else { return }
         frameTask = nil
         guard let rect else {
             reloadVisible(query: query, revision: revision, sourceGeneration: sourceGeneration)
             return
         }
+        showFraming(rect, on: mapView, animated: false)
+        openingMapRect = rect
+        reloadVisible(query: query, revision: revision, sourceGeneration: sourceGeneration)
+    }
+
+    private func showFraming(_ rect: MKMapRect, on mapView: MKMapView, animated: Bool) {
         let inset = Self.framingPadding
         #if canImport(UIKit)
             let padding = UIEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
         #else
             let padding = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
         #endif
-        mapView.setVisibleMapRect(rect, edgePadding: padding, animated: false)
-        didFrame = true
-        reloadVisible(query: query, revision: revision, sourceGeneration: sourceGeneration)
+        mapView.setVisibleMapRect(rect, edgePadding: padding, animated: animated)
     }
 
     /// Snapshot the value-type index on the main actor, then filter and aggregate in the cancellable
     /// detached task. Only the small annotation delta returns to the main actor.
     public func reloadVisible() {
-        guard didFrame || frameTask == nil else { return }
+        guard openingMapRect != nil || frameTask == nil else { return }
         let query = index.querySnapshot()
-        if !didFrame, framingRevision != query.revision {
+        if openingMapRect == nil, framingRevision != query.revision {
             frameToDenseCoreIfNeeded()
             return
         }

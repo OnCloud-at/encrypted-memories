@@ -6,6 +6,7 @@ import MLSearchCore
 import MediaByteCache
 import MediaCacheUIKitAdapter
 import MediaFeedCore
+import MediaLocationCore
 import PhotoLibraryBackupAdapter
 import PhotosCore
 import ProtonAuth
@@ -179,6 +180,14 @@ import os
                 albums: AlbumsRepository(
                     catalogBackend: albums, writeBackend: albums, capabilities: MobileFixtureAlbums.capabilities))
             runtime.libraryModel.settleIsolatedLibraryForTesting()
+            if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesMapFixture"),
+                let photos = sections.first?.items.prefix(2)
+            {
+                runtime.libraryModel.locationIndex.replaceAll(
+                    photos.map {
+                        PhotoCoordinate(uid: $0.uid, latitude: 20, longitude: 30, date: $0.captureTime)
+                    })
+            }
             if let scenario = MobileUITestLaunch.libraryLoadScenario {
                 installLibraryLoadScenario(scenario)
             }
