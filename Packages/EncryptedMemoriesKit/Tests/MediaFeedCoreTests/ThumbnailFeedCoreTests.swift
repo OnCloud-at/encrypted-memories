@@ -225,7 +225,6 @@ private let feedCacheTestKey = SymmetricKey(size: .bits256)
 }
 
 actor RecordingLoader: ThumbnailBatchLoader {
-    private(set) var emptyBatchCount = 0
     private var order: [PhotoUID] = []
     private var finishedBatchCount = 0
     private let payloads: [PhotoUID: Data]
@@ -278,7 +277,6 @@ actor RecordingLoader: ThumbnailBatchLoader {
     func loadThumbnails(
         for uids: [PhotoUID], onLoaded: @Sendable @escaping (PhotoUID, Data) -> Void
     ) async -> ThumbnailBatchLoadResult {
-        if uids.isEmpty { emptyBatchCount += 1 }
         let isFirstRequest = order.isEmpty
         order.append(contentsOf: uids)
         if isFirstRequest { await beforeFirstResponse?() }
@@ -5742,6 +5740,8 @@ struct ThumbnailFeedCoreTests {
             let stopped = AsyncStream<Void>.makeStream()
             let directStarted = AsyncStream<Void>.makeStream()
             let releaseDirect = AsyncStream<Void>.makeStream()
+            // Only the first worker holds a crawl lane. A second worker may take priority work and wait for its slot.
+            let runtime = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(isLowPowerMode: true))
             let loader = RecordingLoader(
                 payloads: [delivered: Self.pngData(width: 8, height: 8)],
                 itemErrors: [refused: "404"], batchError: "503", batchErrorAlongsideAnswersFor: retryable,
@@ -5750,8 +5750,9 @@ struct ThumbnailFeedCoreTests {
                     _ = await release.stream.first { _ in true }
                 })
             let feed = ThumbnailFeedCore(
-                cache: Self.cache("slot-refusal"), loader: loader,
-                configuration: Self.configuration(downloadConcurrencyLimit: 2, batchSize: 3, crawlBackoffSeconds: 0))
+                cache: Self.cache("slot-refusal", runtimeState: runtime), loader: loader,
+                configuration: Self.configuration(downloadConcurrencyLimit: 2, batchSize: 3, crawlBackoffSeconds: 0),
+                resourceCoordinator: LibraryResourceCoordinator(runtimeState: runtime))
             await Self.holdBatchDeadline(for: feed)
             await feed.setDownloadSlotWaitHookForTesting { waiting.continuation.yield() }
             feed.setWorkersStoppedHookForTesting {
@@ -5789,8 +5790,7 @@ struct ThumbnailFeedCoreTests {
             #expect(feed.isKnownUnfetchable(refused))
             let countAfterCrawl = await loader.requestCount(for: refused)
             #expect(countAfterCrawl == 1)
-            // Coverage can start another crawl while the first response is held.
-            #expect(await loader.emptyBatchCount == 0, "the drained priority batch must not dispatch")
+            #expect(await loader.finishedBatches() == 1, "the drained priority batch must not dispatch")
             releaseDirect.continuation.finish()
             #expect(await direct.value == nil)
             #expect(await loader.requestCount(for: refused) == countAfterCrawl)
