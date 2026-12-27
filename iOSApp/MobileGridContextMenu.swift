@@ -38,13 +38,12 @@ import SwiftUI
 
     func perform(
         _ action: PhotoContextMenuAction, items: [PhotoItem], model: MobileLibraryModel,
-        router: MobileViewerRouter, shown: (Set<PhotoUID>) -> Set<PhotoUID>,
-        context: ViewerCollectionContext = .library,
+        router: MobileViewerRouter, context: ViewerCollectionContext = .library,
         albumID: String? = nil, onRemoved: @escaping (Set<PhotoUID>) -> Void = { _ in }
     ) {
-        let uids = shown(Set(items.map(\.uid)))
-        guard !uids.isEmpty, !isBusy || action == .information else { return }
-        let items = items.filter { uids.contains($0.uid) }
+        guard !items.isEmpty else { return }
+        guard !isBusy || action == .information else { return }
+        let uids = Set(items.map(\.uid))
         switch action {
         case .copy, .share:
             break  // Owned by the common UIKit item-provider path.
@@ -82,18 +81,10 @@ import SwiftUI
 
     func confirmTrash(
         _ request: MobileLibraryModel.TrashRequest, model: MobileLibraryModel,
-        shown: @escaping (Set<PhotoUID>) -> Set<PhotoUID>, onRemoved: @escaping (Set<PhotoUID>) -> Void
+        onRemoved: @escaping (Set<PhotoUID>) -> Void
     ) {
-        guard !isBusy else { return }
-        isBusy = true
-        Task {
-            defer { isBusy = false }
-            do {
-                let removed = try await model.trashItems(request, shown: shown)
-                if !removed.isEmpty { onRemoved(removed) }
-            } catch {
-                self.error = L10n.string("selection.trash_failed")
-            }
+        mutate(failure: String(localized: "selection.trash_failed"), removed: request.uids, onRemoved: onRemoved) {
+            try await model.trashItems(request)
         }
     }
 
@@ -120,14 +111,13 @@ private struct MobileGridContextMenuPresentation: ViewModifier {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Bindable var controller: MobileGridContextMenuController
     let model: MobileLibraryModel
-    let shown: (Set<PhotoUID>) -> Set<PhotoUID>
     let onRemoved: (Set<PhotoUID>) -> Void
 
     func body(content: Content) -> some View {
         content
             .sheet(item: $controller.albumItems) { payload in
                 MobileAlbumDestinationPicker(
-                    model: model, photoUIDs: payload.photos.map(\.uid), shown: shown,
+                    model: model, photoUIDs: payload.photos.map(\.uid),
                     regularPresentation: AlbumPresentationTraits.usesRegularSizing(
                         horizontal: horizontalSizeClass, vertical: verticalSizeClass),
                     onCompleted: { controller.albumItems = nil })
@@ -140,7 +130,7 @@ private struct MobileGridContextMenuPresentation: ViewModifier {
                 ), presenting: controller.trashItems
             ) { payload in
                 Button(String(localized: "viewer.trash_confirm"), role: .destructive) {
-                    controller.confirmTrash(payload, model: model, shown: shown, onRemoved: onRemoved)
+                    controller.confirmTrash(payload, model: model, onRemoved: onRemoved)
                 }
                 Button(L10n.string("action.cancel"), role: .cancel) { controller.trashItems = nil }
             } message: { _ in
@@ -168,9 +158,8 @@ private struct MobileGridContextMenuPresentation: ViewModifier {
 extension View {
     func mobileGridContextMenu(
         _ controller: MobileGridContextMenuController, model: MobileLibraryModel,
-        shown: @escaping (Set<PhotoUID>) -> Set<PhotoUID>, onRemoved: @escaping (Set<PhotoUID>) -> Void = { _ in }
+        onRemoved: @escaping (Set<PhotoUID>) -> Void = { _ in }
     ) -> some View {
-        modifier(
-            MobileGridContextMenuPresentation(controller: controller, model: model, shown: shown, onRemoved: onRemoved))
+        modifier(MobileGridContextMenuPresentation(controller: controller, model: model, onRemoved: onRemoved))
     }
 }

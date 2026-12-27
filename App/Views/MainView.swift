@@ -149,14 +149,14 @@ struct MainView: View {
     /// The running export, so the progress menu can cancel it mid-download (partial ZIP is discarded).
     @State private var exportTask: Task<Void, Never>?
     @State private var confirmLargeExport = false
-    @State private var pendingExport: ExportRequest?
+    @State private var pendingExportItems: [PhotoItem] = []
+    @State private var pendingExportZipName: String?
     /// Above this many selected items, downloading a ZIP asks for confirmation first.
     private let largeExportThreshold = 50
     private struct TrashRequest {
         let items: [PhotoItem]
         let closeViewer: Bool
         let pending: PendingGridSession.Deletion?
-        let gridRoute: PhotoFilter?
         weak var facade: ProtonClientFacade?
     }
 
@@ -526,7 +526,6 @@ struct MainView: View {
                     requiredUIDs: committedPeopleFilter?.photos ?? committedSuggestionMatches,
                     filtersPeople: committedPeopleFilter != nil,
                     selectionMode: selectionMode,
-                    retainedSelection: selectedUIDs,
                     media: backend,
                     metadataProvider: backend,
                     favoriteUIDs: favorites,
@@ -696,13 +695,18 @@ struct MainView: View {
         }
         .alert("export.confirm_many_title", isPresented: $confirmLargeExport) {
             Button("export.confirm_many_button") {
-                guard let request = pendingExport else { return }
-                pendingExport = nil
-                if request.stillShown() { startExport(request.items, zipSuggestedName: request.zipSuggestedName) }
+                let items = pendingExportItems
+                let zipName = pendingExportZipName
+                pendingExportItems = []
+                pendingExportZipName = nil
+                startExport(items, zipSuggestedName: zipName)
             }
-            Button(L10n.string("action.cancel"), role: .cancel) { pendingExport = nil }
+            Button(L10n.string("action.cancel"), role: .cancel) {
+                pendingExportItems = []
+                pendingExportZipName = nil
+            }
         } message: {
-            Text("export.confirm_many_message \(pendingExport?.items.count ?? 0)")
+            Text("export.confirm_many_message \(pendingExportItems.count)")
         }
         .alert(
             "alert.trash_action_failed_title",
@@ -846,7 +850,6 @@ struct MainView: View {
                     refinement: activeRefinement,
                     onClearRefinement: { applyRefinement(.all) },
                     selectionMode: selectionMode,
-                    retainedSelection: selectedUIDs,
                     media: backend,
                     metadataProvider: backend,
                     favoriteUIDs: displayedFavorites,
@@ -1036,7 +1039,7 @@ struct MainView: View {
                     Label("\(selectedUIDs.count)", systemImage: "arrow.uturn.backward")
                 }
             }
-            .disabled(visibleSelection.isEmpty || isTrashMutating)
+            .disabled(selectedUIDs.isEmpty || isTrashMutating)
             .help("toolbar.restore_from_trash")
             .accessibilityLabel(
                 selectedUIDs.isEmpty
@@ -1051,7 +1054,7 @@ struct MainView: View {
                     Label("\(selectedUIDs.count)", systemImage: "square.and.arrow.down")
                 }
             }
-            .disabled(visibleSelection.isEmpty)
+            .disabled(selectedUIDs.isEmpty)
             .help(
                 selectedUIDs.count > 1
                     ? "toolbar.download_count_photos_help \(selectedUIDs.count)" : "toolbar.download_original"
@@ -1883,13 +1886,13 @@ struct MainView: View {
     /// Indicates whether every selected photo is a favorite.
     private var selectedAllFavorited: Bool {
         let favorites = displayedFavorites
-        return !visibleSelection.isEmpty && visibleSelection.allSatisfy { favorites.contains($0) }
+        return !selectedUIDs.isEmpty && selectedUIDs.allSatisfy { favorites.contains($0) }
     }
 
     /// Sets the single selected photo as the current album's cover (direct REST), then refreshes the album list
     /// so the sidebar cover updates. Keeps the selection (non-destructive).
     private func setSelectedAsAlbumCover(albumID: String) {
-        guard visibleSelection.count == 1, let uid = visibleSelection.first, !isSettingAlbumCover else { return }
+        guard selectedUIDs.count == 1, let uid = selectedUIDs.first, !isSettingAlbumCover else { return }
         isSettingAlbumCover = true
         Task {
             defer { isSettingAlbumCover = false }
@@ -1930,10 +1933,10 @@ struct MainView: View {
 
     private func removeSelectedFromCurrentAlbum() {
         guard case .album(let albumID, _) = selection,
-            !visibleSelection.isEmpty,
+            !selectedUIDs.isEmpty,
             !isTrashMutating
         else { return }
-        let uids = Array(visibleSelection)
+        let uids = Array(selectedUIDs)
         isTrashMutating = true
         Task {
             defer { isTrashMutating = false }
@@ -2056,12 +2059,8 @@ struct MainView: View {
     private func trashPhotos(_ request: TrashRequest) {
         guard request.facade === facade, !request.items.isEmpty, !isTrashMutating else { return }
         let closeViewer = request.closeViewer
-        func stillShown(_ items: [PhotoItem]) -> [PhotoItem] {
-            guard let route = request.gridRoute else { return items }
-            guard selection == route else { return [] }
-            let shown = gridActionIDs(Set(items.map(\.uid)))
-            return items.filter { shown.contains($0.uid) }
-        }
+        let items = request.items.filter { !$0.uid.isLocalPending }
+        let uids = items.map(\.uid)
         isTrashMutating = true
         // The account configuration this trash belongs to; a later sign-in rejects its location clean-up.
         let locationOwner = OfflineLibraryManager.shared.captureLocationOwner()
@@ -2076,24 +2075,18 @@ struct MainView: View {
                 return true
             }
             guard facadeIsCurrent() else { return }
-            let confirmed = stillShown(request.items)
-            guard !confirmed.isEmpty else { return }
-            let local = Set(confirmed.lazy.filter(\.uid.isLocalPending).map(\.uid))
-            var items = confirmed.filter { !$0.uid.isLocalPending }
-            if !local.isEmpty {
-                guard let pending = request.pending, await excludeFromBackup(pending.restricted(to: local)) else {
+            if items.count != request.items.count {
+                guard let pending = request.pending, await excludeFromBackup(pending) else {
                     trashActionFailureMessage = String(localized: "alert.trash_failed_message")
                     return
                 }
-                items = stillShown(items)
-                if items.isEmpty {
+                if uids.isEmpty {
                     selectionMode = false
                     selectedUIDs = []
                     if closeViewer { closePhoto() }
                     return
                 }
             }
-            let uids = items.map(\.uid)
             do {
                 try await backend.trash(uids)
                 guard facadeIsCurrent() else { return }
@@ -2200,14 +2193,13 @@ struct MainView: View {
     }
 
     private var selectedItems: [PhotoItem] {
-        let uids = visibleSelection
         if mapClusterPresentation != nil {
-            return mapClusterModel.allItems.filter { uids.contains($0.uid) }
+            return mapClusterModel.allItems.filter { selectedUIDs.contains($0.uid) }
         }
         // The retained Core snapshot answers the whole-library selection without scanning every item on each
         // action. Filtered routes keep their active-route ordering and membership because their items can include
         // trash or album-only identities that are not present in the whole-library snapshot.
-        return timelineModel.gridItems(matching: uids)
+        return timelineModel.gridItems(matching: selectedUIDs)
     }
 
     private func scheduleSearchCommit(_ value: String) {
@@ -2426,28 +2418,17 @@ struct MainView: View {
         openSettings()
     }
 
-    private var visibleSelection: Set<PhotoUID> { gridActionIDs(selectedUIDs) }
-
-    private func gridActionIDs(_ ids: Set<PhotoUID>) -> Set<PhotoUID> {
-        guard viewerModel == nil else { return [] }
-        let isMapGrid = selection == .map && mapClusterPresentation != nil
-        let gridModel = isMapGrid ? mapClusterModel : timelineModel
-        guard case .loaded = gridModel.gridState, !gridModel.isProvisionalPresentation else { return [] }
-        let collection = shownSmartCollection
-        if collection != nil && collection?.photos == nil { return [] }
-        let required = committedPeopleFilter?.photos ?? committedSuggestionMatches
-        return (isMapGrid ? mapClusterGridProxy : gridProxy).actionIDs(ids) { uid in
-            collection?.photos?.contains(uid) != false && required?.contains(uid) != false
-        }
+    private var selectedPersonPhotos: Set<PhotoUID> {
+        selectedUIDs.filter { stillShowsPersonPhotos([$0]) }
     }
 
-    private var peopleAccessRevoked: Bool {
-        if selection.personID != nil { return shownSmartCollection?.photos?.isEmpty == true }
-        return committedPeopleFilter?.photos.isEmpty == true
+    private func stillShowsPersonPhotos(_ photos: Set<PhotoUID>) -> Bool {
+        guard selection.personID != nil, let members = shownSmartCollection?.photos else { return false }
+        return photos.isSubset(of: members) && photos.allSatisfy { gridProxy.containsItem?($0) == true }
     }
 
     private func peopleContextMenu(_ photos: Set<PhotoUID>) -> NSMenu? {
-        let actions = people.actions(for: photos, shown: gridActionIDs)
+        let actions = people.actions(for: photos, stillShown: stillShowsPersonPhotos)
         guard !actions.isEmpty else { return nil }
         let menu = NSMenu()
         for action in actions {
@@ -2474,13 +2455,10 @@ struct MainView: View {
                 if selection.personID != nil { selection = .people }
             }
             .personSheets(people, thumbnail: portrait)
-            .onChange(of: peopleAccessRevoked) { _, revoked in
-                if revoked { endSelection() }
-            }
             .focusedSceneValue(
                 \.peoplePhotoActions,
                 selection.personID != nil && viewerModel == nil
-                    ? people.actions(for: visibleSelection, shown: gridActionIDs) : nil
+                    ? people.actions(for: selectedPersonPhotos, stillShown: stillShowsPersonPhotos) : nil
             )
             .onChange(of: model.smartSearch?.snapshot.isEnabled) { _, enabled in
                 if enabled != true && selection.needsSmartSearch { selection = .all }
@@ -2666,8 +2644,7 @@ struct MainView: View {
         let local = items.filter(\.uid.isLocalPending).map(\.uid)
         trashRequest = TrashRequest(
             items: items, closeViewer: closeViewer,
-            pending: local.isEmpty ? nil : model.pendingGrid?.prepareDeletion(local),
-            gridRoute: closeViewer ? nil : selection, facade: facade)
+            pending: local.isEmpty ? nil : model.pendingGrid?.prepareDeletion(local), facade: facade)
     }
 
     private var trashConfirmationTitle: String {
@@ -2879,10 +2856,10 @@ struct MainView: View {
                 ToolbarItem(placement: .primaryAction) { albumActionsToolbarMenu }
                 ToolbarSpacer(.fixed, placement: .primaryAction)
             }
-            if selection.personID != nil && !visibleSelection.isEmpty {
+            if selection.personID != nil && !selectedPersonPhotos.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
                     PersonPhotoActions(
-                        model: people, selection: visibleSelection, shown: gridActionIDs,
+                        model: people, selection: selectedPersonPhotos, stillShown: stillShowsPersonPhotos,
                         completed: endSelection)
                 }
             }
@@ -2929,7 +2906,7 @@ struct MainView: View {
                 downloadActionItem
                 AlbumAddButton(
                     coordinator: albumActions,
-                    photoUIDs: Array(visibleSelection), shown: gridActionIDs,
+                    photoUIDs: Array(selectedUIDs),
                     isPresented: $showAlbumDestination,
                     onAlbumsChanged: { Task { await loadAlbums() } },
                     onCompleted: { _ in endSelection() }
@@ -2943,11 +2920,11 @@ struct MainView: View {
                 // Command-Delete is the system-wide delete key equivalent. It opens the same confirmation
                 // as the button, so no selection leaves the library without the user confirming it.
                 .keyboardShortcut(.delete, modifiers: .command)
-                .disabled(visibleSelection.isEmpty || isTrashMutating)
+                .disabled(selectedUIDs.isEmpty || isTrashMutating)
                 .help("toolbar.move_to_trash")
                 .accessibilityLabel("toolbar.move_selected_to_trash")
                 Button {
-                    mutateFavorites(visibleSelection)
+                    mutateFavorites(selectedUIDs)
                 } label: {
                     Label(
                         selectedAllFavorited ? "toolbar.remove_favorite" : "toolbar.favorite_selected",
@@ -2955,7 +2932,7 @@ struct MainView: View {
                     )
                     .labelStyle(.iconOnly)
                 }
-                .disabled(visibleSelection.isEmpty)
+                .disabled(selectedUIDs.isEmpty)
                 .help(selectedAllFavorited ? "toolbar.remove_favorite" : "toolbar.favorite_selected")
                 .accessibilityLabel(selectedAllFavorited ? "toolbar.remove_favorite" : "toolbar.favorite_selected")
                 if case .album(let albumID, _) = selection {
@@ -2964,7 +2941,7 @@ struct MainView: View {
                     } label: {
                         Label("toolbar.set_album_cover", systemImage: "rectangle.badge.checkmark").labelStyle(.iconOnly)
                     }
-                    .disabled(visibleSelection.count != 1 || isSettingAlbumCover)
+                    .disabled(selectedUIDs.count != 1 || isSettingAlbumCover)
                     .help("toolbar.set_album_cover")
                     .accessibilityLabel("toolbar.set_album_cover")
                 }
@@ -2973,7 +2950,7 @@ struct MainView: View {
             // Shared albums live on another account's volume: download and Save to Library only.
             ToolbarItemGroup(placement: .secondaryAction) {
                 downloadActionItem
-                saveToLibraryButton(uids: visibleSelection)
+                saveToLibraryButton(uids: selectedUIDs)
             }
         } else {
             ToolbarItemGroup(placement: .secondaryAction) {
@@ -3068,7 +3045,7 @@ struct MainView: View {
     /// Copies photos from a shared album into the own library. The shared originals stay unchanged.
     private func saveToLibraryButton(uids: Set<PhotoUID>) -> some View {
         Button {
-            saveToLibrary(Array(gridActionIDs(uids)))
+            saveToLibrary(Array(uids))
         } label: {
             if isSavingToLibrary {
                 ProgressSpinner()
@@ -3151,18 +3128,14 @@ struct MainView: View {
     private struct ExportRequest {
         let items: [PhotoItem]
         let zipSuggestedName: String?
-        var stillShown: () -> Bool = { true }
     }
 
     private func downloadSelected() {
         let items = selectedItems
         guard !items.isEmpty, !isExporting else { return }
-        let uids = Set(items.map(\.uid))
-        let route = selection
         Task { @MainActor in
-            var request = await makeExportRequest(
+            let request = await makeExportRequest(
                 for: items, preferredSeriesNameSource: items.count == 1 ? items[0] : nil)
-            request.stillShown = { selection == route && gridActionIDs(uids) == uids }
             startOrConfirmExport(request)
         }
     }
@@ -3177,9 +3150,10 @@ struct MainView: View {
     }
 
     private func startOrConfirmExport(_ request: ExportRequest) {
-        guard !request.items.isEmpty, !isExporting, request.stillShown() else { return }
+        guard !request.items.isEmpty, !isExporting else { return }
         if request.items.count > largeExportThreshold {
-            pendingExport = request
+            pendingExportItems = request.items
+            pendingExportZipName = request.zipSuggestedName
             confirmLargeExport = true  // confirm large multi-downloads before zipping
         } else {
             startExport(request.items, zipSuggestedName: request.zipSuggestedName)

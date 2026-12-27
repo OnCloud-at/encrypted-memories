@@ -58,28 +58,4 @@ import Testing
         #expect(range.currentIndex == 0)
         #expect(range.selection == Set(0...18))
     }
-    @MainActor
-    @Test func aReloadRetainsSelectionAndRevocationBlocksActions() {
-        let grid = GridProxy<Int>()
-        var selection = GridSelectionController<Int>()
-        selection.apply(.replace, flatIndex: 1, id: 2, orderedIDs: [1, 2, 3])
-        grid.containsItem = nil
-        #expect(grid.actionIDs(selection.selected, accepting: { _ in true }).isEmpty)
-        #expect(selection.selected == [2])
-
-        let reordered = [3, 1, 2, 4]
-        grid.containsItem = { reordered.contains($0) }
-        let reloadChangedSelection = selection.reconcile(shown: { reordered.contains($0) })
-        #expect(!reloadChangedSelection)
-        selection.apply(.range, flatIndex: 3, id: 4, orderedIDs: reordered)
-        #expect(selection.selected == [2, 4])
-        #expect(grid.actionIDs(selection.selected, accepting: { $0 == 4 }) == [4])
-
-        let removedUnshownItems = selection.reconcile(shown: { $0 == 4 })
-        #expect(removedUnshownItems)
-        #expect(selection.selected == [4])
-        let leftGrid = selection.clear()
-        #expect(leftGrid)
-        #expect(grid.actionIDs(selection.selected, accepting: { _ in true }).isEmpty)
-    }
 }

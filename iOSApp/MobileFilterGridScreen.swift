@@ -37,7 +37,6 @@ struct MobileFilterGridScreen: View {
     }
     @State private var smartCollections = SmartCollectionModel()
     @State private var selection = MobileGridSelectionController()
-    @State private var gridProxy = GridProxy<PhotoUID>()
     @State private var contextMenu = MobileGridContextMenuController()
     @State private var confirmEmptyTrash = false
     @State private var confirmDeleteAlbum = false
@@ -84,7 +83,7 @@ struct MobileFilterGridScreen: View {
 
     var body: some View {
         alertContent
-            .mobileGridContextMenu(contextMenu, model: model, shown: gridActionIDs, onRemoved: removeContextItems)
+            .mobileGridContextMenu(contextMenu, model: model, onRemoved: removeContextItems)
             .task(id: filter) {
                 if filter.personID != nil { return await load() }
                 guard let id = filter.smartCollection else {
@@ -178,7 +177,6 @@ struct MobileFilterGridScreen: View {
                     selectionMode: selection.isSelecting,
                     selectedUIDs: selection.selected,
                     uploadBadges: pendingTrash.badges,
-                    proxy: gridProxy,
                     onOpenPhoto: open,
                     onToggleSelection: toggleSelectionHandler,
                     onSelectionChanged: filter.isReadOnly ? nil : { selection.replace(with: $0) },
@@ -189,7 +187,7 @@ struct MobileFilterGridScreen: View {
                     },
                     additionalActions: { items in
                         guard let people else { return [] }
-                        return people.actions(for: Set(items.map(\.uid)), shown: gridActionIDs).map {
+                        return people.actions(for: Set(items.map(\.uid)), stillShown: stillShowsPersonPhotos).map {
                             action in
                             UIAction(title: action.title, image: UIImage(systemName: action.systemImage)) { _ in
                                 Task { _ = await action.perform() }
@@ -204,7 +202,7 @@ struct MobileFilterGridScreen: View {
                     },
                     onContextMenuAction: { action, items in
                         contextMenu.perform(
-                            action, items: items, model: model, router: viewerRouter, shown: gridActionIDs,
+                            action, items: items, model: model, router: viewerRouter,
                             context: ViewerCollectionContext(filter: filter), albumID: albumID,
                             onRemoved: removeContextItems)
                     }
@@ -272,7 +270,7 @@ struct MobileFilterGridScreen: View {
                     removeSelectedFromAlbum()
                 }
                 Button(L10n.string("albums.move_photos_to_trash"), role: .destructive) {
-                    selection.requestTrash(in: model, shown: visibleSelection)
+                    selection.requestTrash(in: model)
                 }
                 Button(L10n.string("action.cancel"), role: .cancel) {}
             } message: {
@@ -312,8 +310,8 @@ struct MobileFilterGridScreen: View {
             }
             ToolbarItem(placement: .bottomBar) {
                 PersonPhotoActions(
-                    model: people, selection: visibleSelection,
-                    shown: gridActionIDs
+                    model: people, selection: personGridIsCurrent ? selection.selected : [],
+                    stillShown: stillShowsPersonPhotos
                 ) {
                     selection.finish()
                 }
@@ -336,7 +334,7 @@ struct MobileFilterGridScreen: View {
                         Label(String(localized: "trash.restore_button"), systemImage: "arrow.uturn.backward")
                     }
                 }
-                .disabled(visibleSelection.isEmpty || selection.isBusy || isRestoring)
+                .disabled(selection.selected.isEmpty || selection.isBusy || isRestoring)
                 .accessibilityLabel(String(localized: "trash.restore_a11y"))
                 .mobileSelectionItemVisibility(selection.isSelecting)
             }
@@ -344,14 +342,14 @@ struct MobileFilterGridScreen: View {
             .mobileVisibilityPriority(.high)
         } else if !filter.isReadOnly {
             MobileSelectionToolbarItems(
-                selection: selection, visibleSelection: visibleSelection,
+                selection: selection,
                 canAddToAlbum: model.albumActions?.canAddPhotos == true,
                 isTrashBusy: isRemovingFromAlbum,
                 showAlbumPicker: $showAlbumPicker,
                 onShare: startShare,
                 onTrash: {
                     if albumID == nil {
-                        selection.requestTrash(in: model, shown: visibleSelection)
+                        selection.requestTrash(in: model)
                     } else {
                         showAlbumPhotoActions = true
                     }
@@ -364,8 +362,8 @@ struct MobileFilterGridScreen: View {
     @ViewBuilder private func albumPicker(regularPresentation: Bool) -> some View {
         MobileAlbumDestinationPicker(
             model: model,
-            photoUIDs: snapshot.orderedUIDs(including: visibleSelection),
-            shown: gridActionIDs, regularPresentation: regularPresentation,
+            photoUIDs: snapshot.orderedUIDs(including: selection.selected),
+            regularPresentation: regularPresentation,
             onCompleted: {
                 showAlbumPicker = false
                 selection.finish()
@@ -478,6 +476,7 @@ struct MobileFilterGridScreen: View {
         if filter.personID != nil && !personGridIsCurrent {
             snapshotReconciler.reset()
             projectedPersonPhotos = nil
+            selection.finish()
             phase = collection.content == .failed ? .failed("") : .loading
         }
         guard collection.content != .failed else {
@@ -496,24 +495,13 @@ struct MobileFilterGridScreen: View {
         guard !Task.isCancelled, filter.personID == nil || self.collection?.photos == photos,
             snapshotReconciler.publishLoaded(shown, token: token)
         else { return }
-        if filter.personID != nil {
-            projectedPersonPhotos = photos
-            if photos.isEmpty {
-                selection.finish()
-            } else {
-                selection.selected.formIntersection(photos)
-            }
-        }
+        if filter.personID != nil { projectedPersonPhotos = photos }
         phase = .loaded
     }
 
-    private var visibleSelection: Set<PhotoUID> { gridActionIDs(selection.selected) }
-
-    private func gridActionIDs(_ ids: Set<PhotoUID>) -> Set<PhotoUID> {
-        guard phase == .loaded, personGridIsCurrent else { return [] }
-        return gridProxy.actionIDs(ids) { uid in
-            snapshot.index(of: uid) != nil || pendingTrash.items.contains { $0.uid == uid }
-        }
+    private func stillShowsPersonPhotos(_ photos: Set<PhotoUID>) -> Bool {
+        personGridIsCurrent && projectedPersonPhotos.map { photos.isSubset(of: $0) } == true
+            && photos.allSatisfy { snapshot.index(of: $0) != nil }
     }
 
     private func open(_ item: PhotoItem) {
@@ -564,13 +552,13 @@ struct MobileFilterGridScreen: View {
     private func startShare() {
         guard let backend = model.backend else { return }
         selection.startShare(
-            items: snapshot.items(withUIDs: visibleSelection), backend: backend
+            items: snapshot.items(withUIDs: selection.selected), backend: backend
         )
     }
 
     private func performTrash(_ request: MobileLibraryModel.TrashRequest) {
         let epoch = snapshotReconciler.epoch
-        selection.performTrash(request, in: model, shown: gridActionIDs) { uids in
+        selection.performTrash(request, in: model) { uids in
             if await snapshotReconciler.remove(uids, within: epoch) {
                 phase = .loaded
             }
@@ -578,8 +566,8 @@ struct MobileFilterGridScreen: View {
     }
 
     private func removeSelectedFromAlbum() {
-        guard let albumID, !visibleSelection.isEmpty, !isRemovingFromAlbum else { return }
-        let uids = snapshot.orderedUIDs(including: visibleSelection)
+        guard let albumID, !selection.selected.isEmpty, !isRemovingFromAlbum else { return }
+        let uids = snapshot.orderedUIDs(including: selection.selected)
         isRemovingFromAlbum = true
         let epoch = snapshotReconciler.epoch
         Task {
@@ -597,7 +585,7 @@ struct MobileFilterGridScreen: View {
     }
 
     @MainActor private func restoreSelected() {
-        let selectedItems = routeItems(visibleSelection)
+        let selectedItems = routeItems(selection.selected)
         guard !selectedItems.isEmpty, !isRestoring else { return }
         isRestoring = true
         let epoch = snapshotReconciler.epoch

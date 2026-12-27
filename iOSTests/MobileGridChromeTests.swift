@@ -268,7 +268,7 @@ struct ChromeProbeShell: View {
                         ToolbarSpacer(.fixed, placement: .topBarTrailing)
                         ToolbarItem(placement: .topBarTrailing) { Button("Auswählen") {} }
                         MobileSelectionToolbarItems(
-                            selection: state.selection, visibleSelection: state.selection.selected,
+                            selection: state.selection,
                             canAddToAlbum: true,
                             showAlbumPicker: .constant(false),
                             onShare: {},

@@ -100,15 +100,13 @@ final class MobileGridSelectionController {
         }
     }
 
-    func requestTrash(in model: MobileLibraryModel, shown: Set<PhotoUID>? = nil) {
-        let uids = shown ?? selected
-        guard !uids.isEmpty, !isBusy else { return }
-        trashRequest = model.prepareTrash(uids)
+    func requestTrash(in model: MobileLibraryModel) {
+        guard !selected.isEmpty, !isBusy else { return }
+        trashRequest = model.prepareTrash(selected)
     }
 
     func performTrash(
         _ request: MobileLibraryModel.TrashRequest, in model: MobileLibraryModel,
-        shown: @escaping (Set<PhotoUID>) -> Set<PhotoUID> = { $0 },
         failureMessage: String = String(localized: "selection.trash_failed"),
         onSuccess: @escaping @MainActor (Set<PhotoUID>) async -> Void = { _ in }
     ) {
@@ -117,11 +115,9 @@ final class MobileGridSelectionController {
         trashTask = Task {
             defer { isTrashing = false }
             do {
-                let removed = try await model.trashItems(request, shown: shown)
-                if !removed.isEmpty {
-                    await onSuccess(removed)
-                    finish()
-                }
+                try await model.trashItems(request)
+                await onSuccess(request.uids)
+                finish()
             } catch {
                 actionError = MobileSelectionError(message: failureMessage)
             }
@@ -129,10 +125,10 @@ final class MobileGridSelectionController {
     }
 
     func performFavorite(
-        shown: Set<PhotoUID>? = nil, failureMessage: String = L10n.string("selection.favorite_failed"),
+        failureMessage: String = L10n.string("selection.favorite_failed"),
         _ action: @escaping @MainActor (Set<PhotoUID>) async -> Bool
     ) {
-        let uids = shown ?? selected
+        let uids = selected
         guard !uids.isEmpty, !isBusy else { return }
         isFavoriting = true
         Task {

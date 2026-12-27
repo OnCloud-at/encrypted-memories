@@ -20,7 +20,6 @@ struct MobileMapClusterSeriesScreen: View {
     @Environment(MobileLibraryModel.self) private var model
     @Environment(MobileViewerRouter.self) private var viewerRouter
     @State private var selection = MobileGridSelectionController()
-    @State private var gridProxy = GridProxy<PhotoUID>()
     @State private var pageIndex = 0
     @State private var clusterItems: [PhotoItem] = []
     @State private var placeName: String?
@@ -38,7 +37,7 @@ struct MobileMapClusterSeriesScreen: View {
 
     var body: some View {
         content
-            .mobileGridContextMenu(contextMenu, model: model, shown: gridActionIDs)
+            .mobileGridContextMenu(contextMenu, model: model)
             .mobileNavigationTitle(selection.barTitle(default: placeTitle))
             .toolbar { toolbarContent }
             .mobileAlbumPicker(isPresented: $showAlbumPicker, picker: albumPicker)
@@ -49,8 +48,7 @@ struct MobileMapClusterSeriesScreen: View {
                 clusterItems = Array(model.selectedItems(Set(currentPage.uids)).reversed())
             }
             .mobileSharePresentation(selection: selection)
-            .onDisappear { selection.finish() }
-            .mobileSelectionAlerts(selection: selection) { selection.performTrash($0, in: model, shown: gridActionIDs) }
+            .mobileSelectionAlerts(selection: selection) { selection.performTrash($0, in: model) }
     }
 
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
@@ -76,11 +74,11 @@ struct MobileMapClusterSeriesScreen: View {
             .mobileVisibilityPriority(.high)
         }
         MobileSelectionToolbarItems(
-            selection: selection, visibleSelection: visibleSelection,
+            selection: selection,
             canAddToAlbum: model.albumActions?.canAddPhotos == true,
             showAlbumPicker: $showAlbumPicker,
             onShare: startShare,
-            onTrash: { selection.requestTrash(in: model, shown: visibleSelection) },
+            onTrash: { selection.requestTrash(in: model) },
             albumPicker: albumPicker
         )
     }
@@ -88,8 +86,8 @@ struct MobileMapClusterSeriesScreen: View {
     @ViewBuilder private func albumPicker(regularPresentation: Bool) -> some View {
         MobileAlbumDestinationPicker(
             model: model,
-            photoUIDs: model.selectedUIDs(visibleSelection),
-            shown: gridActionIDs, regularPresentation: regularPresentation,
+            photoUIDs: model.selectedUIDs(selection.selected),
+            regularPresentation: regularPresentation,
             onCompleted: {
                 showAlbumPicker = false
                 selection.finish()
@@ -111,7 +109,6 @@ struct MobileMapClusterSeriesScreen: View {
                     selectedUIDs: selection.selected,
                     isActive: true,
                     scrollToTopSignal: pageIndex,
-                    proxy: gridProxy,
                     onOpenPhoto: open,
                     onToggleSelection: selection.toggle,
                     onSelectionChanged: selection.replace(with:),
@@ -119,8 +116,7 @@ struct MobileMapClusterSeriesScreen: View {
                     onDragOutFailed: { selection.actionError = MobileSelectionError(message: $0.localizedMessage) },
                     contextMenuActions: { contextMenu.actions(for: $0, model: model) },
                     onContextMenuAction: { action, items in
-                        contextMenu.perform(
-                            action, items: items, model: model, router: viewerRouter, shown: gridActionIDs)
+                        contextMenu.perform(action, items: items, model: model, router: viewerRouter)
                     }
                 )
                 .ignoresSafeArea(edges: .bottom)
@@ -142,16 +138,10 @@ struct MobileMapClusterSeriesScreen: View {
         )
     }
 
-    private var visibleSelection: Set<PhotoUID> { gridActionIDs(selection.selected) }
-
-    private func gridActionIDs(_ ids: Set<PhotoUID>) -> Set<PhotoUID> {
-        gridProxy.actionIDs(ids) { uid in clusterItems.contains { $0.uid == uid } }
-    }
-
     private func startShare() {
         guard let backend = model.backend else { return }
         selection.startShare(
-            items: model.selectedItems(visibleSelection), backend: backend
+            items: model.selectedItems(selection.selected), backend: backend
         )
     }
 

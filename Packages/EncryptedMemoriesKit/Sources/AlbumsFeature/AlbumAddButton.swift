@@ -12,7 +12,6 @@ public struct AlbumAddButton: View {
     #endif
     private let coordinator: AlbumActionCoordinator
     private let photoUIDs: [PhotoUID]
-    private let shown: (Set<PhotoUID>) -> Set<PhotoUID>
     @Binding private var isPresented: Bool
     private let arrowEdge: Edge
     private let onAlbumsChanged: () -> Void
@@ -20,7 +19,7 @@ public struct AlbumAddButton: View {
 
     public init(
         coordinator: AlbumActionCoordinator,
-        photoUIDs: [PhotoUID], shown: @escaping (Set<PhotoUID>) -> Set<PhotoUID> = { $0 },
+        photoUIDs: [PhotoUID],
         isPresented: Binding<Bool>,
         arrowEdge: Edge = .top,
         onAlbumsChanged: @escaping () -> Void = {},
@@ -28,7 +27,6 @@ public struct AlbumAddButton: View {
     ) {
         self.coordinator = coordinator
         self.photoUIDs = photoUIDs
-        self.shown = shown
         _isPresented = isPresented
         self.arrowEdge = arrowEdge
         self.onAlbumsChanged = onAlbumsChanged
@@ -47,7 +45,7 @@ public struct AlbumAddButton: View {
         .popover(isPresented: $isPresented, arrowEdge: arrowEdge) {
             AlbumDestinationPicker(
                 coordinator: coordinator,
-                photoUIDs: photoUIDs, shown: shown,
+                photoUIDs: photoUIDs,
                 regularPresentation: regularPresentation,
                 onAlbumsChanged: onAlbumsChanged,
                 onCompleted: { albumID in

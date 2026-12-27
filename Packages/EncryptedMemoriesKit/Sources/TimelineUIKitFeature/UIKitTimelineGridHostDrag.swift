@@ -458,10 +458,7 @@
                         identifier: UIAction.Identifier(action.rawValue),
                         attributes: action == .trash ? .destructive : []
                     ) { [weak self] _ in
-                        guard let self, let host else { return }
-                        let ids = GridProxy.actionIDs(Set(items.map(\.uid))) { host.itemIndexByUID[$0] != nil }
-                        let items = items.filter { ids.contains($0.uid) }
-                        guard !items.isEmpty else { return }
+                        guard let self else { return }
                         switch action {
                         case .share: self.shareViaActivityController(items: items)
                         case .copy: self.copyToPasteboard(items: items)
