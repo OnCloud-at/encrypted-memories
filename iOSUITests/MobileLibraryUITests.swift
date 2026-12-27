@@ -713,7 +713,23 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(keyboardExists, "Search tab must focus the keyboard")
         guard keyboardExists else { return }
         if UIDevice.current.userInterfaceIdiom == .phone {
-            field.typeText("Spring")
+            XCTAssertTrue(field.typeHostedText("alpha"))
+            XCTAssertTrue(firstPhoto.waitForHostedExistence(), "Search must show matching photos")
+            firstPhoto.pressForGridPhotoMenu()
+            let addToAlbum = app.buttons["Add to Album"].firstMatch
+            XCTAssertTrue(addToAlbum.waitForHostedExistence(), "Holding a search result must open the photo menu")
+            let viewerClose = app.navigationBars.buttons["Close"].firstMatch
+            XCTAssertFalse(viewerClose.exists, "Holding a search result must leave the viewer closed")
+            addToAlbum.tap()
+            let cancel = app.barButton(titled: "Cancel")
+            XCTAssertTrue(cancel.waitForHostedExistence())
+            cancel.tap()
+            XCTAssertTrue(cancel.waitForHostedDisappearance())
+            XCTAssertTrue(firstPhoto.waitForHostedExistence())
+            app.tapOnScreen(firstPhoto)
+            XCTAssertTrue(viewerClose.waitForHostedExistence(), "A short tap must open the viewer")
+            viewerClose.tap()
+            XCTAssertTrue(field.waitForHostedExistence())
         }
         if UIDevice.current.userInterfaceIdiom == .pad {
             let openScreenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())

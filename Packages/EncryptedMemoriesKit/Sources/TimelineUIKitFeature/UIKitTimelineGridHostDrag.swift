@@ -339,7 +339,6 @@
             willDisplayMenuFor configuration: UIContextMenuConfiguration,
             animator: (any UIContextMenuInteractionAnimating)?
         ) {
-            host?.cancelPhotoTap()
             systemPresentations += 1
         }
 
