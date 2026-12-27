@@ -3765,8 +3765,42 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertEqual(effects.trashed, [[PhotoUID(volumeID: "vol", nodeID: "late")]])
     }
 
+    func testAnOfflineDeleteDefersLaterRequestsAndRetriesEveryPhotoWhenOnline() async throws {
+        await coordinator.close()
+        let photos = (0...ExactDuplicateFinder.maximumTrashRequestSize).map {
+            PhotoUID(volumeID: "vol", nodeID: "offline-\($0)")
+        }
+        let requests = photos.map {
+            PendingExclusionRequest(
+                key: key($0.nodeID), presentation: nil, remote: PhotoUID(volumeID: "", nodeID: $0.nodeID))
+        }
+        XCTAssertEqual(store.exclude(requests, at: date)?.count, photos.count)
+        XCTAssertTrue(change("UPDATE source_state SET needs_queue_sync=0;"))
+        let relations = FakeChecker()
+        relations.linkActivityProvider = { _ in true }
+        effects.volumeID = "vol"
+        effects.offline = true
+        coordinator = makeCoordinator(relations: relations)
+        await coordinator.start()
+        let waiting = store.sourceStates()
+        XCTAssertEqual(effects.trashed.map(\.count), [ExactDuplicateFinder.maximumTrashRequestSize])
+        XCTAssertEqual(waiting.count, photos.count)
+        XCTAssertTrue(
+            waiting.allSatisfy {
+                $0.remoteOperation == nil && $0.needsRemoteTrash && $0.nextAttemptAt > date
+            })
+        XCTAssertEqual(try rawCount("SELECT COUNT(*) FROM remote_operation;"), 0)
+        await coordinator.close()
+        effects.offline = false
+        let next = try XCTUnwrap(waiting.map(\.nextAttemptAt).max())
+        coordinator = makeCoordinator(relations: relations, clock: ResultWriteClock(next))
+        await coordinator.start()
+        XCTAssertEqual(Set(effects.trashed.dropFirst().joined()), Set(photos))
+        XCTAssertTrue(store.sourceStates().allSatisfy { $0.remoteTrashed && !$0.needsRemoteTrash })
+    }
+
     func testOnlyThePhotoWithoutAnAnswerFromProtonTriesTheTrashAgain() async throws {
-        let ids = ["answered", "unanswered", "moved"]
+        let ids = ["answered", "unanswered", "moved", "gone", "draft"]
         effects.volumeID = "vol"
         for id in ids { enqueue(id, state: .uploading) }
         await coordinator.start()
@@ -3780,7 +3814,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         }
         let remote = PhotoUID(volumeID: "vol", nodeID: "link-unanswered")
         let moved = PhotoUID(volumeID: "vol", nodeID: "link-moved")
-        effects.trashRetry = [remote, moved]
+        effects.trashRetry = Set(ids.dropFirst().map { PhotoUID(volumeID: "vol", nodeID: "link-\($0)") })
         await coordinator.exclude(ids.map { key($0).localUID })
 
         let answered = try XCTUnwrap(store.sourceState(for: key("answered")))
@@ -3793,6 +3827,8 @@ final class PendingBackupCoordinatorTests: XCTestCase {
 
         // The move applied, but its answer was lost. After restart the first read cannot establish its effect.
         let relations = FakeChecker()
+        relations.linkVisibilityByID["link-draft"] = .init(
+            isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, isExplicitDraft: true)
         relations.linkVisibilityByID[moved.nodeID] = .init(
             isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 123)
         effects.trashRetry = []
@@ -3803,10 +3839,19 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         let unresolved = try XCTUnwrap(store.sourceState(for: key("moved")))
         XCTAssertTrue(unresolved.needsRemoteTrash, "a different library cannot confirm the move")
         await coordinator.close()
+        let old = PhotoUID(volumeID: "old", nodeID: remote.nodeID)
+        let previous = try XCTUnwrap(
+            store.exclude(
+                [
+                    PendingExclusionRequest(key: key("old"), presentation: nil, remote: old)
+                ], at: date))
+        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: previous), [key("old")])
         effects.volumeID = "vol"
         coordinator = makeCoordinator(relations: relations, clock: ResultWriteClock(unresolved.nextAttemptAt))
         await coordinator.start()
         let waiting = try XCTUnwrap(store.sourceState(for: unanswered.key))
+        XCTAssertFalse(try XCTUnwrap(store.sourceState(for: key("old"))).needsRemoteTrash)
+        XCTAssertTrue(try XCTUnwrap(store.sourceState(for: key("gone"))).needsRemoteTrash)
         XCTAssertTrue(try XCTUnwrap(store.sourceState(for: key("moved"))).remoteTrashed)
         XCTAssertEqual(waiting.remoteOperation, .remoteTrash)
         XCTAssertTrue(waiting.needsRemoteTrash)
@@ -3815,11 +3860,14 @@ final class PendingBackupCoordinatorTests: XCTestCase {
 
         // Another device restored the photo in the meantime. Only a fresh delete may move it again.
         await coordinator.close()
+        relations.deletionMetadata = .init(states: [:], complete: true)
         relations.linkVisibilityByID[remote.nodeID] = .init(
             isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
         coordinator = makeCoordinator(relations: relations, clock: ResultWriteClock(waiting.nextAttemptAt))
         await coordinator.start()
         let kept = try XCTUnwrap(store.sourceState(for: unanswered.key))
+        XCTAssertFalse(try XCTUnwrap(store.sourceState(for: key("gone"))).needsRemoteTrash)
+        XCTAssertTrue(try XCTUnwrap(store.sourceState(for: key("draft"))).needsRemoteTrash)
         XCTAssertEqual(kept.desired, .excluded)
         XCTAssertNil(kept.remoteOperation)
         XCTAssertFalse(kept.needsRemoteTrash)
@@ -6963,6 +7011,11 @@ private final class FakePendingEffects: PendingBackupEffects, @unchecked Sendabl
     private var _favoriteResult = PendingEffectResult.done
     private var _volumeID: String? = "photos-volume"
     private var _trashRetry = Set<PhotoUID>()
+    private var _offline = false
+    var offline: Bool {
+        get { lock.withLock { _offline } }
+        set { lock.withLock { _offline = newValue } }
+    }
     private var _order: [String] = []
 
     var order: [String] { lock.withLock { _order } }
@@ -7103,6 +7156,7 @@ private final class FakePendingEffects: PendingBackupEffects, @unchecked Sendabl
         let answer = lock.withLock {
             _trashed.append(uids)
             _order.append("trash")
+            if _offline { return PendingBatchEffectResult.refused(uids) }
             return PendingBatchEffectResult(retry: _trashRetry.intersection(uids))
         }
         await trashCompletionGate?.pass()

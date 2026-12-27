@@ -13,6 +13,11 @@ public enum LaterTrashResult: Sendable, Equatable {
     case unchanged, scheduled, unreadable
 }
 
+/// A pending move may have succeeded. A live photo could have been restored on another device.
+public enum PendingTrashObservation: Sendable {
+    case active, removed
+}
+
 /// Device-local state for pending grid tiles (`pending-backup-v1.sqlite`): desired backup state per source,
 /// duplicate-check evidence, handoffs to Proton photos, deferred actions and photos the app saved itself.
 ///
@@ -1162,7 +1167,7 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
     /// observation, keep the old restore target if the request may have run.
     /// A later target of the same delete takes over as after a confirmed move.
     private func endTrashLocked(
-        _ state: PendingSourceState, observed: RemoteLinkVisibility.RootCopyAnswer? = nil
+        _ state: PendingSourceState, observed: PendingTrashObservation? = nil
     ) -> Bool {
         guard let remote = state.remote else { return true }
         guard
@@ -1178,7 +1183,7 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                   AND (remote_op IS NULL OR remote_op IN (\(Self.sqlList(PendingSourceEffect.self))));
                 """,
                 bind: { stmt in
-                    sqlite3_bind_int(stmt, 1, observed == .activeMain ? 0 : 1)
+                    sqlite3_bind_int(stmt, 1, observed == .active ? 0 : 1)
                     sqlite3_bind_int(stmt, 2, observed == nil ? 1 : 0)
                     try bindKey(stmt, state.key, from: 3)
                     sqlite3_bind_int64(stmt, 5, state.generation)
@@ -1204,7 +1209,7 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
     /// Until a confirmed completion clears the marker, new decisions treat the request as possibly done.
     public func beginRemoteOperation(
         _ effect: PendingSourceEffect,
-        for states: [PendingSourceState], checkedTrash: [PhotoUID: RemoteLinkVisibility] = [:]
+        for states: [PendingSourceState], checkedTrash: [PhotoUID: PendingTrashObservation] = [:]
     ) -> Set<PendingSourceKey>? {
         guard !states.isEmpty, effect != .queueSync else { return [] }
         return connection.withLock {
@@ -1222,9 +1227,8 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                                     volumeID: remote.volumeID)
                             else { return false }
                             if sent {
-                                let answer = checkedTrash[remote]?.rootCopyAnswer
-                                if answer == .activeMain || answer == .trashed {
-                                    guard endTrashLocked(state, observed: answer) else { return false }
+                                if let answer = checkedTrash[remote], !endTrashLocked(state, observed: answer) {
+                                    return false
                                 }
                                 continue
                             }
@@ -1342,20 +1346,33 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
     /// decision; return true without updating the row so the pending write is dropped.
     @discardableResult
     public func deferEffects(
-        for key: PendingSourceKey, at date: Date, generation: Int64? = nil
+        for key: PendingSourceKey, at date: Date, generation: Int64? = nil, unappliedTrash: PhotoUID? = nil
     ) -> Bool {
-        standaloneWrite(refusing: false) {
+        func deferLocked() -> Bool {
             guard case .readable(let current) = sourceStateLocked(key) else { return false }
             guard let state = current else { return true }
             if let generation = generation, state.generation != generation { return true }
+            if let remote = unappliedTrash {
+                guard let generation, state.remote == remote, state.remoteOperation == .remoteTrash else { return true }
+                guard
+                    operationMatches(
+                        .remoteTrash, key: key, generation: generation, linkID: remote.nodeID,
+                        volumeID: remote.volumeID
+                    ) == true, clearOperationBinding(for: key), sqlite3_changes(db) == 1
+                else { return false }
+            }
             let next = date.addingTimeInterval(PendingRetrySchedule.delay(afterAttempts: state.attempts))
+            let clear = unappliedTrash == nil ? "" : "remote_op=NULL, "
             return execute(
-                "UPDATE source_state SET attempts=attempts+1, next_attempt_at=?, updated_at=? WHERE source_kind=? AND source_id=?;"
+                "UPDATE source_state SET \(clear)attempts=attempts+1, next_attempt_at=?, updated_at=? WHERE source_kind=? AND source_id=?;"
             ) { stmt in
                 sqlite3_bind_double(stmt, 1, next.timeIntervalSince1970)
                 sqlite3_bind_double(stmt, 2, date.timeIntervalSince1970)
                 try bindKey(stmt, key, from: 3)
             }
+        }
+        return standaloneWrite(refusing: false) {
+            unappliedTrash == nil ? deferLocked() : transaction(deferLocked)
         }
     }
 
@@ -2186,11 +2203,12 @@ public protocol PendingBackupStore: UploadBackupExclusionFiltering, AnyObject, S
     /// Reserves the remote effect of these states for one generation. Nil means the reservation failed and nothing
     /// changed.
     func beginRemoteOperation(
-        _ effect: PendingSourceEffect, for states: [PendingSourceState], checkedTrash: [PhotoUID: RemoteLinkVisibility]
+        _ effect: PendingSourceEffect, for states: [PendingSourceState],
+        checkedTrash: [PhotoUID: PendingTrashObservation]
     ) -> Set<PendingSourceKey>?
     /// Defers the effects of one key to the generation. False when the write failed.
     @discardableResult
-    func deferEffects(for key: PendingSourceKey, at date: Date, generation: Int64?) -> Bool
+    func deferEffects(for key: PendingSourceKey, at date: Date, generation: Int64?, unappliedTrash: PhotoUID?) -> Bool
     /// Removes these keys from the Recently Deleted listing duty. False when the write failed.
     @discardableResult
     func unlistFromTrash(_ keys: [PendingSourceKey], at date: Date) -> Bool

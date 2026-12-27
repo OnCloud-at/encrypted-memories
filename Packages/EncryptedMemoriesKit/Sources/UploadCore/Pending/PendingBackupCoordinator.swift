@@ -130,7 +130,7 @@ public actor PendingBackupCoordinator {
     /// Results that must be saved before the same effect or action can be dispatched again.
     private enum PendingEffectWrite {
         case complete(PendingSourceEffect, generation: Int64, remoteLinkID: String?)
-        case deferAttempt(generation: Int64)
+        case deferAttempt(generation: Int64, unappliedTrash: PhotoUID? = nil)
     }
 
     /// The same identity that the store checks before changing or deleting an action.
@@ -2259,7 +2259,7 @@ public actor PendingBackupCoordinator {
             let restoring = due().filter {
                 $0.needsRemoteRestore && $0.desired == .included && $0.remote != nil
             }
-            await performRemote(.remoteRestore, restoring)
+            _ = await performRemote(.remoteRestore, restoring)
             guard !closed else { return }
             await performQueueSync(
                 due().filter {
@@ -2271,7 +2271,12 @@ public actor PendingBackupCoordinator {
             let size = ExactDuplicateFinder.maximumTrashRequestSize
             for start in stride(from: 0, to: trash.count, by: size) {
                 guard !closed else { return }
-                await performRemote(.remoteTrash, Array(trash[start...].prefix(size)))
+                let end = min(start + size, trash.count)
+                if await performRemote(.remoteTrash, Array(trash[start..<end])) {
+                    guard !closed else { return }
+                    deferAttempts(trash[end...])
+                    break
+                }
             }
             guard !closed else { return }
             // A restore can make deferred actions eligible again. Inside the loop, so a request that arrives
@@ -2453,63 +2458,79 @@ public actor PendingBackupCoordinator {
 
     private func checkPriorTrash(
         _ states: [PendingSourceState], volume: String
-    ) async -> [PhotoUID: RemoteLinkVisibility] {
+    ) async -> [PhotoUID: PendingTrashObservation] {
         let photos = Set(states.compactMap { $0.remoteOperation == .remoteTrash ? $0.remote : nil })
-        guard !photos.isEmpty, !volume.isEmpty, let relations,
+        guard !photos.isEmpty, let relations,
             (try? await relations.ownPhotosVolumeID()) == volume
         else { return [:] }
         let own = photos.filter { $0.inVolume(volume).volumeID == volume }
-        guard !own.isEmpty, let read = try? await relations.linkVisibility(of: Array(Set(own.map(\.nodeID))))
-        else { return [:] }
-        var checked: [PhotoUID: RemoteLinkVisibility] = [:]
-        for photo in own { checked[photo] = read[photo.nodeID] }
+        var checked: [PhotoUID: PendingTrashObservation] = [:]
+        for photo in photos.subtracting(own) { checked[photo] = .removed }
+        let ids = Set(own.map(\.nodeID))
+        guard !ids.isEmpty, let read = try? await relations.linkVisibility(of: Array(ids)) else { return checked }
+        let missing = ids.subtracting(read.keys)
+        let snapshot = missing.isEmpty ? nil : try? await relations.linkStateSnapshot(of: Array(missing))
+        for photo in own {
+            switch read[photo.nodeID]?.rootCopyAnswer {
+            case .activeMain: checked[photo] = .active
+            case .trashed: checked[photo] = .removed
+            case nil where snapshot?.confirmsOmission(of: [photo.nodeID]) == true: checked[photo] = .removed
+            default: break
+            }
+        }
         return checked
     }
 
-    private func performRemote(_ effect: PendingSourceEffect, _ states: [PendingSourceState]) async {
-        let states = states.filter { !effectWriteIsPending($0.key) }
-        guard !states.isEmpty else { return }
+    private func deferAttempts(_ states: ArraySlice<PendingSourceState>) {
         let date = now()
+        for state in states where !effectWriteIsPending(state.key) {
+            writeEffect(.deferAttempt(generation: state.generation), for: state.key, at: date)
+        }
+        reloadSourceStates(states.map(\.key))
+    }
+
+    /// Returns true when the request needs a retry and later requests must wait.
+    private func performRemote(_ effect: PendingSourceEffect, _ states: [PendingSourceState]) async -> Bool {
+        let states = states.filter { !effectWriteIsPending($0.key) }
+        guard !states.isEmpty else { return false }
         let volume = await effects.photosVolumeID()
-        guard !closed else { return }
-        guard let volume else {
-            for state in states { writeEffect(.deferAttempt(generation: state.generation), for: state.key, at: date) }
-            reloadSourceStates(states.map(\.key))
-            return
+        guard !closed else { return false }
+        guard let volume, !volume.isEmpty else {
+            deferAttempts(states[...])
+            return true
         }
         let checked = effect == .remoteTrash ? await checkPriorTrash(states, volume: volume) : [:]
-        guard !closed else { return }
+        guard !closed else { return false }
         // Marked right before dispatch, and only while the state still wants this effect for the same
         // generation: a decision taken during the volume lookup wins. Until a confirmed completion, new
         // decisions treat the request as possibly done.
         guard let marked = store.beginRemoteOperation(effect, for: states, checkedTrash: checked) else {
             beginFailedKeys.formUnion(states.map(\.key))
-            return
+            return false
         }
         let dispatched = states.filter { marked.contains($0.key) }
         // An unanswered move keeps its marker. A later target without a marker can run immediately.
         let skipped = states.filter { !marked.contains($0.key) }
         if effect == .remoteTrash, !skipped.isEmpty {
             reloadSourceStates(skipped.map(\.key))
-            var deferred: [PendingSourceKey] = []
+            var deferred: [PendingSourceState] = []
             for state in skipped {
                 guard !unreadableSourceStates.contains(state.key), let current = sourceStates[state.key],
                     current.needsRemoteTrash
                 else { continue }
                 if current.remoteOperation == .remoteTrash && current.generation == state.generation {
-                    writeEffect(.deferAttempt(generation: state.generation), for: state.key, at: date)
-                    deferred.append(state.key)
+                    deferred.append(state)
                 } else {
                     reconcileAgain = true
                 }
             }
-            reloadSourceStates(deferred)
+            deferAttempts(deferred[...])
             listsDirty = true
             scheduleMembershipPublish()
         }
         guard !dispatched.isEmpty else {
             if effect != .remoteTrash { reloadSourceStates(states.map(\.key)) }
-            return
+            return false
         }
         let uids = dispatched.compactMap { Self.normalized($0.remote, volume: volume) }
         let result: PendingBatchEffectResult =
@@ -2518,10 +2539,16 @@ public actor PendingBackupCoordinator {
             case .remoteRestore: await effects.restoreRemote(uids)
             case .queueSync: .done
             }
-        guard !closed else { return }
+        guard !closed else { return false }
         // Only photos without a confirmed answer try again. A photo that can no longer be trashed or restored
         // (deleted permanently) needs no further attempt, and one unanswered photo never holds back the others.
-        finish(effect, dispatched, at: date) { state in
+        let unapplied = effect == .remoteTrash ? result.notApplied : []
+        finish(
+            effect, dispatched, at: now(),
+            unappliedTrash: { state in
+                Self.normalized(state.remote, volume: volume).map(unapplied.contains) == true
+            }
+        ) { state in
             Self.normalized(state.remote, volume: volume).map { !result.retry.contains($0) } ?? true
         }
         // A finished trash can leave the trash of a later commit due, see
@@ -2535,6 +2562,7 @@ public actor PendingBackupCoordinator {
                 && state.remote?.nodeID != dispatchedState.remote?.nodeID
         }
         if effect == .remoteTrash, movedOn { reconcileAgain = true }
+        return !result.retry.isEmpty
     }
 
     private func finish(_ effect: PendingSourceEffect, _ states: [PendingSourceState], succeeded: Bool, at date: Date) {
@@ -2545,7 +2573,7 @@ public actor PendingBackupCoordinator {
         _ effect: PendingSourceEffect,
         _ states: [PendingSourceState],
         at date: Date,
-        succeeded: (PendingSourceState) -> Bool
+        unappliedTrash: (PendingSourceState) -> Bool = { _ in false }, succeeded: (PendingSourceState) -> Bool
     ) {
         for state in states {
             if succeeded(state) {
@@ -2553,7 +2581,10 @@ public actor PendingBackupCoordinator {
                     .complete(effect, generation: state.generation, remoteLinkID: state.remote?.nodeID),
                     for: state.key, at: date)
             } else {
-                writeEffect(.deferAttempt(generation: state.generation), for: state.key, at: date)
+                writeEffect(
+                    .deferAttempt(
+                        generation: state.generation, unappliedTrash: unappliedTrash(state) ? state.remote : nil),
+                    for: state.key, at: date)
             }
         }
         reloadSourceStates(states.map(\.key))
@@ -2590,8 +2621,8 @@ public actor PendingBackupCoordinator {
             } else if saved, effect == .remoteTrash {
                 unreadableLaterTrashKeys.remove(key)
             }
-        case .deferAttempt(let generation):
-            saved = store.deferEffects(for: key, at: date, generation: generation)
+        case .deferAttempt(let generation, let unapplied):
+            saved = store.deferEffects(for: key, at: date, generation: generation, unappliedTrash: unapplied)
         }
         if saved {
             pendingEffectWrites.removeValue(forKey: key)

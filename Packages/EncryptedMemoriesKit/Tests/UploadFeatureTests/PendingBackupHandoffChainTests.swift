@@ -256,16 +256,11 @@ final class PendingBackupHandoffChainTests: XCTestCase {
         let fixture = try PersistentHandoffChain()
         try fixture.record(fixture.latest, revision: 3)
         let pending = try XCTUnwrap(fixture.state)
-        let restored = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
-        let draft = RemoteLinkVisibility(
-            isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, isExplicitDraft: true)
-        XCTAssertEqual(
-            fixture.store.beginRemoteOperation(.remoteTrash, for: [pending], checkedTrash: [fixture.original: draft]),
-            [])
+        XCTAssertEqual(fixture.store.beginRemoteOperation(.remoteTrash, for: [pending]), [])
         XCTAssertEqual(fixture.state, pending)
         XCTAssertEqual(
             fixture.store.beginRemoteOperation(
-                .remoteTrash, for: [pending], checkedTrash: [fixture.original: restored]),
+                .remoteTrash, for: [pending], checkedTrash: [fixture.original: .active]),
             [])
         XCTAssertEqual(fixture.state?.remote, fixture.latest)
         try fixture.complete(fixture.latest)

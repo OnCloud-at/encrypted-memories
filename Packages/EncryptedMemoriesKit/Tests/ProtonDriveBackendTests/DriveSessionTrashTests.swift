@@ -376,6 +376,21 @@ extension DriveSessionStubSuite {
             #expect(batch == PendingBatchEffectResult(retry: [unanswered]))
             #expect(allRefused == .permanentFailure)
             #expect(transport == .retrying([answered, refused]))
+            #expect(transport.notApplied.isEmpty)
+            let lost = await ProtonPendingRemoteEffects.runBatch([answered, refused]) {
+                throw URLError(.networkConnectionLost)
+            }
+            #expect(lost == transport)
+            for error: any Error in [
+                URLError(.notConnectedToInternet), ProtonAuthError.apiError(code: 429, message: ""),
+                ProtonAuthError.apiError(code: 503, message: ""),
+                UploadError.retryableBackend(code: 401, message: ""), DriveBridgeError.noPhotosShare,
+                TrashedSeriesRestoreJournal.unavailable,
+            ] {
+                let unsent = await ProtonPendingRemoteEffects.runBatch([answered, refused]) { throw error }
+                #expect(unsent.retry == transport.retry)
+                #expect(unsent.notApplied == transport.retry)
+            }
         }
 
         @Test func restorePutsLinkIDsToRestoreMultiple() async throws {

@@ -1,6 +1,7 @@
 import AlbumCore
 import Foundation
 import PhotosCore
+import ProtonAuth
 import UploadCore
 
 /// Applies pending-grid decisions to Proton: trash and restore of photos whose upload raced a delete, and
@@ -36,7 +37,7 @@ public struct ProtonPendingRemoteEffects: PendingRemoteEffects {
     ) async -> PendingBatchEffectResult {
         guard let trashProvider, let remote = trashProvider as? any PhotoCarryOverRemote,
             let volume = try? await remote.ownPhotosVolumeID(), !volume.isEmpty
-        else { return .retrying(uids) }
+        else { return .refused(uids) }
         let own = uids.filter { $0.inVolume(volume).volumeID == volume }
         guard !own.isEmpty else { return .done }
         return await Self.runBatch(own) { try await operation(trashProvider, own.map { $0.inVolume(volume) }) }
@@ -68,9 +69,24 @@ public struct ProtonPendingRemoteEffects: PendingRemoteEffects {
             return .done
         } catch let error as DriveBatchActionError {
             return PendingBatchEffectResult(retry: Set(uids.filter { error.retryableLinkIDs.contains($0.nodeID) }))
+        } catch  where requestDidNotApply(error) {
+            return .refused(uids)
         } catch {
             return classify(error) == .retry ? .retrying(uids) : .done
         }
+    }
+
+    /// A timeout or a lost connection can follow a successful move. Only a failure to connect,
+    /// a failed preflight or a refusal of the whole request permits another move without checking.
+    private static func requestDidNotApply(_ error: any Error) -> Bool {
+        if case .apiError(let code, _)? = error as? ProtonAuthError {
+            return [423, 425, 429, 503].contains(code)
+        }
+        if case .retryableBackend(401, _)? = error as? UploadError { return true }
+        if case .noPhotosShare? = error as? DriveBridgeError { return true }
+        if error as? UploadError == TrashedSeriesRestoreJournal.unavailable { return true }
+        return ConnectionLossWait.isConnectionFailure(error)
+            && (error as NSError).code != NSURLErrorNetworkConnectionLost
     }
 
     /// Transport errors and the statuses that `ProtonFailureClassifier.httpStatus` calls temporary retry, as do

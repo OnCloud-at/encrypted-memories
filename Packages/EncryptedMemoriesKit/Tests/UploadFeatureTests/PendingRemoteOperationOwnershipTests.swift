@@ -102,6 +102,8 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
         XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [newer]), [key])
         try reopen()
         let before = try XCTUnwrap(store.sourceState(for: key))
+        XCTAssertTrue(store.deferEffects(for: key, at: date, generation: old.generation, unappliedTrash: first))
+        XCTAssertEqual(store.sourceState(for: key), before)
 
         XCTAssertTrue(
             store.completeEffect(
@@ -114,6 +116,7 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
         let current = try exclude(first)
         XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [current]), [key])
         let before = try XCTUnwrap(store.sourceState(for: key))
+        XCTAssertTrue(store.deferEffects(for: key, at: date, generation: current.generation, unappliedTrash: second))
 
         XCTAssertTrue(
             store.completeEffect(
@@ -127,8 +130,16 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
                 XCTAssertEqual(sqlite3_exec(connection.database, sql, nil, nil, nil), SQLITE_OK)
             }
             XCTAssertNil(store.beginRemoteOperation(.remoteTrash, for: [before]))
+            XCTAssertFalse(
+                store.deferEffects(for: key, at: date, generation: current.generation, unappliedTrash: first))
             XCTAssertEqual(store.sourceState(for: key), before)
         }
+        connection.withLock {
+            XCTAssertEqual(sqlite3_exec(connection.database, "DELETE FROM remote_operation;", nil, nil, nil), SQLITE_OK)
+        }
+        XCTAssertFalse(store.deferEffects(for: key, at: date, generation: current.generation, unappliedTrash: first))
+        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [before]), [])
+        XCTAssertEqual(store.sourceState(for: key), before)
     }
 
     func testWrongEffectCompletionCannotClearAnOperationForTheSamePhotoAndGeneration() throws {

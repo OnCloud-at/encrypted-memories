@@ -82,6 +82,11 @@ extension DriveSessionStubSuite {
         // MARK: When the listing fails
 
         @Test func aFailedListingFailsTheRestoreBeforeAnyPhotoChanges() async throws {
+            let albums = NoAlbumBackend()
+            let unavailable = ProtonPendingRemoteEffects(
+                trashProvider: nil, favorites: nil,
+                albums: AlbumsRepository(catalogBackend: albums, writeBackend: albums))
+            #expect(await unavailable.trash([main]).notApplied == [main])
             let fixture = try await Fixture(frameTrashTime: 1001, listingStatus: 500)
             defer { fixture.close() }
             let result = await fixture.effects.restore([main])
