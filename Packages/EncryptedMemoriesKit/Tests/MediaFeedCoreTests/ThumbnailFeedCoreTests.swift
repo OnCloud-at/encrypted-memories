@@ -3949,10 +3949,9 @@ struct ThumbnailFeedCoreTests {
                 configuration: Self.configuration(downloadConcurrencyLimit: 1, crawlBackoffSeconds: 0),
                 resourceCoordinator: LibraryResourceCoordinator(runtimeState: runtime))
             await Self.holdBatchDeadline(for: feed)
-            let (completed, completion) = AsyncStream<Void>.makeStream()
-            defer { completion.finish() }
-            feed.setWorkerBatchCompletionHookForTesting { completion.yield(()) }
-            var passes = completed.makeAsyncIterator()
+            let firstPass = OneShotGate()
+            feed.setWorkerBatchCompletionHookForTesting { Task { await firstPass.open() } }
+            defer { feed.setWorkerBatchCompletionHookForTesting(nil) }
 
             let graph = LibrarySourceGraph()
             let first = Self.visibleScope(in: graph, uids: healthy + [stuck])
@@ -3960,11 +3959,16 @@ struct ThumbnailFeedCoreTests {
             _ = await feed.reconcile(
                 selected: first.selectedScope, analysis: first.analysisScope,
                 retention: first.thumbnailRetentionScope)
-            _ = await passes.next()
+            guard await firstPass.wait() else {
+                await feed.stopPrefetchAndWait()
+                return
+            }
             #expect(await feed.coverageSettledForTesting())
             let baseline = await loader.requestCount(for: stuck)
             #expect(baseline == 2, "the first cycle re-requests the gap once")
 
+            let grownPass = OneShotGate()
+            feed.setWorkerBatchCompletionHookForTesting { Task { await grownPass.open() } }
             let second = Self.visibleScope(in: graph, uids: healthy + [stuck, grown])
             _ = await feed.reconcile(
                 selected: second.selectedScope, analysis: second.analysisScope,
@@ -3972,7 +3976,10 @@ struct ThumbnailFeedCoreTests {
 
             // The lowered floor sends the post-growth refresh into one more recrawl, which requests the
             // stuck photo once again; the grown photo lands on disk with its single growth request.
-            _ = await passes.next()
+            guard await grownPass.wait() else {
+                await feed.stopPrefetchAndWait()
+                return
+            }
             #expect(await feed.coverageSettledForTesting())
             #expect(await loader.requestCount(for: stuck) == baseline + 1, "the recrawl requests the gap once")
             #expect(cache.hasUsableDiskData(grown), "the grown photo lands on disk")
