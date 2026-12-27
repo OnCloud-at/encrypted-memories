@@ -347,14 +347,6 @@ extension SQLiteFaceStore {
                 try store.merge(shown, winner: winner.id, choices: nil, in: [a, b, c, extra])
             }
             #expect(try store.persons(minimumPhotos: 1) == before)
-            try name("Li", winner.id, in: store)
-            let other = try #require(before.first { $0.id != winner.id })
-            try name("Li Li", other.id, in: store)
-            #expect(try store.nameFilter(in: "Li")?.people == [winner.id, other.id])
-            #expect(try store.nameFilter(in: "Li Li")?.people == [other.id])
-            #expect(try store.nameFilter(in: "Li receipt")?.people == [winner.id])
-            #expect(try store.nameFilter(in: "Li Li receipt")?.people == [other.id])
-            #expect(try store.nameFilter(in: "Li Li receipt")?.terms == "receipt")
         }
 
         try withStore { store, _ in
@@ -642,19 +634,12 @@ extension SQLiteFaceStore {
             try #require(faces.count == 2)
             try name("Änna Muster", faces[0].person, in: store)
             try name("Anna", faces[1].person, in: store)
-            #expect(try store.nameFilter(in: "anna")?.people == Set(faces.map(\.person)))
-            #expect(try store.nameFilter(in: "anna must")?.people == [faces[0].person])
-            #expect(try store.nameFilter(in: "anna must")?.terms == "")
+            #expect(try store.photos(ofPeopleNamed: "anna") == [uid("both"), uid("anna")])
+            #expect(try store.photos(ofPeopleNamed: "anna must") == [uid("both"), uid("anna")])
             try name("Ben", faces[1].person, in: store)
             try store.apply(.hide(group(faces[1].person, in: store), true), in: store.analyzedPhotos())
 
             #expect(try store.photos(ofPeopleNamed: "must ann") == [uid("both"), uid("anna")])
-            let reversed = try #require(try store.nameFilter(in: "must ann"))
-            #expect(reversed.terms.isEmpty)
-            #expect(
-                try store.photos(ofPeople: reversed.people, in: [uid("both"), uid("anna")]) == [
-                    uid("both"), uid("anna"),
-                ])
             #expect(try store.photos(ofPeopleNamed: "anna beach").isEmpty)
             #expect(try store.photos(ofPeopleNamed: "Ben").isEmpty, "a hidden person is not found")
             #expect(try store.photos(ofPeopleNamed: " ").isEmpty)

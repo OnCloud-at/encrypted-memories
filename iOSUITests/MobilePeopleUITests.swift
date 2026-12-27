@@ -39,6 +39,17 @@ final class MobilePeopleUITests: XCTestCase {
         XCTAssertTrue(app.photos.element(boundBy: 3).waitForHostedExistence())
         XCTAssertEqual(app.photos.count, 4)
 
+        app.tab(titled: "Search").tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForHostedExistence())
+        search.tap()
+        XCTAssertTrue(search.typeHostedText("Mila"))
+        let suggestion = app.buttons.matching(identifier: "people.searchSuggestion").firstMatch
+        XCTAssertTrue(suggestion.waitForHostedExistence())
+        suggestion.tap()
+        XCTAssertTrue(app.photos.element(boundBy: 3).waitForHostedExistence())
+        XCTAssertEqual(app.photos.count, 4)
+
         let select = app.buttons["people.selectPhotos"]
         XCTAssertTrue(select.waitForHostedExistence())
         select.tap()

@@ -232,9 +232,6 @@ struct MobileTimelineScreen: View {
                     photoNames = await TimelineFileNameSearchSource.names(forQuery: nameQuery, from: model.backend)
                 }
                 .task(id: searchProjectionRequest) { await resolveSearchProjection() }
-                .onChange(of: committedPeopleFilter?.isRevoked == true) { _, revoked in
-                    if revoked { selection.finish(reduceMotion: reduceMotion) }
-                }
                 .onChange(of: hasProjectionCriteria) { _, hasCriteria in
                     guard !hasCriteria else { return }
                     refinementTopPlacementPending = false
@@ -513,7 +510,7 @@ struct MobileTimelineScreen: View {
     private var visibleItems: [PhotoItem] {
         guard hasProjectionCriteria else { return model.gridItems }
         return searchProjection?.retained(for: searchKey).presentationItems
-            ?? (searchKey.filtersPeople ? [] : model.items)
+            ?? (searchPerson == nil ? model.items : [])
     }
 
     private var usesTopLeadingProjection: Bool {
@@ -827,19 +824,18 @@ struct MobileTimelineScreen: View {
     }
 
     private var isCommittedSemanticSearchPending: Bool {
-        committedSuggestionMatches == nil
+        if searchPerson != nil, committedPeopleFilter == nil { return true }
+        return committedSuggestionMatches == nil
             && semanticQuery?.isResolving(committedQuery: normalizedCommittedSearchText, person: searchPerson) == true
     }
 
     /// The text query that file names can match; a structured suggestion has none.
     private var nameQuery: String {
-        TimelineSearchProjectionKey.queryText(
-            normalizedCommittedSearchText, personTerms: committedPeopleFilter?.terms,
-            requiredUIDs: committedSuggestionMatches)
+        committedPeopleFilter?.terms ?? (committedSuggestionMatches == nil ? normalizedCommittedSearchText : "")
     }
 
     private var committedPeopleFilter: MLPeopleQueryFilter? {
-        semanticQuery?.personFilter(forCommittedQuery: normalizedCommittedSearchText, person: searchPerson)
+        semanticQuery?.personFilter(for: searchPerson)
     }
 
     private var searchKey: TimelineSearchProjectionKey {
@@ -862,9 +858,7 @@ struct MobileTimelineScreen: View {
                 forCommittedQuery: normalizedCommittedSearchText, person: searchPerson),
             refinement: refinement,
             requiredUIDs: committedPeopleFilter?.photos,
-            filtersPeople: committedPeopleFilter != nil,
-            peopleAccess: committedPeopleFilter?.accessIDs ?? [],
-            peopleRevoked: committedPeopleFilter?.isRevoked == true
+            personID: searchPerson?.rawValue
         )
     }
 
@@ -885,7 +879,7 @@ struct MobileTimelineScreen: View {
 
     private var retainedPeopleProjection: TimelineSearchProjection? {
         let key = searchKey
-        guard key.filtersPeople, let searchProjection, searchProjection.retained(for: key) === searchProjection
+        guard key.personID != nil, let searchProjection, searchProjection.retained(for: key) === searchProjection
         else { return nil }
         return searchProjection
     }
@@ -915,9 +909,6 @@ struct MobileTimelineScreen: View {
         else { return }
         withAnimation(.easeInOut(duration: 0.18)) {
             searchProjection = projection
-            if key.filtersPeople {
-                selection.retain(photosIn: projection.snapshot)
-            }
             contentTransitionSignal &+= 1
             if refinementTopPlacementPending, key.refinement == refinement {
                 refinementTopPlacementPending = false

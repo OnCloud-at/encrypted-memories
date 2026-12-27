@@ -102,7 +102,7 @@ private struct SmartSearchToolbarModifier: ViewModifier {
                 placement: placement,
                 prompt: prompt
             ) { person in
-                Label(peopleSuggestions.label(for: person, search: peopleSearch), systemImage: "person.crop.circle")
+                Text(person.name)
             }
             .task(id: peopleRequest) { await peopleSuggestions.follow(peopleRequest, search: peopleSearch) }
             .smartSearchScopes(
@@ -118,29 +118,22 @@ private struct SmartSearchToolbarModifier: ViewModifier {
                         peopleTokens = [person]
                         text = ""
                     }
-                }
-                if isUpdatingSuggestions {
-                    Text(L10n.string("search.suggestions_loading"))
-                }
-                if !recentSearches.isEmpty {
-                    Section(L10n.string("search.recent")) {
-                        ForEach(recentSearches, id: \.self) { query in
-                            Button {
-                                commitSuggestion(query)
-                            } label: {
-                                Label(query, systemImage: "clock.arrow.circlepath")
-                            }
-                        }
-                        Button(L10n.string("search.clear"), action: onClearRecentSearches)
+                    if isUpdatingSuggestions {
+                        Text(L10n.string("search.suggestions_loading"))
                     }
-                }
-                if !suggestions.isEmpty {
-                    Section(L10n.string("search.suggestions")) {
-                        ForEach(suggestions) { suggestion in
-                            Button {
-                                commitSuggestion(suggestion.query)
-                            } label: {
+                    if !recentSearches.isEmpty {
+                        Section(L10n.string("search.recent")) {
+                            ForEach(recentSearches, id: \.self) { query in
+                                Label(query, systemImage: "clock.arrow.circlepath").searchCompletion(query)
+                            }
+                            Button(L10n.string("search.clear"), action: onClearRecentSearches)
+                        }
+                    }
+                    if !suggestions.isEmpty {
+                        Section(L10n.string("search.suggestions")) {
+                            ForEach(suggestions) { suggestion in
                                 Label(suggestion.title, systemImage: "magnifyingglass")
+                                    .searchCompletion(suggestion.query)
                             }
                         }
                     }
@@ -152,12 +145,7 @@ private struct SmartSearchToolbarModifier: ViewModifier {
     }
 
     private var peopleRequest: PeopleSearchSuggestions.Request? {
-        .init(text, selected: peopleTokens.first?.id, search: isPresented || !peopleTokens.isEmpty ? peopleSearch : nil)
-    }
-
-    private func commitSuggestion(_ query: String) {
-        peopleTokens = []
-        text = query
+        .init(text, search: isPresented && peopleTokens.isEmpty ? peopleSearch : nil)
     }
 
     private func reconcileSearchQueryChange(from oldQuery: String, to newQuery: String) {

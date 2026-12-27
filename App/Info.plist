@@ -19,6 +19,8 @@
 	<string>$(ENCRYPTED_MEMORIES_BUILD_COMMIT)</string>
 	<key>EncryptedMemoriesProtonChannel</key>
 	<string>$(ENCRYPTED_MEMORIES_PROTON_CHANNEL)</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Choose a contact to fill in a person's name and birthday. A birthday lets you see their age when a photo was taken.</string>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>

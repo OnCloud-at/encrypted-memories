@@ -55,40 +55,32 @@ import Testing
                 semanticMatches: ordinary.including(people: [items[0].uid, items[1].uid]))
             #expect(byName != refreshed, "Each independently resolved query has its own revision")
 
-            let person = TimelineSearchProjectionKey(
-                sourceRevision: 1, query: "receipt", context: .init(),
-                semanticMatches: PhotoSearchMatches(rankedUIDs: [items[0].uid, items[1].uid]),
-                requiredUIDs: [items[0].uid], filtersPeople: true)
-            let scoped = TimelineSearchProjection(key: person, sections: sample)
-            #expect(scoped.snapshot.items.map(\.uid) == [items[0].uid])
-            let revoked = TimelineSearchProjectionKey(
-                sourceRevision: 1, query: "receipt", context: .init(),
-                semanticMatches: person.semanticMatches, requiredUIDs: [], filtersPeople: true, peopleRevoked: true)
-            #expect(scoped.retained(for: revoked).snapshot.isEmpty)
-            #expect(scoped.retained(for: newestKey).snapshot.isEmpty)
-            let replacementAccess = TimelineSearchProjectionKey(
-                sourceRevision: 1, query: "receipt", context: .init(),
-                semanticMatches: person.semanticMatches, requiredUIDs: [items[1].uid], filtersPeople: true,
-                peopleAccess: [UUID()])
-            #expect(scoped.retained(for: replacementAccess).snapshot.isEmpty)
-
             let collection = TimelineSearchProjectionKey(
                 sourceRevision: 1, query: "", context: .init(), semanticMatches: nil,
-                filtersPeople: true, collectionUIDs: [items[0].uid, items[1].uid])
+                personID: 1, collectionUIDs: [items[0].uid, items[1].uid])
             let shown = TimelineSearchProjection(key: collection, sections: sample)
             let growing = TimelineSearchProjectionKey(
                 sourceRevision: 1, query: "", context: .init(), semanticMatches: nil,
-                filtersPeople: true, collectionUIDs: Set(sample.flatMap(\.items).map(\.uid)))
+                personID: 1, collectionUIDs: Set(sample.flatMap(\.items).map(\.uid)))
             #expect(shown.retained(for: growing) === shown)
             let shrinking = TimelineSearchProjectionKey(
                 sourceRevision: 1, query: "", context: .init(), semanticMatches: nil,
-                filtersPeople: true, collectionUIDs: [items[0].uid])
+                personID: 1, collectionUIDs: [items[0].uid])
             #expect(shown.retained(for: shrinking) === shown)
             let replacement = TimelineSearchProjection(key: shrinking, sections: sample)
             #expect(replacement.snapshot.items.map(\.uid) == [items[0].uid])
             let unknown = TimelineSearchProjectionKey(
-                sourceRevision: 1, query: "", context: .init(), semanticMatches: nil, filtersPeople: true)
+                sourceRevision: 1, query: "", context: .init(), semanticMatches: nil, personID: 1)
             #expect(shown.retained(for: unknown) === shown)
+            let revoked = TimelineSearchProjectionKey(
+                sourceRevision: 1, query: "", context: .init(), semanticMatches: nil,
+                personID: 1, personRevoked: true)
+            #expect(shown.retained(for: revoked).snapshot.isEmpty)
+            let anotherPerson = TimelineSearchProjectionKey(
+                sourceRevision: 1, query: "", context: .init(), semanticMatches: nil,
+                personID: 2, collectionUIDs: [items[1].uid])
+            #expect(shown.retained(for: anotherPerson).snapshot.isEmpty)
+            #expect(shown.retained(for: newestKey).snapshot.isEmpty)
 
             let newest = await coordinator.resolve(sections: sections, key: newestKey)
             release.continuation.finish()

@@ -676,17 +676,15 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     }
 
     /// Limit both the shortlisted names and the candidate portraits read for each name.
-    func nameSuggestions(
-        in library: Set<PhotoUID>, query: String, selected: FacePersonID?
-    ) throws -> [PeopleSearchToken] {
+    func nameSuggestions(in library: Set<PhotoUID>, query: String) throws -> [PeopleSearchToken] {
         guard !library.isEmpty else { return [] }
-        let entered = try connection.withLock { try enteredPersons(matching: selected, withFaces: true) }
+        let entered = try connection.withLock { try enteredPersons(withFaces: true) }
         let limit = PeopleSearchToken.suggestionLimit
         var matches: [(id: FacePersonID, name: String, coverID: FaceID?)] = []
         for (id, person) in entered {
             try Task.checkCancellation()
             guard !person.isHidden, let details = person.details, let name = details.name,
-                selected != nil || query.isEmpty || name.localizedStandardContains(query)
+                query.isEmpty || name.localizedStandardContains(query)
             else { continue }
             let position =
                 matches.firstIndex {
@@ -731,49 +729,17 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     /// The photos of every person whose name has, for each word of `text`, a word that starts with it. Hidden people
     /// stay out.
     public func photos(ofPeopleNamed text: String) throws -> Set<PhotoUID> {
-        guard let match = try nameFilter(in: text), match.terms.isEmpty else { return [] }
-        return try match.people.reduce(into: Set<PhotoUID>()) { $0.formUnion(try photoIDs(of: $1)) }
-    }
-
-    /// Keep a complete leading name distinct from the words that follow it.
-    func nameFilter(in text: String) throws -> MLPeopleQueryIdentity? {
-        let parts = text.split(whereSeparator: \.isWhitespace)
-        let full = MLTextIndexNormalizer.tokens(in: text, keepingRepeatedWords: true)
-        guard !full.isEmpty else { return nil }
+        let words = MLTextIndexNormalizer.tokens(in: text)
+        guard !words.isEmpty else { return [] }
+        var uids: Set<PhotoUID> = []
         let people = try connection.withLock { try enteredPersons() }
-        var names: [[String]: Set<FacePersonID>] = [:]
         for (id, person) in people where !person.isHidden {
-            guard let name = person.details?.name else { continue }
-            let words = MLTextIndexNormalizer.tokens(in: name, keepingRepeatedWords: true)
-            if !words.isEmpty { names[words, default: []].insert(id) }
-        }
-        let prefixes = full.sorted { $0.count > $1.count }
-        let matching = names.reduce(into: Set<FacePersonID>()) { ids, entry in
-            var words = entry.key
-            for prefix in prefixes {
-                guard let index = words.firstIndex(where: { $0.hasPrefix(prefix) }) else { return }
-                words.remove(at: index)
-            }
-            ids.formUnion(entry.value)
-        }
-        if !matching.isEmpty { return .init(terms: "", people: matching) }
-        var name: [String] = []
-        var match: MLPeopleQueryIdentity?
-        for (index, part) in parts.dropLast().enumerated() {
-            name += MLTextIndexNormalizer.tokens(in: String(part), keepingRepeatedWords: true)
-            if let ids = names[name] {
-                match = MLPeopleQueryIdentity(terms: String(text[parts[index + 1].startIndex...]), people: ids)
+            let name = MLTextIndexNormalizer.tokens(in: person.details?.name ?? "")
+            if words.allSatisfy({ word in name.contains { $0.hasPrefix(word) } }) {
+                uids.formUnion(try photoIDs(of: id))
             }
         }
-        return match
-    }
-
-    func photos(ofPeople ids: Set<FacePersonID>, in library: Set<PhotoUID>) throws -> Set<PhotoUID> {
-        var photos: Set<PhotoUID> = []
-        for id in ids {
-            photos.formUnion(try visiblePhotos(of: id, in: library))
-        }
-        return photos
+        return uids
     }
 
     /// Reject a vanished group and never overwrite a row that cannot be read.

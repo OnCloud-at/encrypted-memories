@@ -648,6 +648,7 @@ private struct MobileSearchTabScreen: View {
     @State private var history = TimelineSearchHistory()
     @State private var peopleTokens: [PeopleSearchToken] = []
     @State private var peopleSuggestions = PeopleSearchSuggestions()
+    @State private var tokenPortrait: (face: StoredFace, image: UIImage)?
 
     private func selectPerson(_ person: PeopleSearchToken) {
         activeSuggestion = nil
@@ -666,7 +667,8 @@ private struct MobileSearchTabScreen: View {
 
     var body: some View {
         let request = PeopleSearchSuggestions.Request(
-            searchText, selected: peopleTokens.first?.id, search: isActive ? libraryModel.smartSearch : nil)
+            searchText, search: isActive && peopleTokens.isEmpty ? libraryModel.smartSearch : nil)
+        let tokenFace = peopleTokens.first?.cover
         MobileTimelineScreen(
             surface: .search,
             isActive: isActive,
@@ -676,9 +678,6 @@ private struct MobileSearchTabScreen: View {
             searchScope: $searchScope,
             searchLanding: MobileSearchLandingContent(
                 recents: recents,
-                people: peopleSuggestions.matching("", search: libraryModel.smartSearch),
-                peopleThumbnail: libraryModel.peopleThumbnail,
-                onSelectPerson: selectPerson,
                 discovery: discovery,
                 isUpdatingSuggestions: libraryModel.searchSuggestions.isRefreshing,
                 onSelectRecent: selectRecent,
@@ -694,12 +693,18 @@ private struct MobileSearchTabScreen: View {
             placement: tabBarPlacement == .topBar ? .navigationBarDrawer(displayMode: .always) : .automatic,
             prompt: Text(L10n.string("search.prompt \(L10n.string("library.title"))"))
         ) { person in
-            Label(
-                peopleSuggestions.label(for: person, search: libraryModel.smartSearch),
-                systemImage: "person.crop.circle")
+            Label {
+                Text(person.name)
+            } icon: {
+                if let tokenPortrait, tokenPortrait.face == person.cover {
+                    Image(uiImage: tokenPortrait.image).renderingMode(.original)
+                } else {
+                    Image(systemName: "person.crop.circle")
+                }
+            }
         }
         .searchSuggestions {
-            if peopleTokens.isEmpty, !searchText.isEmpty {
+            if peopleTokens.isEmpty {
                 PeopleSearchChoices(
                     peopleSuggestions.matching(searchText, search: libraryModel.smartSearch),
                     thumbnail: libraryModel.peopleThumbnail, select: selectPerson)
@@ -708,8 +713,21 @@ private struct MobileSearchTabScreen: View {
         .task(id: request) {
             await peopleSuggestions.follow(request, search: libraryModel.smartSearch)
         }
+        .task(id: tokenFace) {
+            tokenPortrait = nil
+            guard let tokenFace,
+                let crop = await PeoplePortrait.image(of: tokenFace, thumbnail: libraryModel.peopleThumbnail)
+            else { return }
+            let size = CGSize(width: 18, height: 18)
+            let bounds = CGRect(origin: .zero, size: size)
+            let image = UIGraphicsImageRenderer(size: size).image { _ in
+                UIBezierPath(ovalIn: bounds).addClip()
+                UIImage(cgImage: crop).draw(in: bounds)
+            }
+            tokenPortrait = (tokenFace, image)
+        }
         .onChange(of: libraryModel.smartSearch.map(ObjectIdentifier.init)) { oldSource, _ in
-            guard oldSource != nil else { return }
+            guard oldSource != nil, !peopleTokens.isEmpty else { return }
             peopleTokens = []
             activeSuggestion = nil
             pendingSavedSuggestion = nil

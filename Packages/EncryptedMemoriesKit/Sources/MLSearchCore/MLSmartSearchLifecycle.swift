@@ -424,11 +424,9 @@ public actor MLSmartSearchLifecycle {
         return directory
     }
 
-    public func peopleSearchSuggestions(
-        query: String, selected: FacePersonID?
-    ) async throws -> PeopleRead<[PeopleSearchToken]> {
+    public func peopleSearchSuggestions(query: String) async throws -> PeopleRead<[PeopleSearchToken]> {
         try await readPeople { store, _, photos, _, revision in
-            try PeopleRead(store.nameSuggestions(in: photos, query: query, selected: selected), revision: revision)
+            try PeopleRead(store.nameSuggestions(in: photos, query: query), revision: revision)
         }
     }
 
@@ -1410,19 +1408,24 @@ public actor MLSmartSearchLifecycle {
         scope: MLSearchScope = .all,
         limit: Int = 50
     ) async throws -> [PhotoUID] {
-        try await queryMatches(text, scope: scope, limit: limit).current?.rankedUIDs ?? []
+        try await queryMatches(text, scope: scope, limit: limit).current.rankedUIDs
     }
 
-    func resolvePeopleQuery(_ text: String) async -> MLPeopleQueryIdentity? {
-        guard allowsPeople, !text.isEmpty, let faces = deps.faces else { return nil }
-        // Keep a match found during a concurrent edit. It can restrict the query, even if the
-        // next read can no longer confirm that the person is visible or belongs to this library.
-        return (try? await faces.read { try $0.nameFilter(in: text) }) ?? nil
+    func nameMatches(for text: String, ordinary: PhotoSearchMatches) async throws -> MLQueryMatches {
+        try await readPeople { store, inventory, _, _, revision in
+            let people: [PhotoUID]
+            if inventory.isAuthoritativeForFaces {
+                let found = try store.photos(ofPeopleNamed: text)
+                people = inventory.uidsForFaces.filter(found.contains)
+            } else {
+                people = []
+            }
+            return MLQueryMatches(matches: ordinary.including(people: people), names: revision)
+        }
     }
 
     func queryMatches(
-        _ text: String, scope: MLSearchScope, limit: Int, person: FacePersonID? = nil,
-        retainedPeople: MLPeopleQueryIdentity? = nil, resolvesNames: Bool = true
+        _ text: String, scope: MLSearchScope, limit: Int, includeNames: Bool = true
     ) async throws -> MLQueryMatches {
         guard !isShutDown, persistent.isEnabled, limit > 0 else {
             throw MLSmartSearchQueryError.unavailable
@@ -1433,30 +1436,6 @@ public actor MLSmartSearchLifecycle {
         guard generation == sessionGeneration, !isShutDown else {
             throw MLSmartSearchQueryError.staleEpoch
         }
-        let identity: MLPeopleQueryIdentity?
-        if let retainedPeople {
-            identity = retainedPeople
-        } else if let person {
-            identity = MLPeopleQueryIdentity(terms: text, people: [person])
-        } else if scope == .all && resolvesNames {
-            identity = await resolvePeopleQuery(text)
-        } else {
-            identity = nil
-        }
-        let personQuery: MLPeopleQueryFilter?
-        var isAuthoritative = true
-        let accesses = identity?.people.map { access(to: $0) } ?? []
-        if let identity {
-            let membership: (Set<PhotoUID>, Bool) = try await readPeople { store, inventory, photos, _, _ in
-                guard inventory.isAuthoritativeForFaces else { return ([], false) }
-                return (try store.photos(ofPeople: identity.people, in: photos), true)
-            }
-            personQuery = MLPeopleQueryFilter(terms: identity.terms, photos: membership.0)
-            isAuthoritative = membership.1
-        } else {
-            personQuery = nil
-        }
-        let terms = personQuery?.terms ?? text
         let semanticRequested = scope == .all || scope == .semantic
         let nativeRequested = scope == .all || scope == .text || scope == .documents || scope == .barcodes
         var semanticUIDs: [PhotoUID] = []
@@ -1464,9 +1443,9 @@ public actor MLSmartSearchLifecycle {
         var hasBackend = false
 
         var semanticFailure: (any Error)?
-        if semanticRequested, !terms.isEmpty, session != nil, lastCoverage.indexed > 0 {
+        if semanticRequested, session != nil, lastCoverage.indexed > 0 {
             do {
-                semanticUIDs = try await search(terms, limit: limit).results.map(\.uid)
+                semanticUIDs = try await search(text, limit: limit).results.map(\.uid)
                 hasBackend = true
             } catch {
                 guard scope == .all, !(error is CancellationError),
@@ -1475,7 +1454,7 @@ public actor MLSmartSearchLifecycle {
                 semanticFailure = error
             }
         }
-        if nativeRequested, !terms.isEmpty, let nativeSearch {
+        if nativeRequested, let nativeSearch {
             let backends = await nativeSearch.availableBackends()
             let scopedBackends: Set<MLSearchBackend> =
                 switch scope {
@@ -1487,38 +1466,53 @@ public actor MLSmartSearchLifecycle {
                 }
             if !backends.isDisjoint(with: scopedBackends) {
                 hasBackend = true
-                nativeUIDs = await nativeSearch.search(terms, scope: scope, limit: limit)
+                nativeUIDs = await nativeSearch.search(text, scope: scope, limit: limit)
             }
+        }
+        var peopleUIDs: Set<PhotoUID> = []
+        if includeNames, scope == .all, allowsPeople, initialInventory.isAuthoritativeForFaces,
+            let found = try? await deps.faces?.read({ try $0.photos(ofPeopleNamed: text) })
+        {
+            peopleUIDs = found
+            hasBackend = hasBackend || !found.isEmpty
         }
         let currentInventory = await deps.assetsProvider()
         guard generation == sessionGeneration, allowsPeople,
-            identity == nil || (revision === peopleRevision && revision.valid),
+            !includeNames || scope != .all || revision === peopleRevision,
             currentInventory.sourceEpoch == initialInventory.sourceEpoch
         else { throw MLSmartSearchQueryError.staleEpoch }
         try Task.checkCancellation()
-        if let semanticFailure, personQuery == nil, nativeUIDs.isEmpty { throw semanticFailure }
-        guard hasBackend || personQuery != nil else { throw MLSmartSearchQueryError.unavailable }
+        if let semanticFailure, peopleUIDs.isEmpty && nativeUIDs.isEmpty { throw semanticFailure }
+        // A picked person can still be searched by filename when no ranking model is configured.
+        guard hasBackend || (!includeNames && scope == .all && persistent.selectedModelID == nil) else {
+            throw MLSmartSearchQueryError.unavailable
+        }
         let allowedUIDs = Set(currentInventory.uids)
         let ranked =
             scope == .all
             ? MLSearchRankFusion.interleaved([semanticUIDs, nativeUIDs], limit: limit)
             : Array((semanticRequested ? semanticUIDs : nativeUIDs).prefix(limit))
+        // A name finds every photo of its person, in library order and beyond the limit of the ranked candidates.
+        let people = peopleUIDs.isEmpty ? [] : currentInventory.uidsForFaces.filter(peopleUIDs.contains)
         let ordinary = PhotoSearchMatches(rankedUIDs: ranked.filter(allowedUIDs.contains))
-        if let personQuery {
-            let members = Set(currentInventory.uidsForFaces).intersection(personQuery.photos)
-            let ranked =
-                terms.isEmpty
-                ? currentInventory.uidsForFaces.filter(members.contains) : ordinary.rankedUIDs.filter(members.contains)
-            return MLQueryMatches(
-                matches: terms.isEmpty
-                    ? PhotoSearchMatches(rankedUIDs: []).including(people: ranked)
-                    : PhotoSearchMatches(rankedUIDs: ranked),
-                person: .init(
-                    terms: terms, photos: members, isRevoked: isAuthoritative && members.isEmpty,
-                    accessIDs: Set(accesses.map(\.id))),
-                isAuthoritative: isAuthoritative, access: accesses)
-        }
-        return MLQueryMatches(matches: ordinary)
+        return MLQueryMatches(matches: ordinary.including(people: people), names: people.isEmpty ? nil : revision)
+    }
+
+    func pickedPersonMatches(
+        _ person: FacePersonID, words: String, scope: MLSearchScope, limit: Int
+    ) async throws -> MLQueryMatches {
+        let inventory = await deps.assetsProvider()
+        guard inventory.isAuthoritativeForFaces,
+            let detail = try? await personDetail(person), detail.isAuthoritative, let membership = detail.current
+        else { throw MLPeopleMembershipPending() }
+
+        let matches =
+            words.isEmpty
+            ? PhotoSearchMatches(rankedUIDs: [])
+            : try await queryMatches(words, scope: scope, limit: limit, includeNames: false).current
+        let current = await deps.assetsProvider()
+        guard allowsPeople, inventory == current, detail.current != nil else { throw MLPeopleMembershipPending() }
+        return MLQueryMatches(matches: matches, names: nil, person: .init(terms: words, photos: membership.photos))
     }
 
     // MARK: - Activation

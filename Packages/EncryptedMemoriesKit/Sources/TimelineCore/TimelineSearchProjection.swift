@@ -1,12 +1,6 @@
-import Foundation
 import PhotosCore
 
 public struct TimelineSearchProjectionKey: Hashable, Sendable {
-    /// A structured suggestion uses its supplied photo IDs. A person may also supply search words.
-    public static func queryText(_ text: String, personTerms: String?, requiredUIDs: Set<PhotoUID>?) -> String {
-        personTerms ?? (requiredUIDs == nil ? text : "")
-    }
-
     public let sourceRevision: UInt64
     public let query: String
     public let context: TimelineSearchContext
@@ -14,9 +8,8 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
     public let refinement: TimelineRefinement
     /// Resolved result set of a selected structured suggestion; `nil` for ordinary text search.
     public let requiredUIDs: Set<PhotoUID>?
-    public let filtersPeople: Bool
-    public let peopleAccess: Set<UUID>
-    public let peopleRevoked: Bool
+    public let personID: Int64?
+    public let personRevoked: Bool
     /// The photos of the open smart collection; `nil` outside one.
     public let collectionUIDs: Set<PhotoUID>?
 
@@ -27,9 +20,8 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
         semanticMatches: PhotoSearchMatches?,
         refinement: TimelineRefinement = .all,
         requiredUIDs: Set<PhotoUID>? = nil,
-        filtersPeople: Bool = false,
-        peopleAccess: Set<UUID> = [],
-        peopleRevoked: Bool = false,
+        personID: Int64? = nil,
+        personRevoked: Bool = false,
         collectionUIDs: Set<PhotoUID>? = nil
     ) {
         self.sourceRevision = sourceRevision
@@ -38,9 +30,8 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
         self.semanticMatches = semanticMatches
         self.refinement = refinement
         self.requiredUIDs = requiredUIDs
-        self.filtersPeople = filtersPeople
-        self.peopleAccess = peopleAccess
-        self.peopleRevoked = peopleRevoked
+        self.personID = personID
+        self.personRevoked = personRevoked
         self.collectionUIDs = collectionUIDs
     }
 }
@@ -50,9 +41,8 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
 public final class TimelineSearchProjection: Sendable {
     /// A grid awaiting its replacement may keep an ordinary result, never a revoked name match.
     public func retained(for request: TimelineSearchProjectionKey) -> TimelineSearchProjection {
-        if key.filtersPeople || request.filtersPeople {
-            guard key.filtersPeople == request.filtersPeople, key.peopleAccess == request.peopleAccess,
-                !request.peopleRevoked
+        if key.personID != nil || request.personID != nil {
+            guard key.personID == request.personID, !request.personRevoked
             else { return TimelineSearchProjection(key: request, sections: [], revision: revision &+ 4) }
             return self
         }
@@ -96,7 +86,7 @@ public final class TimelineSearchProjection: Sendable {
             isDateOrdered = true
         }
         self.revision = revision
-        if !key.filtersPeople, let matches = key.semanticMatches, matches.hasNameOnly {
+        if key.personID == nil, let matches = key.semanticMatches, matches.hasNameOnly {
             // Keep lexical and independently ranked matches ready while a changed name is resolved.
             let plain = TimelineSearchProjectionKey(
                 sourceRevision: key.sourceRevision, query: key.query, context: key.context,

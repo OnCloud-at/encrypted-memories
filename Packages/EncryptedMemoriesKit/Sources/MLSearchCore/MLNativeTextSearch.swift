@@ -4,9 +4,7 @@ import PhotosCore
 /// Stable, locale-independent text normalization for private local indexes. Display text remains
 /// in the encrypted artifact payload; only these normalized tokens enter keyed lookup postings.
 public enum MLTextIndexNormalizer {
-    public static func tokens(
-        in text: String, limit: Int = 512, keepingRepeatedWords: Bool = false
-    ) -> [String] {
+    public static func tokens(in text: String, limit: Int = 512) -> [String] {
         guard limit > 0 else { return [] }
         let folded = text
             .precomposedStringWithCompatibilityMapping
@@ -24,7 +22,7 @@ public enum MLTextIndexNormalizer {
             guard !current.isEmpty else { return }
             let token = String(current.prefix(128))
             current.removeAll(keepingCapacity: true)
-            if !token.isEmpty, keepingRepeatedWords || seen.insert(token).inserted {
+            if !token.isEmpty, seen.insert(token).inserted {
                 result.append(token)
             }
         }

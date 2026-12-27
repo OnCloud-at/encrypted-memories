@@ -34,16 +34,21 @@ public struct PeoplePortrait: View {
             .onDisappear { loaded = nil }
             .task(id: face) {
                 loaded = nil
-                guard let face, let image = await thumbnail(face.uid), !Task.isCancelled else { return }
-                let width = CGFloat(image.width)
-                let height = CGFloat(image.height)
-                let box = face.box
-                let side = min(width, height, max(box.width * width, box.height * height) * 1.65)
-                let x = (box.x + box.width / 2) * width - side / 2
-                let y = (1 - box.y - box.height / 2) * height - side / 2
-                let crop = CGRect(
-                    x: min(max(0, x), width - side), y: min(max(0, y), height - side), width: side, height: side)
-                if let result = image.cropping(to: crop.integral) { loaded = (face.id, result) }
+                guard let face, let image = await Self.image(of: face, thumbnail: thumbnail) else { return }
+                loaded = (face.id, image)
             }
+    }
+
+    @MainActor public static func image(of face: StoredFace, thumbnail: PeopleThumbnail) async -> CGImage? {
+        guard let image = await thumbnail(face.uid), !Task.isCancelled else { return nil }
+        let width = CGFloat(image.width)
+        let height = CGFloat(image.height)
+        let box = face.box
+        let side = min(width, height, max(box.width * width, box.height * height) * 1.65)
+        let x = (box.x + box.width / 2) * width - side / 2
+        let y = (1 - box.y - box.height / 2) * height - side / 2
+        let crop = CGRect(
+            x: min(max(0, x), width - side), y: min(max(0, y), height - side), width: side, height: side)
+        return image.cropping(to: crop.integral)
     }
 }

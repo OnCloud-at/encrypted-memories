@@ -520,13 +520,11 @@ struct MainView: View {
                     routeScrollGeneration: mapClusterRouteGeneration,
                     routeInitialScrollAnchor: nil,
                     searchText: committedSearchText,
-                    searchTerms: committedPeopleFilter?.terms,
                     isSearchPending: isCommittedSemanticSearchPending,
                     semanticMatches: committedSemanticMatches,
                     requiredUIDs: committedPeopleFilter?.photos ?? committedSuggestionMatches,
-                    filtersPeople: committedPeopleFilter != nil,
-                    peopleAccess: committedPeopleFilter?.accessIDs ?? [],
-                    peopleRevoked: committedPeopleFilter?.isRevoked == true,
+                    pickedPerson: searchPerson?.rawValue,
+                    personTerms: committedPeopleFilter?.terms,
                     selectionMode: selectionMode,
                     media: backend,
                     metadataProvider: backend,
@@ -562,7 +560,10 @@ struct MainView: View {
                         ? nil : L10n.string("duplicates.viewer_filmstrip_label"),
                     extraInfo: { item in
                         AnyView(
-                            PeoplePhotoSection(item: item, search: model.smartSearch, thumbnail: portrait) { id in
+                            PeoplePhotoSection(
+                                item: item, search: model.smartSearch, thumbnail: portrait,
+                                picker: PersonContactPicker.present
+                            ) { id in
                                 if selection == .person(id.rawValue) {
                                     closePhoto()
                                 } else {
@@ -839,15 +840,13 @@ struct MainView: View {
                     routeScrollGeneration: routeScrollGeneration,
                     routeInitialScrollAnchor: routeInitialScrollAnchor,
                     searchText: committedSearchText,
-                    searchTerms: committedPeopleFilter?.terms,
                     isSearchPending: isCommittedSemanticSearchPending,
                     semanticMatches: committedSemanticMatches,
                     requiredUIDs: committedPeopleFilter?.photos ?? committedSuggestionMatches,
-                    filtersPeople: committedPeopleFilter != nil,
-                    peopleAccess: committedPeopleFilter?.accessIDs ?? [],
-                    peopleRevoked: committedPeopleFilter?.isRevoked == true
-                        || (selection.personID != nil && people.shouldCloseDetail),
                     collection: shownSmartCollection,
+                    pickedPerson: searchPerson?.rawValue,
+                    personTerms: committedPeopleFilter?.terms,
+                    personRevoked: selection.personID != nil && people.shouldCloseDetail,
                     onRetryCollection: {
                         guard let id = selection.smartCollection else { return }
                         Task { await smartCollections.refresh(id, in: model.smartSearch) }
@@ -2455,10 +2454,7 @@ struct MainView: View {
             .followPeople(people, route: selection, search: model.smartSearch) {
                 if selection.personID != nil { selection = .people }
             }
-            .personSheets(people, thumbnail: portrait)
-            .onChange(of: committedPeopleFilter?.isRevoked == true) { _, revoked in
-                if revoked { endSelection() }
-            }
+            .personSheets(people, thumbnail: portrait, picker: PersonContactPicker.present)
             .focusedSceneValue(
                 \.peoplePhotoActions,
                 selection.personID != nil && viewerModel == nil
@@ -2617,7 +2613,7 @@ struct MainView: View {
     private var searchPerson: FacePersonID? { peopleTokens.first?.id }
 
     private var committedPeopleFilter: MLPeopleQueryFilter? {
-        semanticQuery?.personFilter(forCommittedQuery: normalizedCommittedSearchText, person: searchPerson)
+        semanticQuery?.personFilter(for: searchPerson)
     }
 
     private var normalizedCommittedSearchText: String {
@@ -2625,7 +2621,8 @@ struct MainView: View {
     }
 
     private var isCommittedSemanticSearchPending: Bool {
-        committedSuggestionMatches == nil
+        if searchPerson != nil, committedPeopleFilter == nil { return true }
+        return committedSuggestionMatches == nil
             && semanticQuery?.isResolving(committedQuery: normalizedCommittedSearchText, person: searchPerson) == true
     }
 

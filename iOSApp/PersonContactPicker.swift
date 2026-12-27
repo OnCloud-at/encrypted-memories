@@ -27,13 +27,7 @@ struct PersonContactPicker: UIViewControllerRepresentable {
         func contactPickerDidCancel(_ picker: CNContactPickerViewController) { owner.dismiss() }
 
         func contactPicker(_ picker: CNContactPickerViewController, didSelect contact: CNContact) {
-            var date: FaceBirthDate?
-            if let value = contact.birthday, let year = value.year, year > 0,
-                let month = value.month, let day = value.day
-            {
-                date = FaceBirthDate(year: year, month: month, day: day)
-            }
-            owner.select(CNContactFormatter.string(from: contact, style: .fullName) ?? "", date, contact.identifier)
+            PersonContactDetails.select(contact, using: owner.select)
             owner.dismiss()
         }
     }

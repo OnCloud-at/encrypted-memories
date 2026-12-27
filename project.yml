@@ -83,6 +83,7 @@ targets:
       - Shared/AppIntents.xcstrings
       - Shared/Introductions.swift
       - Shared/IntroductionPages.swift
+      - Shared/PersonContactDetails.swift
     dependencies:
       - target: EncryptedMemoriesWidget
       - package: EncryptedMemoriesKit
@@ -208,6 +209,7 @@ targets:
       - Shared/AppIntents.xcstrings
       - Shared/Introductions.swift
       - Shared/IntroductionPages.swift
+      - Shared/PersonContactDetails.swift
     dependencies:
       - target: EncryptedMemoriesMobileWidget
       - package: EncryptedMemoriesKit

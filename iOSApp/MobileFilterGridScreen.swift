@@ -494,7 +494,7 @@ struct MobileFilterGridScreen: View {
             snapshotReconciler.publishLoaded(shown, token: token)
         else { return }
         if filter.personID != nil {
-            selection.retain(photosIn: shown)
+            selection.selected = selection.selected.filter { shown.index(of: $0) != nil }
         }
         phase = .loaded
     }
