@@ -157,26 +157,52 @@ final class LivePhotoMotionTests: XCTestCase {
     }
 
     @MainActor
-    func testMacViewerOpeningPreloadsWithoutAPlaybackRequest() async throws {
+    func testMacViewerDefersMotionUntilNavigationSettlesOrThePersonPresses() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("motion-preload-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let streamer = MotionPrefetchProbe()
+        let pause = MotionPause(holds: true)
+        let navigation = AsyncStream<Void>.makeStream()
+        defer { navigation.continuation.finish() }
+        let items = (0..<3).map { index in
+            PhotoItem(
+                uid: PhotoUID(volumeID: "v", nodeID: "still-\(index)"),
+                captureTime: .distantPast, mediaType: "image/heic", isLivePhoto: true, relatedVideoID: "motion-\(index)"
+            )
+        }
         let model = PhotoViewerModel(
-            items: [item(isLivePhoto: true, relatedVideoID: "motion")], index: 0,
+            items: items, index: 0,
             feed: ThumbnailFeed(
                 cache: ThumbnailCache(namespace: "motion-preload", rootDirectory: root),
                 loader: MotionPreviewProvider()
             ),
-            media: MotionPreviewProvider(), streamer: streamer
+            media: MotionPreviewProvider(), streamer: streamer,
+            navigationPause: { delay in
+                navigation.continuation.yield()
+                await pause.wait(delay)
+            }
         )
         defer { model.stop() }
         model.start()
-        try await waitUntil { await streamer.started == 1 }
+        XCTAssertEqual(model.motion.loadState, .idle)
+        var navigationEvents = navigation.stream.makeAsyncIterator()
+        _ = await navigationEvents.next()
+        model.requestOriginal()
+        XCTAssertEqual(model.motion.loadState, .idle)
+        await pause.release()
+        for await finished in Observations({ model.finishedLoadCount }) where finished == 1 { break }
         XCTAssertEqual(model.motion.loadState, .loading)
         XCTAssertFalse(model.motion.isPlayRequested)
+
+        model.next()
+        XCTAssertEqual(model.motion.loadState, .idle)
+        model.next()
+        XCTAssertEqual(model.motion.loadState, .idle)
         XCTAssertEqual(model.livePhotoReadiness, .notApplicable)
+        model.playMotion()
+        XCTAssertEqual(model.motion.loadState, .loading)
+        XCTAssertTrue(model.motion.isPlayRequested)
         model.stop()
-        try await waitUntil { await streamer.cancelled == 1 }
     }
 
     @MainActor

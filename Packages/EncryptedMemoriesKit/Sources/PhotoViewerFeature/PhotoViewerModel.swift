@@ -106,6 +106,7 @@ public final class PhotoViewerModel {
     private let sessionCache: ThumbnailCache?
     private let sessionLease: CacheWriterGeneration.SessionToken?
     package private(set) var loadTask: Task<Void, Never>?
+    private var waitingMotionTask: Task<Void, Never>?
     /// The number of page loads that started and that ended, so a test joins every load, also one that a newer load
     /// replaced.
     package private(set) var startedLoadCount = 0
@@ -123,6 +124,7 @@ public final class PhotoViewerModel {
     private let silentRetryDelays: (VideoPlaybackError) -> [Duration]
     /// Waits out one silent retry delay; a cancelled viewer ends the wait early.
     private let silentRetryWait: (Duration) async -> Void
+    private let navigationPause: @Sendable (Duration) async -> Void
     private let editedOriginalLookup: EditedPhotoOriginalLookup
     /// Reverts an edited photo to its original; nil when the account cannot upload.
     private let editedPhotoReverter: (any EditedPhotoReverting)?
@@ -159,10 +161,12 @@ public final class PhotoViewerModel {
         onRevertFailedAfterClose: (@MainActor () -> Void)? = nil,
         editedOriginalLookup: EditedPhotoOriginalLookup = EditedPhotoOriginalLookup(),
         silentRetryDelays: @escaping (VideoPlaybackError) -> [Duration] = { $0.silentRetryDelays },
-        silentRetryWait: @escaping (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+        silentRetryWait: @escaping (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+        navigationPause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
         self.silentRetryDelays = silentRetryDelays
         self.silentRetryWait = silentRetryWait
+        self.navigationPause = navigationPause
         self.items = items
         self.index = index
         self.pageIndex = ViewerPageIndex(orderedUIDs: items.map(\.uid))
@@ -395,7 +399,7 @@ public final class PhotoViewerModel {
         showInfo = false
         visibleThumbnail?.end()
         originalLoadGeneration &+= 1
-        loadTask?.cancel()
+        cancelPageLoads()
         burstTask?.cancel()
         metadataTask?.cancel()
         albumMembershipTask?.cancel()
@@ -623,7 +627,7 @@ public final class PhotoViewerModel {
     private func loadDisplayedItem(_ item: PhotoItem) {
         visibleThumbnail?.select(item.uid)
         originalLoadGeneration &+= 1
-        loadTask?.cancel()
+        cancelPageLoads()
         liveTextAnalysis = nil
         liveTextHighlighted = false
         video.reset()
@@ -640,10 +644,11 @@ public final class PhotoViewerModel {
             isSharp = false
             return
         }
-        motion.prepare(for: item, streamer: streamer) { [weak self] in self?.isDisplaying(item) ?? false }
-
         // Instant: if we already have the sharp original cached, show it - no spinner, no network.
         let cached = Self.fullImageCache.object(forKey: item.uid.cacheKey)
+        if item.isLoopingLivePhoto || (cached?.pixelSize ?? 0) > 0 {
+            prepareMotion(for: item)
+        }
         if let cached, cached.pixelSize > 0 {
             image = cached.image
             isSharp = true
@@ -663,12 +668,18 @@ public final class PhotoViewerModel {
         }
         isSharp = false
 
+        let generation = originalLoadGeneration
         startedLoadCount += 1
         loadTask = Task {
             defer { self.finishedLoadCount += 1 }
-            try? await Task.sleep(for: .milliseconds(160))  // debounce: skip work for photos flicked past
+            await self.navigationPause(.milliseconds(160))  // debounce: skip work for photos flicked past
             guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else { return }
 
+            self.waitingMotionTask = nil
+            if self.hasPendingMotion(for: item) {
+                self.prepareMotion(for: item)
+            }
+            guard generation == self.originalLoadGeneration else { return }
             if self.image == nil {
                 // A Duplicates copy reads only its cached thumbnail here, so the preview below never waits for it.
                 let thumb: NSImage?
@@ -692,6 +703,22 @@ public final class PhotoViewerModel {
 
             await self.resolveMedia(for: item, needsDisplayFallback: !hasDisplayPreview)
         }
+    }
+
+    private func cancelPageLoads() {
+        loadTask?.cancel()
+        loadTask = nil
+        waitingMotionTask?.cancel()
+        waitingMotionTask = nil
+    }
+
+    private func hasPendingMotion(for item: PhotoItem) -> Bool {
+        motion.loadState == .idle && !item.isLoopingLivePhoto
+            && LivePhotoMotionPolicy.shouldPrepare(item: item, hasStreamer: streamer != nil)
+    }
+
+    private func prepareMotion(for item: PhotoItem) {
+        motion.prepare(for: item, streamer: streamer) { [weak self] in self?.isDisplaying(item) ?? false }
     }
 
     private func loadBurstGroupIfNeeded(
@@ -938,7 +965,12 @@ public final class PhotoViewerModel {
         requestedSharpPixelSize = requested
         // Invalidate the smaller in-flight load before cancellation reaches its progress and completion callbacks.
         originalLoadGeneration &+= 1
-        loadTask?.cancel()
+        if waitingMotionTask == nil, hasPendingMotion(for: item) {
+            // Let the page's original pause finish for motion while the zoom replaces its still-image load.
+            waitingMotionTask = loadTask
+        } else {
+            loadTask?.cancel()
+        }
         loadTask = Task { [weak self] in
             await self?.loadOriginalBytes(
                 for: item,
