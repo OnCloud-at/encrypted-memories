@@ -199,14 +199,15 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
 
     @MainActor
     func testViewerTrashRereadFinishesOnlyForTheShownSelection() async {
-        enum DuringRead: CaseIterable, Sendable { case zoom, selectFrame, nextPage, close, fail }
+        enum DuringRead: CaseIterable, Sendable { case zoom, selectFrame, nextPage, close, fail, frameMissing }
         let members = ["a", "b", "c"]
         let group = members.map { makeItem($0, burstMembers: members) }
         let next = makeItem("next", burstMembers: [])
         for action in DuringRead.allCases {
             let gate = Gate()
             let (started, signal) = AsyncStream<Void>.makeStream()
-            let provider = BurstProviderAfterFailure(items: group) {
+            let answer = action == .frameMissing ? [group[0], group[2]] : group
+            let provider = BurstProviderAfterFailure(items: answer) {
                 signal.yield()
                 await gate.wait()
                 if action == .fail { throw TestError.unavailable }
@@ -219,6 +220,7 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
                 media: FailingMediaProvider(), burstProvider: provider)
             model?.start()
             await model?.burstTask?.value
+            if action == .frameMissing { model?.selectBurstIndex(1) }
 
             var finished: [Bool] = []
             var requested: [PhotoUID] = []
@@ -245,7 +247,7 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
                 model = nil
                 for _ in 0..<20 where closed != nil { await Task.yield() }
                 XCTAssertNil(closed, "The suspended read must release a closed viewer")
-            case .fail:
+            case .fail, .frameMissing:
                 break
             }
             await gate.open()
@@ -255,9 +257,10 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
             case .zoom:
                 XCTAssertEqual(finished, [false], "Loading original bytes does not replace the photo")
                 XCTAssertEqual(requested, [group[0].uid])
-            case .fail:
+            case .fail, .frameMissing:
                 XCTAssertEqual(finished, [true], "The failed answer is reported for the current photo")
                 XCTAssertTrue(requested.isEmpty)
+                if action == .frameMissing { XCTAssertEqual(model?.current.uid, group[1].uid) }
             case .selectFrame, .nextPage, .close:
                 XCTAssertTrue(finished.isEmpty, "\(action) invalidates the first delete tap")
                 XCTAssertTrue(requested.isEmpty)

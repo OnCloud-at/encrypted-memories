@@ -117,20 +117,17 @@ public struct BurstSelectionModel: Equatable, Sendable {
     public mutating func applyLoadedGroup(_ group: [PhotoItem], containing item: PhotoItem) {
         isLoading = false
         loadFailed = false
-        guard group.count > 1 else {
-            // An answer that misses the declared members is a failed read; a seed stays visible.
-            if BurstExportExpansion.answerMissesDeclaredMembers(group, of: item) {
-                failLoading()
-                return
-            }
-            items = []
-            selectedIndex = nil
+        let shown = current(fallback: item).uid
+        let frame = group.firstIndex { $0.uid == shown }
+        // An empty answer can mean a single tagged photo. Never substitute another frame for a chosen one.
+        guard !BurstExportExpansion.answerMissesDeclaredMembers(group, of: item),
+            group.count > 1 ? frame != nil : shown == item.uid
+        else {
+            failLoading()
             return
         }
-        // A frame that the person chose while the series loaded stays the shown one.
-        let shown = current(fallback: item).uid
-        items = group
-        selectedIndex = group.firstIndex { $0.uid == shown } ?? group.firstIndex { $0.uid == item.uid } ?? 0
+        items = group.count > 1 ? group : []
+        selectedIndex = group.count > 1 ? frame : nil
         isGroupConfirmed = true
     }
 

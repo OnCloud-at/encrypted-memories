@@ -707,10 +707,7 @@ public final class PhotoViewerModel {
             let group = try? await burstProvider.burstGroup(containing: item.uid)
             guard !Task.isCancelled, let self, self.isBaseCurrent(item) else { return }
             if let group {
-                let shown = self.current.uid
                 self.burstSelection.applyLoadedGroup(group, containing: item)
-                // The photo on screen and the photo that the actions use stay the same one.
-                if self.current.uid != shown { self.loadDisplayedItem(self.current) }
             } else {
                 self.burstSelection.failLoading()
             }
