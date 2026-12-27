@@ -32,7 +32,7 @@ public final class AppleSmartSearchSession {
         BackgroundWorkUnit(
             .searchIndex,
             requests: { [weak self] in
-                guard let self, let windows, controller?.snapshot.isEnabled == true || !windows.isKnownOff
+                guard let self, let controller, let windows, controller.snapshot.isEnabled || !windows.isKnownOff
                 else { return [:] }
                 return [.smartSearch: Date(timeIntervalSinceNow: BackgroundWorkScheduler.nextWindowDelay)]
             },
