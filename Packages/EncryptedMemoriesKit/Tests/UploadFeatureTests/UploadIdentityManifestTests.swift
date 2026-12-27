@@ -752,7 +752,8 @@ final class UploadIdentityManifestTests: XCTestCase {
         )
         XCTAssertEqual(reopened.remoteContentIndexBuildCheckpoint(hashKeyEpoch: epoch)?.cursor, 1)
         XCTAssertEqual(
-            reopened.stagedRemoteExternalIdentities(hashKeyEpoch: epoch, buildID: resumed.buildID), ["link-1": identity])
+            reopened.stagedRemoteExternalIdentities(hashKeyEpoch: epoch, buildID: resumed.buildID),
+            ["link-1": identity])
         XCTAssertTrue(
             reopened.appendRemoteContentIndexBuild(
                 records: [.init(contentHash: "hash-2", hashKeyEpoch: epoch, remoteLinkID: "link-2")],
