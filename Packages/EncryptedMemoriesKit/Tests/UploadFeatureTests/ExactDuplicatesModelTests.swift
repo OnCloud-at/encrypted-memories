@@ -1492,6 +1492,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
                     }, refreshFavorites: { _ in refreshed += 1 }))
             owner = model
             await model.load(checkAllGroups: true)
+            let earlier = model.mergePlan(libraryRevision: 0, item: libraryItem())
             finder.heldGroups = ["A"]
             finder.holdGate.close()
             let check = Task { await model.load() }
@@ -1504,11 +1505,22 @@ final class ExactDuplicatesModelTests: XCTestCase {
             finder.beforeMerge = {
                 if replace { _ = lifetime.replace(with: FakeDuplicateFinder(scans: [])) }
             }
-            await model.mergeAll(plan, item: libraryItem(live: [ready[0].members[0]]))
+            finder.mergeGate.close()
+            let changed = libraryItem(live: [ready[0].members[0]])
+            let merge = Task { await model.mergeAll(replace ? earlier : plan, item: changed) }
+            await finder.mergeGate.waitForArrival()
+            leaveScreen(model, load: check)
             finder.holdGate.open()
             await check.value
+            finder.replaceScans([.init(groups: [groupA], coverage: .complete)])
+            let reopen = Task.immediate { await model.load(checkAllGroups: true) }
+            finder.mergeGate.open()
+            await merge.value
+            await reopen.value
+            XCTAssertEqual(finder.scanCalls, replace ? 2 : 3)
+            XCTAssertEqual(model.hasMergeCandidates(libraryRevision: 2, item: changed), !replace)
 
-            let dispatched = replace ? ExactDuplicatesModel.mergeBatchSize : ready.count
+            let dispatched = replace ? ExactDuplicatesModel.mergeBatchSize - 1 : ready.count
             XCTAssertEqual(finder.merges.map(\.group), ready.prefix(dispatched).dropFirst().map(\.id))
             XCTAssertEqual(published, replace ? 0 : 3)
             XCTAssertEqual(refreshed, replace ? 0 : 1)
@@ -1931,6 +1943,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
         finder.fingerprints = [a1: described, a2: described, a3: other]
         let rotation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
+        finder.rawCategoryMembers = Set(groupA.members)
         finder.storedDetails = [a1: [rotation], a2: [rotation], a3: []]
         finder.facts = ["A": [a1: facts(givenUp: [Data([6])]), a2: facts(), a3: facts()]]
         let (model, _) = makeModel(finder)
@@ -1950,6 +1963,9 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.groups.first?.rotated, [])
         XCTAssertTrue(model.canMerge(containing: a1))
         XCTAssertFalse(model.mergePlan(libraryRevision: 1, item: libraryItem()).isEmpty)
+
+        await model.merge(groupID: "A")
+        XCTAssertEqual(finder.merges.map(\.group), ["A"])
 
         let intact = FakeDuplicateFinder(scans: [.init(groups: [groupB], coverage: .complete)])
         intact.facts = ["B": [b1: facts(), b2: facts()]]
@@ -2824,16 +2840,37 @@ final class ExactDuplicatesModelTests: XCTestCase {
     #endif
 
     func testTheFirstRankingDoesNotReadRawCategoryGroupsTwice() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
-        finder.rawCategoryMembers = Set(groupA.members)
-        let unshared = ExactDuplicateKeepFacts(
-            isInOwnAlbum: false, isFavorite: false, isNamedByManifest: false, captureDate: nil)
-        finder.facts[groupA.id] = Dictionary(uniqueKeysWithValues: groupA.members.map { ($0, unshared) })
-        let model = makeSuggestionModel(finder)
+        for survivorsFirst in [false, true] {
+            let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
+            finder.rawCategoryMembers = Set(groupB.members)
+            let (model, _) = makeModel(finder)
+            await model.load(checkAllGroups: true)
+            XCTAssertEqual(finder.rankedGroups, [["A", "B"]])
 
-        await model.load(checkAllGroups: true)
-
-        XCTAssertEqual(finder.rankedGroups.flatMap { $0 }, [groupA.id])
+            finder.heldGroups = ["B"]
+            finder.holdGate.close()
+            let reload = Task { await model.load() }
+            await finder.holdGate.waitForArrival()
+            finder.heldGroups = []
+            let survivors = BuildGate()
+            survivors.close()
+            finder.beforeRankingPage = { page in
+                if page.members.count == 1, page.members["A"] != nil { await survivors.pass() }
+            }
+            model.didTrashElsewhere([a3])
+            await survivors.waitForArrival()
+            if survivorsFirst {
+                survivors.open()
+                await model.reranking?.value
+            }
+            finder.holdGate.open()
+            await reload.value
+            let plan = model.mergePlan(libraryRevision: 1, item: libraryItem())
+            XCTAssertEqual(plan.title, L10n.string("duplicates.merge_all_title \(survivorsFirst ? 4 : 2)"))
+            survivors.open()
+            await model.reranking?.value
+            XCTAssertEqual(finder.rankedGroups, [["A", "B"], ["B"], ["A"], ["B"]])
+        }
     }
 
     func testReloadChecksTheNewSuggestedKeeperAfterAnEditRefusal() async throws {
@@ -2850,9 +2887,19 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.fingerprints = [a1: described, a2: ExactDuplicateFingerprint(), a3: ExactDuplicateFingerprint()]
         finder.eligibleKeepRetries.insert("A")
         finder.requiredRetryKeeper = a1
+        finder.replaceScans([.init(groups: [groupA, groupB], coverage: .complete)])
+        finder.retryGate.close()
+        let check = Task { await model.load(checkAllGroups: true) }
+        await finder.retryGate.waitForArrival()
+        finder.mergeGate.close()
+        let merge = Task { await model.mergeAll() }
+        await finder.mergeGate.waitForArrival()
+        finder.retryGate.open()
+        await check.value
+        finder.mergeGate.open()
+        await merge.value
 
-        await model.load(checkAllGroups: true)
-
+        XCTAssertEqual(finder.batches.last, ["B"])
         XCTAssertEqual(model.keepSuggestions(in: .differing, item: libraryItem()).map(\.keep), [a1])
     }
 
@@ -3358,8 +3405,11 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
 
     func currentKeepSuggestionItems() async -> [PhotoItem]? { lock.withLock { keepSuggestionItems } }
 
+    let retryGate = BuildGate()
+
     func canRetryKeepSuggestion(_ request: ExactDuplicateMergeRequest) async -> Bool {
-        lock.withLock {
+        await retryGate.pass()
+        return lock.withLock {
             eligibleKeepRetries.contains(request.group.id)
                 && (requiredRetryKeeper == nil || requiredRetryKeeper == request.kept)
         }
