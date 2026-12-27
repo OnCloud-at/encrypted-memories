@@ -1150,6 +1150,9 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         }
         let beforeClose = store.sourceStates()
         XCTAssertEqual(beforeClose.filter { $0.remote?.nodeID.hasPrefix("b-") == true }.count, 100)
+        XCTAssertEqual(
+            beforeClose.filter { $0.remoteOperation == .remoteTrash }.count,
+            ExactDuplicateFinder.maximumTrashRequestSize)
         await coordinator.close()
         gate.open()
         try await settle()
@@ -3763,21 +3766,22 @@ final class PendingBackupCoordinatorTests: XCTestCase {
     }
 
     func testOnlyThePhotoWithoutAnAnswerFromProtonTriesTheTrashAgain() async throws {
-        enqueue("answered", state: .uploading)
-        enqueue("unanswered", state: .uploading)
+        let ids = ["answered", "unanswered", "moved"]
+        effects.volumeID = "vol"
+        for id in ids { enqueue(id, state: .uploading) }
         await coordinator.start()
-        for id in ["answered", "unanswered"] {
+        for id in ids {
             recorder.recordHandoff(
                 source: source(id), revision: revision, remote: PhotoUID(volumeID: "", nodeID: "link-\(id)"),
                 kind: .uploaded)
         }
-        await waitForSnapshot("handoffs known") { $0.tiles.count == 2 && $0.tiles.allSatisfy { $0.handoff != nil } }
-        effects.trashRetry = [PhotoUID(volumeID: "photos-volume", nodeID: "link-unanswered")]
-
-        await coordinator.exclude([
-            PhotoUID(localPending: .photoLibrary, identifier: "answered"),
-            PhotoUID(localPending: .photoLibrary, identifier: "unanswered"),
-        ])
+        await waitForSnapshot("handoffs known") {
+            $0.tiles.count == ids.count && $0.tiles.allSatisfy { $0.handoff != nil }
+        }
+        let remote = PhotoUID(volumeID: "vol", nodeID: "link-unanswered")
+        let moved = PhotoUID(volumeID: "vol", nodeID: "link-moved")
+        effects.trashRetry = [remote, moved]
+        await coordinator.exclude(ids.map { key($0).localUID })
 
         let answered = try XCTUnwrap(store.sourceState(for: key("answered")))
         let unanswered = try XCTUnwrap(store.sourceState(for: key("unanswered")))
@@ -3786,6 +3790,44 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertFalse(unanswered.remoteTrashed)
         XCTAssertTrue(unanswered.needsRemoteTrash, "a photo without an answer must try again")
         XCTAssertEqual(unanswered.attempts, 1)
+
+        // The move applied, but its answer was lost. After restart the first read cannot establish its effect.
+        let relations = FakeChecker()
+        relations.linkVisibilityByID[moved.nodeID] = .init(
+            isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 123)
+        effects.trashRetry = []
+        await coordinator.close()
+        effects.volumeID = "other"
+        coordinator = makeCoordinator(relations: relations, clock: ResultWriteClock(unanswered.nextAttemptAt))
+        await coordinator.start()
+        let unresolved = try XCTUnwrap(store.sourceState(for: key("moved")))
+        XCTAssertTrue(unresolved.needsRemoteTrash, "a different library cannot confirm the move")
+        await coordinator.close()
+        effects.volumeID = "vol"
+        coordinator = makeCoordinator(relations: relations, clock: ResultWriteClock(unresolved.nextAttemptAt))
+        await coordinator.start()
+        let waiting = try XCTUnwrap(store.sourceState(for: unanswered.key))
+        XCTAssertTrue(try XCTUnwrap(store.sourceState(for: key("moved"))).remoteTrashed)
+        XCTAssertEqual(waiting.remoteOperation, .remoteTrash)
+        XCTAssertTrue(waiting.needsRemoteTrash)
+        XCTAssertGreaterThan(waiting.nextAttemptAt, unresolved.nextAttemptAt)
+        XCTAssertEqual(effects.trashed.count, 1)
+
+        // Another device restored the photo in the meantime. Only a fresh delete may move it again.
+        await coordinator.close()
+        relations.linkVisibilityByID[remote.nodeID] = .init(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
+        coordinator = makeCoordinator(relations: relations, clock: ResultWriteClock(waiting.nextAttemptAt))
+        await coordinator.start()
+        let kept = try XCTUnwrap(store.sourceState(for: unanswered.key))
+        XCTAssertEqual(kept.desired, .excluded)
+        XCTAssertNil(kept.remoteOperation)
+        XCTAssertFalse(kept.needsRemoteTrash)
+        XCTAssertFalse(kept.remoteTrashed)
+        XCTAssertEqual(effects.trashed.count, 1)
+        await coordinator.exclude([unanswered.key.localUID])
+        XCTAssertEqual(effects.trashed.dropFirst(), [[remote]])
+        XCTAssertTrue(try XCTUnwrap(store.sourceState(for: unanswered.key)).remoteTrashed)
     }
 
     func testFailedRemovalStaysDueAndRetries() async throws {

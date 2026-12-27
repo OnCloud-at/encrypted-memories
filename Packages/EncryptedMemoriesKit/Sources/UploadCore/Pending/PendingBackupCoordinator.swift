@@ -2266,11 +2266,13 @@ public actor PendingBackupCoordinator {
                     $0.needsQueueSync && ($0.desired == .excluded || !$0.needsRemoteRestore)
                 }, afterRestoring: Set(restoring.map(\.key)))
             guard !closed else { return }
-            await performRemote(
-                .remoteTrash,
-                due().filter {
-                    $0.needsRemoteTrash && $0.desired == .excluded && $0.remote != nil
-                })
+            let trash = due().filter { $0.needsRemoteTrash && $0.desired == .excluded && $0.remote != nil }
+            // Reserve only one request at a time. An interruption must leave later batches unsent.
+            let size = ExactDuplicateFinder.maximumTrashRequestSize
+            for start in stride(from: 0, to: trash.count, by: size) {
+                guard !closed else { return }
+                await performRemote(.remoteTrash, Array(trash[start...].prefix(size)))
+            }
             guard !closed else { return }
             // A restore can make deferred actions eligible again. Inside the loop, so a request that arrives
             // while an action awaits the network still runs another pass.
@@ -2449,6 +2451,21 @@ public actor PendingBackupCoordinator {
         scheduleMembershipPublish()
     }
 
+    private func checkPriorTrash(
+        _ states: [PendingSourceState], volume: String
+    ) async -> [PhotoUID: RemoteLinkVisibility] {
+        let photos = Set(states.compactMap { $0.remoteOperation == .remoteTrash ? $0.remote : nil })
+        guard !photos.isEmpty, !volume.isEmpty, let relations,
+            (try? await relations.ownPhotosVolumeID()) == volume
+        else { return [:] }
+        let own = photos.filter { $0.inVolume(volume).volumeID == volume }
+        guard !own.isEmpty, let read = try? await relations.linkVisibility(of: Array(Set(own.map(\.nodeID))))
+        else { return [:] }
+        var checked: [PhotoUID: RemoteLinkVisibility] = [:]
+        for photo in own { checked[photo] = read[photo.nodeID] }
+        return checked
+    }
+
     private func performRemote(_ effect: PendingSourceEffect, _ states: [PendingSourceState]) async {
         let states = states.filter { !effectWriteIsPending($0.key) }
         guard !states.isEmpty else { return }
@@ -2460,20 +2477,33 @@ public actor PendingBackupCoordinator {
             reloadSourceStates(states.map(\.key))
             return
         }
+        let checked = effect == .remoteTrash ? await checkPriorTrash(states, volume: volume) : [:]
+        guard !closed else { return }
         // Marked right before dispatch, and only while the state still wants this effect for the same
         // generation: a decision taken during the volume lookup wins. Until a confirmed completion, new
         // decisions treat the request as possibly done.
-        guard let marked = store.beginRemoteOperation(effect, for: states) else {
+        guard let marked = store.beginRemoteOperation(effect, for: states, checkedTrash: checked) else {
             beginFailedKeys.formUnion(states.map(\.key))
             return
         }
         let dispatched = states.filter { marked.contains($0.key) }
-        // The store ends the duty of a trash that this device's own upload does not prove; show that state.
-        let skipped = states.filter { !marked.contains($0.key) }.map(\.key)
+        // An unanswered move keeps its marker. A later target without a marker can run immediately.
+        let skipped = states.filter { !marked.contains($0.key) }
         if effect == .remoteTrash, !skipped.isEmpty {
-            reloadSourceStates(skipped)
-            // A later trash of the same delete that the store scheduled instead is due at once.
-            if skipped.contains(where: { sourceStates[$0]?.needsRemoteTrash == true }) { reconcileAgain = true }
+            reloadSourceStates(skipped.map(\.key))
+            var deferred: [PendingSourceKey] = []
+            for state in skipped {
+                guard !unreadableSourceStates.contains(state.key), let current = sourceStates[state.key],
+                    current.needsRemoteTrash
+                else { continue }
+                if current.remoteOperation == .remoteTrash && current.generation == state.generation {
+                    writeEffect(.deferAttempt(generation: state.generation), for: state.key, at: date)
+                    deferred.append(state.key)
+                } else {
+                    reconcileAgain = true
+                }
+            }
+            reloadSourceStates(deferred)
             listsDirty = true
             scheduleMembershipPublish()
         }

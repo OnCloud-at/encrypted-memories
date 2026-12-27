@@ -37,6 +37,8 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
     func testQueueCompletionKeepsItsIndependentRemoteOperationBinding() throws {
         let excluded = try exclude(first)
         XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [excluded]), [key])
+        XCTAssertEqual(
+            store.beginRemoteOperation(.remoteTrash, for: [excluded]), [], "a stale decision cannot send twice")
         XCTAssertTrue(store.completeEffect(.queueSync, for: key, generation: excluded.generation, at: date))
         let current = try XCTUnwrap(store.sourceState(for: key))
         XCTAssertFalse(current.needsQueueSync)
@@ -118,6 +120,15 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
                 .remoteTrash, for: key, generation: current.generation, remoteLinkID: second.nodeID, at: date))
 
         XCTAssertEqual(store.sourceState(for: key), before)
+        let connection = try storeConnection(store!)
+        for change in ["remote_volume_id='other'", "remote_volume_id='photos', remote_link_id='other'"] {
+            connection.withLock {
+                let sql = "UPDATE remote_operation SET \(change);"
+                XCTAssertEqual(sqlite3_exec(connection.database, sql, nil, nil, nil), SQLITE_OK)
+            }
+            XCTAssertNil(store.beginRemoteOperation(.remoteTrash, for: [before]))
+            XCTAssertEqual(store.sourceState(for: key), before)
+        }
     }
 
     func testWrongEffectCompletionCannotClearAnOperationForTheSamePhotoAndGeneration() throws {
@@ -168,6 +179,7 @@ final class PendingRemoteOperationOwnershipTests: XCTestCase {
                 store.completeEffect(
                     .remoteTrash, for: key, generation: current.generation, remoteLinkID: first.nodeID, at: date),
                 assignment)
+            XCTAssertNil(store.beginRemoteOperation(.remoteTrash, for: [before]), assignment)
 
             XCTAssertEqual(store.sourceState(for: key), before, assignment)
         }
