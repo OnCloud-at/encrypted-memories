@@ -4,213 +4,291 @@ import MLSearchCore
 import Observation
 import PhotosCore
 
-/// One window's People presentation. The lifecycle owns every read and edit.
+/// One window's People presentation. Reads carry the lifecycle revision and edits carry the shown records.
 @Observable
 @MainActor
 public final class PeopleModel {
-    public private(set) var directory: PeopleDirectory?
-    public private(set) var failed = false
-    public private(set) var selected: FacePerson?
-    public private(set) var photos: SmartCollectionContent = .loading
-    public private(set) var shouldCloseDetail = false
+    private var directoryRead: PeopleDirectory?
+    private var detailRead: PeopleRead<PersonPhotos>?
     private var detailID: FacePersonID?
+    private var mergeCandidates: PeopleRead<[FacePerson]>?
+    @ObservationIgnored private var request = 0
+    @ObservationIgnored private weak var search: MLSmartSearchController?
+
+    public var directory: PeopleDirectory? { directoryRead?.revision.valid == true ? directoryRead : nil }
+    public var selected: FacePerson? { detailRead?.current?.person }
     public var title: String { selected?.details.name ?? L10n.string("people.add_name") }
-
-    public var removeTitle: String {
-        selected?.details.name.map { L10n.string("people.remove_named \($0)") } ?? L10n.string("people.remove")
-    }
-
-    public func collection(for id: Int64) -> ShownSmartCollection {
-        ShownSmartCollection(route: .person(id), content: detailID?.rawValue == id ? photos : .loading)
-    }
-
+    public private(set) var failed = false
+    public private(set) var shouldCloseDetail = false
     public private(set) var isSaving = false
     public private(set) var mergeProgress: Progress?
     public var editFailure: FaceStoreError?
     public var notice: UndoNoticeContent?
     public var editing: FacePerson?
-    public var participants: [FacePerson] = []
-    public var merging: FacePerson?
-    public private(set) var candidates: [FacePerson] = []
-    @ObservationIgnored private var request = 0
-    @ObservationIgnored private weak var search: MLSmartSearchController?
+    public var editingFace: FaceInPhoto?
+    var editingAvailable = true
+    var merging: FacePerson?
+    var proposal: PersonMergeProposal?
+    var mergeDraft: PersonMergeDraft?
+    var candidates: [FacePerson] { mergeCandidates?.current ?? [] }
 
     public init() {}
 
+    public func collection(for id: Int64) -> ShownSmartCollection {
+        let current = detailID?.rawValue == id ? detailRead?.current : nil
+        let content: SmartCollectionContent =
+            current.map { .photos($0.photos, isComplete: true) } ?? (failed ? .failed : .loading)
+        return ShownSmartCollection(route: .person(id), content: content)
+    }
+
     public func follow(_ search: MLSmartSearchController?, person id: Int64? = nil) async {
         let person = id.map(FacePersonID.init(rawValue:))
-        let enabled = search?.snapshot.isEnabled == true
         request &+= 1
-        if !enabled || detailID != person || self.search !== search {
+        if detailID != person || self.search !== search {
             detailID = person
-            selected = nil
+            detailRead = nil
             shouldCloseDetail = false
-            photos = .loading
         }
-        bind(enabled ? search : nil)
-        guard let search, search.snapshot.isEnabled else { return }
-        let changes = await search.lifecycleActor.peopleChanges()
-        guard !Task.isCancelled, self.search === search, detailID == person else { return }
-        guard let changes else {
-            failed = true
-            photos = .failed
+        bind(search)
+        guard let search, let changes = await search.lifecycleActor.peopleChanges() else {
+            failed = search != nil
             return
         }
         for await _ in changes {
-            guard !Task.isCancelled, self.search === search else { return }
+            guard isCurrent(search), !Task.isCancelled, detailID == person else { return }
             await refresh()
-            // Indexing can report after each photo. Only a visible page follows it.
+            // The version on every result can revoke it while ordinary progress is coalesced.
             try? await Task.sleep(for: SmartCollectionModel.refreshInterval)
         }
     }
 
     func bind(_ search: MLSmartSearchController?) {
-        if self.search !== search {
-            request &+= 1
-            failed = false
-            directory = nil
-            notice = nil
-            mergeProgress = nil
-            editing = nil
-            merging = nil
-            participants = []
-            candidates = []
-            editFailure = nil
-            self.search = search
-        }
+        guard self.search !== search else { return }
+        request &+= 1
+        self.search = search
+        directoryRead = nil
+        detailRead = nil
+        failed = false
+        notice = nil
+        mergeProgress = nil
+        editing = nil
+        editingFace = nil
+        merging = nil
+        proposal = nil
+        mergeDraft = nil
+        mergeCandidates = nil
+        editFailure = nil
     }
 
-    public func refresh() async {
-        guard let search, search.snapshot.isEnabled else { return }
+    func isCurrent(_ search: MLSmartSearchController) -> Bool {
+        self.search === search && Self.sourceID(search) != nil
+    }
+
+    public static func sourceID(_ search: MLSmartSearchController?) -> ObjectIdentifier? {
+        guard let search, search.snapshot.isEnabled, search.snapshot.removal == .none else { return nil }
+        return ObjectIdentifier(search)
+    }
+
+    func refresh() async {
+        guard let search, isCurrent(search) else { return }
         request &+= 1
         let current = request
+        let lifecycle = search.lifecycleActor
         do {
-            let lifecycle = search.lifecycleActor
             if let detailID {
-                if directory == nil {
-                    let overview = try await lifecycle.peopleDirectory()
-                    guard current == request, !Task.isCancelled, search.snapshot.isEnabled else { return }
-                    directory = overview
+                let read = try await lifecycle.personDetail(detailID)
+                guard current == request, !Task.isCancelled, isCurrent(search), let detail = read.current else {
+                    return
                 }
-                let person = try await lifecycle.person(detailID)
-                let ids: Set<PhotoUID> = person == nil ? [] : try await lifecycle.personPhotos(detailID)
-                guard current == request, !Task.isCancelled, search.snapshot.isEnabled else { return }
-                selected = person
-                shouldCloseDetail = person == nil || ids.isEmpty
-                photos = .photos(ids, isComplete: true)
-            } else {
-                let result = try await lifecycle.peopleDirectory()
-                guard current == request, !Task.isCancelled, search.snapshot.isEnabled else { return }
-                directory = result
+                detailRead = read
+                shouldCloseDetail = detail.person == nil || detail.photos.isEmpty
+            }
+            if detailID == nil || editing != nil || directory == nil {
+                let overview = try await lifecycle.peopleDirectory()
+                guard current == request, !Task.isCancelled, isCurrent(search), overview.revision.valid else { return }
+                directoryRead = overview
             }
             failed = false
-        } catch {
-            guard current == request, !Task.isCancelled else { return }
-            selected = nil
-            directory = nil
-            failed = true
-            photos = .failed
-        }
-    }
-
-    @discardableResult
-    public func setCover(_ uid: PhotoUID) async -> Bool {
-        guard let search, let selected else { return false }
-        do {
-            let faces = try await search.lifecycleActor.people(in: uid)
-            guard self.search === search, let face = faces.first(where: { $0.person == selected.id }) else {
-                throw FaceStoreError.changed
+            if let person = editing {
+                let read = try await lifecycle.personDetail(person.id)
+                guard current == request, isCurrent(search), !Task.isCancelled, editing?.id == person.id else { return }
+                if let fresh = read.current?.person {
+                    editingAvailable = editingFace.map(fresh.contains) != false
+                } else {
+                    editingAvailable = false
+                }
+                if editingAvailable { editing = read.current?.person }
             }
-            guard self.selected?.id == selected.id else { return false }
-            return await save(.update(selected, [.cover(face.face.id)]))
-        } catch {
-            if self.search === search { editFailure = .changed }
-            return false
-        }
-    }
-
-    public func separate(_ selection: Set<PhotoUID>) async -> Bool {
-        guard let selected else { return false }
-        return await separate(selection, from: selected)
-    }
-
-    @discardableResult
-    func separate(_ selection: Set<PhotoUID>, from selected: FacePerson) async -> Bool {
-        guard !selection.isEmpty else { return false }
-        let message =
-            selected.details.name.map { L10n.string("people.removed \($0)") } ?? L10n.string("people.separated")
-        return await save(.separate(selected, selection), feedback: message)
-    }
-
-    public func chooseMerge(for person: FacePerson) async {
-        guard let search else { return }
-        do {
-            let results = try await search.lifecycleActor.mergeCandidates(for: person)
-            guard self.search === search, search.snapshot.isEnabled, !Task.isCancelled else { return }
-            candidates = results
-            merging = person
-        } catch {
-            if self.search === search { editFailure = .unavailable }
-        }
-    }
-
-    @discardableResult
-    public func save(_ edit: PersonEdit, feedback: String? = nil) async -> Bool {
-        guard !isSaving, let search, search.snapshot.isEnabled else { return false }
-        isSaving = true
-        defer { isSaving = false }
-        do {
-            let correction = try await search.lifecycleActor.editPerson(edit)
-            guard self.search === search, search.snapshot.isEnabled else { return false }
-            notice = nil
-            if let correction, let feedback {
-                notice = UndoNoticeContent(message: feedback, systemImage: "person.crop.circle") { [weak self] in
-                    Task { await self?.save(.undo(correction)) }
+            if let person = merging, mergeCandidates?.current == nil {
+                let currentPerson = try await lifecycle.personDetail(person.id).current?.person
+                let read: PeopleRead<[FacePerson]>?
+                if let currentPerson {
+                    read = try await lifecycle.mergeCandidates(for: currentPerson)
+                } else {
+                    read = nil
+                }
+                guard current == request, isCurrent(search), !Task.isCancelled, merging?.id == person.id else { return }
+                if read?.current?.isEmpty == false {
+                    merging = currentPerson
+                    mergeCandidates = read
+                } else {
+                    merging = nil
                 }
             }
-            editing = nil
-            merging = nil
-            await refresh()
-            return true
         } catch {
-            if self.search === search { editFailure = error as? FaceStoreError ?? .unavailable }
-            return false
+            guard current == request, !Task.isCancelled, isCurrent(search) else { return }
+            if error as? FaceStoreError != .changed {
+                directoryRead = nil
+                detailRead = nil
+                failed = true
+            }
         }
     }
-}
 
-extension PeopleModel {
-    public func changeVisibility(_ person: FacePerson) async {
+    func openEditor(_ person: FacePerson) {
+        editingFace = nil
+        editingAvailable = true
+        editing = person
+    }
+
+    func openEditor(for face: FaceInPhoto) async {
+        guard let search, isCurrent(search) else { return }
+        do {
+            let person = try await search.lifecycleActor.personDetail(face.person)
+            guard isCurrent(search), !Task.isCancelled, let match = person.current?.person, match.contains(face) else {
+                throw FaceStoreError.changed
+            }
+            editing = match
+            editingFace = face
+            editingAvailable = true
+            await refresh()
+        } catch {
+            if isCurrent(search) { editFailure = .changed }
+        }
+    }
+
+    func setCover(_ face: FaceID, expected: FacePerson) async -> Bool {
+        guard selected?.id == expected.id else { return false }
+        return await save(.update(expected, [.cover(face)]))
+    }
+
+    func separate(_ selection: Set<PhotoUID>, from person: FacePerson) async -> Bool {
+        guard !selection.isEmpty else { return false }
+        return await save(.separate(person, selection), feedback: separationMessage(person.details))
+    }
+
+    func separate(_ face: FaceInPhoto) async {
+        guard let search, isCurrent(search) else { return }
+        do {
+            let read = try await search.lifecycleActor.personDetail(face.person)
+            guard isCurrent(search), !Task.isCancelled, let person = read.current?.person else {
+                throw FaceStoreError.changed
+            }
+            await save(.separateFace(person, face), feedback: separationMessage(face.details))
+        } catch {
+            if isCurrent(search) { editFailure = .changed }
+        }
+    }
+
+    private func separationMessage(_ details: FacePersonDetails) -> String {
+        details.name.map { L10n.string("people.removed \($0)") } ?? L10n.string("people.separated")
+    }
+
+    func canChooseMerge(for person: FacePerson) -> Bool {
+        (directory?.mergeCandidateCount ?? 0) > (person.photoCount > 0 ? 1 : 0)
+    }
+
+    func chooseMerge(for person: FacePerson, draft: PersonMergeDraft? = nil) async {
+        guard let search, isCurrent(search) else { return }
+        do {
+            let results = try await search.lifecycleActor.mergeCandidates(for: person)
+            guard isCurrent(search), !Task.isCancelled, results.current?.isEmpty == false else { return }
+            mergeCandidates = results
+            mergeDraft = draft
+            merging = person
+        } catch {
+            if isCurrent(search) { editFailure = .unavailable }
+        }
+    }
+
+    @discardableResult
+    func save(_ edit: PersonEdit, feedback: String? = nil) async -> Bool {
+        guard !isSaving, let search, isCurrent(search) else { return false }
+        isSaving = true
+        let result: PersonCorrection?
+        do {
+            result = try await search.lifecycleActor.editPerson(edit)
+        } catch {
+            isSaving = false
+            if isCurrent(search) {
+                editFailure = error as? FaceStoreError ?? .unavailable
+                await refresh()
+            }
+            return false
+        }
+        isSaving = false
+        guard isCurrent(search) else { return false }
+
+        if let result, result.canUndo, let feedback {
+            notice = UndoNoticeContent(
+                message: feedback, systemImage: "person.crop.circle", consumesOnTap: false,
+                canUndo: { [weak self] in
+                    result.canUndo && self?.isSaving == false && Self.sourceID(self?.search) != nil
+                }
+            ) { [weak self] in
+                Task {
+                    guard let self, self.notice != nil else { return }
+                    let previous = self.notice?.id
+                    if await self.save(.undo(result)), self.notice?.id == previous { self.notice = nil }
+                }
+            }
+        }
+        if result?.canUndo == true && feedback == nil { notice = nil }
+        if case .undo = edit {
+            notice = nil
+        } else {
+            editing = nil
+            editingFace = nil
+            merging = nil
+            proposal = nil
+        }
+        await refresh()
+        return true
+    }
+
+    func changeVisibility(_ person: FacePerson, face: FaceInPhoto? = nil) async {
         await save(
-            .hide(person, !person.isHidden),
+            .hide(person, !person.isHidden, face: face),
             feedback: person.isHidden ? L10n.string("people.unhidden") : L10n.string("people.did_hide"))
     }
 
-    public func prepareMerge(_ people: [FacePerson]) {
+    func prepareMerge(_ people: [FacePerson], draft: PersonMergeDraft? = nil) {
         guard people.count > 1 else { return }
-        merging = nil
-        editing = nil
-        let details = people.map(\.details)
-        func conflicts<T: Hashable>(_ key: KeyPath<FacePersonDetails, T?>) -> Bool {
-            Set(details.compactMap { $0[keyPath: key] }).count > 1
-        }
-        if conflicts(\.name) || conflicts(\.birthDate) || conflicts(\.contactIdentifier) || conflicts(\.coverID) {
-            participants = people
-        } else {
-            Task { await merge(people, choices: nil) }
+        do {
+            let proposal = try PersonMergeProposal(people, draft: draft)
+            if proposal.needsChoice {
+                self.proposal = proposal
+            } else {
+                Task { await merge(proposal, choices: nil) }
+            }
+        } catch {
+            editFailure = .changed
         }
     }
 
-    public func merge(_ people: [FacePerson], choices: FacePersonDetails?) async {
+    func merge(_ proposal: PersonMergeProposal, choices: FacePersonDetails?) async {
+        let people = proposal.participants
         guard !isSaving, let winner = people.max(by: { $0.photoCount < $1.photoCount }) else { return }
         let progress = Progress(totalUnitCount: -1)
         mergeProgress = progress
         defer { mergeProgress = nil }
-        if await save(
-            .merge(people, winner: winner.id, choices: choices, progress: progress),
-            feedback: L10n.string("people.merged"))
+        if !(await save(
+            .merge(people, winner: winner.id, choices: choices, progress: progress, draft: proposal.draft),
+            feedback: L10n.string("people.merged")))
         {
-            participants = []
+            // Require a fresh pick after the participants changed. The form draft remains open.
+            self.proposal = nil
+            merging = nil
         }
     }
 }

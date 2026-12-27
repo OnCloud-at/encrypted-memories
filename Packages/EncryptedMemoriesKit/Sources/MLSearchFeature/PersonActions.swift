@@ -13,7 +13,7 @@ public extension View {
         _ model: PeopleModel, route: PhotoFilter?, search: MLSmartSearchController?, closeDetail: @escaping () -> Void
     ) -> some View {
         let open = route == .people || route?.personID != nil
-        let source = open && search?.snapshot.isEnabled == true ? search : nil
+        let source = open && PeopleModel.sourceID(search) != nil ? search : nil
         let key = PeopleRoute(controller: source.map(ObjectIdentifier.init), person: route?.personID)
         return task(id: key) {
             await model.follow(source, person: key.person)
@@ -32,7 +32,7 @@ public struct PersonTitle: View {
     public var body: some View {
         if let person = model.selected {
             Button {
-                model.editing = person
+                model.openEditor(person)
             } label: {
                 HStack(spacing: 4) {
                     Text(model.title).font(.headline).lineLimit(1)
@@ -40,7 +40,7 @@ public struct PersonTitle: View {
                 }
             }
             .accessibilityLabel(model.title)
-            .accessibilityValue(L10n.string("people.photos \(person.photoCount)"))
+            .accessibilityValue(L10n.string("albums.photo_count \(person.photoCount)"))
             .accessibilityIdentifier("people.edit")
         }
     }
@@ -53,19 +53,22 @@ public struct PersonPhotoAction {
 }
 
 extension PeopleModel {
-    public func actions(for selection: Set<PhotoUID>) -> [PersonPhotoAction] {
-        guard !selection.isEmpty, let person = selected, !isSaving else { return [] }
+    public func actions(
+        for selection: Set<PhotoUID>, stillShown: @escaping (Set<PhotoUID>) -> Bool = { _ in true }
+    ) -> [PersonPhotoAction] {
+        guard !selection.isEmpty, let person = selected, !isSaving, stillShown(selection) else { return [] }
+        let label = person.details.name.map { L10n.string("people.remove_named \($0)") } ?? L10n.string("people.remove")
         var result = [
-            PersonPhotoAction(title: removeTitle, systemImage: "person.crop.circle.badge.minus") {
-                guard self.selected == person else { return false }
-                return await self.separate(selection)
+            PersonPhotoAction(title: label, systemImage: "person.crop.circle.badge.minus") {
+                guard self.selected?.id == person.id, stillShown(selection) else { return false }
+                return await self.separate(selection, from: person)
             }
         ]
-        if selection.count == 1, let photo = selection.first {
+        if selection.count == 1, let photo = selection.first, let face = person.coverFace(in: photo) {
             result.append(
                 PersonPhotoAction(title: L10n.string("people.set_cover"), systemImage: "person.crop.square") {
-                    guard self.selected == person else { return false }
-                    return await self.setCover(photo)
+                    guard stillShown(selection) else { return false }
+                    return await self.setCover(face, expected: person)
                 })
         }
         return result
@@ -75,17 +78,22 @@ extension PeopleModel {
 public struct PersonPhotoActions: View {
     let model: PeopleModel
     let selection: Set<PhotoUID>
+    let stillShown: (Set<PhotoUID>) -> Bool
     let completed: () -> Void
 
-    public init(model: PeopleModel, selection: Set<PhotoUID>, completed: @escaping () -> Void) {
+    public init(
+        model: PeopleModel, selection: Set<PhotoUID>,
+        stillShown: @escaping (Set<PhotoUID>) -> Bool = { _ in true }, completed: @escaping () -> Void
+    ) {
         self.model = model
         self.selection = selection
+        self.stillShown = stillShown
         self.completed = completed
     }
 
     public var body: some View {
         Menu {
-            ForEach(model.actions(for: selection), id: \.systemImage) { action in
+            ForEach(model.actions(for: selection, stillShown: stillShown), id: \.systemImage) { action in
                 Button(action.title, systemImage: action.systemImage) {
                     Task { if await action.perform() { completed() } }
                 }

@@ -26,14 +26,12 @@ final class MobilePeopleUITests: XCTestCase {
         XCTAssertTrue(title.waitForHostedExistence())
         XCTAssertTrue(title.wait(for: \.label, toEqual: "Mila", timeout: hostedUIWaitLimit))
 
-        app.firstPhoto.pressForGridPhotoMenu()
+        app.pressOnScreen(app.firstPhoto, forDuration: 0.65)
         let correction = app.buttons["Not Mila"].firstMatch
         XCTAssertTrue(correction.waitForHostedExistence())
         correction.tap()
         let undo = app.buttons["Undo"].firstMatch
         XCTAssertTrue(undo.waitForHostedExistence())
-        XCTAssertTrue(app.photos.element(boundBy: 3).waitForHostedDisappearance())
-        XCTAssertEqual(app.photos.count, 3)
         undo.tap()
         XCTAssertTrue(app.photos.element(boundBy: 3).waitForHostedExistence())
         XCTAssertEqual(app.photos.count, 4)

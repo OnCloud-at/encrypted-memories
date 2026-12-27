@@ -649,10 +649,6 @@ private struct MobileSearchTabScreen: View {
     @State private var peopleTokens: [PeopleSearchToken] = []
     @State private var peopleSuggestions = PeopleSearchSuggestions()
 
-    private var portrait: PeopleThumbnail {
-        { await libraryModel.thumbnailFeed?.feedCore.cachedDecoded(for: $0)?.image }
-    }
-
     private func selectPerson(_ person: PeopleSearchToken) {
         activeSuggestion = nil
         pendingSavedSuggestion = nil
@@ -679,7 +675,7 @@ private struct MobileSearchTabScreen: View {
             searchLanding: MobileSearchLandingContent(
                 recents: recents,
                 people: peopleSuggestions.matching("", search: libraryModel.smartSearch),
-                peopleThumbnail: portrait,
+                peopleThumbnail: libraryModel.peopleThumbnail,
                 onSelectPerson: selectPerson,
                 discovery: discovery,
                 isUpdatingSuggestions: libraryModel.searchSuggestions.isRefreshing,
@@ -696,19 +692,27 @@ private struct MobileSearchTabScreen: View {
             placement: tabBarPlacement == .topBar ? .navigationBarDrawer(displayMode: .always) : .automatic,
             prompt: Text(L10n.string("search.prompt \(L10n.string("library.title"))"))
         ) { person in
-            Label(person.name, systemImage: "person.crop.circle")
+            Label(
+                peopleSuggestions.label(for: person, search: libraryModel.smartSearch),
+                systemImage: "person.crop.circle")
         }
         .searchSuggestions {
             if peopleTokens.isEmpty, !searchText.isEmpty {
                 PeopleSearchChoices(
                     peopleSuggestions.matching(searchText, search: libraryModel.smartSearch),
-                    thumbnail: portrait, select: selectPerson)
+                    thumbnail: libraryModel.peopleThumbnail, select: selectPerson)
             }
         }
-        .task(id: isActive ? PeopleSearchSuggestions.sourceID(libraryModel.smartSearch) : nil) {
-            if isActive { await peopleSuggestions.follow(libraryModel.smartSearch) }
+        .task(id: isActive ? PeopleModel.sourceID(libraryModel.smartSearch) : nil) {
+            await peopleSuggestions.follow(isActive ? libraryModel.smartSearch : nil)
         }
-        .onChange(of: PeopleSearchSuggestions.sourceID(libraryModel.smartSearch)) { _, _ in peopleTokens = [] }
+        .onChange(of: libraryModel.smartSearch.map(ObjectIdentifier.init)) { oldSource, _ in
+            guard oldSource != nil else { return }
+            peopleTokens = []
+            activeSuggestion = nil
+            pendingSavedSuggestion = nil
+            searchText = ""
+        }
         .searchFocused($isSearchFocused)
         .onChange(of: isActive, initial: true) { _, active in
             isSearchFocused = active && tabBarPlacement == .topBar
@@ -835,6 +839,7 @@ private struct MobileSearchTabScreen: View {
     }
 
     private func select(_ suggestion: TimelineSearchSuggestion) {
+        peopleTokens = []
         if !SmartSearchDiscoveryModel.isSavedRow(suggestion) {
             activeSuggestion = suggestion
             historySuggestions[suggestion.query] = suggestion
@@ -868,6 +873,7 @@ private struct MobileSearchTabScreen: View {
 
     private func selectRecent(_ entry: MobileSearchRecentEntry) {
         guard let stored = entry.suggestion else {
+            peopleTokens = []
             activeSuggestion = nil
             searchText = entry.query
             record(entry.query)

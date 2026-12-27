@@ -11,34 +11,40 @@ public struct PeopleSearchToken: Identifiable, Hashable, Sendable {
 
 @MainActor @Observable
 public final class PeopleSearchSuggestions {
-    private var people: [FacePerson] = []
+    private var directory: PeopleDirectory?
     private var source: ObjectIdentifier?
 
     public init() {}
 
-    public static func sourceID(_ search: MLSmartSearchController?) -> ObjectIdentifier? {
-        guard let search, search.snapshot.isEnabled, search.snapshot.removal == .none else { return nil }
-        return ObjectIdentifier(search)
-    }
-
     public func follow(_ search: MLSmartSearchController?) async {
-        let id = Self.sourceID(search)
-        if source != id { people = [] }
+        let id = PeopleModel.sourceID(search)
+        if source != id { directory = nil }
         source = id
         guard id != nil, let search, let changes = await search.lifecycleActor.peopleChanges() else { return }
         for await _ in changes {
-            let directory = try? await search.lifecycleActor.peopleDirectory()
-            guard !Task.isCancelled, source == id, Self.sourceID(search) == id else { return }
-            people = directory?.named ?? []
-            try? await Task.sleep(for: SmartCollectionModel.refreshInterval)
+            let read = try? await search.lifecycleActor.peopleDirectory()
+            guard !Task.isCancelled, source == id, PeopleModel.sourceID(search) == id else { return }
+            directory = read
         }
     }
 
+    public func label(for token: PeopleSearchToken, search: MLSmartSearchController?) -> String {
+        if let id = PeopleModel.sourceID(search), id == source, let directory, directory.revision.valid,
+            let person = directory.named.first(where: { $0.id == token.id }), let name = person.details.name
+        {
+            return name
+        }
+        // Keep the ID as a search restriction while a removed name is no longer displayed.
+        return L10n.string("people.title")
+    }
+
     public func matching(_ text: String, search: MLSmartSearchController?) -> [PeopleSearchToken] {
-        guard let id = Self.sourceID(search), id == source else { return [] }
+        guard let id = PeopleModel.sourceID(search), id == source, let directory, directory.revision.valid else {
+            return []
+        }
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return Array(
-            people.lazy.compactMap { person -> PeopleSearchToken? in
+            directory.named.lazy.compactMap { person -> PeopleSearchToken? in
                 guard person.photoCount > 0, let name = person.details.name,
                     query.isEmpty || name.localizedStandardContains(query)
                 else { return nil }

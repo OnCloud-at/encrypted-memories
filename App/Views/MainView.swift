@@ -911,6 +911,11 @@ struct MainView: View {
         // Keep the native Liquid Glass toolbar. The real insets keep grid and viewer geometry aligned.
         .environment(\.gridLeadingEventInset, leadingObstructionInset)
         .environment(\.gridTopBarInset, topBarInset)
+        .onChange(of: model.smartSearch.map(ObjectIdentifier.init)) { oldSource, _ in
+            guard oldSource != nil else { return }
+            clearSearch()
+            semanticQuery = nil
+        }
         .onChange(of: searchPerson) { _, _ in scheduleSearchCommit(searchText) }
         .onChange(of: searchText) { _, value in
             if searchPerson != nil
@@ -1567,7 +1572,8 @@ struct MainView: View {
         OnThisDayHostState(
             showsWholeLibrary: selection == .all,
             isSelecting: selectionMode,
-            hasFilterOrSearch: !committedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            hasFilterOrSearch: searchPerson != nil
+                || !committedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || committedSuggestionMatches != nil || activeRefinement.isActive,
             showsPhotoGrid: temporalMode == .allPhotos)
     }
@@ -2408,8 +2414,17 @@ struct MainView: View {
         openSettings()
     }
 
+    private var selectedPersonPhotos: Set<PhotoUID> {
+        selectedUIDs.filter { stillShowsPersonPhotos([$0]) }
+    }
+
+    private func stillShowsPersonPhotos(_ photos: Set<PhotoUID>) -> Bool {
+        guard selection.personID != nil, let members = shownSmartCollection?.photos else { return false }
+        return photos.isSubset(of: members) && photos.allSatisfy { gridProxy.containsItem?($0) == true }
+    }
+
     private func peopleContextMenu(_ photos: Set<PhotoUID>) -> NSMenu? {
-        let actions = people.actions(for: photos)
+        let actions = people.actions(for: photos, stillShown: stillShowsPersonPhotos)
         guard !actions.isEmpty else { return nil }
         let menu = NSMenu()
         for action in actions {
@@ -2438,7 +2453,8 @@ struct MainView: View {
             .personSheets(people, thumbnail: portrait)
             .focusedSceneValue(
                 \.peoplePhotoActions,
-                selection.personID != nil && viewerModel == nil ? people.actions(for: selectedUIDs) : nil
+                selection.personID != nil && viewerModel == nil
+                    ? people.actions(for: selectedPersonPhotos, stillShown: stillShowsPersonPhotos) : nil
             )
             .onChange(of: model.smartSearch?.snapshot.isEnabled) { _, enabled in
                 if enabled != true && selection.needsSmartSearch { selection = .all }
@@ -2836,9 +2852,11 @@ struct MainView: View {
                 ToolbarItem(placement: .primaryAction) { albumActionsToolbarMenu }
                 ToolbarSpacer(.fixed, placement: .primaryAction)
             }
-            if selection.personID != nil && !selectedUIDs.isEmpty {
+            if selection.personID != nil && !selectedPersonPhotos.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
-                    PersonPhotoActions(model: people, selection: selectedUIDs, completed: endSelection)
+                    PersonPhotoActions(
+                        model: people, selection: selectedPersonPhotos, stillShown: stillShowsPersonPhotos,
+                        completed: endSelection)
                 }
             }
             if selection == .duplicates, let duplicates, duplicatesRoute.offersMergeAll(of: duplicates) {

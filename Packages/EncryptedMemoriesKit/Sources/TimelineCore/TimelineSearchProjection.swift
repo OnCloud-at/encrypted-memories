@@ -1,6 +1,11 @@
 import PhotosCore
 
 public struct TimelineSearchProjectionKey: Hashable, Sendable {
+    /// A structured suggestion uses its supplied photo IDs. A person may also supply search words.
+    public static func queryText(_ text: String, personTerms: String?, requiredUIDs: Set<PhotoUID>?) -> String {
+        personTerms ?? (requiredUIDs == nil ? text : "")
+    }
+
     public let sourceRevision: UInt64
     public let query: String
     public let context: TimelineSearchContext
@@ -39,12 +44,19 @@ public final class TimelineSearchProjection: Sendable {
     /// A grid awaiting its replacement may keep an ordinary result, never a revoked name match.
     public func retained(for request: TimelineSearchProjectionKey) -> TimelineSearchProjection {
         if (key.filtersPeople || request.filtersPeople)
-            && (key.filtersPeople != request.filtersPeople || key.requiredUIDs != request.requiredUIDs)
+            && (key.filtersPeople != request.filtersPeople
+                || !Self.preserves(key.requiredUIDs, in: request.requiredUIDs)
+                || !Self.preserves(key.collectionUIDs, in: request.collectionUIDs))
         {
             return TimelineSearchProjection(key: request, sections: [], revision: revision &+ 4)
         }
         guard let ordinary else { return self }
         return key.semanticMatches === request.semanticMatches ? self : ordinary
+    }
+
+    private static func preserves(_ shown: Set<PhotoUID>?, in current: Set<PhotoUID>?) -> Bool {
+        guard let shown, let current else { return shown == current }
+        return shown.isSubset(of: current)
     }
 
     private let ordinary: TimelineSearchProjection?

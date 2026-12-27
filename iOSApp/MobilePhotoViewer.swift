@@ -315,8 +315,7 @@ struct MobilePhotoViewer: View {
                     extraInfo: AnyView(
                         PeoplePhotoSection(
                             item: item, search: libraryModel.smartSearch,
-                            thumbnail: { await libraryModel.thumbnailFeed?.feedCore.cachedDecoded(for: $0)?.image },
-                            picker: { AnyView(PersonContactPicker(select: $0)) },
+                            thumbnail: libraryModel.peopleThumbnail, picker: PersonContactPicker.present,
                             open: openPerson))
                 )
                 .inspectorColumnWidth(min: 300, ideal: 360, max: 480)

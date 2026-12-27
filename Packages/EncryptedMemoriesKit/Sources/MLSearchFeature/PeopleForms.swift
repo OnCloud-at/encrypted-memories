@@ -13,6 +13,7 @@ private struct PersonForm: View {
     let picker: PickPersonContact?
     @Environment(\.dismiss) private var dismiss
     @State private var draft: FacePersonDetails
+    @State private var baseline: FacePersonDetails
     @State private var showPicker = false
 
     init(person: FacePerson, model: PeopleModel, thumbnail: @escaping PeopleThumbnail, picker: PickPersonContact?) {
@@ -21,24 +22,30 @@ private struct PersonForm: View {
         self.thumbnail = thumbnail
         self.picker = picker
         _draft = State(initialValue: person.details)
+        _baseline = State(initialValue: person.details)
     }
 
     private var fields: [PersonField] {
         var result: [PersonField] = []
-        if draft.name != person.details.name { result.append(.name(draft.name)) }
-        if draft.birthDate != person.details.birthDate { result.append(.birthday(draft.birthDate)) }
-        if draft.contactIdentifier != person.details.contactIdentifier {
+        if draft.name != baseline.name { result.append(.name(draft.name)) }
+        if draft.birthDate != baseline.birthDate { result.append(.birthday(draft.birthDate)) }
+        if draft.contactIdentifier != baseline.contactIdentifier {
             result.append(.contact(draft.contactIdentifier))
         }
         return result
     }
 
+    private var mergeDraft: PersonMergeDraft {
+        PersonMergeDraft(person: person.id, fields: fields, face: model.editingFace)
+    }
+
     private var suggestions: [FacePerson] {
         let term = draft.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !term.isEmpty else { return [] }
-        return model.directory?.named.filter {
-            $0.id != person.id && $0.details.name?.localizedStandardContains(term) == true
-        } ?? []
+        return Array(
+            (model.directory?.named ?? []).lazy.filter {
+                $0.id != person.id && $0.details.name?.localizedStandardContains(term) == true
+            }.prefix(8))
     }
 
     var body: some View {
@@ -46,19 +53,19 @@ private struct PersonForm: View {
             Form {
                 Section {
                     TextField(
-                        L10n.string("people.name"),
+                        L10n.string("albums.name_label"),
                         text: Binding(
                             get: { draft.name ?? "" }, set: { draft.name = $0 })
                     )
                     .accessibilityIdentifier("people.name")
                     ForEach(suggestions, id: \.id) { other in
                         Button {
-                            model.prepareMerge([person, other])
+                            model.prepareMerge([person, other], draft: mergeDraft)
                         } label: {
                             HStack {
                                 PeoplePortrait(face: other.cover, name: other.details.name, thumbnail: thumbnail)
                                     .frame(width: 48, height: 48)
-                                Text(other.details.name ?? "")
+                                Label(other.details.name ?? "", systemImage: "person.2.arrow.trianglehead.clockwise")
                             }
                         }
                     }
@@ -72,7 +79,7 @@ private struct PersonForm: View {
                             in: ...Date.now, displayedComponents: .date)
                         Button(L10n.string("people.remove_birthday")) { draft.birthDate = nil }
                     } else {
-                        Button(L10n.string("people.add")) { birthday.wrappedValue = .now }
+                        Button(L10n.string("albums.add_photos_confirm")) { birthday.wrappedValue = .now }
                     }
                 }
                 if picker != nil || draft.contactIdentifier != nil {
@@ -94,11 +101,14 @@ private struct PersonForm: View {
                     }
                 }
                 Section {
-                    Button(L10n.string("people.merge_with")) {
-                        model.editing = nil
-                        Task { await model.chooseMerge(for: person) }
+                    if model.canChooseMerge(for: person) {
+                        Button(L10n.string("people.merge_with")) {
+                            Task { await model.chooseMerge(for: person, draft: mergeDraft) }
+                        }
                     }
-                    Button(L10n.string("people.hide")) { Task { await model.changeVisibility(person) } }
+                    Button(L10n.string("backup.failed_item_dismiss")) {
+                        Task { await model.changeVisibility(person, face: model.editingFace) }
+                    }
                 }
             }
             .formStyle(.grouped)
@@ -109,14 +119,25 @@ private struct PersonForm: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L10n.string("action.done")) {
-                        Task { await model.save(.update(person, fields)) }
+                        Task { await model.save(.update(person, fields, face: model.editingFace)) }
                     }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(fields.isEmpty || model.isSaving || person.areDetailsUnreadable)
+                    .disabled(
+                        fields.isEmpty || model.isSaving || person.areDetailsUnreadable || !model.editingAvailable
+                    )
                     .accessibilityIdentifier("people.save")
                 }
             }
         }
+        .onChange(of: person.details) { _, current in
+            if draft.name == baseline.name { draft.name = current.name }
+            if draft.birthDate == baseline.birthDate { draft.birthDate = current.birthDate }
+            if draft.contactIdentifier == baseline.contactIdentifier {
+                draft.contactIdentifier = current.contactIdentifier
+            }
+            baseline = current
+        }
+        .modifier(PeopleMergeSheets(model: model, thumbnail: thumbnail, enabled: true))
     }
 
     private var birthday: Binding<Date> {
@@ -135,37 +156,30 @@ private struct PersonForm: View {
 
 private struct MergeChoices: View {
     @Bindable var model: PeopleModel
+    let proposal: PersonMergeProposal
     let thumbnail: PeopleThumbnail
     @State private var choices = FacePersonDetails()
-    private var people: [FacePerson] { model.participants }
-
-    private func distinct<T: Hashable>(_ key: KeyPath<FacePersonDetails, T?>) -> Set<T> {
-        Set(people.compactMap { $0.details[keyPath: key] })
-    }
-
-    private var resolved: Bool {
-        (distinct(\.name).count <= 1 || choices.name != nil)
-            && (distinct(\.birthDate).count <= 1 || choices.birthDate != nil)
-            && (distinct(\.contactIdentifier).count <= 1 || choices.contactIdentifier != nil)
-            && (distinct(\.coverID).count <= 1 || choices.coverID != nil)
-    }
 
     var body: some View {
         NavigationStack {
             Form {
-                ForEach(people, id: \.id) { person in
-                    let details = person.details
+                ForEach(Array(proposal.participants.enumerated()), id: \.element.id) { index, person in
+                    let details = proposal.details[index]
                     Section {
                         PeoplePortrait(face: person.cover, name: details.name, thumbnail: thumbnail)
                             .frame(width: 72, height: 72)
-                        choice(\.name, details, title: details.name ?? "")
+                        choice(\.name, details, proposal.nameChoices, title: details.name ?? "")
                         if let birth = details.birthDate {
                             let date = Calendar(identifier: .gregorian).date(
                                 from: DateComponents(year: birth.year, month: birth.month, day: birth.day))
-                            choice(\.birthDate, details, title: date?.formatted(date: .long, time: .omitted) ?? "")
+                            choice(
+                                \.birthDate, details, proposal.birthdayChoices,
+                                title: date?.formatted(date: .long, time: .omitted) ?? "")
                         }
-                        choice(\.contactIdentifier, details, title: L10n.string("people.contact"))
-                        choice(\.coverID, details, title: L10n.string("people.cover"))
+                        choice(
+                            \.contactIdentifier, details, proposal.contactChoices,
+                            title: details.name ?? L10n.string("people.contact"))
+                        choice(\.coverID, details, proposal.coverChoices, title: L10n.string("people.cover"))
                     }
                 }
             }
@@ -173,25 +187,89 @@ private struct MergeChoices: View {
             .navigationTitle(L10n.string("people.choose_details"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.string("action.cancel")) { model.participants = [] }
+                    Button(L10n.string("action.cancel")) { model.proposal = nil }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L10n.string("people.merge")) { Task { await model.merge(people, choices: choices) } }
-                        .disabled(!resolved || model.isSaving)
+                    Button(L10n.string("duplicates.merge")) { Task { await model.merge(proposal, choices: choices) } }
+                        .disabled(!proposal.accepts(choices) || model.isSaving)
                 }
             }
         }
+        .interactiveDismissDisabled(model.isSaving)
     }
 
     @ViewBuilder private func choice<T: Hashable>(
-        _ key: WritableKeyPath<FacePersonDetails, T?>, _ details: FacePersonDetails, title: String
+        _ key: WritableKeyPath<FacePersonDetails, T?>, _ details: FacePersonDetails, _ values: Set<T>, title: String
     ) -> some View {
-        if distinct(key).count > 1, let value = details[keyPath: key] {
+        if values.count > 1, let value = details[keyPath: key] {
             Button {
                 choices[keyPath: key] = value
             } label: {
                 Label(title, systemImage: choices[keyPath: key] == value ? "checkmark.circle.fill" : "circle")
             }
+        }
+    }
+}
+
+private struct PeopleMergeSheets: ViewModifier {
+    @Bindable var model: PeopleModel
+    let thumbnail: PeopleThumbnail
+    let enabled: Bool
+
+    private var hasPicker: Binding<Bool> {
+        Binding(get: { enabled && model.merging != nil }, set: { if !$0 && enabled { model.merging = nil } })
+    }
+
+    private var hasChoices: Binding<Bool> {
+        Binding(get: { enabled && model.proposal != nil }, set: { if !$0 && enabled { model.proposal = nil } })
+    }
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: hasPicker) {
+            NavigationStack {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 88))], alignment: .leading, spacing: 16) {
+                        ForEach(model.candidates, id: \.id) { other in
+                            Button {
+                                if let person = model.merging {
+                                    model.prepareMerge([person, other], draft: model.mergeDraft)
+                                }
+                            } label: {
+                                VStack {
+                                    PeoplePortrait(face: other.cover, name: other.details.name, thumbnail: thumbnail)
+                                    Text(other.details.name ?? L10n.string("people.unnamed"))
+                                }
+                            }.buttonStyle(.plain)
+                        }
+                    }.padding()
+                }
+                .navigationTitle(L10n.string("people.merge_with"))
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(L10n.string("action.cancel")) { model.merging = nil }
+                    }
+                }
+            }
+            .sheet(isPresented: hasChoices) { choices }
+            .safeAreaInset(edge: .bottom) { progress }
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { model.merging == nil && hasChoices.wrappedValue },
+                set: { hasChoices.wrappedValue = $0 })
+        ) { choices }
+    }
+
+    @ViewBuilder private var choices: some View {
+        if let proposal = model.proposal {
+            MergeChoices(model: model, proposal: proposal, thumbnail: thumbnail)
+                .safeAreaInset(edge: .bottom) { progress }
+        }
+    }
+
+    @ViewBuilder private var progress: some View {
+        if let progress = model.mergeProgress {
+            ProgressView(progress).accessibilityLabel(L10n.string("duplicates.merge")).padding()
         }
     }
 }
@@ -218,7 +296,7 @@ private struct PersonSheets: ViewModifier {
         if let progress = model.mergeProgress, !progress.isFinished {
             ProgressView(progress)
                 .progressViewStyle(.linear)
-                .accessibilityLabel(L10n.string("people.merge"))
+                .accessibilityLabel(L10n.string("duplicates.merge"))
                 .padding()
                 .background(.regularMaterial)
         }
@@ -226,7 +304,7 @@ private struct PersonSheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .safeAreaInset(edge: .bottom) { if model.participants.isEmpty { mergeProgress } }
+            .safeAreaInset(edge: .bottom) { if model.proposal == nil { mergeProgress } }
             .overlay { UndoNoticeOverlay(notice: $model.notice) }
             .onChange(of: model.notice) { _, notice in
                 undoManager?.removeAllActions(withTarget: model)
@@ -234,8 +312,7 @@ private struct PersonSheets: ViewModifier {
                     undoManager?.registerUndo(withTarget: model) { target in
                         MainActor.assumeIsolated {
                             guard target.notice == notice else { return }
-                            target.notice = nil
-                            notice.undo()
+                            if notice.canUndo() { notice.undo() }
                         }
                     }
                 }
@@ -247,39 +324,11 @@ private struct PersonSheets: ViewModifier {
                         .alert(failure, isPresented: presented(\.editFailure)) {}
                 }
             }
-            .sheet(isPresented: presented(\.merging)) {
-                NavigationStack {
-                    List(model.candidates, id: \.id) { other in
-                        Button {
-                            if let person = model.merging { model.prepareMerge([person, other]) }
-                        } label: {
-                            HStack {
-                                PeoplePortrait(face: other.cover, name: other.details.name, thumbnail: thumbnail)
-                                    .frame(width: 56, height: 56)
-                                Text(other.details.name ?? L10n.string("people.unnamed"))
-                            }
-                        }
-                    }
-                    .navigationTitle(L10n.string("people.merge_with"))
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(L10n.string("action.cancel")) { model.merging = nil }
-                        }
-                    }
-                }
-            }
-            .sheet(
-                isPresented: Binding(get: { !model.participants.isEmpty }, set: { if !$0 { model.participants = [] } })
-            ) {
-                MergeChoices(model: model, thumbnail: thumbnail)
-                    .interactiveDismissDisabled(model.isSaving)
-                    .safeAreaInset(edge: .bottom) { mergeProgress }
-                    .alert(failure, isPresented: presented(\.editFailure)) {}
-            }
+            .modifier(PeopleMergeSheets(model: model, thumbnail: thumbnail, enabled: model.editing == nil))
             .alert(
                 failure,
                 isPresented: Binding(
-                    get: { model.editFailure != nil && model.participants.isEmpty && model.editing == nil },
+                    get: { model.editFailure != nil && model.proposal == nil && model.editing == nil },
                     set: { if !$0 { model.editFailure = nil } }
                 )
             ) {}

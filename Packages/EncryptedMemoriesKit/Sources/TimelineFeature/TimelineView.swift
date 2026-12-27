@@ -303,8 +303,11 @@ public struct TimelineView: View {
 
     /// A structured suggestion replaces the text query: its title is display text, not search terms.
     private var projectionQuery: String {
-        searchTerms ?? (requiredUIDs == nil ? normalizedSearchText : "")
+        TimelineSearchProjectionKey.queryText(
+            normalizedSearchText, personTerms: searchTerms, requiredUIDs: requiredUIDs)
     }
+
+    private var isPeopleProjection: Bool { filtersPeople || collection?.route.personID != nil }
 
     private var searchKey: TimelineSearchProjectionKey {
         TimelineSearchProjectionKey(
@@ -315,7 +318,7 @@ public struct TimelineView: View {
             semanticMatches: searchTerms != nil || requiredUIDs == nil ? semanticMatches : nil,
             refinement: refinement,
             requiredUIDs: requiredUIDs,
-            filtersPeople: filtersPeople,
+            filtersPeople: isPeopleProjection,
             collectionUIDs: collection?.photos
         )
     }
@@ -338,20 +341,22 @@ public struct TimelineView: View {
             return [TimelineSection(id: "grid-presentation", date: first.captureTime, title: "", items: items)]
         }
         guard hasSearchQuery else { return model.gridSections }
-        return searchProjection?.retained(for: searchKey).sections ?? (filtersPeople ? [] : model.currentSections)
+        return searchProjection?.retained(for: searchKey).sections ?? (isPeopleProjection ? [] : model.currentSections)
     }
 
     private var displayedItems: [PhotoItem] {
         guard hasSearchQuery else { return model.gridItems }
         return searchProjection?.retained(for: searchKey).presentationItems
-            ?? (filtersPeople ? [] : model.presentationItems)
+            ?? (isPeopleProjection ? [] : model.presentationItems)
     }
 
     /// The result on screen. While an open smart collection grows, its last result stays until the next one is ready.
     private var usableProjection: TimelineSearchProjection? {
         if let resolvedSearchProjection { return resolvedSearchProjection }
         guard collection != nil, !awaitsCollection, projectedListID == scrollDateLabelListID else { return nil }
-        return searchProjection
+        guard let searchProjection else { return nil }
+        let retained = searchProjection.retained(for: searchKey)
+        return isPeopleProjection && retained.snapshot.isEmpty ? nil : retained
     }
 
     private var isSearchResultPending: Bool {

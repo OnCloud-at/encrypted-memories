@@ -27,10 +27,6 @@ struct MobileCollectionsScreen: View {
     @State private var showCreateAlbum = false
     @State private var people = PeopleModel()
 
-    private var portrait: PeopleThumbnail {
-        { await model.thumbnailFeed?.feedCore.cachedDecoded(for: $0)?.image }
-    }
-
     private struct AlbumsReloadKey: Equatable {
         var backendReady: Bool
         var revision: Int
@@ -124,6 +120,7 @@ struct MobileCollectionsScreen: View {
                 }
             }
         }
+        .personSheets(people, thumbnail: model.peopleThumbnail, picker: PersonContactPicker.present)
         .followPeople(people, route: path.last, search: model.smartSearch) {
             if path.last?.personID != nil { path.removeLast() }
         }
@@ -164,16 +161,14 @@ struct MobileCollectionsScreen: View {
             MobileAlbumOverviewScreen(route: route, open: open)
         case .people:
             PeopleScreen(
-                model: people, thumbnail: portrait,
+                model: people, thumbnail: model.peopleThumbnail,
                 openSettings: {
                     sceneContext.settingsPath = [.smartSearch]
                     sceneContext.settingsPresented = true
                 }
             ) { open(.person($0.id.rawValue)) }
-            .personSheets(people, thumbnail: portrait) { AnyView(PersonContactPicker(select: $0)) }
         case .person:
             MobileFilterGridScreen(filter: route, people: people)
-                .personSheets(people, thumbnail: portrait) { AnyView(PersonContactPicker(select: $0)) }
         case .duplicates:
             if let duplicates = model.duplicates {
                 MobileDuplicatesScreen(model: duplicates, feed: model.thumbnailFeed)

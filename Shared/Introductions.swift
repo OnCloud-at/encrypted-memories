@@ -200,7 +200,8 @@ struct LibraryIntroductions: ViewModifier {
     }
 
     private var peopleSearch: MLSmartSearchController? {
-        guard commonAdmission, let history = IntroductionLaunch.history,
+        guard commonAdmission, !interrupted, IntroductionLaunch.tips != nil,
+            !(currentTip is BackupTip && canShowBackup), let history = IntroductionLaunch.history,
             history.offersPeople(
                 session: AppRoutes.inbox.session, external: AppRoutes.inbox.hasExternalArrival,
                 libraryReady: true, now: .now),
@@ -254,11 +255,13 @@ struct LibraryIntroductions: ViewModifier {
         let source = ObjectIdentifier(search)
         for await _ in changes {
             guard !Task.isCancelled, peopleSearch === search else { return }
-            if let directory = try? await search.lifecycleActor.peopleDirectory(), !Task.isCancelled,
-                peopleSearch === search, !directory.visible.isEmpty
+            if case .invalidated = PeopleTip().status { return }
+            if await (try? search.lifecycleActor.hasVisiblePeople()) == true, !Task.isCancelled,
+                peopleSearch === search
             {
                 peopleSource = source
-                return
+            } else {
+                peopleSource = nil
             }
             try? await Task.sleep(for: .seconds(2))
         }

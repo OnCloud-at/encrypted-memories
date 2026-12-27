@@ -2429,25 +2429,11 @@
         "en": { "stringUnit": { "state": "translated", "value": "Add Name" } }
       }
     },
-    "people.name": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "Name" } },
-        "en": { "stringUnit": { "state": "translated", "value": "Name" } }
-      }
-    },
     "people.name_footer": {
       "extractionState": "manual",
       "localizations": {
         "de": { "stringUnit": { "state": "translated", "value": "Namen siehst nur du." } },
         "en": { "stringUnit": { "state": "translated", "value": "Only you can see names." } }
-      }
-    },
-    "people.add": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "Hinzufügen" } },
-        "en": { "stringUnit": { "state": "translated", "value": "Add" } }
       }
     },
     "people.remove_birthday": {
@@ -2485,13 +2471,6 @@
         "en": { "stringUnit": { "state": "translated", "value": "Unlink Contact" } }
       }
     },
-    "people.merge": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "Zusammenführen" } },
-        "en": { "stringUnit": { "state": "translated", "value": "Merge" } }
-      }
-    },
     "people.merge_with": {
       "extractionState": "manual",
       "localizations": {
@@ -2525,13 +2504,6 @@
       "localizations": {
         "de": { "stringUnit": { "state": "translated", "value": "Namen ändern" } },
         "en": { "stringUnit": { "state": "translated", "value": "Rename" } }
-      }
-    },
-    "people.hide": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "Ausblenden" } },
-        "en": { "stringUnit": { "state": "translated", "value": "Hide" } }
       }
     },
     "people.unhide": {
@@ -2623,47 +2595,6 @@
       "localizations": {
         "de": { "stringUnit": { "state": "translated", "value": "Titelbild" } },
         "en": { "stringUnit": { "state": "translated", "value": "Cover" } }
-      }
-    },
-    "people.photos %lld": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld photo"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld photos"
-                }
-              }
-            }
-          }
-        },
-        "de": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld Foto"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld Fotos"
-                }
-              }
-            }
-          }
-        }
       }
     },
     "people.months %lld": {

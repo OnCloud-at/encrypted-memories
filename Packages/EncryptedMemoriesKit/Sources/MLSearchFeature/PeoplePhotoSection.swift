@@ -10,7 +10,8 @@ public struct PeoplePhotoSection: View {
     private let open: (FacePersonID) -> Void
     @Environment(\.dynamicTypeSize) private var size
     @State private var model = PeopleModel()
-    @State private var result: (request: Request, faces: [FaceInPhoto])?
+    @State private var result: (request: Request, faces: PeopleRead<[FaceInPhoto]>)?
+    @State private var readFailed = false
 
     private struct Request: Equatable {
         let source: ObjectIdentifier?
@@ -29,28 +30,36 @@ public struct PeoplePhotoSection: View {
     }
 
     private var source: MLSmartSearchController? {
-        guard let search, search.snapshot.isEnabled, search.snapshot.removal == .none else { return nil }
+        guard PeopleModel.sourceID(search) != nil else { return nil }
         return search
     }
 
     public var body: some View {
         let request = Request(source: source.map(ObjectIdentifier.init), uid: item.uid)
         Group {
-            if let result, result.request == request, !result.faces.isEmpty, request.source != nil {
+            if let result, result.request == request, let faces = result.faces.current, !faces.isEmpty,
+                request.source != nil
+            {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(L10n.string("people.title")).font(.headline).accessibilityAddTraits(.isHeader)
                     if size.isAccessibilitySize {
                         VStack(alignment: .leading, spacing: 10) {
-                            portraits(result.faces, horizontal: true)
+                            portraits(
+                                faces.filter { $0.details.name != nil } + faces.filter { $0.details.name == nil },
+                                horizontal: true)
                         }
                     } else {
                         ScrollView(.horizontal) {
                             LazyHStack(alignment: .top, spacing: 12) {
-                                portraits(result.faces, horizontal: false)
+                                portraits(
+                                    faces.filter { $0.details.name != nil } + faces.filter { $0.details.name == nil },
+                                    horizontal: false)
                             }
                         }
                     }
                 }
+            } else if readFailed, request.source != nil {
+                Text(L10n.string("people.unavailable")).foregroundStyle(.secondary)
             }
         }
         .task(id: request) { await follow(request, search: source) }
@@ -59,13 +68,21 @@ public struct PeoplePhotoSection: View {
 
     private func follow(_ request: Request, search: MLSmartSearchController?) async {
         result = nil
+        readFailed = false
         model.bind(search)
         guard let search, let changes = await search.lifecycleActor.peopleChanges() else { return }
         for await _ in changes {
-            let faces = (try? await search.lifecycleActor.people(in: item.uid)) ?? []
-            guard !Task.isCancelled else { return }
-            // Keep the face order within the two groups.
-            result = (request, faces.filter { $0.details.name != nil } + faces.filter { $0.details.name == nil })
+            do {
+                let read = try await search.lifecycleActor.photoPeople(item.uid)
+                guard model.isCurrent(search), !Task.isCancelled else { return }
+                result = (request, read)
+                readFailed = false
+                if model.editing != nil { await model.refresh() }
+            } catch {
+                guard model.isCurrent(search), !Task.isCancelled else { return }
+                result = nil
+                readFailed = true
+            }
         }
     }
 
@@ -76,7 +93,7 @@ public struct PeoplePhotoSection: View {
                 if face.details.name != nil {
                     open(face.person)
                 } else {
-                    Task { await edit(face.person) }
+                    Task { await model.openEditor(for: face) }
                 }
             } label: {
                 layout {
@@ -115,33 +132,12 @@ public struct PeoplePhotoSection: View {
         }
     }
 
-    private func edit(_ id: FacePersonID) async {
-        guard let source else { return }
-        do {
-            let person = try await source.lifecycleActor.person(id)
-            guard self.source === source, !Task.isCancelled else { return }
-            model.editing = person
-            if person != nil { await model.refresh() }
-        } catch {
-            if self.source === source { model.editFailure = .changed }
-        }
-    }
-
     private func remove(_ face: FaceInPhoto) -> some View {
         Button(
             face.details.name.map { L10n.string("people.remove_named \($0)") } ?? L10n.string("people.remove"),
             systemImage: "person.crop.circle.badge.minus"
         ) {
-            Task {
-                guard let source else { return }
-                do {
-                    let person = try await source.lifecycleActor.person(face.person)
-                    guard self.source === source, !Task.isCancelled, let person else { return }
-                    await model.separate([item.uid], from: person)
-                } catch {
-                    if self.source === source { model.editFailure = .changed }
-                }
-            }
+            Task { await model.separate(face) }
         }
     }
 }

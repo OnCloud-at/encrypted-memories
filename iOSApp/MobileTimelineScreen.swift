@@ -527,7 +527,7 @@ struct MobileTimelineScreen: View {
     }
 
     private var showsSearchLanding: Bool {
-        surface == .search && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        surface == .search && searchPerson == nil && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Whether the system scope picker is presented above this grid. Mirrors `SmartSearchScopesModifier`:
@@ -830,7 +830,9 @@ struct MobileTimelineScreen: View {
 
     /// The text query that file names can match; a structured suggestion has none.
     private var nameQuery: String {
-        committedPeopleFilter?.terms ?? (committedSuggestionMatches == nil ? normalizedCommittedSearchText : "")
+        TimelineSearchProjectionKey.queryText(
+            normalizedCommittedSearchText, personTerms: committedPeopleFilter?.terms,
+            requiredUIDs: committedSuggestionMatches)
     }
 
     private var committedPeopleFilter: MLPeopleQueryFilter? {

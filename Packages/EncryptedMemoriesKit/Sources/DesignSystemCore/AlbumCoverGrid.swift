@@ -4,6 +4,7 @@ import SwiftUI
 public struct AlbumCoverGrid: Equatable, Sendable {
     /// An even count, so that a narrow window shows two covers and a wide one four or six.
     public let columns: Int
+    public let width: CGFloat
     /// Where the fold of a partly open iPhone Duo runs down through the scrolling container.
     private let fold: ClosedRange<CGFloat>?
 
@@ -14,6 +15,7 @@ public struct AlbumCoverGrid: Equatable, Sendable {
 
     public init(width: CGFloat, fold: ClosedRange<CGFloat>? = nil) {
         self.fold = fold
+        self.width = width
         let fitting = Int(max(0, width) / Self.widthForEachCover)
         columns = min(max(fitting / 2 * 2, 2), 6)
     }
@@ -73,11 +75,14 @@ public struct CollectionsGrid<Content: View>: View {
     var spacing: CGFloat = 8
     var rowSpacing: CGFloat = 8
     var equalCells = false
+    let columnsAtFold: Int?
+    let keepsOneColumnAtFold: Bool
     @ViewBuilder let content: Content
     @State private var span: ClosedRange<CGFloat>?
 
     public init(
         grid: AlbumCoverGrid, columns: Int, spacing: CGFloat = 8, rowSpacing: CGFloat = 8, equalCells: Bool = false,
+        columnsAtFold: Int? = nil, keepsOneColumnAtFold: Bool = false,
         @ViewBuilder content: () -> Content
     ) {
         self.grid = grid
@@ -85,14 +90,21 @@ public struct CollectionsGrid<Content: View>: View {
         self.spacing = spacing
         self.rowSpacing = rowSpacing
         self.equalCells = equalCells
+        self.columnsAtFold = columnsAtFold
+        self.keepsOneColumnAtFold = keepsOneColumnAtFold
         self.content = content()
     }
 
     private var items: [GridItem] {
-        guard let span, let cells = grid.cells(columns: columns, spacing: spacing, equal: equalCells, in: span) else {
+        let splitColumns = columnsAtFold ?? columns
+        guard let span, let cells = grid.cells(columns: splitColumns, spacing: spacing, equal: equalCells, in: span)
+        else {
             return Array(repeating: GridItem(.flexible(), spacing: spacing, alignment: .top), count: columns)
         }
-        let half = max(columns / 2, 1)
+        if columns == 1, keepsOneColumnAtFold {
+            return [GridItem(.fixed(cells.leading), alignment: .top)]
+        }
+        let half = max(splitColumns / 2, 1)
         return (1...2 * half).map {
             GridItem(
                 .fixed($0 > half ? cells.trailing : cells.leading), spacing: $0 == half ? cells.middleGap : spacing,

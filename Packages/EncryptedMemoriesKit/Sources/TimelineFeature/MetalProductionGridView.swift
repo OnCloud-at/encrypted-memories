@@ -171,10 +171,11 @@ struct MetalProductionGridView: NSViewRepresentable {
             coord?.onSelectionChange?(set)
         }
         coord.selection = selection
-        host.setPhotoContextMenu { [weak coord] uid in
-            guard let coord else { return nil }
+        host.setPhotoContextMenu { [weak coord, weak host] uid in
+            guard let coord, let host else { return nil }
             let selected = coord.selection?.selected ?? []
-            return coord.contextMenuForPhotos?(selected.contains(uid) ? selected : [uid])
+            let visibleSelection = selected.filter { host.coordinator.flatIndex(forUID: $0) != nil }
+            return coord.contextMenuForPhotos?(visibleSelection.contains(uid) ? visibleSelection : [uid])
         }
         coord.interaction = interaction
         // Drag-out: a threshold-crossing press on a tile starts a native NSFilePromiseProvider
@@ -222,6 +223,7 @@ struct MetalProductionGridView: NSViewRepresentable {
             coord?.viewportChanged()
         }
 
+        if host.coordinator.selectionMode && !selectionMode { coord.selection?.clear() }
         host.coordinator.setSelectionMode(selectionMode)
         host.coordinator.setFavorites(favoriteUIDs)
         host.coordinator.setUploadBadges(uploadBadges)
@@ -264,6 +266,7 @@ struct MetalProductionGridView: NSViewRepresentable {
                 MetalGridProductionAdapter.makeDataSource(
                     sections: sections, feed: feed, metadataProvider: metadataProvider)
             })
+        if host.coordinator.selectionMode && !selectionMode { coord.selection?.clear() }
         host.coordinator.setSelectionMode(selectionMode)
         host.coordinator.setFavorites(favoriteUIDs)
         let previousBadges = host.coordinator.uploadBadges
@@ -480,6 +483,11 @@ struct MetalProductionGridView: NSViewRepresentable {
             dataRevision = update.revision
             a11y?.items = update.items
             host?.setDataSource(update.makeSource(), initialViewport: viewport, preservingColumnPhase: preservesPhase)
+            if let selection, let coordinator = host?.coordinator,
+                update.replacesList || selection.selected.contains(where: { coordinator.flatIndex(forUID: $0) == nil })
+            {
+                selection.clear()
+            }
             host?.scrollDateLabel?.contentChanged(update.items, replacesList: update.replacesList)
             header?.markers = update.markers
         }

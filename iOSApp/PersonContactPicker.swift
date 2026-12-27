@@ -1,6 +1,7 @@
 import Contacts
 import ContactsUI
 import MLSearchCore
+import MLSearchFeature
 import SwiftUI
 
 struct PersonContactPicker: UIViewControllerRepresentable {
@@ -8,6 +9,8 @@ struct PersonContactPicker: UIViewControllerRepresentable {
     @Environment(\.dismiss) private var dismiss
 
     init(select: @escaping (String, FaceBirthDate?, String) -> Void) { self.select = select }
+
+    @MainActor static let present: PickPersonContact = { AnyView(Self(select: $0)) }
 
     func makeCoordinator() -> Coordinator { Coordinator(owner: self) }
     func makeUIViewController(context: Context) -> CNContactPickerViewController {
@@ -33,5 +36,11 @@ struct PersonContactPicker: UIViewControllerRepresentable {
             owner.select(CNContactFormatter.string(from: contact, style: .fullName) ?? "", date, contact.identifier)
             owner.dismiss()
         }
+    }
+}
+
+extension MobileLibraryModel {
+    var peopleThumbnail: PeopleThumbnail {
+        { await self.thumbnailFeed?.feedCore.cachedDecoded(for: $0)?.image }
     }
 }

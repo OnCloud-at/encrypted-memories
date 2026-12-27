@@ -70,7 +70,7 @@ public final class Introductions {
     ) -> Offer? {
         guard let existingLibrary else { return nil }
         if session == .signedOut { return !external && !existingLibrary && seen == nil ? .welcome : nil }
-        guard session == .usable, libraryReady, releaseOwner == nil, let day = waitUntilTomorrow else { return nil }
+        guard let day = availableFrom(session: session, libraryReady: libraryReady) else { return nil }
         if releasePending { return .release }
         guard !external else { return nil }
         return isLaterDay(day, than: now, calendar: calendar) && backupAvailableAndOff() ? .backup : nil
@@ -79,10 +79,14 @@ public final class Introductions {
     public func offersPeople(
         session: AppRouteSessionState, external: Bool, libraryReady: Bool, now: Date, calendar: Calendar = .current
     ) -> Bool {
-        guard session == .usable, libraryReady, !external, releaseOwner == nil, !releasePending,
-            let day = waitUntilTomorrow
+        guard !external, !releasePending, let day = availableFrom(session: session, libraryReady: libraryReady)
         else { return false }
         return isLaterDay(day, than: now, calendar: calendar)
+    }
+
+    private func availableFrom(session: AppRouteSessionState, libraryReady: Bool) -> Date? {
+        guard session == .usable, libraryReady, releaseOwner == nil else { return nil }
+        return waitUntilTomorrow
     }
 
     private func isLaterDay(_ day: Date, than now: Date, calendar: Calendar) -> Bool {

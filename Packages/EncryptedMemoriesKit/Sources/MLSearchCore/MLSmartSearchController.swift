@@ -149,6 +149,7 @@ public final class MLSmartSearchQueryCoordinator {
     /// newer `requestedQuery`, the last resolved pair remains available so hosts can keep their currently
     /// committed grid authoritative until that newer query is committed.
     private var result: MLQueryMatches?
+    private static let noPeopleMatches = PhotoSearchMatches(rankedUIDs: [])
     public private(set) var isSearching = false
     /// Normalized query currently being resolved, and the exact query that owns the result.
     /// Hosts never combine results with an independently committed lexical query by timing alone.
@@ -160,6 +161,7 @@ public final class MLSmartSearchQueryCoordinator {
     /// Memory bound for candidate ranking. The model-calibrated Core policy chooses the final count.
     @ObservationIgnored private let maximumCandidateResults: Int
     private var requestedPerson: FacePersonID?
+    private var retainedPeople: MLPeopleQueryIdentity?
     private var resolvedPerson: FacePersonID?
     @ObservationIgnored private var querySequence: UInt64 = 0
     @ObservationIgnored private var pendingTask: Task<Void, Never>?
@@ -187,6 +189,11 @@ public final class MLSmartSearchQueryCoordinator {
     }
 
     public func update(query: String, person: FacePersonID? = nil) {
+        retainedPeople = person.map { MLPeopleQueryIdentity(terms: Self.normalized(query), people: [$0]) }
+        schedule(query: query, person: person)
+    }
+
+    private func schedule(query: String, person: FacePersonID? = nil) {
         pendingTask?.cancel()
         querySequence &+= 1
         let sequence = querySequence
@@ -206,10 +213,16 @@ public final class MLSmartSearchQueryCoordinator {
         pendingTask = Task { [lifecycle, debounce, maximumCandidateResults] in
             try? await Task.sleep(for: debounce)
             guard !Task.isCancelled else { return }
+            if self.retainedPeople == nil, scope == .all {
+                let identity = await lifecycle.resolvePeopleQuery(trimmed)
+                guard !Task.isCancelled, sequence == self.querySequence else { return }
+                self.retainedPeople = identity
+            }
             let results = try? await lifecycle.queryMatches(
                 trimmed,
                 scope: scope,
-                limit: maximumCandidateResults, person: person
+                limit: maximumCandidateResults, person: person, retainedPeople: self.retainedPeople,
+                resolvesNames: false
             )
             guard !Task.isCancelled, sequence == self.querySequence else { return }
             self.result = results
@@ -233,27 +246,28 @@ public final class MLSmartSearchQueryCoordinator {
     }
 
     private func refreshNames(for text: String, previous: MLNameRevision) async {
-        guard requestedQuery == text, let result, result.names === previous else { return }
-        if result.person != nil {
-            update(query: text, person: requestedPerson)
-            return
-        }
-        guard scope == .all else { return }
-        let refreshed = try? await lifecycle.nameMatches(for: text, ordinary: result.matches.ordinary)
-        guard scope == .all, requestedQuery == text, self.result?.names === previous else { return }
-        self.result = refreshed ?? MLQueryMatches(matches: result.matches.ordinary, names: nil)
-        observeNames(for: text, matches: self.result)
+        guard requestedQuery == text, result?.names === previous else { return }
+        schedule(query: text, person: requestedPerson)
     }
 
     /// A committed query keeps its result while the next query resolves. Revocation takes effect synchronously.
     public func matches(forCommittedQuery query: String, person: FacePersonID? = nil) -> PhotoSearchMatches? {
-        resolvedQuery == query && resolvedPerson == person ? result?.current : nil
+        guard resolvedQuery == query, resolvedPerson == person else { return nil }
+        if let result {
+            if result.person != nil, result.names?.valid == false { return Self.noPeopleMatches }
+            return result.current
+        }
+        let isRetained = requestedQuery == query && requestedPerson == person && retainedPeople != nil
+        return isRetained ? Self.noPeopleMatches : nil
     }
 
     public func personFilter(forCommittedQuery query: String, person: FacePersonID? = nil) -> MLPeopleQueryFilter? {
         if resolvedQuery == query, resolvedPerson == person, let filter = result?.person {
             if result?.names?.valid == false { return .init(terms: filter.terms, photos: []) }
             return filter
+        }
+        if requestedQuery == query, requestedPerson == person, let retainedPeople {
+            return .init(terms: retainedPeople.terms, photos: [])
         }
         return person.map { _ in .init(terms: query, photos: []) }
     }
@@ -266,10 +280,11 @@ public final class MLSmartSearchQueryCoordinator {
     public func setScope(_ scope: MLSearchScope) {
         guard scope != self.scope else { return }
         self.scope = scope
-        if let requestedQuery { update(query: requestedQuery, person: requestedPerson) }
+        if let requestedQuery { schedule(query: requestedQuery, person: requestedPerson) }
     }
 
     public func clear() {
+        retainedPeople = nil
         pendingTask?.cancel()
         querySequence &+= 1
         result = nil
@@ -280,10 +295,10 @@ public final class MLSmartSearchQueryCoordinator {
 }
 
 /// The lifecycle invalidates all names from the previous library or edit in the same actor turn.
-@Observable final class MLNameRevision: @unchecked Sendable {
+@Observable public final class MLNameRevision: @unchecked Sendable {
     private let lock = NSLock()
     @ObservationIgnored private var current = true
-    var valid: Bool {
+    public var valid: Bool {
         access(keyPath: \.valid)
         return lock.withLock { current }
     }
@@ -291,6 +306,11 @@ public final class MLSmartSearchQueryCoordinator {
     func invalidate() {
         withMutation(keyPath: \.valid) { lock.withLock { current = false } }
     }
+}
+
+struct MLPeopleQueryIdentity: Sendable {
+    let terms: String
+    let people: Set<FacePersonID>
 }
 
 /// Search terms after an optional name plus the photos permitted by the person filter.

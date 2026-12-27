@@ -1617,10 +1617,10 @@ import Testing
         await harness.lifecycle.noteConditionsChanged()
         #expect(await waitUntil { (try? await faces.read { try $0.analyzedPhotos().count }) == 2 })
         #expect(try await faces.read { try $0.analyzedPhotos() } == [uid("a"), uid("b")])
+        #expect(await waitUntil { (try? await harness.lifecycle.peopleDirectory().progress) == 1 })
         let detected = try #require(try await harness.lifecycle.people(in: uid("a")).first)
         let person = try #require(try await harness.lifecycle.person(detected.person))
         #expect(person.photoCount == 2 && !person.areDetailsUnreadable)
-        #expect(await waitUntil { (try? await harness.lifecycle.peopleDirectory().progress) == 1 })
         let details = FacePersonDetails(
             name: "Anna", birthDate: .init(year: 2000, month: 3, day: 1), contactIdentifier: "entry",
             coverID: person.cover?.id)
@@ -1659,6 +1659,8 @@ import Testing
         #expect(combined.person?.terms == "receipt")
         #expect(combined.person?.photos == [uid("a"), uid("b")])
         #expect(combined.current?.all.isSubset(of: [uid("a"), uid("b")]) == true)
+        let repeatedName = try await harness.lifecycle.queryMatches("Anna Anna receipt", scope: .all, limit: 20)
+        #expect(repeatedName.person?.terms == "Anna receipt", "the repeated word after the complete name remains")
         let token = try await harness.lifecycle.queryMatches("", scope: .all, limit: 1, person: person.id)
         #expect(token.current?.all == [uid("a"), uid("b")])
         let updated = try #require(try await harness.lifecycle.person(person.id))
@@ -1737,10 +1739,30 @@ import Testing
         harness.assets.setSnapshot(.init(uids: [uid("a")], isAuthoritative: false, isAuthoritativeForFaces: true))
         await harness.lifecycle.noteLibraryChanged()
         try await resolveName()
+        let typed = await MLSmartSearchQueryCoordinator(lifecycle: harness.lifecycle, debounce: .zero)
+        let words = "Anna receipt"
+        @MainActor func commitWords(scope: MLSearchScope? = nil) async {
+            if let scope { typed.setScope(scope) } else { typed.update(query: words) }
+            await withCheckedContinuation { completed in
+                withObservationTracking {
+                    _ = typed.isSearching
+                } onChange: {
+                    completed.resume()
+                }
+            }
+        }
+        await commitWords()
+        #expect(await typed.personFilter(forCommittedQuery: words)?.terms == "receipt")
+        #expect(await typed.personFilter(forCommittedQuery: words)?.photos == [uid("a")])
         let hiding = ContinuationGate()
         let beforeEdit = await holdSearch(hiding)
-        let hidden = try #require(try await harness.lifecycle.editPerson(.hide(person, true)))
+        let currentPerson = try #require(try await harness.lifecycle.person(person.id))
+        let hidden = try #require(try await harness.lifecycle.editPerson(.hide(currentPerson, true)))
         hiding.release()
+        #expect(await typed.personFilter(forCommittedQuery: words)?.photos == [])
+        await commitWords(scope: .text)
+        #expect(await typed.personFilter(forCommittedQuery: words)?.terms == "receipt")
+        #expect(await typed.personFilter(forCommittedQuery: words)?.photos == [])
         #expect(await query.matches(forCommittedQuery: "anna")?.all == [])
         await #expect(throws: MLSmartSearchQueryError.staleEpoch) { _ = try await beforeEdit.value }
         try await harness.lifecycle.editPerson(.undo(hidden))
@@ -1750,7 +1772,7 @@ import Testing
         let editing = ContinuationGate()
         let pendingEdit = Task {
             try await MutableAssets.$beforeRead.withValue({ await editing.wait() }) {
-                try await harness.lifecycle.editPerson(.hide(person, true))
+                try await harness.lifecycle.editPerson(.hide(currentPerson, true))
             }
         }
         await editing.waitForEntry()

@@ -102,12 +102,11 @@ private struct SmartSearchToolbarModifier: ViewModifier {
                 placement: placement,
                 prompt: prompt
             ) { person in
-                Label(person.name, systemImage: "person.crop.circle")
+                Label(peopleSuggestions.label(for: person, search: peopleSearch), systemImage: "person.crop.circle")
             }
-            .task(id: isPresented ? PeopleSearchSuggestions.sourceID(peopleSearch) : nil) {
-                if isPresented { await peopleSuggestions.follow(peopleSearch) }
+            .task(id: isPresented || !peopleTokens.isEmpty ? PeopleModel.sourceID(peopleSearch) : nil) {
+                await peopleSuggestions.follow(isPresented || !peopleTokens.isEmpty ? peopleSearch : nil)
             }
-            .onChange(of: PeopleSearchSuggestions.sourceID(peopleSearch)) { _, _ in peopleTokens = [] }
             .smartSearchScopes(
                 scope: $scope,
                 availableScopes: availableScopes,

@@ -29,6 +29,12 @@ struct MobileFilterGridScreen: View {
     }
     private var isRouteEmpty: Bool { snapshot.isEmpty && pendingTrash.isEmpty }
     @State private var phase: Phase = .loading
+    @State private var projectedPersonPhotos: Set<PhotoUID>?
+    private var personGridIsCurrent: Bool {
+        guard filter.personID != nil else { return true }
+        guard let projectedPersonPhotos, let photos = collection?.photos else { return false }
+        return projectedPersonPhotos.isSubset(of: photos)
+    }
     @State private var smartCollections = SmartCollectionModel()
     @State private var selection = MobileGridSelectionController()
     @State private var contextMenu = MobileGridContextMenuController()
@@ -159,7 +165,9 @@ struct MobileFilterGridScreen: View {
                 RetryButton(.prominent) { Task { await load() } }
             }
         case .loaded:
-            if isRouteEmpty {
+            if !personGridIsCurrent {
+                GridLoadingMark()
+            } else if isRouteEmpty {
                 LibraryEmptyView(copy: emptyCopy)
             } else if let feed = model.thumbnailFeed {
                 UIKitTimelineGrid(
@@ -179,7 +187,8 @@ struct MobileFilterGridScreen: View {
                     },
                     additionalActions: { items in
                         guard let people else { return [] }
-                        return people.actions(for: Set(items.map(\.uid))).map { action in
+                        return people.actions(for: Set(items.map(\.uid)), stillShown: stillShowsPersonPhotos).map {
+                            action in
                             UIAction(title: action.title, image: UIImage(systemName: action.systemImage)) { _ in
                                 Task { _ = await action.perform() }
                             }
@@ -300,8 +309,13 @@ struct MobileFilterGridScreen: View {
                 ToolbarItem(placement: .principal) { PersonTitle(model: people) }
             }
             ToolbarItem(placement: .bottomBar) {
-                PersonPhotoActions(model: people, selection: selection.selected) { selection.finish() }
-                    .mobileSelectionItemVisibility(selection.isSelecting)
+                PersonPhotoActions(
+                    model: people, selection: personGridIsCurrent ? selection.selected : [],
+                    stillShown: stillShowsPersonPhotos
+                ) {
+                    selection.finish()
+                }
+                .mobileSelectionItemVisibility(selection.isSelecting)
             }
             .sharedBackgroundVisibility(selection.isSelecting ? .automatic : .hidden)
         }
@@ -450,10 +464,11 @@ struct MobileFilterGridScreen: View {
 
     /// Shows the photos of the collection that the library holds. Without the library nothing is known yet.
     private func show(_ collection: ShownSmartCollection) async {
-        if filter.personID != nil && collection.photos == nil {
+        if filter.personID != nil && !personGridIsCurrent {
             snapshotReconciler.reset()
+            projectedPersonPhotos = nil
+            selection.finish()
             phase = collection.content == .failed ? .failed("") : .loading
-            return
         }
         guard collection.content != .failed else {
             phase = .failed("")
@@ -468,11 +483,20 @@ struct MobileFilterGridScreen: View {
         let shown = await Task.detached(priority: .userInitiated) {
             TimelineSnapshot(trustingOrderOf: library.items(withUIDs: photos))
         }.value
-        guard snapshotReconciler.publishLoaded(shown, token: token) else { return }
+        guard !Task.isCancelled, filter.personID == nil || self.collection?.photos == photos,
+            snapshotReconciler.publishLoaded(shown, token: token)
+        else { return }
+        if filter.personID != nil { projectedPersonPhotos = photos }
         phase = .loaded
     }
 
+    private func stillShowsPersonPhotos(_ photos: Set<PhotoUID>) -> Bool {
+        personGridIsCurrent && projectedPersonPhotos.map { photos.isSubset(of: $0) } == true
+            && photos.allSatisfy { snapshot.index(of: $0) != nil }
+    }
+
     private func open(_ item: PhotoItem) {
+        guard personGridIsCurrent else { return }
         let items = displayedItems
         let index: Int?
         if pendingTrash.isEmpty {

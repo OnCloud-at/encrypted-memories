@@ -67,6 +67,22 @@ import Testing
             #expect(scoped.retained(for: revoked).snapshot.isEmpty)
             #expect(scoped.retained(for: newestKey).snapshot.isEmpty)
 
+            let collection = TimelineSearchProjectionKey(
+                sourceRevision: 1, query: "", context: .init(), semanticMatches: nil,
+                filtersPeople: true, collectionUIDs: [items[0].uid, items[1].uid])
+            let shown = TimelineSearchProjection(key: collection, sections: sample)
+            let growing = TimelineSearchProjectionKey(
+                sourceRevision: 1, query: "", context: .init(), semanticMatches: nil,
+                filtersPeople: true, collectionUIDs: Set(sample.flatMap(\.items).map(\.uid)))
+            #expect(shown.retained(for: growing) === shown)
+            let shrinking = TimelineSearchProjectionKey(
+                sourceRevision: 1, query: "", context: .init(), semanticMatches: nil,
+                filtersPeople: true, collectionUIDs: [items[0].uid])
+            #expect(shown.retained(for: shrinking).snapshot.isEmpty)
+            let unknown = TimelineSearchProjectionKey(
+                sourceRevision: 1, query: "", context: .init(), semanticMatches: nil, filtersPeople: true)
+            #expect(shown.retained(for: unknown).snapshot.isEmpty)
+
             let newest = await coordinator.resolve(sections: sections, key: newestKey)
             release.continuation.finish()
             let stale = await staleTask.value

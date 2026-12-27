@@ -72,6 +72,8 @@ public final class SQLiteStoreConnection: @unchecked Sendable {
     public private(set) var failuresAreTransient = true
     /// Every failure recorded on this connection, also the ones that a recovering health check forgot since.
     private var failuresRecorded: UInt64 = 0
+    /// The code supplied by the last failed SQLite call. Read inside `withLock`.
+    public private(set) var lastFailureResultCode: Int32?
     private let optimizesOnClose: Bool
 
     /// The primary SQLite result codes after which the same call can succeed when it runs again: the database was
@@ -108,6 +110,7 @@ public final class SQLiteStoreConnection: @unchecked Sendable {
     public func markFailed(resultCode: Int32?) {
         operationFailed = true
         failuresRecorded &+= 1
+        lastFailureResultCode = resultCode
         let transient = resultCode.map {
             Self.transientResultCodes.contains($0 & 0xFF) && !Self.corruptionResultCodes.contains($0)
         }
