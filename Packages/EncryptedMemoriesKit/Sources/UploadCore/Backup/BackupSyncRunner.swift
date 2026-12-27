@@ -1240,14 +1240,14 @@ public actor BackupSyncRunner {
                 }
             }
             resolved = try await resourceCoordinator.withHeavyPermit(
-                Self.materializationRequest(workIntent), while: { !inputs().backgroundTurnEnded }
-            ) { _ in
-                try readAdmission(.sourceRead)
-                return try await resolver.resolve(
-                    resolvingEntry, onPreparationProgress: preparationProgress, readAdmission: readAdmission,
-                    omittingMissingPairedVideo: omitsMissingPairedVideo,
-                    omittingMissingEditRecipe: omitsMissingEditRecipe)
-            }
+                Self.materializationRequest(workIntent), while: { !inputs().backgroundTurnEnded },
+                operation: { _ in
+                    try readAdmission(.sourceRead)
+                    return try await resolver.resolve(
+                        resolvingEntry, onPreparationProgress: preparationProgress, readAdmission: readAdmission,
+                        omittingMissingPairedVideo: omitsMissingPairedVideo,
+                        omittingMissingEditRecipe: omitsMissingEditRecipe)
+                })
         } catch is LocalReadFailureDeferral {
             localReadFailureDeferrals.insert(sourceKey)
             revert(checkingEntry, from: persistedState)
@@ -1670,10 +1670,10 @@ public actor BackupSyncRunner {
         let inputs = throttleInputs
         let isPrimary = resource.descriptor.source.resource == .primary
         let descriptor = try await resourceCoordinator.withHeavyPermit(
-            Self.materializationRequest(workIntent), while: { !isPrimary || !inputs().backgroundTurnEnded }
-        ) { _ in
-            try await resource.materializedDescriptor(onPreparationProgress: await preparationProgress())
-        }
+            Self.materializationRequest(workIntent), while: { !isPrimary || !inputs().backgroundTurnEnded },
+            operation: { _ in
+                try await resource.materializedDescriptor(onPreparationProgress: await preparationProgress())
+            })
         guard descriptor.precomputedSHA1Digest == result.identity.sha1Digest else { throw BackupWorkDeferredError() }
         return descriptor
     }
