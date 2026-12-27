@@ -105,7 +105,7 @@ public final class PhotoViewerModel {
     private let originalsSessionLease: CacheWriterGeneration.SessionToken?
     private let sessionCache: ThumbnailCache?
     private let sessionLease: CacheWriterGeneration.SessionToken?
-    private var loadTask: Task<Void, Never>?
+    package private(set) var loadTask: Task<Void, Never>?
     /// The number of page loads that started and that ended, so a test joins every load, also one that a newer load
     /// replaced.
     package private(set) var startedLoadCount = 0
