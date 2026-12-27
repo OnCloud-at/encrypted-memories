@@ -70,17 +70,20 @@ public struct PeoplePhotoSection: View {
         model.bind(search)
         guard let search, let changes = await search.lifecycleActor.peopleChanges() else { return }
         for await _ in changes {
+            guard model.isCurrent(search), !Task.isCancelled else { return }
             do {
-                let read = try await search.lifecycleActor.photoPeople(item.uid)
-                guard model.isCurrent(search), !Task.isCancelled else { return }
-                if read.isAuthoritative, read.current != nil {
-                    result = (request, read)
-                    readFailed = false
+                if result?.faces.revision.valid != true {
+                    let read = try await search.lifecycleActor.photoPeople(request.uid)
+                    guard model.isCurrent(search), !Task.isCancelled else { return }
+                    if read.isAuthoritative, read.current != nil {
+                        result = (request, read)
+                        readFailed = false
+                    }
                 }
                 if model.editing != nil { await model.refresh() }
             } catch {
                 guard model.isCurrent(search), !Task.isCancelled else { return }
-                readFailed = true
+                if error as? FaceStoreError != .changed { readFailed = true }
             }
         }
     }

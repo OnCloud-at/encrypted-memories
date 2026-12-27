@@ -136,8 +136,8 @@ public final class PeopleModel {
                 editingAvailable = available
                 if !available { closeMergePicker() }
             }
-            if followsOverview || editing != nil, directory?.revision.valid != true {
-                let overview = try await lifecycle.peopleDirectory()
+            if followsOverview || editing != nil {
+                let overview = try await lifecycle.peopleDirectory(retaining: directoryRead)
                 guard current == request, !Task.isCancelled, isCurrent(search), overview.revision.valid else { return }
                 if overview.isAuthoritative || directoryRead == nil { directoryRead = overview }
             }

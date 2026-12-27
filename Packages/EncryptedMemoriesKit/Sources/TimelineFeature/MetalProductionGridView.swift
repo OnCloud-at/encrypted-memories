@@ -173,12 +173,13 @@ struct MetalProductionGridView: NSViewRepresentable {
             coord?.onSelectionChange?(set)
         }
         coord.selection = selection
-        host.setPhotoContextMenu(available: { [weak coord] in coord?.contextMenuForPhotos != nil }) {
-            [weak coord] uid in
-            guard let coord else { return nil }
-            let selected = coord.selection?.selected ?? []
-            return coord.contextMenuForPhotos?(selected.contains(uid) ? selected : [uid])
-        }
+        host.setPhotoContextMenu(
+            available: { [weak coord] in coord?.contextMenuForPhotos != nil },
+            makeMenu: { [weak coord] uid in
+                guard let coord else { return nil }
+                let selected = coord.selection?.selected ?? []
+                return coord.contextMenuForPhotos?(selected.contains(uid) ? selected : [uid])
+            })
         coord.interaction = interaction
         // Drag-out: a threshold-crossing press on a tile starts a native NSFilePromiseProvider
         // dragging session; background presses fall through and the marquee behaves unchanged.

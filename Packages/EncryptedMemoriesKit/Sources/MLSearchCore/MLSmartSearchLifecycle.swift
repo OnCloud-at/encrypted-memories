@@ -394,7 +394,7 @@ public actor MLSmartSearchLifecycle {
         return result
     }
 
-    public func peopleDirectory() async throws -> PeopleDirectory {
+    public func peopleDirectory(retaining previous: PeopleDirectory? = nil) async throws -> PeopleDirectory {
         let model = catalog.faceModel
         let status: PeopleDirectory.Availability
         if let model {
@@ -403,13 +403,24 @@ public actor MLSmartSearchLifecycle {
             status = .unavailable
         }
         guard model == catalog.faceModel else { throw FaceStoreError.changed }
-        let (people, progress, revision, authoritative) = try await readPeople(includeProgress: true) {
-            store, inventory, photos, progress, revision in
-            try (store.directory(in: photos, revision: revision), progress, revision, inventory.isAuthoritativeForFaces)
+        let (answer, newPeople) = try await readPeople(includeProgress: true) {
+            store, inventory, photos, progress, revision -> (PeopleDirectory, [FacePersonID]?) in
+            let authoritative = inventory.isAuthoritativeForFaces
+            if var previous, previous.revision === revision, previous.isAuthoritative == authoritative {
+                previous.progress = progress
+                previous.availability = status
+                return (previous, nil)
+            }
+            let people = try store.directory(in: photos, revision: revision)
+            return (
+                PeopleDirectory(
+                    people, progress: progress, availability: status, revision: revision, isAuthoritative: authoritative
+                ),
+                people.map(\.id)
+            )
         }
-        var directory = PeopleDirectory(
-            people, progress: progress, availability: status, revision: revision, isAuthoritative: authoritative)
-        directory.visibility = visibility(for: people.lazy.map(\.id))
+        var directory = answer
+        if let newPeople { directory.visibility = visibility(for: newPeople) }
         return directory
     }
 

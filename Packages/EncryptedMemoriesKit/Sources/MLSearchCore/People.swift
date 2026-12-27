@@ -26,12 +26,12 @@ public struct PeopleDirectory: Sendable {
         guard let visibility, !visibility.revision.valid else { return mergeCandidates.count }
         return mergeCandidates.count(where: visibility.includes)
     }
-    public let progress: Double?
+    public internal(set) var progress: Double?
     public enum Availability: Equatable, Sendable {
         case pending, awaitingDownload, unavailable
         case insufficientStorage(requiredBytes: Int64?)
     }
-    public let availability: Availability
+    public internal(set) var availability: Availability
     public let revision: MLNameRevision
 
     init(
