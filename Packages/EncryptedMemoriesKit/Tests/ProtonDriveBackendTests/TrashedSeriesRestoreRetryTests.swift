@@ -170,6 +170,10 @@ extension DriveSessionStubSuite {
             let before = try Data(contentsOf: directory.database)
             let fixture = try await RestoreWithoutTrashListingTests.Fixture(
                 frameTrashTime: 1001, ownedDirectory: directory.url)
+            StubURLProtocol.route(
+                "POST /drive/v2/volumes/own-volume/trash_multiple",
+                json: #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":1000}}]}"#)
+            await #expect(throws: (any Error).self) { try await fixture.bridge.trash([main]) }
             await #expect(throws: (any Error).self) { try await fixture.bridge.restore([main]) }
             await #expect(throws: (any Error).self) {
                 try await fixture.bridge.trashSeries([main]) { Issue.record("the series must still be cancellable") }
@@ -422,18 +426,43 @@ extension DriveSessionStubSuite {
             #expect(try records(directory.url).isEmpty)
             #expect(try fixture.restoredLinkIDs() == [["main"]])
         }
-        @Test func anUnavailableJournalRefusesLocalTrashBeforeSendingItsRequest() async throws {
-            let directory = try TrashedSeriesRestoreJournalTests.Directory()
-            defer { directory.remove() }
-            try Data("unavailable operational journal".utf8).write(to: directory.database)
-            let fixture = try await RestoreWithoutTrashListingTests.Fixture(
-                frameTrashTime: 1001, ownedDirectory: directory.url)
-            StubURLProtocol.route(
-                "POST /drive/v2/volumes/own-volume/trash_multiple",
-                json: #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":1000}}]}"#)
-            await #expect(throws: (any Error).self) { try await fixture.bridge.trash([main]) }
-            await fixture.bridge.shutdown()
-            #expect(StubURLProtocol.requests().filter { $0.path.contains("trash_multiple") }.isEmpty)
+        @Test func aSeriesChoiceIsFinalOnlyWhenTheRequestCanHaveLeft() async throws {
+            let fixture = try await RestoreWithoutTrashListingTests.Fixture(frameTrashTime: 1001)
+            defer { fixture.close() }
+            let (bridge, governor) = (fixture.bridge, fixture.governor)
+            _ = try await bridge.ownPhotosVolumeID()
+            #if DEBUG
+                var held: [ProtonRequestGovernor.Permit] = []
+                for _ in 0..<(await governor.snapshot().api.concurrencyLimit) {
+                    held.append(try await governor.acquire(scope: .api))
+                }
+                let pending = Task {
+                    try await bridge.trashSeries([main]) { Issue.record("the request still waits for a permit") }
+                }
+                await governor.waitUntilQueued(1, in: .api)
+                pending.cancel()
+                await #expect(throws: CancellationError.self) { try await pending.value }
+                for permit in held { await governor.finish(permit, statusCode: 200) }
+            #endif
+            await #expect(throws: SeriesDissolutionError.invalidSelection) {
+                try await bridge.trashSeries([main]) { throw SeriesDissolutionError.invalidSelection }
+            }
+            #expect(await governor.snapshot().api.inFlight == 0)
+            #expect(!StubURLProtocol.requests().contains { $0.path.contains("trash_multiple") })
+            for code in [URLError.Code.notConnectedToInternet, .networkConnectionLost, .timedOut] {
+                StubURLProtocol.fail("POST /drive/v2/volumes/own-volume/trash_multiple", code: code.rawValue)
+                let failure = await #expect(throws: (any Error).self) { try await bridge.trashSeries([main]) {} }
+                if code == .notConnectedToInternet {
+                    guard case ConnectionLossWait.WriteFailure.neverStarted(let cause) = try #require(failure) else {
+                        Issue.record("metrics prove the write did not start")
+                        return
+                    }
+                    #expect((cause as? URLError)?.code == code)
+                } else {
+                    #expect((failure as? URLError)?.code == code)
+                }
+            }
+            #expect(StubURLProtocol.requests().filter { $0.path.contains("trash_multiple") }.count == 3)
         }
     }
 }
