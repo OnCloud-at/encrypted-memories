@@ -1115,10 +1115,20 @@ final class EditReplacementTests: XCTestCase {
         XCTAssertTrue(remote.favoriteCalls.isEmpty)
         XCTAssertEqual(journal.entry(for: asset).superseded, [old])
 
+        // Undo while the switch is still off. The original is the keeper again.
+        journal = try XCTUnwrap(EditReplacementJournalFileStore(accountDataDirectory: directory))
+        try supersedeOwnUpload(new)
+        let undo = try await makeReplacement(remote, features: off).replaceSuperseded(
+            of: asset, with: old, edited: false, holdsOriginal: true)
+        XCTAssertEqual(undo, .paused)
+        XCTAssertEqual(journal.entry(for: asset).superseded, [new])
+        XCTAssertTrue(remote.trashCalls.isEmpty)
+
         let replaced = try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
+            of: asset, with: old, edited: false, holdsOriginal: true)
         XCTAssertEqual(replaced, .replaced(retiredAny: true))
-        XCTAssertEqual(remote.trashCalls, [[old]])
+        XCTAssertEqual(remote.trashCalls, [[new]])
+        XCTAssertEqual(remote.active, [old])
     }
 
     func testAnEarlierPhotoThatAnotherLibraryAssetNeedsStays() async throws {
@@ -1153,6 +1163,13 @@ final class EditReplacementTests: XCTestCase {
         XCTAssertTrue(remote.trashCalls.isEmpty, "the earlier photo may be the only copy of the original")
         XCTAssertEqual(
             journal.entry(for: asset).superseded, [old], "an upload that holds the original replaces it later")
+
+        remote.active.remove(old)
+        let afterDeletion = try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: false)
+        XCTAssertEqual(afterDeletion, .waiting)
+        XCTAssertEqual(journal.entry(for: asset).superseded, [old])
+        XCTAssertNil(journal.entry(for: asset).gone)
     }
 
     func testOnlyAnUneditedPrimaryOrAnOriginalSecondaryHoldsTheOriginal() {

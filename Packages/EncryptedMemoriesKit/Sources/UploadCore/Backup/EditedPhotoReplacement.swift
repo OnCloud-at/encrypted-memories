@@ -220,8 +220,10 @@ public struct EditedPhotoReplacement: Sendable {
                 if let files = entry.retireIntent?[id] {
                     retired.insert(id)
                     related.formUnion(files)
-                } else {
+                } else if holdsOriginal {
                     gone.insert(id)
+                } else {
+                    unresolved = true
                 }
                 continue
             case .notFinal, .elsewhere:
@@ -312,7 +314,7 @@ public struct EditedPhotoReplacement: Sendable {
         try journal.settle(retired, related: related, trashed: true, for: source)
         try journal.settleGone(gone, for: source)
         try journal.settle(kept, related: [], trashed: false, for: source)
-        if !unresolved || (edited && !paused) { try recordUpload(of: source, edited: edited) }
+        if edited || !unresolved { try recordUpload(of: source, edited: edited) }
         if unresolved { return waiting }
         return retired.isEmpty && gone.isEmpty ? .kept : .replaced(retiredAny: true)
     }
