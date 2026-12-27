@@ -636,7 +636,7 @@ struct MobileTimelineScreen: View {
     }
 
     private var showsLibraryLoadingCover: Bool {
-        guard retainedPeopleProjection == nil, !isProjectionPending, model.loadState.isLoading else { return false }
+        guard !isProjectionPending, model.loadState.isLoading else { return false }
         return networkMonitor.isOnline || !model.items.isEmpty
     }
 
@@ -873,15 +873,7 @@ struct MobileTimelineScreen: View {
     }
 
     private var isProjectionPending: Bool {
-        hasProjectionCriteria && retainedPeopleProjection == nil
-            && (isCommittedSemanticSearchPending || resolvedSearchProjection == nil)
-    }
-
-    private var retainedPeopleProjection: TimelineSearchProjection? {
-        let key = searchKey
-        guard key.personID != nil, let searchProjection, searchProjection.retained(for: key) === searchProjection
-        else { return nil }
-        return searchProjection
+        hasProjectionCriteria && (isCommittedSemanticSearchPending || resolvedSearchProjection == nil)
     }
 
     private var isSearchResultPending: Bool {
@@ -889,8 +881,7 @@ struct MobileTimelineScreen: View {
     }
 
     private var isEmptySearchResult: Bool {
-        hasSearchQuery && !isSearchResultPending
-            && (resolvedSearchProjection ?? retainedPeopleProjection)?.snapshot.isEmpty == true
+        hasSearchQuery && !isSearchResultPending && resolvedSearchProjection?.snapshot.isEmpty == true
     }
 
     private var isEmptyRefinementResult: Bool {

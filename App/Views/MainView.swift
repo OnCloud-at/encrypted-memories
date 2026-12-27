@@ -920,7 +920,7 @@ struct MainView: View {
         .environment(\.gridLeadingEventInset, leadingObstructionInset)
         .environment(\.gridTopBarInset, topBarInset)
         .onChange(of: model.smartSearch.map(ObjectIdentifier.init)) { oldSource, _ in
-            guard oldSource != nil, searchPerson != nil || committedPeopleFilter != nil else { return }
+            guard oldSource != nil, searchPerson != nil else { return }
             clearSearch()
             semanticQuery = nil
         }

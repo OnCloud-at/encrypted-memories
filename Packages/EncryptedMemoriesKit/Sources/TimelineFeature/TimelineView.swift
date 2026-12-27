@@ -358,17 +358,14 @@ public struct TimelineView: View {
     /// The result on screen. While an open smart collection grows, its last result stays until the next one is ready.
     private var usableProjection: TimelineSearchProjection? {
         if let resolvedSearchProjection { return resolvedSearchProjection }
-        guard collection != nil || pickedPerson != nil, !awaitsCollection,
-            projectedListID == scrollDateLabelListID
-        else { return nil }
+        guard collection != nil, !awaitsCollection, projectedListID == scrollDateLabelListID else { return nil }
         guard let searchProjection else { return nil }
         let retained = searchProjection.retained(for: searchKey)
         return isPeopleProjection && retained !== searchProjection ? nil : retained
     }
 
     private var isSearchResultPending: Bool {
-        hasSearchQuery && collection?.content != .failed
-            && (usableProjection == nil || (!isPeopleProjection && isSearchPending))
+        hasSearchQuery && collection?.content != .failed && (isSearchPending || usableProjection == nil)
     }
 
     private var isEmptySearchResult: Bool {

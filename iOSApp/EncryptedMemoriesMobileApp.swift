@@ -729,8 +729,6 @@ private struct MobileSearchTabScreen: View {
         .onChange(of: libraryModel.smartSearch.map(ObjectIdentifier.init)) { oldSource, _ in
             guard oldSource != nil, !peopleTokens.isEmpty else { return }
             peopleTokens = []
-            activeSuggestion = nil
-            pendingSavedSuggestion = nil
             searchText = ""
         }
         .searchFocused($isSearchFocused)
