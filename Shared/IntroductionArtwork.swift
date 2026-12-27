@@ -92,11 +92,14 @@ struct IntroductionStage: View {
 
     let scene: IntroductionScene
     let selected: Bool
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
     @Environment(\.appearsActive) private var windowActive
     @State private var photos = IntroductionPhotos()
     @State private var step = 0
+
+    private static let sidebarAlbumRowHeight: CGFloat = 32
 
     private var active: Bool { selected && phase == .active && windowActive }
     private var shown: Int { reduceMotion ? scene.steps.count - 1 : step }
@@ -175,7 +178,9 @@ struct IntroductionStage: View {
                 radius: 13, opacity: rank == 0 && slot == group ? 1 : 0, depth: Double(12 - rank))
         case .sidebar(let titles):
             if rank == 0 {
-                return Placement(frame: square(23, x: 41, y: 54 + CGFloat(group) * 28), radius: 5, depth: 2)
+                return Placement(
+                    frame: square(23, x: 41, y: 40 + (CGFloat(group) + 0.5) * Self.sidebarAlbumRowHeight),
+                    radius: 5, depth: 2)
             }
             let columns = 4
             let rows = max(1, (scene.items.count - titles.count + columns - 1) / columns)
@@ -237,8 +242,10 @@ struct IntroductionStage: View {
         let rows = wide ? 1 : min(count, 2)
         let row = wide || slot == 0 ? 0 : 1
         let cell = CGSize(width: size.width / CGFloat(columns), height: size.height / CGFloat(rows))
-        let side = min(cell.height - 40, pairs ? (cell.width - 38) / 2 : cell.width * 0.64, 190)
-        return square(side, x: (CGFloat(column) + 0.5) * cell.width, y: (CGFloat(row) + 0.5) * cell.height - 9)
+        let side = min(cell.height - (pairs ? 44 : 60), pairs ? (cell.width - 38) / 2 : cell.width * 0.64, 190)
+        return square(
+            side, x: (CGFloat(column) + 0.5) * cell.width,
+            y: (CGFloat(row) + 0.5) * cell.height - (pairs ? 12 : 19))
     }
 
     @ViewBuilder
@@ -272,13 +279,14 @@ struct IntroductionStage: View {
                     Text(L10n.string("infopanel.albums")).font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary).padding(.leading, 14).frame(height: 28)
                     ForEach(titles.indices, id: \.self) { slot in
-                        album(titles[slot]).padding(.leading, 43).frame(height: 28)
+                        album(titles[slot]).padding(.leading, 43).frame(height: Self.sidebarAlbumRowHeight)
                     }
                     Divider().padding(.horizontal, 10)
                     ForEach(scene.controls.indices, id: \.self) { slot in
                         control(scene.controls[slot]).padding(.leading, 14).frame(height: 21)
                     }
                 }
+                .padding(.bottom, 8)
                 .frame(width: 149, alignment: .leading).background(.background)
                 Spacer(minLength: 0)
             }
@@ -288,14 +296,16 @@ struct IntroductionStage: View {
         case .piles(let titles):
             ForEach(titles.indices, id: \.self) { slot in
                 let frame = groupFrame(slot, count: titles.count, pairs: false, in: size)
-                pill(titles[slot], symbol: titles[slot].symbol, at: frame, compact: titles.count > 2)
+                pill(
+                    titles[slot], symbol: titles[slot].symbol,
+                    at: CGPoint(x: frame.midX, y: frame.maxY + 25 + frame.height * 0.12), compact: titles.count > 2)
             }
         case .pairs(let titles, let merged):
             ForEach(titles.indices, id: \.self) { slot in
                 let frame = groupFrame(slot, count: titles.count, pairs: true, in: size)
                 pill(
                     titles[slot], symbol: merged.contains(slot) ? "checkmark.circle.fill" : titles[slot].symbol,
-                    at: frame, compact: false)
+                    at: CGPoint(x: frame.midX, y: frame.maxY + 23), compact: false)
             }
         case .scattered, .grid:
             EmptyView()
@@ -311,16 +321,26 @@ struct IntroductionStage: View {
     }
 
     private func control(_ caption: IntroductionScene.Caption) -> some View {
-        Label(caption.title, systemImage: caption.symbol).font(.system(size: 11, weight: .medium))
-            .lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity, alignment: .leading)
+        Label(caption.title, systemImage: caption.symbol).labelStyle(.titleAndIcon)
+            .font(.system(size: 11, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8).frame(
+                maxWidth: .infinity, alignment: .leading)
     }
 
     private func pill(
-        _ caption: IntroductionScene.Caption, symbol: String, at frame: CGRect, compact: Bool
+        _ caption: IntroductionScene.Caption, symbol: String, at position: CGPoint, compact: Bool
     ) -> some View {
-        Label(caption.title, systemImage: symbol)
-            .font(.system(size: compact ? 11 : 13, weight: .semibold)).lineLimit(1).fixedSize()
-            .padding(.horizontal, 9).padding(.vertical, 6).glassEffect(.regular, in: .capsule)
-            .position(x: frame.midX, y: frame.maxY + 8).zIndex(40)
+        let ink = colorScheme == .dark ? Color.white : .black
+        let ground = colorScheme == .dark ? Color.black : .white
+        return Label {
+            Text(caption.title).foregroundStyle(ink)
+        } icon: {
+            Image(systemName: symbol).symbolRenderingMode(.monochrome).foregroundStyle(ink)
+        }
+        .labelStyle(.titleAndIcon)
+        .font(.system(size: compact ? 11 : 13, weight: .semibold)).lineLimit(1).fixedSize()
+        .padding(.horizontal, 9).padding(.vertical, 6)
+        .background(ground.opacity(0.78), in: .capsule)
+        .glassEffect(.regular, in: .capsule)
+        .position(position).zIndex(40)
     }
 }

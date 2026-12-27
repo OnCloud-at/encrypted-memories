@@ -40,7 +40,11 @@ struct WelcomePage<SignIn: View, Notices: View>: View {
                     panel()
                 }
             } else {
-                panel(artHeight: min(type.isAccessibilitySize ? 140 : 310, proxy.size.height * 0.4))
+                let artHeight =
+                    type.isAccessibilitySize
+                    ? min(140, proxy.size.height * 0.4)
+                    : min(310, max(110, proxy.size.height - 480))
+                panel(artHeight: artHeight)
             }
         }
         .multilineTextAlignment(.center)
@@ -177,7 +181,7 @@ private struct WelcomePhotoWall: View {
         "beach", "alps", "street", "tulips", "cat2", "lake", "balloon", "dusk", "kitten",
         "peak", "coffee", "trees", "waves", "dunes", "tulip", "hike", "kitten2",
     ]
-    private static let dogs = ["dog", "puppy", "dog2", "dog3"]
+    private static let dogs = ["dog", "puppy", "dog2", "puppyb"]
 
     var body: some View {
         GeometryReader { proxy in
@@ -372,7 +376,7 @@ struct ReleasePage: View {
 
     var body: some View {
         #if os(macOS)
-            page.frame(width: 480, height: 456).onExitCommand { dismiss() }
+            page.frame(width: 480, height: 488).onExitCommand { dismiss() }
         #else
             if #available(iOS 27, *), UIDevice.current.userInterfaceIdiom == .phone {
                 page.presentationPlacement(.leading).presentationDragIndicator(.visible)
@@ -392,8 +396,10 @@ struct ReleasePage: View {
                 TabView(selection: $index) {
                     ForEach(pictures.indices, id: \.self) { position in slide(position).tag(position) }
                 }
-                .tabViewStyle(.page(indexDisplayMode: pictures.count > 1 ? .always : .never))
-                .indexViewStyle(.page(backgroundDisplayMode: .always))
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                if pictures.count > 1 {
+                    ReleasePageIndicator(count: pictures.count, page: $index).frame(height: 26)
+                }
             #endif
             HStack {
                 #if os(macOS)
@@ -451,9 +457,6 @@ struct ReleasePage: View {
                     }
                 }
                 .multilineTextAlignment(leading ? .leading : .center)
-                #if os(iOS)
-                    .padding(.bottom, 44)
-                #endif
             }
             .scrollBounceBehavior(.basedOnSize)
             .accessibilityIdentifier("introduction.picture.\(position)")
@@ -462,9 +465,33 @@ struct ReleasePage: View {
 
     private func artworkHeight(available: CGFloat) -> CGFloat {
         #if os(macOS)
-            236
+            268
         #else
             type.isAccessibilitySize ? 180 : max(180, min(470, available - 155))
         #endif
     }
 }
+
+#if os(iOS)
+    private struct ReleasePageIndicator: UIViewRepresentable {
+        let count: Int
+        @Binding var page: Int
+
+        func makeUIView(context: Context) -> UIPageControl {
+            let control = UIPageControl()
+            control.backgroundStyle = .minimal
+            control.currentPageIndicatorTintColor = .label
+            control.pageIndicatorTintColor = .tertiaryLabel
+            control.addAction(
+                UIAction { [weak control, selection = $page] _ in
+                    if let control { selection.wrappedValue = control.currentPage }
+                }, for: .valueChanged)
+            return control
+        }
+
+        func updateUIView(_ control: UIPageControl, context: Context) {
+            control.numberOfPages = count
+            control.currentPage = page
+        }
+    }
+#endif
