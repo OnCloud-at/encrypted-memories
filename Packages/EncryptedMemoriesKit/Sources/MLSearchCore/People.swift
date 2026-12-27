@@ -45,11 +45,17 @@ public struct PeopleSearchToken: Identifiable, Hashable, Sendable {
 public struct PeopleRead<Value: Sendable>: Sendable {
     private let value: Value
     public let revision: MLNameRevision
-    public var current: Value? { revision.valid ? value : nil }
+    public let isAuthoritative: Bool
+    private let access: MLNameRevision?
+    public var isRevoked: Bool { access?.valid == false }
+    public var presented: Value? { isRevoked ? nil : value }
+    public var current: Value? { revision.valid ? presented : nil }
 
-    init(_ value: Value, revision: MLNameRevision) {
+    init(_ value: Value, revision: MLNameRevision, isAuthoritative: Bool = true, access: MLNameRevision? = nil) {
         self.value = value
         self.revision = revision
+        self.isAuthoritative = isAuthoritative
+        self.access = access
     }
 }
 

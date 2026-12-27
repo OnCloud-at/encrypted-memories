@@ -525,6 +525,8 @@ struct MainView: View {
                     semanticMatches: committedSemanticMatches,
                     requiredUIDs: committedPeopleFilter?.photos ?? committedSuggestionMatches,
                     filtersPeople: committedPeopleFilter != nil,
+                    peopleAccess: committedPeopleFilter?.accessIDs ?? [],
+                    peopleRevoked: committedPeopleFilter?.isRevoked == true,
                     selectionMode: selectionMode,
                     media: backend,
                     metadataProvider: backend,
@@ -842,6 +844,9 @@ struct MainView: View {
                     semanticMatches: committedSemanticMatches,
                     requiredUIDs: committedPeopleFilter?.photos ?? committedSuggestionMatches,
                     filtersPeople: committedPeopleFilter != nil,
+                    peopleAccess: committedPeopleFilter?.accessIDs ?? [],
+                    peopleRevoked: committedPeopleFilter?.isRevoked == true
+                        || (selection.personID != nil && people.shouldCloseDetail),
                     collection: shownSmartCollection,
                     onRetryCollection: {
                         guard let id = selection.smartCollection else { return }
@@ -2419,12 +2424,13 @@ struct MainView: View {
     }
 
     private var selectedPersonPhotos: Set<PhotoUID> {
-        selectedUIDs.filter { stillShowsPersonPhotos([$0]) }
+        guard selection.personID != nil, !people.shouldCloseDetail else { return [] }
+        return selectedUIDs.filter { gridProxy.containsItem?($0) == true }
     }
 
     private func stillShowsPersonPhotos(_ photos: Set<PhotoUID>) -> Bool {
-        guard selection.personID != nil, let members = shownSmartCollection?.photos else { return false }
-        return photos.isSubset(of: members) && photos.allSatisfy { gridProxy.containsItem?($0) == true }
+        guard selection.personID != nil, !people.shouldCloseDetail else { return false }
+        return photos.allSatisfy { gridProxy.containsItem?($0) == true }
     }
 
     private func peopleContextMenu(_ photos: Set<PhotoUID>) -> NSMenu? {
@@ -2455,6 +2461,9 @@ struct MainView: View {
                 if selection.personID != nil { selection = .people }
             }
             .personSheets(people, thumbnail: portrait)
+            .onChange(of: committedPeopleFilter?.isRevoked == true) { _, revoked in
+                if revoked { endSelection() }
+            }
             .focusedSceneValue(
                 \.peoplePhotoActions,
                 selection.personID != nil && viewerModel == nil

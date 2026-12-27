@@ -232,6 +232,9 @@ struct MobileTimelineScreen: View {
                     photoNames = await TimelineFileNameSearchSource.names(forQuery: nameQuery, from: model.backend)
                 }
                 .task(id: searchProjectionRequest) { await resolveSearchProjection() }
+                .onChange(of: committedPeopleFilter?.isRevoked == true) { _, revoked in
+                    if revoked { selection.finish(reduceMotion: reduceMotion) }
+                }
                 .onChange(of: hasProjectionCriteria) { _, hasCriteria in
                     guard !hasCriteria else { return }
                     refinementTopPlacementPending = false
@@ -636,7 +639,7 @@ struct MobileTimelineScreen: View {
     }
 
     private var showsLibraryLoadingCover: Bool {
-        guard !isProjectionPending, model.loadState.isLoading else { return false }
+        guard retainedPeopleProjection == nil, !isProjectionPending, model.loadState.isLoading else { return false }
         return networkMonitor.isOnline || !model.items.isEmpty
     }
 
@@ -859,7 +862,9 @@ struct MobileTimelineScreen: View {
                 forCommittedQuery: normalizedCommittedSearchText, person: searchPerson),
             refinement: refinement,
             requiredUIDs: committedPeopleFilter?.photos,
-            filtersPeople: committedPeopleFilter != nil
+            filtersPeople: committedPeopleFilter != nil,
+            peopleAccess: committedPeopleFilter?.accessIDs ?? [],
+            peopleRevoked: committedPeopleFilter?.isRevoked == true
         )
     }
 
@@ -874,7 +879,15 @@ struct MobileTimelineScreen: View {
     }
 
     private var isProjectionPending: Bool {
-        hasProjectionCriteria && (isCommittedSemanticSearchPending || resolvedSearchProjection == nil)
+        hasProjectionCriteria && retainedPeopleProjection == nil
+            && (isCommittedSemanticSearchPending || resolvedSearchProjection == nil)
+    }
+
+    private var retainedPeopleProjection: TimelineSearchProjection? {
+        let key = searchKey
+        guard key.filtersPeople, let searchProjection, searchProjection.retained(for: key) === searchProjection
+        else { return nil }
+        return searchProjection
     }
 
     private var isSearchResultPending: Bool {
@@ -882,7 +895,8 @@ struct MobileTimelineScreen: View {
     }
 
     private var isEmptySearchResult: Bool {
-        hasSearchQuery && !isSearchResultPending && resolvedSearchProjection?.snapshot.isEmpty == true
+        hasSearchQuery && !isSearchResultPending
+            && (resolvedSearchProjection ?? retainedPeopleProjection)?.snapshot.isEmpty == true
     }
 
     private var isEmptyRefinementResult: Bool {
@@ -901,6 +915,9 @@ struct MobileTimelineScreen: View {
         else { return }
         withAnimation(.easeInOut(duration: 0.18)) {
             searchProjection = projection
+            if key.filtersPeople {
+                selection.selected = selection.selected.filter { projection.snapshot.index(of: $0) != nil }
+            }
             contentTransitionSignal &+= 1
             if refinementTopPlacementPending, key.refinement == refinement {
                 refinementTopPlacementPending = false

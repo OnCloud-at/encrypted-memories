@@ -23,6 +23,15 @@ package struct GridSelectionController<ID: Hashable & Sendable>: Equatable, Send
         return true
     }
 
+    package mutating func retain(anchorIndex: Int?, contains: (ID) -> Bool) -> Bool {
+        self.anchorIndex = anchorIndex
+        marqueeBase = marqueeBase.filter(contains)
+        let kept = selected.filter(contains)
+        guard kept != selected else { return false }
+        selected = kept
+        return true
+    }
+
     package mutating func apply(
         _ command: GridSelectionCommand,
         flatIndex: Int,

@@ -58,4 +58,18 @@ import Testing
         #expect(range.currentIndex == 0)
         #expect(range.selection == Set(0...18))
     }
+
+    @Test func aReloadRetainsOnlyTheSelectedPhotosItStillShows() {
+        var selection = GridSelectionController<Int>()
+        let shown = [1, 2, 3, 4]
+        selection.apply(.replace, flatIndex: 1, id: 2, orderedIDs: shown)
+        selection.apply(.toggle, flatIndex: 2, id: 3, orderedIDs: shown)
+
+        let reloaded = [3, 1, 4]
+        let changed = selection.retain(anchorIndex: reloaded.firstIndex(of: 3), contains: reloaded.contains)
+        #expect(changed)
+        #expect(selection.selected == [3])
+        selection.apply(.range, flatIndex: 1, id: 1, orderedIDs: reloaded)
+        #expect(selection.selected == [3, 1])
+    }
 }

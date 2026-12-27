@@ -63,9 +63,14 @@ import Testing
             #expect(scoped.snapshot.items.map(\.uid) == [items[0].uid])
             let revoked = TimelineSearchProjectionKey(
                 sourceRevision: 1, query: "receipt", context: .init(),
-                semanticMatches: person.semanticMatches, requiredUIDs: [], filtersPeople: true)
+                semanticMatches: person.semanticMatches, requiredUIDs: [], filtersPeople: true, peopleRevoked: true)
             #expect(scoped.retained(for: revoked).snapshot.isEmpty)
             #expect(scoped.retained(for: newestKey).snapshot.isEmpty)
+            let replacementAccess = TimelineSearchProjectionKey(
+                sourceRevision: 1, query: "receipt", context: .init(),
+                semanticMatches: person.semanticMatches, requiredUIDs: [items[1].uid], filtersPeople: true,
+                peopleAccess: [UUID()])
+            #expect(scoped.retained(for: replacementAccess).snapshot.isEmpty)
 
             let collection = TimelineSearchProjectionKey(
                 sourceRevision: 1, query: "", context: .init(), semanticMatches: nil,
@@ -78,10 +83,12 @@ import Testing
             let shrinking = TimelineSearchProjectionKey(
                 sourceRevision: 1, query: "", context: .init(), semanticMatches: nil,
                 filtersPeople: true, collectionUIDs: [items[0].uid])
-            #expect(shown.retained(for: shrinking).snapshot.isEmpty)
+            #expect(shown.retained(for: shrinking) === shown)
+            let replacement = TimelineSearchProjection(key: shrinking, sections: sample)
+            #expect(replacement.snapshot.items.map(\.uid) == [items[0].uid])
             let unknown = TimelineSearchProjectionKey(
                 sourceRevision: 1, query: "", context: .init(), semanticMatches: nil, filtersPeople: true)
-            #expect(shown.retained(for: unknown).snapshot.isEmpty)
+            #expect(shown.retained(for: unknown) === shown)
 
             let newest = await coordinator.resolve(sections: sections, key: newestKey)
             release.continuation.finish()

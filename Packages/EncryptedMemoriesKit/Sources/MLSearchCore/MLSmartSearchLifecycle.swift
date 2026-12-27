@@ -205,6 +205,7 @@ public actor MLSmartSearchLifecycle {
     private var peopleRevision = MLNameRevision() {
         didSet { oldValue.invalidate() }
     }
+    private var personAccess: [FacePersonID: MLNameRevision] = [:]
     private var semanticIndexedLibraryGeneration: UInt64?
     private var nativeIndexedLibraryGeneration: UInt64?
     /// The last authoritative inventory whose native work was enqueued, even while other stages still run.
@@ -322,6 +323,18 @@ public actor MLSmartSearchLifecycle {
         return peopleRevision
     }
 
+    private func access(to person: FacePersonID) -> MLNameRevision {
+        if let access = personAccess[person] { return access }
+        let access = MLNameRevision()
+        personAccess[person] = access
+        return access
+    }
+
+    private func revokeAllPeopleAccess() {
+        for access in personAccess.values { access.invalidate() }
+        personAccess.removeAll()
+    }
+
     private func readPeople<Result: Sendable>(
         includeProgress: Bool = false,
         _ read:
@@ -391,10 +404,14 @@ public actor MLSmartSearchLifecycle {
 
     /// Person and photos are read together. A scope change invalidates both.
     public func personDetail(_ id: FacePersonID) async throws -> PeopleRead<PersonPhotos> {
-        try await readPeople { store, _, photos, _, revision in
-            let person = try store.persons(minimumPhotos: 1, in: photos, matching: id)
-                .first { !$0.isHidden && $0.photoCount > 0 }
-            return PeopleRead(.init(person: person, photos: person?.visiblePhotoUIDs ?? []), revision: revision)
+        let access = access(to: id)
+        return try await readPeople { store, inventory, photos, _, revision in
+            let candidate = try store.persons(minimumPhotos: 1, in: photos, matching: id).first
+            guard candidate?.areDetailsUnreadable != true else { throw FaceStoreError.unavailable }
+            let person = candidate.flatMap { !$0.isHidden && $0.photoCount > 0 ? $0 : nil }
+            return PeopleRead(
+                .init(person: person, photos: person?.visiblePhotoUIDs ?? []), revision: revision,
+                isAuthoritative: inventory.isAuthoritativeForFaces, access: access)
         }
     }
 
@@ -407,8 +424,10 @@ public actor MLSmartSearchLifecycle {
     }
 
     public func photoPeople(_ uid: PhotoUID) async throws -> PeopleRead<[FaceInPhoto]> {
-        try await readPeople { store, _, photos, _, revision in
-            try PeopleRead(photos.contains(uid) ? store.faces(in: uid) : [], revision: revision)
+        try await readPeople { store, inventory, photos, _, revision in
+            try PeopleRead(
+                photos.contains(uid) ? store.faces(in: uid) : [], revision: revision,
+                isAuthoritative: inventory.isAuthoritativeForFaces)
         }
     }
 
@@ -437,6 +456,19 @@ public actor MLSmartSearchLifecycle {
         else { throw FaceStoreError.unavailable }
         // No suspension between validating this library and committing the edit.
         var result = try store.apply(edit, in: Set(inventory.uidsForFaces))
+        switch edit {
+        case .hide(let person, true, _):
+            personAccess.removeValue(forKey: person.id)?.invalidate()
+        case .merge(let people, let winner, _, _, _):
+            for person in people where person.id != winner {
+                personAccess.removeValue(forKey: person.id)?.invalidate()
+            }
+        case .undo(let correction):
+            for person in correction.affectedPeople where (try? store.hasVisibleFaces(for: person)) == false {
+                personAccess.removeValue(forKey: person)?.invalidate()
+            }
+        default: break
+        }
         result?.scope = peopleScope
         if result?.canUndo == true || result == nil {
             peopleRevision = MLNameRevision()
@@ -728,6 +760,7 @@ public actor MLSmartSearchLifecycle {
         guard !isShutDown else { return }
         isShutDown = true
         peopleRevision.invalidate()
+        revokeAllPeopleAccess()
         resumeStateRestoreWaiters()
         begin(nil)
         recommendedStartTask?.cancel()
@@ -1348,12 +1381,6 @@ public actor MLSmartSearchLifecycle {
         return (try? await faces.read { try $0.nameFilter(in: text) }) ?? nil
     }
 
-    func deferredPeopleMatches(_ identity: MLPeopleQueryIdentity) -> MLQueryMatches {
-        MLQueryMatches(
-            matches: PhotoSearchMatches(rankedUIDs: []), names: readablePeopleRevision(),
-            person: .init(terms: identity.terms, photos: []))
-    }
-
     func queryMatches(
         _ text: String, scope: MLSearchScope, limit: Int, person: FacePersonID? = nil,
         retainedPeople: MLPeopleQueryIdentity? = nil, resolvesNames: Bool = true
@@ -1378,13 +1405,15 @@ public actor MLSmartSearchLifecycle {
             identity = nil
         }
         let personQuery: MLPeopleQueryFilter?
+        var isAuthoritative = true
+        let accesses = identity?.people.map { access(to: $0) } ?? []
         if let identity {
-            let photos: Set<PhotoUID> =
-                (try? await readPeople { store, inventory, photos, _, _ in
-                    guard inventory.isAuthoritativeForFaces else { return [] }
-                    return try store.photos(ofPeople: identity.people, in: photos)
-                }) ?? []
-            personQuery = MLPeopleQueryFilter(terms: identity.terms, photos: photos)
+            let membership: (Set<PhotoUID>, Bool) = try await readPeople { store, inventory, photos, _, _ in
+                guard inventory.isAuthoritativeForFaces else { return ([], false) }
+                return (try store.photos(ofPeople: identity.people, in: photos), true)
+            }
+            personQuery = MLPeopleQueryFilter(terms: identity.terms, photos: membership.0)
+            isAuthoritative = membership.1
         } else {
             personQuery = nil
         }
@@ -1424,7 +1453,7 @@ public actor MLSmartSearchLifecycle {
         }
         let currentInventory = await deps.assetsProvider()
         guard generation == sessionGeneration, allowsPeople,
-            identity == nil || revision === peopleRevision,
+            identity == nil || (revision === peopleRevision && revision.valid),
             currentInventory.sourceEpoch == initialInventory.sourceEpoch
         else { throw MLSmartSearchQueryError.staleEpoch }
         try Task.checkCancellation()
@@ -1444,10 +1473,13 @@ public actor MLSmartSearchLifecycle {
             return MLQueryMatches(
                 matches: terms.isEmpty
                     ? PhotoSearchMatches(rankedUIDs: []).including(people: ranked)
-                    : PhotoSearchMatches(rankedUIDs: ranked), names: revision,
-                person: .init(terms: terms, photos: members))
+                    : PhotoSearchMatches(rankedUIDs: ranked),
+                person: .init(
+                    terms: terms, photos: members, isRevoked: isAuthoritative && members.isEmpty,
+                    accessIDs: Set(accesses.map(\.id))),
+                isAuthoritative: isAuthoritative, access: accesses)
         }
-        return MLQueryMatches(matches: ordinary, names: nil)
+        return MLQueryMatches(matches: ordinary)
     }
 
     // MARK: - Activation
@@ -2744,6 +2776,7 @@ public actor MLSmartSearchLifecycle {
         peopleRevision = MLNameRevision()
         persistent.pendingOperation = .purge
         persistent.isEnabled = false
+        revokeAllPeopleAccess()
         let journal = Result {
             if operation != .purge(saved: true) {
                 operation = .purge(saved: false)

@@ -630,6 +630,7 @@
 
         /// A native menu or drag already owns this touch. Releasing it must not open the viewer.
         func cancelPhotoTap() {
+            guard additionalActions != nil else { return }
             photoTap?.isEnabled = false
             photoTap?.isEnabled = true
         }

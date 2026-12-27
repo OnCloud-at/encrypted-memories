@@ -1,3 +1,4 @@
+import Foundation
 import PhotosCore
 
 public struct TimelineSearchProjectionKey: Hashable, Sendable {
@@ -14,6 +15,8 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
     /// Resolved result set of a selected structured suggestion; `nil` for ordinary text search.
     public let requiredUIDs: Set<PhotoUID>?
     public let filtersPeople: Bool
+    public let peopleAccess: Set<UUID>
+    public let peopleRevoked: Bool
     /// The photos of the open smart collection; `nil` outside one.
     public let collectionUIDs: Set<PhotoUID>?
 
@@ -25,6 +28,8 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
         refinement: TimelineRefinement = .all,
         requiredUIDs: Set<PhotoUID>? = nil,
         filtersPeople: Bool = false,
+        peopleAccess: Set<UUID> = [],
+        peopleRevoked: Bool = false,
         collectionUIDs: Set<PhotoUID>? = nil
     ) {
         self.sourceRevision = sourceRevision
@@ -34,6 +39,8 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
         self.refinement = refinement
         self.requiredUIDs = requiredUIDs
         self.filtersPeople = filtersPeople
+        self.peopleAccess = peopleAccess
+        self.peopleRevoked = peopleRevoked
         self.collectionUIDs = collectionUIDs
     }
 }
@@ -43,20 +50,14 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
 public final class TimelineSearchProjection: Sendable {
     /// A grid awaiting its replacement may keep an ordinary result, never a revoked name match.
     public func retained(for request: TimelineSearchProjectionKey) -> TimelineSearchProjection {
-        if (key.filtersPeople || request.filtersPeople)
-            && (key.filtersPeople != request.filtersPeople
-                || !Self.preserves(key.requiredUIDs, in: request.requiredUIDs)
-                || !Self.preserves(key.collectionUIDs, in: request.collectionUIDs))
-        {
-            return TimelineSearchProjection(key: request, sections: [], revision: revision &+ 4)
+        if key.filtersPeople || request.filtersPeople {
+            guard key.filtersPeople == request.filtersPeople, key.peopleAccess == request.peopleAccess,
+                !request.peopleRevoked
+            else { return TimelineSearchProjection(key: request, sections: [], revision: revision &+ 4) }
+            return self
         }
         guard let ordinary else { return self }
         return key.semanticMatches === request.semanticMatches ? self : ordinary
-    }
-
-    private static func preserves(_ shown: Set<PhotoUID>?, in current: Set<PhotoUID>?) -> Bool {
-        guard let shown, let current else { return shown == current }
-        return shown.isSubset(of: current)
     }
 
     private let ordinary: TimelineSearchProjection?
@@ -95,13 +96,13 @@ public final class TimelineSearchProjection: Sendable {
             isDateOrdered = true
         }
         self.revision = revision
-        if let matches = key.semanticMatches, matches.hasNameOnly {
+        if !key.filtersPeople, let matches = key.semanticMatches, matches.hasNameOnly {
             // Keep lexical and independently ranked matches ready while a changed name is resolved.
             let plain = TimelineSearchProjectionKey(
                 sourceRevision: key.sourceRevision, query: key.query, context: key.context,
                 semanticMatches: matches.ordinary,
                 refinement: key.refinement, requiredUIDs: key.requiredUIDs,
-                filtersPeople: key.filtersPeople, collectionUIDs: key.collectionUIDs)
+                collectionUIDs: key.collectionUIDs)
             ordinary = TimelineSearchProjection(key: plain, sections: filtered, revision: revision &+ 4)
         } else {
             ordinary = nil

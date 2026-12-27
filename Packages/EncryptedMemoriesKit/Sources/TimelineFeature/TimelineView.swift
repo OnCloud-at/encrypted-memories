@@ -30,6 +30,8 @@ public struct TimelineView: View {
     /// Resolved result set of a selected structured suggestion. `searchText` is then its display title only.
     private let requiredUIDs: Set<PhotoUID>?
     private let filtersPeople: Bool
+    private let peopleAccess: Set<UUID>
+    private let peopleRevoked: Bool
     private let contextMenuForPhotos: ((Set<PhotoUID>) -> NSMenu?)?
     private let collection: ShownSmartCollection?
     private let onRetryCollection: () -> Void
@@ -74,6 +76,8 @@ public struct TimelineView: View {
         semanticMatches: PhotoSearchMatches? = nil,
         requiredUIDs: Set<PhotoUID>? = nil,
         filtersPeople: Bool = false,
+        peopleAccess: Set<UUID> = [],
+        peopleRevoked: Bool = false,
         collection: ShownSmartCollection? = nil,
         onRetryCollection: @escaping () -> Void = {},
         refinement: TimelineRefinement = .all,
@@ -107,6 +111,8 @@ public struct TimelineView: View {
         self.semanticMatches = semanticMatches
         self.requiredUIDs = requiredUIDs
         self.filtersPeople = filtersPeople
+        self.peopleAccess = peopleAccess
+        self.peopleRevoked = peopleRevoked
         self.contextMenuForPhotos = contextMenuForPhotos
         self.collection = collection
         self.onRetryCollection = onRetryCollection
@@ -188,6 +194,7 @@ public struct TimelineView: View {
                             onOpen: onOpen,
                             proxy: proxy,
                             contextMenuForPhotos: contextMenuForPhotos,
+                            showsPeopleResults: isPeopleProjection,
                             selectionMode: selectionMode,
                             allowsPhotoActions: !model.isProvisionalPresentation,
                             isProvisionalPresentation: model.isProvisionalPresentation,
@@ -319,6 +326,8 @@ public struct TimelineView: View {
             refinement: refinement,
             requiredUIDs: requiredUIDs,
             filtersPeople: isPeopleProjection,
+            peopleAccess: peopleAccess,
+            peopleRevoked: peopleRevoked,
             collectionUIDs: collection?.photos
         )
     }
@@ -353,14 +362,17 @@ public struct TimelineView: View {
     /// The result on screen. While an open smart collection grows, its last result stays until the next one is ready.
     private var usableProjection: TimelineSearchProjection? {
         if let resolvedSearchProjection { return resolvedSearchProjection }
-        guard collection != nil, !awaitsCollection, projectedListID == scrollDateLabelListID else { return nil }
+        guard collection != nil || isPeopleProjection, !awaitsCollection,
+            projectedListID == scrollDateLabelListID
+        else { return nil }
         guard let searchProjection else { return nil }
         let retained = searchProjection.retained(for: searchKey)
-        return isPeopleProjection && retained.snapshot.isEmpty ? nil : retained
+        return isPeopleProjection && retained !== searchProjection ? nil : retained
     }
 
     private var isSearchResultPending: Bool {
-        hasSearchQuery && collection?.content != .failed && (isSearchPending || usableProjection == nil)
+        hasSearchQuery && collection?.content != .failed
+            && (usableProjection == nil || (!isPeopleProjection && isSearchPending))
     }
 
     private var isEmptySearchResult: Bool {
@@ -379,7 +391,9 @@ public struct TimelineView: View {
         guard hasSearchQuery else { return AnyHashable(model.filter) }
         return AnyHashable(
             TimelineScrollDateLabelList(
-                query: projectionQuery, filter: model.filter, refinement: refinement, requiredUIDs: requiredUIDs,
+                query: filtersPeople ? normalizedSearchText : projectionQuery, filter: model.filter,
+                refinement: refinement, requiredUIDs: isPeopleProjection ? nil : requiredUIDs,
+                peopleAccess: peopleAccess,
                 collection: collection?.route))
     }
 
@@ -401,6 +415,7 @@ public struct TimelineView: View {
         withAnimation(.easeInOut(duration: 0.18)) {
             searchProjection = projection
             projectedListID = listID
+            if key.filtersPeople, projection.snapshot.isEmpty { onSelectionChange?([]) }
         }
     }
 
@@ -436,6 +451,7 @@ private struct TimelineScrollDateLabelList: Hashable {
     let filter: PhotoFilter
     let refinement: TimelineRefinement
     let requiredUIDs: Set<PhotoUID>?
+    let peopleAccess: Set<UUID>
     let collection: PhotoFilter?
 }
 

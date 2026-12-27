@@ -87,9 +87,10 @@ public struct PeopleScreen: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L10n.string("duplicates.merge")) {
-                        model.prepareMerge(selection.values.sorted { $0.id.rawValue < $1.id.rawValue })
+                        let participants = selection.values.sorted { $0.id.rawValue < $1.id.rawValue }
                         selection.removeAll()
                         selecting = false
+                        Task { await model.prepareMerge(participants) }
                     }
                     .disabled(selection.count < 2)
                 }
@@ -251,7 +252,7 @@ public struct PeopleScreen: View {
                     let source = dragged, source.id.rawValue == value.person
                 else { return false }
                 dragged = nil
-                model.prepareMerge([source, person])
+                Task { await model.prepareMerge([source, person]) }
                 return true
             } isTargeted: { isTargeted in
                 if isTargeted { dropTarget = person.id } else if dropTarget == person.id { dropTarget = nil }

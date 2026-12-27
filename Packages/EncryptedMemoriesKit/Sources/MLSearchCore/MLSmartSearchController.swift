@@ -27,6 +27,7 @@ public struct MLScopedArtifactAccess: Sendable {
 @Observable
 public final class MLSmartSearchController {
     public private(set) var snapshot: MLSmartSearchSnapshot = .disabled
+    public var allowsPeople: Bool { snapshot.isEnabled && snapshot.removal == .none }
     /// Identifies a new answer across controllers. A repeated pause with the same stored results needs no reread.
     @ObservationIgnored public private(set) var snapshotRevision: UInt64 = 0
     private static var lastRevision: UInt64 = 0
@@ -193,7 +194,7 @@ public final class MLSmartSearchQueryCoordinator {
         schedule(query: query, person: person)
     }
 
-    private func schedule(query: String, person: FacePersonID? = nil, isReplay: Bool = false) {
+    private func schedule(query: String, person: FacePersonID? = nil) {
         pendingTask?.cancel()
         querySequence &+= 1
         let sequence = querySequence
@@ -204,77 +205,61 @@ public final class MLSmartSearchQueryCoordinator {
             isSearching = false
             requestedQuery = nil
             resolvedQuery = nil
+            resolvedPerson = nil
             return
         }
 
         requestedQuery = trimmed
         isSearching = true
-        let scope = self.scope
-        pendingTask = Task { [lifecycle, debounce, maximumCandidateResults] in
+        pendingTask = Task { [weak self, lifecycle, debounce] in
             try? await Task.sleep(for: debounce)
             guard !Task.isCancelled else { return }
-            if self.retainedPeople == nil, scope == .all {
-                let identity = await lifecycle.resolvePeopleQuery(trimmed)
-                guard !Task.isCancelled, sequence == self.querySequence else { return }
-                self.retainedPeople = identity
-            }
-            let results: MLQueryMatches?
-            do {
-                results = try await lifecycle.queryMatches(
-                    trimmed, scope: scope, limit: maximumCandidateResults, person: person,
-                    retainedPeople: self.retainedPeople, resolvesNames: false)
-            } catch {
-                guard !Task.isCancelled, sequence == self.querySequence else { return }
-                if let identity = self.retainedPeople {
-                    if error as? MLSmartSearchQueryError == .staleEpoch && !isReplay {
-                        self.schedule(query: trimmed, person: person, isReplay: true)
-                        return
-                    }
-                    results = await lifecycle.deferredPeopleMatches(identity)
-                } else {
-                    results = nil
+            if let changes = await lifecycle.peopleChanges() {
+                // The subscription starts before the first read. A change during any read is buffered.
+                for await _ in changes {
+                    guard await self?.resolve(trimmed, person: person, sequence: sequence) == true else { return }
                 }
+            } else {
+                _ = await self?.resolve(trimmed, person: person, sequence: sequence)
             }
-            guard !Task.isCancelled, sequence == self.querySequence else { return }
-            self.result = results
-            self.observeNames(for: trimmed, matches: results)
-            self.resolvedQuery = trimmed
-            self.resolvedPerson = person
-            self.isSearching = false
         }
     }
 
-    /// A retained name match follows the current library even when the text does not change.
-    private func observeNames(for text: String, matches: MLQueryMatches?) {
-        guard let names = matches?.names else { return }
-        let current = withObservationTracking {
-            names.valid
-        } onChange: { [weak self, weak names] in
-            guard let names else { return }
-            Task { @MainActor in await self?.refreshNames(for: text, previous: names) }
+    private func resolve(_ text: String, person: FacePersonID?, sequence: UInt64) async -> Bool {
+        guard !Task.isCancelled, sequence == querySequence else { return false }
+        let scope = self.scope
+        if retainedPeople == nil, scope == .all {
+            let identity = await lifecycle.resolvePeopleQuery(text)
+            guard !Task.isCancelled, sequence == querySequence else { return false }
+            retainedPeople = identity
         }
-        if !current { Task { [weak self] in await self?.refreshNames(for: text, previous: names) } }
+        let matches = try? await lifecycle.queryMatches(
+            text, scope: scope, limit: maximumCandidateResults, person: person,
+            retainedPeople: retainedPeople, resolvesNames: false)
+        guard !Task.isCancelled, sequence == querySequence else { return false }
+        if retainedPeople != nil && (matches == nil || matches?.isAuthoritative == false) {
+            // Let the next buffered change provide the answer. Keep an existing result and its restriction.
+            isSearching = false
+            return true
+        }
+        result = matches
+        resolvedQuery = text
+        resolvedPerson = person
+        isSearching = false
+        return retainedPeople != nil
     }
 
-    private func refreshNames(for text: String, previous: MLNameRevision) async {
-        guard requestedQuery == text, result?.names === previous else { return }
-        schedule(query: text, person: requestedPerson)
-    }
-
-    /// A committed query keeps its result while the next query resolves. Revocation takes effect synchronously.
+    /// Keep a committed result during refresh. Confirmed access loss withdraws the affected result immediately.
     public func matches(forCommittedQuery query: String, person: FacePersonID? = nil) -> PhotoSearchMatches? {
         guard resolvedQuery == query, resolvedPerson == person else { return nil }
-        if let result {
-            if result.person != nil, result.names?.valid == false { return Self.noPeopleMatches }
-            return result.current
-        }
-        let isRetained = requestedQuery == query && requestedPerson == person && retainedPeople != nil
-        return isRetained ? Self.noPeopleMatches : nil
+        return result?.isRevoked == true ? Self.noPeopleMatches : result?.current
     }
 
     public func personFilter(forCommittedQuery query: String, person: FacePersonID? = nil) -> MLPeopleQueryFilter? {
         if resolvedQuery == query, resolvedPerson == person, let filter = result?.person {
-            if result?.names?.valid == false { return .init(terms: filter.terms, photos: []) }
+            if result?.isRevoked == true {
+                return .init(terms: filter.terms, photos: [], isRevoked: true, accessIDs: filter.accessIDs)
+            }
             return filter
         }
         if requestedQuery == query, requestedPerson == person, let retainedPeople {
@@ -307,6 +292,7 @@ public final class MLSmartSearchQueryCoordinator {
 
 /// The lifecycle invalidates all names from the previous library or edit in the same actor turn.
 @Observable public final class MLNameRevision: @unchecked Sendable {
+    let id = UUID()
     private let lock = NSLock()
     @ObservationIgnored private var current = true
     public var valid: Bool {
@@ -328,21 +314,33 @@ struct MLPeopleQueryIdentity: Sendable {
 public struct MLPeopleQueryFilter: Sendable {
     public let terms: String
     public let photos: Set<PhotoUID>
+    public let isRevoked: Bool
+    public let accessIDs: Set<UUID>
+
+    init(terms: String, photos: Set<PhotoUID>, isRevoked: Bool = false, accessIDs: Set<UUID> = []) {
+        self.terms = terms
+        self.photos = photos
+        self.isRevoked = isRevoked
+        self.accessIDs = accessIDs
+    }
 }
 
 struct MLQueryMatches: Sendable {
     let matches: PhotoSearchMatches
-    let names: MLNameRevision?
     let person: MLPeopleQueryFilter?
+    let isAuthoritative: Bool
+    private let access: [MLNameRevision]
+    private var accessLost: Bool { access.contains { !$0.valid } }
+    var isRevoked: Bool { person?.isRevoked == true || accessLost }
+    var current: PhotoSearchMatches? { accessLost ? nil : matches }
 
-    init(matches: PhotoSearchMatches, names: MLNameRevision?, person: MLPeopleQueryFilter? = nil) {
+    init(
+        matches: PhotoSearchMatches, person: MLPeopleQueryFilter? = nil,
+        isAuthoritative: Bool = true, access: [MLNameRevision] = []
+    ) {
         self.matches = matches
-        self.names = names
         self.person = person
-    }
-
-    var current: PhotoSearchMatches? {
-        if names?.valid == false { return person == nil ? matches.ordinary : nil }
-        return matches
+        self.isAuthoritative = isAuthoritative
+        self.access = access
     }
 }

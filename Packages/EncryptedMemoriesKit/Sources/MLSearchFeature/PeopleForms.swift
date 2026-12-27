@@ -58,7 +58,7 @@ private struct PersonForm: View {
                     .accessibilityIdentifier("people.name")
                     ForEach(suggestions, id: \.id) { other in
                         Button {
-                            model.prepareMerge([person, other], draft: mergeDraft)
+                            Task { await model.prepareMerge([person, other], draft: mergeDraft) }
                         } label: {
                             HStack {
                                 PeoplePortrait(face: other.cover, name: other.details.name, thumbnail: thumbnail)
@@ -86,10 +86,11 @@ private struct PersonForm: View {
                             Button(L10n.string("people.contacts")) { showPicker = true }
                                 .sheet(isPresented: $showPicker) {
                                     picker { name, birth, id in
+                                        showPicker = false
+                                        guard !model.locksDraft else { return }
                                         if !name.isEmpty { draft.name = name }
                                         if let birth { draft.birthDate = birth }
                                         draft.contactIdentifier = id
-                                        showPicker = false
                                     }
                                 }
                         }
@@ -112,6 +113,7 @@ private struct PersonForm: View {
                 }
                 if !model.editingAvailable { Text(L10n.string("people.unavailable")) }
             }
+            .disabled(model.locksDraft)
             .formStyle(.grouped)
             .navigationTitle(L10n.string(person.details.name == nil ? "people.add_name" : "people.rename"))
             .toolbar {
@@ -126,7 +128,7 @@ private struct PersonForm: View {
                     }
                     .keyboardShortcut(.defaultAction)
                     .disabled(
-                        fields.isEmpty || model.isSaving || person.areDetailsUnreadable || !model.editingAvailable
+                        fields.isEmpty || model.locksDraft || person.areDetailsUnreadable || !model.editingAvailable
                     )
                     .accessibilityIdentifier("people.save")
                 }
@@ -186,6 +188,7 @@ private struct MergeChoices: View {
                     }
                 }
             }
+            .disabled(model.isSaving)
             .formStyle(.grouped)
             .navigationTitle(L10n.string("people.choose_details"))
             .toolbar {
@@ -244,7 +247,7 @@ private struct PeopleMergeSheets: ViewModifier {
                     ForEach(model.candidates, id: \.id) { other in
                         Button {
                             if let person = model.merging {
-                                model.prepareMerge([person, other], draft: model.mergeDraft)
+                                Task { await model.prepareMerge([person, other], draft: model.mergeDraft) }
                             }
                         } label: {
                             VStack {

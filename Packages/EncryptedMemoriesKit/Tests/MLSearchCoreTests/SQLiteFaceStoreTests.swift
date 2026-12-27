@@ -350,6 +350,8 @@ extension SQLiteFaceStore {
             try name("Li", winner.id, in: store)
             let other = try #require(before.first { $0.id != winner.id })
             try name("Li Li", other.id, in: store)
+            #expect(try store.nameFilter(in: "Li")?.people == [winner.id, other.id])
+            #expect(try store.nameFilter(in: "Li Li")?.people == [other.id])
             #expect(try store.nameFilter(in: "Li receipt")?.people == [winner.id])
             #expect(try store.nameFilter(in: "Li Li receipt")?.people == [other.id])
             #expect(try store.nameFilter(in: "Li Li receipt")?.terms == "receipt")
@@ -639,6 +641,10 @@ extension SQLiteFaceStore {
             let faces = try store.faces(in: uid("both")).sorted { $0.face.box.x < $1.face.box.x }
             try #require(faces.count == 2)
             try name("Änna Muster", faces[0].person, in: store)
+            try name("Anna", faces[1].person, in: store)
+            #expect(try store.nameFilter(in: "anna")?.people == Set(faces.map(\.person)))
+            #expect(try store.nameFilter(in: "anna must")?.people == [faces[0].person])
+            #expect(try store.nameFilter(in: "anna must")?.terms == "")
             try name("Ben", faces[1].person, in: store)
             try store.apply(.hide(group(faces[1].person, in: store), true), in: store.analyzedPhotos())
 

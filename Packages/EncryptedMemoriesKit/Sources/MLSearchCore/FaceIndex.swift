@@ -164,7 +164,13 @@ public actor FaceIndex {
         notifyObservers()
     }
 
-    func releaseMemory() async { await active?.pass.releaseMemory() }
+    func releaseMemory() async {
+        if let active {
+            await active.pass.releaseMemory()
+        } else {
+            store?.releaseMemory()
+        }
+    }
 
     // MARK: - Pass
 

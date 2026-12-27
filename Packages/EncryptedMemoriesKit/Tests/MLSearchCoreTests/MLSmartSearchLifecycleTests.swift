@@ -1662,6 +1662,12 @@ import Testing
         }
         await finishReplay()
         #expect(await resolving.personFilter(forCommittedQuery: "Anna receipt")?.photos == [uid("a"), uid("b")])
+        let visibleDetail = try await harness.lifecycle.personDetail(person.id)
+        let visibleSearch = try await harness.lifecycle.queryMatches("", scope: .all, limit: 1, person: person.id)
+        await harness.lifecycle.noteLibraryChanged()
+        #expect(visibleDetail.current == nil)
+        #expect(visibleDetail.presented?.photos == [uid("a"), uid("b")])
+        #expect(visibleSearch.current?.all == [uid("a"), uid("b")])
         for hide in [true, false] {
             let reading = ContinuationGate()
             let count = CommitCounter()
@@ -1695,6 +1701,8 @@ import Testing
         let updated = try #require(try await harness.lifecycle.person(person.id))
         let tokenHiding = try #require(try await harness.lifecycle.editPerson(.hide(updated, true)))
         #expect(token.current == nil)
+        #expect(visibleDetail.isRevoked && visibleDetail.presented == nil)
+        #expect(visibleSearch.isRevoked && visibleSearch.current == nil)
         let afterHide = try await harness.lifecycle.queryMatches("receipt", scope: .all, limit: 20, person: person.id)
         #expect(afterHide.person?.photos.isEmpty == true)
         #expect(afterHide.current?.all.isEmpty == true)

@@ -29,11 +29,8 @@ struct MobileFilterGridScreen: View {
     }
     private var isRouteEmpty: Bool { snapshot.isEmpty && pendingTrash.isEmpty }
     @State private var phase: Phase = .loading
-    @State private var projectedPersonPhotos: Set<PhotoUID>?
     private var personGridIsCurrent: Bool {
-        guard filter.personID != nil else { return true }
-        guard let projectedPersonPhotos, let photos = collection?.photos else { return false }
-        return projectedPersonPhotos.isSubset(of: photos)
+        filter.personID == nil || people?.shouldCloseDetail == false
     }
     @State private var smartCollections = SmartCollectionModel()
     @State private var selection = MobileGridSelectionController()
@@ -185,15 +182,17 @@ struct MobileFilterGridScreen: View {
                         actionErrorTitle = L10n.string("dragout.error.title")
                         actionError = $0.localizedMessage
                     },
-                    additionalActions: { items in
-                        guard let people else { return [] }
-                        return people.actions(for: Set(items.map(\.uid)), stillShown: stillShowsPersonPhotos).map {
-                            action in
-                            UIAction(title: action.title, image: UIImage(systemName: action.systemImage)) { _ in
-                                Task { _ = await action.perform() }
+                    additionalActions: people == nil
+                        ? nil
+                        : { items in
+                            guard let people else { return [] }
+                            return people.actions(for: Set(items.map(\.uid)), stillShown: stillShowsPersonPhotos).map {
+                                action in
+                                UIAction(title: action.title, image: UIImage(systemName: action.systemImage)) { _ in
+                                    Task { _ = await action.perform() }
+                                }
                             }
-                        }
-                    },
+                        },
                     // Shared albums offer only reading actions and Save to Library; the shared policy decides.
                     contextMenuActions: {
                         contextMenu.actions(
@@ -475,9 +474,8 @@ struct MobileFilterGridScreen: View {
     private func show(_ collection: ShownSmartCollection) async {
         if filter.personID != nil && !personGridIsCurrent {
             snapshotReconciler.reset()
-            projectedPersonPhotos = nil
             selection.finish()
-            phase = collection.content == .failed ? .failed("") : .loading
+            return
         }
         guard collection.content != .failed else {
             phase = .failed("")
@@ -495,13 +493,14 @@ struct MobileFilterGridScreen: View {
         guard !Task.isCancelled, filter.personID == nil || self.collection?.photos == photos,
             snapshotReconciler.publishLoaded(shown, token: token)
         else { return }
-        if filter.personID != nil { projectedPersonPhotos = photos }
+        if filter.personID != nil {
+            selection.selected = selection.selected.filter { shown.index(of: $0) != nil }
+        }
         phase = .loaded
     }
 
     private func stillShowsPersonPhotos(_ photos: Set<PhotoUID>) -> Bool {
-        personGridIsCurrent && projectedPersonPhotos.map { photos.isSubset(of: $0) } == true
-            && photos.allSatisfy { snapshot.index(of: $0) != nil }
+        personGridIsCurrent && photos.allSatisfy { snapshot.index(of: $0) != nil }
     }
 
     private func open(_ item: PhotoItem) {

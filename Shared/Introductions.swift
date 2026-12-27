@@ -205,7 +205,7 @@ struct LibraryIntroductions: ViewModifier {
             history.offersPeople(
                 session: AppRoutes.inbox.session, external: AppRoutes.inbox.hasExternalArrival,
                 libraryReady: true, now: .now),
-            let search, search.snapshot.isEnabled, search.snapshot.removal == .none
+            let search, search.allowsPeople
         else { return nil }
         return search
     }

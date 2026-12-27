@@ -146,6 +146,7 @@ public struct PersonCorrection: Sendable {
     public var canUndo: Bool { lease.valid && scope?.valid != false }
     fileprivate var prior: [FaceID: (FacePersonID, Bool)] = [:]
     fileprivate var originals: [FacePersonID: Original] = [:]
+    var affectedPeople: [FacePersonID] { Array(originals.keys) }
 }
 
 private struct Original: Sendable {
@@ -581,12 +582,10 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         } while count == 500
     }
 
-    private func photoIDs(of id: FacePersonID, editing: Bool = false, progress: Progress? = nil) throws -> Set<PhotoUID>
-    {
+    private func photoIDs(of id: FacePersonID) throws -> Set<PhotoUID> {
         var photos = Set<PhotoUID>()
-        try pages(of: id, editing: editing) { rows in
+        try pages(of: id) { rows in
             photos.formUnion(rows.map(\.face.uid))
-            progress?.totalUnitCount += Int64(rows.count)
         }
         return photos
     }
@@ -661,7 +660,9 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         }
     }
 
-    /// Look up the named records first, then fetch portraits only for the short suggestion list.
+    private static let nameSuggestionLimit = 8
+
+    /// Limit both the shortlisted names and the candidate portraits read for each name.
     func nameSuggestions(
         in library: Set<PhotoUID>, query: String, selected: FacePersonID?
     ) throws -> [PeopleSearchToken] {
@@ -674,8 +675,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             return (id, details)
         }.sorted { ($0.1.name ?? "").localizedStandardCompare($1.1.name ?? "") == .orderedAscending }
         var result: [PeopleSearchToken] = []
-        struct FoundCover: Error {}
-        for (id, details) in matches {
+        for (id, details) in matches.prefix(Self.nameSuggestionLimit) {
             try Task.checkCancellation()
             var cover: StoredFace?
             if let coverID = details.coverID {
@@ -686,21 +686,17 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 }
             }
             if cover == nil {
-                do {
-                    try connection.withLock {
-                        try run(
-                            "SELECT \(Self.columns) FROM faces WHERE person_id=? ORDER BY quality DESC,face_id",
-                            [.integer(id.rawValue)]
-                        ) {
-                            guard let row = member($0), library.contains(row.face.uid) else { return }
-                            cover = row.face
-                            throw FoundCover()
-                        }
+                try connection.withLock {
+                    try run(
+                        "SELECT \(Self.columns) FROM faces WHERE person_id=? ORDER BY quality DESC,face_id LIMIT ?",
+                        [.integer(id.rawValue), .integer(Int64(Self.nameSuggestionLimit))]
+                    ) {
+                        guard cover == nil, let row = member($0), library.contains(row.face.uid) else { return }
+                        cover = row.face
                     }
-                } catch is FoundCover {}
+                }
             }
             if let cover, let name = details.name { result.append(.init(id: id, name: name, cover: cover)) }
-            if result.count == 8 { break }
         }
         return result
     }
@@ -724,7 +720,16 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             let words = MLTextIndexNormalizer.tokens(in: name, keepingRepeatedWords: true)
             if !words.isEmpty { names[words, default: []].insert(id) }
         }
-        if let ids = names[full] { return .init(terms: "", people: ids) }
+        let prefixes = full.sorted { $0.count > $1.count }
+        let matching = names.reduce(into: Set<FacePersonID>()) { ids, entry in
+            var words = entry.key
+            for prefix in prefixes {
+                guard let index = words.firstIndex(where: { $0.hasPrefix(prefix) }) else { return }
+                words.remove(at: index)
+            }
+            ids.formUnion(entry.value)
+        }
+        if !matching.isEmpty { return .init(terms: "", people: matching) }
         var name: [String] = []
         var match: MLPeopleQueryIdentity?
         for (index, part) in parts.dropLast().enumerated() {
@@ -733,14 +738,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 match = MLPeopleQueryIdentity(terms: String(text[parts[index + 1].startIndex...]), people: ids)
             }
         }
-        if let match { return match }
-        let prefixes = names.reduce(into: Set<FacePersonID>()) { ids, entry in
-            let (words, people) = entry
-            if full.allSatisfy({ prefix in words.contains { $0.hasPrefix(prefix) } }) {
-                ids.formUnion(people)
-            }
-        }
-        return prefixes.isEmpty ? nil : .init(terms: "", people: prefixes)
+        return match
     }
 
     func photos(ofPeople ids: Set<FacePersonID>, in library: Set<PhotoUID>) throws -> Set<PhotoUID> {
@@ -766,8 +764,23 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     }
 
     func visiblePhotos(of id: FacePersonID, in library: Set<PhotoUID>) throws -> Set<PhotoUID> {
-        guard try connection.withLock({ try original(id).value.details.hidden != true }) else { return [] }
+        guard try connection.withLock({ try !isPersonHidden(id) }) else { return [] }
         return try photoIDs(of: id).intersection(library)
+    }
+
+    func hasVisibleFaces(for id: FacePersonID) throws -> Bool {
+        try connection.withLock {
+            guard try !isPersonHidden(id) else { return false }
+            var found = false
+            try run("SELECT 1 FROM faces WHERE person_id=? LIMIT 1", [.integer(id.rawValue)]) { _ in found = true }
+            return found
+        }
+    }
+
+    private func isPersonHidden(_ id: FacePersonID) throws -> Bool {
+        guard let person = try enteredPersons(matching: id)[id] else { return false }
+        guard let details = person.details else { throw FaceStoreError.unavailable }
+        return details.hidden == true
     }
 
     @discardableResult
