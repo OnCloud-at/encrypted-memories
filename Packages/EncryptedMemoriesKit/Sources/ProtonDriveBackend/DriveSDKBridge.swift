@@ -2420,9 +2420,11 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         _ missing: Set<String>, uncertain: inout Set<String>
     ) async throws -> Set<String> {
         guard !missing.isEmpty, let photosShareID else { return missing }
-        let links = try await driveSession.fetchLinkVisibility(shareID: photosShareID, linkIDs: missing.sorted())
+        let links = try await driveSession.fetchLinkVisibility(
+            shareID: photosShareID, linkIDs: missing.sorted(), requiresCompleteResponse: true)
         let mainIDs = TimelineRemoteVisibilityRequirement.mainPhotoLinkIDs(of: links)
-        let mainPhotos = try await driveSession.fetchLinkVisibility(shareID: photosShareID, linkIDs: mainIDs.sorted())
+        let mainPhotos = try await driveSession.fetchLinkVisibility(
+            shareID: photosShareID, linkIDs: mainIDs.sorted(), requiresCompleteResponse: true)
         let awaited = TimelineRemoteVisibilityRequirement.awaited(missing, links: links, mainPhotos: mainPhotos)
         // Uncertain files keep their evidence, but do not prevent showing the other photos provisionally.
         for id in awaited {

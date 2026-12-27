@@ -3,6 +3,7 @@ import PhotosCore
 import ProtonDriveSDK
 import SQLiteTestSupport
 import Testing
+import UploadCore
 
 @testable import ProtonDriveBackend
 
@@ -550,6 +551,20 @@ import Testing
             }
 
             @Test func anUncertainChangeShowsOtherPhotosWithoutMovingTheCursor() async throws {
+                let partial = #"{"Code":1000,"Links":[],"Partial":true}"#
+                let child =
+                    #"{"LinkID":"p5","State":1,"FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":"p0"}}}}"#
+                for replies in [[partial], [#"{"Code":1000,"Links":[\#(child)]}"#, partial]] {
+                    try await Self.run(librarySize: 0) { bridge, store, _ in
+                        let before = store.validationToken()
+                        StubURLProtocol.routeSequence(
+                            "POST /drive/shares/share1/links/fetch_metadata", responses: replies.map { (200, $0) })
+                        await #expect(throws: UploadError.internalFailure(.linkVisibilityIncomplete)) {
+                            _ = try await Fixture.loadWithNewPhotos(bridge, listing: ["p0", "p1", "p2", "p3", "p4"])
+                        }
+                        #expect(store.validationToken() == before)
+                    }
+                }
                 try await Self.run(librarySize: 0, metadataLinks: #"{"LinkID":"p5","State":99}"#) { bridge, store, _ in
                     let before = store.validationToken()
                     let shown = try await Fixture.loadWithNewPhotos(
