@@ -71,6 +71,7 @@ public struct AlbumCreationSheet: View {
 public struct AlbumDestinationPicker: View {
     private let coordinator: AlbumActionCoordinator
     private let photoUIDs: [PhotoUID]
+    private let shown: (Set<PhotoUID>) -> Set<PhotoUID>
     private let regularPresentation: Bool?
     private let onAlbumsChanged: () -> Void
     private let onCompleted: (AlbumID) -> Void
@@ -79,13 +80,14 @@ public struct AlbumDestinationPicker: View {
 
     public init(
         coordinator: AlbumActionCoordinator,
-        photoUIDs: [PhotoUID],
+        photoUIDs: [PhotoUID], shown: @escaping (Set<PhotoUID>) -> Set<PhotoUID> = { $0 },
         regularPresentation: Bool? = nil,
         onAlbumsChanged: @escaping () -> Void = {},
         onCompleted: @escaping (AlbumID) -> Void
     ) {
         self.coordinator = coordinator
         self.photoUIDs = photoUIDs
+        self.shown = shown
         self.regularPresentation = regularPresentation
         self.onAlbumsChanged = onAlbumsChanged
         self.onCompleted = onCompleted
@@ -99,7 +101,7 @@ public struct AlbumDestinationPicker: View {
                         NavigationLink {
                             AlbumNameForm(
                                 coordinator: coordinator,
-                                photoUIDs: photoUIDs,
+                                photoUIDs: photoUIDs, shown: shown,
                                 showsCancel: false,
                                 onAlbumsChanged: onAlbumsChanged,
                                 onCompleted: onCompleted
@@ -129,7 +131,7 @@ public struct AlbumDestinationPicker: View {
                             NavigationLink {
                                 AlbumNameForm(
                                     coordinator: coordinator,
-                                    photoUIDs: photoUIDs,
+                                    photoUIDs: photoUIDs, shown: shown,
                                     showsCancel: false,
                                     onAlbumsChanged: onAlbumsChanged,
                                     onCompleted: onCompleted
@@ -211,7 +213,10 @@ public struct AlbumDestinationPicker: View {
                 let membershipState = coordinator.membershipState(for: album.id)
                 Button {
                     Task {
-                        guard await coordinator.add(photoUIDs, to: album.id) else { return }
+                        let visible = shown(Set(photoUIDs))
+                        guard !visible.isEmpty,
+                            await coordinator.add(photoUIDs.filter(visible.contains), to: album.id)
+                        else { return }
                         onAlbumsChanged()
                         onCompleted(album.id)
                     }
@@ -269,6 +274,7 @@ public struct AlbumDestinationPicker: View {
 private struct AlbumNameForm: View {
     let coordinator: AlbumActionCoordinator
     let photoUIDs: [PhotoUID]
+    var shown: (Set<PhotoUID>) -> Set<PhotoUID> = { $0 }
     let showsCancel: Bool
     let onAlbumsChanged: () -> Void
     let onCompleted: (AlbumID) -> Void
@@ -366,7 +372,11 @@ private struct AlbumNameForm: View {
     private func create() {
         guard !trimmedName.isEmpty, !coordinator.isWorking else { return }
         Task {
-            guard let outcome = await coordinator.createAlbum(name: trimmedName, adding: photoUIDs) else { return }
+            let visible = shown(Set(photoUIDs))
+            guard photoUIDs.isEmpty || !visible.isEmpty,
+                let outcome = await coordinator.createAlbum(
+                    name: trimmedName, adding: photoUIDs.filter(visible.contains))
+            else { return }
             onAlbumsChanged()
             switch outcome {
             case .completed(let albumID):

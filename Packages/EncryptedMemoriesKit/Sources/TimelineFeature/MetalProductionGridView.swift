@@ -91,6 +91,7 @@ struct MetalProductionGridView: NSViewRepresentable {
     var proxy: GridProxy<PhotoUID>?
     var contextMenuForPhotos: ((Set<PhotoUID>) -> NSMenu?)?
     var selectionMode: Bool = false
+    var retainedSelection: Set<PhotoUID> = []
     var allowsPhotoActions: Bool = true
     var isProvisionalPresentation: Bool = false
     var allowsPlaceholderContentReady: Bool = false
@@ -162,6 +163,8 @@ struct MetalProductionGridView: NSViewRepresentable {
         }
 
         let selection = MetalGridSelectionController()
+        selection.restore(retainedSelection)
+        host.coordinator.setSelection(retainedSelection)
         let interaction = MetalGridInteractionController(coordinator: host.coordinator, selection: selection)
         interaction.selectionMode = selectionMode
         interaction.onOpen = { [weak coord] uid in coord?.openPhoto(uid) }
@@ -173,8 +176,9 @@ struct MetalProductionGridView: NSViewRepresentable {
         coord.selection = selection
         host.setPhotoContextMenu { [weak coord, weak host] uid in
             guard let coord, let host else { return nil }
-            let selected = coord.selection?.selected ?? []
-            let visibleSelection = selected.filter { host.coordinator.flatIndex(forUID: $0) != nil }
+            let visibleSelection = GridProxy.actionIDs(coord.selection?.selected ?? []) {
+                host.coordinator.flatIndex(forUID: $0) != nil
+            }
             return coord.contextMenuForPhotos?(visibleSelection.contains(uid) ? visibleSelection : [uid])
         }
         coord.interaction = interaction
@@ -483,10 +487,10 @@ struct MetalProductionGridView: NSViewRepresentable {
             dataRevision = update.revision
             a11y?.items = update.items
             host?.setDataSource(update.makeSource(), initialViewport: viewport, preservingColumnPhase: preservesPhase)
-            if let selection, let coordinator = host?.coordinator,
-                update.replacesList || selection.selected.contains(where: { coordinator.flatIndex(forUID: $0) == nil })
-            {
-                selection.clear()
+            if update.replacesList {
+                selection?.clear()
+            } else if let coordinator = host?.coordinator {
+                selection?.reconcile { coordinator.flatIndex(forUID: $0) != nil }
             }
             host?.scrollDateLabel?.contentChanged(update.items, replacesList: update.replacesList)
             header?.markers = update.markers

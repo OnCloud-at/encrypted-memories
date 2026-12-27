@@ -666,15 +666,18 @@ final class MobileLibraryModel {
     ///
     /// Photos that are not backed up yet leave the backup instead; the local photo stays in Apple Photos. An
     /// undo notice offers to take that back.
-    func trashItems(_ request: TrashRequest) async throws {
+    @discardableResult
+    func trashItems(
+        _ request: TrashRequest, shown: (Set<PhotoUID>) -> Set<PhotoUID> = { $0 }
+    ) async throws -> Set<PhotoUID> {
         guard let backend, let owner = request.owner else { throw CancellationError() }
         try requireCurrentMutation(owner)
         try Task.checkCancellation()
-        let split = LocalPendingSplit(request.uids)
+        let split = LocalPendingSplit(shown(request.uids))
         if !split.local.isEmpty {
             guard let pendingGrid, let deletion = request.pending else { throw CancellationError() }
             let deleted = await pendingGrid.delete(
-                deletion,
+                deletion.restricted(to: Set(split.local)),
                 offerUndo: {
                     #if DEBUG
                         await self.pendingDeleteHoldForTesting?()
@@ -687,10 +690,13 @@ final class MobileLibraryModel {
             guard deleted else { throw CancellationError() }
             try requireCurrentMutation(owner)
         }
-        guard !split.remote.isEmpty else { return }
-        try await removeFromVisibleLibrary(Set(split.remote)) { try await backend.trash(split.remote) }
-        // A copy trashed in the viewer of a group, or anywhere else, leaves the Duplicates screen at once.
-        duplicates?.didTrashElsewhere(split.remote)
+        let remote = Array(shown(Set(split.remote)))
+        if !remote.isEmpty {
+            try await removeFromVisibleLibrary(Set(remote)) { try await backend.trash(remote) }
+            // A copy trashed in the viewer of a group, or anywhere else, leaves the Duplicates screen at once.
+            duplicates?.didTrashElsewhere(remote)
+        }
+        return Set(split.local + remote)
     }
 
     private func offerUndo(forDeleted uids: [PhotoUID], in pendingGrid: PendingGridSession) {

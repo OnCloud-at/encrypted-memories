@@ -28,6 +28,7 @@ struct MobileSelectionToolbarItems<AlbumPicker: View>: ToolbarContent {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     let selection: MobileGridSelectionController
+    let visibleSelection: Set<PhotoUID>
     /// Whether the surface can add the selection to an album (the shared album coordinator is available).
     let canAddToAlbum: Bool
     /// Surface-specific busy state (for example removing photos from an album) that also disables Trash.
@@ -38,7 +39,7 @@ struct MobileSelectionToolbarItems<AlbumPicker: View>: ToolbarContent {
     @ViewBuilder let albumPicker: (Bool) -> AlbumPicker
 
     private var isSelecting: Bool { selection.isSelecting }
-    private var actionsDisabled: Bool { selection.selected.isEmpty || selection.isBusy }
+    private var actionsDisabled: Bool { visibleSelection.isEmpty || selection.isBusy }
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .bottomBar) {
@@ -135,6 +136,7 @@ private struct MobileAlbumPickerSheet<Picker: View>: ViewModifier {
 struct MobileAlbumDestinationPicker: View {
     let model: MobileLibraryModel
     let photoUIDs: [PhotoUID]
+    let shown: (Set<PhotoUID>) -> Set<PhotoUID>
     let regularPresentation: Bool
     let onCompleted: () -> Void
 
@@ -142,7 +144,7 @@ struct MobileAlbumDestinationPicker: View {
         if let coordinator = model.albumActions {
             AlbumDestinationPicker(
                 coordinator: coordinator,
-                photoUIDs: photoUIDs,
+                photoUIDs: photoUIDs, shown: shown,
                 regularPresentation: regularPresentation,
                 onAlbumsChanged: { model.noteAlbumsChanged() },
                 onCompleted: { _ in onCompleted() }

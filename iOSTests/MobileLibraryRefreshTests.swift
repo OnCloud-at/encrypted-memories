@@ -128,7 +128,10 @@ import TimelineCore
         if let request = selection.trashRequest {
             selection.trashRequest = nil
             selection.replace(with: Set(fixture.items.dropFirst().map(\.uid)))
-            selection.performTrash(request, in: model)
+            selection.performTrash(request, in: model, shown: { _ in [] })
+            await selection.trashTask?.value
+            #expect(model.items.contains { $0.uid == trashed }, "An invisible photo must survive confirmation")
+            selection.performTrash(request, in: model, shown: { $0.intersection([trashed]) })
             await selection.trashTask?.value
             #expect(selection.actionError == nil)
         } else {

@@ -10,11 +10,17 @@ final class MetalGridSelectionController {
     private var core = GridSelectionController<PhotoUID>()
 
     var selected: Set<PhotoUID> { core.selected }
-    /// The flat index of the last replace/toggle click - the origin for a subsequent ⇧-range select.
-    var anchorIndex: Int? { core.anchorIndex }
 
     /// Called whenever the selection changes (drives the toolbar count + the coordinator outline).
     var onChange: ((Set<PhotoUID>) -> Void)?
+
+    func restore(_ ids: Set<PhotoUID>) {
+        core.restore(ids)
+    }
+
+    func reconcile(shown: (PhotoUID) -> Bool) {
+        if core.reconcile(shown: shown) { onChange?(selected) }
+    }
 
     func clear() {
         guard core.clear() else { return }

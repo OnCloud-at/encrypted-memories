@@ -102,12 +102,14 @@ struct TimelineContextMenuTests {
         let photo = PhotoItem(
             uid: PhotoUID(volumeID: "menu-test", nodeID: "explicit"),
             captureTime: Date(), mediaType: "image/jpeg")
-        menu.perform(.information, items: [photo], model: model, router: router)
+        menu.perform(.trash, items: [photo], model: model, router: router, shown: { _ in [] })
+        #expect(menu.trashItems == nil)
+        menu.perform(.information, items: [photo], model: model, router: router, shown: { $0 })
         #expect(router.presentation?.items == [photo])
         #expect(router.presentation?.showsInfoInitially == true)
-        menu.perform(.trash, items: [photo], model: model, router: router)
+        menu.perform(.trash, items: [photo], model: model, router: router, shown: { $0 })
         #expect(menu.trashItems?.uids == [photo.uid])
-        menu.perform(.addToAlbum, items: [photo], model: model, router: router)
+        menu.perform(.addToAlbum, items: [photo], model: model, router: router, shown: { $0 })
         #expect(menu.albumItems?.photos == [photo])
     }
 

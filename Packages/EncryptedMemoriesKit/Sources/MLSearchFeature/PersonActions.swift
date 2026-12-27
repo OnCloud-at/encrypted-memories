@@ -54,20 +54,21 @@ public struct PersonPhotoAction {
 
 extension PeopleModel {
     public func actions(
-        for selection: Set<PhotoUID>, stillShown: @escaping (Set<PhotoUID>) -> Bool = { _ in true }
+        for selection: Set<PhotoUID>, shown: @escaping (Set<PhotoUID>) -> Set<PhotoUID>
     ) -> [PersonPhotoAction] {
-        guard !selection.isEmpty, let person = selected, !isSaving, stillShown(selection) else { return [] }
+        let visible = shown(selection)
+        guard !visible.isEmpty, let person = selected, !isSaving else { return [] }
         let label = person.details.name.map { L10n.string("people.remove_named \($0)") } ?? L10n.string("people.remove")
         var result = [
             PersonPhotoAction(title: label, systemImage: "person.crop.circle.badge.minus") {
-                guard self.selected?.id == person.id, stillShown(selection) else { return false }
-                return await self.separate(selection, from: person)
+                guard self.selected?.id == person.id else { return false }
+                return await self.separate(shown(visible), from: person)
             }
         ]
-        if selection.count == 1, let photo = selection.first, let face = person.coverFace(in: photo) {
+        if visible.count == 1, let photo = visible.first, let face = person.coverFace(in: photo) {
             result.append(
                 PersonPhotoAction(title: L10n.string("people.set_cover"), systemImage: "person.crop.square") {
-                    guard stillShown(selection) else { return false }
+                    guard shown(visible) == visible else { return false }
                     return await self.setCover(face, expected: person)
                 })
         }
@@ -78,22 +79,22 @@ extension PeopleModel {
 public struct PersonPhotoActions: View {
     let model: PeopleModel
     let selection: Set<PhotoUID>
-    let stillShown: (Set<PhotoUID>) -> Bool
+    let shown: (Set<PhotoUID>) -> Set<PhotoUID>
     let completed: () -> Void
 
     public init(
         model: PeopleModel, selection: Set<PhotoUID>,
-        stillShown: @escaping (Set<PhotoUID>) -> Bool = { _ in true }, completed: @escaping () -> Void
+        shown: @escaping (Set<PhotoUID>) -> Set<PhotoUID>, completed: @escaping () -> Void
     ) {
         self.model = model
         self.selection = selection
-        self.stillShown = stillShown
+        self.shown = shown
         self.completed = completed
     }
 
     public var body: some View {
         Menu {
-            ForEach(model.actions(for: selection, stillShown: stillShown), id: \.systemImage) { action in
+            ForEach(model.actions(for: selection, shown: shown), id: \.systemImage) { action in
                 Button(action.title, systemImage: action.systemImage) {
                     Task { if await action.perform() { completed() } }
                 }

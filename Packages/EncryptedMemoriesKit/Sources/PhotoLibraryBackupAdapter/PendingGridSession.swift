@@ -307,6 +307,10 @@ public final class PendingGridSession {
         public let uids: [PhotoUID]
         fileprivate let sessionID: UUID
         fileprivate let previews: [PendingSourceKey: PendingPhotoPreview]
+
+        public func restricted(to shown: Set<PhotoUID>) -> Self {
+            Self(uids: uids.filter(shown.contains), sessionID: sessionID, previews: previews)
+        }
     }
 
     public func prepareDeletion(_ uids: [PhotoUID]) -> Deletion {

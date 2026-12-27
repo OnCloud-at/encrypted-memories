@@ -37,6 +37,7 @@ public struct TimelineView: View {
     private let refinement: TimelineRefinement
     private let onClearRefinement: (() -> Void)?
     private let selectionMode: Bool
+    private let retainedSelection: Set<PhotoUID>
     private let onSelectionChange: (Set<PhotoUID>) -> Void
     private let media: FullMediaProvider?
     private let metadataProvider: PhotoMetadataProvider?
@@ -79,6 +80,7 @@ public struct TimelineView: View {
         refinement: TimelineRefinement = .all,
         onClearRefinement: (() -> Void)? = nil,
         selectionMode: Bool = false,
+        retainedSelection: Set<PhotoUID> = [],
         media: FullMediaProvider? = nil,
         metadataProvider: PhotoMetadataProvider? = nil,
         favoriteUIDs: Set<PhotoUID> = [],
@@ -113,6 +115,7 @@ public struct TimelineView: View {
         self.refinement = refinement
         self.onClearRefinement = onClearRefinement
         self.selectionMode = selectionMode
+        self.retainedSelection = retainedSelection
         self.media = media
         self.metadataProvider = metadataProvider
         self.favoriteUIDs = favoriteUIDs
@@ -189,6 +192,7 @@ public struct TimelineView: View {
                             proxy: proxy,
                             contextMenuForPhotos: contextMenuForPhotos,
                             selectionMode: selectionMode,
+                            retainedSelection: retainedSelection,
                             allowsPhotoActions: !model.isProvisionalPresentation,
                             isProvisionalPresentation: model.isProvisionalPresentation,
                             allowsPlaceholderContentReady: model.initialLibraryLoadState.allowsPlaceholderContentReady,
@@ -239,6 +243,9 @@ public struct TimelineView: View {
             guard !hasQuery else { return }
             searchProjection = nil
             Task { await searchCoordinator.cancel() }
+        }
+        .onChange(of: isEmptyGrid) { _, empty in
+            if empty { onSelectionChange([]) }
         }
         .onAppear { MetalGridRuntime.logResolutionOnce() }
     }
@@ -361,6 +368,11 @@ public struct TimelineView: View {
 
     private var isSearchResultPending: Bool {
         hasSearchQuery && collection?.content != .failed && (isSearchPending || usableProjection == nil)
+    }
+
+    private var isEmptyGrid: Bool {
+        if case .empty = model.gridState { return true }
+        return isEmptySearchResult
     }
 
     private var isEmptySearchResult: Bool {

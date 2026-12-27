@@ -19,6 +19,16 @@ public final class GridProxy<ItemID: Hashable & Sendable> {
     /// Whether the grid holds the item, so `scrollToItem` can place it.
     public var containsItem: ((ItemID) -> Bool)?
 
+    /// The grid and its source must both still offer the item when an action runs.
+    public func actionIDs(_ ids: Set<ItemID>, accepting: (ItemID) -> Bool) -> Set<ItemID> {
+        guard let containsItem else { return [] }
+        return Self.actionIDs(ids) { containsItem($0) && accepting($0) }
+    }
+
+    nonisolated public static func actionIDs(_ ids: Set<ItemID>, shown: (ItemID) -> Bool) -> Set<ItemID> {
+        ids.filter(shown)
+    }
+
     /// Scrolls the grid to a flattened timeline index. Used by date navigation overlays; the host resolves the
     /// index through production geometry, so no outer UI duplicates grid layout math.
     public var scrollToFlatIndex: ((Int) -> Void)?

@@ -169,7 +169,7 @@ struct MobileTimelineScreen: View {
     var body: some View {
         NavigationStack {
             content
-                .mobileGridContextMenu(contextMenu, model: model)
+                .mobileGridContextMenu(contextMenu, model: model, shown: gridActionIDs)
                 .mobileNavigationTitle(
                     selection.barTitle(default: surface.title),
                     isVisible: launchChromeVisible
@@ -227,6 +227,21 @@ struct MobileTimelineScreen: View {
                 }
                 .onDisappear {
                     searchDebounce.cancel()
+                    selection.finish()
+                }
+                .onChange(of: isActive) { _, active in
+                    if !active { selection.finish() }
+                }
+                .onChange(of: peopleAccessRevoked) { _, revoked in
+                    if revoked { selection.finish() }
+                }
+                .onChange(of: showsSearchLanding) { _, shown in
+                    if shown { selection.finish() }
+                }
+                .onChange(of: visibleContentRevision) { _, _ in
+                    if !model.isProvisionalPresentation, let snapshot = projectedSelectionSnapshot {
+                        selection.selected = GridProxy.actionIDs(selection.selected) { snapshot.index(of: $0) != nil }
+                    }
                 }
                 .task(id: nameQuery) {
                     photoNames = await TimelineFileNameSearchSource.names(forQuery: nameQuery, from: model.backend)
@@ -261,7 +276,7 @@ struct MobileTimelineScreen: View {
                 isActiveSurface: isActive
             )
         }
-        .mobileSelectionAlerts(selection: selection) { selection.performTrash($0, in: model) }
+        .mobileSelectionAlerts(selection: selection) { selection.performTrash($0, in: model, shown: gridActionIDs) }
     }
 
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
@@ -369,11 +384,11 @@ struct MobileTimelineScreen: View {
         }
         // Keep all item identities mounted. The system can then morph the bar as one native transition.
         MobileSelectionToolbarItems(
-            selection: selection,
+            selection: selection, visibleSelection: visibleSelection,
             canAddToAlbum: model.albumActions?.canAddPhotos == true,
             showAlbumPicker: $showAlbumPicker,
             onShare: startShare,
-            onTrash: { selection.requestTrash(in: model) },
+            onTrash: { selection.requestTrash(in: model, shown: visibleSelection) },
             albumPicker: albumPicker
         )
     }
@@ -381,8 +396,8 @@ struct MobileTimelineScreen: View {
     @ViewBuilder private func albumPicker(regularPresentation: Bool) -> some View {
         MobileAlbumDestinationPicker(
             model: model,
-            photoUIDs: model.selectedUIDs(selection.selected),
-            regularPresentation: regularPresentation,
+            photoUIDs: model.selectedUIDs(visibleSelection),
+            shown: gridActionIDs, regularPresentation: regularPresentation,
             onCompleted: {
                 showAlbumPicker = false
                 selection.finish(reduceMotion: reduceMotion)
@@ -452,7 +467,7 @@ struct MobileTimelineScreen: View {
                 systemImage: selectedAllFavorited ? "heart.slash" : "heart"
             )
         }
-        .disabled(selection.selected.isEmpty || selectionBusy)
+        .disabled(visibleSelection.isEmpty || selectionBusy)
     }
 
     private var selectionOptionsMenu: some View {
@@ -500,9 +515,27 @@ struct MobileTimelineScreen: View {
         )
     }
 
+    private var peopleAccessRevoked: Bool { committedPeopleFilter?.photos.isEmpty == true }
+    private var visibleSelection: Set<PhotoUID> { gridActionIDs(selection.selected) }
+
+    private var projectedSelectionSnapshot: TimelineSnapshot? {
+        hasProjectionCriteria ? searchProjection?.retained(for: searchKey).snapshot : nil
+    }
+
+    private func gridActionIDs(_ ids: Set<PhotoUID>) -> Set<PhotoUID> {
+        guard isActive, launchChromeVisible, !showsLibraryLoadingCover, !showsSearchLanding,
+            !model.isProvisionalPresentation
+        else { return [] }
+        let restriction = committedPeopleFilter?.photos
+        let projected = projectedSelectionSnapshot
+        return gridProxy.actionIDs(ids) { uid in
+            restriction?.contains(uid) != false && (!hasProjectionCriteria || projected?.index(of: uid) != nil)
+        }
+    }
+
     private var selectedAllFavorited: Bool {
         let favorites = model.displayedFavoriteUIDs
-        return !selection.selected.isEmpty && selection.selected.allSatisfy(favorites.contains)
+        return !visibleSelection.isEmpty && visibleSelection.allSatisfy(favorites.contains)
     }
 
     /// The grid keeps the last authoritative projection mounted while a newer query resolves. The expensive
@@ -593,7 +626,8 @@ struct MobileTimelineScreen: View {
                     onDragOutFailed: { selection.actionError = MobileSelectionError(message: $0.localizedMessage) },
                     contextMenuActions: { contextMenu.actions(for: $0, model: model) },
                     onContextMenuAction: { action, items in
-                        contextMenu.perform(action, items: items, model: model, router: viewerRouter)
+                        contextMenu.perform(
+                            action, items: items, model: model, router: viewerRouter, shown: gridActionIDs)
                     },
                     onSystemPresentationChange: { gridShowsSystemPresentation = $0 }
                 )
@@ -967,13 +1001,13 @@ struct MobileTimelineScreen: View {
 
     private func startShare() {
         guard model.backend != nil else { return }
-        let chosen = model.selectedItems(selection.selected)  // O(k log k), not an O(n) filter
+        let chosen = model.selectedItems(visibleSelection)  // O(k log k), not an O(n) filter
         // Pending photos share from Apple Photos, every other photo from Proton.
         selection.startShare(items: chosen, backend: model.viewerMedia)
     }
 
     private func toggleSelectedFavorites() {
-        selection.performFavorite { uids in
+        selection.performFavorite(shown: visibleSelection) { uids in
             await model.toggleFavorite(uids)
         }
     }
