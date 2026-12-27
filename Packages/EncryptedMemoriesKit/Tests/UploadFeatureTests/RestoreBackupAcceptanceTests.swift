@@ -119,10 +119,13 @@ import XCTest
         func testTrashAlreadyInFlightAfterConfirmedRestoreStillOwesCompensation() async throws {
             try await withFixture(.photo) { fixture in
                 let main = try await fixture.backUp()
-                try fixture.exclude(main, trashInFlight: true)
+                try fixture.exclude(main, awaitingTrash: true)
                 await fixture.remote.trashGate.hold()
                 try await fixture.startSession(main, waitForExcluded: false)
                 await assertRestoreEventually { fixture.remote.trashEntered }
+                let marked = fixture.pending.sourceStates().filter { $0.remoteOperation == .remoteTrash }
+                XCTAssertEqual(marked.map(\.key), [fixture.key])
+                XCTAssertEqual(marked.first?.remote, main)
                 let uploads = fixture.server.uploadRequestCount
                 let reads = fixture.resolver.readCount
 
@@ -486,7 +489,7 @@ import XCTest
                 return main
             }
 
-            func exclude(_ main: PhotoUID, trashInFlight: Bool = false) throws {
+            func exclude(_ main: PhotoUID, awaitingTrash: Bool = false) throws {
                 let excluded = try XCTUnwrap(
                     pending.exclude(
                         [
@@ -498,9 +501,9 @@ import XCTest
                         ], at: Date())?.first)
                 server.personTrash(main)
                 XCTAssertTrue(pending.completeEffect(.queueSync, for: key, generation: excluded.generation, at: Date()))
-                if trashInFlight {
+                // The session marks the first request before it enters the held remote call.
+                if !awaitingTrash {
                     XCTAssertEqual(pending.beginRemoteOperation(.remoteTrash, for: [excluded]), [key])
-                } else {
                     XCTAssertTrue(
                         pending.completeEffect(
                             .remoteTrash, for: key, generation: excluded.generation, remoteLinkID: main.nodeID,
