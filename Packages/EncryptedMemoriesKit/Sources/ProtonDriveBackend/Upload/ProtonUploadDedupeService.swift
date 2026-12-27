@@ -1211,8 +1211,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             return
         }
         let lineage = rows.lineageRows
-        let endpointFailures = fetched.endpointFailureIDs
-        let omitted = Set(ids.filter { fetched.links[$0] == nil }).subtracting(endpointFailures)
+        let omitted = Set(ids).subtracting(fetched.links.keys).subtracting(fetched.endpointFailureIDs)
         let gone = store.linksOmittedTwice(
             omitted: omitted, returned: fetched.conflicts.union(fetched.links.keys), hashKeyEpoch: material.epoch,
             interval: lineageRepairSweepInterval)
@@ -1229,7 +1228,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         }
         DebugLog.log(
             "[Dedupe] lineage repair links=\(ids.count) unresolved=\(unresolved.count) "
-                + "endpointFailure=\(endpointFailures.count) omitted=\(omitted.count - gone.count) gone=\(gone.count)")
+                + "endpointFailure=\(fetched.endpointFailureIDs.count) omitted=\(omitted.count - gone.count) gone=\(gone.count)"
+        )
     }
 
     private struct RemoteMetadataFetch {
