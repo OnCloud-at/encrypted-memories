@@ -865,16 +865,21 @@ final class UploadIdentityManifestTests: XCTestCase {
             }, SQLITE_OK)
         defer { connection.withLock { _ = sqlite3_trace_v2(connection.database, 0, nil, nil) } }
 
-        let finishing = Task.detached {
-            store.finishRemoteContentIndexBuild(
-                remoteAssetRecords: [], hashKeyEpoch: epoch, buildID: build.buildID, checkpoint: next)
+        for damaged in [false, true] {
+            if damaged {
+                let sql = "INSERT INTO remote_content_build_unresolved VALUES('epoch','a','unknown',0,0,NULL,'next')"
+                XCTAssertEqual(connection.withLock { sqlite3_exec(connection.database, sql, nil, nil, nil) }, SQLITE_OK)
+            }
+            let finishing = Task.detached {
+                store.finishRemoteContentIndexBuild(
+                    remoteAssetRecords: [], hashKeyEpoch: epoch, buildID: build.buildID, checkpoint: next)
+            }
+            let didCommit = await finishing.value
+            XCTAssertTrue(finishing.isCancelled)
+            XCTAssertFalse(didCommit)
+            XCTAssertEqual(store.remoteContentIndexCheckpoint(hashKeyEpoch: epoch), prior)
+            XCTAssertEqual(store.remoteContentIndexBuildCheckpoint(hashKeyEpoch: epoch), build)
         }
-        let didCommit = await finishing.value
-
-        XCTAssertTrue(finishing.isCancelled)
-        XCTAssertFalse(didCommit)
-        XCTAssertEqual(store.remoteContentIndexCheckpoint(hashKeyEpoch: epoch), prior)
-        XCTAssertEqual(store.remoteContentIndexBuildCheckpoint(hashKeyEpoch: epoch), build)
     }
 
     func testChangedRemoteBuildFrontierDiscardsPartialStaging() throws {

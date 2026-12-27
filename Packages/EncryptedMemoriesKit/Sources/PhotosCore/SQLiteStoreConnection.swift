@@ -104,14 +104,27 @@ public final class SQLiteStoreConnection: @unchecked Sendable {
         markFailed(resultCode: nil)
     }
 
+    /// The key column as its exact stored text, or nil when it is not stored as TEXT, is not valid UTF-8, or holds a
+    /// NUL byte. Such a key cannot be bound back unchanged as a page cursor, so a pass could never move past it: a
+    /// BLOB sorts after every text key and would come back again (#1160, #1212).
+    package static func exactKeyText(_ stmt: OpaquePointer?, _ index: Int32) -> String? {
+        guard sqlite3_column_type(stmt, index) == SQLITE_TEXT, let text = sqlite3_column_text(stmt, index) else {
+            return nil
+        }
+        let bytes = UnsafeBufferPointer(start: text, count: Int(sqlite3_column_bytes(stmt, index)))
+        guard !bytes.contains(0) else { return nil }
+        return String(validating: bytes, as: UTF8.self)
+    }
+
+    package static func isTransient(_ code: Int32) -> Bool {
+        transientResultCodes.contains(code & 0xFF) && !corruptionResultCodes.contains(code)
+    }
+
     /// Call inside `withLock` with the result code of the failed call, extended or primary; nil for an unknown cause.
     public func markFailed(resultCode: Int32?) {
         operationFailed = true
         failuresRecorded &+= 1
-        let transient = resultCode.map {
-            Self.transientResultCodes.contains($0 & 0xFF) && !Self.corruptionResultCodes.contains($0)
-        }
-        if transient != true { failuresAreTransient = false }
+        if resultCode.map(Self.isTransient) != true { failuresAreTransient = false }
     }
 
     /// Call inside `withLock` with a binding call's own result. A failed bind must not turn a key into SQL NULL.
