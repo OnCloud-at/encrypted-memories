@@ -1058,12 +1058,14 @@ public actor BackupSyncRunner {
         // read leaves them out as well: they would otherwise fill the rows of their state and push the rows that a
         // claim can take out of the window.
         let files = await fileClaimFilterOffActor()
+        let deferredVideos = await videosDeferredInCurrentGrace()
         let excluded = sourcesAClaimLeavesOut
         // A read that cannot run warms nothing, and the per-item path is unchanged (#1154).
         func rows(in state: UploadBackupSyncQueueState, limit: Int) -> [UploadBackupSyncQueueEntry] {
             if case .found(let found) = StoreLookup(catching: {
                 try queue.decisionEntries(
-                    in: state, updatedBefore: cutoff, limit: limit, excludingSourcesOf: excluded, admittingFiles: files)
+                    in: state, updatedBefore: cutoff, limit: limit, excludingSourcesOf: excluded, admittingFiles: files,
+                    deferringGraceVideos: deferredVideos)
             }) {
                 return found
             }
@@ -1179,7 +1181,7 @@ public actor BackupSyncRunner {
         // a new count, so several of them cannot keep every other photo waiting (#1674). With nothing else to run, the
         // row runs.
         if Self.lastPhotosWaitStalled(checkingEntry) {
-            if tookStalledRow, otherWorkWaits(besides: checkingEntry.source) {
+            if tookStalledRow, await otherWorkWaits(besides: checkingEntry.source) {
                 waitBehindOtherPhotos(checkingEntry, from: persistedState)
                 return
             }
@@ -3298,14 +3300,16 @@ public actor BackupSyncRunner {
     /// Whether another photo of this pass runs, or another row is runnable now that this pass may claim, besides
     /// `source`. Rows that the pass set aside and folder files that the round may not claim do not count. A read that
     /// fails counts as waiting, so the limit holds.
-    private func otherWorkWaits(besides source: UploadSourceIdentity) -> Bool {
+    private func otherWorkWaits(besides source: UploadSourceIdentity) async -> Bool {
+        let deferredVideos = await videosDeferredInCurrentGrace()
         let key = Self.sourceKey(kind: source.kind, identifier: source.identifier)
         if runningSources.keys.contains(where: { $0 != key }) { return true }
         let excluded = sourcesAClaimLeavesOut + [source]
         do {
             guard
                 let next = try queue.decisionNextRunnableDate(
-                    excludingSourcesOf: excluded, admittingFiles: roundFileClaimFilter)
+                    excludingSourcesOf: excluded, admittingFiles: roundFileClaimFilter,
+                    deferringGraceVideos: deferredVideos)
             else { return false }
             return next <= now()
         } catch {

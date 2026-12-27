@@ -864,13 +864,14 @@ final class SpyQueueStore: UploadBackupSyncQueueStore, @unchecked Sendable {
 
     func decisionEntries(
         in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int,
-        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
+        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
+        deferringGraceVideos videoIDs: Set<String>
     ) throws -> [UploadBackupSyncQueueEntry] {
         if unknownRowReadStates.contains(state) { throw SQLiteStoreUnknownReadError() }
         return try healthy {
             try inner.decisionEntries(
                 in: state, updatedBefore: updatedBefore, limit: limit, excludingSourcesOf: excludedSources,
-                admittingFiles: files)
+                admittingFiles: files, deferringGraceVideos: videoIDs)
         }
     }
 
@@ -1017,11 +1018,12 @@ final class ReenqueueOnFirstRetryQueueStore: UploadBackupSyncQueueStore, @unchec
     }
     func decisionEntries(
         in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int,
-        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
+        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
+        deferringGraceVideos videoIDs: Set<String>
     ) throws -> [UploadBackupSyncQueueEntry] {
         try inner.decisionEntries(
             in: state, updatedBefore: updatedBefore, limit: limit, excludingSourcesOf: excludedSources,
-            admittingFiles: files)
+            admittingFiles: files, deferringGraceVideos: videoIDs)
     }
     func requeueStaleActive(before cutoff: Date, updatedAt: Date) -> Int? {
         inner.requeueStaleActive(before: cutoff, updatedAt: updatedAt)
@@ -2252,23 +2254,32 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(stalling.stalledResolveCount, 2)
     }
 
-    /// A stalled photo whose request now succeeds leaves nothing else waiting, so the next stalled photo runs in the
-    /// same pass (#1674).
+    /// A recovered photo leaves the next stalled photo its turn when only a grace-deferred video remains.
     func testAfterAStalledPhotoUploadsTheNextStalledPhotoRunsInTheSamePass() async throws {
-        let wait = stalledWait
-        let recovered = seedEntry("recovered.heic", ageSeconds: 600, lastError: wait)
-        let still = seedEntry("still.heic", lastError: wait)
+        let video = seedEntry(
+            "held.mov", ageSeconds: 900,
+            source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "held"))
+        let recovered = seedEntry("recovered.heic", ageSeconds: 600, lastError: stalledWait)
+        let still = seedEntry("still.heic", lastError: stalledWait)
         let stalling = StallingPhotoKitResolver(inner: resolver, stalled: [still.source.identifier])
+        let identity = FakeIdentityResolver()
         let runner = makeRunner(
-            resolver: stalling, retry: BackupRetryPolicy(), throttle: BackupThrottlePolicy(baseConcurrency: 1),
-            resourceCoordinator: LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()))
+            identityResolver: identity, resolver: stalling, retry: BackupRetryPolicy(),
+            throttle: BackupThrottlePolicy(baseConcurrency: 1),
+            resourceCoordinator: LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()),
+            throttleInputs: Self.inBackground,
+            isStandaloneVideo: { $0 == video.source },
+            primeLookahead: (window: 1, cadence: 1))
 
-        let endedByItself = await eligiblePassEndsByItself(runner)
+        _ = await runner.runUntilDrained(mode: .eligibleOnly, isInShortGrace: { true })
 
-        XCTAssertTrue(endedByItself)
+        XCTAssertEqual(
+            identity.primedFilenames, [["held.mov"], ["recovered.heic"], ["still.heic"]],
+            "the first prime can see the video, then the deferred video leaves room for both photos")
         XCTAssertEqual(stalling.resolveOrder, [recovered.source.identifier, still.source.identifier])
         XCTAssertEqual(state(of: recovered), .completed)
-        XCTAssertEqual(stalling.stalledResolveCount(of: still.source.identifier), 1, "nothing else waits, so it runs")
+        XCTAssertEqual(stalling.stalledResolveCount(of: still.source.identifier), 1)
+        XCTAssertEqual(try queueStore.entry(for: video.source, revision: video.revision), video)
     }
 
     /// Each pass may take one stalled photo again: the limit starts over with every pass (#1674).

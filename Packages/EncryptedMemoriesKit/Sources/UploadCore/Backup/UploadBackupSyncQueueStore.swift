@@ -1503,10 +1503,11 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
 
     public func decisionEntries(
         in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int,
-        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
+        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
+        deferringGraceVideos videoIDs: Set<String>
     ) throws -> [UploadBackupSyncQueueEntry] {
         let clampedLimit = max(1, limit)
-        let exclusion = SourceExclusion(excludedSources, admittingFiles: files)
+        let exclusion = SourceExclusion(excludedSources, admittingFiles: files, deferringGraceVideos: videoIDs)
         return try connection.withLock {
             try beginReadLocked()
             var stmt: OpaquePointer?

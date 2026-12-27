@@ -487,7 +487,8 @@ public protocol UploadBackupSyncQueueStore: Sendable {
     /// of the read and out of its limit, so the first rows are rows that a claim can take.
     func decisionEntries(
         in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int,
-        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
+        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
+        deferringGraceVideos videoIDs: Set<String>
     ) throws -> [UploadBackupSyncQueueEntry]
     func decisionRuntimeIssue(for key: BackupRuntimeIssueKey) throws -> BackupIssueRecord?
     /// Streams the rows that keep the backup incomplete until `body` returns false; the store names the rows.
@@ -567,6 +568,15 @@ public extension UploadBackupSyncQueueStore {
 
     func decisionEarliestRunnableEntry() throws -> UploadBackupSyncQueueEntry? {
         try decisionEarliestRunnableEntry(admittingFiles: nil)
+    }
+
+    func decisionEntries(
+        in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int,
+        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
+    ) throws -> [UploadBackupSyncQueueEntry] {
+        try decisionEntries(
+            in: state, updatedBefore: updatedBefore, limit: limit, excludingSourcesOf: excludedSources,
+            admittingFiles: files, deferringGraceVideos: [])
     }
 
     func decisionEntries(
