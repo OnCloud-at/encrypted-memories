@@ -202,7 +202,8 @@ public final class OnThisDayWidgetExporter {
 
     /// Follows the account and the library model it shows.
     public func follow(timeline: TimelineViewModel?, account: Account) {
-        if account != self.account {
+        let changedAccount = account != self.account
+        if changedAccount {
             isErased = false
             // Every sign-out turns the switch off, also one that the app did not start, so the next account decides
             // itself. A start that could not read the saved session is no sign-out and keeps the switch, but only for
@@ -212,6 +213,7 @@ public final class OnThisDayWidgetExporter {
         self.timeline = timeline
         self.account = account
         update()
+        if changedAccount, case .signedIn = account { BackgroundWorkScheduler.shared.requestWindows() }
     }
 
     /// The scene became active: a day that ended in the background is replaced, and an incomplete export or a failed
@@ -361,6 +363,7 @@ public final class OnThisDayWidgetExporter {
         isEnabled = enabled
         isErased = false
         preparedAccountID = nil
+        BackgroundWorkScheduler.shared.requestWindows()
     }
 
     // MARK: Queue
@@ -539,8 +542,9 @@ public final class OnThisDayWidgetExporter {
         BackgroundWorkUnit(
             .widget,
             requests: { [weak self] in
-                guard let self, isEnabled else { return [:] }
-                return [.libraryRefresh: .distantPast]
+                guard let self else { return [:] }
+                if account == .unknown || account == .sessionUnreadable { return [.libraryRefresh: nil] }
+                return isEnabled ? [.libraryRefresh: .distantPast] : [:]
             },
             state: { [weak self] _ in
                 guard let self else { return .blocked }

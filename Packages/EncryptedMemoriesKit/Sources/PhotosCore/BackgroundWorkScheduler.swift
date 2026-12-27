@@ -42,16 +42,15 @@ public struct BackgroundWorkUnit {
     let rank: BackgroundWorkRank
     /// The work reads the photo library, so it waits until the library of the account is loaded.
     let needsLibrary: Bool
-    /// The windows that this work asks the OS for, each with its earliest begin; `.distantPast` for as soon as possible.
-    /// Work that is off asks for none.
-    let requests: @MainActor () -> [BackgroundWindowKind: Date]
+    /// Earliest dates for requested windows, with nil values for unreadable demand. An absent key means off.
+    let requests: @MainActor () -> [BackgroundWindowKind: Date?]
     let state: @MainActor (BackgroundWindowKind) -> State
     /// Works until nothing is left, until the device state stops it, or until the task is cancelled.
     let run: @MainActor (BackgroundWindowKind) async -> End
 
     public init(
         _ rank: BackgroundWorkRank, needsLibrary: Bool = true,
-        requests: @escaping @MainActor () -> [BackgroundWindowKind: Date] = { [:] },
+        requests: @escaping @MainActor () -> [BackgroundWindowKind: Date?] = { [:] },
         state: @escaping @MainActor (BackgroundWindowKind) -> State,
         run: @escaping @MainActor (BackgroundWindowKind) async -> End
     ) {
@@ -82,10 +81,8 @@ public protocol BackgroundWindowRequesting: AnyObject, Sendable {
     /// Replaces the pending request of this kind.
     func submit(_ kind: BackgroundWindowKind, earliestBegin: Date?)
     func cancel(_ kind: BackgroundWindowKind)
-    /// The kinds with a pending request; nil when the OS does not answer in time.
-    func pendingKinds() async -> Set<BackgroundWindowKind>?
     /// Returns, bounded, when the submitted requests reached the OS.
-    func submissionsEnded(after reconciliation: Task<Void, Never>?) async
+    func submissionsEnded() async
 }
 
 /// Gives the time of every background window to the work of the account, by rank. Work that cannot run now does not
@@ -187,8 +184,6 @@ public final class BackgroundWorkScheduler {
     private var account: Account?
     private var windows: [UUID: Task<Void, Never>] = [:]
     private var rounds: [Bool: Round] = [:]
-    private var requestCheck: Task<Void, Never>?
-    private var requestKinds: Set<BackgroundWindowKind> = []
     private var isStopped = false
 
     public init(
@@ -222,7 +217,6 @@ public final class BackgroundWorkScheduler {
         _ units: [BackgroundWorkUnit], libraryLoaded: @escaping @MainActor () async -> Void = {}
     ) {
         isStopped = false
-        resetRequestCheck()
         for round in rounds.values { round.work?.cancel() }
         let account = Account(units: units.sorted { $0.rank.order < $1.rank.order }, libraryLoaded: libraryLoaded)
         self.account = account
@@ -233,7 +227,6 @@ public final class BackgroundWorkScheduler {
     /// The account closes or its local data is about to go: no window may start its work, and none is requested.
     public func stop() {
         isStopped = true
-        resetRequestCheck()
         account = nil
         accountReference.value = nil
         for window in windows.values { window.cancel() }
@@ -248,43 +241,36 @@ public final class BackgroundWorkScheduler {
 
     // MARK: - Requests
 
-    /// Reconciles only the affected request kinds. A scene change does not push an existing request farther out.
-    public func requestWindows(_ kinds: [BackgroundWindowKind] = BackgroundWorkScheduler.requestedKinds) {
-        guard let account, let requester else { return }
+    public func requestWindows() { reconcileWindows() }
+
+    /// iOS replaces a pending request when the same identifier is submitted again.
+    private func reconcileWindows(renewing delivered: BackgroundWindowKind? = nil) {
+        guard !isStopped, let requester else { return }
         let wanted = requests()
-        for kind in kinds {
-            if wanted[kind] != nil { requestKinds.insert(kind) } else { requester.cancel(kind) }
-        }
-        guard requestCheck == nil, !requestKinds.isEmpty else { return }
-        requestCheck = Task {
-            let pending = await requester.pendingKinds() ?? []
-            guard !Task.isCancelled, self.account === account else { return }
-            let kinds = requestKinds
-            requestKinds.removeAll()
-            requestCheck = nil
-            let wanted = requests()
-            for kind in kinds where !pending.contains(kind) {
-                if let date = wanted[kind] { submit(kind, date) }
+        let minimum = now().addingTimeInterval(Self.nextWindowDelay)
+        let canSubmit = !BackupLocalDataPurge.isPurgePending()
+        for kind in Self.requestedKinds {
+            if let demand = wanted[kind] {
+                if canSubmit, let date = demand { requester.submit(kind, earliestBegin: max(date, minimum)) }
+            } else if account != nil || readiness.lastRead == .absent {
+                requester.cancel(kind)
+            } else if canSubmit, kind == delivered {
+                // A delivered request carries its opportunity through a temporarily unreadable sign-in.
+                requester.submit(kind, earliestBegin: minimum)
             }
         }
     }
 
-    private func resetRequestCheck() {
-        requestCheck?.cancel()
-        requestCheck = nil
-        requestKinds.removeAll()
-    }
-
-    private func requests() -> [BackgroundWindowKind: Date] {
-        (account?.units ?? []).reduce(into: [:]) { all, unit in all.merge(unit.requests(), uniquingKeysWith: min) }
+    private func requests() -> [BackgroundWindowKind: Date?] {
+        (account?.units ?? []).reduce(into: [:]) { all, unit in
+            all.merge(unit.requests()) { earlier, later in
+                if let earlier, let later { return min(earlier, later) }
+                return earlier ?? later
+            }
+        }
     }
 
     public func needsWindow(_ kind: BackgroundWindowKind) -> Bool { requests()[kind] != nil }
-
-    private func submit(_ kind: BackgroundWindowKind, _ date: Date) {
-        guard !isStopped, !BackupLocalDataPurge.isPurgePending() else { return }
-        requester?.submit(kind, earliestBegin: max(date, now().addingTimeInterval(Self.nextWindowDelay)))
-    }
 
     // MARK: - Windows
 
@@ -293,21 +279,14 @@ public final class BackgroundWorkScheduler {
     public func open(
         _ kind: BackgroundWindowKind, complete: @escaping (Bool) -> Void
     ) -> @Sendable () -> Void {
-        // The OS consumed the request of this window. A new one is pending before anything can expire or fail.
-        if let next = requests()[kind] ?? (account == nil && readiness.lastRead != .absent ? .distantPast : nil) {
-            submit(kind, next)
-        }
+        reconcileWindows(renewing: kind)
         let completion = BackgroundWindowCompletion(kind: kind, ledger: ledger, complete: complete)
         let id = UUID()
         let work = Task {
             let outcome = await run(kind, didExpire: { completion.didExpire })
             windows[id] = nil
-            if outcome == .noAccount, account == nil, readiness.lastRead == .absent {
-                for kind in Self.requestedKinds { requester?.cancel(kind) }
-            }
-            await completion.finish(after: { [weak self] in
-                await self?.requester?.submissionsEnded(after: self?.requestCheck)
-            }) {
+            if outcome == .noAccount, account == nil { requestWindows() }
+            await completion.finish(after: { [weak self] in await self?.requester?.submissionsEnded() }) {
                 (completion.didExpire ? .expired : outcome, nil)
             }
         }
@@ -318,7 +297,9 @@ public final class BackgroundWorkScheduler {
             work.cancel()
             Task {
                 await completion.finish(.expired) {
-                    _ = await BackgroundTaskRequestSubmitter.answer(of: { await work.value }, deadline: expiryDeadline)
+                    let bound = Deadline(expiryDeadline)
+                    _ = await bound.race(work)
+                    bound.cancel()
                 }
             }
         }

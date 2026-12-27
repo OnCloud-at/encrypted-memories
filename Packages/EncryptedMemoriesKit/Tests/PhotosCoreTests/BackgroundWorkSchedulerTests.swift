@@ -21,7 +21,7 @@ struct BackgroundWorkSchedulerTests {
         init(_ rank: BackgroundWorkRank) { self.rank = rank }
 
         func unit(
-            requests: [BackgroundWindowKind: Date] = [:], needsLibrary: Bool = false,
+            requests: [BackgroundWindowKind: Date?] = [:], needsLibrary: Bool = false,
             log: @escaping @MainActor (BackgroundWorkRank) -> Void = { _ in }
         ) -> BackgroundWorkUnit {
             BackgroundWorkUnit(
@@ -53,19 +53,18 @@ struct BackgroundWorkSchedulerTests {
     @MainActor private final class System: BackgroundWindowRequesting {
         var pending: [BackgroundWindowKind: Date?] = [:]
         private(set) var submissions: [BackgroundWindowKind] = []
-        var returnsUnknown = false
-        private(set) var pendingReads = 0
+        var rejectNext: BackgroundWindowKind?
 
         func submit(_ kind: BackgroundWindowKind, earliestBegin: Date?) {
             submissions.append(kind)
+            if rejectNext == kind {
+                rejectNext = nil
+                return
+            }
             pending[kind] = earliestBegin
         }
         func cancel(_ kind: BackgroundWindowKind) { pending[kind] = nil }
-        func pendingKinds() async -> Set<BackgroundWindowKind>? {
-            pendingReads += 1
-            return returnsUnknown ? nil : Set(pending.keys)
-        }
-        func submissionsEnded(after reconciliation: Task<Void, Never>?) async { await reconciliation?.value }
+        func submissionsEnded() async {}
     }
 
     private let runtime = LibraryRuntimeState()
@@ -210,37 +209,39 @@ struct BackgroundWorkSchedulerTests {
         #expect(backup.runs == 1, "one backup ran for both windows")
     }
 
-    @Test func aWindowRequestsItsNextOneAndNeverMovesTheOthers() async {
-        let now = Date(timeIntervalSinceReferenceDate: 1_000)
+    @Test func eachWindowReconcilesAllThreeRequestKinds() async {
+        var now = Date(timeIntervalSinceReferenceDate: 1_000)
         let scheduler = makeScheduler(now: { now })
         let system = System()
         scheduler.requester = system
         var starts = 0
         launch.install { starts += 1 }
         runtime.update { $0.isLowPowerMode = true }
-        #expect(await scheduler.run(.libraryRefresh) == .deferred)
+        #expect(await open(.libraryRefresh, of: scheduler).end() == true)
         #expect(starts == 0)
         runtime.update { $0.isLowPowerMode = false }
         let later = now.addingTimeInterval(3_600)
         system.pending[.photoBackup] = later
         scheduler.requestWindows()
         #expect(system.pending[.photoBackup] == later, "an unopened account keeps its pending request")
+        system.pending[.photoBackup] = nil
         let backup = Work(.backup)
-        system.returnsUnknown = true
+        system.rejectNext = .photoBackup
         scheduler.accountStarted([
             backup.unit(requests: [.photoBackup: later, .smartSearch: later, .libraryRefresh: .distantPast])
         ])
-        scheduler.requestWindows([.smartSearch])
-        backup.state = .idle
+        #expect(system.pending[.photoBackup] == nil, "the OS refused the long request")
+        now = now.addingTimeInterval(60)
         #expect(await open(.libraryRefresh, of: scheduler).end() == true)
-        #expect(system.pendingReads == 1, "the concurrent checks share one query")
-        #expect(system.submissions.filter { $0 == .smartSearch }.count == 1, "an unknown reply gets one first request")
-        system.returnsUnknown = false
-        backup.state = .ready
+        #expect(backup.runs == 1, "the short visit ran in the same process")
 
-        #expect(system.pending[.photoBackup] == later, "the short window leaves the long one alone")
+        #expect(system.pending[.photoBackup] == later, "the short window restores the long opportunity")
         #expect(Set(system.pending.keys) == [.photoBackup, .smartSearch, .libraryRefresh])
         #expect(system.pending[.libraryRefresh] == now.addingTimeInterval(BackgroundWorkScheduler.nextWindowDelay))
+
+        scheduler.accountStarted([backup.unit(requests: [.photoBackup: later, .smartSearch: nil])])
+        #expect(system.pending[.smartSearch] == later, "unreadable demand keeps the existing opportunity")
+        #expect(system.pending[.libraryRefresh] == nil, "confirmed off cancels the request")
 
         backup.end = .interrupted
         let expired = open(.photoBackup, of: scheduler)

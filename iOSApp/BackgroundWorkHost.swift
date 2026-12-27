@@ -11,7 +11,6 @@ final class BackgroundWorkHost: BackgroundWindowRequesting {
 
     private let logger = Logger(subsystem: "at.oncloud.encryptedmemories", category: "BackgroundWork")
     private var submitters: [BackgroundWindowKind: BackgroundTaskRequestSubmitter] = [:]
-    private var ownRequests: [BackgroundWindowKind: UUID] = [:]
     /// The answer of iOS to the registration (true: accepted) and to each request (nil: accepted).
     var onRegistered: (BackgroundWindowKind, Bool) -> Void = { _, _ in }
     var onSubmitted: (BackgroundWindowKind, (any Error)?) -> Void = { _, _ in }
@@ -36,7 +35,6 @@ final class BackgroundWorkHost: BackgroundWindowRequesting {
                 // BGTask is not Sendable. The hop relies on its atomic properties and on setTaskCompleted.
                 nonisolated(unsafe) let launched = task
                 Task { @MainActor in
-                    self.ownRequests[kind] = nil
                     launched.expirationHandler = BackgroundWorkScheduler.shared.open(kind) {
                         launched.expirationHandler = nil
                         launched.setTaskCompleted(success: $0)
@@ -53,41 +51,24 @@ final class BackgroundWorkHost: BackgroundWindowRequesting {
     // MARK: - BackgroundWindowRequesting
 
     func submit(_ kind: BackgroundWindowKind, earliestBegin: Date?) {
-        guard let submitter = submitters[kind] else { return }
-        let id = UUID()
-        ownRequests[kind] = id
-        submitter.submit(
+        submitters[kind]?.submit(
             blocking: { try BGTaskScheduler.shared.submit(Self.request(kind, earliestBegin: earliestBegin)) },
             offMainThread: Self.offMainSubmission(kind, earliestBegin: earliestBegin),
             completion: { [weak self] error in
                 BackgroundWorkLog.system.requestSubmitted(
                     kind, earliestBegin: earliestBegin, errorCode: error.map { ($0 as NSError).code })
                 if let error {
-                    if self?.ownRequests[kind] == id { self?.ownRequests[kind] = nil }
                     self?.logger.error("Background request failed: \(error.localizedDescription, privacy: .public)")
                 }
                 self?.onSubmitted(kind, error)
             })
     }
 
-    func cancel(_ kind: BackgroundWindowKind) {
-        ownRequests[kind] = nil
-        submitters[kind]?.cancel()
-    }
+    func cancel(_ kind: BackgroundWindowKind) { submitters[kind]?.cancel() }
 
-    func pendingKinds() async -> Set<BackgroundWindowKind>? {
-        let before = ownRequests
-        let answer = await BackgroundTaskRequestSubmitter.answer {
-            await BGTaskScheduler.shared.pendingTaskRequests().map(\.identifier)
-        }
-        guard let answer else { return Set(ownRequests.keys) }
-        return Set(BackgroundWorkScheduler.requestedKinds.filter { answer.contains(Self.identifier(of: $0)) })
-            .union(ownRequests.keys.filter { ownRequests[$0] != before[$0] || submitters[$0]?.isSubmitting == true })
-    }
-
-    func submissionsEnded(after reconciliation: Task<Void, Never>?) async {
+    func submissionsEnded() async {
         let all = Array(submitters.values)
-        await all.first?.pendingSubmissionsEnded(also: Array(all.dropFirst()), after: reconciliation)
+        await all.first?.pendingSubmissionsEnded(also: Array(all.dropFirst()))
     }
 
     // MARK: - Requests

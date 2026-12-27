@@ -1,5 +1,6 @@
 import Foundation
 import SQLiteTestSupport
+import Synchronization
 import XCTest
 
 @testable import PhotosCore
@@ -51,6 +52,28 @@ final class TimelineMetadataReconciliationTests: XCTestCase {
         XCTAssertTrue(released, "the pass gave the permit back")
         let started = await log.count
         XCTAssertEqual(started, 1)
+
+        let duringGrant = runtimeState(.backgroundPermitted)
+        let ticks = Mutex(0)
+        let revoking = LibraryResourceCoordinator(
+            runtimeState: duringGrant,
+            monotonicNow: {
+                let tick = ticks.withLock { count in
+                    count += 1
+                    return count
+                }
+                if tick == 2 { duringGrant.update { $0.thermalLevel = .critical } }
+                return 0
+            })
+        let waiting = TimelineMetadataReconciliation(
+            runtimeState: duringGrant, coordinator: revoking, taskPriority: .userInitiated)
+        let refused = PassLog()
+        waiting.schedule(inventory(2)) { await refused.start($0) }
+        let gaveItBack = await waitFor { await revoking.metrics().permitsReleased > 0 }
+        XCTAssertTrue(gaveItBack, "the turn reached the permit before losing it")
+        waiting.retire()
+        let startedAfterWithdrawal = await refused.count
+        XCTAssertEqual(startedAfterWithdrawal, 0, "a withdrawn permit cannot start the pass")
     }
 
     func testAPassWaitsWhileTheAppIsSuspended() async {

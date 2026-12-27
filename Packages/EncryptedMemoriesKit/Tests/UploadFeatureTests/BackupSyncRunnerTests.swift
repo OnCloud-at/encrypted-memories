@@ -107,6 +107,7 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
         /// Throw `error` for the first `times` resolves, then behave like `.standard`. Models a PhotoKit read failure
         /// as the photo library resolver reports it.
         case failure(any Error, times: Int)
+        case cancelTaskWhileResolving
     }
 
     private let lock = NSLock()
@@ -365,6 +366,9 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
             if consumeFailure() { throw UploadError.sourceNotReady(id, until: until) }
         case .failure(let error, _):
             if consumeFailure() { throw error }
+        case .cancelTaskWhileResolving:
+            withUnsafeCurrentTask { $0?.cancel() }
+            throw CancellationError()
         case .standard, .needsFreeSpaceOnCopy:
             break
         }
@@ -7486,6 +7490,19 @@ final class BackupSyncRunnerTests: XCTestCase {
             XCTAssertEqual(try queue.entry(for: entry.source, revision: entry.revision), before)
             XCTAssertEqual(try queue.entry(for: newer.source, revision: newer.revision), newer)
             XCTAssertEqual(resolver.resolveCount(for: entry.source.identifier), 0)
+            XCTAssertTrue(uploader.requests.isEmpty)
+
+            XCTAssertTrue(queue.remove(source: newer.source, revision: newer.revision))
+            resolver.set(.cancelTaskWhileResolving, for: entry.source.identifier)
+            let startedRunner = makeRunner(
+                identityResolver: FakeIdentityResolver(),
+                resourceCoordinator: LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()),
+                throttleInputs: { inputs.current })
+            _ = await startedRunner.runUntilDrained(mode: .eligibleOnly)
+            let ended = try XCTUnwrap(queue.entry(for: entry.source, revision: entry.revision))
+            XCTAssertEqual(resolver.resolveCount(for: entry.source.identifier), 1)
+            XCTAssertEqual(ended.state, .discovered, "an already started resolver uses ordinary requeueing")
+            XCTAssertNil(ended.remoteCommitReconciliation, "the pre-resolver restore no longer applies")
             XCTAssertTrue(uploader.requests.isEmpty)
         #endif
     }

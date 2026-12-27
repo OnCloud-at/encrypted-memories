@@ -1279,14 +1279,45 @@ import Vision
             catalog: .init(entries: []), payloads: [:], assets: [], root: root, stateStoreOverride: flaky,
             suggestionCacheEnabled: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let (enablements, observed) = AsyncStream<Bool?>.makeStream()
-        let controller = MLSmartSearchController(lifecycle: harness.lifecycle) { observed.yield($0) }
+        @MainActor final class Requests: BackgroundWindowRequesting {
+            var pending = false
+            func submit(_ kind: BackgroundWindowKind, earliestBegin: Date?) {
+                if kind == .smartSearch { pending = true }
+            }
+            func cancel(_ kind: BackgroundWindowKind) {
+                if kind == .smartSearch { pending = false }
+            }
+            func submissionsEnded() async {}
+        }
+        let scheduler = BackgroundWorkScheduler(runtimeState: LibraryRuntimeState())
+        let requests = Requests()
+        scheduler.requester = requests
+        let controller = MLSmartSearchController(lifecycle: harness.lifecycle, backgroundScheduler: scheduler)
+        scheduler.accountStarted([
+            BackgroundWorkUnit(
+                .searchIndex,
+                requests: { [weak controller] in
+                    controller?.needsBackgroundWindow == true ? [.smartSearch: .distantPast] : [:]
+                }, state: { _ in .idle }, run: { _ in .notNeeded })
+        ])
+        func demandChanged() -> AsyncStream<Void> {
+            AsyncStream<Void> { end in
+                withObservationTracking {
+                    _ = controller.needsBackgroundWindow
+                } onChange: {
+                    end.finish()
+                }
+            }
+        }
+        #expect(requests.pending)
+        let restored = demandChanged()
         await harness.lifecycle.start()
-        var changes = enablements.makeAsyncIterator()
-        while let enabled = await changes.next(), enabled != false {}
+        for await _ in restored {}
+        #expect(!requests.pending, "confirmed off cancels the startup request")
         let lease = try #require(await harness.lifecycle.firstPaintAccess())
         try await lease.save(Data("rows".utf8))
         flaky.setFailing(true)
+        let failedPurge = demandChanged()
         await harness.lifecycle.disableAndPurge()
         #expect(
             FileManager.default.fileExists(
@@ -1294,8 +1325,14 @@ import Vision
         #expect(await harness.lifecycle.firstPaintAccess() == nil)
         let windows = MLSmartSearchExecutionWindows(lifecycle: harness.lifecycle, isForeground: false)
         #expect(await windows.runWindow() == .notNeeded)
-        while let enabled = await changes.next(), enabled != nil {}
+        for await _ in failedPurge {}
         #expect(await controller.lifecycleActor.restoredEnablement == nil, "a pending purge keeps its next window")
+        #expect(requests.pending)
+        flaky.setFailing(false)
+        let finishedPurge = demandChanged()
+        await harness.lifecycle.retry()
+        for await _ in finishedPurge {}
+        #expect(!requests.pending, "turning search off cancels its request when the purge finishes")
         await harness.lifecycle.shutdown()
     }
 

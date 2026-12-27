@@ -14,7 +14,6 @@ public final class BackgroundTaskRequestSubmitter {
     /// Every submission that has not ended yet, by the order of its submission.
     private var unfinished: [Int: Task<Void, Never>] = [:]
     private var submissionCount = 0
-    public var isSubmitting: Bool { !unfinished.isEmpty }
     /// The cancel generation of the newest request sent to the scheduler. A request that a cancel overtook cancels again
     /// unless the newest request sent belongs to the current generation: then a restarted task has its own request,
     /// which has the same identifier, and the cancel would remove it.
@@ -106,43 +105,19 @@ public final class BackgroundTaskRequestSubmitter {
     /// the one `deadline`, by default after `endOfWindowWaitLimit`. Returns false when the deadline ended it.
     @discardableResult
     public func pendingSubmissionsEnded(
-        also others: [BackgroundTaskRequestSubmitter] = [], after reconciliation: Task<Void, Never>? = nil,
+        also others: [BackgroundTaskRequestSubmitter] = [],
         deadline: @escaping @Sendable () async -> Void = BackgroundTaskRequestSubmitter.defaultDeadline
     ) async -> Bool {
         let shared = Deadline(deadline)
         defer { shared.cancel() }
         let submitters = [self] + others
-        var checking = reconciliation
-        while let next = checking
-            ?? submitters.lazy.compactMap({ $0.unfinished.min { $0.key < $1.key }?.value }).first
-        {
-            checking = nil
+        while let next = submitters.lazy.compactMap({ $0.unfinished.min { $0.key < $1.key }?.value }).first {
             guard await shared.race(next) else {
                 diagnostics.increment(Self.endWaitTimedOutKey)
                 return false
             }
         }
         return true
-    }
-
-    /// The answer of `query`, or nil when `deadline` ends first, by default after `endOfWindowWaitLimit`. The query runs
-    /// off the main thread and a later answer is dropped, so a scheduler call that does not answer cannot hold the end
-    /// of a window.
-    public static func answer<Answer: Sendable>(
-        of query: @escaping @Sendable () async -> Answer,
-        deadline: @escaping @Sendable () async -> Void = BackgroundTaskRequestSubmitter.defaultDeadline
-    ) async -> Answer? {
-        await withCheckedContinuation { continuation in
-            let first = FirstResult<Answer?>(continuation)
-            let timer = Task.detached {
-                await deadline()
-                first.resume(nil)
-            }
-            Task.detached {
-                first.resume(await query())
-                timer.cancel()
-            }
-        }
     }
 
     /// Removes the pending request. A request that is still on its way is removed again when it lands, unless the task
@@ -158,7 +133,7 @@ public final class BackgroundTaskRequestSubmitter {
 }
 
 /// One deadline that several waits race against. A wait that starts after the deadline ended loses at once.
-private final class Deadline: @unchecked Sendable {
+final class Deadline: @unchecked Sendable {
     private let lock = NSLock()
     private var ended = false
     private var waiting: [FirstResult<Bool>] = []

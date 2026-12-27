@@ -329,6 +329,10 @@ public final class LibraryRuntimeState: @unchecked Sendable {
             })
     }
 
+    #if DEBUG
+        @TaskLocal package static var observedContinuingUserTransfer: (@Sendable () -> Void)?
+    #endif
+
     /// Returns when the person's transfers ended. Between two files of one selection no transfer runs for a moment, so
     /// the end counts only when none runs after `pause` either.
     public func userTransfersEnded(
@@ -337,6 +341,9 @@ public final class LibraryRuntimeState: @unchecked Sendable {
         for await current in updates() where current.activeUserTransferCount == 0 {
             await pause()
             if snapshot().activeUserTransferCount == 0 { return }
+            #if DEBUG
+                Self.observedContinuingUserTransfer?()
+            #endif
         }
     }
 
