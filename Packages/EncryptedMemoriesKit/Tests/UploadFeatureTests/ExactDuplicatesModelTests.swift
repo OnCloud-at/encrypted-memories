@@ -2493,6 +2493,38 @@ final class ExactDuplicatesModelTests: XCTestCase {
             model.keepSuggestions(in: .differing, item: libraryItem()).map(\.givesUpDetails), [true])
     }
 
+    func testMergeAllWhileOneMemberAwaitsFreshDetails() async throws {
+        let ready = manyGroups(ExactDuplicatesModel.mergeBatchSize + 1)
+        for replace in [false, true] {
+            let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA] + ready, coverage: .complete)])
+            finder.rawCategoryMembers = [a2]
+            let lifetime = ExactDuplicatesAccountLifetime()
+            var published = 0
+            let model = try XCTUnwrap(lifetime.replace(with: finder, didTrash: { moved, _ in published += moved.count }))
+            await model.load(checkAllGroups: true)
+            finder.heldGroups = ["A"]
+            finder.holdGate.close()
+            let check = Task { await model.load() }
+            await finder.holdGate.waitForArrival()
+            let item = libraryItem()
+            let plan = model.mergePlan(libraryRevision: 1, item: item)
+            XCTAssertTrue(model.hasMergeCandidates(libraryRevision: 1, item: item))
+            XCTAssertEqual(plan.title, L10n.string("duplicates.merge_all_title \(2 * ready.count)"))
+            XCTAssertEqual(plan.message, L10n.string("duplicates.merge_all_message \(ready.count)"))
+            finder.beforeMerge = {
+                if replace { _ = lifetime.replace(with: FakeDuplicateFinder(scans: [])) }
+            }
+            await model.mergeAll(plan, item: libraryItem(live: [ready[0].members[0]]))
+            finder.holdGate.open()
+            await check.value
+
+            let expected = ready.dropFirst().dropLast(replace ? 1 : 0).map(\.id)
+            XCTAssertEqual(finder.merges.map(\.group), expected)
+            XCTAssertEqual(published, replace ? 0 : expected.count)
+            XCTAssertEqual(finder.rankedGroups.last, ["A"])
+        }
+    }
+
     func testCachedDifferingPairCanSuggestAfterACompleteFreshRead() async {
         let pair = ExactDuplicateGroup(contentHash: "A", hashKeyEpoch: "e", members: [a1, a2])
         let finder = FakeDuplicateFinder(scans: [.init(groups: [pair, groupB], coverage: .complete)])
@@ -2500,12 +2532,10 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.stored = [a1: ExactDuplicateFingerprint(), a2: described, b1: described, b2: described]
         finder.fingerprints[b1] = described
         finder.fingerprints[b2] = described
-        // The saved details show both lists at once. Merge All of the review list waits for every group of it, and one
-        // progress covers both checks.
+        // A needs a fresh read. Only B is ready when the first check ends.
         let steps = PageSteps()
         finder.beforeRankingPage = { [weak model, b2] _ in
             guard let model else { return }
-            // The person moves a copy of another group to the trash in the viewer, which voids the page of the review list.
             if await steps.add(model) == 2 { await model.didTrashElsewhere([b2]) }
         }
 
@@ -2513,7 +2543,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         XCTAssertEqual(
             steps.fractions, [0, 0.5, 1], "the identical copies first, then the review list, and its page again")
-        XCTAssertEqual(steps.confirmable, [false, false, false], "neither list merges before the end")
+        XCTAssertEqual(steps.confirmable, [false, true, false], "only B, until it loses a member")
         XCTAssertNil(model.rankingLine)
         XCTAssertTrue(model.canConfirmKeepSuggestions)
         XCTAssertEqual(finder.rankedGroups.flatMap { $0 }, ["B", "A", "A"])
@@ -3235,7 +3265,7 @@ private final class PageSteps {
     /// Returns the number of pages so far.
     func add(_ model: ExactDuplicatesModel) -> Int {
         fractions.append(model.rankingLine?.fraction)
-        confirmable.append(model.canConfirmKeepSuggestions || model.canMerge)
+        confirmable.append(!model.mergePlan(libraryRevision: 0, item: { _ in nil }).isEmpty)
         return fractions.count
     }
 }
