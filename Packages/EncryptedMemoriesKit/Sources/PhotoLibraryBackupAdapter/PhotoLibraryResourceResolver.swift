@@ -46,6 +46,10 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
         self.assetLookup = assetLookup
     }
 
+    func isStandaloneVideo(_ source: UploadSourceIdentity) -> Bool {
+        assetLookup(source.identifier, PhotoKitAssetMapper.scanFetchOptions())?.mediaType == .video
+    }
+
     public func resolve(_ entry: UploadBackupSyncQueueEntry) async throws -> BackupResolvedResource? {
         try await resolve(entry, onPreparationProgress: { _ in })
     }

@@ -105,6 +105,7 @@ public actor BackupSyncRunner {
     /// Pushed runtime changes, such as a new network path. A change that makes the backup wait for Wi-Fi stops the
     /// transfers that already run, so their bytes do not continue on cellular data.
     private let runtimeChanges: (@Sendable () -> AsyncStream<LibraryRuntimeSnapshot>)?
+    private let isStandaloneVideo: @Sendable (UploadSourceIdentity) -> Bool
     /// Records that the source no longer exists, before its row goes, so missing-source recovery does not queue it
     /// again on every pass. Nil for sources without a catalog (folder backup, album scratch queues).
     private let markSourceUnavailable: (@Sendable (UploadSourceIdentity) -> Bool)?
@@ -143,6 +144,9 @@ public actor BackupSyncRunner {
     private var runningSources: [String: RunningSource] = [:]
     /// An interrupted source waits for the next drain, even when a concurrent scan makes it due again.
     private var deferredSources: [String: UploadSourceIdentity] = [:]
+    /// Metadata-only deferrals during one controller pass, across its drains while discovery is still running.
+    private var graceVideoIDs: Set<String> = []
+    private var isInShortGrace: @Sendable () async -> Bool = { false }
     /// Whether this pass already took a row whose last Photos request stalled (#1674).
     private var tookStalledRow = false
     /// The folder files that this round of the pass may claim, for the check whether other work waits (#1674).
@@ -241,6 +245,7 @@ public actor BackupSyncRunner {
         configuration: Configuration = Configuration(),
         throttleInputs: @Sendable @escaping () -> BackupThrottleInputs = { .unconstrained },
         runtimeChanges: (@Sendable () -> AsyncStream<LibraryRuntimeSnapshot>)? = nil,
+        isStandaloneVideo: @escaping @Sendable (UploadSourceIdentity) -> Bool = { _ in false },
         markSourceUnavailable: (@Sendable (UploadSourceIdentity) -> Bool)? = nil,
         clock: any BackupSchedulerClock = BackupContinuousClock(),
         events: (any BackupItemEventSink)? = nil,
@@ -263,6 +268,7 @@ public actor BackupSyncRunner {
         self.configuration = configuration
         self.throttleInputs = throttleInputs
         self.runtimeChanges = runtimeChanges
+        self.isStandaloneVideo = isStandaloneVideo
         self.markSourceUnavailable = markSourceUnavailable
         self.clock = clock
         self.now = now
@@ -361,7 +367,8 @@ public actor BackupSyncRunner {
     @discardableResult
     public func runUntilDrained(
         mode: DrainMode = .waitForScheduledRetries,
-        workIntent: LibraryWorkIntent = .automatic
+        workIntent: LibraryWorkIntent = .automatic,
+        isInShortGrace: @escaping @Sendable () async -> Bool = { false }
     ) async -> BackupSyncProgress {
         guard !isRunning else { return progress }
         runCancellationError = nil
@@ -379,6 +386,7 @@ public actor BackupSyncRunner {
         isRunning = true
         deletionStateInvalidated = false
         drainMode = mode
+        self.isInShortGrace = isInShortGrace
         stopRequested = false
         removedSources = []
         activeTransfers = [:]
@@ -444,11 +452,13 @@ public actor BackupSyncRunner {
         emitProgress()
 
         if mode == .eligibleOnly {
+            let deferredVideos = await videosDeferredInCurrentGrace()
             let nextRunnableDate: Date?
             do {
                 // Only the photo library drains in this mode, and its resolver gives no folder filter, so this read
                 // takes none.
-                nextRunnableDate = try queue.decisionNextRunnableDate(excludingSourcesOf: [])
+                nextRunnableDate = try queue.decisionNextRunnableDate(
+                    excludingSourcesOf: [], admittingFiles: nil, deferringGraceVideos: deferredVideos)
             } catch {
                 // An unknown date proves neither due work nor an empty queue.
                 queueReadUnknown = true
@@ -462,8 +472,9 @@ public actor BackupSyncRunner {
                 // The draft read is typed, so an unreadable queue answers unknown. Unknown never reads as absent:
                 // it refuses the claim that no upload work is left. `nil` marks the read that found no draft row.
                 progress.leavesNoUploadWork =
-                    StoreLookup(catching: { try queue.containsAny(in: [.blockedByDraft]) ? true : nil })
-                    == .absent
+                    deferredVideos.isEmpty
+                    && StoreLookup(catching: { try queue.containsAny(in: [.blockedByDraft]) ? true : nil })
+                        == .absent
                     && isQueueOperational()
                 return progress
             }
@@ -609,7 +620,8 @@ public actor BackupSyncRunner {
                 // Checked once per round, off this actor: a stalled network volume must not block it (#1583).
                 let files = await fileClaimFilterOffActor()
                 roundFileClaimFilter = files
-                // Both preparation steps above suspend. The claim itself must use the current turn and policy.
+                let deferredVideos = await videosDeferredInCurrentGrace()
+                // The preparation steps above suspend. The claim itself must use the current turn and policy.
                 let currentLimit = configuration.throttle.maxConcurrentItems(for: throttleInputs())
                 guard !stopRequested, !Task.isCancelled, currentLimit > 0 else { continue }
                 let limit = max(1, currentLimit - networkErrorStreak)
@@ -620,7 +632,8 @@ public actor BackupSyncRunner {
                     // taken as empty.
                     guard
                         let claimed = claimEligible(
-                            limit: limit - runningSources.count, workIntent: workIntent, files: files)
+                            limit: limit - runningSources.count, workIntent: workIntent, files: files,
+                            deferringGraceVideos: deferredVideos)
                     else {
                         queueReadUnknown = true
                         storeFailed = true
@@ -656,7 +669,7 @@ public actor BackupSyncRunner {
                     }
                     let idleWait: TimeInterval?
                     do {
-                        idleWait = try shortestPendingWait(policy: .idleScheduledRetries, files: files)
+                        idleWait = try await shortestPendingWait(policy: .idleScheduledRetries, files: files)
                     } catch {
                         // An unknown date ends the pass as unknown: it is not drained.
                         queueReadUnknown = true
@@ -679,7 +692,7 @@ public actor BackupSyncRunner {
                 // An unknown date waits without a timer: the settlement of a running item wakes the loop.
                 let wait =
                     runningSources.count < limit
-                    ? (try? shortestPendingWait(
+                    ? (try? await shortestPendingWait(
                         policy: .freeUploadSlots, files: files,
                         excludingSourcesOf: runningSources.values.map(\.source))) ?? nil
                     : nil
@@ -793,7 +806,8 @@ public actor BackupSyncRunner {
 
     /// `files`: a folder file whose folder the app cannot reach now stays unclaimed and unchanged (#1583).
     private func claimEligible(
-        limit: Int, workIntent: LibraryWorkIntent, files: BackupFileClaimFilter?
+        limit: Int, workIntent: LibraryWorkIntent, files: BackupFileClaimFilter?,
+        deferringGraceVideos videoIDs: Set<String>
     ) -> [UploadBackupClaimedEntry]? {
         let claimLimit = min(configuration.batchSize, max(1, limit))
         let excluded = sourcesAClaimLeavesOut
@@ -806,10 +820,12 @@ public actor BackupSyncRunner {
                 loadLocalReadFailureList()
             }
             return queue.claimRunnableOrderingLocalReadFailuresLast(
-                limit: claimLimit, claimedAt: now(), excludingSourcesOf: excluded, admittingFiles: files)
+                limit: claimLimit, claimedAt: now(), excludingSourcesOf: excluded, admittingFiles: files,
+                deferringGraceVideos: videoIDs)
         }
         return queue.claimRunnable(
-            limit: claimLimit, claimedAt: now(), excludingSourcesOf: excluded, admittingFiles: files
+            limit: claimLimit, claimedAt: now(), excludingSourcesOf: excluded, admittingFiles: files,
+            deferringGraceVideos: videoIDs
         )?.map {
             UploadBackupClaimedEntry(entry: $0, localReadFailure: .unknown)
         }
@@ -965,11 +981,13 @@ public actor BackupSyncRunner {
         policy: PendingWaitPolicy,
         files: BackupFileClaimFilter?,
         excludingSourcesOf excludedSources: [UploadSourceIdentity] = []
-    ) throws -> TimeInterval? {
+    ) async throws -> TimeInterval? {
+        let deferredVideos = await videosDeferredInCurrentGrace()
         let currentTime = now()
         var dates = [
             try queue.decisionNextRunnableDate(
-                excludingSourcesOf: excludedSources + Array(deferredSources.values), admittingFiles: files)
+                excludingSourcesOf: excludedSources + Array(deferredSources.values), admittingFiles: files,
+                deferringGraceVideos: deferredVideos)
         ]
         if policy == .freeUploadSlots {
             dates.append(try queue.decisionEarliestEntry(in: .blockedByDraft)?.updatedAt)
@@ -1146,6 +1164,13 @@ public actor BackupSyncRunner {
             } else {
                 deferInterruptedSource(checkingEntry, from: persistedState)
             }
+            return
+        }
+
+        if !isSourceRecheck, checkingEntry.remoteCommitReconciliation == nil,
+            await deferVideoInGrace(checkingEntry.source)
+        {
+            restoreUnstartedClaim(queuedEntry, from: persistedState)
             return
         }
 
@@ -1426,6 +1451,9 @@ public actor BackupSyncRunner {
                     }
                 }
             )
+        } catch is BackupGraceVideoDeferred {
+            restoreUnstartedClaim(queuedEntry, from: .uploading)
+            return
         } catch is BackupWorkDeferredError {
             guard let current = currentState(of: entry, fallback: persistedState) else { return }
             revert(entry, from: current)
@@ -2312,7 +2340,7 @@ public actor BackupSyncRunner {
                 }
                 if settlement.cancellation == nil || !sourceWasRemoved(entry) { stopRequested = true }
                 return .cancelled
-            } catch is BackupWorkDeferredError {
+            } catch is BackupWorkDeferredError, is BackupGraceVideoDeferred {
                 return .cancelled
             } catch {
                 if recordCancellation(error, for: entry) || stopRequested || failedWhileWaitingForWiFi() {
@@ -2698,6 +2726,25 @@ public actor BackupSyncRunner {
 
     /// A policy or source snapshot changed during preparation. Requeue without cancelling the operation.
     private struct BackupWorkDeferredError: Error {}
+    private struct BackupGraceVideoDeferred: Error {}
+
+    /// Starts a new controller pass. An ordinary window may take over the same pass without inheriting its exclusions.
+    package func resetGraceVideoDeferrals() { graceVideoIDs.removeAll() }
+
+    package func backgroundOpportunityChanged() { wakeScheduler() }
+
+    package func videosDeferredInCurrentGrace() async -> Set<String> {
+        guard !graceVideoIDs.isEmpty, await isInShortGrace() else { return [] }
+        return graceVideoIDs
+    }
+
+    private func deferVideoInGrace(_ source: UploadSourceIdentity) async -> Bool {
+        guard source.kind == .photoLibraryAsset, throttleInputs().isAppInBackground,
+            await isInShortGrace(), isStandaloneVideo(source)
+        else { return false }
+        graceVideoIDs.insert(source.identifier)
+        return true
+    }
     /// A background pass lets a photo whose local read failed wait behind the photos on the device (#274).
     private struct LocalReadFailureDeferral: Error {}
 
@@ -3385,6 +3432,10 @@ public actor BackupSyncRunner {
         // left Wi-Fi while the backup must wait for it does not start. The reservation has the kind that the setting
         // had before the wait: if the setting changed meanwhile, the transfer would run with the wrong kind of access.
         // In each case the row returns to the queue without an attempt and the next claim reserves again.
+        // A video can have been prepared in the foreground and still be waiting for this reservation at close.
+        let deferredByGrace = await deferVideoInGrace(entry.source)
+        guard !stopRequested, !Task.isCancelled else { throw CancellationError() }
+        if deferredByGrace { throw BackupGraceVideoDeferred() }
         guard try await admitsTransfer(for: source) else { throw CancellationError() }
         let network = try transferNetwork()
         guard network.usesMobileData == request.allowsExpensiveNetwork else { throw BackupWorkDeferredError() }

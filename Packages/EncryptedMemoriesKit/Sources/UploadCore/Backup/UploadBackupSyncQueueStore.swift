@@ -357,9 +357,10 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     }
 
     public func decisionNextRunnableDate(
-        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
+        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
+        deferringGraceVideos videoIDs: Set<String>
     ) throws -> Date? {
-        let exclusion = SourceExclusion(excludedSources, admittingFiles: files)
+        let exclusion = SourceExclusion(excludedSources, admittingFiles: files, deferringGraceVideos: videoIDs)
         return try connection.withLock {
             try beginReadLocked()
             var stmt: OpaquePointer?
@@ -442,10 +443,8 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     /// list, rows of listed photos come last, and each row says whether its photo is listed; otherwise the order is the
     /// normal one, and every answer is `unknown`.
     private func claimRunnableUnobserved(
-        limit: Int, claimedAt: Date, excludedSources: [UploadSourceIdentity], files: BackupFileClaimFilter?,
-        ordersLocalReadFailuresLast: Bool = false
+        limit: Int, claimedAt: Date, exclusion: SourceExclusion, ordersLocalReadFailuresLast: Bool
     ) -> [UploadBackupClaimedEntry]? {
-        let exclusion = SourceExclusion(excludedSources, admittingFiles: files)
         return connection.withLock {
             guard ordersLocalReadFailuresLast, localReadFailureHintsLoaded else {
                 return claimRunnableLocked(limit: limit, claimedAt: claimedAt, exclusion: exclusion).rows
@@ -2814,26 +2813,26 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
 
     public func claimRunnable(
         limit: Int, claimedAt: Date, excludingSourcesOf excludedSources: [UploadSourceIdentity],
-        admittingFiles files: BackupFileClaimFilter?
+        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos videoIDs: Set<String>
     ) -> [UploadBackupSyncQueueEntry]? {
-        claimNotifying(limit: limit, claimedAt: claimedAt, excludedSources: excludedSources, files: files)?.map(\.entry)
+        let exclusion = SourceExclusion(excludedSources, admittingFiles: files, deferringGraceVideos: videoIDs)
+        return claimNotifying(limit: limit, claimedAt: claimedAt, exclusion: exclusion)?.map(\.entry)
     }
 
     public func claimRunnableOrderingLocalReadFailuresLast(
         limit: Int, claimedAt: Date, excludingSourcesOf excludedSources: [UploadSourceIdentity],
-        admittingFiles files: BackupFileClaimFilter?
+        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos videoIDs: Set<String>
     ) -> [UploadBackupClaimedEntry]? {
-        claimNotifying(
-            limit: limit, claimedAt: claimedAt, excludedSources: excludedSources, files: files,
-            ordersLocalReadFailuresLast: true)
+        let exclusion = SourceExclusion(excludedSources, admittingFiles: files, deferringGraceVideos: videoIDs)
+        return claimNotifying(
+            limit: limit, claimedAt: claimedAt, exclusion: exclusion, ordersLocalReadFailuresLast: true)
     }
 
     private func claimNotifying(
-        limit: Int, claimedAt: Date, excludedSources: [UploadSourceIdentity], files: BackupFileClaimFilter?,
-        ordersLocalReadFailuresLast: Bool = false
+        limit: Int, claimedAt: Date, exclusion: SourceExclusion, ordersLocalReadFailuresLast: Bool = false
     ) -> [UploadBackupClaimedEntry]? {
         let claimed = claimRunnableUnobserved(
-            limit: limit, claimedAt: claimedAt, excludedSources: excludedSources, files: files,
+            limit: limit, claimedAt: claimedAt, exclusion: exclusion,
             ordersLocalReadFailuresLast: ordersLocalReadFailuresLast)
         if let claimed, !claimed.isEmpty { notify(UploadBackupSyncQueueChange(sources: claimed.map(\.entry.source))) }
         return claimed
@@ -3058,8 +3057,13 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         var keys: [(kind: String, identifier: String)] = []
         /// Nil admits every folder row.
         var files: BackupFileClaimFilter?
+        let graceVideoIDs: Set<String>
 
-        init(_ sources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter? = nil) {
+        init(
+            _ sources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter? = nil,
+            deferringGraceVideos videoIDs: Set<String> = []
+        ) {
+            graceVideoIDs = videoIDs
             var seen: Set<String> = []
             for source in sources where seen.insert(source.kind.rawValue + "|" + source.identifier).inserted {
                 keys.append((source.kind.rawValue, source.identifier))
@@ -3068,7 +3072,19 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         }
 
         var clause: String {
-            String(repeating: "\n  AND NOT (source_kind=? AND source_id=?)", count: keys.count) + fileClause
+            String(repeating: "\n  AND NOT (source_kind=? AND source_id=?)", count: keys.count)
+                + graceVideoClause + fileClause
+        }
+
+        // A saved receipt remains runnable, regardless of the media kind. One JSON parameter keeps the
+        // exclusion bounded by SQLite's data limit instead of the number of bind parameters.
+        private var graceVideoClause: String {
+            guard !graceVideoIDs.isEmpty else { return "" }
+            return """
+
+                  AND (source_kind<>? OR remote_commit_reconciliation IS NOT NULL
+                       OR source_id NOT IN (SELECT value FROM json_each(?)))
+                """
         }
 
         /// The rule of `BackupFileClaimFilter.admits(path:)`: a folder row in a present readable folder, or one that no
@@ -3102,6 +3118,12 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         for key in exclusion.keys {
             try connection.bindText(stmt, parameter, key.kind)
             try connection.bindText(stmt, parameter + 1, key.identifier)
+            parameter += 2
+        }
+        if !exclusion.graceVideoIDs.isEmpty {
+            let videoIDs = String(decoding: try JSONEncoder().encode(exclusion.graceVideoIDs), as: UTF8.self)
+            try connection.bindText(stmt, parameter, UploadSourceIdentity.Kind.photoLibraryAsset.rawValue)
+            try connection.bindText(stmt, parameter + 1, videoIDs)
             parameter += 2
         }
         guard exclusion.files != nil else { return parameter }

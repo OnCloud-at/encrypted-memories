@@ -378,14 +378,14 @@ public protocol UploadBackupSyncQueueStore: Sendable {
     /// row that the filter does not admit stays unclaimed and unchanged (#1583).
     func claimRunnable(
         limit: Int, claimedAt: Date, excludingSourcesOf excludedSources: [UploadSourceIdentity],
-        admittingFiles files: BackupFileClaimFilter?
+        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos videoIDs: Set<String>
     ) -> [UploadBackupSyncQueueEntry]?
     /// The same claim for a background pass (#274): rows of photos in the loaded local read failure list come after all
     /// other runnable rows, and each claimed row says whether its photo is in that list. Without a loaded list the order
     /// is the one of `claimRunnable`, and every answer is `unknown`.
     func claimRunnableOrderingLocalReadFailuresLast(
         limit: Int, claimedAt: Date, excludingSourcesOf excludedSources: [UploadSourceIdentity],
-        admittingFiles files: BackupFileClaimFilter?
+        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos videoIDs: Set<String>
     ) -> [UploadBackupClaimedEntry]?
     /// Replaces the local read failure list that only background claims read. The list lives with this connection,
     /// never in the queue file. False leaves no list: the claims then keep the normal order.
@@ -471,7 +471,8 @@ public protocol UploadBackupSyncQueueStore: Sendable {
     /// as in `claimRunnable`). Retry delays survive process death, so a restarted runner can wait for due work
     /// instead of declaring the queue drained. With `files`, only rows that a claim with the same filter can take count.
     func decisionNextRunnableDate(
-        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
+        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
+        deferringGraceVideos videoIDs: Set<String>
     ) throws -> Date?
     /// Earliest eligible or backoff row for status and scheduling. Unlike `claimRunnable`, this is ordered by
     /// eligibility rather than newest-photo execution priority.
@@ -520,6 +521,31 @@ public extension UploadBackupSyncQueueStore {
     /// Sources with any queue row, across resources and revisions. Nil means a failed read.
     func sourcesWithEntries(_ sources: [UploadSourceIdentity]) -> Set<UploadSourceIdentity>? {
         sourcesWithEntries(sources, outside: [])
+    }
+
+    func claimRunnable(
+        limit: Int, claimedAt: Date, excludingSourcesOf excludedSources: [UploadSourceIdentity],
+        admittingFiles files: BackupFileClaimFilter?
+    ) -> [UploadBackupSyncQueueEntry]? {
+        claimRunnable(
+            limit: limit, claimedAt: claimedAt, excludingSourcesOf: excludedSources, admittingFiles: files,
+            deferringGraceVideos: [])
+    }
+
+    func claimRunnableOrderingLocalReadFailuresLast(
+        limit: Int, claimedAt: Date, excludingSourcesOf excludedSources: [UploadSourceIdentity],
+        admittingFiles files: BackupFileClaimFilter?
+    ) -> [UploadBackupClaimedEntry]? {
+        claimRunnableOrderingLocalReadFailuresLast(
+            limit: limit, claimedAt: claimedAt, excludingSourcesOf: excludedSources, admittingFiles: files,
+            deferringGraceVideos: [])
+    }
+
+    func decisionNextRunnableDate(
+        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
+    ) throws -> Date? {
+        try decisionNextRunnableDate(
+            excludingSourcesOf: excludedSources, admittingFiles: files, deferringGraceVideos: [])
     }
 
     func claimRunnable(

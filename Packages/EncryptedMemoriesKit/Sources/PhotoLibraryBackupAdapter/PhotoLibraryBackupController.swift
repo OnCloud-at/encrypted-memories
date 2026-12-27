@@ -299,6 +299,7 @@ public final class PhotoLibraryBackupController {
     ]
     /// The result of the active run when it only scans, for a refresh window.
     private var activeRefreshScan: RefreshScanResult?
+    private var reconcileWake: BackupWorkWake?
     private let firstNetworkPathWait: Duration
     private let heartbeatInterval: TimeInterval
     private var firstNetworkPathWaitTask: Task<Void, Never>?
@@ -451,13 +452,14 @@ public final class PhotoLibraryBackupController {
                     _ = try Self.reserveCatalogReplay(catalogStore: catalogStore, queueStore: queueStore)
                 }
             )
+            let resolver = PhotoLibraryResourceResolver(
+                tempStore: tempStore,
+                cloudIdentifierProvider: { catalogStore.cachedCloudIdentifier(for: $0) }
+            )
             let runner = BackupSyncRunner(
                 queue: queueStore,
                 preflight: preflight,
-                resolver: PhotoLibraryResourceResolver(
-                    tempStore: tempStore,
-                    cloudIdentifierProvider: { catalogStore.cachedCloudIdentifier(for: $0) }
-                ),
+                resolver: resolver,
                 identityResolver: identityResolver,
                 uploader: uploader,
                 tagAdder: tagAdder,
@@ -465,6 +467,7 @@ public final class PhotoLibraryBackupController {
                 configuration: Self.runnerConfiguration(retry: retryPolicy),
                 throttleInputs: runtimeSignals.current,
                 runtimeChanges: runtimeSignals.updates,
+                isStandaloneVideo: resolver.isStandaloneVideo,
                 markSourceUnavailable: { source in
                     guard PhotoLibraryResourceResolver.photosNoLongerLists(source.identifier) else { return false }
                     return catalogStore.recordUnavailableSource(source, at: Date())
@@ -917,6 +920,7 @@ public final class PhotoLibraryBackupController {
     /// the app without a change notification; the pass reads the persistent change history since its last run.
     /// The person may have changed the Photos access in the system settings meanwhile; returned access starts the pass.
     public func applicationDidBecomeActive() {
+        if let reconcileWake { Task { await reconcileWake.signal() } }
         onLibraryChange?()
         refreshAccessState()
         guard isEnabled, !isUserPaused, !isSyncing else { return }
@@ -1295,6 +1299,8 @@ public final class PhotoLibraryBackupController {
             // The pass runs on the window's time until it ends or the window ends.
             backgroundLog.notice(.photoBackup, "window.tookOver", [(.init("owner"), Self.logValue(owner))])
             onRunStarted?(run.runID)
+            await runner?.backgroundOpportunityChanged()
+            await reconcileWake?.signal()
             await waitForAdoptedRun(run)
             // The person's retry waited for Wi-Fi while the taken-over pass ran, and that pass does not carry it. The
             // window still has time, so it runs the retry as its own pass instead of leaving it to a later window.
@@ -1320,6 +1326,15 @@ public final class PhotoLibraryBackupController {
         onRunStarted?(run.runID)
         await run.task.value
         return Task.isCancelled ? .interrupted : .ran
+    }
+
+    private func isInShortGrace(runID: String) -> Bool {
+        #if os(iOS)
+            activeRunID == runID && runtimeSignals.current().isAppInBackground
+                && !BackgroundBackupRunProtection.shared.isProtected(owner: self, runID: runID)
+        #else
+            false
+        #endif
     }
 
     /// What a window can do for the backup now. Only a long window needs a network that permits uploads. Before the
@@ -1571,6 +1586,7 @@ public final class PhotoLibraryBackupController {
             // items, and it is the only runner caller. A slow scan cannot block uploads.
             self?.beginScanPhase()
             let scanDone = BackupScanSignal()
+            self?.reconcileWake = scanDone.wake
             let workIntent = Self.workIntent(for: owner)
             var scanFinished = false
             #if DEBUG
@@ -1580,7 +1596,8 @@ public final class PhotoLibraryBackupController {
                 runner: runner,
                 scanDone: scanDone,
                 workIntent: workIntent,
-                queue: queueStore
+                queue: queueStore,
+                isInShortGrace: { [weak self] in await self?.isInShortGrace(runID: runID) == true }
             )
             do {
                 try await Self.scanLibrary(
@@ -1775,14 +1792,21 @@ public final class PhotoLibraryBackupController {
         scanDone: BackupScanSignal,
         workIntent: LibraryWorkIntent,
         queue: UploadBackupSyncQueueManifestStore,
+        isInShortGrace: @escaping @Sendable () async -> Bool = { false },
         coalescing: TimeInterval = 1,
         clock: any BackupSchedulerClock = BackupContinuousClock(),
         now: @escaping @Sendable () -> Date = { Date() }
     ) async -> BackupSyncProgress {
-        await reconcileWhileScanning(
-            drain: { await runner.runUntilDrained(mode: .eligibleOnly, workIntent: workIntent) },
+        await runner.resetGraceVideoDeferrals()
+        return await reconcileWhileScanning(
+            drain: {
+                await runner.runUntilDrained(
+                    mode: .eligibleOnly, workIntent: workIntent, isInShortGrace: isInShortGrace)
+            },
             isQueueOperational: { await runner.isQueueOperational() },
-            scanDone: scanDone, queue: queue, coalescing: coalescing, clock: clock, now: now)
+            scanDone: scanDone, queue: queue,
+            deferringGraceVideos: { await runner.videosDeferredInCurrentGrace() },
+            coalescing: coalescing, clock: clock, now: now)
     }
 
     /// The same loop over any drain, so a test can count the drains of a row that stays due.
@@ -1791,6 +1815,7 @@ public final class PhotoLibraryBackupController {
         isQueueOperational: @escaping @Sendable () async -> Bool,
         scanDone: BackupScanSignal,
         queue: UploadBackupSyncQueueManifestStore,
+        deferringGraceVideos: @escaping @Sendable () async -> Set<String> = { [] },
         coalescing: TimeInterval,
         clock: any BackupSchedulerClock,
         now: @escaping @Sendable () -> Date
@@ -1814,7 +1839,8 @@ public final class PhotoLibraryBackupController {
             }
             // A row that is already due (its date passed after the drain's last claim) wakes the next drain at once;
             // the pause below keeps that to one drain per `coalescing` seconds. Cancellation wakes the wait.
-            await scanDone.wake.wait(atMost: nextDueDelay(in: queue, now: now()), clock: clock)
+            let delay = nextDueDelay(in: queue, now: now(), deferringGraceVideos: await deferringGraceVideos())
+            await scanDone.wake.wait(atMost: delay, clock: clock)
             // Writes of the same scan chunk drain together. A scan that ended before the pause drains at once; one that
             // ends during it, and a stored date, drain at most `coalescing` seconds later.
             if await !scanDone.isDone() { try? await clock.sleep(for: coalescing) }
@@ -1846,12 +1872,15 @@ public final class PhotoLibraryBackupController {
 
     /// Seconds until the earliest persisted retry date or draft re-check, 0 when one is already due, or nil when
     /// nothing waits for a date. A due date counts: as the minimum it would otherwise hide every later date.
-    nonisolated static func nextDueDelay(in queue: UploadBackupSyncQueueManifestStore, now: Date) -> TimeInterval? {
+    nonisolated static func nextDueDelay(
+        in queue: UploadBackupSyncQueueManifestStore, now: Date, deferringGraceVideos videoIDs: Set<String> = []
+    ) -> TimeInterval? {
         // A blocked draft stores its re-check date as `updatedAt`, as the runner's own wait reads it.
         let dates: [Date?]
         do {
             dates = [
-                try queue.decisionNextRunnableDate(excludingSourcesOf: []),
+                try queue.decisionNextRunnableDate(
+                    excludingSourcesOf: [], admittingFiles: nil, deferringGraceVideos: videoIDs),
                 try queue.decisionEarliestEntry(in: .blockedByDraft)?.updatedAt,
             ]
         } catch {
@@ -3093,6 +3122,7 @@ public final class PhotoLibraryBackupController {
         activeRunID = nil
         activeRunOwner = nil
         activeRefreshScan = nil
+        reconcileWake = nil
         isSyncing = false
         settlingRunIDs.insert(runID)
         var settledStatus: BackupStatus?
