@@ -100,7 +100,7 @@ public struct PersonPhotos: Sendable {
 public enum PersonField: Sendable {
     case name(String?)
     case birthday(FaceBirthDate?)
-    case contact(String?)
+    case contact(FaceContact?)
     case cover(FaceID?)
 
     func apply(to current: inout FacePersonDetails, expecting old: FacePersonDetails) throws {
@@ -112,9 +112,9 @@ public enum PersonField: Sendable {
         case .birthday(let birthday):
             guard current.birthDate == old.birthDate else { throw FaceStoreError.changed }
             current.birthDate = birthday
-        case .contact(let identifier):
-            guard current.contactIdentifier == old.contactIdentifier else { throw FaceStoreError.changed }
-            current.contactIdentifier = identifier
+        case .contact(let contact):
+            guard current.contact == old.contact else { throw FaceStoreError.changed }
+            current.contact = contact
         case .cover(let cover):
             guard current.coverID == old.coverID else { throw FaceStoreError.changed }
             current.coverID = cover
@@ -161,7 +161,7 @@ public struct PersonMergeProposal: Sendable {
     public let draft: PersonMergeDraft?
     public let nameChoices: Set<String>
     public let birthdayChoices: Set<FaceBirthDate>
-    public let contactChoices: Set<String>
+    public let contactChoices: Set<FaceContact>
     public let coverChoices: Set<FaceID>
 
     public init(_ participants: [FacePerson], draft: PersonMergeDraft?) throws {
@@ -170,7 +170,7 @@ public struct PersonMergeProposal: Sendable {
         details = try participants.map { try draft?.applying(to: $0) ?? $0.details }
         nameChoices = Set(details.compactMap(\.name))
         birthdayChoices = Set(details.compactMap(\.birthDate))
-        contactChoices = Set(details.compactMap(\.contactIdentifier))
+        contactChoices = Set(details.compactMap(\.contact))
         coverChoices = Set(details.compactMap(\.coverID))
     }
 
@@ -192,7 +192,7 @@ public struct PersonMergeProposal: Sendable {
         return try FacePersonDetails(
             name: resolve(nameChoices, choices?.name),
             birthDate: resolve(birthdayChoices, choices?.birthDate),
-            contactIdentifier: resolve(contactChoices, choices?.contactIdentifier),
+            contact: resolve(contactChoices, choices?.contact),
             coverID: resolve(coverChoices, choices?.coverID))
     }
 }

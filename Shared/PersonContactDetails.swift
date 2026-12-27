@@ -2,22 +2,27 @@ import Contacts
 import Foundation
 import MLSearchCore
 
-enum PersonContactDetails {
-    static var keys: [any CNKeyDescriptor] {
-        [CNContactFormatter.descriptorForRequiredKeys(for: .fullName), CNContactBirthdayKey as NSString]
+extension FaceContact {
+    static var contactKeys: [any CNKeyDescriptor] {
+        [
+            CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
+            CNContactNicknameKey as NSString, CNContactBirthdayKey as NSString,
+        ]
     }
 
-    static func select(_ contact: CNContact, using selection: (String, FaceBirthDate?, String) -> Void) {
+    init(_ contact: CNContact) {
         let nameKeys = CNContactFormatter.descriptorForRequiredKeys(for: .fullName)
         let name =
             contact.areKeysAvailable([nameKeys]) ? CNContactFormatter.string(from: contact, style: .fullName) : nil
+        let nickname = contact.isKeyAvailable(CNContactNicknameKey) ? contact.nickname : ""
         let birthday = contact.isKeyAvailable(CNContactBirthdayKey) ? contact.birthday : nil
         let date = birthday.flatMap { value -> FaceBirthDate? in
-            guard let year = value.year, year > 0, let month = value.month, let day = value.day,
-                DateComponents(year: year, month: month, day: day).isValidDate(in: Calendar(identifier: .gregorian))
+            guard value.year.map({ $0 > 0 }) ?? true, let month = value.month, let day = value.day,
+                DateComponents(year: value.year ?? 2000, month: month, day: day)
+                    .isValidDate(in: Calendar(identifier: .gregorian))
             else { return nil }
-            return FaceBirthDate(year: year, month: month, day: day)
+            return FaceBirthDate(year: value.year, month: month, day: day)
         }
-        selection(name ?? "", date, contact.identifier)
+        self.init(name: name ?? "", nickname: nickname.isEmpty ? nil : nickname, birthday: date)
     }
 }

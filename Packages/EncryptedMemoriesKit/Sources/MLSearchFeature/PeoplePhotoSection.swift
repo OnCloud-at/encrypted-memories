@@ -6,7 +6,7 @@ public struct PeoplePhotoSection: View {
     private let item: PhotoItem
     private let search: MLSmartSearchController?
     private let thumbnail: PeopleThumbnail
-    private let picker: PickPersonContact?
+    private let picker: PickPersonContact
     private let open: (FacePersonID) -> Void
     @Environment(\.dynamicTypeSize) private var size
     @State private var model = PeopleModel()
@@ -20,7 +20,7 @@ public struct PeoplePhotoSection: View {
 
     public init(
         item: PhotoItem, search: MLSmartSearchController?, thumbnail: @escaping PeopleThumbnail,
-        picker: PickPersonContact? = nil, open: @escaping (FacePersonID) -> Void
+        picker: @escaping PickPersonContact, open: @escaping (FacePersonID) -> Void
     ) {
         self.item = item
         self.search = search
@@ -104,7 +104,7 @@ public struct PeoplePhotoSection: View {
                     if let name = face.details.name {
                         VStack(alignment: horizontal ? .leading : .center, spacing: 2) {
                             Text(name)
-                            if let label = age(face.details.birthDate) {
+                            if let label = age(face.details.birthday) {
                                 Text(label).font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -117,7 +117,7 @@ public struct PeoplePhotoSection: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(face.details.name ?? L10n.string("people.unnamed"))
-            .accessibilityValue(age(face.details.birthDate) ?? "")
+            .accessibilityValue(age(face.details.birthday) ?? "")
             .accessibilityIdentifier("people.photoFace")
             .contextMenu { remove(face) }
             .accessibilityActions { remove(face) }

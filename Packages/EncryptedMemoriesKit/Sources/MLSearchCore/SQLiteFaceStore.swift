@@ -54,11 +54,11 @@ public struct StoredFace: Hashable, Sendable {
 }
 
 public struct FaceBirthDate: Hashable, Sendable, Codable {
-    public let year: Int
+    public let year: Int?
     public let month: Int
     public let day: Int
 
-    public init(year: Int, month: Int, day: Int) {
+    public init(year: Int?, month: Int, day: Int) {
         self.year = year
         self.month = month
         self.day = day
@@ -71,6 +71,7 @@ public struct FaceBirthDate: Hashable, Sendable, Codable {
 
     /// Completed months until the second birthday, then completed years.
     public func age(at date: Date, in timeZone: TimeZone) -> Age? {
+        guard let year else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         let day = DateComponents(year: year, month: month, day: day)
@@ -81,21 +82,44 @@ public struct FaceBirthDate: Hashable, Sendable, Codable {
     }
 }
 
+public struct FaceContact: Hashable, Sendable, Codable {
+    public let name: String
+    public let nickname: String?
+    public let birthday: FaceBirthDate?
+
+    public init(name: String, nickname: String? = nil, birthday: FaceBirthDate? = nil) {
+        self.name = name
+        self.nickname = nickname
+        self.birthday = birthday
+    }
+}
+
 /// What the user entered about a person.
 public struct FacePersonDetails: Hashable, Sendable, Codable {
     public var name: String?
     public var birthDate: FaceBirthDate?
-    public var contactIdentifier: String?
+    public var contact: FaceContact?
     public var coverID: FaceID?
     fileprivate var hidden: Bool?
+    public var birthday: FaceBirthDate? { birthDate ?? contact?.birthday }
 
     public init(
-        name: String? = nil, birthDate: FaceBirthDate? = nil, contactIdentifier: String? = nil, coverID: FaceID? = nil
+        name: String? = nil, birthDate: FaceBirthDate? = nil, contact: FaceContact? = nil, coverID: FaceID? = nil
     ) {
-        self.contactIdentifier = contactIdentifier
+        self.contact = contact
         self.coverID = coverID
         self.name = name
         self.birthDate = birthDate
+    }
+
+    public mutating func selectContact(_ contact: FaceContact) {
+        if name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true { name = nil }
+        self.contact = contact
+    }
+
+    public func nameForSave(previousContact: FaceContact?) -> String? {
+        guard name == nil, let contact, contact != previousContact, !contact.name.isEmpty else { return name }
+        return contact.name
     }
 }
 
@@ -685,6 +709,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             try Task.checkCancellation()
             guard !person.isHidden, let details = person.details, let name = details.name,
                 query.isEmpty || name.localizedStandardContains(query)
+                    || details.contact?.nickname?.localizedStandardContains(query) == true
             else { continue }
             let position =
                 matches.firstIndex {
@@ -726,16 +751,18 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         return result
     }
 
-    /// The photos of every person whose name has, for each word of `text`, a word that starts with it. Hidden people
-    /// stay out.
+    /// Find a person when every search word starts a word in their name or nickname.
     public func photos(ofPeopleNamed text: String) throws -> Set<PhotoUID> {
         let words = MLTextIndexNormalizer.tokens(in: text)
         guard !words.isEmpty else { return [] }
         var uids: Set<PhotoUID> = []
         let people = try connection.withLock { try enteredPersons() }
+        func matches(_ name: String?) -> Bool {
+            let tokens = MLTextIndexNormalizer.tokens(in: name ?? "")
+            return words.allSatisfy { word in tokens.contains { $0.hasPrefix(word) } }
+        }
         for (id, person) in people where !person.isHidden {
-            let name = MLTextIndexNormalizer.tokens(in: person.details?.name ?? "")
-            if words.allSatisfy({ word in name.contains { $0.hasPrefix(word) } }) {
+            if matches(person.details?.name) || matches(person.details?.contact?.nickname) {
                 uids.formUnion(try photoIDs(of: id))
             }
         }
@@ -824,7 +851,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 if !birthExtra.isEmpty { extendedBirthday = details.birthDate }
             }
             extra = object.filter {
-                !["name", "birthDate", "coverID", "contactIdentifier", "hidden", "userEditedAt"].contains($0.key)
+                !["name", "birthDate", "coverID", "contact", "hidden", "userEditedAt"].contains($0.key)
             }
         }
 

@@ -6,39 +6,54 @@ import PhotosCore
 import SwiftUI
 
 struct PersonContactPicker: View {
-    let select: (String, FaceBirthDate?, String) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var allowed: Bool?
+    @Binding var isPresented: Bool
+    let select: (FaceContact) -> Void
+    @State private var allowed = false
+    @State private var denied = false
     private let store = CNContactStore()
 
-    @MainActor static let present: PickPersonContact = { AnyView(Self(select: $0)) }
+    @MainActor static let present: PickPersonContact = { shown, select in
+        AnyView(Self(isPresented: shown, select: select))
+    }
 
     var body: some View {
-        Group {
-            switch allowed {
-            case .some(true):
-                NativePicker(store: store, select: select, close: { dismiss() }, failed: { allowed = false })
-                    .frame(width: 220, height: 32)
-            case .some(false):
-                VStack {
-                    Text(L10n.string("people.contacts_unavailable"))
-                    Button(L10n.string("action.done")) { dismiss() }
-                }.padding()
-            case nil:
-                ProgressView().padding()
+        Color.clear.background {
+            if allowed {
+                NativePicker(store: store, select: select, close: { isPresented = false })
             }
         }
-        .task {
-            let granted = (try? await store.requestAccess(for: .contacts)) == true
-            if !Task.isCancelled { allowed = granted }
+        .task(id: isPresented) {
+            guard isPresented else {
+                allowed = false
+                return
+            }
+            switch CNContactStore.authorizationStatus(for: .contacts) {
+            case .authorized:
+                allowed = true
+            case .notDetermined:
+                let granted = (try? await store.requestAccess(for: .contacts)) == true
+                guard !Task.isCancelled else { return }
+                allowed = granted
+                if !granted { isPresented = false }
+            default:
+                isPresented = false
+                denied = true
+            }
+        }
+        .alert(L10n.string("people.contacts_denied"), isPresented: $denied) {
+            Button(L10n.string("action.open_settings")) {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Contacts") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+            Button(L10n.string("action.cancel"), role: .cancel) {}
         }
     }
 
     private struct NativePicker: NSViewRepresentable {
         let store: CNContactStore
-        let select: (String, FaceBirthDate?, String) -> Void
+        let select: (FaceContact) -> Void
         let close: () -> Void
-        let failed: () -> Void
 
         func makeCoordinator() -> Coordinator { Coordinator(owner: self) }
         func makeNSView(context: Context) -> Anchor {
@@ -74,16 +89,9 @@ struct PersonContactPicker: View {
             }
 
             func contactPicker(_ picker: CNContactPicker, didSelect contact: CNContact) {
-                guard
-                    let details = try? owner.store.unifiedContact(
-                        withIdentifier: contact.identifier, keysToFetch: PersonContactDetails.keys)
-                else {
-                    picker.delegate = nil
-                    owner.failed()
-                    return
-                }
-                PersonContactDetails.select(details, using: owner.select)
-                owner.close()
+                let details = try? owner.store.unifiedContact(
+                    withIdentifier: contact.identifier, keysToFetch: FaceContact.contactKeys)
+                owner.select(FaceContact(details ?? contact))
             }
 
             func contactPickerDidClose(_ picker: CNContactPicker) { owner.close() }

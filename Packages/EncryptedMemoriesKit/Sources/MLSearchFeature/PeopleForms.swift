@@ -4,18 +4,21 @@ import MLSearchCore
 import PhotosCore
 import SwiftUI
 
-public typealias PickPersonContact = (@escaping (String, FaceBirthDate?, String) -> Void) -> AnyView
+public typealias PickPersonContact = @MainActor (Binding<Bool>, @escaping (FaceContact) -> Void) -> AnyView
 
 private struct PersonForm: View {
     let person: FacePerson
     @Bindable var model: PeopleModel
     let thumbnail: PeopleThumbnail
-    let picker: PickPersonContact?
+    let picker: PickPersonContact
     @Environment(\.dismiss) private var dismiss
     @State private var draft: FacePersonDetails
     @State private var showPicker = false
 
-    init(person: FacePerson, model: PeopleModel, thumbnail: @escaping PeopleThumbnail, picker: PickPersonContact?) {
+    init(
+        person: FacePerson, model: PeopleModel, thumbnail: @escaping PeopleThumbnail,
+        picker: @escaping PickPersonContact
+    ) {
         self.person = person
         self.model = model
         self.thumbnail = thumbnail
@@ -23,13 +26,13 @@ private struct PersonForm: View {
         _draft = State(initialValue: person.details)
     }
 
+    private var name: String? { draft.nameForSave(previousContact: person.details.contact) }
+
     private var fields: [PersonField] {
         var result: [PersonField] = []
-        if draft.name != person.details.name { result.append(.name(draft.name)) }
+        if name != person.details.name { result.append(.name(name)) }
         if draft.birthDate != person.details.birthDate { result.append(.birthday(draft.birthDate)) }
-        if draft.contactIdentifier != person.details.contactIdentifier {
-            result.append(.contact(draft.contactIdentifier))
-        }
+        if draft.contact != person.details.contact { result.append(.contact(draft.contact)) }
         return result
     }
 
@@ -38,7 +41,7 @@ private struct PersonForm: View {
     }
 
     private var suggestions: [FacePerson] {
-        let term = draft.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let term = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !term.isEmpty else { return [] }
         return Array(
             (model.directory?.named ?? []).lazy.filter {
@@ -53,8 +56,7 @@ private struct PersonForm: View {
                 Section {
                     TextField(
                         L10n.string("albums.name_label"),
-                        text: Binding(
-                            get: { draft.name ?? "" }, set: { draft.name = $0 })
+                        text: Binding(get: { name ?? "" }, set: { draft.name = $0 })
                     )
                     .accessibilityIdentifier("people.name")
                     ForEach(suggestions, id: \.id) { other in
@@ -71,35 +73,7 @@ private struct PersonForm: View {
                 } footer: {
                     Text(L10n.string("people.name_footer"))
                 }
-                Section(L10n.string("people.birthday")) {
-                    if draft.birthDate != nil {
-                        DatePicker(
-                            L10n.string("people.birthday"), selection: birthday,
-                            in: ...Date.now, displayedComponents: .date)
-                        Button(L10n.string("people.remove_birthday")) { draft.birthDate = nil }
-                    } else {
-                        Button(L10n.string("albums.add_photos_confirm")) { birthday.wrappedValue = .now }
-                    }
-                }
-                if picker != nil || draft.contactIdentifier != nil {
-                    Section {
-                        if let picker {
-                            Button(L10n.string("people.contacts")) { showPicker = true }
-                                .sheet(isPresented: $showPicker) {
-                                    picker { name, birth, id in
-                                        showPicker = false
-                                        guard !model.locksDraft else { return }
-                                        if !name.isEmpty { draft.name = name }
-                                        if let birth { draft.birthDate = birth }
-                                        draft.contactIdentifier = id
-                                    }
-                                }
-                        }
-                        if draft.contactIdentifier != nil {
-                            Button(L10n.string("people.unlink")) { draft.contactIdentifier = nil }
-                        }
-                    }
-                }
+                birthdayAndContact
                 Section {
                     if model.canChooseMerge(for: person) {
                         Button(L10n.string("people.merge_with")) {
@@ -140,24 +114,78 @@ private struct PersonForm: View {
         .onChange(of: person.details) { previous, current in
             if draft.name == previous.name { draft.name = current.name }
             if draft.birthDate == previous.birthDate { draft.birthDate = current.birthDate }
-            if draft.contactIdentifier == previous.contactIdentifier {
-                draft.contactIdentifier = current.contactIdentifier
-            }
+            if draft.contact == previous.contact { draft.contact = current.contact }
         }
         .modifier(PeopleMergeSheets(model: model, thumbnail: thumbnail, enabled: true))
+    }
+
+    private var birthdayAndContact: some View {
+        Section {
+            if draft.birthDate != nil {
+                DatePicker(
+                    L10n.string("people.birthday"), selection: birthday, in: ...Date.now, displayedComponents: .date)
+                Button(L10n.string("people.remove_birthday")) { draft.birthDate = nil }
+            } else {
+                LabeledContent(L10n.string("people.birthday")) {
+                    Button(draft.birthday?.title ?? L10n.string("albums.add_photos_confirm")) {
+                        birthday.wrappedValue = draft.birthday?.dateForEditing ?? .now
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            HStack {
+                if let contact = draft.contact {
+                    LabeledContent(L10n.string("people.contact"), value: contact.name)
+                } else {
+                    Button(L10n.string("people.contacts")) { showPicker = true }
+                }
+            }
+            .background {
+                picker($showPicker) { contact in
+                    guard !model.locksDraft else { return }
+                    draft.selectContact(contact)
+                }
+            }
+            if draft.contact != nil {
+                Button(L10n.string("people.unlink")) { draft.contact = nil }
+            }
+        } footer: {
+            if draft.birthday == nil { Text(L10n.string("people.birthday_footer")) }
+        }
     }
 
     private var birthday: Binding<Date> {
         let calendar = Calendar(identifier: .gregorian)
         return Binding {
-            guard let date = draft.birthDate else { return .now }
-            return calendar.date(from: DateComponents(year: date.year, month: date.month, day: date.day)) ?? .now
+            draft.birthDate?.dateForEditing ?? .now
         } set: { value in
             let components = calendar.dateComponents([.year, .month, .day], from: value)
             if let year = components.year, let month = components.month, let day = components.day {
                 draft.birthDate = FaceBirthDate(year: year, month: month, day: day)
             }
         }
+    }
+}
+
+private extension FaceBirthDate {
+    var title: String {
+        let calendar = Calendar(identifier: .gregorian)
+        guard let date = calendar.date(from: DateComponents(year: year ?? 2000, month: month, day: day)) else {
+            return ""
+        }
+        let style = Date.FormatStyle.dateTime.month(.wide).day()
+        return date.formatted(year == nil ? style : style.year())
+    }
+
+    var dateForEditing: Date {
+        let calendar = Calendar(identifier: .gregorian)
+        let now = Date.now
+        if let year, let date = calendar.date(from: DateComponents(year: year, month: month, day: day)) {
+            return min(date, now)
+        }
+        return calendar.nextDate(
+            after: now, matching: DateComponents(month: month, day: day), matchingPolicy: .strict,
+            direction: .backward) ?? now
     }
 }
 
@@ -176,16 +204,11 @@ private struct MergeChoices: View {
                         PeoplePortrait(face: person.cover, name: details.name, thumbnail: thumbnail)
                             .frame(width: 72, height: 72)
                         choice(\.name, details, proposal.nameChoices, title: details.name ?? "")
-                        if let birth = details.birthDate {
-                            let date = Calendar(identifier: .gregorian).date(
-                                from: DateComponents(year: birth.year, month: birth.month, day: birth.day))
-                            choice(
-                                \.birthDate, details, proposal.birthdayChoices,
-                                title: date?.formatted(date: .long, time: .omitted) ?? "")
-                        }
+                        choice(\.birthDate, details, proposal.birthdayChoices, title: details.birthDate?.title ?? "")
+                        let contactName = details.contact?.name ?? ""
                         choice(
-                            \.contactIdentifier, details, proposal.contactChoices,
-                            title: L10n.string("people.contact"))
+                            \.contact, details, proposal.contactChoices,
+                            title: contactName.isEmpty ? L10n.string("people.contact") : contactName)
                         choice(\.coverID, details, proposal.coverChoices, title: L10n.string("people.cover"))
                     }
                 }
@@ -284,7 +307,7 @@ private struct PeopleMergeSheets: ViewModifier {
 private struct PersonSheets: ViewModifier {
     @Bindable var model: PeopleModel
     let thumbnail: PeopleThumbnail
-    let picker: PickPersonContact?
+    let picker: PickPersonContact
     @Environment(\.undoManager) private var undoManager
 
     private var failure: String {
@@ -342,7 +365,7 @@ private struct PersonSheets: ViewModifier {
 
 public extension View {
     func personSheets(
-        _ model: PeopleModel, thumbnail: @escaping PeopleThumbnail, picker: PickPersonContact? = nil
+        _ model: PeopleModel, thumbnail: @escaping PeopleThumbnail, picker: @escaping PickPersonContact
     ) -> some View {
         modifier(PersonSheets(model: model, thumbnail: thumbnail, picker: picker))
     }

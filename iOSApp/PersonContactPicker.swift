@@ -5,12 +5,14 @@ import MLSearchFeature
 import SwiftUI
 
 struct PersonContactPicker: UIViewControllerRepresentable {
-    let select: (String, FaceBirthDate?, String) -> Void
+    let select: (FaceContact) -> Void
     @Environment(\.dismiss) private var dismiss
 
-    init(select: @escaping (String, FaceBirthDate?, String) -> Void) { self.select = select }
+    init(select: @escaping (FaceContact) -> Void) { self.select = select }
 
-    @MainActor static let present: PickPersonContact = { AnyView(Self(select: $0)) }
+    @MainActor static let present: PickPersonContact = { shown, select in
+        AnyView(Color.clear.sheet(isPresented: shown) { Self(select: select) })
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(owner: self) }
     func makeUIViewController(context: Context) -> CNContactPickerViewController {
@@ -27,7 +29,7 @@ struct PersonContactPicker: UIViewControllerRepresentable {
         func contactPickerDidCancel(_ picker: CNContactPickerViewController) { owner.dismiss() }
 
         func contactPicker(_ picker: CNContactPickerViewController, didSelect contact: CNContact) {
-            PersonContactDetails.select(contact, using: owner.select)
+            owner.select(FaceContact(contact))
             owner.dismiss()
         }
     }

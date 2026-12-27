@@ -381,19 +381,20 @@ extension SQLiteFaceStore {
             let all = try store.analyzedPhotos()
             try store.apply(.update(group(other, in: store), [.name("Ben"), .birthday(birthDate)]), in: all)
             let participants = try [group(large, in: store), group(other, in: store)]
-            let draft = PersonMergeDraft(person: other, fields: [.contact("entry")])
+            let contact = FaceContact(name: "Benny", birthday: .init(year: nil, month: 8, day: 2))
+            let draft = PersonMergeDraft(person: other, fields: [.contact(contact)])
             let proposal = try PersonMergeProposal(participants, draft: draft)
             #expect(proposal.needsChoice)
-            #expect(try group(other, in: store).details.contactIdentifier == nil)
+            #expect(try group(other, in: store).details.contact == nil)
             #expect(throws: FaceStoreError.choiceRequired) {
                 try store.merge(participants, winner: large, choices: nil, in: all, draft: draft)
             }
-            #expect(try group(other, in: store).details.contactIdentifier == nil)
+            #expect(try group(other, in: store).details.contact == nil)
             let joined = try store.merge(
                 participants, winner: large, choices: .init(name: "Anna"), in: all, draft: draft)
             #expect(
                 try store.persons(minimumPhotos: 1).map(\.details) == [
-                    FacePersonDetails(name: "Anna", birthDate: birthDate, contactIdentifier: "entry")
+                    FacePersonDetails(name: "Anna", birthDate: birthDate, contact: contact)
                 ], "the chosen name and the draft contact survive together")
             try store.replaceFaces([FaceAnalysis(uid: uid("b3"), faces: [face([0.3, 1, 0, 0])])], version: version)
             #expect(try store.persons(minimumPhotos: 1, matching: other).isEmpty)
@@ -419,14 +420,15 @@ extension SQLiteFaceStore {
             let library = Set(["a", "d", "e"].map(uid))
             let groups = try store.persons(minimumPhotos: 1, in: library)
             try name("Same", groups[0].id, in: store)
-            try store.apply(.update(groups[1], [.name("Same"), .contact("entry")]), in: library)
+            let contact = FaceContact(name: "Same")
+            try store.apply(.update(groups[1], [.name("Same"), .contact(contact)]), in: library)
             let expected = try store.persons(in: library)
             #expect(throws: FaceStoreError.changed) {
                 _ = try store.merge(expected, winner: groups[1].id, choices: nil, in: library)
             }
             let joined = try store.merge(expected, winner: groups[0].id, choices: nil, in: library)
             #expect(joined.person == groups[0].id)
-            #expect(try store.persons().first?.details.contactIdentifier == "entry")
+            #expect(try store.persons().first?.details.contact == contact)
         }
     }
 
@@ -569,15 +571,16 @@ extension SQLiteFaceStore {
             try reopened.apply(.undo(split), in: one)
             #expect(try record(person.id) == old)
             #expect(try record(split.person) == nil)
-            let updated = FacePersonDetails(
-                name: "Ann", birthDate: birth, contactIdentifier: "private-contact", coverID: person.cover?.id)
+            let contact = FaceContact(name: "private-contact", nickname: "private-nickname", birthday: birth)
+            let updated = FacePersonDetails(name: "Ann", birthDate: birth, contact: contact, coverID: person.cover?.id)
             try reopened.apply(
                 .update(
                     group(person.id, in: reopened),
-                    [.name("Ann"), .contact("private-contact"), .cover(updated.coverID)]),
+                    [.name("Ann"), .contact(contact), .cover(updated.coverID)]),
                 in: [uid("a")])
             #expect(try reopened.persons().first?.details == updated)
             #expect(try bytes(at: url).range(of: Data("private-contact".utf8)) == nil)
+            #expect(try bytes(at: url).range(of: Data("private-nickname".utf8)) == nil)
             try reopened.replaceFaces(
                 [FaceAnalysis(uid: uid("b"), faces: [face(ben)]), FaceAnalysis(uid: uid("c"), faces: [face(ben)])],
                 version: version)
@@ -677,6 +680,45 @@ extension SQLiteFaceStore {
         #expect(toddler.age(at: birthday, in: zone) == .years(2))
         #expect(birth.age(at: Date(timeIntervalSince1970: 0), in: zone) == nil)
         #expect(FaceBirthDate(year: 2020, month: 2, day: 30).age(at: birthday, in: zone) == nil)
+        #expect(FaceBirthDate(year: nil, month: 5, day: 10).age(at: birthday, in: zone) == nil)
+    }
+
+    @Test func unlinkingKeepsTheConfirmedNameAndTypedBirthday() throws {
+        try withStore { store, url in
+            let photo = uid("a")
+            try store.replaceFaces([FaceAnalysis(uid: photo, faces: [face(anna)])], version: version)
+            let person = try #require(try store.persons(minimumPhotos: 1).first)
+            let partial = FaceBirthDate(year: nil, month: 2, day: 29)
+            let selected = FaceContact(name: "Anna", nickname: "Gran", birthday: partial)
+            var draft = person.details
+            draft.selectContact(.init(name: "Wrong"))
+            draft.contact = nil
+            #expect(draft.nameForSave(previousContact: nil) == nil)
+            draft.selectContact(selected)
+            try store.apply(
+                .update(person, [.name(draft.nameForSave(previousContact: nil)), .contact(draft.contact)]), in: [photo])
+            store.close()
+            let reopened = try #require(open(url))
+            defer { reopened.close() }
+
+            let linked = try group(person.id, in: reopened)
+            #expect(linked.details.name == "Anna" && linked.details.birthday == partial)
+            #expect(linked.details.birthDate == nil)
+            #expect(try reopened.photos(ofPeopleNamed: "gran") == [photo])
+            #expect(try reopened.nameSuggestions(in: [photo], query: "gran").map(\.name) == ["Anna"])
+
+            let typed = FaceBirthDate(year: 1990, month: 1, day: 3)
+            try reopened.apply(.update(linked, [.birthday(typed)]), in: [photo])
+            let withBirthday = try group(person.id, in: reopened)
+            #expect(withBirthday.details.birthday == typed)
+            draft = withBirthday.details
+            draft.selectContact(.init(name: "Other"))
+            #expect(draft.nameForSave(previousContact: selected) == "Anna" && draft.birthday == typed)
+            try reopened.apply(.update(withBirthday, [.contact(nil)]), in: [photo])
+            #expect(try group(person.id, in: reopened).details == .init(name: "Anna", birthDate: typed))
+            #expect(try reopened.photos(ofPeopleNamed: "gran").isEmpty)
+            #expect(try reopened.nameSuggestions(in: [photo], query: "gran").isEmpty)
+        }
     }
 
     @Test(.serialized, arguments: ["", "00"])

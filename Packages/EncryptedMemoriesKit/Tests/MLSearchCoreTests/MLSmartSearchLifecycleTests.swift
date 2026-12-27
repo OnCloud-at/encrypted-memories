@@ -1622,14 +1622,14 @@ import Testing
         let person = try #require(try await harness.lifecycle.person(detected.person))
         #expect(person.photoCount == 2 && !person.areDetailsUnreadable)
         let details = FacePersonDetails(
-            name: "Anna", birthDate: .init(year: 2000, month: 3, day: 1), contactIdentifier: "entry",
+            name: "Anna", birthDate: .init(year: 2000, month: 3, day: 1), contact: .init(name: "Anna"),
             coverID: person.cover?.id)
         #expect(try await harness.lifecycle.peopleDirectory().visible.isEmpty)
         try await harness.lifecycle.editPerson(
             .update(
                 person,
                 [
-                    .name(details.name), .birthday(details.birthDate), .contact(details.contactIdentifier),
+                    .name(details.name), .birthday(details.birthDate), .contact(details.contact),
                     .cover(details.coverID),
                 ]))
         #expect(try await harness.lifecycle.peopleDirectory().visible.first?.details == details)

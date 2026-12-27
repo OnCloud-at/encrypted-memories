@@ -20,7 +20,7 @@
 	<key>EncryptedMemoriesProtonChannel</key>
 	<string>$(ENCRYPTED_MEMORIES_PROTON_CHANNEL)</string>
 	<key>NSContactsUsageDescription</key>
-	<string>Choose a contact to fill in a person's name and birthday. A birthday lets you see their age when a photo was taken.</string>
+	<string>The app copies the name, nickname and birthday of the contact you choose.</string>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>

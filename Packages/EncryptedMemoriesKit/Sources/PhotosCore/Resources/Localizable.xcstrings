@@ -2450,6 +2450,13 @@
         "en": { "stringUnit": { "state": "translated", "value": "Birthday" } }
       }
     },
+    "people.birthday_footer": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": { "stringUnit": { "state": "translated", "value": "Die Foto-Infos zeigen dann, wie alt die Person war." } },
+        "en": { "stringUnit": { "state": "translated", "value": "Photo info then shows how old they were." } }
+      }
+    },
     "people.contacts": {
       "extractionState": "manual",
       "localizations": {
@@ -2457,11 +2464,11 @@
         "en": { "stringUnit": { "state": "translated", "value": "Choose from Contacts" } }
       }
     },
-    "people.contacts_unavailable": {
+    "people.contacts_denied": {
       "extractionState": "manual",
       "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "Die App konnte nicht auf deine Kontakte zugreifen." } },
-        "en": { "stringUnit": { "state": "translated", "value": "The app couldn’t access your contacts." } }
+        "de": { "stringUnit": { "state": "translated", "value": "Kein Zugriff auf Kontakte" } },
+        "en": { "stringUnit": { "state": "translated", "value": "No Access to Contacts" } }
       }
     },
     "people.contact": {
