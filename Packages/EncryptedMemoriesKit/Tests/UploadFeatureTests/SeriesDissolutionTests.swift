@@ -196,14 +196,15 @@ final class SeriesDissolutionTests: XCTestCase {
             XCTAssertTrue(resumed.isEmpty)
             XCTAssertTrue(server.trashCalls.isEmpty)
         }
-        for lost in [false, true] {
-            if lost { server.dispatchError = URLError(.networkConnectionLost) } else { server.failNextTrash() }
+        for ambiguous: URLError? in [nil, URLError(.networkConnectionLost), offline] {
+            server.dispatchError = ambiguous
+            if ambiguous == nil { server.failNextTrash() }
             do {
                 try await keep("m3")
                 XCTFail("the trash step fails")
             } catch {}
             try await makeOrchestrator().abandon(seriesMainUID: main)
-            XCTAssertEqual(try journalStore.journal(forSeries: main)?.phase, .trashingSeries)
+            try await assertRefusalsKeep(XCTUnwrap(journalStore.journal(forSeries: main)))
             try journalStore.remove(forSeries: main)
         }
     }
@@ -907,16 +908,7 @@ final class SeriesDissolutionTests: XCTestCase {
         XCTAssertEqual(try journalStore.journal(forSeries: photos[0]), saved)
 
         server.restoreFromTrash(copy.nodeID)
-        for failure in [Self.rejected, ConnectionLossWait.WriteFailure.neverStarted(URLError(.cannotFindHost))]
-            as [any Error]
-        {
-            server.dispatchError = failure
-            let retry = try await makeOrchestrator().resumePending()
-            XCTAssertThrowsError(try XCTUnwrap(retry.first).result.get())
-            XCTAssertEqual(
-                try journalStore.journal(forSeries: photos[0]), saved, "a later refusal cannot undo the first batch")
-        }
-        server.dispatchError = nil
+        try await assertRefusalsKeep(saved)
         let other = member("other")
         server.addRemoteRow(name: "other", contentOf: "m2", state: .active, linkID: other.nodeID, clientUID: nil)
         try journalStore.save(
@@ -930,6 +922,25 @@ final class SeriesDissolutionTests: XCTestCase {
         _ = try await makeOrchestrator().resumePending()
         XCTAssertEqual(server.trashCalls.count, 2)
         XCTAssertTrue(try journalStore.pendingJournals().isEmpty)
+    }
+
+    private func assertRefusalsKeep(_ saved: SeriesDissolutionJournal) async throws {
+        XCTAssertEqual(saved.phase, .trashingSeries)
+        defer { server.dispatchError = nil }
+        let dns = ConnectionLossWait.WriteFailure.neverStarted(URLError(.cannotFindHost))
+        for failure in [Self.rejected, dns] as [any Error] {
+            server.dispatchError = failure
+            let retry = try await makeOrchestrator().resumePending()
+            XCTAssertThrowsError(try retry.first?.result.get()) { error in
+                if failure is UploadError {
+                    XCTAssertEqual(error as? UploadError, Self.rejected)
+                } else {
+                    XCTAssertEqual((error as? URLError)?.code, .cannotFindHost)
+                }
+            }
+            try await makeOrchestrator().abandon(seriesMainUID: saved.seriesMainUID)
+            XCTAssertEqual(try journalStore.journal(forSeries: saved.seriesMainUID), saved)
+        }
     }
 
     func testAMemberThatIsGoneForGoodIsSkipped() async throws {
