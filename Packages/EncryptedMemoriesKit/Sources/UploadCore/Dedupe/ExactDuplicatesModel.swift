@@ -1572,10 +1572,11 @@ public final class ExactDuplicatesModel {
         let generation = loadGeneration
         let task = Task { [weak self] in
             guard let self else { return }
+            var remaining = refusals
             var revision: UInt64
             repeat {
                 revision = scanRevision
-                await refreshKeepRefusals(refusals, generation: generation, revision: revision)
+                await refreshKeepRefusals(&remaining, generation: generation, revision: revision)
             } while revision != scanRevision && generation == loadGeneration && !Task.isCancelled
             if generation == loadGeneration { reviewProgress = nil }
             reranking = nil
@@ -1584,9 +1585,9 @@ public final class ExactDuplicatesModel {
         return task
     }
 
-    private func refreshKeepRefusals(_ rechecking: Set<String>?, generation: Int, revision: UInt64) async {
+    private func refreshKeepRefusals(_ rechecking: inout Set<String>?, generation: Int, revision: UInt64) async {
         guard canPublishCheck(generation, revision) else { return }
-        let refusedIDs = rechecking ?? []
+        let refusedIDs = rechecking?.filter { refusals[$0] != nil } ?? []
         let requested: [ExactDuplicateGroup]
         if rechecking != nil {
             let groups = scannedGroups.lazy.filter { self.needsDetailCheck($0) }
@@ -1631,6 +1632,7 @@ public final class ExactDuplicatesModel {
             let eligible = await finder.canRetryKeepSuggestion(withShownDetails(request))
             guard canPublishCheck(generation, revision) else { return }
             if eligible {
+                rechecking?.remove(id)
                 refusals[id] = nil
                 pendingReasons[id] = nil
                 invalidateKeepSuggestions(for: [id])
@@ -1709,6 +1711,7 @@ public final class ExactDuplicatesModel {
                 let changed =
                     scannedByHash[scanned.contentHash].map { Set($0.members) != Set(scanned.members) } ?? false
                 if changed {
+                    if reranking != nil { pendingRanks.insert(scanned.contentHash) }
                     for member in scanned.members {
                         knownStoredDetails[member] = nil
                         reviewFacts[member] = nil
@@ -1822,7 +1825,10 @@ public final class ExactDuplicatesModel {
     private func requestRanking() -> Task<Void, Never>? {
         guard !isRetired, !hasOpenedScreen || checksAllGroups else { return nil }
         let limit = checksAllGroups ? groups.count : 2 * Self.rankingPageSize
-        let wanted = groups.prefix(limit).filter { !$0.isRanked && !rankingRequested.contains($0.id) }.map(\.id)
+        let wanted = groups.prefix(limit).filter {
+            !$0.isRanked && !rankingRequested.contains($0.id)
+                && (reranking == nil || !pendingRanks.contains($0.scanGroup.contentHash))
+        }.map(\.id)
         guard !wanted.isEmpty else {
             if ranking == nil { isCheckingGroups = false }
             return ranking
