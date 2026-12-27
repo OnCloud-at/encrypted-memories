@@ -1549,7 +1549,7 @@ public final class ExactDuplicatesModel {
 
     /// Refreshes known sharing and categories when this load reused an earlier ranking.
     private func refreshKeepRefusals(generation: Int) async {
-        guard !isRetired, generation == loadGeneration, !Task.isCancelled else { return }
+        guard !isRetired, !hasInvalidatedGroups, generation == loadGeneration, !Task.isCancelled else { return }
         let refusedIDs = Set(refusals.keys)
         let groups = scannedGroups.lazy.filter { self.needsDetailCheck($0) }
         let requested = Array(groups.prefix(checksAllGroups ? scannedByHash.count : 2 * Self.rankingPageSize))
