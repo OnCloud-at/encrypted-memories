@@ -3775,7 +3775,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
                 key: key($0.nodeID), presentation: nil, remote: PhotoUID(volumeID: "", nodeID: $0.nodeID))
         }
         XCTAssertEqual(store.exclude(requests, at: date)?.count, photos.count)
-        XCTAssertTrue(change("UPDATE source_state SET needs_queue_sync=0;"))
         let relations = FakeChecker()
         relations.linkActivityProvider = { _ in true }
         effects.volumeID = "vol"

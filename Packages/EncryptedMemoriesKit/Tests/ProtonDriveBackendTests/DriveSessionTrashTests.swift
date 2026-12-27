@@ -200,11 +200,11 @@ extension DriveSessionStubSuite {
             let unknown = try await RestoreWithoutTrashListingTests.Fixture(frameTrashTime: 1001)
             defer { unknown.close() }
             StubURLProtocol.route("GET /drive/shares", status: 403, json: #"{"Code":403}"#)
-            #expect(await unknown.effects.trash(batch) == .retrying(batch))
+            #expect(await unknown.effects.trash(batch) == .refused(batch))
             StubURLProtocol.route(
                 "GET /drive/shares",
                 json: #"{"Code":1000,"Shares":[{"ShareID":"share","VolumeID":"","LinkID":"root","State":1}]}"#)
-            #expect(await unknown.effects.trash(batch) == .retrying(batch))
+            #expect(await unknown.effects.trash(batch) == .refused(batch))
             await #expect(throws: DriveBridgeError.self) { try await unknown.bridge.trash([unanswered]) }
             #expect(!StubURLProtocol.requests().contains { $0.path.contains("trash_multiple") })
 

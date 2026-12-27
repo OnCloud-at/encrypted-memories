@@ -2547,10 +2547,10 @@ public actor PendingBackupCoordinator {
             effect, dispatched, at: now(),
             unappliedTrash: { state in
                 Self.normalized(state.remote, volume: volume).map(unapplied.contains) == true
-            }
-        ) { state in
-            Self.normalized(state.remote, volume: volume).map { !result.retry.contains($0) } ?? true
-        }
+            },
+            succeeded: { state in
+                Self.normalized(state.remote, volume: volume).map { !result.retry.contains($0) } ?? true
+            })
         // A finished trash can leave the trash of a later commit due, see
         // `PendingBackupManifestStore.completeEffectResult`.
         // A source whose state cannot be read now is retried by the backoff timer of `scheduleReconcileTimer`.
