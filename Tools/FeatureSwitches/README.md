@@ -25,8 +25,8 @@ The file is an envelope:
 | Value | Meaning |
 | --- | --- |
 | No entry | The feature is on. |
-| `"off"` | The feature is off in every version. |
-| `"1.2.4"` | Earlier versions show “Feature paused”. Version 1.2.4 and later can use the feature. |
+| `"off"` | Every version shows “Feature paused”. |
+| `"1.2.4"` | Earlier versions show “Update Required”. Version 1.2.4 and later can use the feature. |
 
 - Compare the three decimal parts of `CFBundleShortVersionString` numerically, including for betas and local builds.
   An unreadable version on either side ignores the minimum. An explicit `"off"` still applies.
