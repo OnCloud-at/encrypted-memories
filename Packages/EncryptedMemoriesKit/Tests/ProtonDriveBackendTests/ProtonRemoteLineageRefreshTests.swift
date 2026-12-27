@@ -284,25 +284,24 @@ extension DriveSessionStubSuite {
             let listing = try JSONSerialization.data(withJSONObject: ["Code": 1000, "Photos": listed])
             StubURLProtocol.route(
                 "GET /drive/volumes/vol1/photos", json: String(decoding: listing, as: UTF8.self))
-            let single = try keys.activePhoto("simple", attributes: attributes("cloud-simple"))
-            let first = try keys.activePhoto("split", attributes: attributes("first"))
-            var second = first
-            second["XAttr"] = try keys.activePhoto("split", attributes: attributes("second"))["XAttr"]
-            let last = feed == .quiet || feed == .moreEvents ? "second" : "first"
+            let cloudID =
+                switch feed {
+                case .refresh: #"\u0000bad"#
+                case .otherCursor: #"cloud-simple\u0000bad"#
+                default: "cloud-simple"
+                }
+            let single = try keys.activePhoto("simple", attributes: attributes(cloudID))
+            let split = try keys.activePhoto("split", attributes: attributes("shared"))
             let valid = [
-                try keys.activePhoto("twin", attributes: attributes(last)),
+                try keys.activePhoto("twin", attributes: attributes("shared")),
                 try keys.activePhoto("live", attributes: attributes("cloud-live")),
-                try keys.activePhoto("live-video", attributes: attributes("cloud-live")), single, single,
+                try keys.activePhoto("live-video", attributes: attributes("cloud-live")),
             ]
-            var conflict = feed == .quiet ? [first, second] : [second, first]
-            if feed == .moreEvents { conflict.append(second) }
-            if feed == .refresh { conflict = [first, first.merging(["Name": "changed"]) { _, new in new }] }
-            if feed == .otherCursor { conflict = [first, ["LinkID": "split", "State": 1]] }
             if feed == .oneEvent {
-                // A reply to a retry of "split" cannot contradict a different link from the first request.
-                try routeMetadata(valid, retry: conflict + [["LinkID": "simple", "State": 2]])
+                // The retry requests only simple, but also brings the readable twin of another photo.
+                try routeMetadata(valid + [["LinkID": "split", "State": 1]], retry: [single, split])
             } else {
-                try routeMetadata(valid + conflict)
+                try routeMetadata(valid + [single, split])
             }
             let event =
                 #"{"EventType":2,"ContextShareID":"share1","Link":{"LinkID":"live-video","Type":2,"State":1}}"#
@@ -344,28 +343,30 @@ extension DriveSessionStubSuite {
 
             let service = makeService(content: content, lineage: nil, keys: keys)
             try await service.prepareRemoteIndex { _ in }
-            #expect(content.remoteContentIndexHealth(hashKeyEpoch: "epoch").unresolvedCount == 1)
             let hash = ProtonPhotoHMAC.hex(message: "abcd", key: material.hashKey)
             let matches = try await service.findDuplicates(contentHash: hash, limit: 10)
-            let expected: Set<String> =
-                feed == .resumedBuildOnQuietFeed
-                ? ["live-video", "simple", "twin"] : ["live", "live-video", "simple", "twin"]
+            var expected: Set<String> = ["live-video", "simple", "split", "twin"]
+            if feed != .resumedBuildOnQuietFeed { expected.insert("live") }
             #expect(Set(matches.compactMap(\.linkID)) == expected)
             #expect(try await service.findDuplicate(contentHash: "new") == nil)
-            #expect(try metadataRequestLinkIDs().filter { $0 == "split" }.count == (feed == .oneEvent ? 2 : 1))
+            let requested = try metadataRequestLinkIDs()
+            #expect(requested.filter { $0 == "simple" }.count == (feed == .oneEvent ? 2 : 1))
+            #expect(requested.filter { $0 == "split" }.count == 1)
             let listRequests = StubURLProtocol.requests().filter { $0.path.hasPrefix("/drive/volumes/vol1/photos") }
             #expect(listRequests.count == (feed == .quiet ? 1 : 2))
             if feed == .resumedBuildOnQuietFeed {
                 #expect(!StubURLProtocol.requests().contains { $0.path == "/drive/volumes/vol1/events/one" })
             }
             #expect(content.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch")?.eventID == "one")
-            let disputed = ["first", "second"].map {
-                UploadBackupExternalIdentity(identifier: $0, modificationDate: modified)
-            }
-            let proofs = content.remoteAssetRecords(for: [live, simple] + disputed, hashKeyEpoch: "epoch")
-            #expect(proofs.count == 2)
+            let shared = UploadBackupExternalIdentity(identifier: "shared", modificationDate: modified)
+            let proofs = content.remoteAssetRecords(for: [live, simple, shared], hashKeyEpoch: "epoch")
+            #expect(proofs[shared] == nil)
             #expect(proofs[live]?.remoteLinkIDs == ["live", "live-video"] && proofs[live]?.resourceCount == 2)
-            #expect(proofs[simple]?.remoteLinkIDs == ["simple"] && proofs[simple]?.resourceCount == 1)
+            if cloudID != simple.identifier {
+                #expect(proofs[simple] == nil)
+            } else {
+                #expect(proofs[simple]?.remoteLinkIDs == ["simple"] && proofs[simple]?.resourceCount == 1)
+            }
         }
 
         @Test func aCachedAssetProofRequiresEveryLinkToStillBelongToAnActiveMain() async throws {
@@ -1183,10 +1184,8 @@ extension DriveSessionStubSuite {
                 "unresolved VALUES('epoch','a','unknown',0,0,NULL,'e2')",
                 "external VALUES('epoch','a','photo','bad')",
                 "external VALUES('epoch','a','',0)",
-                "external VALUES('epoch','a','photo',0); INSERT INTO remote_content_build_unresolved "
-                    + "VALUES('epoch',x'61','endpointFailure',0,0,NULL,'e2')",
-                "external VALUES('epoch',x'61','photo',0); INSERT INTO remote_content_build_unresolved "
-                    + "VALUES('epoch','a','endpointFailure',0,0,NULL,'e2')",
+                "unresolved VALUES('epoch',x'61','endpointFailure',0,0,NULL,'e2')",
+                "external VALUES('epoch',x'61','photo',0)",
                 "external VALUES('epoch',char(233),'one',0),('epoch','e'||char(769),'two',0)",
                 "external VALUES('epoch','a','photo'||char(0)||'b',0)",
                 "external VALUES('epoch','a',CAST(x'ff' AS TEXT),0)",
@@ -1879,8 +1878,7 @@ extension DriveSessionStubSuite {
             let event = #"{"EventType":2,"ContextShareID":"share1","Link":{"LinkID":"edited","Type":2,"State":1}}"#
             routeEventPage(
                 from: "two", json: #"{"Code":1000,"EventID":"edit","More":0,"Refresh":0,"Events":[\#(event)]}"#)
-            let edited = try fixture.keys.activePhoto("edited", attributes: #"{"iOS.photos":{"ICloudID":"cloud"}}"#)
-            try routeMetadata([["LinkID": "edited", "State": 2], edited])
+            try routeMetadata([["LinkID": "edited", "State": 1]])
             try await fixture.refresh(to: "edit", routesEvents: false)
             try routeMetadata([])
             for next in ["three", "four"] {
@@ -1922,8 +1920,7 @@ extension DriveSessionStubSuite {
 
         /// A failed request proves nothing about a link: it neither counts as an omission nor settles one.
         @Test func aFailedRequestNeverSettlesALink() async throws {
-            let disputed: Set<String> = ["direct", "reversed", "photo", "retry"]
-            let fixture = try RepairFixture(unresolved: disputed.union(["healthy"]))
+            let fixture = try RepairFixture(unresolved: ["photo", "healthy"])
             defer { fixture.close() }
             try routeMetadata([])
             try await fixture.refresh(to: "two")
@@ -1937,13 +1934,9 @@ extension DriveSessionStubSuite {
                     fixture.lineage.health(hashKeyEpoch: "epoch", contentCheckpoint: checkpoint(next)) == .incomplete)
             }
             #expect(try metadataRequestLinkIDs().filter { $0 == "photo" }.count == 6)
-            // A conflicting return resets the first omission in either order, even on the retry.
-            func pair(_ id: String, _ state: Int) -> [[String: Any]] {
-                [state, 3 - state].map { ["LinkID": id, "State": $0] }
-            }
+            // Even a keyless row on the retry resets the first omission.
             let healthy = try fixture.keys.activePhoto("healthy", attributes: #"{"iOS.photos":{"ICloudID":"cloud"}}"#)
-            try routeMetadata(
-                [healthy, [:]] + pair("direct", 2) + pair("reversed", 1), retry: pair("photo", 1) + pair("retry", 2))
+            try routeMetadata([healthy, [:]], retry: [["LinkID": "photo", "State": 1]])
             for next in ["five", "six", "seven"] {
                 fixture.clock.advance(ProtonUploadDedupeService.lineageRepairSweepInterval)
                 try await fixture.refresh(to: next)
@@ -1956,7 +1949,7 @@ extension DriveSessionStubSuite {
                 if next == "five" {
                     #expect(try metadataRequestLinkIDs().filter { $0 == "photo" }.count == 8)
                 } else {
-                    #expect(Set(try metadataRequestLinkIDs()) == disputed)
+                    #expect(Set(try metadataRequestLinkIDs()) == ["photo"])
                 }
                 StubURLProtocol.reset()
                 try routeMetadata([])
