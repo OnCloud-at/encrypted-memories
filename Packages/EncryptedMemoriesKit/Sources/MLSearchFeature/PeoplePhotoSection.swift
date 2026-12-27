@@ -91,33 +91,33 @@ public struct PeoplePhotoSection: View {
     private func portraits(_ faces: [FaceInPhoto], horizontal: Bool) -> some View {
         ForEach(faces, id: \.face.id) { face in
             let layout = horizontal ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 4))
+            let name = face.details.name
+            let ageLabel = age(face.details.birthday)
             Button {
-                if face.details.name != nil {
+                if name != nil {
                     open(face.person)
                 } else {
                     Task { await model.openEditor(for: face) }
                 }
             } label: {
                 layout {
-                    PeoplePortrait(face: face.face, name: face.details.name, thumbnail: thumbnail)
+                    PeoplePortrait(face: face.face, name: name, thumbnail: thumbnail)
                         .frame(width: 72, height: 72)
-                    if let name = face.details.name {
+                    if name != nil || ageLabel != nil || horizontal {
                         VStack(alignment: horizontal ? .leading : .center, spacing: 2) {
-                            Text(name)
-                            if let label = age(face.details.birthday) {
-                                Text(label).font(.caption).foregroundStyle(.secondary)
+                            Text(name ?? L10n.string("people.unnamed"))
+                            if let ageLabel {
+                                Text(ageLabel).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                         .lineLimit(horizontal ? nil : 2)
-                    } else if horizontal {
-                        Text(L10n.string("people.unnamed"))
                     }
                 }
                 .frame(maxWidth: horizontal ? .infinity : 112, alignment: horizontal ? .leading : .center)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(face.details.name ?? L10n.string("people.unnamed"))
-            .accessibilityValue(age(face.details.birthday) ?? "")
+            .accessibilityLabel(name ?? L10n.string("people.unnamed"))
+            .accessibilityValue(ageLabel ?? "")
             .accessibilityIdentifier("people.photoFace")
             .contextMenu { remove(face) }
             .accessibilityActions { remove(face) }

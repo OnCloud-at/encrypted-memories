@@ -92,6 +92,7 @@ struct PersonContactPicker: View {
                 let details = try? owner.store.unifiedContact(
                     withIdentifier: contact.identifier, keysToFetch: FaceContact.contactKeys)
                 owner.select(FaceContact(details ?? contact))
+                owner.close()
             }
 
             func contactPickerDidClose(_ picker: CNContactPicker) { owner.close() }

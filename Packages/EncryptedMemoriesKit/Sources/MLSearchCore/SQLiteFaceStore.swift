@@ -758,7 +758,8 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         var uids: Set<PhotoUID> = []
         let people = try connection.withLock { try enteredPersons() }
         func matches(_ name: String?) -> Bool {
-            let tokens = MLTextIndexNormalizer.tokens(in: name ?? "")
+            guard let name else { return false }
+            let tokens = MLTextIndexNormalizer.tokens(in: name)
             return words.allSatisfy { word in tokens.contains { $0.hasPrefix(word) } }
         }
         for (id, person) in people where !person.isHidden {
