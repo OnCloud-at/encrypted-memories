@@ -1153,11 +1153,14 @@ public final class ExactDuplicatesModel {
             })
     }
 
-    private func stillEligible(_ entry: Entry, item: (PhotoUID) -> PhotoItem?) -> Bool {
+    private func stillEligible(_ entry: Entry, bulk: Bool = true, item: (PhotoUID) -> PhotoItem?) -> Bool {
         let request = entry.request
-        guard let scanned = scannedByHash[request.group.contentHash], !needsDetailCheck(scanned),
-            entry.copies == copyStates(of: request.group.members, item: item)
-        else { return false }
+        if bulk {
+            guard let scanned = scannedByHash[request.group.contentHash], !needsDetailCheck(scanned) else {
+                return false
+            }
+        }
+        guard entry.copies == copyStates(of: request.group.members, item: item) else { return false }
         if let exact = entry.exact {
             return group(withID: entry.id) == exact && exactAbsence(exact) == nil
         }
@@ -1500,13 +1503,16 @@ public final class ExactDuplicatesModel {
         rankingFailed = false
         canRetryRead = true
 
-        reranking?.cancel()
-        reranking = nil
         stopDifferentFileChecks()
         loadGeneration += 1
         let generation = loadGeneration
         defer { if generation == loadGeneration, ranking == nil { isCheckingGroups = false } }
         phase = .loading
+        if let reranking {
+            reranking.cancel()
+            await reranking.value
+            guard generation == loadGeneration, !isRetired, !Task.isCancelled else { return }
+        }
         trashedSinceLoad = []
         restartedAfterInterruption = false
         checkInterrupted = false
@@ -1523,13 +1529,14 @@ public final class ExactDuplicatesModel {
         async let ranked: Void = rank()
         async let built: Void = buildAndRescan(generation: generation)
         _ = await (ranked, built)
-        // A copy that leaves the library during the check voids the pages that are still to come, so the rest runs again.
-        var revision: UInt64
-        repeat {
-            revision = scanRevision
-            await refreshKeepRefusals(generation: generation)
-        } while revision != scanRevision && generation == loadGeneration && !Task.isCancelled
-        if generation == loadGeneration { reviewProgress = nil }
+        await reranking?.value
+        guard generation == loadGeneration, !isRetired, !Task.isCancelled else { return }
+        let check = startDetailCheck(rechecking: Set(refusals.keys))
+        await withTaskCancellationHandler {
+            await check.value
+        } onCancel: {
+            check.cancel()
+        }
         // An open screen checks for different files once the identical copies are known.
         guard checksAllGroups, checksDifferentFiles, generation == loadGeneration, !Task.isCancelled else { return }
         differentFileChecks = Task(priority: .utility) { [weak self] in
@@ -1544,8 +1551,6 @@ public final class ExactDuplicatesModel {
             && group.members.contains { knownStoredDetails[$0] == nil || reviewFacts[$0]?.fileLoss == nil }
     }
 
-    private func isReranking(_ hash: String) -> Bool { reranking != nil && pendingRanks.contains(hash) }
-
     /// The same rule selects the groups to read and keeps them out of a bulk confirmation until their page arrives.
     private func needsDetailCheck(_ group: ExactDuplicateGroup) -> Bool {
         if pendingRanks.contains(group.id) { return true }
@@ -1559,21 +1564,44 @@ public final class ExactDuplicatesModel {
             && generation == loadGeneration && revision == scanRevision
     }
 
-    /// Refreshes known sharing and categories when this load reused an earlier ranking.
-    private func refreshKeepRefusals(generation: Int) async {
-        let revision = scanRevision
-        guard canPublishCheck(generation, revision) else { return }
-        let refusedIDs = Set(refusals.keys)
-        let groups = scannedGroups.lazy.filter {
-            !self.isReranking($0.id) && self.needsDetailCheck($0)
+    /// One worker owns the refresh. Removing a copy changes the revision, so the same worker reads the
+    /// survivors after its outstanding page returns. An empty answer alone never repeats a read.
+    @discardableResult
+    private func startDetailCheck(rechecking refusals: Set<String>? = nil) -> Task<Void, Never> {
+        if let reranking { return reranking }
+        let generation = loadGeneration
+        let task = Task { [weak self] in
+            guard let self else { return }
+            var revision: UInt64
+            repeat {
+                revision = scanRevision
+                await refreshKeepRefusals(refusals, generation: generation, revision: revision)
+            } while revision != scanRevision && generation == loadGeneration && !Task.isCancelled
+            if generation == loadGeneration { reviewProgress = nil }
+            reranking = nil
         }
-        let requested = Array(groups.prefix(checksAllGroups ? scannedByHash.count : 2 * Self.rankingPageSize))
+        reranking = task
+        return task
+    }
+
+    private func refreshKeepRefusals(_ rechecking: Set<String>?, generation: Int, revision: UInt64) async {
+        guard canPublishCheck(generation, revision) else { return }
+        let refusedIDs = rechecking ?? []
+        let requested: [ExactDuplicateGroup]
+        if rechecking != nil {
+            let groups = scannedGroups.lazy.filter { self.needsDetailCheck($0) }
+            requested = Array(groups.prefix(checksAllGroups ? scannedByHash.count : 2 * Self.rankingPageSize))
+        } else {
+            requested = pendingRanks.compactMap { scannedByHash[$0] }
+        }
         guard !requested.isEmpty || !refusedIDs.isEmpty else { return }
         await waitWhile { isMerging }
         guard canPublishCheck(generation, revision) else { return }
         if !requested.isEmpty {
-            if reviewProgress == nil { rankingFraction = 0 }
-            reviewProgress = ExactDuplicateScanProgress(completed: 0, total: requested.count)
+            if rechecking != nil {
+                if reviewProgress == nil { rankingFraction = 0 }
+                reviewProgress = ExactDuplicateScanProgress(completed: 0, total: requested.count)
+            }
             await finder.rankMembers(of: requested) { [weak self] page in
                 await self?.takeDetailPage(page, generation: generation, revision: revision)
             }
@@ -1610,14 +1638,14 @@ public final class ExactDuplicatesModel {
         }
     }
 
-    private func takeDetailPage(_ page: ExactDuplicateRankingPage, generation: Int? = nil, revision: UInt64) async {
+    private func takeDetailPage(_ page: ExactDuplicateRankingPage, generation: Int, revision: UInt64) async {
         await waitWhile { isMerging }
         if generation == loadGeneration, let progress = reviewProgress {
             reviewProgress = ExactDuplicateScanProgress(
                 completed: min(progress.completed + page.groupCount, progress.total), total: progress.total)
             rankingFraction = max(rankingFraction, checkedFraction ?? 0)
         }
-        guard canPublishCheck(generation ?? loadGeneration, revision) else { return }
+        guard canPublishCheck(generation, revision) else { return }
         takeFreshFingerprints(page, revision: revision)
     }
 
@@ -1718,11 +1746,7 @@ public final class ExactDuplicatesModel {
                 }
             }
             groups = shown
-            if scannedGroups != scan.groups {
-                scanRevision &+= 1
-                reranking?.cancel()
-                reranking = nil
-            }
+            if scannedGroups != scan.groups { scanRevision &+= 1 }
             orderedScannedHashes = scan.groups.map(\.contentHash)
             scannedByHash = Dictionary(
                 scan.groups.map { ($0.contentHash, $0) }, uniquingKeysWith: { first, _ in first })
@@ -1844,7 +1868,7 @@ public final class ExactDuplicatesModel {
             let page = ids.compactMap { id -> ExactDuplicateGroup? in
                 guard let position = groupPositions[id] else { return nil }
                 let current = group(at: position)
-                return current.isRanked || isReranking(current.scanGroup.contentHash) ? nil : current.scanGroup
+                return current.isRanked ? nil : current.scanGroup
             }
             if page.count < ids.count {
                 apply(
@@ -2091,16 +2115,8 @@ public final class ExactDuplicatesModel {
         }
         publishGroupChanges(replacements)
         updateDifferingGroups(for: hashes)
-        guard !pendingRanks.isEmpty, !isRetired, !hasInvalidatedGroups else { return }
-        reranking?.cancel()
-        let revision = scanRevision
-        let requested = pendingRanks.compactMap { scannedByHash[$0] }.filter { $0.members.count > 1 }
-        reranking = Task { [weak self, finder] in
-            await finder.rankMembers(of: requested) { [weak self] page in
-                await self?.takeDetailPage(page, revision: revision)
-            }
-            guard let self, !Task.isCancelled, revision == self.scanRevision else { return }
-            self.reranking = nil
+        if !pendingRanks.isEmpty, ranking == nil, !isRetired, !hasInvalidatedGroups {
+            startDetailCheck()
         }
     }
 
@@ -2339,7 +2355,7 @@ public final class ExactDuplicatesModel {
             if reportsProgress { await waitWhileMergePaused() }
             guard !isStoppingMergeAll, !Task.isCancelled, !isRetired else { break }
             let batch = pending.prefix(Self.mergeBatchSize)
-            let requests = batch.filter { stillEligible($0, item: item) }.map(\.request)
+            let requests = batch.filter { stillEligible($0, bulk: bulk, item: item) }.map(\.request)
             let submitted = Set(requests.map(\.group.id))
             let offset = entries.count - pending.count
             batchOverlappedPause = false
@@ -2450,7 +2466,7 @@ public final class ExactDuplicatesModel {
             await rank()
         }
         await refreshAfterMergeRun(reload: reload)
-        for entry in staleGroups where stillEligible(entry, item: item) {
+        for entry in staleGroups where stillEligible(entry, bulk: bulk, item: item) {
             refusals[entry.id] = .refused(nil)
             invalidateKeepSuggestions(for: [entry.id])
         }
