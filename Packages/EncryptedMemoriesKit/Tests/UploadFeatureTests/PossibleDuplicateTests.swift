@@ -98,9 +98,12 @@ final class PossibleDuplicateTests: XCTestCase {
                 of: items, excluding: [[uid("a"), uid("copy")]], includesVideos: true),
             [[uid("new1"), uid("new2")], [uid("a"), uid("b")], [uid("v1"), uid("v2")]],
             "the newest run comes first, and eleven seconds end a run")
-        let dense = (0..<60).map { photo("p\($0)") }
+        let dense = (100..<160).map { photo("p\($0)") }
         XCTAssertEqual(
             PossibleDuplicateCandidates.runs(of: dense, excluding: [], includesVideos: true).map(\.count), [50, 10])
+        XCTAssertEqual(
+            PossibleDuplicateCandidates.runs(of: Array(dense.prefix(51)), excluding: [], includesVideos: true),
+            [dense.prefix(50).map(\.uid)], "a lone photo after the cut stays out")
     }
 
     // MARK: - The decision after the reads

@@ -259,14 +259,14 @@ public enum PossibleDuplicateCandidates {
                     run.count == PossibleDuplicatePolicy.momentGroupSize
                         || photo.time.timeIntervalSince(last.time) > PossibleDuplicatePolicy.momentSeconds
                 {
-                    runs.append(run)
-                    run = []
+                    if run.count > 1 { runs.append(run) }
+                    run.removeAll(keepingCapacity: run.count == 1)
                 }
                 run.append(photo)
             }
-            runs.append(run)
+            if run.count > 1 { runs.append(run) }
         }
-        return runs.filter { $0.count > 1 }.sorted { $0[0].time > $1[0].time }.map { $0.map(\.uid) }
+        return runs.sorted { $0[0].time > $1[0].time }.map { $0.map(\.uid) }
     }
 
     /// The items without burst photos, paired videos of Live Photos, videos unless `includesVideos`, and every copy of
