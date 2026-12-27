@@ -660,25 +660,33 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         }
     }
 
-    private static let nameSuggestionLimit = 8
-
     /// Limit both the shortlisted names and the candidate portraits read for each name.
     func nameSuggestions(
         in library: Set<PhotoUID>, query: String, selected: FacePersonID?
     ) throws -> [PeopleSearchToken] {
         guard !library.isEmpty else { return [] }
         let entered = try connection.withLock { try enteredPersons(matching: selected, withFaces: true) }
-        let matches = entered.compactMap { id, person -> (FacePersonID, FacePersonDetails)? in
+        let limit = PeopleSearchToken.suggestionLimit
+        var matches: [(id: FacePersonID, name: String, coverID: FaceID?)] = []
+        for (id, person) in entered {
+            try Task.checkCancellation()
             guard !person.isHidden, let details = person.details, let name = details.name,
                 selected != nil || query.isEmpty || name.localizedStandardContains(query)
-            else { return nil }
-            return (id, details)
-        }.sorted { ($0.1.name ?? "").localizedStandardCompare($1.1.name ?? "") == .orderedAscending }
+            else { continue }
+            let position =
+                matches.firstIndex {
+                    let order = name.localizedStandardCompare($0.name)
+                    return order == .orderedAscending || (order == .orderedSame && id.rawValue < $0.id.rawValue)
+                } ?? matches.endIndex
+            guard position < limit else { continue }
+            if matches.count == limit { matches.removeLast() }
+            matches.insert((id, name, details.coverID), at: position)
+        }
         var result: [PeopleSearchToken] = []
-        for (id, details) in matches.prefix(Self.nameSuggestionLimit) {
+        for (id, name, coverID) in matches {
             try Task.checkCancellation()
             var cover: StoredFace?
-            if let coverID = details.coverID {
+            if let coverID {
                 cover = try connection.withLock {
                     try member(coverID).flatMap { row in
                         row.person == id && library.contains(row.face.uid) ? row.face : nil
@@ -686,17 +694,21 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 }
             }
             if cover == nil {
+                var quality = -Double.infinity
                 try connection.withLock {
                     try run(
-                        "SELECT \(Self.columns) FROM faces WHERE person_id=? ORDER BY quality DESC,face_id LIMIT ?",
-                        [.integer(id.rawValue), .integer(Int64(Self.nameSuggestionLimit))]
+                        "SELECT \(Self.columns) FROM faces WHERE person_id=? ORDER BY face_id LIMIT ?",
+                        [.integer(id.rawValue), .integer(Int64(limit))]
                     ) {
-                        guard cover == nil, let row = member($0), library.contains(row.face.uid) else { return }
+                        guard let row = member($0), row.quality > quality, library.contains(row.face.uid) else {
+                            return
+                        }
                         cover = row.face
+                        quality = row.quality
                     }
                 }
             }
-            if let cover, let name = details.name { result.append(.init(id: id, name: name, cover: cover)) }
+            if let cover { result.append(.init(id: id, name: name, cover: cover)) }
         }
         return result
     }

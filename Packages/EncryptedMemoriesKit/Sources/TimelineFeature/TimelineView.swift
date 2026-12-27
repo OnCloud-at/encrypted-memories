@@ -415,7 +415,7 @@ public struct TimelineView: View {
         withAnimation(.easeInOut(duration: 0.18)) {
             searchProjection = projection
             projectedListID = listID
-            if key.filtersPeople, projection.snapshot.isEmpty { onSelectionChange?([]) }
+            if key.filtersPeople, projection.snapshot.isEmpty { onSelectionChange([]) }
         }
     }
 

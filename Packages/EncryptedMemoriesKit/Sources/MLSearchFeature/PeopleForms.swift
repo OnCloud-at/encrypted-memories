@@ -43,7 +43,7 @@ private struct PersonForm: View {
         return Array(
             (model.directory?.named ?? []).lazy.filter {
                 $0.id != person.id && $0.details.name?.localizedStandardContains(term) == true
-            }.prefix(8))
+            }.prefix(PeopleSearchToken.suggestionLimit))
     }
 
     var body: some View {

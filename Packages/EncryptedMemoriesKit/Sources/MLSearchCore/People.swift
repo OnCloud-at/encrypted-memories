@@ -37,6 +37,7 @@ public struct PeopleDirectory: Sendable {
 }
 
 public struct PeopleSearchToken: Identifiable, Hashable, Sendable {
+    package static let suggestionLimit = 8
     public let id: FacePersonID
     public let name: String
     public let cover: StoredFace?
