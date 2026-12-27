@@ -1183,6 +1183,15 @@ extension DriveSessionStubSuite {
                 "unresolved VALUES('epoch','a','unknown',0,0,NULL,'e2')",
                 "external VALUES('epoch','a','photo','bad')",
                 "external VALUES('epoch','a','',0)",
+                "external VALUES('epoch','a','photo',0); INSERT INTO remote_content_build_unresolved "
+                    + "VALUES('epoch',x'61','endpointFailure',0,0,NULL,'e2')",
+                "external VALUES('epoch',x'61','photo',0); INSERT INTO remote_content_build_unresolved "
+                    + "VALUES('epoch','a','endpointFailure',0,0,NULL,'e2')",
+                "external VALUES('epoch',char(233),'one',0),('epoch','e'||char(769),'two',0)",
+                "external VALUES('epoch','a','photo'||char(0)||'b',0)",
+                "external VALUES('epoch','a',CAST(x'ff' AS TEXT),0)",
+                "unresolved VALUES('epoch','','endpointFailure',0,0,NULL,'e2')",
+                "unresolved VALUES('epoch','a','endpointFailure',0,0,NULL,'')",
             ] {
                 let staged = try #require(
                     content.beginRemoteContentIndexBuild(

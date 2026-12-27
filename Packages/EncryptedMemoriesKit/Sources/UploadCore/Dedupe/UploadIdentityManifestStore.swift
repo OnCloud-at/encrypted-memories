@@ -839,23 +839,27 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
             var result: [String: UploadBackupExternalIdentity] = [:]
             let read: Bool? = connection.readTransaction {
                 guard readBuildCheckpointLocked(hashKeyEpoch: hashKeyEpoch)?.buildID == buildID else { return nil }
-                let sql = """
-                    SELECT remote_link,external_id,revision_us,remote_link IN (
-                      SELECT remote_link FROM remote_content_build_unresolved AS issues WHERE key_epoch=?1
-                    ) FROM remote_content_build_external WHERE key_epoch=?1;
-                    """
-                var disputed: Set<UploadBackupExternalIdentity> = []
-                let complete = readBuildRowsLocked(sql, hashKeyEpoch: hashKeyEpoch) { stmt in
-                    guard let link = columnText(stmt, 0), !link.isEmpty, let identifier = columnText(stmt, 1),
-                        !identifier.isEmpty, sqlite3_column_type(stmt, 2) == SQLITE_INTEGER
+                let sql =
+                    "SELECT remote_link,external_id,revision_us FROM remote_content_build_external WHERE key_epoch=?;"
+                let complete = readBuildRowsLocked(sql, hashKeyEpoch: hashKeyEpoch) { stmt, link in
+                    guard let identifier = stagedKey(stmt, 1), sqlite3_column_type(stmt, 2) == SQLITE_INTEGER,
+                        result[link] == nil
                     else { return false }
-                    let identity = UploadBackupExternalIdentity(
+                    result[link] = UploadBackupExternalIdentity(
                         identifier: identifier, revision: .init(rawValue: sqlite3_column_int64(stmt, 2)))
-                    if sqlite3_column_int(stmt, 3) != 0 { disputed.insert(identity) }
-                    result[link] = identity
                     return true
                 }
-                if complete {
+                // Compare both sets of keys in the same snapshot with the same decoding and equality.
+                let pending = "SELECT remote_link FROM remote_content_build_unresolved WHERE key_epoch=?;"
+                var disputed: Set<UploadBackupExternalIdentity> = []
+                if complete,
+                    readBuildRowsLocked(
+                        pending, hashKeyEpoch: hashKeyEpoch,
+                        consume: { _, link in
+                            if let identity = result[link] { disputed.insert(identity) }
+                            return true
+                        })
+                {
                     if !disputed.isEmpty { result = result.filter { !disputed.contains($0.value) } }
                     return true
                 }
@@ -1456,13 +1460,10 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
 
     /// Only the transaction that checked the build ID may discard its staging. An interrupted read can resume.
     private func discardUnreadableBuildLocked(_ epoch: String) -> Bool {
-        guard !Task.isCancelled, sqlite3_get_autocommit(db) == 0 else { return false }
-        let code = sqlite3_extended_errcode(db)
-        guard
-            !SQLiteStoreConnection.transientResultCodes.contains(code & 0xFF)
-                || SQLiteStoreConnection.corruptionResultCodes.contains(code)
+        guard !Task.isCancelled, sqlite3_get_autocommit(db) == 0,
+            !SQLiteStoreConnection.isTransient(sqlite3_extended_errcode(db))
         else { return false }
-        return clearRemoteContentBuildLocked(hashKeyEpoch: epoch)
+        return clearRemoteContentBuildLocked(hashKeyEpoch: epoch) && !Task.isCancelled
     }
 
     private func clearRemoteContentBuildLocked(hashKeyEpoch: String) -> Bool {
@@ -1511,8 +1512,13 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
         return true
     }
 
+    private func stagedKey(_ stmt: OpaquePointer, _ index: Int32) -> String? {
+        guard let key = SQLiteStoreConnection.exactKeyText(stmt, index), !key.isEmpty else { return nil }
+        return key
+    }
+
     private func readBuildRowsLocked(
-        _ sql: String, hashKeyEpoch: String, consume: (OpaquePointer) -> Bool
+        _ sql: String, hashKeyEpoch: String, consume: (OpaquePointer, String) -> Bool
     ) -> Bool {
         guard let stmt = connection.prepare(sql) else { return false }
         defer { sqlite3_finalize(stmt) }
@@ -1523,7 +1529,7 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
         }
         var step = sqlite3_step(stmt)
         while step == SQLITE_ROW {
-            guard consume(stmt) else { return false }
+            guard let link = stagedKey(stmt, 0), consume(stmt, link) else { return false }
             step = sqlite3_step(stmt)
         }
         return step == SQLITE_DONE
@@ -1535,11 +1541,10 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
             FROM remote_content_build_unresolved WHERE key_epoch=?;
             """
         var issues: [UploadRemoteContentIndexIssue] = []
-        let complete = readBuildRowsLocked(sql, hashKeyEpoch: hashKeyEpoch) { stmt in
-            guard let linkID = columnText(stmt, 0),
-                let rawReason = columnText(stmt, 1),
+        let complete = readBuildRowsLocked(sql, hashKeyEpoch: hashKeyEpoch) { stmt, linkID in
+            guard let rawReason = stagedKey(stmt, 1),
                 let reason = UploadRemoteContentIndexIssue.Reason(rawValue: rawReason),
-                let generation = columnText(stmt, 5)
+                let generation = stagedKey(stmt, 5)
             else { return false }
             issues.append(
                 UploadRemoteContentIndexIssue(

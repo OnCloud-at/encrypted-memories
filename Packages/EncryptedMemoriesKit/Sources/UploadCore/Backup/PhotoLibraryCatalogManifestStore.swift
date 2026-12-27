@@ -100,7 +100,7 @@ public final class PhotoLibraryCatalogManifestStore: PhotoLibraryCatalogStore, @
                 if step == SQLITE_DONE { return identifiers }
                 guard requireOperational(step == SQLITE_ROW) else { return nil }
                 // A key that is not exact text cannot be read back as one photo; it names no member.
-                if let identifier = exactKeyText(stmt, 0) { identifiers.insert(identifier) }
+                if let identifier = SQLiteStoreConnection.exactKeyText(stmt, 0) { identifiers.insert(identifier) }
             }
         }
     }
@@ -190,7 +190,7 @@ public final class PhotoLibraryCatalogManifestStore: PhotoLibraryCatalogStore, @
             while stepResult == SQLITE_ROW {
                 // A repaired key would come back from `local_id>?` as the next cursor, so a pass could never move
                 // past it. A key that cannot be read exactly means deeper damage: the page stays unknown (#1212).
-                guard let localIdentifier = exactKeyText(stmt, 0) else {
+                guard let localIdentifier = SQLiteStoreConnection.exactKeyText(stmt, 0) else {
                     connection.markFailed()
                     return nil
                 }
@@ -646,7 +646,7 @@ public final class PhotoLibraryCatalogManifestStore: PhotoLibraryCatalogStore, @
             identifiers.reserveCapacity(max(1, limit))
             var stepResult = sqlite3_step(stmt)
             while stepResult == SQLITE_ROW {
-                guard let identifier = exactKeyText(stmt, 0) else {
+                guard let identifier = SQLiteStoreConnection.exactKeyText(stmt, 0) else {
                     connection.markFailed()
                     return nil
                 }
@@ -1019,18 +1019,6 @@ public final class PhotoLibraryCatalogManifestStore: PhotoLibraryCatalogStore, @
             return nil
         }
         return String(cString: text)
-    }
-
-    /// The key column as its exact stored text, or nil when it is not stored as TEXT, is not valid UTF-8, or holds a
-    /// NUL byte. Such a key cannot be bound back unchanged as a page cursor, so a pass could never move past it: a
-    /// BLOB sorts after every text key and would come back again (#1160, #1212).
-    private func exactKeyText(_ stmt: OpaquePointer?, _ index: Int32) -> String? {
-        guard sqlite3_column_type(stmt, index) == SQLITE_TEXT, let text = sqlite3_column_text(stmt, index) else {
-            return nil
-        }
-        let bytes = UnsafeBufferPointer(start: text, count: Int(sqlite3_column_bytes(stmt, index)))
-        guard !bytes.contains(0) else { return nil }
-        return String(validating: bytes, as: UTF8.self)
     }
 
     private func columnDate(_ stmt: OpaquePointer?, _ index: Int32) -> Date? {
