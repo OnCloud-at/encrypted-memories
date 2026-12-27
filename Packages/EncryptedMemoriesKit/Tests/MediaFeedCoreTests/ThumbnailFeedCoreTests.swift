@@ -225,6 +225,7 @@ private let feedCacheTestKey = SymmetricKey(size: .bits256)
 }
 
 actor RecordingLoader: ThumbnailBatchLoader {
+    private(set) var emptyBatchCount = 0
     private var order: [PhotoUID] = []
     private var finishedBatchCount = 0
     private let payloads: [PhotoUID: Data]
@@ -277,6 +278,7 @@ actor RecordingLoader: ThumbnailBatchLoader {
     func loadThumbnails(
         for uids: [PhotoUID], onLoaded: @Sendable @escaping (PhotoUID, Data) -> Void
     ) async -> ThumbnailBatchLoadResult {
+        if uids.isEmpty { emptyBatchCount += 1 }
         let isFirstRequest = order.isEmpty
         order.append(contentsOf: uids)
         if isFirstRequest { await beforeFirstResponse?() }
@@ -3948,11 +3950,7 @@ struct ThumbnailFeedCoreTests {
                 cache: cache, loader: loader,
                 configuration: Self.configuration(downloadConcurrencyLimit: 1, crawlBackoffSeconds: 0),
                 resourceCoordinator: LibraryResourceCoordinator(runtimeState: runtime))
-            await feed.setBatchDeadlineForTesting { _ in
-                // Only completion of the scripted response decides the batch in this test.
-                var deadline = AsyncStream<Void> { _ in }.makeAsyncIterator()
-                _ = await deadline.next()
-            }
+            await Self.holdBatchDeadline(for: feed)
             let (completed, completion) = AsyncStream<Void>.makeStream()
             defer { completion.finish() }
             feed.setWorkerBatchCompletionHookForTesting { completion.yield(()) }
@@ -5791,7 +5789,8 @@ struct ThumbnailFeedCoreTests {
             #expect(feed.isKnownUnfetchable(refused))
             let countAfterCrawl = await loader.requestCount(for: refused)
             #expect(countAfterCrawl == 1)
-            #expect(await loader.finishedBatches() == 1, "the drained priority batch must not dispatch")
+            // Coverage can start another crawl while the first response is held.
+            #expect(await loader.emptyBatchCount == 0, "the drained priority batch must not dispatch")
             releaseDirect.continuation.finish()
             #expect(await direct.value == nil)
             #expect(await loader.requestCount(for: refused) == countAfterCrawl)
