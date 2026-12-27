@@ -1155,7 +1155,7 @@ public final class ExactDuplicatesModel {
 
     private func stillEligible(_ entry: Entry, item: (PhotoUID) -> PhotoItem?) -> Bool {
         let request = entry.request
-        guard let group = scannedByHash[request.group.contentHash], !needsDetailCheck(group),
+        guard let scanned = scannedByHash[request.group.contentHash], !needsDetailCheck(scanned),
             entry.copies == copyStates(of: request.group.members, item: item)
         else { return false }
         if let exact = entry.exact {
