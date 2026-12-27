@@ -41,10 +41,33 @@ public final class Introductions {
     }
 
     nonisolated public static func hasLibrary() -> Bool? {
-        switch try? LocalPurgeItemState.read(at: LibraryDatabaseLocation.rootDirectory()) {
-        case .directory: true
-        case .missing: false
-        case .other, nil: nil
+        hasLibrary(in: LibraryDatabaseLocation.defaultBaseDirectory())
+    }
+
+    nonisolated static func hasLibrary(in base: URL) -> Bool? {
+        let root = LibraryDatabaseLocation.rootDirectory(in: base)
+        do {
+            switch try LocalPurgeItemState.read(at: root) {
+            case .missing: return false
+            case .other: return nil
+            case .directory: break
+            }
+            // Diagnostics may create the root on first launch. A per-account database is evidence of prior use.
+            let entries = try FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)
+            for account in entries where try account.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
+                let database = account.appendingPathComponent(LibraryDatabaseLocation.databaseFileName)
+                do {
+                    if try database.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true { return true }
+                    return nil
+                } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile
+                {
+                    continue
+                }
+            }
+            return false
+        } catch {
+            return nil
         }
     }
 

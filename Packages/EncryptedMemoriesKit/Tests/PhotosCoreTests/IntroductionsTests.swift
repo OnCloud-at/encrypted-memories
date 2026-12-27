@@ -30,6 +30,33 @@ import Testing
         }
     }
 
+    @Test func aLaunchLogAloneDoesNotMakeAnUpgrade() throws {
+        let manager = FileManager.default
+        let base = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = LibraryDatabaseLocation.rootDirectory(in: base)
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: base) }
+        let log = try #require(BackgroundWorkLogFile.defaultFileURL).lastPathComponent
+        try Data().write(to: root.appendingPathComponent(log))
+
+        try withInstallation { defaults in
+            let history = Introductions(
+                release: 1, defaults: defaults, existingLibrary: { Introductions.hasLibrary(in: base) })
+            #expect(history.offer(session: .signedOut, external: false, now: midnight) == .welcome)
+        }
+
+        let database = LibraryDatabaseLocation.databaseURL(uid: "existing-account", in: base)
+        try manager.createDirectory(at: database.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: database)
+        try withInstallation { defaults in
+            let history = Introductions(
+                release: 1, defaults: defaults, existingLibrary: { Introductions.hasLibrary(in: base) })
+            #expect(history.offer(session: .signedOut, external: false, now: midnight) == nil)
+            history.signedIn(at: midnight)
+            #expect(history.offer(session: .usable, external: false, libraryReady: true, now: midnight) == .release)
+        }
+    }
+
     @Test func anUnreadableLibraryIsNeitherAnUpdateNorANewInstall() throws {
         try withInstallation { defaults in
             let history = Introductions(release: 1, defaults: defaults, existingLibrary: { nil })
