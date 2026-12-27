@@ -872,7 +872,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             )
             var rows = try makeIndexRows(
                 links: fetched.links,
-                expectedActiveFileIDs: Set(window), conflicts: fetched.conflicts,
+                expectedActiveFileIDs: Set(window),
                 endpointFailureIDs: fetched.endpointFailureIDs,
                 material: material,
                 crypto: crypto,
@@ -1213,8 +1213,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         let lineage = rows.lineageRows
         let omitted = Set(ids).subtracting(fetched.links.keys).subtracting(fetched.endpointFailureIDs)
         let gone = store.linksOmittedTwice(
-            omitted: omitted, returned: Set(fetched.conflicts.keys).union(fetched.links.keys),
-            hashKeyEpoch: material.epoch,
+            omitted: omitted, returned: Set(fetched.links.keys).intersection(ids), hashKeyEpoch: material.epoch,
             interval: lineageRepairSweepInterval)
         let unresolved = lineage.unresolvedLinkIDs.subtracting(gone)
         guard
@@ -1236,7 +1235,6 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
     private struct RemoteMetadataFetch {
         var links: [String: AlbumPhotoLinkBody]
         var endpointFailureIDs: Set<String>
-        var conflicts: [String: [AlbumPhotoLinkBody]] = [:]
     }
 
     private static func fetchLinks(
@@ -1249,7 +1247,6 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         var links: [String: AlbumPhotoLinkBody] = [:]
         links.reserveCapacity(ids.count)
         var endpointFailureIDs: Set<String> = []
-        var conflicts: [String: [AlbumPhotoLinkBody]] = [:]
 
         typealias Reply = (rows: [AlbumPhotoLinkBody], complete: Bool)
         @Sendable func read(_ chunk: [String]) async throws -> Reply {
@@ -1270,14 +1267,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
                 endpointFailureIDs.formUnion(chunk)
             }
             for link in reply.rows {
-                guard let id = link.linkID, requested.contains(id) else { continue }
-                if conflicts[id] != nil {
-                    conflicts[id]?.append(link)
-                } else if let first = links[id] {
-                    guard !sameIndexMetadata(first, link) else { continue }
-                    links[id] = nil
-                    conflicts[id] = [first, link]
-                } else {
+                if let id = link.linkID {
                     links[id] = link
                     endpointFailureIDs.remove(id)
                 }
@@ -1287,25 +1277,14 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         let reads = try await BoundedConcurrency.throwingMap(chunks, limit: remoteMetadataRequestConcurrency, read)
         for (chunk, reply) in zip(chunks, reads) { record(reply, for: chunk) }
 
-        // Retry missing metadata once. Conflicting rows are unreadable, never evidence of an omitted link.
-        let missing = ids.filter { links[$0] == nil && conflicts[$0] == nil }
+        let missing = ids.filter { links[$0] == nil }
         for chunk in missing.chunked(by: UploadDedupePipeline.protonDuplicateBatchSize) {
             record(try await read(chunk), for: chunk)
         }
         if links.count < ids.count {
             DebugLog.log("[Dedupe] metadata re-fetch unresolved=\(ids.count - links.count)")
         }
-        return RemoteMetadataFetch(
-            links: links, endpointFailureIDs: endpointFailureIDs.union(conflicts.keys), conflicts: conflicts)
-    }
-
-    private static func sameIndexMetadata(_ lhs: AlbumPhotoLinkBody, _ rhs: AlbumPhotoLinkBody) -> Bool {
-        let left = lhs.fileProperties?.activeRevision
-        let right = rhs.fileProperties?.activeRevision
-        return lhs.state == rhs.state && lhs.type == rhs.type && lhs.name == rhs.name
-            && lhs.nodeKey == rhs.nodeKey && lhs.nodePassphrase == rhs.nodePassphrase
-            && (lhs.xAttr ?? left?.xAttr) == (rhs.xAttr ?? right?.xAttr)
-            && left?.photo.map(\.mainPhotoLinkID) == right?.photo.map(\.mainPhotoLinkID)
+        return RemoteMetadataFetch(links: links, endpointFailureIDs: endpointFailureIDs)
     }
 
     private struct RemoteContentIndexRows {
@@ -1317,7 +1296,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
 
     private static func makeIndexRows(
         links: [String: AlbumPhotoLinkBody],
-        expectedActiveFileIDs: Set<String>, conflicts: [String: [AlbumPhotoLinkBody]] = [:],
+        expectedActiveFileIDs: Set<String>,
         endpointFailureIDs: Set<String>,
         material: Material,
         crypto: DriveCrypto,
@@ -1345,20 +1324,33 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         var lineageRows = RemotePhotoLineageRows()
         // One parent ring for the links of this call; it is cleared when the call ends, also on a throw.
         try crypto.withParentRing(material.rootKey) { parentRing in
-            func read(_ link: AlbumPhotoLinkBody, _ id: String) -> DedupeXAttr? {
-                func failed(_ reason: UploadRemoteContentIndexIssue.Reason) -> DedupeXAttr? {
-                    if links[id] != nil {
-                        unresolved.append(issue(id, reason))
-                        lineageRows.unresolvedLinkIDs.insert(id)
-                    }
-                    return nil
+            for id in expectedActiveFileIDs {
+                try Task.checkCancellation()
+                guard let link = links[id] else {
+                    unresolved.append(
+                        issue(id, endpointFailureIDs.contains(id) ? .endpointFailure : .missingLinkMetadata))
+                    lineageRows.unresolvedLinkIDs.insert(id)
+                    continue
                 }
-                guard link.type == nil || link.type == 2, link.state == nil || link.state == 1 else { return nil }
+                if link.type == nil || link.type == 2,
+                    let state = link.state, RemotePhotoLineageRows.isUnknown(state: state)
+                {
+                    lineageRows.unresolvedLinkIDs.insert(id)
+                }
+                guard link.type == nil || link.type == 2,
+                    link.state == nil || link.state == 1
+                else {
+                    continue
+                }
                 guard let nodeKey = link.nodeKey, let nodePassphrase = link.nodePassphrase else {
-                    return failed(.missingKeyMetadata)
+                    unresolved.append(issue(id, .missingKeyMetadata))
+                    lineageRows.unresolvedLinkIDs.insert(id)
+                    continue
                 }
                 guard let armoredXAttr = link.xAttr ?? link.fileProperties?.activeRevision?.xAttr else {
-                    return failed(.missingEncryptedAttributes)
+                    unresolved.append(issue(id, .missingEncryptedAttributes))
+                    lineageRows.unresolvedLinkIDs.insert(id)
+                    continue
                 }
                 let fileKey: UnlockableKey
                 let data: Data
@@ -1368,14 +1360,21 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
                     data = try crypto.decryptXAttr(armoredXAttr, node: fileKey)
                     measurement?.record(.decryptSucceeded)
                 } catch {
-                    return failed(.decryptFailure)
+                    unresolved.append(issue(id, .decryptFailure))
+                    lineageRows.unresolvedLinkIDs.insert(id)
+                    continue
                 }
                 let attributes: DedupeXAttr
                 do {
                     attributes = try JSONDecoder().decode(DedupeXAttr.self, from: data)
                 } catch {
-                    return failed(.invalidAttributes)
+                    unresolved.append(issue(id, .invalidAttributes))
+                    lineageRows.unresolvedLinkIDs.insert(id)
+                    continue
                 }
+                lineageRows.merge(
+                    RemotePhotoLineageRows(
+                        attributes: attributes, link: link, remoteLinkID: id, hashKeyEpoch: material.epoch))
                 if let iOSPhotos = attributes.iOSPhotos,
                     let cloudID = iOSPhotos.iCloudID,
                     !cloudID.isEmpty,
@@ -1387,33 +1386,6 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
                         modificationDate: modificationDate
                     )
                 }
-                return attributes
-            }
-            for id in expectedActiveFileIDs {
-                try Task.checkCancellation()
-                guard let link = links[id] else {
-                    unresolved.append(
-                        issue(id, endpointFailureIDs.contains(id) ? .endpointFailure : .missingLinkMetadata))
-                    lineageRows.unresolvedLinkIDs.insert(id)
-                    // An unresolved link can rule out a proof for a twin. The staged row holds one identity.
-                    if let variants = conflicts[id] {
-                        for variant in variants.reversed() {
-                            try Task.checkCancellation()
-                            _ = read(variant, id)
-                            if externalIdentitiesByLinkID[id] != nil { break }
-                        }
-                    }
-                    continue
-                }
-                if link.type == nil || link.type == 2,
-                    let state = link.state, RemotePhotoLineageRows.isUnknown(state: state)
-                {
-                    lineageRows.unresolvedLinkIDs.insert(id)
-                }
-                guard let attributes = read(link, id) else { continue }
-                lineageRows.merge(
-                    RemotePhotoLineageRows(
-                        attributes: attributes, link: link, remoteLinkID: id, hashKeyEpoch: material.epoch))
                 guard let sha1 = attributes.common?.digests?.sha1?.lowercased(), !sha1.isEmpty else {
                     unresolved.append(issue(id, .missingContentHash))
                     continue
