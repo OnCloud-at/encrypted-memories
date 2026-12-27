@@ -1689,8 +1689,9 @@ import Testing
         await finishPick(words: "")
         #expect(await picked.personFilter(for: person.id)?.photos == [uid("a"), uid("b")])
         await FixedTextEncoder.$unavailable.withValue(true) { await finishPick(words: "receipt") }
-        #expect(await picked.personFilter(for: person.id)?.terms == "")
+        #expect(await picked.personFilter(for: person.id)?.terms == "receipt")
         #expect(await picked.personFilter(for: person.id)?.photos == [uid("a"), uid("b")])
+        #expect(await picked.matches(forCommittedQuery: "receipt", person: person.id)?.all.isEmpty == true)
         try await FixedTextEncoder.$unavailable.withValue(true) { () async throws -> Void in
             #expect(Set(try await harness.lifecycle.searchUIDs("anna")) == [uid("a"), uid("b")])
             await #expect(throws: FaceStoreError.unavailable) {
@@ -1708,6 +1709,7 @@ import Testing
             .init(uids: [uid("a"), uid("b")], uidsWithoutFaces: [uid("a"), uid("b")], isAuthoritative: false))
         #expect(try await harness.lifecycle.searchUIDs("anna", limit: 1).count <= 1)
         let directory = try await harness.lifecycle.peopleDirectory()
+        #expect(directory.availability == .unavailable)
         #expect(directory.visible.isEmpty && directory.named.first?.photoCount == 0)
         #expect(try await harness.lifecycle.personPhotos(person.id).isEmpty)
         #expect(try await harness.lifecycle.person(person.id) == nil)
@@ -1767,9 +1769,12 @@ import Testing
         let beforeEdit = await holdSearch(hiding)
         let currentPerson = try #require(try await harness.lifecycle.person(person.id))
         let hidden = try #require(try await harness.lifecycle.editPerson(.hide(currentPerson, true)))
+        #expect(try await harness.lifecycle.pickedPersonMatches(person.id, words: "", scope: .all, limit: 1) == nil)
         hiding.release()
         #expect(await query.matches(forCommittedQuery: "anna")?.all == [])
         await #expect(throws: MLSmartSearchQueryError.staleEpoch) { _ = try await beforeEdit.value }
+        await harness.lifecycle.noteLibraryChanged()
+        #expect(hidden.canUndo)
         try await harness.lifecycle.editPerson(.undo(hidden))
         try await resolveName()
         let searching = ContinuationGate()

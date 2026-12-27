@@ -343,9 +343,9 @@ extension SQLiteFaceStore {
             try store.replaceFaces([FaceAnalysis(uid: extra, faces: [face(ben)])], version: version)
             let before = try store.persons(minimumPhotos: 1)
             #expect(before.count == 2 && before.allSatisfy { $0.photoCount == 2 })
-            #expect(throws: FaceStoreError.changed) {
-                try store.merge(shown, winner: winner.id, choices: nil, in: [a, b, c, extra])
-            }
+            let merged = try store.merge(shown, winner: winner.id, choices: nil, in: [a, b, c, extra])
+            #expect(try store.visiblePhotos(of: winner.id, in: [a, b, c, extra]) == [a, b, c, extra])
+            try store.apply(.undo(merged), in: [a, b, c, extra])
             #expect(try store.persons(minimumPhotos: 1) == before)
         }
 

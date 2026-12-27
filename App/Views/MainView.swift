@@ -919,12 +919,15 @@ struct MainView: View {
         // Keep the native Liquid Glass toolbar. The real insets keep grid and viewer geometry aligned.
         .environment(\.gridLeadingEventInset, leadingObstructionInset)
         .environment(\.gridTopBarInset, topBarInset)
-        .onChange(of: model.smartSearch.map(ObjectIdentifier.init)) { oldSource, _ in
+        .onChange(of: PeopleModel.sourceID(model.smartSearch)) { oldSource, _ in
             guard oldSource != nil, searchPerson != nil else { return }
             clearSearch()
             semanticQuery = nil
         }
         .onChange(of: searchPerson) { _, _ in scheduleSearchCommit(searchText) }
+        .onChange(of: semanticQuery?.isMissingPickedPerson(searchPerson) == true) { _, missing in
+            if missing { peopleTokens = [] }
+        }
         .onChange(of: searchText) { _, value in
             if searchPerson != nil
                 || searchDebounce.shouldCommitFieldEdit(
@@ -2207,6 +2210,11 @@ struct MainView: View {
     }
 
     private func scheduleSearchCommit(_ value: String) {
+        if selection == .people || selection.personID != nil,
+            searchPerson != nil || !MLSmartSearchQueryCoordinator.normalized(value).isEmpty
+        {
+            selection = .all
+        }
         searchDebounce.cancel()
         if semanticQuery == nil, let smartSearch = model.smartSearch {
             semanticQuery = MLSmartSearchQueryCoordinator(

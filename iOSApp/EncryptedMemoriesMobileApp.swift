@@ -666,8 +666,9 @@ private struct MobileSearchTabScreen: View {
     private var discovery: SmartSearchDiscoveryModel { libraryModel.searchSuggestions.discovery }
 
     var body: some View {
+        let text = MLSmartSearchQueryCoordinator.normalized(searchText)
         let request = PeopleSearchSuggestions.Request(
-            searchText, search: isActive && peopleTokens.isEmpty ? libraryModel.smartSearch : nil)
+            text, search: isActive && peopleTokens.isEmpty && !text.isEmpty ? libraryModel.smartSearch : nil)
         let tokenFace = peopleTokens.first?.cover
         MobileTimelineScreen(
             surface: .search,
@@ -685,7 +686,8 @@ private struct MobileSearchTabScreen: View {
                 onClearHistory: clearHistory
             ),
             activeSearchSuggestion: activeSuggestion,
-            searchPerson: peopleTokens.first?.id
+            searchPerson: peopleTokens.first?.id,
+            clearSearchPerson: { peopleTokens = [] }
         )
         .searchable(
             text: $searchText,
@@ -704,7 +706,7 @@ private struct MobileSearchTabScreen: View {
             }
         }
         .searchSuggestions {
-            if peopleTokens.isEmpty {
+            if !text.isEmpty, peopleTokens.isEmpty {
                 PeopleSearchChoices(
                     peopleSuggestions.matching(searchText, search: libraryModel.smartSearch),
                     thumbnail: libraryModel.peopleThumbnail, select: selectPerson)
@@ -726,7 +728,7 @@ private struct MobileSearchTabScreen: View {
             }
             tokenPortrait = (tokenFace, image)
         }
-        .onChange(of: libraryModel.smartSearch.map(ObjectIdentifier.init)) { oldSource, _ in
+        .onChange(of: PeopleModel.sourceID(libraryModel.smartSearch)) { oldSource, _ in
             guard oldSource != nil, !peopleTokens.isEmpty else { return }
             peopleTokens = []
             searchText = ""

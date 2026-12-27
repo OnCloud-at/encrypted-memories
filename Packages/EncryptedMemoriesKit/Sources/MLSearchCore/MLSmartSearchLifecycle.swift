@@ -199,9 +199,6 @@ public actor MLSmartSearchLifecycle {
     private var nativeUnavailableAssetUIDs: Set<PhotoUID> = []
     private var libraryGeneration: UInt64 = 0
     private var peopleInventoryCache: (inventory: MLAssetInventorySnapshot, photos: Set<PhotoUID>)?
-    private var peopleScope = MLNameRevision() {
-        didSet { oldValue.invalidate() }
-    }
     private var peopleRevision = MLNameRevision() {
         didSet { oldValue.invalidate() }
     }
@@ -406,15 +403,17 @@ public actor MLSmartSearchLifecycle {
         let (answer, newPeople) = try await readPeople(includeProgress: true) {
             store, inventory, photos, progress, revision -> (PeopleDirectory, [FacePersonID]?) in
             let authoritative = inventory.isAuthoritativeForFaces
+            let availability = authoritative ? status : .unavailable
             if var previous, previous.revision === revision, previous.isAuthoritative == authoritative {
                 previous.progress = progress
-                previous.availability = status
+                previous.availability = availability
                 return (previous, nil)
             }
             let people = try store.directory(in: photos, revision: revision)
             return (
                 PeopleDirectory(
-                    people, progress: progress, availability: status, revision: revision, isAuthoritative: authoritative
+                    people, progress: progress, availability: availability, revision: revision,
+                    isAuthoritative: authoritative
                 ),
                 people.map(\.id)
             )
@@ -496,7 +495,7 @@ public actor MLSmartSearchLifecycle {
             inventory.isAuthoritativeForFaces
         else { throw FaceStoreError.unavailable }
         // No suspension between validating this library and committing the edit.
-        var result = try store.apply(edit, in: Set(inventory.uidsForFaces))
+        let result = try store.apply(edit, in: Set(inventory.uidsForFaces))
         switch edit {
         case .hide(let person, _, _):
             revokePeopleAccess([person.id])
@@ -506,7 +505,6 @@ public actor MLSmartSearchLifecycle {
             revokePeopleAccess(correction.affectedPeople.filter { (try? store.hasVisibleFaces(for: $0)) == false })
         default: break
         }
-        result?.scope = peopleScope
         if result?.canUndo == true || result == nil {
             peopleRevision = MLNameRevision()
             notifyPeople()
@@ -1138,7 +1136,6 @@ public actor MLSmartSearchLifecycle {
     public func noteLibraryChanged() {
         libraryGeneration &+= 1
         peopleInventoryCache = nil
-        peopleScope = MLNameRevision()
         peopleRevision = MLNameRevision()
         lastFaceStep = nil
         inventoryKnown = false
@@ -1500,16 +1497,16 @@ public actor MLSmartSearchLifecycle {
 
     func pickedPersonMatches(
         _ person: FacePersonID, words: String, scope: MLSearchScope, limit: Int
-    ) async throws -> MLQueryMatches {
+    ) async throws(MLPeopleMembershipPending) -> MLQueryMatches? {
         let inventory = await deps.assetsProvider()
         guard inventory.isAuthoritativeForFaces,
             let detail = try? await personDetail(person), detail.isAuthoritative, let membership = detail.current
         else { throw MLPeopleMembershipPending() }
+        guard membership.person != nil else { return nil }
 
-        let matches =
-            words.isEmpty
-            ? PhotoSearchMatches(rankedUIDs: [])
-            : try await queryMatches(words, scope: scope, limit: limit, includeNames: false).current
+        let ranked =
+            words.isEmpty ? nil : try? await queryMatches(words, scope: scope, limit: limit, includeNames: false)
+        let matches = ranked?.current ?? PhotoSearchMatches(rankedUIDs: [])
         let current = await deps.assetsProvider()
         guard allowsPeople, inventory == current, detail.current != nil else { throw MLPeopleMembershipPending() }
         return MLQueryMatches(matches: matches, names: nil, person: .init(terms: words, photos: membership.photos))
@@ -2805,7 +2802,6 @@ public actor MLSmartSearchLifecycle {
         begin(operation)
         recommendedStartTask?.cancel()
         pendingRecommendedEnable = nil
-        peopleScope = MLNameRevision()
         peopleRevision = MLNameRevision()
         persistent.pendingOperation = .purge
         persistent.isEnabled = false

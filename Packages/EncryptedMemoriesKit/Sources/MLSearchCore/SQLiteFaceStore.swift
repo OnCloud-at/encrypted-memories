@@ -166,8 +166,7 @@ public enum FaceStoreError: Error, Equatable {
 public struct PersonCorrection: Sendable {
     public let person: FacePersonID
     fileprivate let lease = MLNameRevision()
-    var scope: MLNameRevision?
-    public var canUndo: Bool { lease.valid && scope?.valid != false }
+    public var canUndo: Bool { lease.valid }
     fileprivate var prior: [FaceID: (FacePersonID, Bool)] = [:]
     fileprivate var originals: [FacePersonID: Original] = [:]
     var affectedPeople: [FacePersonID] { Array(originals.keys) }
@@ -897,7 +896,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
 
     /// Recheck the membership that was shown, inside the write transaction.
     private func checkedMembers(
-        of person: FacePerson, in library: Set<PhotoUID>, exact: Bool = false,
+        of person: FacePerson, in library: Set<PhotoUID>,
         photos: Set<PhotoUID>? = nil, face: FaceInPhoto? = nil, requirePhoto: Bool = false,
         progress: Progress? = nil
     ) throws -> [FaceID: PhotoUID] {
@@ -917,7 +916,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             else { throw FaceStoreError.changed }
         }
         guard expected.allSatisfy({ actual[$0.key] == $0.value }),
-            !(exact || (photos != nil && face == nil)) || actual.count == expected.count
+            photos == nil || face != nil || actual.count == expected.count
         else { throw FaceStoreError.changed }
         return actual
     }
@@ -977,13 +976,13 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 let id = person.id
                 let (row, value) = try original(id)
                 let anchor = draft?.person == id ? draft?.face : nil
-                let members = try checkedMembers(of: person, in: library, exact: true, face: anchor, progress: progress)
+                let members = try checkedMembers(of: person, in: library, face: anchor, progress: progress)
                 let count = Set(members.values).count
                 guard !person.isHidden, value.details.hidden != true, !person.areDetailsUnreadable,
                     value.details == person.details,
                     count > 0 || (person.photoCount == 0 && value.details.name != nil)
                 else { throw FaceStoreError.changed }
-                if count > (largest?.count ?? 0) { largest = (id, count) }
+                if person.photoCount > (largest?.count ?? 0) { largest = (id, person.photoCount) }
                 try result.keepExtensions(from: value)
                 change.originals[id] = row
             }

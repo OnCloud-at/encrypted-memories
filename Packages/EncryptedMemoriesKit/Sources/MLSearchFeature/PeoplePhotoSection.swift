@@ -37,7 +37,7 @@ public struct PeoplePhotoSection: View {
     public var body: some View {
         let request = Request(source: source.map(ObjectIdentifier.init), uid: item.uid)
         let faces = result?.request == request ? result?.faces.retainedMembers(identifiedBy: \.person) ?? [] : []
-        Group {
+        VStack(alignment: .leading) {
             if !faces.isEmpty, request.source != nil {
                 let ordered = faces.filter { $0.details.name != nil } + faces.filter { $0.details.name == nil }
                 VStack(alignment: .leading, spacing: 10) {

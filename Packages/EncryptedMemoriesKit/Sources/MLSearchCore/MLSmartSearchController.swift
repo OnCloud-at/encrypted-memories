@@ -209,7 +209,10 @@ public final class MLSmartSearchQueryCoordinator {
             try? await Task.sleep(for: debounce)
             guard !Task.isCancelled else { return }
             if let person {
-                guard let changes = await lifecycle.peopleChanges() else { return }
+                guard let changes = await lifecycle.peopleChanges() else {
+                    self?.publish(nil, query: trimmed, person: person, sequence: sequence)
+                    return
+                }
                 for await _ in changes {
                     guard await self?.resolvePick(person, words: trimmed, scope: scope, sequence: sequence) == false
                     else { return }
@@ -230,12 +233,8 @@ public final class MLSmartSearchQueryCoordinator {
             let matches = try await lifecycle.pickedPersonMatches(
                 person, words: words, scope: scope, limit: maximumCandidateResults)
             publish(matches, query: words, person: person, sequence: sequence)
-        } catch is MLPeopleMembershipPending {
-            return false
         } catch {
-            if !Task.isCancelled, sequence == querySequence, resolvedPerson == person {
-                isSearching = false
-            }
+            return false
         }
         return true
     }
@@ -273,6 +272,10 @@ public final class MLSmartSearchQueryCoordinator {
     public func matches(forCommittedQuery query: String, person: FacePersonID? = nil) -> PhotoSearchMatches? {
         guard resolvedPerson == person, person != nil || resolvedQuery == query else { return nil }
         return result?.current
+    }
+
+    public func isMissingPickedPerson(_ person: FacePersonID?) -> Bool {
+        person != nil && resolvedPerson == person && result == nil
     }
 
     public func personFilter(for person: FacePersonID?) -> MLPeopleQueryFilter? {

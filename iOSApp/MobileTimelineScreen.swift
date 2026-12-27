@@ -50,6 +50,7 @@ struct MobileTimelineScreen: View {
     var isActive: Bool = true
     private var openPeople: () -> Void
     private let searchPerson: FacePersonID?
+    private let clearSearchPerson: () -> Void
     /// Extra points reserved between the safe-area top and the first grid row while the search scope
     /// picker is presented (issue #944). Passed straight through to `UIKitTimelineGrid.scopeBarGap`;
     /// zero on every surface without a scope picker.
@@ -118,7 +119,8 @@ struct MobileTimelineScreen: View {
         searchScope: Binding<MLSearchScope> = .constant(.all),
         searchLanding: MobileSearchLandingContent = MobileSearchLandingContent(),
         activeSearchSuggestion: TimelineSearchSuggestion? = nil,
-        searchPerson: FacePersonID? = nil
+        searchPerson: FacePersonID? = nil,
+        clearSearchPerson: @escaping () -> Void = {}
     ) {
         self.surface = surface
         self.isActive = isActive
@@ -130,6 +132,7 @@ struct MobileTimelineScreen: View {
         self.searchLanding = searchLanding
         self.activeSearchSuggestion = activeSearchSuggestion
         self.searchPerson = searchPerson
+        self.clearSearchPerson = clearSearchPerson
     }
 
     /// Indicates that a selection action is running, so the other toolbar buttons disable together.
@@ -198,6 +201,9 @@ struct MobileTimelineScreen: View {
                 }
                 .onChange(of: searchText) { _, value in scheduleSearchCommit(value) }
                 .onChange(of: searchPerson) { _, _ in scheduleSearchCommit(searchText) }
+                .onChange(of: semanticQuery?.isMissingPickedPerson(searchPerson) == true) { _, missing in
+                    if missing { clearSearchPerson() }
+                }
                 .onChange(of: selection.isSelecting || refinement.isActive) { _, hidesArea in
                     // Only the library screen owns the area; the search screen's own selection leaves it alone.
                     if hidesArea, surface == .library { sceneContext.onThisDay.model?.close() }

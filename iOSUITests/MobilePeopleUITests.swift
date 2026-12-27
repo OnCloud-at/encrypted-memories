@@ -22,6 +22,14 @@ final class MobilePeopleUITests: XCTestCase {
         XCTAssertTrue(field.waitForHostedExistence())
         field.tap()
         XCTAssertTrue(field.typeHostedText("Mila"))
+        let chooseContact = app.buttons["Choose from Contacts"].firstMatch
+        XCTAssertTrue(chooseContact.waitForHostedExistence())
+        chooseContact.tap()
+        let contacts = app.navigationBars["Contacts"]
+        XCTAssertTrue(contacts.waitForHostedExistence())
+        contacts.buttons["Cancel"].tap()
+        XCTAssertTrue(contacts.waitForHostedDisappearance())
+        XCTAssertTrue(field.wait(for: \.value, toEqual: "Mila", timeout: hostedUIWaitLimit))
         app.buttons["people.save"].tap()
         XCTAssertTrue(title.waitForHostedExistence())
         XCTAssertTrue(title.wait(for: \.label, toEqual: "Mila", timeout: hostedUIWaitLimit))
@@ -62,11 +70,28 @@ final class MobilePeopleUITests: XCTestCase {
         XCTAssertTrue(search.waitForHostedExistence())
         search.tap()
         XCTAssertTrue(search.typeHostedText("Mila"))
+        let submit = app.keyboards.buttons["Search"].firstMatch
+        XCTAssertTrue(submit.waitForHostedExistence())
+        submit.tap()
+        let clear = search.buttons.firstMatch
+        XCTAssertTrue(clear.waitForHostedExistence())
+        clear.tap()
+        XCTAssertTrue(app.buttons["Mila"].firstMatch.waitForHostedExistence())
+        search.tap()
+        XCTAssertTrue(search.typeHostedText("Mila"))
         let suggestion = app.buttons.matching(identifier: "people.searchSuggestion").firstMatch
         XCTAssertTrue(suggestion.waitForHostedExistence())
         suggestion.tap()
         XCTAssertTrue(suggestion.waitForHostedDisappearance())
         XCTAssertTrue(app.photos.element(boundBy: 3).waitForHostedExistence())
         XCTAssertEqual(app.photos.count, 4)
+
+        app.pressOnScreen(app.firstPhoto, forDuration: 0.65)
+        let info = app.buttons["Info"].firstMatch
+        XCTAssertTrue(info.waitForHostedExistence())
+        info.tap()
+        let portrait = app.buttons.matching(identifier: "people.photoFace").firstMatch
+        XCTAssertTrue(portrait.waitForHostedExistence())
+        XCTAssertEqual(portrait.label, "Mila")
     }
 }
