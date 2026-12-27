@@ -603,7 +603,7 @@ struct MainView: View {
             LibraryIntroductions(
                 ready: model.libraryReady && timelineModel.initialLibraryLoadState.knownCount != nil
                     && onThisDayHostState.allowsArea && !onThisDayCover.isCovered
-                    && !showsOnThisDayArea && !uploadCoordinator.isDestinationSheetPresented && selection == .all,
+                    && !showsOnThisDayArea && !uploadCoordinator.isDestinationSheetPresented,
                 uploads: uploadCoordinator.stats,
                 backup: { model.photoBackupController?.isEnabled == true ? nil : emptyLibraryBackupAction },
                 automaticBackupIsRunning: model.photoBackupController?.isSyncing == true
@@ -921,7 +921,7 @@ struct MainView: View {
         .environment(\.gridLeadingEventInset, leadingObstructionInset)
         .environment(\.gridTopBarInset, topBarInset)
         .onChange(of: model.smartSearch.map(ObjectIdentifier.init)) { oldSource, _ in
-            guard oldSource != nil else { return }
+            guard oldSource != nil, searchPerson != nil || committedPeopleFilter != nil else { return }
             clearSearch()
             semanticQuery = nil
         }

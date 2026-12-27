@@ -121,20 +121,18 @@ public final class PeopleModel {
                 }
                 detailRead = read
             }
+            if let face = editingFace {
+                let available = try await lifecycle.containsPeopleAnchor(face)
+                guard current == request, isCurrent(search), !Task.isCancelled, editingFace == face else { return }
+                editingAvailable = available
+                if !available { closeMergePicker() }
+            }
             if detailID == nil || editing != nil || directory == nil {
                 let overview = try await lifecycle.peopleDirectory()
                 guard current == request, !Task.isCancelled, isCurrent(search), overview.revision.valid else { return }
                 directoryRead = overview
             }
             failed = false
-            if let face = editingFace {
-                let read = try await lifecycle.photoPeople(face.face.uid)
-                guard current == request, isCurrent(search), !Task.isCancelled, editingFace == face,
-                    read.isAuthoritative, let faces = read.current
-                else { return }
-                editingAvailable = faces.contains { $0.face.id == face.face.id && $0.person == face.person }
-                if !editingAvailable { closeMergePicker() }
-            }
         } catch {
             guard current == request, !Task.isCancelled, isCurrent(search) else { return }
             if error as? FaceStoreError != .changed {
@@ -179,9 +177,6 @@ public final class PeopleModel {
         else { return }
         if let fresh = current.person, editingFace.map(fresh.contains) != false {
             editing = fresh
-        } else {
-            editingAvailable = false
-            closeMergePicker()
         }
     }
 

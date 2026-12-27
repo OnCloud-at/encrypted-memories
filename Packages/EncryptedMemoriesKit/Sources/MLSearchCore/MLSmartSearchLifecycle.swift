@@ -424,10 +424,15 @@ public actor MLSmartSearchLifecycle {
     }
 
     public func photoPeople(_ uid: PhotoUID) async throws -> PeopleRead<[FaceInPhoto]> {
-        try await readPeople { store, inventory, photos, _, revision in
-            try PeopleRead(
-                photos.contains(uid) ? store.faces(in: uid) : [], revision: revision,
-                isAuthoritative: inventory.isAuthoritativeForFaces)
+        try await readPeople { store, _, photos, _, revision in
+            try PeopleRead(photos.contains(uid) ? store.faces(in: uid) : [], revision: revision)
+        }
+    }
+
+    public func containsPeopleAnchor(_ face: FaceInPhoto) async throws -> Bool {
+        try await readPeople { store, inventory, photos, _, _ in
+            guard inventory.isAuthoritativeForFaces else { throw FaceStoreError.changed }
+            return try photos.contains(face.face.uid) && store.containsVisibleFace(face)
         }
     }
 

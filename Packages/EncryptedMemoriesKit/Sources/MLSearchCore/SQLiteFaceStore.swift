@@ -789,6 +789,15 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         }
     }
 
+    func containsVisibleFace(_ face: FaceInPhoto) throws -> Bool {
+        try connection.withLock {
+            guard face.store == peopleStoreID, let row = try member(face.face.id),
+                row.face.uid == face.face.uid, row.person == face.person
+            else { return false }
+            return try !isPersonHidden(face.person)
+        }
+    }
+
     private func isPersonHidden(_ id: FacePersonID) throws -> Bool {
         guard let person = try enteredPersons(matching: id)[id] else { return false }
         guard let details = person.details else { throw FaceStoreError.unavailable }

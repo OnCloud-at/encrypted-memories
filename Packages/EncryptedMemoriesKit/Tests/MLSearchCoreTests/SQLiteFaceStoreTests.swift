@@ -708,7 +708,9 @@ extension SQLiteFaceStore {
             let second = try #require(try store.faces(in: b).first)
             try name("Anna", first.person, in: store)
             let expected = try group(first.person, in: store)
+            #expect(try store.containsVisibleFace(first))
             try execute("UPDATE faces SET payload=x'\(bytes)' WHERE node_id='a'", at: url)
+            #expect(throws: FaceStoreError.unavailable) { try store.containsVisibleFace(first) }
             #expect(try store.photos(ofPeopleNamed: "Anna").isEmpty)
             #expect(try store.visiblePhotos(of: first.person, in: [a]).isEmpty)
             #expect(try group(first.person, in: store).photoCount == 0)
@@ -725,6 +727,7 @@ extension SQLiteFaceStore {
             #expect(try store.analyzedPhotos() == [a, b])
             try execute("UPDATE faces SET person_id=\(second.person.rawValue), face_id=0 WHERE node_id='b'", at: url)
             #expect(try store.faces(in: b).isEmpty)
+            #expect(try !store.containsVisibleFace(second))
         }
 
         try withStore { store, url in

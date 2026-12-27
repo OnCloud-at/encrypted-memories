@@ -1772,7 +1772,7 @@ import Testing
         try await resolveName()
         harness.assets.setHydrating([uid("a")])
         await harness.lifecycle.noteLibraryChanged()
-        #expect(await query.matches(forCommittedQuery: "anna")?.all == [])
+        #expect(await query.matches(forCommittedQuery: "anna")?.all == [uid("a")])
         harness.assets.setSnapshot(.init(uids: [uid("a")], isAuthoritative: false, isAuthoritativeForFaces: true))
         await harness.lifecycle.noteLibraryChanged()
         try await resolveName()
