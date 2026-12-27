@@ -1097,7 +1097,7 @@ public final class ExactDuplicatesModel {
     }
 
     public func reviewed(_ card: Card) {
-        let hash = card.exact?.scanGroup.contentHash ?? card.id
+        let hash = card.contentHash
         guard pendingReasons[hash] == L10n.string("duplicates.group_changed") else { return }
         pendingReasons[hash] = nil
         invalidateKeepSuggestions(for: [hash])
@@ -1110,7 +1110,7 @@ public final class ExactDuplicatesModel {
     }
 
     private func mergeCandidate(_ card: Card?) -> Card? {
-        guard let card, let group = scannedByHash[card.exact?.scanGroup.contentHash ?? card.id],
+        guard let card, let group = scannedByHash[card.contentHash],
             !needsDetailCheck(group)
         else { return nil }
         return card
@@ -1280,6 +1280,7 @@ public final class ExactDuplicatesModel {
                 Set(order) == Set(scanned.members), scanned.members.allSatisfy({ fingerprints[$0] != nil }),
                 let first = order.first
             else { continue }
+            noteFreshRanking(page, id: hash, hash: hash)
             let positions = groupSlotsByHash[hash, default: []].flatMap { slot in
                 groupSlots[slot].indices.map { GroupPosition(slot: slot, offset: $0) }
             }
@@ -1491,6 +1492,9 @@ public final class ExactDuplicatesModel {
         if checkAllGroups {
             checksAllGroups = true
             hasOpenedScreen = true
+            let generation = loadGeneration
+            await waitWhile { isMerging || isReconciling }
+            guard !isRetired, !Task.isCancelled, generation == loadGeneration else { return }
         }
         guard !isMerging else { return }
         rankingFailed = false
@@ -1540,38 +1544,49 @@ public final class ExactDuplicatesModel {
             && group.members.contains { knownStoredDetails[$0] == nil || reviewFacts[$0]?.fileLoss == nil }
     }
 
+    private func isReranking(_ hash: String) -> Bool { reranking != nil && pendingRanks.contains(hash) }
+
     /// The same rule selects the groups to read and keeps them out of a bulk confirmation until their page arrives.
     private func needsDetailCheck(_ group: ExactDuplicateGroup) -> Bool {
-        freshlyRankedGroups[group.id] != group.members
-            && (refusals[group.id] != nil || pendingRanks.contains(group.id) || lacksStoredFields(group)
+        if pendingRanks.contains(group.id) { return true }
+        return freshlyRankedGroups[group.id] != group.members
+            && (refusals[group.id] != nil || lacksStoredFields(group)
                 || group.members.contains { sharedReviewMembers.contains($0) || checkedRawTagMembers.contains($0) })
+    }
+
+    private func canPublishCheck(_ generation: Int, _ revision: UInt64) -> Bool {
+        !isRetired && !hasInvalidatedGroups && !Task.isCancelled
+            && generation == loadGeneration && revision == scanRevision
     }
 
     /// Refreshes known sharing and categories when this load reused an earlier ranking.
     private func refreshKeepRefusals(generation: Int) async {
-        guard !isRetired, !hasInvalidatedGroups, generation == loadGeneration, !Task.isCancelled else { return }
+        let revision = scanRevision
+        guard canPublishCheck(generation, revision) else { return }
         let refusedIDs = Set(refusals.keys)
-        let groups = scannedGroups.lazy.filter { self.needsDetailCheck($0) }
+        let groups = scannedGroups.lazy.filter {
+            !self.isReranking($0.id) && self.needsDetailCheck($0)
+        }
         let requested = Array(groups.prefix(checksAllGroups ? scannedByHash.count : 2 * Self.rankingPageSize))
         guard !requested.isEmpty || !refusedIDs.isEmpty else { return }
-        let revision = scanRevision
         await waitWhile { isMerging }
-        guard !isRetired, generation == loadGeneration, revision == scanRevision, !Task.isCancelled else { return }
+        guard canPublishCheck(generation, revision) else { return }
         if !requested.isEmpty {
             if reviewProgress == nil { rankingFraction = 0 }
             reviewProgress = ExactDuplicateScanProgress(completed: 0, total: requested.count)
             await finder.rankMembers(of: requested) { [weak self] page in
-                await self?.takeRefreshedRefusals(page, generation: generation, revision: revision)
+                await self?.takeDetailPage(page, generation: generation, revision: revision)
             }
         }
+        // A refused group cannot be in the active plan. Its own check may finish during an unrelated merge.
+        guard !refusedIDs.isEmpty, canPublishCheck(generation, revision) else { return }
         var byID: [PhotoUID: PhotoItem] = [:]
         if refusedIDs.contains(where: { differingByHash[$0] != nil }),
             let items = await finder.currentKeepSuggestionItems()
         {
             byID = Dictionary(items.lazy.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
         }
-        guard !isRetired, !isMerging, generation == loadGeneration, revision == scanRevision, !Task.isCancelled
-        else { return }
+        guard canPublishCheck(generation, revision) else { return }
         for id in refusedIDs {
             guard let scanned = scannedByHash[id], freshlyRankedGroups[id] == scanned.members else { continue }
             let request: ExactDuplicateMergeRequest
@@ -1586,8 +1601,7 @@ public final class ExactDuplicatesModel {
                 continue
             }
             let eligible = await finder.canRetryKeepSuggestion(withShownDetails(request))
-            guard !isRetired, !isMerging, generation == loadGeneration, revision == scanRevision, !Task.isCancelled
-            else { return }
+            guard canPublishCheck(generation, revision) else { return }
             if eligible {
                 refusals[id] = nil
                 pendingReasons[id] = nil
@@ -1596,17 +1610,15 @@ public final class ExactDuplicatesModel {
         }
     }
 
-    private func takeRefreshedRefusals(_ page: ExactDuplicateRankingPage, generation: Int, revision: UInt64) async {
+    private func takeDetailPage(_ page: ExactDuplicateRankingPage, generation: Int? = nil, revision: UInt64) async {
         await waitWhile { isMerging }
         if generation == loadGeneration, let progress = reviewProgress {
             reviewProgress = ExactDuplicateScanProgress(
                 completed: min(progress.completed + page.groupCount, progress.total), total: progress.total)
             rankingFraction = max(rankingFraction, checkedFraction ?? 0)
         }
-        guard !isRetired, !isMerging, generation == loadGeneration, revision == scanRevision, !Task.isCancelled
-        else { return }
+        guard canPublishCheck(generation ?? loadGeneration, revision) else { return }
         takeFreshFingerprints(page, revision: revision)
-        for id in page.fingerprints.keys { noteFreshRanking(page, id: id, hash: id) }
     }
 
     private func noteFreshRanking(_ page: ExactDuplicateRankingPage, id: String, hash: String) {
@@ -1614,6 +1626,7 @@ public final class ExactDuplicatesModel {
             let facts = page.facts[id], let stored = page.storedDetails[id],
             scanned.members.allSatisfy({ fingerprints[$0] != nil && facts[$0] != nil && stored[$0] != nil })
         else { return }
+        pendingRanks.remove(hash)
         freshlyRankedGroups[hash] = scanned.members
     }
 
@@ -1705,7 +1718,11 @@ public final class ExactDuplicatesModel {
                 }
             }
             groups = shown
-            if scannedGroups != scan.groups { scanRevision &+= 1 }
+            if scannedGroups != scan.groups {
+                scanRevision &+= 1
+                reranking?.cancel()
+                reranking = nil
+            }
             orderedScannedHashes = scan.groups.map(\.contentHash)
             scannedByHash = Dictionary(
                 scan.groups.map { ($0.contentHash, $0) }, uniquingKeysWith: { first, _ in first })
@@ -1827,7 +1844,7 @@ public final class ExactDuplicatesModel {
             let page = ids.compactMap { id -> ExactDuplicateGroup? in
                 guard let position = groupPositions[id] else { return nil }
                 let current = group(at: position)
-                return current.isRanked ? nil : current.scanGroup
+                return current.isRanked || isReranking(current.scanGroup.contentHash) ? nil : current.scanGroup
             }
             if page.count < ids.count {
                 apply(
@@ -1963,6 +1980,7 @@ public final class ExactDuplicatesModel {
         sharedReviewMembers.formIntersection(members)
         reviewFacts = reviewFacts.filter { members.contains($0.key) }
         checkedRawTagMembers.formIntersection(members)
+        pendingRanks.formIntersection(scannedByHash.keys)
         freshlyRankedGroups = freshlyRankedGroups.filter { scannedByHash[$0.key]?.members == $0.value }
         refusals = refusals.filter { scannedByHash[$0.key] != nil }
     }
@@ -2056,7 +2074,10 @@ public final class ExactDuplicatesModel {
                 }
             }
             freshlyRankedGroups[hash] = nil
-            if remaining.count < 2 { refusals[hash] = nil }
+            if remaining.count < 2 {
+                pendingRanks.remove(hash)
+                refusals[hash] = nil
+            }
         }
         for member in trashed {
             scannedHashesByMember[member] = nil
@@ -2076,12 +2097,9 @@ public final class ExactDuplicatesModel {
         let requested = pendingRanks.compactMap { scannedByHash[$0] }.filter { $0.members.count > 1 }
         reranking = Task { [weak self, finder] in
             await finder.rankMembers(of: requested) { [weak self] page in
-                await self?.takeFreshFingerprints(page, revision: revision)
+                await self?.takeDetailPage(page, revision: revision)
             }
             guard let self, !Task.isCancelled, revision == self.scanRevision else { return }
-            self.pendingRanks = self.pendingRanks.filter { hash in
-                self.scannedByHash[hash]?.members.contains { self.knownStoredDetails[$0] == nil } == true
-            }
             self.reranking = nil
         }
     }

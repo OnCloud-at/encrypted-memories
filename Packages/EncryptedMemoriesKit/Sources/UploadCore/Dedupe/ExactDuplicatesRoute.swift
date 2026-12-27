@@ -31,6 +31,7 @@ extension ExactDuplicatesModel {
         public let reason: String?
         public let canMerge: Bool
         public var id: String { exact?.id ?? review?.id ?? "" }
+        var contentHash: String { exact?.scanGroup.contentHash ?? id }
         public var members: [PhotoUID] { exact?.members ?? review?.members ?? [] }
         public var marked: PhotoUID? { canMerge ? exact?.kept : suggestion?.keep }
         public var identifier: String { list?.identifier ?? "duplicates" }
