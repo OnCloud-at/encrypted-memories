@@ -140,18 +140,21 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
         let permit = await LibraryBackgroundWindowPermit.acquire(
             .timeline, LibraryBackgroundWorkTuning.orderPass, coordinator: coordinator, runtimeState: runtimeState)
         defer { permit?.release() }
-        guard permit != nil || Self.canStartForegroundPass(runtimeState.snapshot()),
+        guard permit != nil || runtimeState.snapshot().executionOpportunity.permitsForegroundLibraryStep,
             let pass = takeInput(generation: generation)
         else { return }
         let stopped = await withTaskGroup(of: Bool.self) { group in
-            group.addTask {
+            group.addTask { [runtimeState] in
+                let opportunity = runtimeState.snapshot().executionOpportunity
+                let canBegin = permit.map { !$0.mustStop } ?? opportunity.permitsForegroundLibraryStep
+                guard !Task.isCancelled, canBegin else { return true }
                 await operation(pass)
                 return false
             }
             group.addTask { [runtimeState] in
                 if let permit { return await permit.nextStop() != nil }
                 for await snapshot in runtimeState.updates()
-                where !Self.canStartForegroundPass(snapshot) { return true }
+                where !snapshot.executionOpportunity.permitsForegroundLibraryStep { return true }
                 return false
             }
             // The first child that ends decides: the pass, or a stop that cancels it.
@@ -160,10 +163,6 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
             return first
         }
         if stopped { keepOwed(pass) } else { finish(pass) }
-    }
-
-    private static func canStartForegroundPass(_ snapshot: LibraryRuntimeSnapshot) -> Bool {
-        snapshot.executionOpportunity < .backgroundPermitted && snapshot.executionOpportunity.permitsLibraryStep
     }
 
     private func hasOwedInput(generation: UInt64) -> Bool {

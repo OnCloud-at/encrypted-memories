@@ -14,6 +14,7 @@ public final class BackgroundTaskRequestSubmitter {
     /// Every submission that has not ended yet, by the order of its submission.
     private var unfinished: [Int: Task<Void, Never>] = [:]
     private var submissionCount = 0
+    public var isSubmitting: Bool { !unfinished.isEmpty }
     /// The cancel generation of the newest request sent to the scheduler. A request that a cancel overtook cancels again
     /// unless the newest request sent belongs to the current generation: then a restarted task has its own request,
     /// which has the same identifier, and the cancel would remove it.
@@ -105,11 +106,17 @@ public final class BackgroundTaskRequestSubmitter {
     /// the one `deadline`, by default after `endOfWindowWaitLimit`. Returns false when the deadline ended it.
     @discardableResult
     public func pendingSubmissionsEnded(
+        also others: [BackgroundTaskRequestSubmitter] = [], after reconciliation: Task<Void, Never>? = nil,
         deadline: @escaping @Sendable () async -> Void = BackgroundTaskRequestSubmitter.defaultDeadline
     ) async -> Bool {
         let shared = Deadline(deadline)
         defer { shared.cancel() }
-        while let next = unfinished.min(by: { $0.key < $1.key })?.value {
+        let submitters = [self] + others
+        var checking = reconciliation
+        while let next = checking
+            ?? submitters.lazy.compactMap({ $0.unfinished.min { $0.key < $1.key }?.value }).first
+        {
+            checking = nil
             guard await shared.race(next) else {
                 diagnostics.increment(Self.endWaitTimedOutKey)
                 return false

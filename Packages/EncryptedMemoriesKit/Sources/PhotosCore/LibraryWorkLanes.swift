@@ -33,8 +33,7 @@ extension LibraryResourcePolicy {
         hasTurn: Bool = false, base: Int = 1
     ) -> Int {
         let base = max(1, base)
-        let isInForeground =
-            snapshot.executionOpportunity < .backgroundPermitted && snapshot.executionOpportunity.permitsLibraryStep
+        let isInForeground = snapshot.executionOpportunity.permitsForegroundLibraryStep
         let network = snapshot.network
         if work != .backup, !snapshot.executionOpportunity.permitsLibraryStep { return 0 }
         switch work {

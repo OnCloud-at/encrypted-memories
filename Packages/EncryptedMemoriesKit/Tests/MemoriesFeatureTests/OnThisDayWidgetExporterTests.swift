@@ -4,11 +4,11 @@ import Foundation
 import KeychainTestSupport
 import OnThisDayWidgetCore
 import OnThisDayWidgetWriter
-import PhotosCore
 import Testing
 import TimelineCore
 
 @testable import MemoriesFeature
+@testable import PhotosCore
 
 #if DEBUG
     @MainActor
@@ -234,7 +234,16 @@ import TimelineCore
             let scheduler = BackgroundWorkScheduler(
                 runtimeState: LibraryRuntimeState(), readiness: BackgroundAccountReadiness(),
                 launch: BackgroundLaunchAccountStart(), log: BackgroundWorkLog { _, _ in })
-            scheduler.accountStarted([world.exporter.backgroundWorkUnit])
+            let widget = world.exporter.backgroundWorkUnit
+            let (events, event) = AsyncStream<Bool>.makeStream()
+            scheduler.accountStarted([
+                BackgroundWorkUnit(
+                    .widget, state: widget.state,
+                    run: { kind in
+                        event.yield(true)
+                        return await widget.run(kind)
+                    })
+            ])
             let tomorrow = world.item("b", 2024, day: 29)
             await world.show([world.item("a", 2025), tomorrow])
             #expect(await scheduler.run(.libraryRefresh) == .notNeeded, "the folder holds today")
@@ -245,9 +254,22 @@ import TimelineCore
                 let incomplete = await scheduler.run(.libraryRefresh)
                 #expect(incomplete == .ran, "the incomplete export still ran")
                 world.thumbnails.uncached = []
+                #expect(await scheduler.run(.libraryRefresh) == .ran)
+            } else {
+                world.thumbnails.blocked = [tomorrow.uid]
+                world.exporter.referenceContextChanged()
+                await world.waitUntilRead(tomorrow.uid)
+                let window = Task {
+                    let outcome = await scheduler.run(.libraryRefresh)
+                    event.yield(false)
+                    return outcome
+                }
+                var visits = events.makeAsyncIterator()
+                #expect(await visits.next() == true, "the window joins the observer's export")
+                world.thumbnails.blocked = []
+                #expect(await window.value == .ran)
+                #expect(world.thumbnails.reads(of: tomorrow.uid) == 1)
             }
-            let outcome = await scheduler.run(.libraryRefresh)
-            #expect(outcome == .ran)
             #expect(world.storedYears() == [2])
             #expect(await scheduler.run(.libraryRefresh) == .notNeeded, "one export for each day")
         }

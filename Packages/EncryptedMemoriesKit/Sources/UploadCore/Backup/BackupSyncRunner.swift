@@ -225,6 +225,9 @@ public actor BackupSyncRunner {
 
     private var progress = BackupSyncProgress()
     private var onProgress: (@Sendable (BackupSyncProgress) -> Void)?
+    #if DEBUG
+        @TaskLocal package static var beforeFirstResourceRead: (@Sendable () -> Void)?
+    #endif
     /// Durable per-source events for the pending grid: duplicate-check evidence, handoffs, exclusion and
     /// ring progress.
     private let events: (any BackupItemEventSink)?
@@ -1211,6 +1214,7 @@ public actor BackupSyncRunner {
         let resolved: BackupResolvedResource?
         do {
             let resolvingEntry = checkingEntry
+            let hasReceipt = resolvingEntry.remoteCommitReconciliation != nil
             let resolver = self.resolver
             let policy = configuration.throttle
             let inputs = throttleInputs
@@ -1241,9 +1245,17 @@ public actor BackupSyncRunner {
             }
             resolved = try await resourceCoordinator.withHeavyPermit(
                 Self.materializationRequest(workIntent),
-                identifyAdmissionCancellation: checkingEntry.remoteCommitReconciliation != nil,
+                identifyAdmissionCancellation: hasReceipt,
                 operation: { _ in
-                    try readAdmission(.sourceRead)
+                    #if DEBUG
+                        Self.beforeFirstResourceRead?()
+                    #endif
+                    do {
+                        try readAdmission(.sourceRead)
+                        try Task.checkCancellation()
+                    } catch is CancellationError where hasReceipt && Task.isCancelled {
+                        throw LibraryWorkAdmissionCancelled()
+                    }
                     return try await resolver.resolve(
                         resolvingEntry, onPreparationProgress: preparationProgress, readAdmission: readAdmission,
                         omittingMissingPairedVideo: omitsMissingPairedVideo,

@@ -546,7 +546,7 @@ public final class OnThisDayWidgetExporter {
                 guard let self else { return .blocked }
                 guard isEnabled else { return account == .unknown ? .blocked : .idle }
                 guard case .signedIn = account else { return .blocked }
-                guard windowExportCompletion != nil || needsNewDayExport else { return .idle }
+                guard windowExportCompletion != nil || exportTask != nil || needsNewDayExport else { return .idle }
                 return .ready
             },
             run: { [weak self] _ in await self?.exportNewDay() ?? .notNeeded })
@@ -571,7 +571,7 @@ public final class OnThisDayWidgetExporter {
                 deadline.cancel()
                 windowExportCompletion = nil
             }
-            sceneDidBecomeActive()
+            if exportTask == nil { sceneDidBecomeActive() }
             await completion.wait()
         }
         return Task.isCancelled ? .interrupted : .ran

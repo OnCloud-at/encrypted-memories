@@ -41,7 +41,10 @@ public final class MLSmartSearchController {
     @ObservationIgnored private let artifactAccess: MLScopedArtifactAccess
     @ObservationIgnored private var observationTask: Task<Void, Never>?
 
-    public init(lifecycle: MLSmartSearchLifecycle, artifactAccess: MLScopedArtifactAccess = .securityScoped) {
+    public init(
+        lifecycle: MLSmartSearchLifecycle, artifactAccess: MLScopedArtifactAccess = .securityScoped,
+        observeEnablement: (@MainActor (Bool?) -> Void)? = nil
+    ) {
         self.lifecycle = lifecycle
         self.artifactAccess = artifactAccess
         observationTask = Task { [weak self, lifecycle] in
@@ -52,6 +55,7 @@ public final class MLSmartSearchController {
             defer { startupTask.cancel() }
             for await snapshot in snapshots {
                 guard let self else { break }
+                if let observeEnablement { observeEnablement(await lifecycle.restoredEnablement) }
                 self.apply(snapshot)
                 let scopes = await lifecycle.availableSearchScopes()
                 self.availableSearchScopes = scopes.isEmpty ? [.all] : scopes

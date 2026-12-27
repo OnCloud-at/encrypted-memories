@@ -20,7 +20,6 @@ public struct BackupThrottleInputs: Sendable, Equatable {
     /// True while the app runs only in an OS background window: no scene is in the foreground. Nobody then watches an
     /// automatic pass, so a background window may run it.
     public var isAppInBackground: Bool
-    /// Other work waits for the background window. Running uploads finish and no new photo starts.
 
     public init(
         thermalLevel: LibraryThermalLevel = .nominal,

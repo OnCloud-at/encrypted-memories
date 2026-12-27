@@ -3569,10 +3569,22 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             if !running { release.value = true }
             runtime.update { $0.executionOpportunity = .backgroundPermitted }
 
-            let end = await controller.backgroundRefreshScan()
+            let widgetRuns = PassCounter()
+            let scheduler = BackgroundWorkScheduler(runtimeState: runtime)
+            scheduler.accountStarted([
+                controller.backgroundWorkUnit(owner: .iOSBackgroundTask),
+                BackgroundWorkUnit(
+                    .widget, state: { _ in .ready },
+                    run: { _ in
+                        _ = widgetRuns.increment()
+                        return .ran
+                    }),
+            ])
+            let end = await scheduler.run(.libraryRefresh)
 
-            XCTAssertEqual(end, .notNeeded, "the running pass scans too")
-            XCTAssertEqual(scans.count, 1, "never a second scan")
+            XCTAssertEqual(end, .ran)
+            XCTAssertEqual(widgetRuns.count, 1, "the refresh renews the widget during the long backup")
+            XCTAssertEqual(scans.count, 1, "the running pass already scans")
             release.value = true
             await controller.waitForSyncRunCompletionForTesting()
             await controller.shutdown()

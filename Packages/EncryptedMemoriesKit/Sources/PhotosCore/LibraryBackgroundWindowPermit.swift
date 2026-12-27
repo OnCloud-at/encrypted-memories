@@ -37,10 +37,10 @@ public final class LibraryBackgroundWindowPermit: Sendable {
     public let lease: LibraryWorkLease
     private let rank: BackgroundWorkRank
     private let runtimeState: LibraryRuntimeState
-    private let released: PermitSignal
+    private let released: WorkCompletion
 
     private init(
-        lease: LibraryWorkLease, rank: BackgroundWorkRank, runtimeState: LibraryRuntimeState, released: PermitSignal
+        lease: LibraryWorkLease, rank: BackgroundWorkRank, runtimeState: LibraryRuntimeState, released: WorkCompletion
     ) {
         self.lease = lease
         self.rank = rank
@@ -48,7 +48,7 @@ public final class LibraryBackgroundWindowPermit: Sendable {
         self.released = released
     }
 
-    deinit { released.fire() }
+    deinit { released.finish() }
 
     private static func hasTurn(_ rank: BackgroundWorkRank, _ snapshot: LibraryRuntimeSnapshot) -> Bool {
         snapshot.executionOpportunity == .backgroundPermitted && snapshot.backgroundTurns.contains(rank)
@@ -63,7 +63,7 @@ public final class LibraryBackgroundWindowPermit: Sendable {
     ) async -> LibraryBackgroundWindowPermit? {
         guard runtimeState.snapshot().executionOpportunity == .backgroundPermitted else { return nil }
         let admission = PermitAdmission()
-        let released = PermitSignal()
+        let released = WorkCompletion()
         let holder = Task {
             var isOver = false
             while !isOver, !Task.isCancelled {
@@ -102,22 +102,13 @@ public final class LibraryBackgroundWindowPermit: Sendable {
         _ operation: () async throws -> Value
     ) async throws -> Value {
         while runtimeState.snapshot().executionOpportunity == .backgroundPermitted {
-            if let permit = await acquire(rank, request, coordinator: coordinator, runtimeState: runtimeState) {
-                defer { permit.release() }
-                try Task.checkCancellation()
-                let snapshot = runtimeState.snapshot()
-                if snapshot.executionOpportunity == .backgroundPermitted,
-                    snapshot.backgroundTurns.contains(rank)
-                {
-                    return try await operation()
-                }
-                continue
-            }
-            // The wait also ends without a permit when the app returned to the foreground.
+            let permit = await acquire(rank, request, coordinator: coordinator, runtimeState: runtimeState)
+            defer { permit?.release() }
             try Task.checkCancellation()
+            if permit?.mustStop == false { return try await operation() }
         }
         let opportunity = runtimeState.snapshot().executionOpportunity
-        guard opportunity < .backgroundPermitted, opportunity.permitsLibraryStep else { throw CancellationError() }
+        guard opportunity.permitsForegroundLibraryStep else { throw CancellationError() }
         try Task.checkCancellation()
         return try await operation()
     }
@@ -148,9 +139,8 @@ public final class LibraryBackgroundWindowPermit: Sendable {
     }
 
     /// Gives the permit back to the coordinator. Repeated calls are harmless.
-    public func release() { released.fire() }
+    public func release() { released.finish() }
 }
-
 /// The admission of one wait for the permit: the lease once the coordinator admits it, or nil when the wait ended.
 private final class PermitAdmission: @unchecked Sendable {
     private enum State {
@@ -202,33 +192,6 @@ private final class PermitAdmission: @unchecked Sendable {
                 }
             }
             if let ready { continuation.resume(returning: ready) }
-        }
-    }
-}
-
-/// Fires once; waiters before and after the firing return.
-private final class PermitSignal: @unchecked Sendable {
-    private let lock = NSLock()
-    private var fired = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func fire() {
-        let resumed = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
-            fired = true
-            defer { waiters = [] }
-            return waiters
-        }
-        resumed.forEach { $0.resume() }
-    }
-
-    func wait() async {
-        await withCheckedContinuation { continuation in
-            let ready = lock.withLock { () -> Bool in
-                if fired { return true }
-                waiters.append(continuation)
-                return false
-            }
-            if ready { continuation.resume() }
         }
     }
 }

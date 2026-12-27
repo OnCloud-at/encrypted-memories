@@ -315,8 +315,7 @@ public struct PhotoLibraryCatalogSync: Sendable {
             }
             return
         }
-        _ = try await runFullScan(
-            engine: engine, onSnapshotReady: commitChanges, onPageWritten: onCatalogPageWritten)
+        _ = try await runFullScan(engine: engine, onSnapshotReady: commitChanges, onPageWritten: onCatalogPageWritten)
         await onLibraryChange()
     }
 

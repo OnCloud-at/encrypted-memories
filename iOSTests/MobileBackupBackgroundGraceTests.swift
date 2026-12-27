@@ -168,16 +168,18 @@ import UploadCore
         try await fixture.waitUntil { fixture.scan.started }
         let system = GraceSystem()
         let grace = system.makeGrace(protection: BackgroundBackupRunProtection())
+        let first = system.identifier
         grace.protectActiveRun(controller: fixture.controller)
         let old = try #require(system.expiration)
         grace.end()
+        system.identifier = UIBackgroundTaskIdentifier(rawValue: 48)
         grace.protectActiveRun(controller: fixture.controller)
         old()
         #expect(!fixture.controller.isRunnerStopPendingForTesting)
-        #expect(system.ended.count == 1)
+        #expect(system.ended == [first])
         system.expire()
         #expect(fixture.controller.isRunnerStopPendingForTesting)
-        #expect(system.ended.count == 2)
+        #expect(system.ended == [first, system.identifier])
         fixture.scan.release()
         await fixture.close()
     }
@@ -774,22 +776,5 @@ import UploadCore
         fixture.scan.release()
         await attempt.work?.value
         await fixture.close()
-    }
-
-    @Test func anEarlierExpirationLeavesTheNewAssertionActive() throws {
-        let system = GraceSystem()
-        let grace = system.makeSharedGrace()
-        let first = system.identifier
-        grace.begin()
-        let expireFirst = try #require(system.expiration)
-        grace.end()
-        system.identifier = UIBackgroundTaskIdentifier(rawValue: 48)
-        grace.begin()
-        expireFirst()
-
-        #expect(grace.isHolding)
-        #expect(system.ended == [first])
-        grace.end()
-        #expect(system.ended == [first, system.identifier])
     }
 }

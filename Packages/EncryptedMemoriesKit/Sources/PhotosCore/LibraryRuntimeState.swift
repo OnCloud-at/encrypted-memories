@@ -105,18 +105,15 @@ public enum LibraryExecutionOpportunity: Int, Sendable, Comparable, Equatable {
     case backgroundPermitted = 2
     case suspended = 3
 
-    package var permitsLibraryStep: Bool {
-        switch self {
-        case .foregroundActive, .backgroundPermitted: true
-        case .suspended: false
-        case .foregroundInactive:
-            #if os(macOS)
-                true
-            #else
-                false
-            #endif
-        }
+    package var permitsForegroundLibraryStep: Bool {
+        #if os(macOS)
+            self < .backgroundPermitted
+        #else
+            self == .foregroundActive
+        #endif
     }
+
+    package var permitsLibraryStep: Bool { self == .backgroundPermitted || permitsForegroundLibraryStep }
 
     public static func < (lhs: LibraryExecutionOpportunity, rhs: LibraryExecutionOpportunity) -> Bool {
         lhs.rawValue < rhs.rawValue

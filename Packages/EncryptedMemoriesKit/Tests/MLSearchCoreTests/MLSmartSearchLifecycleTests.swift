@@ -1279,7 +1279,11 @@ import Vision
             catalog: .init(entries: []), payloads: [:], assets: [], root: root, stateStoreOverride: flaky,
             suggestionCacheEnabled: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        let (enablements, observed) = AsyncStream<Bool?>.makeStream()
+        let controller = MLSmartSearchController(lifecycle: harness.lifecycle) { observed.yield($0) }
         await harness.lifecycle.start()
+        var changes = enablements.makeAsyncIterator()
+        while let enabled = await changes.next(), enabled != false {}
         let lease = try #require(await harness.lifecycle.firstPaintAccess())
         try await lease.save(Data("rows".utf8))
         flaky.setFailing(true)
@@ -1290,7 +1294,8 @@ import Vision
         #expect(await harness.lifecycle.firstPaintAccess() == nil)
         let windows = MLSmartSearchExecutionWindows(lifecycle: harness.lifecycle, isForeground: false)
         #expect(await windows.runWindow() == .notNeeded)
-        #expect(!windows.isKnownOff, "a pending purge keeps its next window")
+        while let enabled = await changes.next(), enabled != nil {}
+        #expect(await controller.lifecycleActor.restoredEnablement == nil, "a pending purge keeps its next window")
         await harness.lifecycle.shutdown()
     }
 
@@ -3500,7 +3505,7 @@ import Vision
             BackgroundWorkUnit(.searchIndex, state: { _ in .ready }, run: { _ in await windows.runWindow() })
         ])
         #expect(await scheduler.run(.smartSearch) == .notNeeded, "an unhydrated library offers no work on this visit")
-        #expect(!windows.isKnownOff, "this visit cannot turn Smart Search off")
+        #expect(await harness.lifecycle.restoredEnablement == true, "this visit cannot turn Smart Search off")
         await harness.lifecycle.shutdown()
     }
 

@@ -43,10 +43,7 @@ enum PhotoNameFill {
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> Outcome {
         var outcome = Outcome()
-        guard let recorded = store.recordedNodeIDs(volumeID: volumeID) else {
-            outcome.deferred = true
-            return outcome
-        }
+        guard let recorded = store.recordedNodeIDs(volumeID: volumeID) else { return outcome }
         let missing = Array(Set(nodeIDs).subtracting(recorded)).sorted()
         let size = UploadDedupePipeline.protonDuplicateBatchSize
         var decrypt: ((String) -> String?)?

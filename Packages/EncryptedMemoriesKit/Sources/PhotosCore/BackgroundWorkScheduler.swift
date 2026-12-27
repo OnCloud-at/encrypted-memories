@@ -85,7 +85,7 @@ public protocol BackgroundWindowRequesting: AnyObject, Sendable {
     /// The kinds with a pending request; nil when the OS does not answer in time.
     func pendingKinds() async -> Set<BackgroundWindowKind>?
     /// Returns, bounded, when the submitted requests reached the OS.
-    func submissionsEnded() async
+    func submissionsEnded(after reconciliation: Task<Void, Never>?) async
 }
 
 /// Gives the time of every background window to the work of the account, by rank. Work that cannot run now does not
@@ -107,22 +107,18 @@ public final class BackgroundWorkScheduler {
 
     @MainActor private final class Account {
         let units: [BackgroundWorkUnit]
-        let libraryLoaded: @MainActor () async -> Void
         private let libraryCompletion = WorkCompletion()
-        private var libraryLoad: Task<Void, Never>?
 
         init(units: [BackgroundWorkUnit], libraryLoaded: @escaping @MainActor () async -> Void) {
             self.units = units
-            self.libraryLoaded = libraryLoaded
+            Task { [libraryCompletion] in
+                await libraryLoaded()
+                libraryCompletion.finish()
+            }
         }
 
         func waitForLibrary(deadline: @escaping @Sendable () async -> Void) async -> Bool {
-            if libraryLoad == nil {
-                libraryLoad = Task { [libraryLoaded, libraryCompletion] in
-                    await libraryLoaded()
-                    libraryCompletion.finish()
-                }
-            }
+            if libraryCompletion.isFinished { return true }
             return await withTaskGroup(of: Bool.self) { group in
                 group.addTask { [libraryCompletion] in
                     await libraryCompletion.wait()
@@ -134,7 +130,7 @@ public final class BackgroundWorkScheduler {
                 }
                 let ready = await group.next() ?? false
                 group.cancelAll()
-                return ready
+                return ready || libraryCompletion.isFinished
             }
         }
     }
@@ -191,6 +187,8 @@ public final class BackgroundWorkScheduler {
     private var account: Account?
     private var windows: [UUID: Task<Void, Never>] = [:]
     private var rounds: [Bool: Round] = [:]
+    private var requestCheck: Task<Void, Never>?
+    private var requestKinds: Set<BackgroundWindowKind> = []
     private var isStopped = false
 
     public init(
@@ -224,6 +222,7 @@ public final class BackgroundWorkScheduler {
         _ units: [BackgroundWorkUnit], libraryLoaded: @escaping @MainActor () async -> Void = {}
     ) {
         isStopped = false
+        resetRequestCheck()
         for round in rounds.values { round.work?.cancel() }
         let account = Account(units: units.sorted { $0.rank.order < $1.rank.order }, libraryLoaded: libraryLoaded)
         self.account = account
@@ -234,6 +233,7 @@ public final class BackgroundWorkScheduler {
     /// The account closes or its local data is about to go: no window may start its work, and none is requested.
     public func stop() {
         isStopped = true
+        resetRequestCheck()
         account = nil
         accountReference.value = nil
         for window in windows.values { window.cancel() }
@@ -252,14 +252,27 @@ public final class BackgroundWorkScheduler {
     public func requestWindows(_ kinds: [BackgroundWindowKind] = BackgroundWorkScheduler.requestedKinds) {
         guard let account, let requester else { return }
         let wanted = requests()
-        for kind in kinds where wanted[kind] == nil { requester.cancel(kind) }
-        Task {
-            guard let pending = await requester.pendingKinds(), self.account === account else { return }
+        for kind in kinds {
+            if wanted[kind] != nil { requestKinds.insert(kind) } else { requester.cancel(kind) }
+        }
+        guard requestCheck == nil, !requestKinds.isEmpty else { return }
+        requestCheck = Task {
+            let pending = await requester.pendingKinds() ?? []
+            guard !Task.isCancelled, self.account === account else { return }
+            let kinds = requestKinds
+            requestKinds.removeAll()
+            requestCheck = nil
             let wanted = requests()
             for kind in kinds where !pending.contains(kind) {
                 if let date = wanted[kind] { submit(kind, date) }
             }
         }
+    }
+
+    private func resetRequestCheck() {
+        requestCheck?.cancel()
+        requestCheck = nil
+        requestKinds.removeAll()
     }
 
     private func requests() -> [BackgroundWindowKind: Date] {
@@ -292,7 +305,9 @@ public final class BackgroundWorkScheduler {
             if outcome == .noAccount, account == nil, readiness.lastRead == .absent {
                 for kind in Self.requestedKinds { requester?.cancel(kind) }
             }
-            await completion.finish(after: { [weak self] in await self?.requester?.submissionsEnded() }) {
+            await completion.finish(after: { [weak self] in
+                await self?.requester?.submissionsEnded(after: self?.requestCheck)
+            }) {
                 (completion.didExpire ? .expired : outcome, nil)
             }
         }

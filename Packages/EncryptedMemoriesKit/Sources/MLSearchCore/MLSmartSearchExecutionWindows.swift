@@ -7,8 +7,6 @@ public final class MLSmartSearchExecutionWindows {
     private var isForeground: Bool
     private var windowIsOpen = false
     private var transition: WorkCompletion?
-    /// A window read the saved state and found Smart Search off, including any pending cleanup.
-    public private(set) var isKnownOff = false
 
     public init(lifecycle: MLSmartSearchLifecycle, isForeground: Bool) {
         self.lifecycle = lifecycle
@@ -27,19 +25,13 @@ public final class MLSmartSearchExecutionWindows {
     public func runWindow() async -> BackgroundWorkUnit.End {
         windowIsOpen = true
         await applyExecution().wait()
-        let result: MLBackgroundProcessingResult
-        if Task.isCancelled {
-            result = .cancelled
-        } else {
-            await lifecycle.start()
-            isKnownOff = await lifecycle.restoredEnablement == false
-            result = isKnownOff ? .complete : await lifecycle.performBackgroundCatchUp()
-        }
+        if !Task.isCancelled { await lifecycle.start() }
+        let isOff = await lifecycle.restoredEnablement == false
+        let result: MLBackgroundProcessingResult = isOff ? .deferred : await lifecycle.performBackgroundCatchUp()
         windowIsOpen = false
         await applyExecution().wait()
         guard !Task.isCancelled else { return .interrupted }
         if !isForeground { await lifecycle.releaseMemory() }
-        if isKnownOff { return .notNeeded }
         switch result {
         case .complete: return .ran
         case .deferred: return .notNeeded

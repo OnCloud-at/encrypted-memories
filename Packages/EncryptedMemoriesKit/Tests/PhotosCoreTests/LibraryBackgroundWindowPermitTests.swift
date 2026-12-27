@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import XCTest
 
 @testable import PhotosCore
@@ -26,6 +27,7 @@ final class LibraryBackgroundWindowPermitTests: XCTestCase {
         XCTAssertNil(permit ?? nil, "foreground work runs as before, without the coordinator")
         let acquired = await coordinator.metrics().permitsAcquired
         XCTAssertEqual(acquired, 0)
+        await checkStepAcrossWindowEnd()
     }
 
     func testAPermitInTheWindowHoldsTheCoordinatorUntilItsRelease() async throws {
@@ -63,7 +65,7 @@ final class LibraryBackgroundWindowPermitTests: XCTestCase {
         await backup.release()
     }
 
-    func testAStepWaitingBehindBackupOnlyStartsWhenTheAppCanRunIt() async {
+    private func checkStepAcrossWindowEnd() async {
         #if os(macOS)
             let runsWhileInactive = true
         #else
@@ -92,7 +94,7 @@ final class LibraryBackgroundWindowPermitTests: XCTestCase {
         }
     }
 
-    func testAPermitStopsAtTheEndOfItsTurnAndTheNextOneWaitsForTheNextTurn() async throws {
+    func testAPermitStopsAtTheEndOfTheWindow() async throws {
         let state = window()
         let coordinator = LibraryResourceCoordinator(runtimeState: state)
         let acquired = await boundedValue(of: acquire(state, coordinator))
@@ -141,6 +143,29 @@ final class LibraryBackgroundWindowPermitTests: XCTestCase {
         XCTAssertFalse(permit.mustStop)
         state.update { $0.isLowPowerMode = true }
         XCTAssertTrue(permit.mustStop, "a step loop stops when the coordinator wants the permit back")
+
+        let fresh = window()
+        let samples = Mutex(0)
+        let duringGrant = LibraryResourceCoordinator(
+            runtimeState: fresh,
+            monotonicNow: {
+                let sample = samples.withLock { count in
+                    count += 1
+                    return count
+                }
+                if sample == 2 { fresh.update { $0.thermalLevel = .critical } }
+                return 0
+            })
+        let step = Task {
+            (try? await LibraryBackgroundWindowPermit.step(
+                .thumbnails, LibraryBackgroundWorkTuning.crawlBatch, coordinator: duringGrant, runtimeState: fresh
+            ) { true }) ?? false
+        }
+        let released = await waitFor { await duringGrant.metrics().permitsReleased > 0 }
+        XCTAssertTrue(released, "the permit yields before the new step")
+        fresh.update { $0.executionOpportunity = .suspended }
+        let ran = await boundedValue(of: step)
+        XCTAssertEqual(ran, false)
     }
 
     func testAPermitStopsWhenItsLeaseYields() async throws {

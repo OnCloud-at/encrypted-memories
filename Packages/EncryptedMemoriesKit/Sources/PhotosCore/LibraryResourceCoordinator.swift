@@ -1,7 +1,9 @@
 import Foundation
 
 /// A task was cancelled before it could enter its protected operation.
-package struct LibraryWorkAdmissionCancelled: Error {}
+package struct LibraryWorkAdmissionCancelled: Error {
+    package init() {}
+}
 
 public enum LibraryHeavyWorkload: String, Sendable, Equatable {
     case mlModelLoading
@@ -665,8 +667,10 @@ public actor LibraryResourceCoordinator {
             throw LibraryWorkAdmissionCancelled()
         }
         defer { release(id: permitID) }
-        if identifyAdmissionCancellation && Task.isCancelled { throw LibraryWorkAdmissionCancelled() }
-        try Task.checkCancellation()
+        if Task.isCancelled {
+            if identifyAdmissionCancellation { throw LibraryWorkAdmissionCancelled() }
+            throw CancellationError()
+        }
         return try await operation(lease)
     }
 

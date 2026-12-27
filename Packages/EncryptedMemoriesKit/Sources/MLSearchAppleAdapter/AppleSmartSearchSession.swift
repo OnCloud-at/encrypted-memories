@@ -16,6 +16,7 @@ public final class AppleSmartSearchSession {
     @ObservationIgnored public private(set) var isForeground = true
     @ObservationIgnored private var memoryRegistration: MemoryPressureRegistration?
     @ObservationIgnored private var shutdownTask: Task<Void, Never>?
+    private var isIndexKnownOff = false
 
     public init() {}
 
@@ -27,11 +28,7 @@ public final class AppleSmartSearchSession {
         return windows?.setForeground(isForeground)
     }
 
-    private var needsIndexWindow: Bool {
-        guard let controller, let windows else { return false }
-        let snapshot = controller.snapshot
-        return snapshot.isEnabled || snapshot.phase != .disabled || !windows.isKnownOff
-    }
+    private var needsIndexWindow: Bool { controller != nil && !isIndexKnownOff }
 
     /// The index in a background window. On iOS it runs only in the window that the charger opens.
     public var backgroundWorkUnit: BackgroundWorkUnit {
@@ -84,8 +81,13 @@ public final class AppleSmartSearchSession {
             databasePolicy: databasePolicy,
             catalogEndpoint: catalogEndpoint
         )
-        controller = MLSmartSearchController(lifecycle: lifecycle)
-        windows = MLSmartSearchExecutionWindows(lifecycle: lifecycle, isForeground: isForeground)
+        let windows = MLSmartSearchExecutionWindows(lifecycle: lifecycle, isForeground: isForeground)
+        self.windows = windows
+        controller = MLSmartSearchController(lifecycle: lifecycle) { [weak self, weak windows] enabled in
+            guard let self, let windows, self.windows === windows, isIndexKnownOff != (enabled == false) else { return }
+            isIndexKnownOff = enabled == false
+            BackgroundWorkScheduler.shared.requestWindows([.smartSearch])
+        }
         // Under memory pressure the search stack drops cached vector blocks and unloads the
         // CoreML model; both rebuild on demand.
         memoryRegistration?.end()
@@ -109,6 +111,7 @@ public final class AppleSmartSearchSession {
         let lifecycle = controller?.lifecycleActor
         windows = nil
         controller = nil
+        isIndexKnownOff = false
         assets.beginHydration()
         memoryRegistration?.end()
         memoryRegistration = nil

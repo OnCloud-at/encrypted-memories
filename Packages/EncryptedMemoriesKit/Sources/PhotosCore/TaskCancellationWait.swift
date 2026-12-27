@@ -9,6 +9,8 @@ package final class WorkCompletion: @unchecked Sendable {
 
     package init() {}
 
+    package var isFinished: Bool { lock.withLock { waiters == nil } }
+
     package func wait() async {
         let id = UUID()
         let (ends, end) = AsyncStream<Void>.makeStream()

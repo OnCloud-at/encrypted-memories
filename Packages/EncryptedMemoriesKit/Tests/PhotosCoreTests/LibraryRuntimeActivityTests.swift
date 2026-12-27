@@ -33,16 +33,19 @@ private final class Counter: @unchecked Sendable {
         let state = LibraryRuntimeState()
         let first = state.beginActivity(.userTransfer)
         let pauses = Counter()
+        let (started, start) = AsyncStream<LibraryRuntimeActivityRegistration>.makeStream()
         async let ended: Void = state.userTransfersEnded {
             pauses.increment()
             guard pauses.value == 1 else { return }
-            // The next file starts during the first pause and ends after it.
-            let second = state.beginActivity(.userTransfer)
-            Task { second.end() }
+            start.yield(state.beginActivity(.userTransfer))
+            start.finish()
         }
         first.end()
+        var files = started.makeAsyncIterator()
+        let second = await files.next()
+        #expect(state.snapshot().activeUserTransferCount == 1)
+        second?.end()
         await ended
-        #expect(pauses.value == 2)
         #expect(state.snapshot().activeUserTransferCount == 0)
     }
 

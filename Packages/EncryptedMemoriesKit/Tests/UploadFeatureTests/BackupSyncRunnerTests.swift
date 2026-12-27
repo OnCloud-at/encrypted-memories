@@ -7465,6 +7465,29 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(resolver.resolveCount(for: entry.source.identifier), 0)
         XCTAssertTrue(uploader.requests.isEmpty)
         XCTAssertEqual(try queueStore.entry(for: entry.source, revision: entry.revision), before)
+
+        #if DEBUG
+            let queue = queueStore!
+            let newer = UploadBackupSyncQueueEntry(
+                source: entry.source, revision: .init(rawValue: entry.revision.rawValue + 1),
+                originalFilename: entry.originalFilename, state: .checking, attempts: 2,
+                remoteCommitReconciliation: proof, updatedAt: clock.now)
+            let lateRunner = makeRunner(
+                identityResolver: FakeIdentityResolver(),
+                resourceCoordinator: LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()),
+                throttleInputs: { inputs.current })
+            let cancelAtRead: @Sendable () -> Void = {
+                _ = queue.upsert(newer)
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            await BackupSyncRunner.$beforeFirstResourceRead.withValue(cancelAtRead) {
+                _ = await lateRunner.runUntilDrained(mode: .eligibleOnly)
+            }
+            XCTAssertEqual(try queue.entry(for: entry.source, revision: entry.revision), before)
+            XCTAssertEqual(try queue.entry(for: newer.source, revision: newer.revision), newer)
+            XCTAssertEqual(resolver.resolveCount(for: entry.source.identifier), 0)
+            XCTAssertTrue(uploader.requests.isEmpty)
+        #endif
     }
 
     func testEnforcedCoordinatorDefersAutomaticBackupHeavyWorkUntilStableRecovery() async throws {
