@@ -1549,12 +1549,14 @@ public final class ExactDuplicatesModel {
 
     /// Refreshes known sharing and categories when this load reused an earlier ranking.
     private func refreshKeepRefusals(generation: Int) async {
-        await waitWhile { isMerging }
         guard !isRetired, generation == loadGeneration, !Task.isCancelled else { return }
         let refusedIDs = Set(refusals.keys)
         let groups = scannedGroups.lazy.filter { self.needsDetailCheck($0) }
         let requested = Array(groups.prefix(checksAllGroups ? scannedByHash.count : 2 * Self.rankingPageSize))
+        guard !requested.isEmpty || !refusedIDs.isEmpty else { return }
         let revision = scanRevision
+        await waitWhile { isMerging }
+        guard !isRetired, generation == loadGeneration, revision == scanRevision, !Task.isCancelled else { return }
         if !requested.isEmpty {
             if reviewProgress == nil { rankingFraction = 0 }
             reviewProgress = ExactDuplicateScanProgress(completed: 0, total: requested.count)
