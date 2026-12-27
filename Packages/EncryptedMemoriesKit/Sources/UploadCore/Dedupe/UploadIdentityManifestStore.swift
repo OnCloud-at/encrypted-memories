@@ -836,19 +836,23 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
     ) -> [String: UploadBackupExternalIdentity]? {
         connection.withLock {
             guard db != nil else { return nil }
-            return connection.readTransaction {
+            var result: [String: UploadBackupExternalIdentity] = [:]
+            let read: Bool? = connection.readTransaction {
                 guard readBuildCheckpointLocked(hashKeyEpoch: hashKeyEpoch)?.buildID == buildID else { return nil }
                 let sql =
                     "SELECT remote_link,external_id,revision_us FROM remote_content_build_external WHERE key_epoch=?;"
-                var result: [String: UploadBackupExternalIdentity] = [:]
                 let complete = readBuildRowsLocked(sql, hashKeyEpoch: hashKeyEpoch) { stmt in
-                    guard let link = columnText(stmt, 0), let identifier = columnText(stmt, 1) else { return false }
+                    guard let link = columnText(stmt, 0), !link.isEmpty, let identifier = columnText(stmt, 1),
+                        !identifier.isEmpty, sqlite3_column_type(stmt, 2) == SQLITE_INTEGER
+                    else { return false }
                     result[link] = UploadBackupExternalIdentity(
                         identifier: identifier, revision: .init(rawValue: sqlite3_column_int64(stmt, 2)))
                     return true
                 }
-                return complete ? result : nil
+                if complete { return true }
+                return discardUnreadableBuildLocked(hashKeyEpoch) ? false : nil
             }
+            return read == true ? result : nil
         }
     }
 
@@ -863,14 +867,18 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
             remoteAssetRecords.allSatisfy({ $0.hashKeyEpoch == hashKeyEpoch })
         else { return false }
         return connection.withLock {
-            SQLiteTransaction.immediate(db) {
+            var published = false
+            let committed = SQLiteTransaction.immediate(db) {
                 guard !Task.isCancelled, let build = readBuildCheckpointLocked(hashKeyEpoch: hashKeyEpoch),
                     build.buildID == buildID,
                     build.eventID == checkpoint.eventID,
                     build.cursor == build.total
                 else { return false }
-                guard let issues = readBuildRemoteIssuesLocked(hashKeyEpoch: hashKeyEpoch) else { return false }
-                return executeBoundLocked("DELETE FROM remote_content_index WHERE key_epoch=?;", value: hashKeyEpoch)
+                guard let issues = readBuildRemoteIssuesLocked(hashKeyEpoch: hashKeyEpoch) else {
+                    return discardUnreadableBuildLocked(hashKeyEpoch)
+                }
+                published =
+                    executeBoundLocked("DELETE FROM remote_content_index WHERE key_epoch=?;", value: hashKeyEpoch)
                     && executeBoundLocked(
                         "INSERT INTO remote_content_index SELECT key_epoch,content_hash,remote_link FROM remote_content_build_record WHERE key_epoch=?;",
                         value: hashKeyEpoch)
@@ -881,7 +889,9 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                     && writeRemoteIndexCheckpointsLocked(checkpoint, hashKeyEpoch: hashKeyEpoch)
                     && clearRemoteContentBuildLocked(hashKeyEpoch: hashKeyEpoch)
                     && !Task.isCancelled
+                return published
             }
+            return committed && published
         }
     }
 
@@ -1433,6 +1443,17 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
             eventID: eventID,
             refreshedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 1))
         )
+    }
+
+    /// Only the transaction that checked the build ID may discard its staging. An interrupted read can resume.
+    private func discardUnreadableBuildLocked(_ epoch: String) -> Bool {
+        guard !Task.isCancelled, sqlite3_get_autocommit(db) == 0 else { return false }
+        let code = sqlite3_extended_errcode(db)
+        guard
+            !SQLiteStoreConnection.transientResultCodes.contains(code & 0xFF)
+                || SQLiteStoreConnection.corruptionResultCodes.contains(code)
+        else { return false }
+        return clearRemoteContentBuildLocked(hashKeyEpoch: epoch)
     }
 
     private func clearRemoteContentBuildLocked(hashKeyEpoch: String) -> Bool {

@@ -21,16 +21,10 @@ private let lineageCryptoReady: Void = {
 extension DriveSessionStubSuite {
     @Suite struct ProtonRemoteLineageRefreshTests {
         @Test func oneCompoundReadRetainsTheFirstPhotosAttachmentWhenGenericMetadataFails() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let store = try #require(UploadIdentityManifestStore(url: directory.appendingPathComponent("manifest")))
-            defer { store.close() }
+            let (directory, store) = try IndexStores.makeContent()
+            defer { IndexStores.closeContent(store, in: directory) }
             let keys = try LineageKeys()
-            let service = ProtonUploadDedupeService(
-                session: makeSession(), crypto: keys.crypto, photosClient: ScriptedPhotoDuplicatesClient(),
-                contentIndexStore: store, material: Self.material(rootKey: keys.root)
-            ) { throw UploadError.backend("The test material is resolved") }
+            let service = makeService(content: store, lineage: nil, keys: keys)
             StubURLProtocol.reset()
             let route = "POST /drive/photos/volumes/vol1/links"
             let photos =
@@ -51,16 +45,10 @@ extension DriveSessionStubSuite {
         }
 
         @Test func trashedCompoundRequiresAnExplicitMainAndCompleteRelatedFiles() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let store = try #require(UploadIdentityManifestStore(url: directory.appendingPathComponent("manifest")))
-            defer { store.close() }
+            let (directory, store) = try IndexStores.makeContent()
+            defer { IndexStores.closeContent(store, in: directory) }
             let keys = try LineageKeys()
-            let service = ProtonUploadDedupeService(
-                session: makeSession(), crypto: keys.crypto, photosClient: ScriptedPhotoDuplicatesClient(),
-                contentIndexStore: store, material: Self.material(rootKey: keys.root)
-            ) { throw UploadError.backend("The test material is resolved") }
+            let service = makeService(content: store, lineage: nil, keys: keys)
             let attributes = #"{"Common":{"Digests":{"SHA1":"0123456789abcdef0123456789abcdef01234567"}}}"#
             var main = try keys.activePhoto("main", attributes: attributes)
             main["State"] = 2
@@ -1181,6 +1169,33 @@ extension DriveSessionStubSuite {
             #expect(second.cursor == 0)
             await service.invalidateCachedRemoteState()
             #expect(content.remoteContentIndexBuildCheckpoint(hashKeyEpoch: "epoch") == nil)
+            routeEventPage(from: "e1", json: #"{"Code":1000,"EventID":"e2","More":0,"Refresh":1,"Events":[]}"#)
+            StubURLProtocol.route("GET /drive/volumes/vol1/events/latest", json: #"{"Code":1000,"EventID":"e2"}"#)
+            try routeMetadata([["LinkID": "a", "State": 2], ["LinkID": "b", "State": 2]])
+            for row in [
+                "unresolved VALUES('epoch','a','unknown',0,0,NULL,'e2')",
+                "external VALUES('epoch','a','photo','bad')",
+                "external VALUES('epoch','a','',0)",
+            ] {
+                let staged = try #require(
+                    content.beginRemoteContentIndexBuild(
+                        hashKeyEpoch: "epoch", eventID: "e2", sourceFingerprint: fingerprint, total: 2,
+                        updatedAt: Date()))
+                #expect(
+                    content.appendRemoteContentIndexBuild(
+                        records: [], unresolvedIssues: [], externalIdentities: [],
+                        hashKeyEpoch: "epoch", buildID: staged.buildID, nextCursor: 2, updatedAt: Date()))
+                let insert = "INSERT INTO remote_content_build_\(row)"
+                #expect(connection.withLock { sqlite3_exec(connection.database, insert, nil, nil, nil) } == SQLITE_OK)
+                await #expect(throws: UploadError.internalFailure(.duplicateIndexNotSaved)) {
+                    try await refresh(content: content, lineage: nil)
+                }
+                #expect(content.remoteContentIndexBuildCheckpoint(hashKeyEpoch: "epoch") == nil)
+                #expect(content.remoteContentDuplicateGroups(hashKeyEpoch: "epoch") == ["same": ["a", "b"]])
+            }
+            try await refresh(content: content, lineage: nil)
+            #expect(content.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch")?.eventID == "e2")
+            #expect(Set(try metadataRequestLinkIDs()) == ["a", "b"])
         }
 
         @Test func lineageWriteFailureDisablesFurtherWritesWhileContentKeepsRefreshing() async throws {
