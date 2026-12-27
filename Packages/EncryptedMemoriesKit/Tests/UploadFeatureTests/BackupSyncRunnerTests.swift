@@ -7746,6 +7746,15 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertTrue(harness.remote.trashCalls.isEmpty)
         clock.advance(by: 8 * 86_400)
 
+        _ = await makeRunner(identityResolver: harness.pipeline, editReplacement: paused)
+            .runUntilDrained(mode: .eligibleOnly)
+        let retry = try storedRecord(of: edited)
+        XCTAssertEqual(state(of: edited), .discovered)
+        XCTAssertEqual(retry.detail, "feature.paused_title")
+        XCTAssertNil(retry.waitingSince)
+        XCTAssertNil(retry.remoteCopyUnavailable)
+        clock.advance(by: try XCTUnwrap(retry.nextAttemptAt).timeIntervalSince(clock.now) + 1)
+
         _ = await makeRunner(identityResolver: harness.pipeline, editReplacement: harness.replacement)
             .runUntilDrained(mode: .eligibleOnly)
         let original = try storedRecord(of: edited)

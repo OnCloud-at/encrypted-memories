@@ -154,6 +154,11 @@ extension DriveSessionStubSuite {
             journal.close()
             let reopened = try await RestoreWithoutTrashListingTests.Fixture(
                 frameTrashTime: 1001, ownedDirectory: directory.url)
+            // A lost trash reply with the same timestamp cannot cancel the outstanding frame restore.
+            StubURLProtocol.fail(
+                "POST /drive/v2/volumes/own-volume/trash_multiple", code: NSURLErrorNetworkConnectionLost)
+            await #expect(throws: URLError.self) { try await reopened.bridge.trash([main]) }
+            #expect(try records(directory.url) == [saved])
             StubURLProtocol.route(Self.metadataRoute, json: metadata())
             StubURLProtocol.route(
                 Self.restoreRoute, json: #"{"Code":1000,"Responses":[{"LinkID":"frame","Response":{"Code":1000}}]}"#)
@@ -235,6 +240,10 @@ extension DriveSessionStubSuite {
             _ = try seeded(directory.url)
             let fixture = try await RestoreWithoutTrashListingTests.Fixture(
                 frameTrashTime: 1001, ownedDirectory: directory.url)
+            StubURLProtocol.fail(
+                "POST /drive/v2/volumes/own-volume/trash_multiple", code: NSURLErrorNetworkConnectionLost)
+            await #expect(throws: URLError.self) { try await fixture.bridge.trash([main]) }
+            #expect(try records(directory.url).count == 1)
             StubURLProtocol.route(Self.metadataRoute, json: metadata(mainState: mainActive ? 1 : 2, mainTrash: 2000))
             await fixture.bridge.startTrashedSeriesRestoreReplay()
             try await waitUntil { try records(directory.url).isEmpty }
@@ -430,16 +439,29 @@ extension DriveSessionStubSuite {
         @Test func aLocalRepeatTrashEndsTheOldGenerationEvenWithinTheSameTimestampSecond() async throws {
             let directory = try TrashedSeriesRestoreJournalTests.Directory()
             defer { directory.remove() }
-            _ = try seeded(directory.url)
+            let original = try seeded(directory.url, frames: ["frame", "refused", "missing"])
             let fixture = try await RestoreWithoutTrashListingTests.Fixture(
                 frameTrashTime: 1001, ownedDirectory: directory.url)
-            StubURLProtocol.route(
-                "POST /drive/v2/volumes/own-volume/trash_multiple",
-                json: #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":1000}}]}"#)
             let foreign = PhotoUID(volumeID: "other", nodeID: main.nodeID)
             await #expect(throws: DriveBridgeError.self) { try await fixture.bridge.trash([main, foreign]) }
             #expect(try records(directory.url).count == 1)
             #expect(StubURLProtocol.requests().allSatisfy { !$0.path.contains("trash_multiple") })
+            let route = "POST /drive/v2/volumes/own-volume/trash_multiple"
+            StubURLProtocol.route(
+                route,
+                json: """
+                    {"Code":1001,"Responses":[{"LinkID":"frame","Response":{"Code":1000}},
+                    {"LinkID":"refused","Response":{"Code":2011}}]}
+                    """)
+            let partial = await #expect(throws: DriveBatchActionError.self) {
+                try await fixture.bridge.trash(original.frames.map(\.uid))
+            }
+            #expect(partial?.retryableLinkIDs == ["missing"])
+            var remaining = original
+            remaining.frames.removeFirst()
+            #expect(try records(directory.url) == [remaining])
+            StubURLProtocol.route(
+                route, json: #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":1000}}]}"#)
             try await fixture.bridge.trash([main])
             #expect(try records(directory.url).isEmpty)
             await fixture.bridge.startTrashedSeriesRestoreReplay()
@@ -509,8 +531,11 @@ extension DriveSessionStubSuite {
             #expect(try fixture.restoredLinkIDs() == [["main"]])
         }
         @Test func aSeriesChoiceIsFinalOnlyWhenTheRequestCanHaveLeft() async throws {
-            let fixture = try await RestoreWithoutTrashListingTests.Fixture(frameTrashTime: 1001)
-            defer { fixture.close() }
+            let directory = try TrashedSeriesRestoreJournalTests.Directory()
+            defer { directory.remove() }
+            let original = try seeded(directory.url)
+            let fixture = try await RestoreWithoutTrashListingTests.Fixture(
+                frameTrashTime: 1001, ownedDirectory: directory.url)
             let (bridge, governor) = (fixture.bridge, fixture.governor)
             _ = try await bridge.ownPhotosVolumeID()
             #if DEBUG
@@ -545,6 +570,17 @@ extension DriveSessionStubSuite {
                 }
             }
             #expect(StubURLProtocol.requests().filter { $0.path.contains("trash_multiple") }.count == 3)
+            #expect(try records(directory.url) == [original])
+            StubURLProtocol.fail(
+                "POST /drive/v2/volumes/own-volume/trash_multiple", code: NSURLErrorNotConnectedToInternet)
+            let edit = await #expect(throws: URLError.self) {
+                try await bridge.trashReplaced([main], for: .editReplacement) {}
+            }
+            let duplicate = await #expect(throws: URLError.self) { try await bridge.trashDuplicates([main]) }
+            #expect(edit?.code == .notConnectedToInternet)
+            #expect(duplicate?.code == .notConnectedToInternet)
+            #expect(try records(directory.url) == [original])
+            await bridge.shutdown()
         }
     }
 }

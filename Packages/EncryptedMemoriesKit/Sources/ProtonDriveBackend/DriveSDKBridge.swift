@@ -2961,15 +2961,20 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         guard !root.volumeID.isEmpty, uids.allSatisfy({ $0.volumeID == root.volumeID }) else {
             throw DriveBridgeError.noPhotosShare
         }
+        guard let journal = seriesRestoreReplay.journal else { throw TrashedSeriesRestoreJournal.unavailable }
+        let hasDuties = try !journal.records().isEmpty
         let admitted = Mutex(false)
         defer { if admitted.withLock({ $0 }) { checkedSeriesRestoreCandidates = nil } }
-        try await driveSession.trash(volumeID: root.volumeID, linkIDs: uids.map(\.nodeID)) {
-            [features, seriesRestoreReplay] chunk in
+        try await driveSession.trash(
+            volumeID: root.volumeID, linkIDs: uids.map(\.nodeID), reportsUnstartedWrite: feature == .seriesKeepFavorites
+        ) { [features] in
             try Task.checkCancellation()
             try features.require(feature)
-            admitted.withLock { $0 = true }
-            try seriesRestoreReplay.forget(Set(chunk.map { PhotoUID(volumeID: root.volumeID, nodeID: $0) }))
             try beforeSend()
+            admitted.withLock { $0 = true }
+        } didTrash: { [seriesRestoreReplay] confirmed in
+            guard hasDuties else { return }
+            try await seriesRestoreReplay.forget(Set(confirmed.map { PhotoUID(volumeID: root.volumeID, nodeID: $0) }))
         }
         // The next library refresh drops these photos; they keep their thumbnails in Recently Deleted. They
         // join the stored listing at once, so a relaunch before the next listing keeps them too.

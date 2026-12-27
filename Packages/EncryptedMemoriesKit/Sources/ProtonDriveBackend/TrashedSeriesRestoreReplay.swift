@@ -53,8 +53,9 @@ actor TrashedSeriesRestoreReplay {
         journal?.close()
     }
 
-    /// Ends old authority before a deliberate trash, including a repeat within the same server timestamp second.
-    nonisolated func forget(_ uids: Set<PhotoUID>) throws {
+    /// A confirmed trash ends the old duty even within the same timestamp second. After a lost reply,
+    /// replay checks current state and keeps the duty if the two generations cannot be distinguished.
+    func forget(_ uids: Set<PhotoUID>) throws {
         guard let journal else { throw TrashedSeriesRestoreJournal.unavailable }
         for var record in try journal.records() {
             let count = record.frames.count
