@@ -78,7 +78,7 @@ public struct ExactDuplicatesView: View {
                 Button(model.mergeAllConfirmTitle, role: .destructive) {
                     Task { await model.mergeAll(selected, item: item) }
                 }
-                .disabled(!model.canConfirmKeepSuggestions)
+                .disabled(!model.canConfirmMergeAll)
                 .accessibilityIdentifier("duplicates.mergeAll.dialog")
                 Button(L10n.string("action.cancel"), role: .cancel) {}
             } message: {
@@ -223,11 +223,7 @@ public struct ExactDuplicatesMergeAllButton: View {
 
     public var body: some View {
         Button(L10n.string("duplicates.merge_all")) { confirms = true }
-            .disabled(
-                !model.canConfirmKeepSuggestions
-                    || !model.hasMergeCandidates(
-                        libraryRevision: libraryRevision, item: item)
-            )
+            .disabled(!model.hasMergeCandidates(libraryRevision: libraryRevision, item: item))
             .accessibilityIdentifier("duplicates.mergeAll")
     }
 }

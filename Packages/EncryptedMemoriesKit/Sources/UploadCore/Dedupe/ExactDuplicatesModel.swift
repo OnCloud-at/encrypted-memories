@@ -494,9 +494,7 @@ public final class ExactDuplicatesModel {
     public private(set) var scanProgress: ExactDuplicateScanProgress?
     /// The groups that the ranking has covered, of all groups that it ranks. Nil while no ranking runs.
     public private(set) var rankingProgress: ExactDuplicateScanProgress?
-    /// Progress of the check for differing copies. Nil outside
-    /// that check. Saved details show these groups at once after a start of the app, before the check. No merge starts
-    /// during it, in neither list, because a merge would void the pages that are still to come.
+    /// Saved details show groups before this check finishes. Merge All takes only verified groups.
     private var reviewProgress: ExactDuplicateScanProgress?
     /// The groups that the finished ranking of this load covered, so the progress of both checks is one.
     @ObservationIgnored private var rankedGroups = 0
@@ -1106,7 +1104,16 @@ public final class ExactDuplicatesModel {
     }
 
     public func hasMergeCandidates(libraryRevision: UInt64, item: (PhotoUID) -> PhotoItem?) -> Bool {
-        !sections(libraryRevision: libraryRevision, item: item).regular.isEmpty
+        guard canConfirmMergeAll else { return false }
+        let cards = sections(libraryRevision: libraryRevision, item: item)
+        return cards.regular.contains { mergeCandidate(cards.byPosition[$0]) != nil }
+    }
+
+    private func mergeCandidate(_ card: Card?) -> Card? {
+        guard let card, let group = scannedByHash[card.exact?.scanGroup.contentHash ?? card.id],
+            !needsDetailCheck(group)
+        else { return nil }
+        return card
     }
 
     fileprivate struct Entry {
@@ -1127,11 +1134,11 @@ public final class ExactDuplicatesModel {
     }
 
     public func mergePlan(libraryRevision: UInt64, item: (PhotoUID) -> PhotoItem?) -> MergePlan {
-        guard canConfirmKeepSuggestions else { return MergePlan(entries: []) }
+        guard canConfirmMergeAll else { return MergePlan(entries: []) }
         let cards = sections(libraryRevision: libraryRevision, item: item)
         return MergePlan(
             entries: cards.regular.compactMap { position in
-                guard let card = cards.byPosition[position] else { return nil }
+                guard let card = mergeCandidate(cards.byPosition[position]) else { return nil }
                 let request: ExactDuplicateMergeRequest
                 if let exact = card.exact {
                     request = .init(group: exact.scanGroup, kept: exact.kept)
@@ -1148,7 +1155,9 @@ public final class ExactDuplicatesModel {
 
     private func stillEligible(_ entry: Entry, item: (PhotoUID) -> PhotoItem?) -> Bool {
         let request = entry.request
-        guard entry.copies == copyStates(of: request.group.members, item: item) else { return false }
+        guard let group = scannedByHash[request.group.contentHash], !needsDetailCheck(group),
+            entry.copies == copyStates(of: request.group.members, item: item)
+        else { return false }
         if let exact = entry.exact {
             return group(withID: entry.id) == exact && exactAbsence(exact) == nil
         }
@@ -1159,15 +1168,15 @@ public final class ExactDuplicatesModel {
     }
 
     public func mergeAll(_ plan: MergePlan, item: (PhotoUID) -> PhotoItem?) async {
-        guard canConfirmKeepSuggestions, !plan.isEmpty else { return }
+        guard canConfirmMergeAll, !plan.isEmpty else { return }
         await perform(plan.entries, bulk: true, item: item)
     }
 
-    /// A keep suggestion can be confirmed now: no merge, load, or check runs, as for a merge.
-    public var canConfirmKeepSuggestions: Bool {
-        !isRetired && !isMerging && !isReconciling && !isCheckingGroups && reviewProgress == nil
-            && !hasInvalidatedGroups && phase != .loading
+    public var canConfirmMergeAll: Bool {
+        !isRetired && !isMerging && !isReconciling && !isCheckingGroups && !hasInvalidatedGroups && phase != .loading
     }
+
+    public var canConfirmKeepSuggestions: Bool { canConfirmMergeAll && reviewProgress == nil }
 
     /// The merge that confirms `suggestion` in `list`, built from the group as the list shows it now. Nil when the
     /// group changed since the confirmation showed it: it left the list, its copies differ, a copy left the library,
@@ -1505,7 +1514,7 @@ public final class ExactDuplicatesModel {
         rankedGroups = 0
         rankingFraction = 0
         guard await scan(generation: generation) else { return }
-        let unread = groupsWithoutStoredFields.count
+        let unread = scannedByHash.values.count { lacksStoredFields($0) }
         if unread > 0 { reviewProgress = ExactDuplicateScanProgress(completed: 0, total: unread) }
         async let ranked: Void = rank()
         async let built: Void = buildAndRescan(generation: generation)
@@ -1525,29 +1534,25 @@ public final class ExactDuplicatesModel {
     }
 
     /// Cached fingerprints alone cannot establish whether the marked copy preserves all details.
-    private var groupsWithoutStoredFields: Set<String> {
-        Set(
-            scannedByHash.values.lazy.filter { group in
-                group.members.count - 1 <= ExactDuplicateFinder.maximumTrashRequestSize
-                    && (self.differingByHash[group.id] != nil || self.rankedGroup(for: group.contentHash) != nil)
-                    && group.members.contains {
-                        self.knownStoredDetails[$0] == nil || self.reviewFacts[$0]?.fileLoss == nil
-                    }
-            }.map(\.id))
+    private func lacksStoredFields(_ group: ExactDuplicateGroup) -> Bool {
+        group.members.count - 1 <= ExactDuplicateFinder.maximumTrashRequestSize
+            && (differingByHash[group.id] != nil || rankedGroup(for: group.contentHash) != nil)
+            && group.members.contains { knownStoredDetails[$0] == nil || reviewFacts[$0]?.fileLoss == nil }
+    }
+
+    /// The same rule selects the groups to read and keeps them out of a bulk confirmation until their page arrives.
+    private func needsDetailCheck(_ group: ExactDuplicateGroup) -> Bool {
+        freshlyRankedGroups[group.id] != group.members
+            && (refusals[group.id] != nil || pendingRanks.contains(group.id) || lacksStoredFields(group)
+                || group.members.contains { sharedReviewMembers.contains($0) || checkedRawTagMembers.contains($0) })
     }
 
     /// Refreshes known sharing and categories when this load reused an earlier ranking.
     private func refreshKeepRefusals(generation: Int) async {
-        guard !isRetired, !isMerging, generation == loadGeneration, !Task.isCancelled else { return }
+        await waitWhile { isMerging }
+        guard !isRetired, generation == loadGeneration, !Task.isCancelled else { return }
         let refusedIDs = Set(refusals.keys)
-        let membersToRecheck = sharedReviewMembers.union(checkedRawTagMembers)
-        let missingFields = groupsWithoutStoredFields.union(pendingRanks)
-        guard !refusedIDs.isEmpty || !membersToRecheck.isEmpty || !missingFields.isEmpty else { return }
-        let groups = scannedGroups.lazy.filter {
-            self.freshlyRankedGroups[$0.id] != $0.members
-                && (refusedIDs.contains($0.id) || missingFields.contains($0.id)
-                    || $0.members.contains(where: membersToRecheck.contains))
-        }
+        let groups = scannedGroups.lazy.filter { self.needsDetailCheck($0) }
         let requested = Array(groups.prefix(checksAllGroups ? scannedByHash.count : 2 * Self.rankingPageSize))
         let revision = scanRevision
         if !requested.isEmpty {
@@ -1589,7 +1594,8 @@ public final class ExactDuplicatesModel {
         }
     }
 
-    private func takeRefreshedRefusals(_ page: ExactDuplicateRankingPage, generation: Int, revision: UInt64) {
+    private func takeRefreshedRefusals(_ page: ExactDuplicateRankingPage, generation: Int, revision: UInt64) async {
+        await waitWhile { isMerging }
         if generation == loadGeneration, let progress = reviewProgress {
             reviewProgress = ExactDuplicateScanProgress(
                 completed: min(progress.completed + page.groupCount, progress.total), total: progress.total)
@@ -2248,7 +2254,11 @@ public final class ExactDuplicatesModel {
     }
 
     private func waitWhileMergePaused() async {
-        while isMergePaused, !isStoppingMergeAll, !Task.isCancelled {
+        await waitWhile { isMergePaused && !isStoppingMergeAll }
+    }
+
+    private func waitWhile(_ blocked: () -> Bool) async {
+        while blocked(), !isRetired, !Task.isCancelled {
             let id = UUID()
             await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in

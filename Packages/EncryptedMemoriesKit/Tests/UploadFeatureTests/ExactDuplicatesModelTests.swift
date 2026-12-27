@@ -1473,24 +1473,47 @@ final class ExactDuplicatesModelTests: XCTestCase {
         }
     }
 
-    func testCurrentAccountReceivesEveryCompletedMergeBatch() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: manyGroups(60), coverage: .complete)])
-        let lifetime = ExactDuplicatesAccountLifetime()
-        var published = 0
-        var refreshed = 0
-        weak var owner: ExactDuplicatesModel?
-        let model = lifetime.replace(
-            with: finder,
-            didTrash: { _, token in
-                XCTAssertTrue(lifetime.isCurrent(token))
-                published += 1
-                XCTAssertEqual(owner?.canStopMergeAll, published < 3)
-            }, refreshFavorites: { _ in refreshed += 1 })!
-        owner = model
-        await model.load(checkAllGroups: true)
-        await model.mergeAll()
-        XCTAssertEqual(published, 3)
-        XCTAssertEqual(refreshed, 1)
+    func testCurrentAccountReceivesEveryCompletedMergeBatch() async throws {
+        let ready = manyGroups(60)
+        for replace in [false, true] {
+            let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA] + ready, coverage: .complete)])
+            finder.rawCategoryMembers = [a2]
+            let lifetime = ExactDuplicatesAccountLifetime()
+            var published = 0
+            var refreshed = 0
+            weak var owner: ExactDuplicatesModel?
+            let model = try XCTUnwrap(
+                lifetime.replace(
+                    with: finder,
+                    didTrash: { _, token in
+                        XCTAssertTrue(lifetime.isCurrent(token))
+                        published += 1
+                        XCTAssertEqual(owner?.canStopMergeAll, published < 3)
+                    }, refreshFavorites: { _ in refreshed += 1 }))
+            owner = model
+            await model.load(checkAllGroups: true)
+            finder.heldGroups = ["A"]
+            finder.holdGate.close()
+            let check = Task { await model.load() }
+            await finder.holdGate.waitForArrival()
+            let item = libraryItem()
+            let plan = model.mergePlan(libraryRevision: 1, item: item)
+            XCTAssertTrue(model.hasMergeCandidates(libraryRevision: 1, item: item))
+            XCTAssertEqual(plan.title, L10n.string("duplicates.merge_all_title \(2 * ready.count)"))
+            XCTAssertEqual(plan.message, L10n.string("duplicates.merge_all_message \(ready.count)"))
+            finder.beforeMerge = {
+                if replace { _ = lifetime.replace(with: FakeDuplicateFinder(scans: [])) }
+            }
+            await model.mergeAll(plan, item: libraryItem(live: [ready[0].members[0]]))
+            finder.holdGate.open()
+            await check.value
+
+            let dispatched = replace ? ExactDuplicatesModel.mergeBatchSize : ready.count
+            XCTAssertEqual(finder.merges.map(\.group), ready.prefix(dispatched).dropFirst().map(\.id))
+            XCTAssertEqual(published, replace ? 0 : 3)
+            XCTAssertEqual(refreshed, replace ? 0 : 1)
+            XCTAssertEqual(finder.rankedGroups.last, ["A"])
+        }
     }
 
     func testAKeptDuplicateGivesOneShortReasonAndTheGroupStaysWithIt() async {
@@ -2493,38 +2516,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
             model.keepSuggestions(in: .differing, item: libraryItem()).map(\.givesUpDetails), [true])
     }
 
-    func testMergeAllWhileOneMemberAwaitsFreshDetails() async throws {
-        let ready = manyGroups(ExactDuplicatesModel.mergeBatchSize + 1)
-        for replace in [false, true] {
-            let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA] + ready, coverage: .complete)])
-            finder.rawCategoryMembers = [a2]
-            let lifetime = ExactDuplicatesAccountLifetime()
-            var published = 0
-            let model = try XCTUnwrap(lifetime.replace(with: finder, didTrash: { moved, _ in published += moved.count }))
-            await model.load(checkAllGroups: true)
-            finder.heldGroups = ["A"]
-            finder.holdGate.close()
-            let check = Task { await model.load() }
-            await finder.holdGate.waitForArrival()
-            let item = libraryItem()
-            let plan = model.mergePlan(libraryRevision: 1, item: item)
-            XCTAssertTrue(model.hasMergeCandidates(libraryRevision: 1, item: item))
-            XCTAssertEqual(plan.title, L10n.string("duplicates.merge_all_title \(2 * ready.count)"))
-            XCTAssertEqual(plan.message, L10n.string("duplicates.merge_all_message \(ready.count)"))
-            finder.beforeMerge = {
-                if replace { _ = lifetime.replace(with: FakeDuplicateFinder(scans: [])) }
-            }
-            await model.mergeAll(plan, item: libraryItem(live: [ready[0].members[0]]))
-            finder.holdGate.open()
-            await check.value
-
-            let expected = ready.dropFirst().dropLast(replace ? 1 : 0).map(\.id)
-            XCTAssertEqual(finder.merges.map(\.group), expected)
-            XCTAssertEqual(published, replace ? 0 : expected.count)
-            XCTAssertEqual(finder.rankedGroups.last, ["A"])
-        }
-    }
-
     func testCachedDifferingPairCanSuggestAfterACompleteFreshRead() async {
         let pair = ExactDuplicateGroup(contentHash: "A", hashKeyEpoch: "e", members: [a1, a2])
         let finder = FakeDuplicateFinder(scans: [.init(groups: [pair, groupB], coverage: .complete)])
@@ -3265,6 +3256,7 @@ private final class PageSteps {
     /// Returns the number of pages so far.
     func add(_ model: ExactDuplicatesModel) -> Int {
         fractions.append(model.rankingLine?.fraction)
+        XCTAssertFalse(model.canConfirmKeepSuggestions || model.canMerge)
         confirmable.append(!model.mergePlan(libraryRevision: 0, item: { _ in nil }).isEmpty)
         return fractions.count
     }
