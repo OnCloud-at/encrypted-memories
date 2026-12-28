@@ -1559,12 +1559,14 @@ struct ThumbnailFeedCoreTests {
 
     static func waitForHeldCrawl(_ feed: ThumbnailFeedCore) async throws {
         #if DEBUG
-            try #require(
-                await waitForLeaseTest {
-                    let counters = await feed.downloadCountersForTesting()
-                    guard !counters.workersRunning, counters.downloadInFlight == 0 else { return false }
-                    return await feed.crawlWakePendingForTesting()
-                })
+            let (stops, signal) = AsyncStream<Void>.makeStream()
+            feed.setWorkerBatchCompletionHookForTesting { signal.yield() }
+            defer { feed.setWorkerBatchCompletionHookForTesting(nil) }
+            var events = stops.makeAsyncIterator()
+            while await feed.downloadCountersForTesting().workersRunning {
+                try #require(await events.next() != nil)
+            }
+            try #require(await feed.crawlWakePendingForTesting())
         #endif
     }
 
@@ -2534,20 +2536,17 @@ struct ThumbnailFeedCoreTests {
             try await Self.waitForHeldCrawl(feed)
             let starts = await feed.workerStartCountForTesting()
             // The queue is empty, but coverage still owes a check when the app returns.
-            let unit = await feed.backgroundWorkUnit(isOwed: { true }, waitForStart: {})
-            let ended = FlagBox()
-            let window = Task {
-                defer { ended.set() }
-                return await unit.run(.photoBackup)
-            }
-            try #require(await Self.waitForLeaseTest { await feed.prefetchWaiterCount > 0 || ended.isSet })
+            let entered = WorkCompletion()
+            let unit = await feed.backgroundWorkUnit(isOwed: { true }, waitForStart: { entered.finish() })
+            let window = Task { await unit.run(.photoBackup) }
+            await entered.wait()
             window.cancel()
             #expect(await window.value == .interrupted)
             #expect(await feed.prefetchWaiterCount == 0)
             #expect(steps.value() == 1)
 
             runtimeState.update { $0.executionOpportunity = .foregroundActive }
-            try await Self.waitUntil { steps.value() > 1 }
+            try await feed.waitForPrefetchToFinish()
             #expect(steps.value() > 1, "the coverage check goes on")
             #expect(await feed.workerStartCountForTesting() == starts + 1)
             await Self.join(Task { await feed.stopPrefetchAndWait() }, "the feed stops")
@@ -3211,18 +3210,55 @@ struct ThumbnailFeedCoreTests {
     @Test func prefetchCompletionWaitSettlesCachedAndUnavailableThumbnails() async throws {
         let cached = Self.uid("prefetch-cached")
         let unavailable = Self.uid("prefetch-unavailable")
-        let cache = Self.cache("prefetch-settled")
+        let runtime = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(memoryPressure: .critical))
+        let cache = Self.cache("prefetch-settled", runtimeState: runtime)
         cache.storeToDisk(Self.pngData(width: 8, height: 8), for: cached)
         let loader = RecordingLoader(itemErrors: [unavailable: "No thumbnail"])
         let feed = ThumbnailFeedCore(cache: cache, loader: loader, configuration: Self.configuration())
-        await feed.startPrefetch([cached, unavailable])
-        let completed = Counter()
+        let source = LibrarySource(id: SourceID("cached-library"), capabilities: .readThumbnail)
+        let graph = LibrarySourceGraph()
+        _ = graph.commitSourceSet([source], using: graph.beginSourceSetRefresh())
+        #expect(await feed.bindDerivedDataEpoch(graph.runtimeEpoch))
+        let stored = try #require(graph.installCachedInventory(Self.sourceItems([cached]), for: source.id))
+        _ = await feed.reconcile(
+            selected: stored.selectedScope, analysis: stored.analysisScope, retention: stored.thumbnailRetentionScope)
+        try await Self.waitForHeldCrawl(feed)
+        let completed = FlagBox()
         let waiter = Task {
             try await feed.waitForPrefetchToFinish()
-            completed.increment()
+            completed.set()
+            return feed.isKnownUnfetchable(unavailable)
         }
-        try await Self.waitUntil { completed.value() == 1 }
-        try await waiter.value
+        let lease = try #require(graph.beginRefresh(source.id))
+        let listing = try #require(
+            graph.commit(Self.sourceItems([cached, unavailable]), validationToken: nil, using: lease))
+        #if DEBUG
+            while await feed.prefetchWaiterCount == 0, !completed.isSet { await Task.yield() }
+            let committed = WorkCompletion()
+            let gate = BlockingDiskProbeHook()
+            feed.setSourceCacheReconciliationHookForTesting { _, _ in
+                committed.finish()
+                gate.wait()
+            }
+            defer {
+                gate.release.signal()
+                feed.setSourceCacheReconciliationHookForTesting(nil)
+            }
+        #endif
+        let replacement = Task {
+            await feed.reconcile(
+                selected: listing.selectedScope, analysis: listing.analysisScope,
+                retention: listing.thumbnailRetentionScope)
+        }
+        #if DEBUG
+            await committed.wait()
+            #expect(await feed.prefetchWaiterCount == 1, "The confirmed listing still owes its thumbnails")
+            gate.release.signal()
+        #endif
+        _ = await replacement.value
+        try await Self.waitForHeldCrawl(feed)
+        runtime.update { $0.memoryPressure = .normal }
+        #expect(try await waiter.value, "The caller sees the refusal from the confirmed inventory")
         #expect(await loader.requestCount() == 1, "Already cached photos must not download again")
         #expect(feed.isKnownUnfetchable(unavailable))
         await feed.stopPrefetchAndWait()
@@ -5496,6 +5532,15 @@ struct ThumbnailFeedCoreTests {
             await feed.stopPrefetchAndWait()
         }
 
+        static func waitForLeaseTest(_ condition: @Sendable () async -> Bool) async -> Bool {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while ContinuousClock.now < deadline {
+                if await condition() { return true }
+                await Task.yield()
+            }
+            return await condition()
+        }
+
         @Test func workerThatLosesItsLeaseWhileWaitingForADownloadSlotLeavesNoDownloadCounters() async throws {
             let uids = ["lease-lost-a", "lease-lost-b"].map { Self.uid($0) }
             let cache = Self.cache("lease-lost-while-waiting-for-a-slot")
@@ -5848,8 +5893,8 @@ struct ThumbnailFeedCoreTests {
             )
 
             await feed.startPrefetch([uid])
-            try #require(await Self.waitForLeaseTest { runtime.snapshot().executionOpportunity == .suspended })
             try await Self.waitForHeldCrawl(feed)
+            #expect(runtime.snapshot().executionOpportunity == .suspended)
             #expect(await loader.requests(for: uid) == 1)
             #expect(!cache.has(uid))
 
@@ -6114,15 +6159,6 @@ struct ThumbnailFeedCoreTests {
     /// cost/eviction assertions.
     private static func decodedThumb(_ width: Int, _ height: Int) -> DecodedThumbnail {
         DecodedThumbnail(image: makeCGImage(width: width, height: height))
-    }
-
-    static func waitForLeaseTest(_ condition: @Sendable () async -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-        while ContinuousClock.now < deadline {
-            if await condition() { return true }
-            await Task.yield()
-        }
-        return await condition()
     }
 
     private enum CrawlWaitError: Error { case timedOut }

@@ -1754,6 +1754,7 @@ public actor ThumbnailFeedCore {
 
     private func stopPrefetch(preservingVisibleDemand: Bool) {
         if !preservingVisibleDemand {
+            finishPrefetch()
             visibleAccessLifetime.invalidate()
             for flight in previewDecodes.values { flight.task.cancel() }
             visibleDiskDemandInbox.cancel()
@@ -1765,7 +1766,6 @@ public actor ThumbnailFeedCore {
         }
         flushCheckpointUpdates()
         retireWorkers()
-        finishPrefetch()
         priority.removeAll()
         priorityByUID.removeAll()
         priorityReservations.removeAll(keepingCapacity: false)
@@ -1953,6 +1953,9 @@ public actor ThumbnailFeedCore {
                 // warm pass may have completed while authorization was still empty or workers were joined.
                 imagesAvailableWake.call()
             }
+            // A replacement keeps the same wait through the cache commit and worker restart.
+            // An empty or rejected listing may leave no worker to signal the end.
+            if !workersRunning, crawlWakeTask == nil { finishPrefetch() }
         }
         let incomingRevision = selectedScope.revision
         var request = incomingRequest
@@ -2281,8 +2284,11 @@ public actor ThumbnailFeedCore {
         let crawlRemains =
             sequentialIndex < sequential.count || (prefetchEnabled && !withheldRetry.isEmpty)
             || (prefetchEnabled && !sequential.isEmpty && !coverageSettled)
-        guard !priority.isEmpty || crawlRemains else { return finishPrefetch() }
-        startWorkers()
+        if !priority.isEmpty || crawlRemains {
+            startWorkers()
+        } else if !sourceReconciliationInFlight {
+            finishPrefetch()
+        }
     }
 
     /// The shared lane policy can pause the crawl while visible photos still load.
