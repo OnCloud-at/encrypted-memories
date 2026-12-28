@@ -65,19 +65,43 @@ import Testing
     @Test func realThumbnailReplacesThePlaceholder() throws {
         let cache = try cache()
         let id = PhotoUID(volumeID: "v", nodeID: "photo")
+        var pulse = MetalGridPlaceholderPulse(reduceMotion: true)
+        func draw(_ mode: TileContentDisplayMode) throws -> (tile: MetalGridQuad, mark: MetalGridQuad, realCount: Int) {
+            let result = MetalGridFrameComposer.buildGroups(
+                slots: [slot(0, side: 100)], flatUIDs: [id], cache: cache,
+                displayMode: mode, cornerRadius: 11,
+                decorations: MetalGridDecorations(
+                    accent: .zero, accentGlyphColor: .white, selectionMode: true, selected: [], favorites: [],
+                    overlay: { _ in .empty }),
+                placeholderPulse: pulse)
+            let quads = result.groups.flatMap(\.quads)
+            try #require(quads.count == 2)
+            return (quads[0], quads[1], result.realCount)
+        }
+        pulse.setAppearance(dark: false, highContrast: false)
+        let missing = try draw(.squareFillCrop)
+        #expect(missing.tile.mode == .thumbnailPlaceholder)
+        #expect(missing.mark.color.x < missing.tile.color.y)
+        pulse.setAppearance(dark: false, highContrast: true)
+        let contrasted = try draw(.squareFillCrop)
+        #expect(contrasted.tile.color.z < missing.tile.color.z)
         let context = try #require(
             CGContext(
-                data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 128,
+                data: nil, width: 2, height: 32, bitsPerComponent: 8, bytesPerRow: 128,
                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         let image = try #require(context.makeImage())
         cache.beginFrame(pinned: [id])
         cache.uploadVisible(wanted: [id]) { _ in image }
-        let result = MetalGridFrameComposer.buildGroups(
-            slots: [slot(0, side: 100)], flatUIDs: [id], cache: cache,
-            displayMode: .squareFillCrop, cornerRadius: 11, decorations: nil)
-        #expect(result.realCount == 1)
-        #expect(!result.groups.flatMap(\.quads).contains { $0.mode == .thumbnailPlaceholder })
-        #expect(result.groups.flatMap(\.quads).contains { $0.mode == .textured })
+        let photo = try draw(.squareFillCrop)
+        #expect(photo.realCount == 1)
+        #expect(photo.tile.mode == .textured)
+        #expect(photo.mark.mode == .textured)
+        #expect(photo.mark.color == SIMD4(repeating: 1))
+        let narrow = try draw(.aspectFitInsideSquare)
+        #expect(!narrow.tile.rect.contains(narrow.mark.rect))
+        #expect(narrow.mark.color.x < photo.mark.color.x)
+        pulse.setAppearance(dark: true, highContrast: true)
+        #expect(try draw(.aspectFitInsideSquare).mark.color == photo.mark.color)
     }
 
     @Test func saturatedCacheCannotKeepAPlaceholderAnimatingForever() throws {

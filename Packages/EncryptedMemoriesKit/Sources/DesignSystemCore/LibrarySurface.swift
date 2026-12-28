@@ -1,10 +1,14 @@
 import MetalRenderingCore
 import SwiftUI
 
+#if os(iOS)
+    import UIKit
+#endif
+
 extension ProtonColor {
     /// The surface behind the library's photos, and behind every view that sits on the library, such as the On This
-    /// Day area. On the Mac it is the grid's dark surface in both appearances; on iPhone and iPad the system
-    /// background.
+    /// Day area. The Mac keeps its dark grid in both appearances. Mobile grids use the system background in
+    /// light mode and black in dark mode.
     #if os(macOS)
         public static let librarySurface = Color(
             .sRGB, red: MetalGridRenderPalette.backgroundRGBA.r, green: MetalGridRenderPalette.backgroundRGBA.g,
@@ -12,7 +16,11 @@ extension ProtonColor {
         /// The appearance whose text reads on `librarySurface`, or nil when it follows the system.
         public static let librarySurfaceScheme: ColorScheme? = .dark
     #else
-        public static let librarySurface = backgroundNorm
+        // Dark grids stay black even in a sheet, where the system background is elevated.
+        package static let librarySurfaceColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark ? .black : .systemBackground.resolvedColor(with: traits)
+        }
+        public static let librarySurface = Color(uiColor: librarySurfaceColor)
         public static let librarySurfaceScheme: ColorScheme? = nil
     #endif
 }

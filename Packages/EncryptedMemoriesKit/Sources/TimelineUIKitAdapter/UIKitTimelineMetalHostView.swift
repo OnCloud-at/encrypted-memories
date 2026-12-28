@@ -43,7 +43,7 @@
             presentsWithTransaction: Bool = false
         ) {
             self.isOpaque = isOpaque
-            backgroundColor = isOpaque ? .black : .clear
+            if !isOpaque { backgroundColor = .clear }
             metalLayer.device = device
             metalLayer.pixelFormat = pixelFormat
             metalLayer.isOpaque = isOpaque
@@ -71,7 +71,6 @@
 
         private func configureDefaults() {
             isOpaque = true
-            backgroundColor = .black
             metalLayer.pixelFormat = .bgra8Unorm
             metalLayer.framebufferOnly = true
             metalLayer.maximumDrawableCount = 3

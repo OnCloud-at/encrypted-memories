@@ -6,9 +6,21 @@ import GridCore
 /// tile that joins while the sweep runs shows the same phase as the tiles already there. Updates allocate nothing.
 package struct MetalGridPlaceholderPulse {
     package static var maximumDuration: Double { 4.8 }
-    /// Opacity of the white light beam at its centre, as in the approved preview. The only place that sets the
-    /// strength of the light: the composer hands it to the shader.
-    package static var beamOpacity: Float { 0.8 }
+    /// The existing quad carries the beam, tile and outline gray levels and the beam opacity.
+    private static let darkColors = SIMD4<Float>(1, 0.16, 0.48, 0.8)
+    package private(set) var colors = Self.darkColors
+    private(set) var exposedMarkTint: SIMD4<Float>?
+
+    package mutating func setAppearance(dark: Bool, highContrast: Bool) {
+        colors = Self.darkColors
+        exposedMarkTint = nil
+        if !dark {
+            colors.y = 0.9
+            colors.z = highContrast ? 0.2 : 0.45
+            exposedMarkTint = SIMD4(colors.z, colors.z, colors.z, 1)
+        }
+    }
+
     /// The light position of a tile that does not animate.
     package static var staticLight: Float { -2 }
     private var sweepStartedAt: Double?
