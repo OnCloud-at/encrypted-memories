@@ -130,11 +130,6 @@ private enum AppleVisionCapabilityProbe {
             ),
             modernBarcodeCapability(selectedRevisionIdentifier: barcodeDetectionRevision),
             selectedModernCapability(
-                .documentSegmentation,
-                revisions: DetectDocumentSegmentationRequest.supportedRevisions,
-                request: DetectDocumentSegmentationRequest.init
-            ),
-            selectedModernCapability(
                 .imageClassification,
                 revisions: ClassifyImageRequest.supportedRevisions,
                 request: ClassifyImageRequest.init,

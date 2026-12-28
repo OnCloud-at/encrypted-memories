@@ -13,7 +13,7 @@ import TimelineCore
 
 /// A Settings page that a route opens.
 enum MobileSettingsPage: Hashable {
-    case privacy
+    case privacy, smartSearch
 }
 
 /// Account, library status, cache and sign-out settings for the mobile app.
@@ -100,6 +100,11 @@ struct MobileSettingsScreen: View {
                 case .privacy:
                     Form { PrivacySettingsContent(gate: MobileAppProtection.gate) }
                         .navigationTitle(L10n.string("settings.privacy_tab"))
+                case .smartSearch:
+                    if let smartSearch = libraryModel.smartSearch {
+                        List { SmartSearchSettingsSection(controller: smartSearch) }
+                            .mobileNavigationTitle(MLSmartSearchPresentation.productName)
+                    }
                 }
             }
         }
@@ -161,12 +166,7 @@ struct MobileSettingsScreen: View {
         if smartSearch != nil || photoBackup != nil || albumSync != nil || hiddenMemories != nil {
             Section(String(localized: "settings.section_features")) {
                 if let smartSearch {
-                    NavigationLink {
-                        List {
-                            SmartSearchSettingsSection(controller: smartSearch)
-                        }
-                        .mobileNavigationTitle(MLSmartSearchPresentation.productName)
-                    } label: {
+                    NavigationLink(value: MobileSettingsPage.smartSearch) {
                         LabeledContent {
                             Text(onOffSummary(smartSearch.snapshot.isEnabled))
                                 .foregroundStyle(ProtonColor.textWeak)

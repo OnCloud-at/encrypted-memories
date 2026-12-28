@@ -9,7 +9,6 @@ public enum MLNativeAnalysisKind: String, CaseIterable, Codable, Hashable, Senda
     case textRecognition
     case documentRecognition
     case barcodeDetection
-    case documentSegmentation
     case imageClassification
     case animalRecognition
     case humanDetection

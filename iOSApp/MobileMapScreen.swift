@@ -58,7 +58,7 @@ struct MobileMapScreen: View {
                 await Task.yield()
                 topFrostHeight = mobileTopBarFrostHeight(in: sceneContext)
             }
-            .mobileNavigationTitle(String(localized: "tab.map"))
+            .mobileNavigationTitle(PhotoFilter.map.title)
             .navigationDestination(item: $clusterPresentation) { presentation in
                 MobileMapClusterSeriesScreen(pager: presentation.pager, coordinate: presentation.coordinate)
             }

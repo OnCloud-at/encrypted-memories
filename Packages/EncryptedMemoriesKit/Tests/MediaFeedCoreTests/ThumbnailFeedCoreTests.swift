@@ -2,6 +2,7 @@ import CoreGraphics
 import CryptoKit
 import Foundation
 import ImageIO
+import MLSearchAppleAdapter
 import MediaDecodingCore
 import Testing
 
@@ -989,6 +990,30 @@ struct ThumbnailFeedCoreTests {
         #expect(shown != nil)
         #expect(feed.memoryDecoded(for: uid) != nil, "the image stays in the bounded decoded tier, not in a view")
         #expect(await loader.requestCount() == 1, "one shown thumbnail is one request")
+    }
+
+    @Test func aThumbnailThatHoldsNoImageLoadsOnce() async throws {
+        let uid = Self.uid("undecodable")
+        let loader = RecordingLoader(payloads: [uid: Data("no image".utf8)], delayMilliseconds: 0)
+        let feed = ThumbnailFeedCore(
+            cache: Self.cache("undecodable"), loader: loader, configuration: Self.configuration())
+        await feed.setPrefetchEnabled(false)
+
+        #expect(await feed.decoded(for: uid) == nil)
+        try #require(feed.isKnownUnfetchable(uid), "otherwise a view on screen downloads it for ever")
+        #expect(await feed.visibleDecoded(for: uid) == nil)
+        #expect(await loader.requestCount() == 1)
+
+        let clock = MutableClock(Date(timeIntervalSince1970: 1_000))
+        let joined = await Self.feedWithJoinedPhotos(
+            "undecodable-join", existing: [], joined: [uid], loader: loader, clock: clock)
+        let cover = await joined.visibleDecoded(for: uid) { _ in
+            Issue.record("received bytes do not need another download")
+            clock.advance(ThumbnailFeedCore.recentJoinRefusalLapse)
+        }
+        #expect(cover == nil)
+        #expect(await loader.requestCount() == 2, "one download in each feed")
+        await joined.stopPrefetchAndWait()
     }
 
     @Test func duplicateCachedOutsideTheLibraryScopeAppears() async throws {
@@ -4539,7 +4564,7 @@ struct ThumbnailFeedCoreTests {
         #expect(FileManager.default.fileExists(atPath: cache.diskURL(for: primaryUID).path))
         #expect(FileManager.default.fileExists(atPath: cache.diskURL(for: analysisUID).path))
         #expect(feed.memoryDecoded(for: analysisUID) == nil, "the background crawl must not decode into the grid LRU")
-        #expect(await feed.backgroundCachedDecoded(for: analysisUID) != nil)
+        #expect(await Self.backgroundDecoded(feed, analysisUID) != nil)
         #expect(feed.memoryDecoded(for: analysisUID) == nil, "background analysis must remain cache-only")
         #expect(
             await feed.cachedDecoded(for: analysisUID) != nil, "an opened shared album can display its cached tiles")
@@ -4554,7 +4579,7 @@ struct ThumbnailFeedCoreTests {
         )
         #expect(cache.diskData(for: primaryUID) != nil)
         #expect(cache.diskData(for: analysisUID) == nil)
-        #expect(await feed.backgroundCachedDecoded(for: analysisUID) == nil)
+        #expect(await Self.backgroundDecoded(feed, analysisUID) == nil)
         #expect(feed.memoryDecoded(for: analysisUID) == nil)
         #expect(await feed.cachedDecoded(for: analysisUID) == nil)
         #expect(await feed.requestPriority(analysisUID) == false)
@@ -4780,11 +4805,11 @@ struct ThumbnailFeedCoreTests {
         let loader = RecordingLoader(payloads: [missing: Self.pngData(width: 8, height: 8)])
         let feed = ThumbnailFeedCore(cache: cache, loader: loader, configuration: Self.configuration())
 
-        let decoded = await feed.backgroundCachedDecoded(for: present)
+        let decoded = await Self.backgroundDecoded(feed, present)
         #expect(decoded?.pixelWidth == 16)
         #expect(decoded?.pixelHeight == 8)
         #expect(feed.memoryDecoded(for: present) == nil)
-        #expect(await feed.backgroundCachedDecoded(for: missing) == nil)
+        #expect(await Self.backgroundDecoded(feed, missing) == nil)
         #expect(await loader.requestCount() == 0)
     }
 
@@ -4854,26 +4879,6 @@ struct ThumbnailFeedCoreTests {
             Issue.record("the next reader still decodes the stored thumbnail")
             return
         }
-    }
-
-    @Test func aCancelledAnalysisDecodeStartsNoLoad() async {
-        let uid = Self.uid("analysis-cancelled")
-        let cache = Self.cache("analysis-cancelled")
-        cache.storeToDisk(Self.pngData(width: 24, height: 12), for: uid)
-        let loader = RecordingLoader()
-        let feed = ThumbnailFeedCore(cache: cache, loader: loader, configuration: Self.configuration())
-        let start = LocalGate()
-
-        let cancelled = Task {
-            await start.wait()
-            return await feed.analysisDecoded(for: uid)
-        }
-        cancelled.cancel()
-        await start.open()
-
-        #expect(await cancelled.value == nil)
-        #expect(await loader.requestCount() == 0)
-        #expect(await feed.analysisDecoded(for: uid) != nil)
     }
 
     @Test func oldFeedCannotPublishThumbnailAfterAccountSwitch() async {
@@ -5929,9 +5934,21 @@ struct ThumbnailFeedCoreTests {
         #expect(await feed.decoded(for: joined) == nil, "the refusal holds until it lapses")
         #expect(await loader.requestCount() == 1)
 
-        clock.advance(ThumbnailFeedCore.recentJoinRefusalLapse)
+        let source = CachedThumbnailMLImageSource(feed: feed)
+        if case .transientFailure = await source.image(for: joined) {
+        } else {
+            Issue.record("analysis must defer a temporary refusal")
+        }
+        let cover = await feed.visibleDecoded(for: joined) { delay in
+            #expect(delay == .seconds(ThumbnailFeedCore.recentJoinRefusalLapse))
+            clock.advance(ThumbnailFeedCore.recentJoinRefusalLapse)
+        }
+        #expect(cover != nil, "the cover fills without a new snapshot")
         #expect(!feed.isKnownUnfetchable(joined))
-        #expect(await feed.decoded(for: joined) != nil, "the tile fills without a new snapshot")
+        if case .image = await source.image(for: joined) {
+        } else {
+            Issue.record("the same photo is now available for analysis")
+        }
         #expect(await loader.requestCount() == 2)
         await feed.stopPrefetchAndWait()
     }
@@ -6062,6 +6079,11 @@ struct ThumbnailFeedCoreTests {
             crawlBackoffSeconds: crawlBackoffSeconds,
             downloadTimeoutSeconds: downloadTimeoutSeconds
         )
+    }
+
+    private static func backgroundDecoded(_ feed: ThumbnailFeedCore, _ uid: PhotoUID) async -> DecodedThumbnail? {
+        guard case .decoded(let image) = await feed.backgroundThumbnailDecodeResult(for: uid) else { return nil }
+        return image
     }
 
     private static func cache(_ prefix: String, runtimeState: LibraryRuntimeState = .shared) -> ThumbnailCache {

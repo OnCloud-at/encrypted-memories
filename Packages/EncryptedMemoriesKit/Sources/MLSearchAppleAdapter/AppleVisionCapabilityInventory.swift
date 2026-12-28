@@ -96,16 +96,14 @@ public enum AppleVisionCapabilityInventory {
             "Unavailable below the public request minimum."),
         entry(
             .documentRecognition, "RecognizeDocumentsRequest", nil, "26", "26", .indexed,
-            ["Structured document search"], "Use document segmentation, text recognition, and barcode detection."),
+            ["Structured document search"], "Use text recognition and barcode detection, without a document collection."
+        ),
         entry(
             .barcodeDetection, "DetectBarcodesRequest", "VNDetectBarcodesRequest", "11", "10.13", .indexed,
             ["Barcode search"], "Unavailable below the public request minimum."),
         entry(
-            .documentSegmentation, "DetectDocumentSegmentationRequest", "VNDetectDocumentSegmentationRequest", "15",
-            "12", .indexed, ["Document routing"], "Run text and barcode requests without structured document regions."),
-        entry(
             .imageClassification, "ClassifyImageRequest", "VNClassifyImageRequest", "13", "10.15", .indexed,
-            ["Semantic category evidence"], "Use the existing semantic index without native classification evidence."),
+            ["Document collection"], "Hide the document collection."),
         entry(
             .animalRecognition, "RecognizeAnimalsRequest", "VNRecognizeAnimalsRequest", "13", "10.15", .indexed,
             ["Cat and dog routing"], "Do not activate pet-specific stages."),
@@ -207,7 +205,12 @@ public enum AppleVisionCapabilityInventory {
             requestName: "CoreMLRequest",
             reason:
                 "Custom model transport, not a built-in Vision analysis. Encrypted Memories keeps exact model preprocessing and tensor contracts in the existing Core ML runtime."
-        )
+        ),
+        AppleVisionRequestExclusion(
+            requestName: "DetectDocumentSegmentationRequest",
+            reason:
+                "Sheet detection misses borderless scans. The document collection uses image classification and readable text."
+        ),
     ]
 
     private static func entry(
@@ -292,7 +295,6 @@ public enum AppleVisionCapabilityInventory {
         case .textRecognition: "Recognized text candidates, quadrilaterals, and confidence."
         case .documentRecognition: "Structured document hierarchy with text, tables, lists, and barcodes."
         case .barcodeDetection: "Barcode payload, symbology, geometry, and confidence."
-        case .documentSegmentation: "Document region observation."
         case .imageClassification: "Revision-scoped classification identifiers and confidence."
         case .animalRecognition: "Cat or dog label, region, and confidence."
         case .humanDetection: "Human rectangles and confidence."
@@ -340,12 +342,12 @@ public enum AppleVisionCapabilityInventory {
         let corpus: String
         let usefulnessGate: String
         switch kind {
-        case .textRecognition, .documentRecognition, .barcodeDetection, .documentSegmentation:
+        case .textRecognition, .documentRecognition, .barcodeDetection:
             corpus = "vision-documents-de-en-v1"
             usefulnessGate = "Meets the task-specific German/English text, document, or barcode accuracy gate."
         case .imageClassification:
             corpus = "vision-native-labels-v1"
-            usefulnessGate = "Improves calibrated category precision or recall over semantic search alone."
+            usefulnessGate = "Retains document recall while rejecting unrelated text-rich photos."
         case .animalRecognition, .animalBodyPose:
             corpus = "vision-pet-routing-v1"
             usefulnessGate = "Meets the pet routing recall gate without unacceptable false positives."

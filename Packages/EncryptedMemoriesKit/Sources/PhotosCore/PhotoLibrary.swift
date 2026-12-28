@@ -48,10 +48,16 @@ public enum PhotoTag: Int, Sendable, CaseIterable, Codable {
 public enum PhotoFilter: Equatable, Hashable, Sendable {
     case all
     case tag(PhotoTag)
+    /// Every album of the account - no timeline load; the screen shows the covers instead.
+    case albums
+    /// Every album that others share with the account - no timeline load, like `albums`.
+    case sharedAlbums
     case album(id: String, title: String)
     /// A read-only album shared with the account. Lossless volume + node identity because the album lives on
     /// another user's volume; contents come from the SDK, never from the owned-volume HTTP album route.
     case sharedAlbum(volumeID: String, nodeID: String, title: String)
+    /// The library photos that the on-device analysis found for one collection.
+    case smartCollection(SmartCollectionID)
     case trash
     /// The whole-library Map view - no timeline load; the detail shows the map instead.
     case map
@@ -65,10 +71,15 @@ public enum PhotoFilter: Equatable, Hashable, Sendable {
         return false
     }
 
+    public var smartCollection: SmartCollectionID? {
+        if case .smartCollection(let id) = self { return id }
+        return nil
+    }
+
     /// Whether selecting this route should load timeline sections into the Metal grid.
     public var hasTimeline: Bool {
         switch self {
-        case .map, .duplicates: false
+        case .albums, .sharedAlbums, .map, .duplicates: false
         default: true
         }
     }
@@ -89,43 +100,87 @@ public struct PhotoFilterEmptyStateCopy: Equatable, Sendable {
 }
 
 public extension PhotoFilter {
+    /// The name of the route in lists and in its navigation bar.
+    var title: String {
+        switch self {
+        case .all: L10n.string("collections.all_photos")
+        case .tag(let tag): tag.title
+        case .albums: L10n.string("collections.section_albums")
+        case .sharedAlbums: L10n.string("collections.section_shared_with_me")
+        case .album(_, let title), .sharedAlbum(_, _, let title): title
+        case .smartCollection(let id): id.title
+        case .trash: L10n.string("collections.trash")
+        case .map: L10n.string("collections.map")
+        case .duplicates: L10n.string("duplicates.title")
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .all: "photo.on.rectangle.angled"
+        case .tag(let tag): tag.systemImage
+        case .albums, .sharedAlbums, .album, .sharedAlbum: "rectangle.stack"
+        case .smartCollection(let id): id.systemImage
+        case .trash: "trash"
+        case .map: "map"
+        case .duplicates: "square.on.square"
+        }
+    }
+
+    /// Names the entry of the route in Collections for UI tests; empty for a route that none opens.
+    var entryIdentifier: String {
+        switch self {
+        case .albums: "collections.seeAllAlbums"
+        case .sharedAlbums: "collections.seeAllSharedAlbums"
+        case .duplicates: "duplicates.entry"
+        case .smartCollection(let id): "smartcollections.\(id.rawValue)"
+        default: ""
+        }
+    }
+
     var emptyStateCopy: PhotoFilterEmptyStateCopy {
         switch self {
         case .all:
             PhotoFilterEmptyStateCopy(
                 title: L10n.string("empty.no_photos_title"),
                 description: L10n.string("empty.no_photos_description"),
-                systemImage: "photo.on.rectangle.angled"
+                systemImage: systemImage
             )
         case .tag(let tag):
             PhotoFilterEmptyStateCopy(
                 title: L10n.string("empty.filter_title \(tag.title)"),
                 description: L10n.string("empty.filter_description"),
-                systemImage: tag.systemImage
+                systemImage: systemImage
             )
-        case .album, .sharedAlbum:
+        case .albums, .sharedAlbums, .album, .sharedAlbum:
             PhotoFilterEmptyStateCopy(
                 title: L10n.string("empty.album_title"),
                 description: L10n.string("empty.album_description"),
-                systemImage: "rectangle.stack"
+                systemImage: systemImage
+            )
+        case .smartCollection:
+            PhotoFilterEmptyStateCopy(
+                title: title,
+                description: L10n.string("smartcollections.empty_description"),
+                systemImage: systemImage
             )
         case .trash:
             PhotoFilterEmptyStateCopy(
                 title: L10n.string("empty.trash_title"),
                 description: L10n.string("empty.trash_description"),
-                systemImage: "trash"
+                systemImage: systemImage
             )
         case .map:
             PhotoFilterEmptyStateCopy(
                 title: L10n.string("empty.filter_title \(L10n.string("map.cluster_title"))"),
                 description: L10n.string("empty.filter_description"),
-                systemImage: "map"
+                systemImage: systemImage
             )
         case .duplicates:
             PhotoFilterEmptyStateCopy(
                 title: L10n.string("duplicates.none_title"),
                 description: L10n.string("duplicates.none_message"),
-                systemImage: "square.on.square"
+                systemImage: systemImage
             )
         }
     }

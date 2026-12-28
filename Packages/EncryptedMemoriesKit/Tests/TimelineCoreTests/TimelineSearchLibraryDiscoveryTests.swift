@@ -81,6 +81,10 @@ import Testing
             #expect(announced.count >= 3, "\(suggestion.id) offers fewer than three results")
             #expect(Set(results) == announced, "\(suggestion.id) does not return its announced results")
             #expect(results.count == announced.count, "\(suggestion.id) returns duplicates")
+            let inCollection = TimelineSearch.filter(
+                sections, query: "", requiredUIDs: announced, collectionUIDs: Set(results.prefix(1)))
+            #expect(
+                inCollection.flatMap(\.items).map(\.uid) == Array(results.prefix(1)), "an open collection narrows it")
             #expect(
                 Set(suggestion.representativeUIDs).isSubset(of: announced),
                 "\(suggestion.id) shows a preview outside its results")
@@ -113,6 +117,31 @@ import Testing
         let trips = offered.filter { $0.kind == .trip }
         #expect(trips.count == 1)
         #expect(trips.first?.matchingUIDs == Set(onTripDays.map(\.uid)))
+    }
+
+    @Test
+    func documentCollectionExcludesOnlyTaggedScreenshots() {
+        let day = date(2026, 12, 27)
+        let screenshot = PhotoItem(
+            uid: uid("screenshot"), captureTime: day, mediaType: "image/png", tags: [.screenshots])
+        let untaggedScan = item("scan", day, mediaType: "image/png")
+        let section = TimelineSection(id: "all", date: day, title: "", items: [screenshot, untaggedScan])
+        let members: Set<PhotoUID> = [screenshot.uid, untaggedScan.uid]
+        let context = TimelineSearchContext()
+
+        let documents = TimelineSearchProjection(
+            key: .init(
+                sourceRevision: 0, query: "", context: context, semanticMatches: nil,
+                collectionUIDs: members, collectionID: .documents),
+            sections: [section])
+        #expect(documents.snapshot.items == [untaggedScan])
+
+        let pets = TimelineSearchProjection(
+            key: .init(
+                sourceRevision: 0, query: "", context: context, semanticMatches: nil,
+                collectionUIDs: members, collectionID: .pets),
+            sections: [section])
+        #expect(Set(pets.snapshot.items.map(\.uid)) == members)
     }
 
     // MARK: Fixtures

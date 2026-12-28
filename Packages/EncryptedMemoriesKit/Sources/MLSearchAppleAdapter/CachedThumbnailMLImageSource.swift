@@ -17,30 +17,32 @@ public struct CachedThumbnailMLImageSource: CoreMLImageSource {
     private let coordinator: CachedThumbnailMLImageSourceCoordinator
 
     public init(feed: ThumbnailFeedCore) {
-        self.coordinator = CachedThumbnailMLImageSourceCoordinator(
+        self.init(
             lease: { feed.analysisThumbnailLease(for: $0) },
-            resolve: { uid in
-                switch await feed.backgroundThumbnailDecodeResult(for: uid) {
-                case .decoded(let thumbnail):
-                    return .image(CoreMLSourceImage(cgImage: thumbnail.image))
-                case .undecodable:
-                    return .permanentFailure(reason: "cached thumbnail cannot be decoded")
-                case .missing:
-                    if feed.isKnownUnfetchable(uid) {
-                        return .permanentFailure(
-                            reason: CachedThumbnailMLImageSourceFailureReason.unavailable.rawValue)
-                    }
-                    return .transientFailure
-                }
+            resolve: { await Self.outcome(for: $0, feed: feed) })
+    }
+
+    private static func outcome(
+        for uid: PhotoUID, feed: ThumbnailFeedCore
+    ) async -> CoreMLImageSourceOutcome {
+        switch await feed.backgroundThumbnailDecodeResult(for: uid) {
+        case .decoded(let thumbnail):
+            return .image(CoreMLSourceImage(cgImage: thumbnail.image))
+        case .undecodable:
+            return .permanentFailure(reason: "cached thumbnail cannot be decoded")
+        case .missing:
+            if feed.hasLastingRefusal(uid) {
+                return .permanentFailure(reason: CachedThumbnailMLImageSourceFailureReason.unavailable.rawValue)
             }
-        )
+            return .transientFailure
+        }
     }
 
     init(load: @escaping @Sendable (PhotoUID) async -> CoreMLSourceImage?) {
-        self.coordinator = CachedThumbnailMLImageSourceCoordinator { uid in
+        self.init(resolve: { uid in
             if let image = await load(uid) { return .image(image) }
             return .transientFailure
-        }
+        })
     }
 
     init(

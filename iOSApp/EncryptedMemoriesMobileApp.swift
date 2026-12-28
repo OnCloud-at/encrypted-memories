@@ -200,7 +200,7 @@ enum MobileTab: CaseIterable, Hashable, Identifiable {
         switch self {
         case .photos: L10n.string("library.title")
         case .collections: String(localized: "tab.collections")
-        case .map: String(localized: "tab.map")
+        case .map: PhotoFilter.map.title
         case .search: String(localized: "tab.search")
         }
     }
@@ -337,8 +337,8 @@ private struct MobileMainTabView: View {
         AppSettingsDefault.mapAndPlacesEnabled
     @Environment(MobileSceneContext.self) private var sceneContext
     @State private var selection: MobileTab = .photos
-    /// The smart collections pushed in the Collections tab, so a route can open one.
-    @State private var collectionsPath: [PhotoTag] = []
+    /// The routes pushed in the Collections tab, so a link can open one.
+    @State private var collectionsPath: [PhotoFilter] = []
     @Environment(\.scenePhase) private var scenePhase
     @State private var searchText = ""
     @State private var searchHold = LibraryRuntimeActivityHold(.search)
@@ -412,7 +412,7 @@ private struct MobileMainTabView: View {
             sceneContext.onThisDay.model?.open(for: route)
         case .collection(let tag):
             selection = .collections
-            collectionsPath = [tag]
+            collectionsPath = [.tag(tag)]
         case .privacySettings:
             // Settings opens on its privacy page over the tab this window shows.
             sceneContext.settingsPath = [.privacy]
@@ -548,14 +548,14 @@ private struct MobileMainTabView: View {
 
 private struct MobileAdaptiveTabShell: View {
     @Binding var selection: MobileTab
-    @Binding var collectionsPath: [PhotoTag]
+    @Binding var collectionsPath: [PhotoFilter]
     @Binding var searchText: String
     let mapAndPlacesEnabled: Bool
     /// Bumped when the already-active Photos tab is retapped, so the timeline scrolls to the newest photos.
     @State private var photosScrollSignal = 0
     @State private var searchScope: MLSearchScope = .all
 
-    /// A custom selection binding makes an already-active Photos-tab retap observable. The route and grid
+    /// A custom selection binding makes a retap of the active tab observable. In Photos, the route and grid
     /// remain mounted; only the newest-photo scroll signal changes.
     private var tabSelection: Binding<MobileTab> {
         Binding {
@@ -564,6 +564,8 @@ private struct MobileAdaptiveTabShell: View {
             if newValue == .photos, selection == .photos {
                 photosScrollSignal &+= 1
             }
+            // The system closes the pages of a retapped tab. With the old path they can come back at once.
+            if newValue == .collections, selection == .collections { collectionsPath = [] }
             selection = newValue
         }
     }

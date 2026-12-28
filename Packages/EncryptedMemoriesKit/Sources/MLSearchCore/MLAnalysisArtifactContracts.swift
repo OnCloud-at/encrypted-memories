@@ -655,7 +655,7 @@ public struct MLGeometryArtifact: Codable, Equatable, Sendable {
         metrics: [String: Float] = [:]
     ) throws {
         guard
-            [.documentSegmentation, .contours, .horizon, .rectangles, .textRectangles]
+            [.contours, .horizon, .rectangles, .textRectangles]
                 .contains(context.analysisKind),
             pointCount >= 0,
             regions.count <= MLNativeArtifactLimits.libraryIndexing.maximumRegions,

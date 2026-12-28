@@ -7,6 +7,28 @@ import XCTest
 
 final class AlbumFailurePresentationTests: XCTestCase {
     @MainActor
+    func testAnAlbumSectionExistsOnlyWhileItHoldsSomethingToOpenOrUse() async {
+        var capabilities = AlbumCapabilities.sdkCatalogAndWrites
+        capabilities.canCreate = false
+        let backend = FakeAlbumBackend(capabilities: capabilities, albums: [])
+        let coordinator = AlbumActionCoordinator(repository: repository(backend))
+        XCTAssertTrue(coordinator.showsAlbumsSection, "the first load shows its loading row")
+        XCTAssertFalse(coordinator.showsSharedAlbumsSection)
+
+        await coordinator.refresh()
+        await coordinator.refreshSharedAlbums()
+        XCTAssertFalse(coordinator.showsAlbumsSection)
+        XCTAssertFalse(coordinator.showsSharedAlbumsSection)
+
+        backend.listError = URLError(.timedOut)
+        backend.sharedListError = URLError(.timedOut)
+        await coordinator.refresh()
+        await coordinator.refreshSharedAlbums()
+        XCTAssertTrue(coordinator.showsAlbumsSection, "a failed load is never shown as no albums")
+        XCTAssertTrue(coordinator.showsSharedAlbumsSection)
+    }
+
+    @MainActor
     func testCancelledReadsKeepCachedListsWithoutAnError() async {
         for error: any Error in [CancellationError(), URLError(.cancelled)] {
             let backend = FakeAlbumBackend(

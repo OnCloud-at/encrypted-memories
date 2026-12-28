@@ -61,11 +61,24 @@ public final class AlbumActionCoordinator {
     /// The album list shows its loading row while it has no albums and the first load runs, or a retry runs after a
     /// failed load. A reload of an empty list that loaded fine keeps showing the empty list instead of flickering.
     public var showsAlbumLoadingPlaceholder: Bool {
-        albums.isEmpty && (!hasCompletedInitialAlbumLoad || (isLoading && lastAlbumLoadFailed))
+        albums.isEmpty && (!hasCompletedInitialAlbumLoad || isRetryingAlbumLoad)
     }
+    /// A load runs again after a failed one, also while earlier albums stay in the list.
+    public var isRetryingAlbumLoad: Bool { isLoading && lastAlbumLoadFailed }
     public var showsSharedAlbumLoadingPlaceholder: Bool {
         canListSharedWithMe && sharedAlbums.isEmpty
             && (!hasCompletedInitialSharedAlbumLoad || (isLoadingShared && lastSharedAlbumLoadFailed))
+    }
+
+    /// Collections has an Albums section while it holds something to open or use: an album, the way to create one, or the
+    /// state of a load.
+    public var showsAlbumsSection: Bool {
+        canCreate || !albums.isEmpty || loadFailure != nil || showsAlbumLoadingPlaceholder
+    }
+    /// The first load stays silent, so the section does not flash in an account without shared albums.
+    public var showsSharedAlbumsSection: Bool {
+        canListSharedWithMe
+            && (!sharedAlbums.isEmpty || sharedLoadFailure != nil || (isLoadingShared && lastSharedAlbumLoadFailed))
     }
 
     private let repository: AlbumsRepository

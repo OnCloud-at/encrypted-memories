@@ -28,19 +28,20 @@ import Testing
         #expect(MLSearchScopePolicy.availableScopes(for: []).isEmpty)
     }
 
-    @Test func defaultConfigurationSchedulesOnlyStagesWithSearchBackends() throws {
+    @Test func defaultConfigurationSchedulesOnlyStagesThatTheAppUses() throws {
         let configuration = try MLNativeSearchConfiguration(
             accountIdentifier: "account",
             capabilitySnapshot: capabilitySnapshot(kinds: Set(MLNativeAnalysisKind.allCases))
         )
 
-        #expect(configuration.executionKey.artifacts.count == 3)
+        #expect(configuration.executionKey.artifacts.count == 5)
         #expect(
             configuration.availableBackends == [
                 .recognizedText,
                 .documentText,
                 .barcodePayload,
             ])
+        #expect(configuration.smartCollections == SmartCollectionID.allCases)
     }
 
     @Test func structuredDocumentsActivateOnlyWhenTheRuntimeSupportsThem() throws {
@@ -48,6 +49,7 @@ import Testing
             accountIdentifier: "account",
             capabilitySnapshot: capabilitySnapshot(kinds: [
                 .textRecognition,
+                .imageClassification,
                 .documentRecognition,
                 .barcodeDetection,
             ])
@@ -60,7 +62,17 @@ import Testing
             ])
         #expect(configuration.key(for: .text)?.artifacts.count == 2)
         #expect(configuration.key(for: .documents)?.artifacts.count == 1)
-        #expect(configuration.executionKey.artifacts.count == 3)
+        #expect(configuration.executionKey.artifacts.count == 4)
+        #expect(configuration.smartCollections == [.documents], "no collection without an animal analysis")
+        #expect(configuration.artifact(for: .documents)?.schemaEpoch == 2)
+        let withoutDocumentText = try MLNativeSearchConfiguration(
+            accountIdentifier: "account",
+            capabilitySnapshot: capabilitySnapshot(kinds: [.textRecognition, .imageClassification]))
+        #expect(withoutDocumentText.smartCollections.isEmpty, "nothing would tell its words")
+        let withoutClassification = try MLNativeSearchConfiguration(
+            accountIdentifier: "account",
+            capabilitySnapshot: capabilitySnapshot(kinds: [.documentRecognition]))
+        #expect(withoutClassification.smartCollections.isEmpty, "text alone is not enough")
     }
 
     @Test func activeConfigurationExcludesAvailableNonIndexedCapabilities() throws {
@@ -91,7 +103,9 @@ import Testing
     }
 
     @Test func runtimeVocabularyChangesOnlyTheAffectedArtifactIdentity() throws {
-        func snapshot(languages: [String], symbologies: [String]) -> MLNativeAnalysisCapabilitySnapshot {
+        func snapshot(
+            languages: [String], symbologies: [String], documentRevision: String = "r1"
+        ) -> MLNativeAnalysisCapabilitySnapshot {
             MLNativeAnalysisCapabilitySnapshot(
                 providerIdentifier: "apple.vision",
                 sdkIdentifier: "test",
@@ -104,6 +118,12 @@ import Testing
                         supportedRevisions: ["revision3"],
                         supportedLanguages: languages
                     ),
+                    capability(.animalRecognition, mode: .indexed),
+                    capability(.imageClassification, mode: .indexed),
+                    MLNativeAnalysisCapability(
+                        kind: .documentRecognition, implementationIdentifier: "RecognizeDocumentsRequest",
+                        availability: .available, selectedRevision: documentRevision,
+                        supportedRevisions: [documentRevision]),
                     MLNativeAnalysisCapability(
                         kind: .barcodeDetection,
                         implementationIdentifier: "DetectBarcodesRequest",
@@ -138,6 +158,12 @@ import Testing
             capabilitySnapshot: snapshot(languages: ["de-DE", "en-US", "fr-FR"], symbologies: ["qr"])
         )
 
+        let updated = try MLNativeSearchConfiguration(
+            accountIdentifier: "account",
+            capabilitySnapshot: snapshot(languages: ["en-US", "de-DE"], symbologies: ["qr"], documentRevision: "r2"))
+        #expect(baseline.artifact(for: .documents) != updated.artifact(for: .documents))
+        #expect(baseline.artifact(for: .pets) == updated.artifact(for: .pets))
+        #expect(baseline.artifact(for: .documents) == expanded.artifact(for: .documents))
         #expect(artifact(.textRecognition, in: baseline) == artifact(.textRecognition, in: reordered))
         #expect(artifact(.textRecognition, in: baseline) != artifact(.textRecognition, in: expanded))
         #expect(artifact(.barcodeDetection, in: baseline) == artifact(.barcodeDetection, in: expanded))

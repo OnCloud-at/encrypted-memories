@@ -562,61 +562,11 @@
         }
       }
     },
-    "sidebar.all_photos": {
-      "extractionState": "manual",
-      "comment": "Sidebar item for the whole library.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "All Photos"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Alle Fotos"
-          }
-        }
-      }
-    },
-    "sidebar.map": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Map" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Karte" } }
-      }
-    },
-    "sidebar.albums_loading": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Loading albums…" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Alben werden geladen…" } }
-      }
-    },
     "sidebar.albums_failed": {
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Retry loading albums" } },
         "de": { "stringUnit": { "state": "translated", "value": "Alben erneut laden" } }
-      }
-    },
-    "sidebar.albums": {
-      "extractionState": "manual",
-      "comment": "Sidebar section header for user albums.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Albums"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Alben"
-          }
-        }
       }
     },
     "sidebar.no_albums": {
@@ -633,24 +583,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Keine Alben"
-          }
-        }
-      }
-    },
-    "sidebar.recently_deleted": {
-      "extractionState": "manual",
-      "comment": "Sidebar item / title for the trash.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Recently Deleted"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Zuletzt gelöscht"
           }
         }
       }

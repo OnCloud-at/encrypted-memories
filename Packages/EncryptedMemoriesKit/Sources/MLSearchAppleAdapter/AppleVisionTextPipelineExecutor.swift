@@ -17,6 +17,10 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         case completedEmpty
         case unsupported
         case suspended
+        /// Another stage of the photo is still open.
+        case waiting
+        /// The photo has no picture to read, or not anymore.
+        case sourceUnavailable
         case retryableFailure(MLPipelineFailureReason)
         case permanentFailure(MLPipelineFailureReason)
     }
@@ -29,6 +33,8 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
 
     private let imageSource: any CoreMLImageSource
     private let analyze: AnalyzeResults
+    /// The words that the document text stage stored in an earlier pass; nil while its work is open.
+    private let storedWords: @Sendable (PhotoUID) throws -> Int?
 
     struct StructuredDocumentSnapshot: Sendable {
         let languages: [String]
@@ -37,14 +43,15 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         let regions: [MLDocumentRegion]
     }
 
-    public init(imageSource: any CoreMLImageSource) {
-        self.imageSource = imageSource
-        self.analyze = Self.analyzeWithVision
+    public convenience init(
+        imageSource: any CoreMLImageSource,
+        storedWords: @escaping @Sendable (PhotoUID) throws -> Int?
+    ) {
+        self.init(imageSource: imageSource, resultAnalyzer: Self.analyzeWithVision, storedWords: storedWords)
     }
 
-    init(imageSource: any CoreMLImageSource, analyze: @escaping Analyze) {
-        self.imageSource = imageSource
-        self.analyze = { source, contexts in
+    convenience init(imageSource: any CoreMLImageSource, analyze: @escaping Analyze) {
+        self.init(imageSource: imageSource) { source, contexts in
             do {
                 return try await analyze(source, contexts).mapValues(ArtifactAnalysisResult.completed)
             } catch is CancellationError {
@@ -58,9 +65,13 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         }
     }
 
-    init(imageSource: any CoreMLImageSource, resultAnalyzer: @escaping AnalyzeResults) {
+    init(
+        imageSource: any CoreMLImageSource, resultAnalyzer: @escaping AnalyzeResults = analyzeWithVision,
+        storedWords: @escaping @Sendable (PhotoUID) throws -> Int? = { _ in nil }
+    ) {
         self.imageSource = imageSource
         self.analyze = resultAnalyzer
+        self.storedWords = storedWords
     }
 
     public func execute(_ plan: MLAssetAnalysisPlan) async -> [MLPipelineStageResult] {
@@ -98,10 +109,7 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
 
         switch await imageSource.image(for: plan.asset.uid) {
         case .permanentFailure(let reason):
-            let outcome: MLPipelineStageOutcome =
-                reason == CachedThumbnailMLImageSourceFailureReason.unavailable.rawValue
-                ? .skipped(.sourceUnavailable)
-                : .permanentInputFailure(reason: .sourceCorrupt)
+            let outcome = Self.outcome(Self.sourceFailure(reason))
             return plan.workItems.map { .init(workItem: $0, outcome: outcome) }
         case .transientFailure:
             return plan.workItems.map {
@@ -111,7 +119,15 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
             guard !Task.isCancelled else {
                 return plan.workItems.map { .init(workItem: $0, outcome: .cancelled) }
             }
-            let outputs = await analyze(source, contexts)
+            var others = contexts
+            let hasDocumentPage = plan.workItems.contains { $0.artifact.stageID == SmartCollectionID.documents.stageID }
+            let pageContext = hasDocumentPage ? others.removeValue(forKey: .imageClassification) : nil
+            var outputs = others.isEmpty ? [:] : await analyze(source, others)
+            if let pageContext, !Task.isCancelled {
+                outputs[.imageClassification] = await documentPage(
+                    of: plan.asset.uid, source: source, context: pageContext,
+                    text: others[.documentRecognition].map { _ in outputs[.documentRecognition] ?? .completedEmpty })
+            }
             if Task.isCancelled {
                 return plan.workItems.map { .init(workItem: $0, outcome: .cancelled) }
             }
@@ -119,26 +135,36 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
                 guard case .native(_, let kind, _) = item.artifact.producer else {
                     return .init(workItem: item, outcome: .permanentInputFailure(reason: .invalidArtifactContract))
                 }
-                let outcome: MLPipelineStageOutcome =
-                    switch outputs[kind] ?? .completedEmpty {
-                    case .completed(let output): .completed(output)
-                    case .completedEmpty: .completedEmpty
-                    case .unsupported: .skipped(.unsupportedCapability)
-                    case .suspended: .suspended(.resourcePolicy)
-                    case .retryableFailure(let reason): .retryableFailure(reason: reason, retryAfter: nil)
-                    case .permanentFailure(let reason): .permanentInputFailure(reason: reason)
-                    }
+                let outcome = Self.outcome(outputs[kind] ?? .completedEmpty)
                 return .init(workItem: item, outcome: outcome)
             }
         }
     }
 
-    private static func analyzeWithVision(
+    private static func outcome(_ result: ArtifactAnalysisResult) -> MLPipelineStageOutcome {
+        switch result {
+        case .completed(let output): .completed(output)
+        case .completedEmpty: .completedEmpty
+        case .unsupported: .skipped(.unsupportedCapability)
+        case .suspended: .suspended(.resourcePolicy)
+        case .waiting: .deferred(reason: .dependencyNotSettled, retryAfter: nil)
+        case .sourceUnavailable: .skipped(.sourceUnavailable)
+        case .retryableFailure(let reason): .retryableFailure(reason: reason, retryAfter: nil)
+        case .permanentFailure(let reason): .permanentInputFailure(reason: reason)
+        }
+    }
+
+    private static func sourceFailure(_ reason: String) -> ArtifactAnalysisResult {
+        reason == CachedThumbnailMLImageSourceFailureReason.unavailable.rawValue
+            ? .sourceUnavailable : .permanentFailure(.sourceCorrupt)
+    }
+
+    static func analyzeWithVision(
         source: CoreMLSourceImage,
         contexts: [MLNativeAnalysisKind: MLNativeResultContext]
     ) async -> [MLNativeAnalysisKind: ArtifactAnalysisResult] {
         let handler = ImageRequestHandler(source.cgImage, orientation: source.orientation)
-        var results = await analyzeRoutingRequests(handler: handler, contexts: contexts)
+        var results: [MLNativeAnalysisKind: ArtifactAnalysisResult] = [:]
         let textKinds: Set<MLNativeAnalysisKind> = [
             .textRecognition, .documentRecognition, .barcodeDetection,
         ]
@@ -147,18 +173,12 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
             results.merge(
                 await analyzeTextRequests(
                     handler: handler,
-                    contexts: textContexts,
-                    routingResults: results
+                    contexts: textContexts
                 ),
                 uniquingKeysWith: { _, newer in newer }
             )
         }
-        let routedKinds: Set<MLNativeAnalysisKind> = [
-            .documentSegmentation, .textRectangles,
-        ]
-        let otherContexts = contexts.filter {
-            !textKinds.contains($0.key) && !routedKinds.contains($0.key)
-        }
+        let otherContexts = contexts.filter { !textKinds.contains($0.key) }
         results.merge(
             await analyzeAdditionalRequests(handler: handler, contexts: otherContexts),
             uniquingKeysWith: { _, newer in newer }
@@ -168,8 +188,7 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
 
     private static func analyzeTextRequests(
         handler: ImageRequestHandler,
-        contexts: [MLNativeAnalysisKind: MLNativeResultContext],
-        routingResults: [MLNativeAnalysisKind: ArtifactAnalysisResult]
+        contexts: [MLNativeAnalysisKind: MLNativeResultContext]
     ) async -> [MLNativeAnalysisKind: ArtifactAnalysisResult] {
         var results: [MLNativeAnalysisKind: ArtifactAnalysisResult] = [:]
         let barcodeDetectionRevision =
@@ -185,30 +204,23 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         }
 
         if let documentContext = contexts[.documentRecognition] {
-            switch routingDecision(for: routingResults[.documentSegmentation]) {
-            case .skip:
-                results[.documentRecognition] = .completedEmpty
-            case .retry:
-                results[.documentRecognition] = .retryableFailure(.analysisFailed)
-            case .run:
-                do {
-                    if let snapshot = try await structuredDocumentSnapshot(
-                        handler: handler,
-                        requestRevision: documentContext.requestRevision,
-                        includeBarcodes: barcodeContextMatchesRuntime
-                    ) {
-                        let outputs = try encodedDocumentOutputs(snapshot, contexts: contexts)
-                        for (kind, output) in outputs { results[kind] = .completed(output) }
-                        if results[.documentRecognition] == nil {
-                            results[.documentRecognition] = .completedEmpty
-                        }
-                    } else {
+            do {
+                if let snapshot = try await structuredDocumentSnapshot(
+                    handler: handler,
+                    requestRevision: documentContext.requestRevision,
+                    includeBarcodes: barcodeContextMatchesRuntime
+                ) {
+                    let outputs = try encodedDocumentOutputs(snapshot, contexts: contexts)
+                    for (kind, output) in outputs { results[kind] = .completed(output) }
+                    if results[.documentRecognition] == nil {
                         results[.documentRecognition] = .completedEmpty
                     }
-                } catch {
-                    guard let failure = textPathFailureResult(for: error) else { return [:] }
-                    results[.documentRecognition] = failure
+                } else {
+                    results[.documentRecognition] = .completedEmpty
                 }
+            } catch {
+                guard let failure = textPathFailureResult(for: error) else { return [:] }
+                results[.documentRecognition] = failure
             }
         }
 
@@ -230,26 +242,19 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         }
 
         if contexts[.textRecognition] != nil, results[.textRecognition] == nil {
-            switch routingDecision(for: routingResults[.textRectangles]) {
-            case .skip:
-                results[.textRecognition] = .completedEmpty
-            case .retry:
-                results[.textRecognition] = .retryableFailure(.analysisFailed)
-            case .run:
-                do {
-                    let outputs = try await analyzeModernTextAndBarcodes(
-                        handler: handler,
-                        contexts: contexts,
-                        needsText: true,
-                        needsBarcode: false
-                    )
-                    results[.textRecognition] =
-                        outputs[.textRecognition]
-                        .map(ArtifactAnalysisResult.completed) ?? .completedEmpty
-                } catch {
-                    guard let failure = textPathFailureResult(for: error) else { return [:] }
-                    results[.textRecognition] = failure
-                }
+            do {
+                let outputs = try await analyzeModernTextAndBarcodes(
+                    handler: handler,
+                    contexts: contexts,
+                    needsText: true,
+                    needsBarcode: false
+                )
+                results[.textRecognition] =
+                    outputs[.textRecognition]
+                    .map(ArtifactAnalysisResult.completed) ?? .completedEmpty
+            } catch {
+                guard let failure = textPathFailureResult(for: error) else { return [:] }
+                results[.textRecognition] = failure
             }
         }
         return results
@@ -585,29 +590,12 @@ extension AppleVisionPipelineExecutor {
     }
 }
 
-private extension AppleVisionPipelineExecutor {
+fileprivate extension AppleVisionPipelineExecutor {
     static func selectedRevision<Revision>(
         _ identifier: String,
         from revisions: [Revision]
     ) -> Revision? {
         revisions.first { String(describing: $0) == identifier }
-    }
-
-    static func analyzeRoutingRequests(
-        handler: ImageRequestHandler,
-        contexts: [MLNativeAnalysisKind: MLNativeResultContext]
-    ) async -> [MLNativeAnalysisKind: ArtifactAnalysisResult] {
-        let routingKinds: [MLNativeAnalysisKind] = [
-            .documentSegmentation,
-            .textRectangles,
-        ]
-        var results: [MLNativeAnalysisKind: ArtifactAnalysisResult] = [:]
-        for kind in routingKinds {
-            guard !Task.isCancelled else { return results }
-            guard let context = contexts[kind] else { continue }
-            results[kind] = await analyze(kind: kind, context: context, handler: handler)
-        }
-        return results
     }
 
     static func analyzeAdditionalRequests(
@@ -732,14 +720,6 @@ private extension AppleVisionPipelineExecutor {
         handler: ImageRequestHandler
     ) async -> ArtifactAnalysisResult {
         switch kind {
-        case .documentSegmentation:
-            return await perform(
-                context: context,
-                revisions: DetectDocumentSegmentationRequest.supportedRevisions,
-                handler: handler,
-                request: DetectDocumentSegmentationRequest.init,
-                transform: documentSegmentationOutput
-            )
         case .imageClassification:
             return await perform(
                 context: context,
@@ -946,23 +926,6 @@ private extension AppleVisionPipelineExecutor {
         }
     }
 
-    static func documentSegmentationOutput(
-        _ observation: DetectedDocumentObservation?,
-        context: MLNativeResultContext
-    ) throws -> MLDerivedPipelineOutput? {
-        guard let observation, let bounds = normalizedRect(observation.boundingBox) else { return nil }
-        let region = MLDetectedRegion(
-            label: "document",
-            species: nil,
-            confidence: observation.confidence,
-            bounds: bounds
-        )
-        return try encodedOutput(
-            MLGeometryArtifact(context: context, regions: [region]),
-            searchableText: []
-        )
-    }
-
     static func classificationOutput(
         _ observations: [ClassificationObservation],
         context: MLNativeResultContext
@@ -988,25 +951,15 @@ private extension AppleVisionPipelineExecutor {
         _ observations: [RecognizedObjectObservation],
         context: MLNativeResultContext
     ) throws -> MLDerivedPipelineOutput? {
-        let regions = observations.prefix(MLNativeArtifactLimits.libraryIndexing.maximumRegions).compactMap {
-            observation -> MLDetectedRegion? in
-            guard let label = observation.labels.first,
-                let bounds = normalizedRect(observation.boundingBox)
-            else { return nil }
-            let identifier = label.identifier.lowercased()
-            let species: MLRegionSpecies? =
-                switch identifier {
-                case "cat": .cat
-                case "dog": .dog
-                default: nil
-                }
-            return MLDetectedRegion(
-                label: identifier,
-                species: species,
-                confidence: label.confidence,
-                bounds: bounds
-            )
+        let pets = observations.lazy.compactMap { observation -> MLDetectedRegion? in
+            guard let bounds = normalizedRect(observation.boundingBox) else { return nil }
+            return observation.labels.lazy.compactMap {
+                AppleVisionPetRule.region(
+                    label: $0.identifier, labelConfidence: $0.confidence, objectConfidence: observation.confidence,
+                    bounds: bounds)
+            }.first
         }
+        let regions = Array(pets.prefix(MLNativeArtifactLimits.libraryIndexing.maximumRegions))
         guard !regions.isEmpty else { return nil }
         return try encodedOutput(
             MLRegionDetectionArtifact(context: context, regions: regions),
@@ -1542,4 +1495,36 @@ private extension AppleVisionPipelineExecutor {
 
 enum AppleVisionExecutorError: Error {
     case unsupportedRevision
+}
+
+// MARK: - Document pages
+
+extension AppleVisionPipelineExecutor {
+    /// Decides whether the photo is a document (`MLDocumentPageRule`). `text` is the result of the document text stage in
+    /// this pass; nil means that it ran earlier.
+    private func documentPage(
+        of uid: PhotoUID, source: CoreMLSourceImage, context: MLNativeResultContext, text: ArtifactAnalysisResult?
+    ) async -> ArtifactAnalysisResult {
+        do {
+            let words: Int
+            switch text {
+            case .completed(let output): words = output.normalizedSearchTokens.count
+            case .completedEmpty, .unsupported, .sourceUnavailable, .permanentFailure: words = 0
+            case .suspended: return .suspended
+            case .waiting, .retryableFailure: return .waiting
+            case nil:
+                guard let stored = try storedWords(uid) else { return .waiting }
+                words = stored
+            }
+            guard words >= MLDocumentPageRule.minimumWords else { return .completedEmpty }
+            let classification =
+                await analyze(source, [.imageClassification: context])[.imageClassification]
+                ?? .completedEmpty
+            guard case .completed(let output) = classification else { return classification }
+            let artifact = try JSONDecoder().decode(MLNativeClassificationArtifact.self, from: output.payload)
+            return MLDocumentPageRule.matches(artifact.classifications) ? classification : .completedEmpty
+        } catch {
+            return Self.failureResult(for: error)
+        }
+    }
 }

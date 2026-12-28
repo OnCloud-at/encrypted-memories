@@ -51,7 +51,6 @@ import Vision
             })
         let results = await executor.execute(try makePlan(kinds: [.textRecognition, .barcodeDetection]))
         #expect(results.allSatisfy { $0.outcome == .suspended(.resourcePolicy) })
-        #expect(AppleVisionPipelineExecutor.routingDecision(for: .suspended) == .run)
     }
 
     @Test func missingOutputCompletesOnlyThatStageAsEmpty() async throws {
@@ -72,23 +71,77 @@ import Vision
         #expect(results.contains { $0.outcome == .completedEmpty })
     }
 
-    @Test func dependentTextWorkRunsOnlyAfterPositiveRoutingEvidence() {
+    @Test(
+        arguments: [
+            (30, [:], false),
+            (7, ["receipt": 0.90], false),
+            (8, ["receipt": 0.20], true),
+            (12, ["printed_page": 0.19], false),
+            (28, ["document": 0.70, "sign": 0.63], false),
+            (16, ["handwriting": 0.60, "chalkboard": 0.40], true),
+            (23, ["document": 0.88, "screenshot": 0.88], true),
+        ] as [(Int, [String: Float], Bool)])
+    func aDocumentHasReadableTextAndAConfidenceLead(
+        words: Int, scores: [String: Float], isDocument: Bool
+    ) async throws {
+        let outcome = try await documentPageOutcome(storedWords: words, scores: scores)
+        guard isDocument else {
+            #expect(outcome == .completedEmpty)
+            return
+        }
+        guard case .completed(let output) = outcome else {
+            Issue.record("not stored: \(outcome)")
+            return
+        }
+        #expect(output.normalizedSearchTokens.isEmpty, "document membership does not add search tokens")
+        let artifact = try JSONDecoder().decode(MLNativeClassificationArtifact.self, from: output.payload)
         #expect(
-            AppleVisionPipelineExecutor.routingDecision(
-                for: .completed(.init(payload: Data("region".utf8)))
-            ) == .run)
+            Dictionary(uniqueKeysWithValues: artifact.classifications.map { ($0.identifier, $0.confidence) }) == scores)
+    }
+
+    @Test func aDocumentPageWaitsForItsTextOnlyWhileMoreAttemptsFollow() async throws {
         #expect(
-            AppleVisionPipelineExecutor.routingDecision(
-                for: .completedEmpty
-            ) == .skip)
-        #expect(
-            AppleVisionPipelineExecutor.routingDecision(
-                for: .retryableFailure(.analysisFailed)
-            ) == .retry)
-        #expect(
-            AppleVisionPipelineExecutor.routingDecision(
-                for: nil
-            ) == .run)
+            try await documentPageOutcome(storedWords: nil, scores: ["receipt": 0.80])
+                == .deferred(reason: .dependencyNotSettled, retryAfter: nil))
+        for (text, waits) in [
+            (AppleVisionPipelineExecutor.ArtifactAnalysisResult.retryableFailure(.analysisFailed), true),
+            (.permanentFailure(.analysisFailed), false), (.completedEmpty, false),
+        ] {
+            let outcome = try await documentPageOutcome(text: text, storedWords: nil, scores: ["receipt": 0.80])
+            #expect(outcome == (waits ? .deferred(reason: .dependencyNotSettled, retryAfter: nil) : .completedEmpty))
+        }
+        let recognized = MLDerivedPipelineOutput(
+            payload: Data(), normalizedSearchTokens: (0..<8).map { "word\($0)" })
+        let outcome = try await documentPageOutcome(
+            text: .completed(recognized), storedWords: nil, scores: ["receipt": 0.80])
+        guard case .completed = outcome else {
+            Issue.record("Expected a recognized document, got \(outcome)")
+            return
+        }
+    }
+
+    /// Runs the document page stage alone, or after `text` in the same pass.
+    private func documentPageOutcome(
+        text: AppleVisionPipelineExecutor.ArtifactAnalysisResult? = nil, storedWords: Int?, scores: [String: Float]
+    ) async throws -> MLPipelineStageOutcome {
+        let labels = scores.map { MLClassificationObservation(identifier: $0.key, confidence: $0.value) }
+        let executor = AppleVisionPipelineExecutor(
+            imageSource: CountingVisionImageSource(outcome: .image(try sourceImage())),
+            resultAnalyzer: { _, contexts in
+                guard let context = contexts[.imageClassification] else {
+                    return text.map { [.documentRecognition: $0] } ?? [:]
+                }
+                guard let artifact = try? MLNativeClassificationArtifact(context: context, classifications: labels),
+                    let payload = try? JSONEncoder().encode(artifact)
+                else {
+                    Issue.record("Could not encode classification fixture")
+                    return [:]
+                }
+                return [.imageClassification: .completed(.init(payload: payload, normalizedSearchTokens: []))]
+            },
+            storedWords: { _ in storedWords })
+        let kinds: [MLNativeAnalysisKind] = (text == nil ? [] : [.documentRecognition]) + [.imageClassification]
+        return try #require(await executor.execute(try makePlan(kinds: kinds, documentPage: true)).last).outcome
     }
 
     @Test func unavailableCachedImageDefersAllStagesWithoutConsumingFailureBudget() async throws {
@@ -374,7 +427,8 @@ import Vision
     private func makePlan(
         kinds: [MLNativeAnalysisKind],
         revisions: [MLNativeAnalysisKind: String] = [:],
-        nodeID: String = "photo"
+        nodeID: String = "photo",
+        documentPage: Bool = false
     ) throws -> MLAssetAnalysisPlan {
         let asset = try MLPipelineAssetRevision(
             uid: PhotoUID(volumeID: "volume", nodeID: nodeID),
@@ -394,7 +448,8 @@ import Vision
                 }
             let artifact = try MLDerivedArtifactIdentity(
                 pipelineID: .nativeSearch,
-                stageID: MLStageID(rawValue: kind.rawValue),
+                stageID: documentPage && kind == .imageClassification
+                    ? SmartCollectionID.documents.stageID : MLStageID(rawValue: kind.rawValue),
                 producer: .native(
                     providerIdentifier: "apple.vision",
                     kind: kind,
@@ -506,6 +561,18 @@ import Vision
             }
         }
         return try #require(context.makeImage())
+    }
+
+    @Test func onlyAConfidentCatOrDogIsStored() throws {
+        let bounds = try MLNormalizedRect(x: 0.1, y: 0.1, width: 0.5, height: 0.5)
+        func region(_ label: String, _ labelConfidence: Float, _ objectConfidence: Float) -> MLDetectedRegion? {
+            AppleVisionPetRule.region(
+                label: label, labelConfidence: labelConfidence, objectConfidence: objectConfidence, bounds: bounds)
+        }
+        #expect(region("Dog", 0.9, 0.9)?.species == .dog)
+        #expect(region("catHead", 0.9, 0.9)?.species == .cat)
+        #expect(region("Cat", 0.9, 0.5) == nil, "a sure label on an unsure object is a weak detection")
+        #expect(region("Bird", 1, 1) == nil)
     }
 }
 
