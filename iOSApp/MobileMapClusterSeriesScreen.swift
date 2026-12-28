@@ -37,7 +37,7 @@ struct MobileMapClusterSeriesScreen: View {
 
     var body: some View {
         content
-            .mobileGridContextMenu(contextMenu, model: model, isShownForDeletion: isShownForDeletion)
+            .mobileGridContextMenu(contextMenu, model: model, shown: { isShownForDeletion })
             .mobileNavigationTitle(selection.barTitle(default: placeTitle))
             .toolbar { toolbarContent }
             .mobileAlbumPicker(isPresented: $showAlbumPicker, picker: albumPicker)
@@ -48,9 +48,9 @@ struct MobileMapClusterSeriesScreen: View {
                 clusterItems = Array(model.selectedItems(Set(currentPage.uids)).reversed())
             }
             .mobileSharePresentation(selection: selection)
-            .mobileSelectionAlerts(selection: selection, isShownForDeletion: isShownForDeletion) {
-                selection.performTrash($0, in: model)
-            }
+            .mobileSelectionAlerts(
+                selection: selection, shown: { isShownForDeletion },
+                onConfirmTrash: { selection.performTrash($0, in: model) })
     }
 
     private func isShownForDeletion(_ uid: PhotoUID) -> Bool {

@@ -78,7 +78,7 @@ struct MobileFilterGridScreen: View {
     var body: some View {
         alertContent
             .mobileGridContextMenu(
-                contextMenu, model: model, isShownForDeletion: isShownForDeletion, onRemoved: removeContextItems
+                contextMenu, model: model, shown: { isShownForDeletion }, onRemoved: removeContextItems
             )
             .task(id: filter) {
                 guard let id = filter.smartCollection else {
@@ -200,7 +200,7 @@ struct MobileFilterGridScreen: View {
         navigationContent
             .mobileSharePresentation(selection: selection)
             .mobileSelectionAlerts(
-                selection: selection, isShownForDeletion: isShownForDeletion, onConfirmTrash: performTrash)
+                selection: selection, shown: { isShownForDeletion }, onConfirmTrash: performTrash)
     }
 
     private var alertContent: some View {

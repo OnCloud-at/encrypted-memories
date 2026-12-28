@@ -533,7 +533,7 @@ struct MainView: View {
                 makeGridModel: { TimelineViewModel(repository: backend, feed: feed.feedCore, library: backend) })
         }
         .photoDeletionAlert(
-            $trashRequest, isShown: isShownForDeletion,
+            $trashRequest, shown: { request in { isShownForDeletion(request, $0) } },
             onRefused: { trashActionFailureMessage = $0 }, confirm: trashPhotos
         )
         .confirmationDialog(

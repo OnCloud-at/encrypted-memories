@@ -163,7 +163,7 @@ struct MobileTimelineScreen: View {
     var body: some View {
         NavigationStack {
             content
-                .mobileGridContextMenu(contextMenu, model: model, isShownForDeletion: isShownForDeletion)
+                .mobileGridContextMenu(contextMenu, model: model, shown: { deletionMembership })
                 .mobileNavigationTitle(
                     selection.barTitle(default: surface.title),
                     isVisible: launchChromeVisible
@@ -254,9 +254,9 @@ struct MobileTimelineScreen: View {
                 isActiveSurface: isActive
             )
         }
-        .mobileSelectionAlerts(selection: selection, isShownForDeletion: isShownForDeletion) {
-            selection.performTrash($0, in: model)
-        }
+        .mobileSelectionAlerts(
+            selection: selection, shown: { deletionMembership },
+            onConfirmTrash: { selection.performTrash($0, in: model) })
     }
 
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
@@ -520,10 +520,11 @@ struct MobileTimelineScreen: View {
         return model.gridRevision
     }
 
-    private func isShownForDeletion(_ uid: PhotoUID) -> Bool {
-        isActive && !showsSearchLanding && !showsLibraryLoadingCover && !isProjectionPending
+    private var deletionMembership: ((PhotoUID) -> Bool)? {
+        let showsGrid =
+            isActive && !showsSearchLanding && !isProjectionPending && !coversLoadingLibrary
             && !model.isProvisionalPresentation && model.loadState.failure == nil && viewerRouter.presentation == nil
-            && gridProxy.containsItem?(uid) == true
+        return showsGrid ? gridProxy.containsItem : nil
     }
 
     private var showsSearchLanding: Bool {
@@ -625,9 +626,9 @@ struct MobileTimelineScreen: View {
         }
     }
 
-    private var showsLibraryLoadingCover: Bool {
-        guard !isProjectionPending, model.loadState.isLoading else { return false }
-        return networkMonitor.isOnline || !model.items.isEmpty
+    private var showsLibraryLoadingCover: Bool { !isProjectionPending && coversLoadingLibrary }
+    private var coversLoadingLibrary: Bool {
+        model.loadState.isLoading && (networkMonitor.isOnline || !model.items.isEmpty)
     }
 
     @ViewBuilder private var overlay: some View {

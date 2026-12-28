@@ -10,7 +10,7 @@ import SwiftUI
 
 public extension View {
     @MainActor func photoDeletionAlert<Request: PhotoDeletionRequest>(
-        _ request: Binding<Request?>, isShown: @escaping (Request, PhotoUID) -> Bool,
+        _ request: Binding<Request?>, shown: @escaping (Request) -> ((PhotoUID) -> Bool)?,
         onRefused: @escaping @MainActor (String) -> Void, confirm: @escaping (Request) -> Void
     ) -> some View {
         alert(
@@ -19,7 +19,7 @@ public extension View {
             presenting: request.wrappedValue
         ) { target in
             Button(L10n.string("action.delete"), role: .destructive) {
-                guard PhotoDeletionPolicy.allows(target.uids, shown: { isShown(target, $0) }) else {
+                guard let contains = shown(target), PhotoDeletionPolicy.allows(target.uids, shown: contains) else {
                     Task { @MainActor in onRefused(L10n.string("trash.delete_failed")) }
                     return
                 }

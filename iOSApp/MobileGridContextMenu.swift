@@ -112,7 +112,7 @@ private struct MobileGridContextMenuPresentation: ViewModifier {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Bindable var controller: MobileGridContextMenuController
     let model: MobileLibraryModel
-    let isShownForDeletion: (PhotoUID) -> Bool
+    let shown: () -> ((PhotoUID) -> Bool)?
     let onRemoved: (Set<PhotoUID>) -> Void
 
     func body(content: Content) -> some View {
@@ -125,7 +125,7 @@ private struct MobileGridContextMenuPresentation: ViewModifier {
                     onCompleted: { controller.albumItems = nil })
             }
             .photoDeletionAlert(
-                $controller.trashItems, isShown: { _, uid in isShownForDeletion(uid) },
+                $controller.trashItems, shown: { _ in shown() },
                 onRefused: { controller.error = $0 },
                 confirm: { controller.confirmTrash($0, model: model, onRemoved: onRemoved) }
             )
@@ -151,10 +151,10 @@ private struct MobileGridContextMenuPresentation: ViewModifier {
 extension View {
     func mobileGridContextMenu(
         _ controller: MobileGridContextMenuController, model: MobileLibraryModel,
-        isShownForDeletion: @escaping (PhotoUID) -> Bool, onRemoved: @escaping (Set<PhotoUID>) -> Void = { _ in }
+        shown: @escaping () -> ((PhotoUID) -> Bool)?, onRemoved: @escaping (Set<PhotoUID>) -> Void = { _ in }
     ) -> some View {
         modifier(
             MobileGridContextMenuPresentation(
-                controller: controller, model: model, isShownForDeletion: isShownForDeletion, onRemoved: onRemoved))
+                controller: controller, model: model, shown: shown, onRemoved: onRemoved))
     }
 }
