@@ -165,6 +165,9 @@ final class MobileSignedInMultiwindowTests: XCTestCase {
         )
         snapshot(frontWindow, "front-window-search")
         setSearchText("", in: searchField)
+        // Clearing the native search field ends editing and makes the tab bar available again.
+        frontWindow.endEditing(true)
+        try await waitUntil("search editing ends before selecting Photos") { !searchField.isFirstResponder }
         try await selectTab(.photos, in: frontWindow)
         try await waitUntil("front window returns to the photos grid") { frontGrid.window != nil }
 
