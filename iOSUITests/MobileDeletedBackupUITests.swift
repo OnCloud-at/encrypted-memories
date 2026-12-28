@@ -60,7 +60,7 @@ final class MobileDeletedBackupUITests: XCTestCase {
         XCTAssertTrue(app.alerts.firstMatch.waitForHostedExistence())
         try app.tapDialogButton("backup.bulk.confirm")
         XCTAssertEqual(app.buttons["backup.bulk.keepDeleted"].waitUntilGone(timeout: 20), .completed)
-        app.navigationBars.buttons.firstMatch.tap()
+        app.backButton(to: "Backup").tap()
         // The kept photo is counted once, calmly, in the group of the photos deleted in Proton, and the info opens its list.
         let info = app.buttons["backup.info"]
         XCTAssertTrue(info.waitForHostedExistence())
@@ -142,6 +142,6 @@ final class MobileDeletedBackupUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Nothing needs attention."].exists)
         XCTAssertFalse(app.buttons["backup.bulk.keepDeleted"].firstMatch.exists)
         XCTAssertFalse(app.buttons["backup.bulk.backUpAgain"].firstMatch.exists)
-        app.navigationBars.buttons.firstMatch.tap()
+        app.backButton(to: "Backup").tap()
     }
 }

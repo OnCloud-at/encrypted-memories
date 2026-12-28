@@ -280,11 +280,14 @@ private struct ProblemGrid: View {
                 Text(verbatim: "\(reason.label.0) (\(count.formatted()))")
                     .font(.headline).accessibilityAddTraits(.isHeader).padding(.vertical, 6)
                 ScrollViewReader { reader in
+                    let size = columns * 6
+                    #if DEBUG
+                        let targetPage = (count == 5000 ? 249 : count - 1) / size
+                    #endif
                     ScrollView {
                         LazyVStack(spacing: 2, pinnedViews: [.sectionHeaders]) {
                             ForEach(causes, id: \.self) { cause in
                                 Section {
-                                    let size = columns * 6
                                     ForEach(0..<((snapshot.count(cause) + size - 1) / size), id: \.self) { page in
                                         let range = page * size..<min((page + 1) * size, snapshot.count(cause))
                                         ProblemPage(
@@ -322,13 +325,14 @@ private struct ProblemGrid: View {
                     #if DEBUG
                         .accessibilityIdentifier("backup.problemList.fixture")
                         .accessibilityValue(Text(verbatim: "indexed=\(count);resident=\(session.rows.count)"))
-                        .task(id: count) {
+                        .task(id: targetPage) {
                             guard ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesProblemListSmoke")
                             else {
                                 return
                             }
                             await Task.yield()
-                            reader.scrollTo((count == 5000 ? 249 : count - 1) / (columns * 6), anchor: .center)
+                            guard !Task.isCancelled else { return }
+                            reader.scrollTo(targetPage, anchor: .center)
                         }
                     #endif
                 }

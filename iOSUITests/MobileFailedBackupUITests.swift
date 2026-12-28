@@ -45,7 +45,7 @@ final class MobileFailedBackupUITests: XCTestCase {
     private func back() {
         if !app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'backup.issueSection.'")).firstMatch.exists
         {
-            app.navigationBars.buttons.firstMatch.tap()
+            app.backButton(to: "Photos not backed up").tap()
         }
     }
 
