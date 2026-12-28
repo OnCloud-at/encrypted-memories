@@ -129,6 +129,8 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public let hasVerifiedCatalog: Bool
     /// Set while the project restricts Smart Search.
     public let restriction: AppFeatureRestriction?
+    /// A failed state read or unfinished cleanup can be retried even when the feature is off.
+    public let needsLocalRecovery: Bool
     /// Selectable catalog entries for this environment.
     public let availableModels: [MLModelCatalogEntry]
     /// `true` once any enabled backend has searchable coverage.
@@ -147,6 +149,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         startIntent: UInt64 = 0,
         hasVerifiedCatalog: Bool = false,
         restriction: AppFeatureRestriction? = nil,
+        needsLocalRecovery: Bool = false,
         availableModels: [MLModelCatalogEntry],
         isSearchAvailable: Bool,
         indexingState: MLSmartSearchIndexingState = .idle
@@ -161,6 +164,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         self.startIntent = startIntent
         self.hasVerifiedCatalog = hasVerifiedCatalog
         self.restriction = restriction
+        self.needsLocalRecovery = needsLocalRecovery
         self.availableModels = availableModels
         self.isSearchAvailable = isSearchAvailable
         self.indexingState = indexingState

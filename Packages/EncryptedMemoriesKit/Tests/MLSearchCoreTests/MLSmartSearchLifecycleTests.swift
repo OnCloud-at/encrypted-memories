@@ -526,7 +526,11 @@ import Testing
         private let lock = NSLock()
         private var inventory: MLAssetInventorySnapshot
         init(_ uids: [PhotoUID]) { inventory = .authoritative(uids) }
-        var current: MLAssetInventorySnapshot { lock.withLock { inventory } }
+        let onRead = InventoryChangeTrigger()
+        var current: MLAssetInventorySnapshot {
+            onRead.fire()
+            return lock.withLock { inventory }
+        }
         func set(_ new: [PhotoUID]) { lock.withLock { inventory = .authoritative(new) } }
         func setSnapshot(_ new: MLAssetInventorySnapshot) { lock.withLock { inventory = new } }
         func setHydrating(_ visible: [PhotoUID]) {
@@ -1086,6 +1090,8 @@ import Testing
         try Data("not-json".utf8).write(to: harness.layout.stateFileURL)
         await harness.lifecycle.start()
         #expect(await harness.lifecycle.firstPaintAccess() == nil)
+        let snapshot = await harness.lifecycle.currentSnapshot()
+        #expect(snapshot.needsLocalRecovery && MLSmartSearchPresentation(snapshot: snapshot).canRetry)
         await harness.lifecycle.shutdown()
     }
 
@@ -1480,6 +1486,9 @@ import Testing
         #expect(try harness.stateStore.load() == nil)
 
         availability.value = .switchedOff
+        let paused = await harness.lifecycle.currentSnapshot()
+        #expect(!MLSmartSearchPresentation(snapshot: paused).canRetry)
+        #expect(!MLSmartSearchModelPresentation(snapshot: paused).canRetry)
         await harness.lifecycle.retry()
         #expect(await harness.lifecycle.currentSnapshot().phase == failed.phase)
         availability.value = .available
@@ -2153,12 +2162,16 @@ import Testing
         #expect(try flaky.load()?.isEnabled == true)
         flaky.setFailing(false)
         await removing.lifecycle.noteSettingsVisible()
+        #expect(failure.needsLocalRecovery)
         #expect(await removing.lifecycle.currentSnapshot().phase == failure.phase)
         availability.value = .available
         await removing.lifecycle.noteSettingsVisible()
-        #expect(await !removing.lifecycle.currentSnapshot().isEnabled)
+        let released = await removing.lifecycle.currentSnapshot()
+        #expect(!released.isEnabled && released.needsLocalRecovery)
+        #expect(MLSmartSearchPresentation(snapshot: released).canRetry)
         #expect(removing.provider.attemptCount == 0)
         await removing.lifecycle.retry()
+        #expect(await !removing.lifecycle.currentSnapshot().needsLocalRecovery)
         #expect(!FileManager.default.fileExists(atPath: root.path))
         await removing.lifecycle.shutdown()
     }
@@ -2184,6 +2197,23 @@ import Testing
         #expect(await waitForCompleteIndex(harness, total: 1))
 
         #expect(try await harness.lifecycle.searchUIDs("trees", scope: .text) == [uid("asset")])
+        // A restriction arrives after admission while the query waits for the inventory.
+        await harness.lifecycle.setIndexingExecutionAllowed(false)
+        let pause = { @Sendable in availability.value = .switchedOff }
+        harness.assets.onRead.arm(pause)
+        await #expect(throws: MLSmartSearchQueryError.unavailable) { try await harness.lifecycle.search("trees") }
+        availability.value = .available
+        harness.assets.onRead.arm(pause)
+        await #expect(throws: MLSmartSearchQueryError.unavailable) {
+            try await harness.lifecycle.searchSuggestionEvidence()
+        }
+        availability.value = .available
+        harness.assets.onRead.arm(pause)
+        await #expect(throws: MLSmartSearchQueryError.unavailable) {
+            try await harness.lifecycle.searchUIDs("trees", scope: .text)
+        }
+        availability.value = .available
+        await harness.lifecycle.setIndexingExecutionAllowed(true)
         availability.value = .switchedOff
         await catalogProvider.replace(MLModelCatalog(entries: [updated]))
         await harness.lifecycle.noteConditionsChanged()
@@ -2254,12 +2284,13 @@ import Testing
         let (entryC, urlC) = downloadableEntry(id: "model-c", payload: payloadC)
         let rootDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let flaky = FlakyStateStore(layout: MLModelInstallLayout(rootDirectory: rootDir))
+        let availability = AvailabilityBox(.available)
         let harness = try makeHarness(
             catalog: MLModelCatalog(entries: [entryA, entryB, entryC]),
             payloads: [urlA: payloadA, urlB: payloadB, urlC: payloadC],
             assets: [uid("asset")],
             root: rootDir,
-            stateStoreOverride: flaky
+            stateStoreOverride: flaky, featureAvailability: availability.value
         )
         defer { try? FileManager.default.removeItem(at: rootDir) }
 
@@ -2292,6 +2323,18 @@ import Testing
         }
         #expect(failure.isRetryable)
         #expect(!FileManager.default.fileExists(atPath: harness.layout.modelDirectory(for: entryC.id).path))
+
+        availability.value = .switchedOff
+        let paused = await harness.lifecycle.currentSnapshot()
+        #expect(paused.needsLocalRecovery && MLSmartSearchPresentation(snapshot: paused).canRetry)
+        flaky.setFailing(where: nil)
+        await harness.lifecycle.retry()
+        #expect(try flaky.load()?.pendingOperation == nil)
+        let recovered = await harness.lifecycle.currentSnapshot()
+        #expect(!recovered.needsLocalRecovery && !MLSmartSearchPresentation(snapshot: recovered).canRetry)
+        #expect(recovered.phase == .notInstalled(downloadable: true))
+        #expect(harness.provider.attemptCount == 1)
+        await harness.lifecycle.shutdown()
     }
 
     @Test func enablingAgainSwitchesToTheChosenModel() async throws {

@@ -342,8 +342,7 @@ let package = Package(
             name: "KeychainTestSupport", dependencies: ["AppleSecurityCore"], path: "Tests/KeychainTestSupport",
             swiftSettings: disableDynamicActorIsolation),
         .testTarget(
-            name: "AlbumsFeatureTests",
-            dependencies: ["AlbumCore", "AlbumsFeature", "PhotosCore"],
+            name: "AlbumsFeatureTests", dependencies: ["AlbumCore", "AlbumsFeature", "PhotosCore"],
             swiftSettings: disableDynamicActorIsolation),
         .target(
             name: "AlbumSyncCore", dependencies: ["AlbumCore", "UploadCore", "PhotosCore"],

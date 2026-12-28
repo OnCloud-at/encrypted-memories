@@ -68,7 +68,12 @@ final class SeriesDissolutionTests: XCTestCase {
             try await orchestrator.keepOnlyFavorites(
                 seriesMainUID: main, seriesUIDs: series, favoriteUIDs: [member("m2")])
             XCTFail("the action must refuse")
-        } catch { XCTAssertEqual(error as? AppFeatureOffError, AppFeatureOffError(availability: .switchedOff)) }
+        } catch {
+            XCTAssertEqual(error as? AppFeatureOffError, AppFeatureOffError(availability: .switchedOff))
+            let failure = SeriesFailurePresentation(error: error)
+            XCTAssertFalse(failure.canRetry)
+            XCTAssertEqual(failure.message, AppFeatureRestriction.paused.message)
+        }
         XCTAssertTrue(server.uploads.isEmpty)
         XCTAssertNil(try journalStore.journal(forSeries: main))
     }

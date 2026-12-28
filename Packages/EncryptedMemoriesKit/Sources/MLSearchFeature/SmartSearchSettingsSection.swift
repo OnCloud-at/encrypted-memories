@@ -9,24 +9,20 @@ enum SmartSearchSettingsContent: Equatable {
     case off
     /// The device cannot run Smart Search. The switch stays off and disabled.
     case unsupported
-    /// The switch is on and the model list loads; Smart Search then starts with the recommended model.
-    case starting
+    /// A start or local recovery needs a status without model controls.
+    case statusOnly
     /// Smart Search runs but lost its model, for example when the catalog dropped it; the person picks one.
     case modelChoice
     case status
 }
 
 enum SmartSearchSettingsPolicy {
-    static func content(
-        isSupported: Bool,
-        isEnabled: Bool,
-        hasSelectedModel: Bool,
-        isStarting: Bool
-    ) -> SmartSearchSettingsContent {
-        // Enabled Smart Search stays manageable, so it can always be turned off.
-        if isEnabled { return hasSelectedModel ? .status : .modelChoice }
-        guard isSupported else { return .unsupported }
-        return isStarting ? .starting : .off
+    static func content(_ snapshot: MLSmartSearchSnapshot, isStarting: Bool) -> SmartSearchSettingsContent {
+        if snapshot.needsLocalRecovery { return .statusOnly }
+        if snapshot.restriction != nil { return .off }
+        if snapshot.isEnabled { return snapshot.selectedModelID == nil ? .modelChoice : .status }
+        guard snapshot.isSupported else { return .unsupported }
+        return isStarting ? .statusOnly : .off
     }
 
     /// Smart Search can be turned on only with a verified catalog and while the project does not restrict it. Smart
@@ -52,12 +48,7 @@ public struct SmartSearchSettingsSection: View {
 
     public var body: some View {
         let snapshot = controller.snapshot
-        let content = SmartSearchSettingsPolicy.content(
-            isSupported: snapshot.isSupported,
-            isEnabled: snapshot.isEnabled,
-            hasSelectedModel: snapshot.selectedModelID != nil,
-            isStarting: isStarting
-        )
+        let content = SmartSearchSettingsPolicy.content(snapshot, isStarting: isStarting)
         Section {
             Toggle(isOn: enabledBinding) {
                 Text(MLSmartSearchPresentation.productName)
@@ -67,30 +58,29 @@ public struct SmartSearchSettingsSection: View {
                 content == .unsupported || snapshot.phase == .deleting
                     || SmartSearchSettingsPolicy.blocksSwitchOn(
                         isEnabled: snapshot.isEnabled, isStarting: isStarting,
-                        hasVerifiedCatalog: snapshot.hasVerifiedCatalog, isRestricted: snapshot.restriction != nil)
+                        hasVerifiedCatalog: snapshot.hasVerifiedCatalog,
+                        isRestricted: snapshot.restriction != nil || snapshot.needsLocalRecovery)
             )
             .accessibilityIdentifier("smartsearch.toggle")
 
             if let restriction = snapshot.restriction {
                 FeatureRestrictionNotice(restriction)
-                if controller.presentation.canRetry { RetryButton(.compact) { controller.retry() } }
-            } else {
-                switch content {
-                case .off:
-                    EmptyView()
-                case .unsupported:
-                    Text(L10n.string("mlsearch.unsupported_device"))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                case .starting:
-                    modelStatusRows
-                case .modelChoice:
-                    modelChoices
-                case .status:
-                    statusRows
-                    modelStatusRows
-                    modelPicker
-                }
+            }
+            switch content {
+            case .off:
+                EmptyView()
+            case .unsupported:
+                Text(L10n.string("mlsearch.unsupported_device"))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            case .statusOnly:
+                statusRows
+            case .modelChoice:
+                modelChoices
+            case .status:
+                statusRows
+                modelStatusRows
+                modelPicker
             }
         } footer: {
             Text(MLSmartSearchPresentation.privacyStatement)

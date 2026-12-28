@@ -32,7 +32,7 @@ public struct MLSmartSearchPresentation: Sendable, Equatable {
         var unavailable: String?
 
         let aggregateStatus: String?
-        if snapshot.isEnabled {
+        if snapshot.isEnabled && !snapshot.needsLocalRecovery {
             switch snapshot.indexingState {
             case .idle:
                 aggregateStatus = nil
@@ -149,7 +149,7 @@ public struct MLSmartSearchPresentation: Sendable, Equatable {
             ? L10n.fileSize(modelBytes)
             : nil
         self.unavailableNote = unavailable
-        self.canRetry = retry
+        self.canRetry = retry && (snapshot.restriction == nil || snapshot.needsLocalRecovery)
         self.isBusy =
             snapshot.phase.isBusy
             || {
@@ -259,7 +259,7 @@ public struct MLSmartSearchModelPresentation: Sendable, Equatable {
         self.statusText = status
         self.detailText = detail
         self.progressFraction = progressFraction
-        self.canRetry = canRetry
+        self.canRetry = canRetry && snapshot.restriction == nil
         self.isBusy = snapshot.phase.isBusy
     }
 }

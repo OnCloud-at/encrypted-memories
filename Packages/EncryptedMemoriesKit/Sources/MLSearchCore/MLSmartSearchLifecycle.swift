@@ -396,6 +396,10 @@ public actor MLSmartSearchLifecycle {
 
     private func makeSnapshot() -> MLSmartSearchSnapshot {
         let availability = deps.featureAvailability()
+        let needsLocalRecovery =
+            if case .failed(let failure) = phase {
+                failure.isRetryable && (stateLoadFailed || persistent.pendingOperation != nil)
+            } else { false }
         return MLSmartSearchSnapshot(
             isSupported: availability == .available || availability.restriction != nil,
             isEnabled: persistent.isEnabled,
@@ -407,6 +411,7 @@ public actor MLSmartSearchLifecycle {
             startIntent: startIntentSequence,
             hasVerifiedCatalog: isCatalogVerified,
             restriction: availability.restriction,
+            needsLocalRecovery: needsLocalRecovery,
             availableModels: catalog.selectableEntries(
                 allowsDeveloperModels: deps.allowsDeveloperModels, keeping: persistent.selectedModelID),
             isSearchAvailable: availability == .available && persistent.isEnabled
@@ -754,6 +759,7 @@ public actor MLSmartSearchLifecycle {
                 persistent.activatedRevision = previousActivatedRevision
                 persistent.activatedDescriptor = previousActivatedDescriptor
             }
+            emit()
             return
         }
         phase = .switchingModel(to: id)
@@ -803,7 +809,12 @@ public actor MLSmartSearchLifecycle {
         }
         guard case .failed(let failure) = phase, failure.isRetryable else { return }
         if persistent.pendingOperation != nil {
-            if await finishPendingOperation() { await activateSelectedModel(intent: .userInitiated) }
+            guard await finishPendingOperation() else { return }
+            guard isFeatureAvailable else {
+                settleCancelledInstall()
+                return
+            }
+            await activateSelectedModel(intent: .userInitiated)
             return
         }
         guard isFeatureAvailable else { return }
@@ -1031,7 +1042,8 @@ public actor MLSmartSearchLifecycle {
         let results = try await deps.resourceCoordinator.withHeavyPermit(
             LibraryWorkRequest(workload: .mlInference, intent: .interactive, memoryClass: .small)
         ) { _ in
-            try await session.search(
+            guard await self.isFeatureAvailable else { throw MLSmartSearchQueryError.unavailable }
+            return try await session.search(
                 text, limit: limit,
                 shouldContinue: { true }
             )
@@ -1068,7 +1080,8 @@ public actor MLSmartSearchLifecycle {
                 workload: .mlInference, intent: forSelectedSuggestion ? .interactive : .automatic,
                 memoryClass: .small)
         ) { lease in
-            try await session.searchBatch(prompts, limit: 400, shouldContinue: { lease.shouldContinue() })
+            guard await self.isFeatureAvailable else { throw MLSmartSearchQueryError.unavailable }
+            return try await session.searchBatch(prompts, limit: 400, shouldContinue: { lease.shouldContinue() })
         }
         let inventory = await deps.assetsProvider()
         guard generation == sessionGeneration, !isShutDown,
@@ -1145,6 +1158,7 @@ public actor MLSmartSearchLifecycle {
                 case .semantic, .similar: []
                 }
             if !backends.isDisjoint(with: scopedBackends) {
+                guard isFeatureAvailable else { throw MLSmartSearchQueryError.unavailable }
                 hasBackend = true
                 nativeUIDs = await nativeSearch.search(text, scope: scope, limit: limit)
             }
@@ -2433,6 +2447,7 @@ public actor MLSmartSearchLifecycle {
             // Keep the journal in memory too: retry/start re-run this exact cleanup.
             persistent.pendingOperation = .switchModel(from: from, to: to)
             persistent.activatedDescriptor = descriptor
+            emit()
             return false
         }
         return true
