@@ -57,12 +57,11 @@ final class MobileCollectionsUITests: XCTestCase {
         XCTAssertTrue(app.firstPhoto.waitForHostedExistence())
         XCTAssertEqual(app.photos.count, 3, "only the photos of the collection")
 
-        app.buttons["Select"].tap()
         let photo = app.photos.matching(NSPredicate(format: "label == %@", app.firstPhoto.label)).firstMatch
-        app.tapOnScreen(photo)
-        let delete = app.buttons["selection.delete"].firstMatch
-        XCTAssertTrue(delete.waitForHostedExistence())
-        app.tapOnScreen(delete)
+        photo.pressForGridPhotoMenu()
+        let delete = app.buttons["Delete"].firstMatch
+        XCTAssertTrue(delete.waitForHostedExistence(), "the collection photo offers Delete in its menu")
+        delete.tap()
         let confirm = app.alerts.buttons["trash.confirmDelete"].firstMatch
         XCTAssertTrue(confirm.waitForHostedExistence(timeout: XCUIApplication.dialogWaitTimeout))
         confirm.tap()
