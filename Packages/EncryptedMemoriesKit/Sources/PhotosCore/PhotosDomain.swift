@@ -117,7 +117,7 @@ public struct PhotoItem: Identifiable, Hashable, Sendable, Codable {
 }
 
 /// A date-grouped run of photos, like the macOS Photos app day/month headers.
-public struct TimelineSection: Identifiable, Sendable, Codable {
+public struct TimelineSection: Identifiable, Equatable, Sendable, Codable {
     public let id: String  // stable key, e.g. "2026-06-13"
     public let date: Date
     public let title: String

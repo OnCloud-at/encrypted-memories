@@ -417,11 +417,18 @@ public final class TimelineViewModel {
         _ sections: [TimelineSection],
         for route: PhotoFilter,
         shownItems: [PhotoItem],
-        shownWholeLibrary: TimelineSnapshot?
+        shownWholeLibrary: TimelineSnapshot?,
+        reusing cached: TimelineContentProjection? = nil
     ) async -> RouteRefresh {
         let hidden = removals.hidden(on: route)
         return await Task.detached(priority: .userInitiated) {
-            let projection = TimelineContentProjection(sections: sections).removing(hidden)
+            // A stable token can still accompany a local edit. Reuse only an exact reread, including item order.
+            let projection: TimelineContentProjection
+            if let cached, hidden.isEmpty, sections.count == 1, cached.sections == sections {
+                projection = cached
+            } else {
+                projection = TimelineContentProjection(sections: sections).removing(hidden)
+            }
             return RouteRefresh(
                 projection: projection,
                 unchanged: Self.timelineContentUnchanged(projection.sections, vs: shownItems),
@@ -1067,7 +1074,8 @@ public final class TimelineViewModel {
                     var currentRefresh: RouteRefresh?
                     if let current = validation.snapshot {
                         currentRefresh = await prepareRefreshOffMain(
-                            current.sections, for: .all, shownItems: shownItems, shownWholeLibrary: shownWholeLibrary)
+                            current.sections, for: .all, shownItems: shownItems, shownWholeLibrary: shownWholeLibrary,
+                            reusing: projection)
                     }
                     let currentProjection = currentRefresh?.projection
                     cacheValidation = validation.validation
