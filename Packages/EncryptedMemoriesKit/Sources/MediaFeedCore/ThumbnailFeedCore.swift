@@ -2239,7 +2239,7 @@ public actor ThumbnailFeedCore {
     }
 
     private func startWorkers() {
-        guard !workersRunning else { return }
+        guard !workersRunning, ownerLeaseIsCurrent() else { return }
         workerStarts &+= 1
         let generation = prefetchGeneration
         let workers: [Task<Void, Never>] = (0..<configuration.downloadConcurrencyLimit).map { _ in
@@ -2277,8 +2277,6 @@ public actor ThumbnailFeedCore {
         let crawlRemains =
             sequentialIndex < sequential.count || (prefetchEnabled && !withheldRetry.isEmpty)
             || (prefetchEnabled && !sequential.isEmpty && !coverageSettled)
-        // Workers of a session that ended would stop at once again; the new session's feed starts its own.
-        guard ownerLeaseIsCurrent() else { return }
         if !priority.isEmpty || (crawlRemains && crawlWakeTask == nil) { startWorkers() }
     }
 
