@@ -175,6 +175,10 @@ public struct TimelineView: View {
                         )
                         // The grid lies under a sidebar that floats over the library and reads its edge itself.
                         .ignoresSafeArea(edges: [.leading, .bottom])
+                        .onChange(of: !model.isProvisionalPresentation && !isSearchResultPending, initial: true) {
+                            _, shown in proxy?.showsDeletionTargets = shown
+                        }
+                        .onDisappear { proxy?.showsDeletionTargets = false }
 
                         if showsScrubber {
                             TimelineDateScrubber(

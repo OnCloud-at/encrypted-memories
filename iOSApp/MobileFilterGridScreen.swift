@@ -77,7 +77,9 @@ struct MobileFilterGridScreen: View {
 
     var body: some View {
         alertContent
-            .mobileGridContextMenu(contextMenu, model: model, onRemoved: removeContextItems)
+            .mobileGridContextMenu(
+                contextMenu, model: model, isShownForDeletion: isShownForDeletion, onRemoved: removeContextItems
+            )
             .task(id: filter) {
                 guard let id = filter.smartCollection else {
                     snapshotReconciler.reset()
@@ -197,7 +199,8 @@ struct MobileFilterGridScreen: View {
     private var selectionDialogContent: some View {
         navigationContent
             .mobileSharePresentation(selection: selection)
-            .mobileSelectionAlerts(selection: selection, onConfirmTrash: performTrash)
+            .mobileSelectionAlerts(
+                selection: selection, isShownForDeletion: isShownForDeletion, onConfirmTrash: performTrash)
     }
 
     private var alertContent: some View {
@@ -469,6 +472,11 @@ struct MobileFilterGridScreen: View {
     /// Selected photos of this route, including photos deleted before upload.
     private func routeItems(_ uids: Set<PhotoUID>) -> [PhotoItem] {
         snapshot.items(withUIDs: uids) + pendingTrash.items.filter { uids.contains($0.uid) }
+    }
+
+    private func isShownForDeletion(_ uid: PhotoUID) -> Bool {
+        phase == .loaded && libraryLoadFailure == nil && model.thumbnailFeed != nil
+            && viewerRouter.presentation == nil && snapshot.index(of: uid) != nil
     }
 
     private func requestSelectedTrash() {

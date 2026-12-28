@@ -152,9 +152,10 @@ struct MainView: View {
     /// Above this many selected items, downloading a ZIP asks for confirmation first.
     private let largeExportThreshold = 50
     private struct TrashRequest: PhotoDeletionRequest {
-        var count: Int { items.count }
+        var uids: Set<PhotoUID> { Set(items.map(\.uid)) }
         let title: String
         let items: [PhotoItem]
+        let route: PhotoFilter
         let closeViewer: Bool
         let burstMessage: String?
         let pending: PendingGridSession.Deletion?
@@ -531,7 +532,10 @@ struct MainView: View {
                 picker: picker, feed: feed, uploadBadges: timelineModel.pendingPresentation.uploadBadges,
                 makeGridModel: { TimelineViewModel(repository: backend, feed: feed.feedCore, library: backend) })
         }
-        .photoDeletionAlert($trashRequest, confirm: trashPhotos)
+        .photoDeletionAlert(
+            $trashRequest, isShown: isShownForDeletion,
+            onRefused: { trashActionFailureMessage = $0 }, confirm: trashPhotos
+        )
         .confirmationDialog(
             L10n.string("albums.remove_photos_title"),
             isPresented: $confirmAlbumPhotoAction,
@@ -2511,11 +2515,20 @@ struct MainView: View {
         restorePhotos(items)
     }
 
+    private func isShownForDeletion(_ request: TrashRequest, _ uid: PhotoUID) -> Bool {
+        guard request.route == selection else { return false }
+        if request.closeViewer { return viewerModel?.mutations.trashItem?.uid == uid }
+        let showsGrid =
+            selection == .map ? mapClusterPresentation != nil : selection.hasTimeline && !showsTemporalBrowser
+        let proxy = selection == .map ? mapClusterGridProxy : gridProxy
+        return viewerModel == nil && showsGrid && proxy.showsDeletionTargets && proxy.containsItem?(uid) == true
+    }
+
     private func requestTrash(_ items: [PhotoItem], closeViewer: Bool) {
         guard !items.isEmpty else { return }
         let local = items.filter(\.uid.isLocalPending).map(\.uid)
         trashRequest = TrashRequest(
-            title: L10n.deleteTitle(items: items), items: items, closeViewer: closeViewer,
+            title: L10n.deleteTitle(items: items), items: items, route: selection, closeViewer: closeViewer,
             burstMessage: closeViewer ? viewerModel?.mutations.burstMessage : nil,
             pending: local.isEmpty ? nil : model.pendingGrid?.prepareDeletion(local), facade: facade)
     }

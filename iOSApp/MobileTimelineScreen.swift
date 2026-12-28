@@ -163,7 +163,7 @@ struct MobileTimelineScreen: View {
     var body: some View {
         NavigationStack {
             content
-                .mobileGridContextMenu(contextMenu, model: model)
+                .mobileGridContextMenu(contextMenu, model: model, isShownForDeletion: isShownForDeletion)
                 .mobileNavigationTitle(
                     selection.barTitle(default: surface.title),
                     isVisible: launchChromeVisible
@@ -254,7 +254,9 @@ struct MobileTimelineScreen: View {
                 isActiveSurface: isActive
             )
         }
-        .mobileSelectionAlerts(selection: selection) { selection.performTrash($0, in: model) }
+        .mobileSelectionAlerts(selection: selection, isShownForDeletion: isShownForDeletion) {
+            selection.performTrash($0, in: model)
+        }
     }
 
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
@@ -516,6 +518,12 @@ struct MobileTimelineScreen: View {
             return projection.revision
         }
         return model.gridRevision
+    }
+
+    private func isShownForDeletion(_ uid: PhotoUID) -> Bool {
+        isActive && !showsSearchLanding && !showsLibraryLoadingCover && !isProjectionPending
+            && !model.isProvisionalPresentation && model.loadState.failure == nil && viewerRouter.presentation == nil
+            && gridProxy.containsItem?(uid) == true
     }
 
     private var showsSearchLanding: Bool {

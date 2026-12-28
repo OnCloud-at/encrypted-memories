@@ -203,6 +203,7 @@ struct MobilePartialShare: Identifiable {
 @MainActor
 private struct MobileSelectionAlertsModifier: ViewModifier {
     @Bindable var selection: MobileGridSelectionController
+    let isShownForDeletion: (PhotoUID) -> Bool
     let onConfirmTrash: (MobileLibraryModel.TrashRequest) -> Void
 
     func body(content: Content) -> some View {
@@ -227,7 +228,10 @@ private struct MobileSelectionAlertsModifier: ViewModifier {
                         ? String(localized: "selection.share_partial_space \(info.failed)")
                         : String(localized: "selection.share_partial_message \(info.failed)"))
             }
-            .photoDeletionAlert($selection.trashRequest, confirm: onConfirmTrash)
+            .photoDeletionAlert(
+                $selection.trashRequest, isShown: { _, uid in isShownForDeletion(uid) },
+                onRefused: { selection.actionError = MobileSelectionError(message: $0) }, confirm: onConfirmTrash
+            )
             .alert(
                 selection.actionError?.message ?? "",
                 isPresented: Binding(
@@ -244,12 +248,12 @@ extension View {
     /// Installs the selection controller's two binary confirmations and action error exactly once.
     @MainActor
     func mobileSelectionAlerts(
-        selection: MobileGridSelectionController,
+        selection: MobileGridSelectionController, isShownForDeletion: @escaping (PhotoUID) -> Bool,
         onConfirmTrash: @escaping (MobileLibraryModel.TrashRequest) -> Void
     ) -> some View {
         modifier(
             MobileSelectionAlertsModifier(
-                selection: selection,
+                selection: selection, isShownForDeletion: isShownForDeletion,
                 onConfirmTrash: onConfirmTrash
             ))
     }

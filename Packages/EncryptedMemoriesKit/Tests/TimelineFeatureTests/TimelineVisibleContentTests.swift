@@ -20,12 +20,16 @@ import Testing
             let retryItems = (0..<10).map { photo("retry-\($0)", month: 1) }
             let repository = RetryingProvisionalRepository(first: [section(failedItems)], second: [section(retryItems)])
             let feed = makeVisibleContentFeed()
-            let model = TimelineViewModel(repository: repository, feed: feed.feedCore)
+            let album = PhotoFilter.album(id: "visible-content-album", title: "Album")
+            let model = TimelineViewModel(
+                repository: repository, feed: feed.feedCore,
+                library: VisibleContentLibrary(timelines: [album: [[section(retryItems)]]]))
+            let proxy = GridProxy<PhotoUID>()
             let window = NSWindow(
                 contentRect: CGRect(x: 0, y: 0, width: 800, height: 600),
                 styleMask: [.borderless], backing: .buffered, defer: true)
             window.isReleasedWhenClosed = false
-            let root = NSHostingView(rootView: TimelineView(model: model, feed: feed))
+            let root = NSHostingView(rootView: TimelineView(model: model, feed: feed, proxy: proxy))
             window.contentView = root
             window.orderFront(nil)
             defer {
@@ -87,6 +91,24 @@ import Testing
                 #expect(Set(model.allItems.map(\.uid)) == Set(retryItems.map(\.uid)))
                 #expect(model.wholeLibraryInventoryAuthority == .authoritative)
                 #expect(model.initialLibraryChangeToken == "retry-complete")
+
+                let target = retryItems[0].uid
+                let excluded = retryItems[1].uid
+                func isShown(_ uid: PhotoUID) -> Bool {
+                    proxy.showsDeletionTargets && proxy.containsItem?(uid) == true
+                }
+                let collection = ShownSmartCollection(id: .pets, content: .photos([target], isComplete: true))
+                root.rootView = TimelineView(model: model, feed: feed, proxy: proxy, collection: collection)
+                try await waitUntil { isShown(target) && !isShown(excluded) }
+                #expect(PhotoDeletionPolicy.allows([target], shown: isShown))
+                #expect(!PhotoDeletionPolicy.allows([target, excluded], shown: isShown))
+
+                await model.select(album)
+                root.rootView = TimelineView(
+                    model: model, feed: feed, proxy: proxy, searchText: "beach", semanticMatches: [excluded])
+                try await waitUntil { isShown(excluded) && !isShown(target) }
+                #expect(PhotoDeletionPolicy.allows([excluded], shown: isShown))
+                #expect(!PhotoDeletionPolicy.allows([target, excluded], shown: isShown))
             } catch {
                 model.cancelLoadAndCrawlStart()
                 retry?.cancel()

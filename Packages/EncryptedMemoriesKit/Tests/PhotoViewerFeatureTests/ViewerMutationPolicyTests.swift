@@ -12,6 +12,13 @@ final class ViewerMutationPolicyTests: XCTestCase {
         XCTAssertFalse(policy.canRequestMoveToTrash, "The new page must read its own series")
         XCTAssertNil(policy.moveToTrashItem)
         XCTAssertEqual(policy.trashItem, page, "Restore uses the page independently of the burst read")
+
+        let visible = PhotoItem(
+            uid: PhotoUID(volumeID: "volume", nodeID: "visible"), captureTime: .distantPast, mediaType: "image/jpeg")
+        let target = ViewerMutationPolicy(page: visible, burst: BurstSelectionModel()).moveToTrashItem?.uid
+        XCTAssertTrue(PhotoDeletionPolicy.allows([visible.uid], shown: { target == $0 }))
+        let previous = PhotoUID(volumeID: "volume", nodeID: "previous")
+        XCTAssertFalse(PhotoDeletionPolicy.allows([previous], shown: { target == $0 }))
     }
 
     func testTrashItemsRestore() {

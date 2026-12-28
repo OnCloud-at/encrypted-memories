@@ -122,7 +122,6 @@ import TimelineCore
         selection.requestTrash(in: model, shownIn: snapshot)
         #expect(selection.selected == [visible.uid])
         #expect(selection.trashRequest?.uids == [visible.uid])
-        #expect(selection.trashRequest?.count == 1)
         #expect(selection.trashRequest?.title == L10n.deleteTitle(items: [visible]))
 
         selection.trashRequest = nil

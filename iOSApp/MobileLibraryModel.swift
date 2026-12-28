@@ -674,7 +674,6 @@ final class MobileLibraryModel {
     }
 
     struct TrashRequest: PhotoDeletionRequest {
-        var count: Int { uids.count }
         let title: String
         let uids: Set<PhotoUID>
         let burstMessage: String?
