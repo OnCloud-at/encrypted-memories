@@ -85,6 +85,7 @@ public struct ProtonPendingRemoteEffects: PendingRemoteEffects {
     /// A transport error permits another move only when the request provably never started.
     /// A failed preflight or an explicit refusal of the whole request also rules out a move.
     private static func requestDidNotApply(_ error: any Error) -> Bool {
+        if error is AppFeatureOffError { return true }
         if case .apiError(let code, _)? = error as? ProtonAuthError {
             return [423, 425, 429, 503].contains(code)
         }

@@ -2931,7 +2931,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
 
     /// Pending deletions need the transport's proof when a request never started.
     func trashPending(_ uids: [PhotoUID]) async throws {
-        try await moveToTrash(uids, for: .trashPhotos)
+        try await moveToTrash(uids, for: .trashPhotos, reportsUnstartedWrite: true)
     }
 
     /// The backup and the revert to original move the photos that an edit replaced to the trash. This is no deletion by
@@ -2945,17 +2945,20 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     }
 
     private func moveToTrash(
-        _ uids: [PhotoUID], for feature: AppFeatureID, beforeSend: @escaping @Sendable () throws -> Void = {}
+        _ uids: [PhotoUID], for feature: AppFeatureID, reportsUnstartedWrite: Bool = false,
+        beforeSend: @escaping @Sendable () throws -> Void = {}
     ) async throws {
         try await withOpenSession(cause: .trashWrite) { bridge in
             try await bridge.seriesRestoreReplay.exclusive {
-                try await bridge.moveToTrashImpl(uids, for: feature, beforeSend: beforeSend)
+                try await bridge.moveToTrashImpl(
+                    uids, for: feature, reportsUnstartedWrite: reportsUnstartedWrite, beforeSend: beforeSend)
             }
         }
     }
 
     private func moveToTrashImpl(
-        _ uids: [PhotoUID], for feature: AppFeatureID, beforeSend: @escaping @Sendable () throws -> Void
+        _ uids: [PhotoUID], for feature: AppFeatureID, reportsUnstartedWrite: Bool,
+        beforeSend: @escaping @Sendable () throws -> Void
     ) async throws {
         let root = try await resolvePhotosRoot()
         guard !root.volumeID.isEmpty, uids.allSatisfy({ $0.volumeID == root.volumeID }) else {
@@ -2966,7 +2969,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         let admitted = Mutex(false)
         defer { if admitted.withLock({ $0 }) { checkedSeriesRestoreCandidates = nil } }
         try await driveSession.trash(
-            volumeID: root.volumeID, linkIDs: uids.map(\.nodeID), reportsUnstartedWrite: feature == .seriesKeepFavorites
+            volumeID: root.volumeID, linkIDs: uids.map(\.nodeID), reportsUnstartedWrite: reportsUnstartedWrite
         ) { [features] in
             try Task.checkCancellation()
             try features.require(feature)
@@ -4124,7 +4127,7 @@ extension DriveSDKBridge: SeriesDissolutionRemote {
     /// This is no deletion by the person.
     func trashSeries(_ uids: [PhotoUID], beforeSend: @escaping @Sendable () throws -> Void) async throws {
         try await requestGovernor.causes.run(.series) {
-            try await moveToTrash(uids, for: .seriesKeepFavorites, beforeSend: beforeSend)
+            try await moveToTrash(uids, for: .seriesKeepFavorites, reportsUnstartedWrite: true, beforeSend: beforeSend)
         }
         try await withOpenSession(cause: .local) { bridge in
             // The cached bursts listing still names the trashed series; the next lookup must read it again.

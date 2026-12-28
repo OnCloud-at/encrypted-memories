@@ -228,8 +228,12 @@ final class SeriesDissolutionTests: XCTestCase {
     }
 
     func testResumeReportsAFailedTrashStepAndKeepsItsJournal() async throws {
-        server.failNextTrash()
-        _ = try? await keep("m2", "m3")
+        server.dispatchError = URLError(.timedOut)
+        do {
+            _ = try await keep("m2", "m3")
+            XCTFail("the first move timed out")
+        } catch { XCTAssertEqual((error as? URLError)?.code, .timedOut) }
+        server.dispatchError = nil
         let pending = try XCTUnwrap(try journalStore.journal(forSeries: main))
         XCTAssertEqual(pending.phase, .trashingSeries)
         XCTAssertTrue(pending.allFavoritesConfirmed)

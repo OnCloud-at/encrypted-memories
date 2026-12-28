@@ -702,8 +702,16 @@ extension DriveSession {
                     if firstError == nil { firstError = "missing item status" }
                 }
             }
-            succeeded += confirmed.count
-            if !confirmed.isEmpty { try await didTrash?(confirmed) }
+            guard !confirmed.isEmpty else { continue }
+            do {
+                try await didTrash?(confirmed)
+                succeeded += confirmed.count
+            } catch {
+                // A local write failure after Proton answered cannot prove that the request never started.
+                retryable.formUnion(confirmed)
+                retryable.formUnion(chunks[(index + 1)...].joined())
+                break
+            }
         }
         let failed = refused + retryable.count
         DebugLog.log(

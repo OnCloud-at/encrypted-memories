@@ -385,7 +385,8 @@ extension DriveSessionStubSuite {
                 #expect(StubURLProtocol.requests().allSatisfy { $0.method == "GET" }, "\(feature)")
                 if feature == .trashPhotos {
                     // A delete that waits for its upload keeps its intent, and the other trash steps go on.
-                    #expect(await fixture.effects.trash([main]) == .retrying([main]))
+                    #expect(await fixture.effects.trash([main]) == .refused([main]))
+                    #expect(StubURLProtocol.requests().allSatisfy { $0.method == "GET" })
                     #expect(await fixture.effects.restore([main]) == .done)
                     StubURLProtocol.route(
                         "POST /drive/v2/volumes/own-volume/trash_multiple",
@@ -436,7 +437,8 @@ extension DriveSessionStubSuite {
             await fixture.bridge.shutdown()
         }
 
-        @Test func aLocalRepeatTrashEndsTheOldGenerationEvenWithinTheSameTimestampSecond() async throws {
+        @Test(arguments: [false, true])
+        func aLocalRepeatTrashEndsTheOldGenerationEvenWithinTheSameTimestampSecond(writeFails: Bool) async throws {
             let directory = try TrashedSeriesRestoreJournalTests.Directory()
             defer { directory.remove() }
             let original = try seeded(directory.url, frames: ["frame", "refused", "missing"])
@@ -462,6 +464,67 @@ extension DriveSessionStubSuite {
             #expect(try records(directory.url) == [remaining])
             StubURLProtocol.route(
                 route, json: #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":1000}}]}"#)
+            if writeFails {
+                let url = directory.url.appendingPathComponent(PendingBackupManifestStore.databaseFileName)
+                let pending = try #require(PendingBackupManifestStore(url: url))
+                let key = PendingSourceKey(kind: .photoLibraryAsset, identifier: "local")
+                let rows = try #require(pending.exclude([.init(key: key, presentation: nil, remote: main)], at: Date()))
+                #expect(pending.beginRemoteOperation(.remoteTrash, for: rows) == [key])
+
+                // The server answered, but the local duty could not be retired. A fresh read must decide.
+                var db: OpaquePointer?
+                #expect(sqlite3_open(directory.database.path, &db) == SQLITE_OK)
+                let refusal =
+                    "CREATE TRIGGER blocked BEFORE DELETE ON restore_duties BEGIN SELECT RAISE(FAIL,'busy'); END"
+                #expect(sqlite3_exec(db, refusal, nil, nil, nil) == SQLITE_OK)
+                let result = await fixture.effects.trash([main])
+                #expect(result == .retrying([main]))
+                #expect(sqlite3_exec(db, "DROP TRIGGER blocked", nil, nil, nil) == SQLITE_OK)
+                sqlite3_close(db)
+                #expect(try records(directory.url) == [remaining])
+                #expect(
+                    pending.deferEffects(
+                        for: key, at: Date(), generation: rows.first?.generation,
+                        unappliedTrash: result.notApplied.first))
+                pending.close()
+                await fixture.bridge.shutdown()
+
+                let reopened = try #require(PendingBackupManifestStore(url: url))
+                defer { reopened.close() }
+                let marked = try #require(reopened.sourceState(for: key))
+                #expect(marked.remoteOperation == .remoteTrash)
+                #expect(reopened.beginRemoteOperation(.remoteTrash, for: [marked]) == [])
+                let next = try await RestoreWithoutTrashListingTests.Fixture(
+                    frameTrashTime: 1001, ownedDirectory: directory.url,
+                    features: AppFeaturePolicy(requirements: [:]) { .init(off: [.trashPhotos]) })
+                await #expect(throws: AppFeatureOffError.self) { try await next.bridge.trash([main]) }
+                #expect(try records(directory.url) == [remaining])
+                #expect(StubURLProtocol.requests().allSatisfy { !$0.path.contains("trash_multiple") })
+                await next.bridge.shutdown()
+
+                let replay = TrashedSeriesRestoreReplay(url: directory.database, policy: .conservative)
+                let duties = try records(directory.url)
+                _ = try await replay.exclusive {
+                    await replay.resume(
+                        duties,
+                        read: { ids in
+                            Dictionary(
+                                uniqueKeysWithValues: ids.map { id in
+                                    let isMain = id == main
+                                    return (
+                                        id,
+                                        RemoteLinkVisibility(
+                                            isActive: false, mainPhotoLinkID: isMain ? nil : main.nodeID,
+                                            hasExplicitState: true, trashTime: isMain ? 2000 : 1001)
+                                    )
+                                })
+                        }, restore: { _ in Issue.record("the newer delete must stand") })
+                }
+                await replay.shutdown()
+                #expect(try records(directory.url).isEmpty)
+                #expect(reopened.sourceState(for: key)?.remoteOperation == .remoteTrash)
+                return
+            }
             try await fixture.bridge.trash([main])
             #expect(try records(directory.url).isEmpty)
             await fixture.bridge.startTrashedSeriesRestoreReplay()
@@ -579,6 +642,7 @@ extension DriveSessionStubSuite {
             let duplicate = await #expect(throws: URLError.self) { try await bridge.trashDuplicates([main]) }
             #expect(edit?.code == .notConnectedToInternet)
             #expect(duplicate?.code == .notConnectedToInternet)
+            #expect(await fixture.effects.trash([main]) == .refused([main]))
             #expect(try records(directory.url) == [original])
             await bridge.shutdown()
         }
