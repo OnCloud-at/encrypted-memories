@@ -86,10 +86,12 @@ final class MobileSignedInMultiwindowTests: XCTestCase {
         snapshot(firstWindow, "signed-in-first-window")
 
         // 2. A real second window scene attaches to the same account and the same feed.
-        UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest(role: .windowApplication)) {
-            XCTFail("second scene activation failed: \($0)")
+        let secondScene: UIWindowScene
+        do {
+            secondScene = try await HostedSceneActivation.open(excluding: existingSessions)
+        } catch HostedSceneActivation.Failure.multipleScenesUnavailable(let error) {
+            throw XCTSkip("The system refused multiple scenes: \(error)")
         }
-        let secondScene = try await waitForScene(notIn: existingSessions)
         let secondWindow = try await waitForWindow(in: secondScene)
         let gridB = try await waitForGrid(in: secondWindow)
         XCTAssertFalse(gridA === gridB, "each window hosts its own grid")
@@ -280,10 +282,7 @@ final class MobileSignedInMultiwindowTests: XCTestCase {
         }
         note("reactivated first window: grid renders again (ticks \(resumedBefore) -> \(probe.renderTickCount))")
         let reopened = Set(windowScenes().map(\.session.persistentIdentifier))
-        UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest(role: .windowApplication)) {
-            XCTFail("third scene activation failed: \($0)")
-        }
-        let thirdScene = try await waitForScene(notIn: reopened)
+        let thirdScene = try await HostedSceneActivation.open(excluding: reopened)
         let thirdWindow = try await waitForWindow(in: thirdScene)
         let gridC = try await waitForGrid(in: thirdWindow)
         XCTAssertTrue(gridC.thumbnailFeed === fixture.feed, "a reopened window attaches to the same account")
@@ -353,15 +352,6 @@ final class MobileSignedInMultiwindowTests: XCTestCase {
             return found != nil
         }
         return try XCTUnwrap(found)
-    }
-
-    @MainActor private func waitForScene(notIn existing: Set<String>) async throws -> UIWindowScene {
-        var scene: UIWindowScene?
-        try await waitUntil("new window scene connects") {
-            scene = windowScenes().first { !existing.contains($0.session.persistentIdentifier) }
-            return scene != nil
-        }
-        return try XCTUnwrap(scene)
     }
 
     @MainActor private func waitForWindow(in scene: UIWindowScene) async throws -> UIWindow {
