@@ -1636,8 +1636,9 @@ struct MainView: View {
         .accessibilityValue(refinement.localizedSummary)
     }
 
-    private var temporalProjectionRequestID: String {
-        "\(selection == .all ? "library" : "route")|\(temporalMode.rawValue)|\(timelineModel.contentRevision)"
+    private var temporalProjectionRequestID: String? {
+        guard showsTemporalBrowser else { return nil }
+        return "\(temporalMode.rawValue)|\(timelineModel.contentRevision)"
     }
 
     private var temporalModeBinding: Binding<TimelineTemporalMode> {
@@ -1658,8 +1659,8 @@ struct MainView: View {
 
     private func rebuildTemporalProjection() async {
         let mode = temporalMode
-        guard selection == .all, mode != .allPhotos else { return }
         temporalProjection = .loading(mode: mode)
+        guard showsTemporalBrowser else { return }
         let sections = currentTimelineSections
         do {
             let projection = try await TimelineTemporalProjection.build(
@@ -1667,7 +1668,7 @@ struct MainView: View {
                 sections: sections,
                 calendar: Calendar.current
             )
-            guard !Task.isCancelled, temporalMode == mode, selection == .all else { return }
+            guard !Task.isCancelled, temporalMode == mode, showsTemporalBrowser else { return }
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                 temporalProjection = projection
             }

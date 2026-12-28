@@ -327,21 +327,18 @@ public struct TimelineTemporalProjection: Equatable, Sendable {
             let yearKey = YearKey(era: parts.era, year: parts.year)
             let monthKey = MonthKey(era: parts.era, year: parts.year, month: parts.month)
             let dayKey = DayKey(era: parts.era, year: parts.year, month: parts.month, day: parts.day)
-            let dayTitle = Self.dayTitle(for: dayKey)
             let placeLabel = cleanedLabel(enrichment.placeLabel(for: item.uid))
             let eventLabel = cleanedLabel(enrichment.eventLabel(for: item.uid))
             let eventKey: EventBucketKey = eventLabel.map(EventBucketKey.labeled) ?? .unlabeled
 
-            if isPreferredCover(item, over: allCover) {
-                allCover = item
+            if mode == .allPhotos {
+                if isPreferredCover(item, over: allCover) {
+                    allCover = item
+                }
+                allPlaces.append(placeLabel)
             }
-            allPlaces.append(placeLabel)
 
-            let isNewYear = yearBuilders[yearKey] == nil
-            let isNewMonth = monthBuilders[monthKey] == nil
-            let isNewDay = dayBuilders[dayKey] == nil
-
-            if isNewYear {
+            if yearBuilders[yearKey] == nil {
                 yearOrder.append(yearKey)
                 yearBuilders[yearKey] = MutableYear(
                     key: yearKey,
@@ -350,13 +347,12 @@ public struct TimelineTemporalProjection: Equatable, Sendable {
                     placeLabel: placeLabel
                 )
             } else {
-                var year = yearBuilders[yearKey]!
-                year.append(item, placeLabel: placeLabel)
-                yearBuilders[yearKey] = year
+                yearBuilders[yearKey]!.append(item, placeLabel: placeLabel)
             }
 
-            if isNewMonth {
+            if monthBuilders[monthKey] == nil {
                 monthOrder.append(monthKey)
+                yearBuilders[yearKey]!.monthKeys.append(monthKey)
                 monthBuilders[monthKey] = MutableMonth(
                     key: monthKey,
                     interval: interval(.month, for: item.captureTime, calendar: calendar),
@@ -364,50 +360,33 @@ public struct TimelineTemporalProjection: Equatable, Sendable {
                     placeLabel: placeLabel
                 )
             } else {
-                var month = monthBuilders[monthKey]!
-                month.append(item, placeLabel: placeLabel)
-                monthBuilders[monthKey] = month
+                monthBuilders[monthKey]!.append(item, placeLabel: placeLabel)
             }
 
-            if isNewDay {
+            if dayBuilders[dayKey] == nil {
                 dayOrder.append(dayKey)
+                monthBuilders[monthKey]!.dayKeys.append(dayKey)
                 dayBuilders[dayKey] = MutableDay(
                     key: dayKey,
                     interval: interval(.day, for: item.captureTime, calendar: calendar),
-                    title: dayTitle,
                     item: item,
                     eventKey: eventKey,
                     eventLabel: eventLabel,
                     placeLabel: placeLabel
                 )
             } else {
-                var day = dayBuilders[dayKey]!
-                day.append(
+                dayBuilders[dayKey]!.append(
                     item,
-                    title: dayTitle,
                     eventKey: eventKey,
                     eventLabel: eventLabel,
                     placeLabel: placeLabel
                 )
-                dayBuilders[dayKey] = day
-            }
-
-            if isNewMonth {
-                var year = yearBuilders[yearKey]!
-                year.monthKeys.append(monthKey)
-                yearBuilders[yearKey] = year
-            }
-            if isNewDay {
-                var month = monthBuilders[monthKey]!
-                month.dayKeys.append(dayKey)
-                monthBuilders[monthKey] = month
             }
         }
 
         if checkCancellation { try Task.checkCancellation() }
 
         let dayGroupsByKey = makeDayGroups(dayOrder: dayOrder, builders: dayBuilders)
-        let dayGroups = dayOrder.compactMap { dayGroupsByKey[$0] }
 
         switch mode {
         case .years:
@@ -457,7 +436,7 @@ public struct TimelineTemporalProjection: Equatable, Sendable {
                 dateInterval: span(for: items, calendar: calendar),
                 itemCount: items.count,
                 representativeItemUID: allCover.uid,
-                dayGroups: dayGroups,
+                dayGroups: dayOrder.compactMap { dayGroupsByKey[$0] },
                 placeLabels: allPlaces.values
             )
             return TimelineTemporalProjection(
@@ -738,8 +717,7 @@ private struct MutableDay {
     let key: DayKey
     let id: String
     let interval: DateInterval
-    let fallbackTitle: String
-    var title: String
+    let title: String
     var itemCount: Int
     var cover: PhotoItem
     var places: OrderedLabels
@@ -749,7 +727,6 @@ private struct MutableDay {
     init(
         key: DayKey,
         interval: DateInterval,
-        title: String,
         item: PhotoItem,
         eventKey: EventBucketKey,
         eventLabel: String?,
@@ -758,8 +735,7 @@ private struct MutableDay {
         self.key = key
         id = TimelineTemporalProjection.dayID(for: key)
         self.interval = interval
-        fallbackTitle = TimelineTemporalProjection.dayTitle(for: key)
-        self.title = title
+        title = TimelineTemporalProjection.dayTitle(for: key)
         itemCount = 1
         cover = item
         places = OrderedLabels()
@@ -780,29 +756,24 @@ private struct MutableDay {
 
     mutating func append(
         _ item: PhotoItem,
-        title: String,
         eventKey: EventBucketKey,
         eventLabel: String?,
         placeLabel: String?
     ) {
         itemCount += 1
-        if self.title == fallbackTitle, title != fallbackTitle {
-            self.title = title
-        }
         if TimelineTemporalProjection.isPreferredCover(item, over: cover) {
             cover = item
         }
         places.append(placeLabel)
 
-        if var event = events[eventKey] {
-            event.append(item, placeLabel: placeLabel)
-            events[eventKey] = event
+        if events[eventKey] != nil {
+            events[eventKey]!.append(item, placeLabel: placeLabel)
         } else {
             eventOrder.append(eventKey)
             events[eventKey] = Self.makeEvent(
                 key: eventKey,
                 dayID: id,
-                dayTitle: self.title,
+                dayTitle: title,
                 interval: interval,
                 item: item,
                 eventLabel: eventLabel,
