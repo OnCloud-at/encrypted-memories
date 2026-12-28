@@ -67,14 +67,9 @@ public enum DeviceRootOperationError: Error, Equatable {
 ///
 /// Every path is relative to the adapter's selected root. The adapter binds the account and writer
 /// instance at construction, then checks actual node ancestry and root incarnation before mutation.
-/// A nil expected revision means create only if absent.
 public protocol DeviceRootStore: Sendable {
     func inventory(at path: DeviceRootPath) async throws -> DeviceRootInventory
     func read(at path: DeviceRootPath) async throws -> DeviceRootReadResult?
-    func compareAndSwap(
-        at path: DeviceRootPath,
-        expectedRevisionUID: String?, bytes: Data
-    ) async throws -> DeviceRootItem
     func putImmutable(
         at path: DeviceRootPath,
         expectedSHA256: String, bytes: Data

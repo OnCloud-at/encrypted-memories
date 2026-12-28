@@ -6,6 +6,11 @@ import PhotosCore
 /// A signed child folder carries this name. The digest binds its claim to one container.
 enum DeviceRootMarker {
     static let prefix = "em-root-v1-"
+    /// A child of the app root with this prefix is a sign. A sign that a build does not know stops all its writes, so a
+    /// later version can change the storage. Never give this prefix to a child that older versions may ignore.
+    static let signPrefix = "em-"
+    static let incarnationLength = 36
+    static let rootName = "Encrypted Memories"
 
     private struct Context: Encodable {
         let version = 1
@@ -35,15 +40,15 @@ enum DeviceRootMarker {
         guard let name, name.hasPrefix(prefix) else { return nil }
         let start = name.index(name.startIndex, offsetBy: prefix.count)
         let remaining = name[start...]
-        guard remaining.count == 36 + 1 + 64 else { return nil }
-        let incarnation = String(remaining.prefix(36))
+        guard remaining.count == incarnationLength + 1 + 64 else { return nil }
+        let incarnation = String(remaining.prefix(incarnationLength))
         guard let expected = self.name(for: device, incarnation: incarnation), expected == name
         else { return nil }
         return incarnation
     }
 
     private static func validIncarnation(_ value: String) -> Bool {
-        guard value.count == 36, let uuid = UUID(uuidString: value),
+        guard value.count == incarnationLength, let uuid = UUID(uuidString: value),
             uuid.uuidString.lowercased() == value
         else { return false }
         let characters = Array(value)

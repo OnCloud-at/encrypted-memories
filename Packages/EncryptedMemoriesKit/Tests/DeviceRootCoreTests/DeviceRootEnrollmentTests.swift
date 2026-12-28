@@ -14,12 +14,13 @@ private actor Catalog: DeviceRootEnrollmentBackend {
     var renamedUnclaimed: [DeviceRootUnclaimedDevice] = []
     var complete = true
     var unreadableClaim = false
+    var newerSign = false
     var computerUnavailable = false
     var createCount = 0
     var createFallbackCount = 0
     var failFallbackBeforeCreate = false
     var loseCreateResponse = false
-    var loseClaimResponse = false
+    var claimFailure: (any Error)?
     var failBeforeClaim = false
     var journalAtCreate: Journal?
     var sawPersistedIntent = false
@@ -49,7 +50,7 @@ private actor Catalog: DeviceRootEnrollmentBackend {
         }
         return DeviceRootCandidateInventory(
             verifiedCandidates: candidates, unclaimedCandidates: unclaimed,
-            isComplete: complete, hasUnverifiedCandidate: unreadableClaim)
+            isComplete: complete, hasUnverifiedCandidate: unreadableClaim, hasNewerSign: newerSign)
     }
 
     func inventory(location: DeviceRootLocation) async throws -> DeviceRootCandidateInventory {
@@ -59,7 +60,7 @@ private actor Catalog: DeviceRootEnrollmentBackend {
         return DeviceRootCandidateInventory(
             verifiedCandidates: candidates.filter { $0.location == location },
             unclaimedCandidates: unclaimed.filter { $0.location == location },
-            isComplete: complete, hasUnverifiedCandidate: unreadableClaim)
+            isComplete: complete, hasUnverifiedCandidate: unreadableClaim, hasNewerSign: newerSign)
     }
 
     func inventoryForExplicitFallback() async throws -> DeviceRootCandidateInventory {
@@ -81,7 +82,7 @@ private actor Catalog: DeviceRootEnrollmentBackend {
             unclaimedCandidates: base.unclaimedCandidates
                 + (renamedUnclaimed.contains(device) ? [device] : []),
             isComplete: base.isComplete,
-            hasUnverifiedCandidate: base.hasUnverifiedCandidate)
+            hasUnverifiedCandidate: base.hasUnverifiedCandidate, hasNewerSign: base.hasNewerSign)
     }
 
     func createDevice() async throws -> DeviceRootUnclaimedDevice {
@@ -122,7 +123,7 @@ private actor Catalog: DeviceRootEnrollmentBackend {
         unclaimed.removeAll { $0 == device }
         renamedUnclaimed.removeAll { $0 == device }
         if !candidates.contains(identity) { candidates.append(identity) }
-        if loseClaimResponse { throw CancellationError() }
+        if let claimFailure { throw claimFailure }
         return identity
     }
 
@@ -562,6 +563,58 @@ struct DeviceRootEnrollmentTests {
         #expect(await second.discover() == .ambiguous)
     }
 
+    @Test func aNewerSignStopsEnrollmentAndEveryRecovery() async throws {
+        let catalog = Catalog()
+        await catalog.setNewerSign(true)
+        let journal = Journal()
+        let coordinator = DeviceRootEnrollmentCoordinator(
+            backend: catalog, journal: journal, makeIncarnation: { "first" })
+        #expect(await coordinator.discover() == .readOnly)
+        #expect(await coordinator.enroll() == .readOnly)
+        #expect(await coordinator.enrollFallback() == .readOnly)
+        #expect((await journal.snapshot()).2 == 0)
+
+        #expect(try await journal.beginCreateIfAbsent(incarnation: "prepared"))
+        let prepared = try await journal.pendingCreate()
+        #expect(await coordinator.recoverPreparedEnrollment() == .readOnly)
+        #expect(try await journal.pendingCreate() == prepared)
+        let offline = Catalog()
+        await offline.setComputerUnavailable()
+        let restarted = DeviceRootEnrollmentCoordinator(backend: offline, journal: journal)
+        #expect(await restarted.recoverPreparedEnrollment() == .unavailable)
+        #expect(try await journal.pendingCreate() == prepared)
+
+        await catalog.setNewerSign(false)
+        #expect(await coordinator.recoverPreparedEnrollment() == .enrollmentRequired)
+        #expect(try await journal.beginCreateIfAbsent(location: .myFiles, incarnation: "fallback"))
+        let fallback = try await journal.pendingCreate()
+        await offline.setNewerSign(true)
+        #expect(await restarted.recoverPreparedEnrollment() == .readOnly)
+        #expect(try await journal.pendingCreate() == fallback)
+        await offline.setNewerSign(false)
+        #expect(await restarted.recoverPreparedEnrollment() == .enrollmentRequired)
+        try #require(try await journal.pendingCreate() == nil)
+
+        await catalog.setLostClaimResponse(DeviceRootOperationError.unknownOutcome)
+        #expect(await coordinator.enroll() == .ambiguous)
+        #expect(try await journal.selectedRoot() == nil)
+        #expect(try await journal.pendingCreate()?.createdDevice == deviceA)
+        await catalog.setNewerSign(true)
+        #expect(await coordinator.recoverUnclaimedDevice(deviceA) == .readOnly)
+        #expect(await coordinator.recoverCreatedRoot(rootA) == .readOnly)
+        #expect((await journal.snapshot()).0 == nil)
+        #expect(try await journal.pendingCreate()?.createdDevice == deviceA)
+
+        let lost = Journal()
+        let personal = Catalog()
+        await personal.setLostResponse()
+        let unknown = DeviceRootEnrollmentCoordinator(backend: personal, journal: lost)
+        #expect(await unknown.enroll() == .ambiguous)
+        await personal.renameUnclaimed(deviceA)
+        #expect(await unknown.recoverUnclaimedDevice(deviceA) == .ambiguous)
+        #expect(try await lost.pendingCreate()?.createdDevice == nil)
+    }
+
     @Test func anUnclaimedDeviceBlocksAnotherEnrollment() async {
         let catalog = Catalog()
         await catalog.addUnclaimed(deviceA)
@@ -717,10 +770,11 @@ struct DeviceRootEnrollmentTests {
 private extension Catalog {
     func setJournal(_ journal: Journal) { journalAtCreate = journal }
     func setLostResponse() { loseCreateResponse = true }
-    func setLostClaimResponse() { loseClaimResponse = true }
+    func setLostClaimResponse(_ error: any Error = CancellationError()) { claimFailure = error }
     func setFailBeforeClaim() { failBeforeClaim = true }
     func allowClaim() { failBeforeClaim = false }
     func setUnreadableClaim() { unreadableClaim = true }
+    func setNewerSign(_ value: Bool) { newerSign = value }
     func setIncomplete() { complete = false }
     func setComputerUnavailable() { computerUnavailable = true }
     func addCandidate(_ candidate: DeviceRootIdentity) { candidates.append(candidate) }
