@@ -1557,12 +1557,13 @@ struct ThumbnailFeedCoreTests {
         )
     }
 
-    private static func waitForHeldCrawl(_ feed: ThumbnailFeedCore) async throws {
+    static func waitForHeldCrawl(_ feed: ThumbnailFeedCore) async throws {
         #if DEBUG
             try #require(
                 await waitForLeaseTest {
-                    let running = await feed.downloadCountersForTesting().workersRunning
-                    return await feed.crawlWakePendingForTesting() && !running
+                    let counters = await feed.downloadCountersForTesting()
+                    guard !counters.workersRunning, counters.downloadInFlight == 0 else { return false }
+                    return await feed.crawlWakePendingForTesting()
                 })
         #endif
     }
@@ -1593,7 +1594,7 @@ struct ThumbnailFeedCoreTests {
         #expect(await loader.requests.flatMap(\.uids) == [visible])
 
         runtimeState.update { $0 = .initial }
-        try await feed.waitForPrefetchToFinish()
+        try await Self.waitForCrawl(feed)
         #expect(await loader.requests.dropFirst().map(\.priority) == Array(repeating: .idleLibraryCrawl, count: 3))
         #expect(Set(await loader.requests.flatMap(\.uids)) == Set(crawled + [visible]), "the crawl runs again")
         await feed.stopPrefetchAndWait()
@@ -5495,15 +5496,6 @@ struct ThumbnailFeedCoreTests {
             await feed.stopPrefetchAndWait()
         }
 
-        static func waitForLeaseTest(_ condition: @Sendable () async -> Bool) async -> Bool {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-            while ContinuousClock.now < deadline {
-                if await condition() { return true }
-                await Task.yield()
-            }
-            return await condition()
-        }
-
         @Test func workerThatLosesItsLeaseWhileWaitingForADownloadSlotLeavesNoDownloadCounters() async throws {
             let uids = ["lease-lost-a", "lease-lost-b"].map { Self.uid($0) }
             let cache = Self.cache("lease-lost-while-waiting-for-a-slot")
@@ -5856,7 +5848,8 @@ struct ThumbnailFeedCoreTests {
             )
 
             await feed.startPrefetch([uid])
-            try await Self.waitForCrawl(feed)
+            try #require(await Self.waitForLeaseTest { runtime.snapshot().executionOpportunity == .suspended })
+            try await Self.waitForHeldCrawl(feed)
             #expect(await loader.requests(for: uid) == 1)
             #expect(!cache.has(uid))
 
@@ -5868,12 +5861,12 @@ struct ThumbnailFeedCoreTests {
                 probing.set()
                 await feed.requestPriority(Self.uid("withheld-probe"))
             }
+            try await Self.waitForCrawl(feed)
             if disable {
-                try await Self.waitForCrawl(feed)
                 #expect(await loader.requests(for: uid) == 1, "disabling clears the pending retry")
                 #expect(!cache.has(uid))
             } else {
-                try await Self.waitUntil { cache.has(uid) }
+                #expect(cache.has(uid))
                 #expect(await loader.requests(for: uid) == 2, "the held retry reaches the loader")
             }
             await feed.stopPrefetchAndWait()
@@ -6121,6 +6114,15 @@ struct ThumbnailFeedCoreTests {
     /// cost/eviction assertions.
     private static func decodedThumb(_ width: Int, _ height: Int) -> DecodedThumbnail {
         DecodedThumbnail(image: makeCGImage(width: width, height: height))
+    }
+
+    static func waitForLeaseTest(_ condition: @Sendable () async -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while ContinuousClock.now < deadline {
+            if await condition() { return true }
+            await Task.yield()
+        }
+        return await condition()
     }
 
     private enum CrawlWaitError: Error { case timedOut }
