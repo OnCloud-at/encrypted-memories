@@ -13,6 +13,7 @@ import Testing
 import UIKit
 
 @testable import EncryptedMemoriesMobile
+@testable import MediaFeedCore
 @testable import ProtonDriveBackend
 
 @MainActor @Suite struct MobileSearchThumbnailIdentityTests {
@@ -112,7 +113,7 @@ import UIKit
             await feed.stopPrefetch()
         }
 
-        @Test func newPhotoUsesTheIncrementalCoordinator() async throws {
+        @Test(.hostedTimeLimit) func newPhotoUsesTheIncrementalCoordinator() async throws {
             let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
             defer { fixture.removeCache() }
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -123,7 +124,8 @@ import UIKit
                 old: try imageData(color: .blue),
                 added: try imageData(color: .green),
             ])
-            let cache = ThumbnailCache(rootDirectory: root)
+            let runtime = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(memoryPressure: .critical))
+            let cache = ThumbnailCache(rootDirectory: root, runtimeState: runtime)
             let feed = UIKitThumbnailFeed(cache: cache, loader: loader, concurrency: 1, batch: 1)
             let initial = [section(items: [item(old)])]
             let model = MobileLibraryModel()
@@ -132,7 +134,15 @@ import UIKit
                 thumbnailFeed: feed, thumbnailCache: cache)
 
             model.startIsolatedThumbnailPrefetchForTests()
-            #expect(await waitUntil { !model.isBackgroundLoading })
+            await model.timeline?.waitForWholeLibraryCrawlStart()
+            let core = feed.feedCore
+            try #require(await yieldUntil { await !core.downloadCountersForTesting().workersRunning })
+            try #require(await yieldUntil { await core.prefetchWaiterCount > 0 || !model.isBackgroundLoading })
+            #expect(model.isBackgroundLoading, "A paused crawl still owes the first photo")
+            #expect(await core.hasPendingThumbnailWork())
+            runtime.update { $0.memoryPressure = .normal }
+            try #require(await yieldUntil { !model.isBackgroundLoading })
+            #expect(cache.has(old))
             let initialCalls = await loader.callCount
 
             model.replaceIsolatedThumbnailInventoryForTests([section(items: [item(old), item(added)])])
