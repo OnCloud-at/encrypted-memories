@@ -194,6 +194,17 @@ final class MobileTimelineChromeTests: XCTestCase {
         add(attachment)
     }
 
+    private func displaySizedResizes(from original: CGSize) -> [CGSize] {
+        let rotated = CGSize(width: original.height, height: original.width)
+        // UIKit treats the exact rotated scene bounds as a request to follow the current scene size.
+        return [
+            CGSize(width: 466, height: 678), CGSize(width: 951, height: 669),
+            CGSize(width: 678, height: 466), CGSize(width: 669, height: 951),
+        ].map { size in
+            size == rotated ? CGSize(width: size.width - 1, height: size.height) : size
+        } + [original]
+    }
+
     /// These are window-size inputs, not simulated folds or native display handoffs.
     @MainActor private func verifyGridStateContinuity(searching: Bool) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.foregroundWindowScene)
@@ -303,17 +314,6 @@ final class MobileTimelineChromeTests: XCTestCase {
         attachment.name = searching ? "search-state-resize" : "library-state-resize"
         attachment.lifetime = .keepAlways
         add(attachment)
-    }
-
-    private func displaySizedResizes(from original: CGSize) -> [CGSize] {
-        let rotated = CGSize(width: original.height, height: original.width)
-        // UIKit treats the exact rotated scene bounds as a request to follow the current scene size.
-        return [
-            CGSize(width: 466, height: 678), CGSize(width: 951, height: 669),
-            CGSize(width: 678, height: 466), CGSize(width: 669, height: 951),
-        ].map { size in
-            size == rotated ? CGSize(width: size.width - 1, height: size.height) : size
-        } + [original]
     }
 
     @MainActor func testSelectionModeSwapsTheTrailingMenuWithoutMovingTheTitle() async throws {
