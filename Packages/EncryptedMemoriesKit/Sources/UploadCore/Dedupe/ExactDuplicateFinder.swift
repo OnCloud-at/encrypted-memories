@@ -2296,7 +2296,7 @@ public struct ExactDuplicateFinder: Sendable {
         )
         /// The kept photo left the library during the merge. The duplicates are back, and their rows moved back.
         case restored
-        /// Every source is back, and the keeper's later trash stays in place.
+        /// The keeper's later deletion stands. A source returns only when the keeper cannot prove its contents.
         case laterDeletion
     }
 
@@ -2717,7 +2717,9 @@ public struct ExactDuplicateFinder: Sendable {
             intent snapshot: ExactDuplicateMergeIntent
         ) -> Bool {
             // These details are given up for the kept photo alone.
-            let waived = copy.compound.main.linkID == keeper ? snapshot.waivedDetails ?? [] : []
+            let waived =
+                copy.compound.main.linkID == keeper && mains[keeper]?.isActive == true
+                ? snapshot.waivedDetails ?? [] : []
             var planned = keeperFiles(snapshot)
             planned.files.insert(.init(link: keeper, hash: snapshot.contentHash))
             for member in snapshot.members {
@@ -2756,18 +2758,34 @@ public struct ExactDuplicateFinder: Sendable {
             let proved = snapshots.filter { coversSources($0.value, requirements: requirements, intent: intent) }
             if proved.count == 1 { successor = proved.keys.first }
         }
-        guard allRestored || holder != nil || successor != nil else { return nil }
-        let links = [intent.kept] + intent.members.map(\.link)
+        let sources = intent.members.map(\.link)
+        let links = [keeper] + sources
+        // Only server times can establish a later deletion of the whole group. Read every trashed copy twice.
+        let deleted =
+            allowsHolder && active.isEmpty && mains.count == links.count
+            && mains.values.allSatisfy { $0.trashTime != nil }
+            && isLaterDeletion(of: keeper, in: mains, after: sources, trashedAt: nil)
+        func preservesDeletedGroup(_ copies: [String: RecoveryCopy], _ snapshot: ExactDuplicateMergeIntent) -> Bool {
+            guard let copy = copies[keeper], copy.compound.main.contentHash == snapshot.contentHash,
+                sources.allSatisfy({ copies[$0]?.hasCompleteDetails == true })
+            else { return false }
+            return coversSources(copy, requirements: sourceRequirements(snapshot), intent: snapshot)
+        }
+        let checkDeletion = deleted && successor == nil && preservesDeletedGroup(copies, intent)
+        guard allRestored || holder != nil || successor != nil || checkDeletion else { return nil }
         let fresh = try await readAfterTrash(links + (successor.map { [$0] } ?? []))
         try recordRecoveryRequirements(&intent, copies: [:], named: Self.relatedNames(in: fresh))
         if let successor, fresh[successor]?.isActiveMain != true { return nil }
         guard fresh.filter({ $0.key != successor }) == mains else { return nil }
         let recovered = successor ?? holder
         let (current, named) = try await recoveryCopies(
-            of: recovered.map { [$0] } ?? active, visibility: fresh, volumeID: intent.volumeID)
+            of: checkDeletion ? links : recovered.map { [$0] } ?? active, visibility: fresh, volumeID: intent.volumeID)
         let finalEpochMatches = (try? await checker.hashKeyEpoch()) == intent.hashKeyEpoch
         try recordRecoveryRequirements(&intent, copies: finalEpochMatches && sameEpoch ? current : [:], named: named)
         try Task.checkCancellation()
+        if checkDeletion {
+            return finalEpochMatches && preservesDeletedGroup(current, intent) ? .laterDeletion : nil
+        }
         let finalRequirements = sourceRequirements(intent)
         let compounds: [UploadRemoteCompound]
         if let recovered {

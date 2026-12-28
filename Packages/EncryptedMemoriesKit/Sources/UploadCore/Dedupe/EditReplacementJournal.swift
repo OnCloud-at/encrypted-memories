@@ -190,6 +190,17 @@ public protocol EditReplacementJournaling: DeletionDecisionLog {
     func namesAnyLink(_ linkIDs: Set<String>) -> Bool
 }
 
+extension EditReplacementJournaling {
+    func excludeForeignTargets(
+        _ entry: inout EditReplacementJournalEntry, in volume: String, for source: UploadSourceIdentity
+    ) throws {
+        let foreign = entry.superseded.filter { $0.inVolume(volume).volumeID != volume }
+        guard !foreign.isEmpty else { return }
+        try settle(Set(foreign.map(\.nodeID)), related: [], trashed: false, for: source)
+        entry = self.entry(for: source)
+    }
+}
+
 /// A log of JSON lines in the account data directory, so the sign-out purge removes it with the other stores. Each
 /// change appends the new entry of one source, so a change costs one short line, also with thousands of edited
 /// photos. The log is rewritten from the entries when it holds many more lines than entries. Retired links stay

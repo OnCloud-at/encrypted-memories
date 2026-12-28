@@ -63,17 +63,6 @@ extension PhotoCarryOverRemote {
     /// Gives `replacement` the favorite tag and the own albums of the photos in `earlier`, before they leave the
     /// library. The edit replacement and the duplicate merge share it.
     public func carryOver(
-        from earlier: [PhotoUID], to replacement: PhotoUID, ownVolumeID: String, albums: any SeriesAlbumCarryOver
-    ) async throws {
-        guard !earlier.isEmpty else { return }
-        try await carryOver(
-            from: earlier, to: replacement, ownVolumeID: ownVolumeID, albums: albums,
-            favorites: favoriteUIDs(among: earlier + [replacement]))
-    }
-
-    /// `carryOver(from:to:ownVolumeID:albums:)` with the favorites among `earlier` and `replacement` that the caller
-    /// read before, so one listing serves many carry-overs.
-    public func carryOver(
         from earlier: [PhotoUID], to replacement: PhotoUID, ownVolumeID: String, albums: any SeriesAlbumCarryOver,
         favorites: Set<PhotoUID>
     ) async throws {
@@ -97,7 +86,7 @@ public protocol SeriesDissolutionRemote: OriginalFileProvider, PhotoCarryOverRem
     func memberRoles(of uids: [PhotoUID]) async throws -> [PhotoUID: RemoteLinkVisibility]
     /// Moves the photos to the Proton trash, where the user can restore them. The dissolution passes no related photo:
     /// related photos follow their main photo into the trash and come back with its restore.
-    func trashSeries(_ uids: [PhotoUID]) async throws
+    func trashSeries(_ uids: [PhotoUID], beforeSend: @escaping @Sendable () throws -> Void) async throws
 }
 
 /// Reads the albums of a series photo and adds its standalone copies to the same albums.
@@ -340,7 +329,7 @@ public actor SeriesDissolutionOrchestrator {
     private func assertOwnLibrary(_ seriesUIDs: [PhotoUID]) async throws {
         guard !seriesUIDs.isEmpty else { throw SeriesDissolutionError.notOwnLibrary }
         let own = try await remote.ownPhotosVolumeID()
-        guard seriesUIDs.allSatisfy({ $0.volumeID == own }) else {
+        guard !own.isEmpty, seriesUIDs.allSatisfy({ $0.volumeID == own }) else {
             throw SeriesDissolutionError.notOwnLibrary
         }
     }
@@ -354,7 +343,7 @@ public actor SeriesDissolutionOrchestrator {
         let existing = try journalStore.journal(forSeries: seriesMainUID)
         // A retry keeps every photo that either attempt knew. The caller's list can be older than the journal.
         let membership = Self.union(existing?.seriesUIDs ?? [], seriesUIDs)
-        try await assertOwnLibrary(membership)
+        guard !membership.isEmpty else { throw SeriesDissolutionError.notOwnLibrary }
         let series = Set(membership)
         guard !favoriteUIDs.isEmpty, series.contains(seriesMainUID), favoriteUIDs.allSatisfy(series.contains)
         else { throw SeriesDissolutionError.invalidSelection }
@@ -366,7 +355,7 @@ public actor SeriesDissolutionOrchestrator {
                 seriesUIDs: membership,
                 favorites: favoriteUIDs.map { .init(memberUID: $0) }
             )
-        return try await run(&journal, onProgress: onProgress)
+        return try await run(&journal, replacing: existing, onProgress: onProgress)
     }
 
     private func admittedAbandon(seriesMainUID: PhotoUID) throws {
@@ -381,7 +370,8 @@ public actor SeriesDissolutionOrchestrator {
             try Task.checkCancellation()
             let result: Result<SeriesDissolutionOutcome, any Error>
             do {
-                result = .success(try await run(&journal, onProgress: { _ in }))
+                let saved = journal
+                result = .success(try await run(&journal, replacing: saved, onProgress: { _ in }))
             } catch {
                 result = .failure(error)
             }
@@ -391,17 +381,22 @@ public actor SeriesDissolutionOrchestrator {
     }
 
     private func run(
-        _ journal: inout SeriesDissolutionJournal,
+        _ journal: inout SeriesDissolutionJournal, replacing saved: SeriesDissolutionJournal?,
         onProgress: @escaping @Sendable (SeriesDissolutionProgress) -> Void
     ) async throws -> SeriesDissolutionOutcome {
         let mainUID = journal.seriesMainUID
         guard running.insert(mainUID).inserted else { throw SeriesDissolutionError.alreadyRunning }
         defer { running.remove(mainUID) }
 
-        // The journal exists before the first remote write, so every later state is recoverable.
-        try journalStore.save(journal)
-
+        try await assertOwnLibrary(
+            journal.seriesUIDs + [mainUID] + journal.favorites.map(\.memberUID)
+                + journal.favorites.compactMap(\.copyUID))
+        // Another operation can finish or abandon a series while resume is processing an earlier journal.
+        guard try journalStore.journal(forSeries: mainUID) == saved else {
+            throw SeriesDissolutionError.invalidSelection
+        }
         if journal.phase == .copyingFavorites {
+            try journalStore.save(journal)
             // The server's related photos of the main photo are authoritative. A member that the caller did not
             // know is excluded from the copy rule and leaves the library with the main photo.
             try await addServerMembers(to: &journal)
@@ -415,10 +410,7 @@ public actor SeriesDissolutionOrchestrator {
             }
             try await carryOverFavoriteAndAlbums(&journal)
             try await addServerMembers(to: &journal)
-            // The last chance to stop before the series leaves the library.
             try Task.checkCancellation()
-            journal.phase = .trashingSeries
-            try journalStore.save(journal)
         }
 
         onProgress(.init(step: .movingSeriesToTrash, fraction: 0.9))
@@ -426,16 +418,11 @@ public actor SeriesDissolutionOrchestrator {
         if !plan.staying.isEmpty {
             onProgress(.init(step: .membersStayedWithoutARole(count: plan.staying.count), fraction: 0.9))
         }
-        let trashed = plan.toTrash
-        // A resumed trash step skips photos that an earlier attempt already moved.
-        let remaining = try await remote.activeUIDs(among: trashed)
-        if !remaining.isEmpty {
-            try await remote.trashSeries(trashed.filter(remaining.contains))
-            // A trash request has reported success before while its photos stayed active. Only the server's
-            // state ends the operation; otherwise the journal stays for the next attempt.
-            guard try await remote.activeUIDs(among: trashed).isEmpty else {
-                throw SeriesDissolutionError.trashNotConfirmed
-            }
+        var remaining = plan.toTrash[...]
+        while !remaining.isEmpty {
+            let batch = Array(remaining.prefix(ExactDuplicateFinder.maximumTrashRequestSize))
+            try await move(batch, journal: &journal)
+            remaining = remaining.dropFirst(batch.count)
         }
         try journalStore.remove(forSeries: mainUID)
         await duplicateChecker.invalidateCachedRemoteState()
@@ -444,40 +431,64 @@ public actor SeriesDissolutionOrchestrator {
             copyUIDs: journal.favorites.compactMap(\.copyUID), keptWithoutReportedRoleUIDs: plan.staying)
     }
 
-    /// The photos of the series that move to the trash: the main photo and every member that the server reports
-    /// as a main photo without a related file's role. A series can join photos that are no related photos of the
-    /// main photo: burst photos that only their capture times group, or a second main photo with related photos
-    /// of its own. A related photo never moves on its own. Proton hides it with its main photo and brings it
-    /// back when the person restores that main photo; a related photo trashed on its own would not come back
-    /// with the series. Related photos keep their own active state, so only the photos in this list confirm
-    /// the step. A member that the server no longer knows is skipped. A member whose state the server does not
-    /// report is skipped as well: an unknown role is not proof of ownership, so the member is never trashed and
-    /// is not reported (the safe default is no notice).
-    ///
-    /// The photos that stay reported: the server reports an explicit state, the member is active, and the answer
-    /// carries no role data (the #988 pattern: "role unknown, not deleted"). The trash list never holds such a
-    /// member, so the person must learn in plain words that it stays. A member whose role data the server did
-    /// report is not reported: a main without a role moves to the trash, and a related photo keeps its behavior
-    /// (it stays visible with its main photo when that main photo stays out of the trash). The main photo of a
-    /// related photo is therefore not fetched (issue #988, option 1).
+    /// Each request needs its own proof. After a partial move the original may no longer be readable.
+    private func move(
+        _ batch: [PhotoUID], journal: inout SeriesDissolutionJournal
+    ) async throws {
+        if try await resetInactiveCopies(&journal, canRecopy: batch.contains(journal.seriesMainUID)) {
+            throw SeriesDissolutionError.copyNotConfirmed
+        }
+        try Task.checkCancellation()
+        // Save the choice only when the first request has a permit and is ready to leave.
+        let saved = journal
+        journal.phase = .trashingSeries
+        do {
+            try await remote.trashSeries(batch) { [journal, journalStore] in
+                guard try journalStore.journal(forSeries: journal.seriesMainUID) == saved else {
+                    throw SeriesDissolutionError.invalidSelection
+                }
+                if saved.phase == .copyingFavorites { try journalStore.save(journal) }
+            }
+        } catch {
+            let cause: any Error
+            switch error {
+            case ConnectionLossWait.WriteFailure.neverStarted(let failure): cause = failure
+            case UploadError.retryableBackend(401, _): cause = error
+            default: throw error
+            }
+            if saved.phase == .copyingFavorites, try journalStore.journal(forSeries: journal.seriesMainUID) == journal {
+                try journalStore.save(saved)
+            }
+            throw cause
+        }
+        guard try await remote.activeUIDs(among: batch).isEmpty else {
+            throw SeriesDissolutionError.trashNotConfirmed
+        }
+    }
+
+    /// Related files follow their main photo. Only a confirmed active member without a role gets the
+    /// notice that it stays. An uncertain state leaves this series pending.
     private func photosToTrash(
         _ journal: SeriesDissolutionJournal
     ) async throws -> (toTrash: [PhotoUID], staying: [PhotoUID]) {
-        let mainUID = journal.seriesMainUID
-        let members = journal.seriesUIDs.filter { $0 != mainUID }
-        let roles = members.isEmpty ? [:] : try await remote.memberRoles(of: members)
-        var trashed = [mainUID]
-        for member in members {
-            guard let link = roles[member], link.hasExplicitPhotoState, link.mainPhotoLinkID == nil else {
-                continue
-            }
-            trashed.append(member)
-        }
+        let main = journal.seriesMainUID
+        let copies = Set(journal.favorites.compactMap(\.copyUID))
+        guard !copies.contains(main), !journal.favorites.isEmpty else { throw SeriesDissolutionError.invalidSelection }
+        let members = Self.union([main], journal.seriesUIDs).filter { !copies.contains($0) }
+        let roles = try await remote.memberRoles(of: members)
+        var trashed: [PhotoUID] = []
         var staying: [PhotoUID] = []
         for member in members {
             guard let link = roles[member] else { continue }
-            guard link.hasExplicitState, link.isActive, !link.hasExplicitPhotoState else { continue }
-            staying.append(member)
+            guard link.hasExplicitState, !link.isExplicitDraft else { throw SeriesDissolutionError.trashNotConfirmed }
+            guard link.isActive else { continue }
+            if link.rootCopyAnswer == .activeMain {
+                trashed.append(member)
+            } else if member == main {
+                throw SeriesDissolutionError.trashNotConfirmed
+            } else if !link.hasExplicitPhotoState {
+                staying.append(member)
+            }
         }
         return (trashed, staying)
     }
@@ -493,7 +504,8 @@ public actor SeriesDissolutionOrchestrator {
     ) -> SeriesDissolutionJournal {
         guard journal.phase == .copyingFavorites else { return journal }
         var merged = journal
-        merged.seriesUIDs = membership
+        let dropped = Set(journal.favorites.filter { !favoriteUIDs.contains($0.memberUID) }.compactMap(\.copyUID))
+        merged.seriesUIDs = membership.filter { !dropped.contains($0) }
         let confirmed = Dictionary(
             journal.favorites.filter { $0.copyUID != nil }.map { ($0.memberUID, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -544,18 +556,21 @@ public actor SeriesDissolutionOrchestrator {
         }
     }
 
-    /// Clears the confirmation of every copy that is not an active remote photo. True when any was cleared.
-    private func resetInactiveCopies(_ journal: inout SeriesDissolutionJournal) async throws -> Bool {
-        let copies = journal.favorites.compactMap(\.copyUID)
-        let active = try await remote.activeUIDs(among: copies)
-        var didReset = false
+    /// Return to a selection the person can retry or abandon if any copy stopped being a standalone photo.
+    private func resetInactiveCopies(
+        _ journal: inout SeriesDissolutionJournal, canRecopy: Bool = true
+    ) async throws -> Bool {
+        let copies = Set(journal.favorites.compactMap { $0.copyUID?.nodeID })
+        let standalone = try await duplicateChecker.standaloneCopies(among: copies)
         for index in journal.favorites.indices {
-            guard let copy = journal.favorites[index].copyUID, !active.contains(copy) else { continue }
+            if let copy = journal.favorites[index].copyUID, standalone.contains(copy.nodeID) { continue }
+            guard canRecopy else { throw SeriesDissolutionError.copyNotConfirmed }
             journal.favorites[index] = .init(memberUID: journal.favorites[index].memberUID)
-            didReset = true
         }
-        if didReset { try journalStore.save(journal) }
-        return didReset
+        guard !journal.allFavoritesConfirmed else { return false }
+        journal.phase = .copyingFavorites
+        try journalStore.save(journal)
+        return true
     }
 
     /// Gives each copy the favorite tag of its member, or of the main photo when the member is not standalone, and the
@@ -642,6 +657,8 @@ public actor SeriesDissolutionOrchestrator {
                 compoundLinkIDs: seriesLinkIDs,
                 onProgress: onProgress
             )
+        } catch UploadError.internalFailure(.copyRoleUnavailable) {
+            throw SeriesDissolutionError.copyNotConfirmed
         } catch RelatedPhotoCopyError.blockedByForeignDraft(occupiedName: _, sourceFilename: let filename) {
             // The series message names the person's file, so it carries the source's filename, not the
             // corrected upload name (a corrected name can be a trimmed name or a placeholder).

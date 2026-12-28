@@ -35,13 +35,20 @@ final class FakeIdentityStore: UploadIdentityStore, @unchecked Sendable {
         }
     }
 
+    private(set) var ownershipReads: [Set<String>] = []
+
     func sources(withRemoteLinkID linkID: String) -> [UploadSourceIdentity]? {
+        sources(withRemoteLinkIDs: [linkID])?[linkID]
+    }
+
+    func sources(withRemoteLinkIDs linkIDs: Set<String>, in volumeID: String?) -> [String: [UploadSourceIdentity]]? {
         lock.withLock {
-            rows.values.filter { row in
-                row.remoteLinkID == linkID
-                    && (row.outcome == UploadIdentityManifestStore.Outcome.uploaded.rawValue
-                        || row.outcome == UploadIdentityManifestStore.Outcome.duplicateActive.rawValue)
-            }.map(\.source)
+            ownershipReads.append(linkIDs)
+            var owners = Dictionary(uniqueKeysWithValues: linkIDs.map { ($0, [UploadSourceIdentity]()) })
+            for row in rows.values where row.provesUpload {
+                if let id = row.remoteLinkID, linkIDs.contains(id) { owners[id]?.append(row.source) }
+            }
+            return owners
         }
     }
 
@@ -52,7 +59,7 @@ final class FakeIdentityStore: UploadIdentityStore, @unchecked Sendable {
     }
 
     @discardableResult
-    func forgetRemoteLinks(_ linkIDs: Set<String>, of owner: UploadSourceIdentity) -> Bool {
+    func forgetRemoteLinks(_ linkIDs: Set<String>, of owner: UploadSourceIdentity, in volumeID: String?) -> Bool {
         let forgotten = lock.withLock {
             if failNextForget {
                 failNextForget = false
@@ -133,6 +140,7 @@ final class FakeHasher: UploadHashing, @unchecked Sendable {
 /// Scripted duplicate checker: nameHash = "nh(<name>)", contentHash = "ch(<sha1>)"; canned remote
 /// items keyed by name hash; records every findDuplicates batch.
 final class FakeChecker: UploadDuplicateChecking, @unchecked Sendable {
+    func ownPhotosVolumeID() async throws -> String { "vol" }
     private let lock = NSLock()
     var epoch = "epoch-1"
     var epochError: (any Error)?
@@ -242,6 +250,10 @@ final class FakeChecker: UploadDuplicateChecking, @unchecked Sendable {
     private(set) var relatedLookups: [String] = []
     /// Compounds by main link. Other links have none.
     var compoundsByMainLinkID: [String: UploadRemoteCompound] = [:]
+    /// Compounds whose related files are partly in the trash: only `libraryCompound` answers for them.
+    var partlyTrashedCompounds: [String: UploadRemoteCompound] = [:]
+    /// Answers for other links like the server from state outside the checker, for example the uploads a test made.
+    var compoundProvider: (@Sendable (String) -> UploadRemoteCompound?)?
     var externalMainLinks: [String: (links: Set<String>, complete: Bool)] = [:]
     var replacedLinks: [String: (links: Set<String>, complete: Bool)] = [:]
     var replacingLinks: [String: (links: Set<String>, complete: Bool)] = [:]
@@ -261,6 +273,18 @@ final class FakeChecker: UploadDuplicateChecking, @unchecked Sendable {
     /// Runs before a compound read can fail.
     var onCompoundRead: (@Sendable (String) -> Void)?
 
+    func editCompounds(earlier: String, replacement: String, own: Bool) async throws -> [String: UploadRemoteCompound] {
+        var pair: [String: UploadRemoteCompound] = [:]
+        pair[earlier] = own ? try await libraryCompound(ofMainLink: earlier) : try await compound(ofMainLink: earlier)
+        pair[replacement] = try await libraryCompound(ofMainLink: replacement)
+        return pair
+    }
+
+    private func libraryCompound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
+        if let compound = lock.withLock({ partlyTrashedCompounds[linkID] }) { return compound }
+        return try await compound(ofMainLink: linkID)
+    }
+
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
         lock.withLock { onCompoundRead }?(linkID)
         return try lock.withLock {
@@ -268,7 +292,7 @@ final class FakeChecker: UploadDuplicateChecking, @unchecked Sendable {
                 compoundErrorsByMainLinkID[linkID]?.removeFirst()
                 throw error
             }
-            return compoundsByMainLinkID[linkID]
+            return compoundsByMainLinkID[linkID] ?? compoundProvider?(linkID)
         }
     }
 
@@ -3514,7 +3538,7 @@ private final class RebindBeforeNextWriteStore: UploadIdentityStore, @unchecked 
         rebindIfPending()
         return base.upsert(record, keepingRemoteLinkChangedFrom: readLinkID)
     }
-    func forgetRemoteLinks(_ linkIDs: Set<String>, of source: UploadSourceIdentity) -> Bool {
+    func forgetRemoteLinks(_ linkIDs: Set<String>, of source: UploadSourceIdentity, in volumeID: String?) -> Bool {
         base.forgetRemoteLinks(linkIDs, of: source)
     }
     func rebindRemoteLinks(_ moves: [UploadRemoteLinkMove], hashKeyEpoch: String) -> Bool {
@@ -3613,6 +3637,7 @@ extension UploadDedupePipelineTests {
     private struct Restore829Checker: UploadDuplicateChecking {
         let inner: FakeChecker
         let omitted: Set<String>
+        func ownPhotosVolumeID() async throws -> String { try await inner.ownPhotosVolumeID() }
         func hashKeyEpoch() async throws -> String { try await inner.hashKeyEpoch() }
         func nameHash(forCorrectedName name: String) async throws -> String {
             try await inner.nameHash(forCorrectedName: name)

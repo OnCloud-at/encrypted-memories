@@ -9,6 +9,10 @@ public struct UploadLinkStateSnapshot: Sendable {
     public let states: [String: Int]
     public let complete: Bool
 
+    func confirmsOmission(of ids: some Sequence<String>) -> Bool {
+        complete && ids.allSatisfy { states[$0] == nil }
+    }
+
     public init(states: [String: Int], complete: Bool) {
         self.states = states
         self.complete = complete

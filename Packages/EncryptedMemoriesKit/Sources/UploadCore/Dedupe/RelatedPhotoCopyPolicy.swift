@@ -11,9 +11,8 @@ import Foundation
 /// Rule. Proton's duplicate rows for the upload name are read, and every row that belongs to the source
 /// compound is ignored, because the compound is the source and not a copy. The source's own row is ignored
 /// even when a stale membership list misses it. Then:
-/// 1. An active row with the same content is a standalone copy that already exists: an earlier attempt
-///    committed it before the journal recorded it, or the person uploaded the same file separately. It is
-///    adopted. No bytes upload, so a retry never creates a duplicate.
+/// 1. An active row with the same content can be an earlier copy. The copier checks its current role
+///    before adoption because the duplicate row does not say whether another photo owns it.
 /// 2. A draft of this installation is an interrupted copy attempt. The upload replaces it.
 /// 3. A draft of another client blocks the name. The operation stops and stays resumable.
 /// 4. A trashed or deleted row with the same content does not block. The person chose to keep this copy

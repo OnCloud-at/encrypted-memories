@@ -192,6 +192,51 @@ private func linkIDs(inBodyOf request: StubURLProtocol.Recorded) throws -> [Stri
 extension DriveSessionStubSuite {
     /// These tests are serialized because the URLProtocol stub's route table is process-global.
     @Suite struct DriveSessionTrashTests {
+        @Test func pendingTrashSettlesForeignPhotosAndRetriesOnlyUnansweredOwnPhotos() async throws {
+            let main = PhotoUID(volumeID: "own-volume", nodeID: "main")
+            let unanswered = PhotoUID(volumeID: "", nodeID: "late")
+            let foreign = PhotoUID(volumeID: "other", nodeID: unanswered.nodeID)
+            let batch = [main, foreign, unanswered]
+            let unknown = try await RestoreWithoutTrashListingTests.Fixture(frameTrashTime: 1001)
+            defer { unknown.close() }
+            StubURLProtocol.route("GET /drive/shares", status: 403, json: #"{"Code":403}"#)
+            #expect(await unknown.effects.trash(batch) == .refused(batch))
+            StubURLProtocol.route(
+                "GET /drive/shares",
+                json: #"{"Code":1000,"Shares":[{"ShareID":"share","VolumeID":"","LinkID":"root","State":1}]}"#)
+            #expect(await unknown.effects.trash(batch) == .refused(batch))
+            await #expect(throws: DriveBridgeError.self) { try await unknown.bridge.trash([unanswered]) }
+            #expect(!StubURLProtocol.requests().contains { $0.path.contains("trash_multiple") })
+
+            let fixture = try await RestoreWithoutTrashListingTests.Fixture(frameTrashTime: 1001)
+            defer { fixture.close() }
+            StubURLProtocol.route(
+                "POST /drive/v2/volumes/own-volume/trash_multiple",
+                json: #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":1000}}]}"#)
+            #expect(await fixture.effects.trash([foreign]) == .done)
+            #expect(await fixture.effects.trash(batch) == .retrying([unanswered]))
+            let posts = StubURLProtocol.requests().filter { $0.path.contains("trash_multiple") }
+            #expect(try posts.map(linkIDs(inBodyOf:)) == [["main", "late"]])
+            #expect(await fixture.effects.restore([main, foreign]) == .done)
+            #expect(try fixture.restoredLinkIDs() == [["main"], ["frame"]])
+
+            let route = "POST /drive/v2/volumes/own-volume/trash_multiple"
+            for code in [URLError.Code.dataNotAllowed, .internationalRoamingOff, .notConnectedToInternet] {
+                StubURLProtocol.fail(route, code: code.rawValue)
+                #expect(await fixture.effects.trash([main]) == .refused([main]))
+            }
+            await #expect(throws: URLError.self) { try await fixture.bridge.trash([main]) }
+            await #expect(throws: ConnectionLossWait.WriteFailure.self) {
+                try await fixture.bridge.trashSeries([main]) {}
+            }
+            // A refusal before URLSession created a task has no start metrics.
+            await #expect(throws: URLError.self) {
+                try await fixture.bridge.trashSeries([main]) { throw URLError(.notConnectedToInternet) }
+            }
+            StubURLProtocol.fail(route, code: NSURLErrorNetworkConnectionLost)
+            #expect(await fixture.effects.trash([main]) == .retrying([main]))
+        }
+
         @Test func trashPostsLinkIDsToV2VolumeTrashMultiple() async throws {
             StubURLProtocol.reset()
             StubURLProtocol.route(
@@ -347,6 +392,25 @@ extension DriveSessionStubSuite {
             #expect(batch == PendingBatchEffectResult(retry: [unanswered]))
             #expect(allRefused == .permanentFailure)
             #expect(transport == .retrying([answered, refused]))
+            #expect(transport.notApplied.isEmpty)
+            for code in [
+                URLError.Code.notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost,
+                .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff,
+            ] {
+                let bare = await ProtonPendingRemoteEffects.runBatch([answered, refused]) { throw URLError(code) }
+                #expect(bare == transport)
+            }
+            for error: any Error in [
+                ConnectionLossWait.WriteFailure.neverStarted(URLError(.notConnectedToInternet)),
+                ProtonAuthError.apiError(code: 429, message: ""),
+                ProtonAuthError.apiError(code: 503, message: ""),
+                UploadError.retryableBackend(code: 401, message: ""), DriveBridgeError.noPhotosShare,
+                TrashedSeriesRestoreJournal.unavailable,
+            ] {
+                let unsent = await ProtonPendingRemoteEffects.runBatch([answered, refused]) { throw error }
+                #expect(unsent.retry == transport.retry)
+                #expect(unsent.notApplied == transport.retry)
+            }
         }
 
         @Test func restorePutsLinkIDsToRestoreMultiple() async throws {
@@ -509,6 +573,23 @@ extension DriveSessionStubSuite {
             #expect(before != after)
         }
 
+        /// The edit replacement reads a missing link as removed from the library, so only a complete answer may omit one.
+        @Test(arguments: [
+            #"{"Code":1000,"Links":[],"Partial":true}"#,
+            #"{"Code":1000}"#,
+            #"{"Code":1000,"Links":[{"LinkID":"photo"}]}"#,
+            #"{"Code":1000,"Links":[{"LinkID":"photo","State":7}]}"#,
+            #"{"Code":1000,"Links":[{"LinkID":"photo","State":1,"Trashed":123}]}"#,
+        ])
+        func anUnprovenStateIsNoAnswerAboutActivePhotos(response: String) async throws {
+            StubURLProtocol.reset()
+            StubURLProtocol.route("POST /drive/shares/share1/links/fetch_metadata", json: response)
+
+            await #expect(throws: (any Error).self) {
+                try await makeSession().fetchActiveLinkIDs(shareID: "share1", among: ["photo"])
+            }
+        }
+
         @Test func strictVisibilityRejectsNestedPartialMetadata() async throws {
             StubURLProtocol.reset()
             StubURLProtocol.route(
@@ -521,6 +602,44 @@ extension DriveSessionStubSuite {
                 _ = try await makeSession().fetchLinkVisibility(
                     shareID: "share1", linkIDs: ["photo"], requiresCompleteResponse: true)
             }
+        }
+
+        @Test func undoRequiresOneUnambiguousNameRowForEachFile() async throws {
+            let route = "POST /drive/shares/share1/links/fetch_metadata"
+            let main =
+                #"{"LinkID":"main","Name":"edit","State":1,"FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":null}}}}"#
+            let file =
+                #"{"LinkID":"file","Name":"original","State":1,"FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":"main"}}}}"#
+            let session = makeSession()
+            StubURLProtocol.reset()
+            for response in [
+                #"{"Code":1000,"Partial":true,"Links":[\#(main),\#(file)]}"#,
+                #"{"Code":1000,"Links":[\#(main),\#(file),{"LinkID":"file","Name":"other"}]}"#,
+                #"{"Code":1000,"Links":[\#(main),\#(main)]}"#,
+            ] {
+                StubURLProtocol.route(route, json: response)
+                await #expect(throws: AlbumReadIncompleteError.self) {
+                    try await session.fetchEditedPhotoLinks(shareID: "share1", linkIDs: ["main", "file"])
+                }
+            }
+            StubURLProtocol.route(route, json: #"{"Code":1000,"Links":[\#(file),\#(main)]}"#)
+            let links = try await session.fetchEditedPhotoLinks(shareID: "share1", linkIDs: ["main", "file"])
+            #expect(links.compactMap(\.name).sorted() == ["edit", "original"])
+            let repeated = ["main"] + Array(repeating: "file", count: 151)
+            let count = StubURLProtocol.requests().count
+            await #expect(throws: AlbumReadIncompleteError.self) {
+                try await session.fetchEditedPhotoLinks(shareID: "share1", linkIDs: repeated)
+            }
+            #expect(StubURLProtocol.requests().count == count)
+            var files: [String: BurstFrameVerdicts.RelatedFile] = [
+                "main": .init(mimeType: "image/jpeg", name: "one.jpg"),
+                "a": .init(name: "one.heic"), "edit": .init(name: "one.aae"),
+            ]
+            #expect(DriveSDKBridge.selectedOriginal(main: "main", files: files) == "a")
+            files["b"] = .init(name: "one.png")
+            #expect(DriveSDKBridge.selectedOriginal(main: "main", files: files) == nil)
+            files["a"] = nil
+            #expect(DriveSDKBridge.selectedOriginal(main: "main", files: files) == "b")
         }
 
         @Test func linkVisibilityReadsTheStateAndTheMainPhoto() async throws {
@@ -545,6 +664,9 @@ extension DriveSessionStubSuite {
                         isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1_790_000_000))
             #expect(links["original"] == .init(isActive: true, mainPhotoLinkID: "trashed-edit", hasExplicitState: true))
             #expect(links["deleted"] == nil, "a link that the server no longer knows is absent")
+            let active = try await makeSession().fetchActiveLinkIDs(
+                shareID: "share1", among: ["trashed-edit", "original"])
+            #expect(active == ["original"])
         }
 
         @Test(arguments: ["{}", #"{"LinkID":"unknown"}"#, #"{"LinkID":"photo"},{"LinkID":"photo"}"#])
@@ -568,15 +690,24 @@ extension DriveSessionStubSuite {
                 "POST /drive/shares/share1/links/fetch_metadata",
                 json: #"""
                     {"Code":1000,"Links":[
+                        {"LinkID":"valid","State":1},
+                        {"LinkID":"conflict","State":1,"Trashed":123,
+                         "FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":null}}}},
                         {"LinkID":"photo","Type":2,"State":99,
                          "FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":null}}}}
                     ]}
                     """#)
 
             let links = try await makeSession().fetchLinkVisibility(
-                shareID: "share1", linkIDs: ["photo"], requiresCompleteResponse: true)
+                shareID: "share1", linkIDs: ["photo", "conflict", "valid"], requiresCompleteResponse: true)
 
             #expect(links["photo"]?.hasExplicitPhotoState == false)
+            #expect(links["valid"]?.isActive == true)
+            let conflict = try #require(links["conflict"])
+            #expect(!conflict.isActive)
+            #expect(!conflict.hasExplicitPhotoState)
+            #expect(conflict.trashTime == nil)
+            #expect(conflict.rootCopyAnswer == .notFinal)
         }
 
         @Test func linkVisibilityWithoutAStateKeepsTheMainPhotoButNoExplicitState() async throws {

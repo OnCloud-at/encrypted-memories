@@ -8,20 +8,32 @@ import XCTest
 final class FakeEditReplacementRemote: EditReplacementRemote, @unchecked Sendable {
     private let lock = NSLock()
     var active: Set<PhotoUID> = []
+    /// Photos whose state the server does not answer.
+    var unreadable: Set<PhotoUID> = []
+    /// Uploads that a test made. They are active until a trash moves them, as on the server.
+    var uploads: (@Sendable () -> Set<PhotoUID>)?
     var favorites: Set<PhotoUID> = []
+    private(set) var favoriteReads = 0
     /// The number of trash writes that fail before one succeeds.
     var trashFailures = 0
+    /// Photos that another device removes while the trash write runs.
+    var removedDuringTrash: Set<PhotoUID> = []
     private(set) var trashed: [[PhotoUID]] = []
     private(set) var markedFavorite: [[PhotoUID]] = []
 
-    func ownPhotosVolumeID() async throws -> String { "vol" }
+    var volumeID = "vol"
+    func ownPhotosVolumeID() async throws -> String { volumeID }
 
     func activeUIDs(among uids: [PhotoUID]) async throws -> Set<PhotoUID> {
-        lock.withLock { active.intersection(uids) }
+        if !unreadable.isDisjoint(with: uids) { throw UploadError.backend("no answer") }
+        return lock.withLock { active.union(uploads?().subtracting(trashed.joined()) ?? []).intersection(uids) }
     }
 
     func favoriteUIDs(among uids: [PhotoUID]) async throws -> Set<PhotoUID> {
-        lock.withLock { favorites.intersection(uids) }
+        lock.withLock {
+            favoriteReads += 1
+            return favorites.intersection(uids)
+        }
     }
 
     func markFavorite(_ uids: [PhotoUID]) async throws {
@@ -38,7 +50,7 @@ final class FakeEditReplacementRemote: EditReplacementRemote, @unchecked Sendabl
                 throw UploadError.backend("trash failed")
             }
             trashed.append(uids)
-            active.subtract(uids)
+            active.subtract(removedDuringTrash.union(uids))
         }
     }
 
@@ -49,14 +61,25 @@ final class FakeEditReplacementRemote: EditReplacementRemote, @unchecked Sendabl
 final class FakeAlbumCarryOver: SeriesAlbumCarryOver, @unchecked Sendable {
     private let lock = NSLock()
     var memberships: [PhotoUID: [SeriesAlbumReference]] = [:]
+    /// Memberships that another device adds while the first album write runs.
+    var addedDuringWrite: [PhotoUID: [SeriesAlbumReference]] = [:]
     private(set) var added: [(uids: [PhotoUID], albumID: String)] = []
+    var duringWrite: (() -> Void)?
 
     func albums(containing uid: PhotoUID) async throws -> [SeriesAlbumReference] {
         lock.withLock { memberships[uid] ?? [] }
     }
 
     func addPhotos(_ uids: [PhotoUID], toOwnAlbum albumID: String) async throws {
-        lock.withLock { added.append((uids, albumID)) }
+        lock.withLock {
+            added.append((uids, albumID))
+            for uid in uids {
+                memberships[uid, default: []].append(.init(volumeID: uid.volumeID, albumID: albumID))
+            }
+            memberships.merge(addedDuringWrite) { $0 + $1 }
+            addedDuringWrite = [:]
+            duringWrite?()
+        }
     }
 
     var addCalls: [(uids: [PhotoUID], albumID: String)] { lock.withLock { added } }
@@ -84,7 +107,10 @@ final class CachedAlbumCarryOver: SeriesAlbumCarryOver, @unchecked Sendable {
 
     func addPhotos(_ uids: [PhotoUID], toOwnAlbum albumID: String) async throws {
         let trashCalls = remote.trashCalls.count
-        lock.withLock { added.append((uids, albumID, trashCalls)) }
+        lock.withLock {
+            added.append((uids, albumID, trashCalls))
+            for uid in uids { current[uid, default: []].append(.init(volumeID: uid.volumeID, albumID: albumID)) }
+        }
     }
 
     var addCalls: [(uids: [PhotoUID], albumID: String, trashCallsBefore: Int)] { lock.withLock { added } }
@@ -204,6 +230,15 @@ final class EditReplacementTests: XCTestCase {
         _ = try await pipeline.resolve(before)
         _ = try await pipeline.resolve(descriptor(adopted, filename: "IMG_2.JPG", bytes: "edited"))
         XCTAssertEqual(journal.entry(for: adopted).superseded, [PhotoUID(volumeID: "", nodeID: "theirs")])
+
+        let foreign = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "shared")
+        try await upload(descriptor(foreign, filename: "shared.HEIC", bytes: "before"), as: "foreign")
+        var saved = try XCTUnwrap(store.record(for: foreign))
+        saved.remoteVolumeID = "another"
+        XCTAssertTrue(store.upsert(saved))
+        _ = try await pipeline.resolve(descriptor(foreign, filename: "shared.JPG", bytes: "after"))
+        XCTAssertTrue(journal.entry(for: foreign).isEmpty)
+        XCTAssertNil(journal.entry(for: foreign).proven)
 
         // A trashed duplicate proves nothing that is still visible.
         let trashed = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "asset-trashed")
@@ -966,13 +1001,24 @@ final class EditReplacementTests: XCTestCase {
             SeriesAlbumReference(volumeID: "shared-vol", albumID: "shared-album"),
         ]
         checker.relatedLinkIDsByMainLinkID["old"] = ["old-video"]
-        let replacement = EditedPhotoReplacement(
-            remote: remote, albums: albums, relations: checker, identities: store, journal: journal)
+        checker.partlyTrashedCompounds["old"] = compound("old", related: ["old-video": "video"], deleted: ["gone"])
+        checker.partlyTrashedCompounds["new"] = compound(
+            "new", related: ["new-original": "old", "new-video": "video"], deleted: ["deleted"])
+        for (id, photo) in checker.partlyTrashedCompounds {
+            checker.linkVisibilityByID[id] = .init(
+                isActive: true, mainPhotoLinkID: nil, hasExplicitState: true,
+                relatedPhotoLinkIDs: photo.allRelatedLinkIDs)
+        }
+        let replacement = makeReplacement(remote, albums: albums)
 
         try await replacement.replaceSuperseded(
-            of: asset, with: PhotoUID(volumeID: "", nodeID: "new"), edited: true, holdsOriginal: true)
+            of: asset, with: PhotoUID(volumeID: "", nodeID: "new"), edited: true, holdsOriginal: true,
+            originalSHA1Hex: ["old"])
 
+        XCTAssertEqual(store.ownershipReads.count, 2, "one scan per proof, including after carry-over")
+        XCTAssertTrue(store.ownershipReads.allSatisfy { $0.isSuperset(of: ["old", "old-video", "new-video"]) })
         XCTAssertEqual(remote.favoriteCalls, [[new]])
+        XCTAssertEqual(remote.favoriteReads, 2, "one read before carry-over and one after")
         XCTAssertEqual(albums.addCalls.map(\.albumID), ["own-album"], "a shared album is never a write target")
         XCTAssertEqual(albums.addCalls.first?.uids, [new])
         XCTAssertEqual(remote.trashCalls, [[old]])
@@ -995,11 +1041,11 @@ final class EditReplacementTests: XCTestCase {
             SeriesAlbumReference(volumeID: "vol", albumID: "album-1"),
             SeriesAlbumReference(volumeID: "vol", albumID: "album-2"),
         ]
-        let replacement = EditedPhotoReplacement(
-            remote: remote, albums: albums, relations: checker, identities: store, journal: journal)
+        let replacement = makeReplacement(remote, albums: albums)
 
         try await replacement.replaceSuperseded(
-            of: asset, with: PhotoUID(volumeID: "", nodeID: "new"), edited: true, holdsOriginal: true)
+            of: asset, with: PhotoUID(volumeID: "", nodeID: "new"), edited: true, holdsOriginal: true,
+            originalSHA1Hex: ["old"])
 
         XCTAssertEqual(albums.addCalls.map(\.albumID).sorted(), ["album-1", "album-2"])
         XCTAssertTrue(albums.addCalls.allSatisfy { $0.uids == [new] && $0.trashCallsBefore == 0 })
@@ -1012,19 +1058,26 @@ final class EditReplacementTests: XCTestCase {
         let remote = FakeEditReplacementRemote()
         remote.active = [old, PhotoUID(volumeID: "vol", nodeID: "new")]
         checker.relatedLinkIDsByMainLinkID["old"] = ["new"]
-        let replacement = EditedPhotoReplacement(
-            remote: remote, albums: FakeAlbumCarryOver(), relations: checker, identities: store, journal: journal)
+        let replacement = makeReplacement(remote)
 
         try await replacement.replaceSuperseded(
-            of: asset, with: PhotoUID(volumeID: "vol", nodeID: "new"), edited: true, holdsOriginal: true)
+            of: asset, with: PhotoUID(volumeID: "vol", nodeID: "new"), edited: true, holdsOriginal: true,
+            originalSHA1Hex: ["old"])
 
         XCTAssertTrue(remote.trashCalls.isEmpty, "the trash takes related photos along")
-        XCTAssertTrue(journal.entry(for: asset).superseded.isEmpty)
+        XCTAssertEqual(journal.entry(for: asset).superseded, [old])
     }
 
-    private func makeReplacement(_ remote: FakeEditReplacementRemote) -> EditedPhotoReplacement {
-        EditedPhotoReplacement(
-            remote: remote, albums: FakeAlbumCarryOver(), relations: checker, identities: store, journal: journal)
+    private func makeReplacement(
+        _ remote: FakeEditReplacementRemote, albums: any SeriesAlbumCarryOver = FakeAlbumCarryOver()
+    ) -> EditedPhotoReplacement {
+        checker.committedVisibility = { [unowned checker = checker!] id in
+            let live = remote.active.contains { $0.nodeID == id }
+            let main = checker.relatedLinkIDsByMainLinkID.first { $0.value.contains(id) }?.key
+            return .init(isActive: live, mainPhotoLinkID: main, hasExplicitState: true, trashTime: live ? nil : 1)
+        }
+        return EditedPhotoReplacement(
+            remote: remote, albums: albums, relations: checker, identities: store, journal: journal)
     }
 
     func testAnEarlierPhotoThatAnotherLibraryAssetNeedsStays() async throws {
@@ -1039,7 +1092,8 @@ final class EditReplacementTests: XCTestCase {
         remote.active = [old, PhotoUID(volumeID: "vol", nodeID: "new")]
 
         try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: PhotoUID(volumeID: "vol", nodeID: "new"), edited: true, holdsOriginal: true)
+            of: asset, with: PhotoUID(volumeID: "vol", nodeID: "new"), edited: true, holdsOriginal: true,
+            originalSHA1Hex: ["old"])
 
         XCTAssertTrue(remote.trashCalls.isEmpty)
         XCTAssertTrue(journal.entry(for: asset).superseded.isEmpty)
@@ -1092,12 +1146,21 @@ final class EditReplacementTests: XCTestCase {
     private func supersedeOwnUpload(_ uid: PhotoUID) throws {
         try journal.addSuperseded(uid, for: asset)
         try journal.addProven(uid.nodeID, inherited: [], for: asset)
+        checker.compoundsByMainLinkID[uid.nodeID] = compound(uid.nodeID, related: [:])
+        checker.compoundsByMainLinkID["new"] = compound("new", related: ["new-original": "old"])
     }
 
     private func supersede(_ nodeID: String, related: Set<String> = []) -> (PhotoUID, FakeEditReplacementRemote) {
         let old = PhotoUID(volumeID: "vol", nodeID: nodeID)
         try? supersedeOwnUpload(old)
         checker.relatedLinkIDsByMainLinkID[nodeID] = related
+        var earlier = Dictionary(uniqueKeysWithValues: related.map { ($0, $0) })
+        if journal.entry(for: asset).lastUploadWasEdit { earlier["old-original"] = "new" }
+        checker.compoundsByMainLinkID[nodeID] = compound(nodeID, related: earlier)
+        if related.contains("old-adjustments") {
+            checker.compoundsByMainLinkID["new"] = compound(
+                "new", related: ["new-original": "old", "new-adjustments": "old-adjustments"])
+        }
         let remote = FakeEditReplacementRemote()
         // The photo that replaces the earlier one is in the library, like the upload that just finished.
         remote.active = [old, new]
@@ -1106,13 +1169,22 @@ final class EditReplacementTests: XCTestCase {
 
     private let new = PhotoUID(volumeID: "vol", nodeID: "new")
 
-    private func compound(_ main: String, related: [String: String]) -> UploadRemoteCompound {
+    private func compound(_ main: String, related: [String: String], deleted: Set<String> = []) -> UploadRemoteCompound
+    {
         func file(_ linkID: String, _ content: String) -> UploadRemoteCompound.File {
             .init(linkID: linkID, contentHash: "ch(\(content))", nameHash: "nh(\(linkID))", mimeType: "image/jpeg")
         }
         return UploadRemoteCompound(
             main: file(main, main), related: related.sorted { $0.key < $1.key }.map { file($0.key, $0.value) },
-            tags: [], externalIdentifier: nil, captureDate: nil, modificationDate: nil)
+            tags: [], externalIdentifier: nil, captureDate: nil, modificationDate: nil,
+            allRelatedLinkIDs: deleted.union(related.keys))
+    }
+
+    /// The server lists the same video under the earlier photo and the new one.
+    private func haveTheVideoUnderBoth(_ main: String) {
+        checker.compoundsByMainLinkID[main] = compound(main, related: [main + "-video": "video"])
+        checker.compoundsByMainLinkID["new"] = compound(
+            "new", related: ["new-original": main, "new-video": "video"])
     }
 
     func testAnUnprovenEarlierPhotoStaysWhenOneOfItsFilesHasNoTwinUnderTheNewPhoto() async throws {
@@ -1125,19 +1197,36 @@ final class EditReplacementTests: XCTestCase {
         checker.compoundsByMainLinkID["new"] = compound(
             "new", related: ["new-original": "old", "new-video": "video"])
 
+        // Another device removed the new photo before the end.
+        remote.active = [old]
+        let removed = try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
+        XCTAssertEqual(removed, .replacementGone)
+        XCTAssertEqual(journal.entry(for: asset).superseded, [old])
+
+        remote.active = [old, new]
         let outcome = try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: new, edited: true, holdsOriginal: true)
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
 
         XCTAssertEqual(outcome, .kept)
         XCTAssertTrue(remote.trashCalls.isEmpty, "the trash would take the only copy of the adjustments along")
         XCTAssertTrue(journal.entry(for: asset).superseded.isEmpty)
+
+        // The adjustments are in the trash. A restore must not put them under a trashed photo.
+        try journal.addSuperseded(old, for: asset)
+        checker.compoundsByMainLinkID["old"] = nil
+        checker.partlyTrashedCompounds["old"] = compound("old", related: ["old-video": "video"])
+        let partlyTrashed = try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
+        XCTAssertEqual(partlyTrashed, .waiting)
+        XCTAssertTrue(remote.trashCalls.isEmpty)
         XCTAssertTrue(checker.relatedLookups.isEmpty, "the compound names the related files")
 
         // With a twin of each file the trash loses nothing, so the photo leaves.
         try journal.addSuperseded(old, for: asset)
         checker.compoundsByMainLinkID["old"] = compound("old", related: ["old-video": "video"])
         let replaced = try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: new, edited: true, holdsOriginal: true)
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
         XCTAssertEqual(replaced, .replaced(retiredAny: true))
         XCTAssertEqual(remote.trashCalls, [[old]])
         XCTAssertEqual(Set(journal.entry(for: asset).retired), ["old", "old-video"])
@@ -1153,7 +1242,7 @@ final class EditReplacementTests: XCTestCase {
         checker.compoundsByMainLinkID["new"] = compound("new", related: ["new-original": "original"])
 
         let outcome = try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: new, edited: true, holdsOriginal: true)
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["original"])
 
         XCTAssertEqual(outcome, .kept)
         XCTAssertTrue(remote.trashCalls.isEmpty, "the trash would take the only copy of the earlier edit along")
@@ -1170,6 +1259,7 @@ final class EditReplacementTests: XCTestCase {
                 let remote = FakeEditReplacementRemote()
                 remote.active = [old, new]
                 let relations = FakeChecker()
+                relations.linkActivityProvider = { _ in true }
                 if route == "unproven" {
                     try journal.addSuperseded(old, for: source)
                 } else {
@@ -1216,7 +1306,7 @@ final class EditReplacementTests: XCTestCase {
         for _ in 0..<2 {
             do {
                 try await makeReplacement(remote).replaceSuperseded(
-                    of: asset, with: new, edited: true, holdsOriginal: true)
+                    of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
                 XCTFail("a transient failure retries the replacement")
             } catch {}
             XCTAssertEqual(journal.entry(for: asset).superseded, [old], "the earlier photo still waits")
@@ -1224,7 +1314,7 @@ final class EditReplacementTests: XCTestCase {
         }
 
         let outcome = try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: new, edited: true, holdsOriginal: true)
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
         XCTAssertEqual(outcome, .replaced(retiredAny: true))
         XCTAssertEqual(remote.trashCalls, [[old]])
     }
@@ -1239,17 +1329,17 @@ final class EditReplacementTests: XCTestCase {
         // The server state is incomplete: no compound.
         try journal.addSuperseded(old, for: asset)
         let incomplete = try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: new, edited: true, holdsOriginal: true)
-        XCTAssertEqual(incomplete, .kept)
-        XCTAssertTrue(journal.entry(for: asset).superseded.isEmpty)
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
+        XCTAssertEqual(incomplete, .waiting)
+        XCTAssertEqual(journal.entry(for: asset).superseded, [old])
 
         // A failure that a retry cannot fix.
         try journal.addSuperseded(old, for: asset)
         checker.compoundErrorsByMainLinkID["old"] = [UploadError.backend("The name cannot be decrypted")]
         let final = try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: new, edited: true, holdsOriginal: true)
-        XCTAssertEqual(final, .kept)
-        XCTAssertTrue(journal.entry(for: asset).superseded.isEmpty)
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
+        XCTAssertEqual(final, .waiting)
+        XCTAssertEqual(journal.entry(for: asset).superseded, [old])
         XCTAssertTrue(remote.trashCalls.isEmpty)
     }
 
@@ -1264,7 +1354,8 @@ final class EditReplacementTests: XCTestCase {
 
     func testUndoingAnEditThatTheBackupUploadedReplacesTheEdit() async throws {
         try await makeReplacement(FakeEditReplacementRemote()).replaceSuperseded(
-            of: asset, with: PhotoUID(volumeID: "vol", nodeID: "edit"), edited: true, holdsOriginal: true)
+            of: asset, with: PhotoUID(volumeID: "vol", nodeID: "edit"), edited: true, holdsOriginal: true,
+            originalSHA1Hex: ["old"])
         XCTAssertTrue(journal.entry(for: asset).lastUploadWasEdit)
         let (old, remote) = supersede("edit")
 
@@ -1290,7 +1381,7 @@ final class EditReplacementTests: XCTestCase {
         let (old, remote) = supersede("old", related: ["old-video"])
 
         let waiting = try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: new, edited: true, holdsOriginal: true)
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
         XCTAssertEqual(waiting, .waiting)
         XCTAssertTrue(remote.trashCalls.isEmpty, "the edit did not upload the video of the Live Photo again")
         XCTAssertEqual(
@@ -1298,7 +1389,9 @@ final class EditReplacementTests: XCTestCase {
 
         // The next edit uploads the video again under the new photo.
         _ = row(.livePairedVideo, at: "new-video")
-        try await makeReplacement(remote).replaceSuperseded(of: asset, with: new, edited: true, holdsOriginal: true)
+        haveTheVideoUnderBoth("old")
+        try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
         XCTAssertEqual(remote.trashCalls, [[old]])
         XCTAssertEqual(store.record(for: video)?.remoteLinkID, "new-video")
     }
@@ -1311,7 +1404,7 @@ final class EditReplacementTests: XCTestCase {
         XCTAssertTrue(store.upsert(trashed))
         let (old, remote) = supersede("old", related: ["old-video"])
         let outcome = try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: new, edited: true, holdsOriginal: true)
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
         XCTAssertEqual(outcome, .waiting)
         XCTAssertTrue(remote.trashCalls.isEmpty)
         XCTAssertEqual(journal.entry(for: asset).superseded, [old])
@@ -1323,9 +1416,9 @@ final class EditReplacementTests: XCTestCase {
         let liveVideo = row(.livePairedVideo, at: "old-video")
         let plainVideo = row(.photoKit(role: "pairedVideo", ordinal: 0), at: "new-video")
         let (old, remote) = supersede("old", related: ["old-video"])
-
+        haveTheVideoUnderBoth("old")
         let outcome = try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: new, edited: true, holdsOriginal: true)
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
 
         XCTAssertEqual(outcome, .replaced(retiredAny: true))
         XCTAssertEqual(remote.trashCalls, [[old]])
@@ -1339,7 +1432,7 @@ final class EditReplacementTests: XCTestCase {
         // Turning the Live effect on again undoes the edit that turned it off.
         try journal.recordUpload(edited: true, for: asset)
         let (old, remote) = supersede("old", related: ["old-video"])
-
+        checker.compoundsByMainLinkID["new"] = compound("new", related: ["new-video": "old-video"])
         let outcome = try await makeReplacement(remote).replaceSuperseded(
             of: asset, with: new, edited: false, holdsOriginal: true)
 
@@ -1353,7 +1446,7 @@ final class EditReplacementTests: XCTestCase {
         let (old, remote) = supersede("old", related: ["old-video"])
 
         let outcome = try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: new, edited: true, holdsOriginal: true)
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
 
         XCTAssertEqual(outcome, .waiting)
         XCTAssertTrue(remote.trashCalls.isEmpty, "the video lives only under the earlier photo")
@@ -1382,10 +1475,279 @@ final class EditReplacementTests: XCTestCase {
         remote.active = [old]
 
         let outcome = try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: new, edited: true, holdsOriginal: true)
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
 
         XCTAssertEqual(outcome, .replacementGone)
         XCTAssertTrue(remote.trashCalls.isEmpty, "the earlier photo stays")
+
+        // The edit still has not returned on the next attempt.
+        XCTAssertTrue(store.forgetRemoteLinks(["old-video"], of: asset))
+        let before = journal.entry(for: asset)
+        let late = try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
+        XCTAssertEqual(late, .replacementGone)
+        XCTAssertTrue(remote.trashCalls.isEmpty)
+        XCTAssertEqual(journal.entry(for: asset), before, "no trash was prepared")
+    }
+
+    func testAReplacementDropsOnlyTargetsProvenToBelongToAnotherVolume() async throws {
+        let (old, remote) = supersede("old")
+        let foreign = PhotoUID(volumeID: "other", nodeID: "stale")
+        try supersedeOwnUpload(foreign)
+        remote.active.insert(foreign)
+        let before = journal.entry(for: asset)
+        for (volume, primary) in [("", PhotoUID(volumeID: "", nodeID: "new")), ("vol", foreign)] {
+            remote.volumeID = volume
+            do {
+                try await makeReplacement(remote).replaceSuperseded(
+                    of: asset, with: primary, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
+                XCTFail("the replacement must belong to the known library")
+            } catch SeriesDissolutionError.notOwnLibrary {}
+            XCTAssertEqual(journal.entry(for: asset), before)
+            XCTAssertTrue(remote.trashCalls.isEmpty)
+        }
+
+        try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
+        XCTAssertEqual(remote.trashCalls, [[old]])
+        let settled = journal.entry(for: asset)
+        XCTAssertTrue(settled.allSuperseded.isEmpty)
+        XCTAssertFalse(settled.namedLinkIDs.contains(foreign.nodeID))
+    }
+
+    func testAReplacementThatAnotherDeviceRemovesNeverCountsAsBackedUp() async throws {
+        let (old, remote) = supersede("old")
+        remote.active = [old]
+
+        let before = try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
+
+        XCTAssertEqual(before, .replacementGone)
+        XCTAssertTrue(remote.trashCalls.isEmpty, "the earlier photo is the only copy")
+
+        remote.active = [old, new]
+        for state in [
+            RemoteLinkVisibility(isActive: true, mainPhotoLinkID: "other", hasExplicitState: true),
+            .init(isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, isExplicitDraft: true),
+            .init(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: false),
+        ] {
+            checker.linkVisibilityByID["new"] = state
+            let pending = try await makeReplacement(remote).replaceSuperseded(
+                of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
+            XCTAssertEqual(pending, .waiting)
+            XCTAssertTrue(remote.trashCalls.isEmpty)
+            XCTAssertEqual(journal.entry(for: asset).superseded, [old])
+        }
+        checker.linkVisibilityByID["new"] = .some(nil)
+        checker.deletionMetadata = .init(states: ["new": 1], complete: true)
+        let omitted = try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
+        XCTAssertEqual(omitted, .waiting)
+        XCTAssertTrue(remote.trashCalls.isEmpty)
+        checker.linkVisibilityByID = [:]
+        remote.removedDuringTrash = [new]
+        for _ in 0..<2 {
+            let after = try await makeReplacement(remote).replaceSuperseded(
+                of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
+            XCTAssertEqual(after, .replacementGone, "no copy is left in the library")
+        }
+        XCTAssertEqual(journal.entry(for: asset).superseded, [old], "a retry knows the replaced photo")
+    }
+
+    func testAnAlbumThatAnotherDeviceAddsDuringTheCarryOverReachesTheReplacement() async throws {
+        let (old, remote) = supersede("old")
+        let albums = FakeAlbumCarryOver()
+        albums.memberships[old] = [SeriesAlbumReference(volumeID: "vol", albumID: "album-1")]
+        albums.addedDuringWrite[old] = [SeriesAlbumReference(volumeID: "vol", albumID: "album-2")]
+
+        let replacement = makeReplacement(remote, albums: albums)
+        let pending = try await replacement.replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
+        XCTAssertEqual(pending, .waiting)
+        XCTAssertTrue(remote.trashCalls.isEmpty)
+        XCTAssertEqual(journal.entry(for: asset).superseded, [old])
+
+        try await replacement.replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
+        XCTAssertEqual(Set(albums.memberships[new, default: []].map(\.albumID)), ["album-1", "album-2"])
+        XCTAssertEqual(remote.trashCalls, [[old]])
+    }
+
+    func testCarryOverExpiresTheProofOfTheFilesAndFavorite() async throws {
+        for change in ["attachment", "original", "favorite", "role", "drift"] {
+            let (old, remote) = supersede("old")
+            let albums = FakeAlbumCarryOver()
+            albums.memberships[old] = [.init(volumeID: "vol", albumID: "own")]
+            albums.duringWrite = { [self] in
+                switch change {
+                case "attachment": checker.compoundsByMainLinkID["old"] = compound("old", related: ["late": "only"])
+                case "original": checker.compoundsByMainLinkID["new"] = compound("new", related: [:])
+                case "favorite": remote.favorites.insert(old)
+                case "drift":
+                    checker.linkVisibilityByID["old"] = .init(
+                        isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, relatedPhotoLinkIDs: ["late"])
+                default:
+                    checker.linkVisibilityByID["new"] = .init(
+                        isActive: true, mainPhotoLinkID: "other", hasExplicitState: true)
+                }
+            }
+            let result = try await makeReplacement(remote, albums: albums).replaceSuperseded(
+                of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
+            XCTAssertEqual(result, change == "attachment" ? .kept : .waiting)
+            XCTAssertTrue(remote.trashCalls.isEmpty)
+            XCTAssertNil(journal.entry(for: asset).retireIntent)
+        }
+    }
+
+    private func editedCompound(_ main: String, original: String) -> UploadRemoteCompound {
+        func file(_ linkID: String, _ content: String, _ name: String) -> UploadRemoteCompound.File {
+            .init(linkID: linkID, contentHash: "ch(\(content))", nameHash: name, mimeType: "text/xml")
+        }
+        return .init(
+            main: file(main, main, main),
+            related: [
+                file("\(main)-file", main + "-data", "adjustments"), file("\(main)-original", original, "photo"),
+            ],
+            tags: [], externalIdentifier: nil, captureDate: nil, modificationDate: nil)
+    }
+
+    func testAFileThatAnotherDeviceAddedToAnOwnUploadNeverLeavesWithoutATwin() async throws {
+        _ = row(.photoKit(role: "adjustmentData", ordinal: 0), at: "new-file")
+        let (old, remote) = supersede("old", related: ["old-file", "old-original"])
+        checker.compoundsByMainLinkID = [:]
+        func replace(original: String = "old") async throws -> EditedPhotoReplacement.Outcome {
+            try await makeReplacement(remote).replaceSuperseded(
+                of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: [original])
+        }
+        let unreadable = try await replace()
+        XCTAssertEqual(unreadable, .waiting)
+        XCTAssertEqual(journal.entry(for: asset).superseded, [old])
+
+        // An original main and an unrelated compound both lack proof of an earlier edit.
+        for original in ["old", "unrelated"] {
+            try supersedeOwnUpload(old)
+            checker.compoundsByMainLinkID = [
+                "old": editedCompound("old", original: original), "new": editedCompound("new", original: original),
+            ]
+            let unique = try await replace(original: original == "old" ? "old" : "missing")
+            XCTAssertEqual(unique, original == "old" ? .kept : .waiting)
+        }
+        XCTAssertTrue(remote.trashCalls.isEmpty)
+    }
+
+    func testAFileOfAnotherNameOrTypeDoesNotCountAsTheNewEditFile() async throws {
+        _ = row(.photoKit(role: "adjustmentData", ordinal: 0), at: "new-file")
+        let (old, remote) = supersede("old", related: ["old-file", "old-original"])
+        func file(
+            _ linkID: String, _ content: String, _ name: String, type: String = "text/xml"
+        ) -> UploadRemoteCompound.File {
+            .init(linkID: linkID, contentHash: "ch(\(content))", nameHash: name, mimeType: type)
+        }
+        for other in [
+            file("old-file", "old-data", "other-edit"),
+            file("old-file", "old-data", "adjustments", type: "image/jpeg"),
+        ] {
+            try supersedeOwnUpload(old)
+            checker.compoundsByMainLinkID = [
+                "old": .init(
+                    main: file("old", "old", "old"), related: [other, file("old-original", "photo", "photo")],
+                    tags: [], externalIdentifier: nil, captureDate: nil, modificationDate: nil),
+                "new": editedCompound("new", original: "photo"),
+            ]
+            let outcome = try await makeReplacement(remote).replaceSuperseded(
+                of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["photo"])
+            XCTAssertEqual(outcome, .kept, "the new edit has no file of the earlier name and type")
+            XCTAssertTrue(remote.trashCalls.isEmpty)
+        }
+    }
+
+    func testAnEarlierEditStaysWhenTheNewCompoundLacksTheOriginal() async throws {
+        _ = row(.photoKit(role: "adjustmentData", ordinal: 0), at: "new-file")
+        _ = row(.photoKit(role: "other", ordinal: 0), at: "old-original")
+        let (old, remote) = supersede("old", related: ["old-file", "old-original"])
+        try supersedeOwnUpload(old)
+        checker.compoundsByMainLinkID = [
+            "old": editedCompound("old", original: "photo"),
+            "new": .init(
+                main: .init(linkID: "new", contentHash: "ch(new)", nameHash: "new", mimeType: "text/xml"),
+                related: [
+                    .init(
+                        linkID: "new-file", contentHash: "ch(new-data)", nameHash: "adjustments",
+                        mimeType: "text/xml")
+                ],
+                tags: [], externalIdentifier: nil, captureDate: nil, modificationDate: nil),
+        ]
+        let outcome = try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["photo"])
+        XCTAssertEqual(outcome, .waiting)
+        checker.compoundsByMainLinkID = [
+            "old": compound("old", related: ["movie": "same"]),
+            "new": compound("new", related: ["copy": "same"]),
+        ]
+        let twinOnly = try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
+        XCTAssertEqual(twinOnly, .waiting)
+        XCTAssertTrue(remote.trashCalls.isEmpty)
+    }
+
+    func testTwoEditFilesOfTheSameNameKeepTheEarlierPhoto() async throws {
+        _ = row(.photoKit(role: "adjustmentData", ordinal: 0), at: "new-file")
+        _ = row(.photoKit(role: "adjustmentData", ordinal: 1), at: "new-file2")
+        let (old, remote) = supersede("old", related: ["old-file", "old-original"])
+        try supersedeOwnUpload(old)
+        func file(_ linkID: String, _ content: String, _ name: String) -> UploadRemoteCompound.File {
+            .init(linkID: linkID, contentHash: "ch(\(content))", nameHash: name, mimeType: "text/xml")
+        }
+        checker.compoundsByMainLinkID = [
+            "old": editedCompound("old", original: "photo"),
+            "new": .init(
+                main: file("new", "new", "new"),
+                related: [
+                    file("new-file", "new-data", "adjustments"), file("new-file2", "new-data2", "adjustments"),
+                    file("new-original", "photo", "photo"),
+                ],
+                tags: [], externalIdentifier: nil, captureDate: nil, modificationDate: nil),
+        ]
+        let outcome = try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["photo"])
+        XCTAssertEqual(outcome, .kept, "two edit files of the same name do not prove which one replaced it")
+        XCTAssertTrue(remote.trashCalls.isEmpty)
+    }
+
+    func testAFileNamedByAnotherAssetDoesNotCountAsTheNewEditFile() async throws {
+        let other = UploadSourceIdentity(
+            kind: .photoLibraryAsset, identifier: "other-asset",
+            resource: .photoKit(role: "adjustmentData", ordinal: 0))
+        store.upsert(
+            UploadIdentityRecord(
+                source: other, filename: "new-file", correctedName: "new-file", fileSize: 1,
+                modificationDate: .distantPast, sha1Hex: "new-file", nameHash: "nh(new-file)",
+                contentHash: "ch(new-file)", hashKeyEpoch: "epoch", remoteVolumeID: "vol", remoteLinkID: "new-file",
+                outcome: UploadIdentityManifestStore.Outcome.uploaded.rawValue, updatedAt: .distantPast))
+        let (old, remote) = supersede("old", related: ["old-file", "old-original"])
+        try supersedeOwnUpload(old)
+        checker.compoundsByMainLinkID = [
+            "old": editedCompound("old", original: "photo"),
+            "new": editedCompound("new", original: "photo"),
+        ]
+        let outcome = try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["photo"])
+        XCTAssertEqual(outcome, .kept, "another asset's file does not prove this photo's earlier edit file")
+        XCTAssertTrue(remote.trashCalls.isEmpty)
+    }
+
+    func testASecondEditReplacesAnEditThatPredatesTheJournal() async throws {
+        _ = row(.photoKit(role: "other", ordinal: 0), at: "new-file")
+        let (old, remote) = supersede("old", related: ["old-file", "old-original"])
+        XCTAssertNil(journal.entry(for: asset).uploadedEdit)
+        checker.compoundsByMainLinkID = [
+            "old": editedCompound("old", original: "photo"),
+            "new": editedCompound("new", original: "photo"),
+        ]
+        let edited = try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["photo"])
+        XCTAssertEqual(edited, .replaced(retiredAny: true))
+        XCTAssertEqual(remote.trashCalls, [[old]])
     }
 
     func testTheOriginalOfAnEditStaysUntilAnUneditedPrimaryCarriesIt() async throws {
@@ -1394,7 +1756,7 @@ final class EditReplacementTests: XCTestCase {
         let (old, remote) = supersede("old", related: ["old-original"])
 
         let waiting = try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: new, edited: true, holdsOriginal: true)
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
         XCTAssertEqual(waiting, .waiting)
         XCTAssertTrue(remote.trashCalls.isEmpty, "the new edit did not upload the original again")
 
@@ -1413,6 +1775,8 @@ final class EditReplacementTests: XCTestCase {
 
         try journal.recordUpload(edited: true, for: asset)
         try supersedeOwnUpload(old)
+        checker.compoundsByMainLinkID["old"] = compound(
+            "old", related: ["old-original": "new", "old-adjustments": "old-adjustments"])
         try await makeReplacement(remote).replaceSuperseded(of: asset, with: new, edited: false, holdsOriginal: true)
 
         XCTAssertEqual(remote.trashCalls, [[old]])
@@ -1432,7 +1796,8 @@ final class EditReplacementTests: XCTestCase {
                 bytes: "restored"), as: "restored")
         let (old, remote) = supersede("old")
 
-        try await makeReplacement(remote).replaceSuperseded(of: asset, with: new, edited: true, holdsOriginal: true)
+        try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
 
         XCTAssertEqual(remote.trashCalls, [[old]])
         XCTAssertEqual(
@@ -1446,7 +1811,8 @@ final class EditReplacementTests: XCTestCase {
         store.rejectNextForget()
 
         do {
-            try await makeReplacement(remote).replaceSuperseded(of: asset, with: new, edited: true, holdsOriginal: true)
+            try await makeReplacement(remote).replaceSuperseded(
+                of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
             XCTFail("the manifest write fails")
         } catch UploadError.internalFailure(let failure) {
             XCTAssertEqual(failure, .identityManifestNotUpdated)
@@ -1461,7 +1827,7 @@ final class EditReplacementTests: XCTestCase {
         checker.relatedLinkIDsByMainLinkID["old"] = []
         journal = try XCTUnwrap(EditReplacementJournalFileStore(accountDataDirectory: directory))
         let changed = try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: new, edited: true, holdsOriginal: true)
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
 
         XCTAssertEqual(changed, .replaced(retiredAny: true), "the cached rows still show the trashed photo")
         XCTAssertEqual(journal.entry(for: asset).retired, ["old", "old-adjustments"])
@@ -1481,12 +1847,13 @@ final class EditReplacementTests: XCTestCase {
         let adjustments = row(.photoKit(role: "adjustmentData", ordinal: 0), at: "first-adjustments")
         _ = row(.livePairedVideo, at: "second-video")
         checker.relatedLinkIDsByMainLinkID["second"] = ["second-video"]
+        haveTheVideoUnderBoth("second")
         let remote = FakeEditReplacementRemote()
         remote.active = [second, new]
         journal = try XCTUnwrap(EditReplacementJournalFileStore(accountDataDirectory: directory))
 
         let waiting = try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: new, edited: true, holdsOriginal: true)
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
 
         XCTAssertEqual(waiting, .waiting)
         XCTAssertTrue(remote.trashCalls.isEmpty, "the remaining main protects the video")
@@ -1496,8 +1863,9 @@ final class EditReplacementTests: XCTestCase {
         XCTAssertNil(store.record(for: adjustments)?.remoteLinkID)
 
         _ = row(.livePairedVideo, at: "new-video")
+        haveTheVideoUnderBoth("second")
         let replaced = try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: new, edited: true, holdsOriginal: true)
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["second"])
         XCTAssertEqual(replaced, .replaced(retiredAny: true))
         XCTAssertEqual(remote.trashCalls, [[second]])
         XCTAssertEqual(
@@ -1508,7 +1876,7 @@ final class EditReplacementTests: XCTestCase {
         let file = UploadSourceIdentity.file(URL(fileURLWithPath: "/folder/IMG_3.HEIC"))
 
         try await makeReplacement(FakeEditReplacementRemote()).replaceSuperseded(
-            of: file, with: new, edited: true, holdsOriginal: true)
+            of: file, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
 
         XCTAssertTrue(journal.entry(for: file).isEmpty)
     }
@@ -1520,10 +1888,12 @@ final class EditReplacementTests: XCTestCase {
         remote.active = [old, PhotoUID(volumeID: "vol", nodeID: "new")]
         remote.trashFailures = 1
         checker.relatedLinkIDsByMainLinkID["old"] = ["old-video"]
+        haveTheVideoUnderBoth("old")
 
         do {
             try await makeReplacement(remote).replaceSuperseded(
-                of: asset, with: PhotoUID(volumeID: "vol", nodeID: "new"), edited: true, holdsOriginal: true)
+                of: asset, with: PhotoUID(volumeID: "vol", nodeID: "new"), edited: true, holdsOriginal: true,
+                originalSHA1Hex: ["old"])
             XCTFail("the trash write fails")
         } catch {}
 
@@ -1534,7 +1904,7 @@ final class EditReplacementTests: XCTestCase {
         // On retry, the earlier main is still active and protects this source's original video.
         _ = row(.livePairedVideo, at: "old-video")
         let waiting = try await makeReplacement(remote).replaceSuperseded(
-            of: asset, with: new, edited: true, holdsOriginal: true)
+            of: asset, with: new, edited: true, holdsOriginal: true, originalSHA1Hex: ["old"])
         XCTAssertEqual(waiting, .waiting)
         XCTAssertNil(journal.entry(for: asset).retireIntent, "an active target loses the earlier trash intent")
         XCTAssertTrue(journal.entry(for: asset).retired.isEmpty)

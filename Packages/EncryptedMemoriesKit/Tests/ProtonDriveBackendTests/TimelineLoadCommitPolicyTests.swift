@@ -470,10 +470,10 @@ import Testing
             "video": Link(isActive: true, mainPhotoLinkID: "trashed-edit"),
             "new-video": Link(isActive: true, mainPhotoLinkID: "new-edit"),
             "new-photo": Link(isActive: true, mainPhotoLinkID: nil),
-            "trashed-photo": Link(isActive: false, mainPhotoLinkID: nil),
+            "trashed-photo": Link(isActive: false, mainPhotoLinkID: nil, hasExplicitState: true),
         ]
         let mainPhotos: [String: Link] = [
-            "trashed-edit": Link(isActive: false, mainPhotoLinkID: nil),
+            "trashed-edit": Link(isActive: false, mainPhotoLinkID: nil, hasExplicitState: true),
             "new-edit": Link(isActive: true, mainPhotoLinkID: nil),
         ]
         #expect(TimelineRemoteVisibilityRequirement.mainPhotoLinkIDs(of: links) == ["trashed-edit", "new-edit"])
@@ -483,6 +483,14 @@ import Testing
             mainPhotos: mainPhotos)
 
         #expect(awaited == ["new-video", "new-photo"], "only files of active photos can still appear")
+
+        let conflict = Link(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 123)
+        let missing: Set<String> = ["new-photo", "new-video"]
+        #expect(
+            TimelineRemoteVisibilityRequirement.awaited(
+                missing,
+                links: ["new-photo": conflict, "new-video": Link(isActive: true, mainPhotoLinkID: "new-edit")],
+                mainPhotos: ["new-edit": conflict]) == missing)
     }
 
     @Test func aRelatedFileWhoseMainPhotoIsGoneForGoodDoesNotHoldTheListingBack() {

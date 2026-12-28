@@ -2491,6 +2491,11 @@ final class BackupSyncRunnerTests: XCTestCase {
         let second = try storedRecord(of: edited)
         XCTAssertEqual(second.detail, "backup.issue_waiting_original")
         XCTAssertEqual(second.waitingSince, began, "the same wait keeps its start")
+        clock.advance(by: BackupItemOutcome.longWaitThreshold)
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+        XCTAssertEqual(state(of: edited), .failed)
+        XCTAssertEqual(try storedRecord(of: edited).waitingSince, began)
+        XCTAssertFalse(harness.journal.entry(for: edited.source).allSuperseded.isEmpty)
     }
 
     /// Only a temporary Proton wait continues a Proton wait: a lost connection and an item retry of another error do not.
@@ -7561,6 +7566,8 @@ final class BackupSyncRunnerTests: XCTestCase {
             store: identityStore, hasher: hasher, checker: checker, replacementJournal: journal,
             now: { [clock] in clock!.now })
         let remote = FakeEditReplacementRemote()
+        // The original secondary has the bytes of the earlier unedited primary.
+        hasher.contentSeeds["/library/IMG_1#IMG_1.HEIC"] = "/library/IMG_1"
         let replacement = EditedPhotoReplacement(
             remote: remote, albums: FakeAlbumCarryOver(), relations: checker, identities: identityStore,
             journal: journal)
@@ -7570,6 +7577,25 @@ final class BackupSyncRunnerTests: XCTestCase {
         checker.relatedLinkIDsProvider = { [uploader] mainLinkID in
             Set(uploader!.uploaded.filter { $0.request.mainPhotoUID?.nodeID == mainLinkID }.map(\.uid.nodeID))
         }
+        checker.compoundProvider = { [uploader, unowned checker] mainLinkID in
+            let trashed = Set(
+                checker!.remoteItemsByNameHash.values.joined().filter { $0.linkState == .trashed }.map(\.linkID))
+            let files = uploader!.uploaded.map { upload in
+                let request = upload.request
+                return (
+                    main: request.mainPhotoUID?.nodeID ?? upload.uid.nodeID,
+                    file: UploadRemoteCompound.File(
+                        linkID: upload.uid.nodeID,
+                        contentHash: "ch(\(UploadContentSHA1.hexString(digest: request.expectedSHA1 ?? Data())))",
+                        nameHash: request.name, mimeType: request.mediaType)
+                )
+            }.filter { $0.main == mainLinkID && !trashed.contains($0.file.linkID) }.map(\.file)
+            guard let main = files.first(where: { $0.linkID == mainLinkID }) else { return nil }
+            return .init(
+                main: main, related: files.filter { $0.linkID != mainLinkID }, tags: [], externalIdentifier: nil,
+                captureDate: nil, modificationDate: nil)
+        }
+        remote.uploads = { [uploader] in Set(uploader!.uploaded.map(\.uid)) }
         // The duplicate check reads link states from the same fake that the replacement trashes in. A copy that this
         // run uploaded is active until the replacement trashes it, as on the server.
         checker.linkActivityProvider = { [remote, uploader] linkID in
@@ -7715,6 +7741,64 @@ final class BackupSyncRunnerTests: XCTestCase {
             uploader.requests.map(\.name), ["IMG_1.HEIC", "IMG_1.MOV", "IMG_1.JPG", "IMG_1.HEIC", "IMG_1.MOV"])
         XCTAssertEqual(harness.remote.trashCalls, [[testUID("IMG_1.HEIC")]])
         XCTAssertEqual(state(of: edited)?.isTerminalSuccess, true)
+    }
+
+    func testTemporaryOutagesKeepTheOriginalDeadlineForAnUnreadableCompound() async throws {
+        let harness = try makeReplacementHarness()
+        let edited = await uploadThenEdit(harness)
+        checker.compoundProvider = nil
+        let runner = makeRunner(identityResolver: harness.pipeline, editReplacement: harness.replacement)
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+        let began = try XCTUnwrap(storedRecord(of: edited).waitingSince)
+        let link = testUID("IMG_1.HEIC").nodeID
+        checker.compoundErrorsByMainLinkID[link] = [
+            URLError(.timedOut), UploadError.retryableBackend(code: 503, message: "busy"),
+        ]
+        clock.advance(by: 3_600)
+        for (kind, delay) in [(BackupIssueKind.network, 1.0), (.remoteService, 2.0)] {
+            _ = await runner.runUntilDrained(mode: .eligibleOnly)
+            let retry = try storedRecord(of: edited)
+            XCTAssertEqual(retry.kind, kind)
+            XCTAssertEqual(retry.nextAttemptAt, clock.now.addingTimeInterval(delay))
+            XCTAssertEqual(retry.waitingSince, began)
+            XCTAssertTrue(BackupItemOutcome.isWaitingForOriginal(retry.detail))
+            clock.advance(by: delay)
+        }
+
+        clock.advance(by: began.addingTimeInterval(BackupItemOutcome.longWaitThreshold).timeIntervalSince(clock.now))
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+        XCTAssertEqual(state(of: edited), .failed)
+        XCTAssertFalse(harness.journal.entry(for: edited.source).allSuperseded.isEmpty)
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty)
+    }
+
+    func testAnUnreadableCompoundParksAfterAWeekEvenWhenTheLastStateReadFails() async throws {
+        let harness = try makeReplacementHarness()
+        let edited = await uploadThenEdit(harness)
+        checker.compoundProvider = nil
+        let runner = makeRunner(identityResolver: harness.pipeline, editReplacement: harness.replacement)
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+        XCTAssertEqual(state(of: edited), .discovered)
+
+        let began = try XCTUnwrap(storedRecord(of: edited).waitingSince)
+        checker.onCompoundRead = { [unowned checker = checker!] _ in
+            checker.linkVisibilityError = UploadError.internalFailure(.linkVisibilityIncomplete)
+        }
+        clock.advance(by: BackupItemOutcome.longWaitThreshold)
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+        XCTAssertNotNil(checker.linkVisibilityError)
+        XCTAssertEqual(state(of: edited), .failed)
+        let parked = try storedRecord(of: edited)
+        XCTAssertEqual(parked.waitingSince, began)
+        XCTAssertTrue(BackupItemOutcome.isWaitingForOriginal(parked.detail))
+        XCTAssertEqual(
+            BackupPhotoGroup.of(state: .failed, record: parked, sourceKind: .photoLibraryAsset), .incompleteInProton)
+        XCTAssertEqual(queueStore.requeueFailed(updatedAt: clock.now, attempts: 7), 0)
+        XCTAssertEqual(state(of: edited), .failed)
+        XCTAssertGreaterThan(queueStore.makeRetryableWorkEligible(updatedAt: clock.now), 0)
+        XCTAssertEqual(state(of: edited), .discovered)
+        XCTAssertFalse(harness.journal.entry(for: edited.source).allSuperseded.isEmpty)
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty)
     }
 
     func testAnEditWithoutItsOriginalKeepsTheEarlierUpload() async throws {

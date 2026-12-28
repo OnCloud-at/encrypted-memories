@@ -900,6 +900,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 timelineStore.map { $0.unmaterializedMediaTypeEvidenceNodeIDs(volumeID: root.volumeID) } ?? []
             let evidenceMayBeUnlisted = unmaterializedEvidenceNodeIDs.map { !$0.isEmpty } ?? true
             var enrichmentComplete = true
+            var uncertain = Set<String>()
             // The facts at the start of this load that make the event delta list the whole library.
             let deltaConditions = TimelineEventDelta.Conditions(
                 hasPendingLocalUploads: !pendingUploadedNodeIDs.isEmpty,
@@ -1065,18 +1066,15 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     (timelineStore?.items(
                         for: unlistedInWindow.map { PhotoUID(volumeID: root.volumeID, nodeID: $0) }) ?? [])
                     .map(\.uid.nodeID)
-                if !known.isEmpty, try await !filesTheListingMustShow(Set(known)).isEmpty {
+                let required = try await filesTheListingMustShow(Set(known), uncertain: &uncertain)
+                guard required.isSubset(of: uncertain) else {
                     throw TimelineContinuityRecoveryPendingError()
                 }
                 if let expectedRemoteNodeIDs = remoteChanges?.active {
                     let missing = expectedRemoteNodeIDs.subtracting(representedNodeIDs).subtracting(unlistedInWindow)
-                    if !missing.isEmpty {
-                        let awaited = try await filesTheListingMustShow(missing)
-                        guard awaited.isEmpty else {
-                            throw TimelineInventoryVisibilityError.remoteChangesNotVisible(awaited.count)
-                        }
-                        DebugLog.log(
-                            "timeline: \(missing.count) changed files belong to photos that left the library")
+                    let awaited = try await filesTheListingMustShow(missing, uncertain: &uncertain)
+                    guard awaited.isSubset(of: uncertain) else {
+                        throw TimelineInventoryVisibilityError.remoteChangesNotVisible(awaited.count)
                     }
                 }
                 pendingUploadedNodeIDs.subtract(representedNodeIDs)
@@ -1084,8 +1082,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 // An upload whose photo left the library before a listing showed it, such as an edit that a later
                 // edit replaced, never shows; only uploads that can still show hold the load back.
                 let unlistedUploads = pendingUploadedNodeIDs.union(unresolvedEvidenceNodeIDs)
-                pendingUploadedNodeIDs =
-                    unlistedUploads.isEmpty ? [] : try await filesTheListingMustShow(unlistedUploads)
+                pendingUploadedNodeIDs = try await filesTheListingMustShow(unlistedUploads, uncertain: &uncertain)
                 burstMemberIDs = Self.burstMemberLookup(from: entries)
                 burstEntries = entries
                 let motions = try await livePhotoMotions(
@@ -1199,7 +1196,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 }
             }
             try checkTimelineLoad(generation: generation)
-            guard pendingUploadedNodeIDs.isEmpty else {
+            guard pendingUploadedNodeIDs.isSubset(of: uncertain) else {
                 throw TimelineInventoryVisibilityError.pendingUploadsNotVisible(pendingUploadedNodeIDs.count)
             }
             var restoreStateUnresolved = false
@@ -1256,7 +1253,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 continuityRecovery.reset()
             }
             try checkTimelineLoad(generation: generation)
-            guard pendingUploadedNodeIDs.isEmpty else {
+            guard pendingUploadedNodeIDs.isSubset(of: uncertain) else {
                 throw TimelineInventoryVisibilityError.pendingUploadsNotVisible(pendingUploadedNodeIDs.count)
             }
             let revisionsAtCommit = try localRevisions()
@@ -1292,13 +1289,16 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             }
             // A forced listing may finish while media types or order change. Show it as provisional.
             let continuityUnproven = continuityRecoveryRequired && !continuityRecoveryQualified
-            let inventoryUnproven = continuityUnproven || restoreStateUnresolved || projectionChanged
+            let inventoryUnproven =
+                continuityUnproven || restoreStateUnresolved || projectionChanged || !uncertain.isEmpty
             let commit = TimelineLoadCommitPolicy.decide(
                 startEventToken: startEventToken,
                 enrichmentComplete: enrichmentComplete,
                 continuityProofPending: inventoryUnproven
             )
-            if continuityRecoveryQualified, commit.persistedValidationToken == nil, !projectionChanged {
+            if continuityRecoveryQualified, commit.persistedValidationToken == nil, !projectionChanged,
+                uncertain.isEmpty
+            {
                 throw TimelineContinuityRecoveryPendingError()
             }
             var loadPersisted = false
@@ -1344,9 +1344,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     burstCatalogEntries = burstEntries
                     burstCatalogLookup = burstMemberIDs
                     if source == .authoritativePhotosList {
-                        relatedLinkIDsByMain = Dictionary(
-                            burstEntries.map { ($0.linkID, $0.relatedLinkIDs) }, uniquingKeysWith: { first, _ in first }
-                        )
+                        relatedLinkIDsByMain = Dictionary(grouping: burstEntries, by: \.linkID)
+                            .compactMapValues { $0.count == 1 ? $0.first?.relatedLinkIDs : nil }
                         editedOriginals = [:]
                     }
                 } else if source == .eventDelta {
@@ -1719,15 +1718,34 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         var retainedEventCount = 0
         var canCompare = true
         var changes = TimelineRemoteEventChanges()
-        // Visibility can depend on events after the comparison buffer fills.
-        while true {
+        var retried = false
+        func readPage() async throws -> VolumeEventPage? {
             try Task.checkCancellation()
-            let page = try await driveSession.fetchVolumeEvents(volumeID: volumeID, since: eventID)
-            guard page.isComplete, !page.requiresRefresh else { return nil }
+            let page: VolumeEventPage
+            do {
+                page = try await driveSession.fetchVolumeEvents(volumeID: volumeID, since: eventID)
+            } catch is DecodingError where !retried {
+                return nil
+            }
+            if page.requiresRefresh { return page }
             // Without a newer cursor to reach, a last empty page may repeat the cursor that it was asked for.
             let endsWhereItStarted =
                 currentEventToken == nil && page.eventID == eventID && page.events.isEmpty && !page.hasMore
-            guard visited.insert(page.eventID).inserted || endsWhereItStarted else { return nil }
+            guard page.isComplete, !visited.contains(page.eventID) || endsWhereItStarted else { return nil }
+            if !page.hasMore, let target = currentEventToken, page.eventID != target, !visited.contains(target) {
+                return nil
+            }
+            return page
+        }
+        // One rejected answer per range can be transient. Never advance the cursor from it.
+        while true {
+            var answer = try await readPage()
+            if answer == nil, !retried {
+                retried = true
+                answer = try await readPage()
+            }
+            guard let page = answer, !page.requiresRefresh else { return nil }
+            visited.insert(page.eventID)
             TimelineRemoteEventVisibilityPolicy.apply(
                 page.events,
                 photosShareID: photosShareID,
@@ -2311,32 +2329,22 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         let root = try await resolvePhotosRoot()
         guard item.uid.volumeID == root.volumeID else { return nil }
         let related: [String]
-        if let listed = relatedLinkIDsByMain {
-            related = listed[item.uid.nodeID] ?? []
+        if let listed = relatedLinkIDsByMain?[item.uid.nodeID] {
+            related = listed
         } else {
-            let metadata = try await driveSession.fetchAlbumPhotoMetadata(
-                volumeID: root.volumeID, linkIDs: [item.uid.nodeID])
-            // Without the complete list the answer stays open, and the next viewer may ask again.
-            guard let main = metadata.first(where: { $0.link.linkID == item.uid.nodeID }),
-                main.photo?.hasCompleteRelatedPhotoLinkIDs == true
-            else { return nil }
-            related = main.relatedPhotoLinkIDs
+            related = try await driveSession.fetchRelatedPhotoLinkIDs(
+                volumeID: root.volumeID, mainLinkID: item.uid.nodeID)
         }
         guard !related.isEmpty else {
             editedOriginals[item.uid.nodeID] = .some(nil)
             return nil
         }
         guard let shareID = photosShareID, let keySource = try? await fileSource() else { return nil }
-        var links: [AlbumPhotoLinkBody] = []
-        for batch in Self.metadataBatches([item.uid.nodeID] + related) {
-            links += try await driveSession.fetchPhotoLinksMetadata(shareID: shareID, linkIDs: batch)
-        }
+        let links = try await driveSession.fetchEditedPhotoLinks(
+            shareID: shareID, linkIDs: [item.uid.nodeID] + related)
         let files = try await Self.relatedFiles(
             in: links, rootKey: { try await keySource.nodeKey(ofLinkID: root.nodeID) }, crypto: crypto)
-        guard let mainName = files[item.uid.nodeID]?.name else { return nil }
-        let linkID = EditedPhotoOriginal.linkID(
-            mainName: mainName, isVideo: item.isVideo,
-            related: related.map { EditedPhotoOriginal.RelatedFile(linkID: $0, name: files[$0]?.name) })
+        let linkID = Self.selectedOriginal(main: item.uid.nodeID, files: files)
         let original = linkID.map {
             PhotoItem(
                 uid: PhotoUID(volumeID: root.volumeID, nodeID: $0), captureTime: item.captureTime,
@@ -2346,9 +2354,14 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         return original
     }
 
-    /// The decrypted names of an edited photo and its hidden original, which decide the name of the restored photo.
-    /// One batched name read, like the lookup of the original. Nil outside the own library or when a name does not
-    /// decrypt, so the revert starts nothing without a name.
+    static func selectedOriginal(main: String, files: [String: BurstFrameVerdicts.RelatedFile]) -> String? {
+        guard let name = files[main]?.name, let type = files[main]?.mimeType else { return nil }
+        return EditedPhotoOriginal.linkID(
+            mainName: name, isVideo: type.hasPrefix("video/"),
+            related: files.compactMap { id, file in id == main ? nil : .init(linkID: id, name: file.name) })
+    }
+
+    /// The viewer can be stale. Prove the original against every current name, including on resume.
     func editedRevertNames(main: PhotoUID, original: PhotoUID) async throws -> EditedPhotoRevertNames? {
         try await withOpenSession(cause: .carryOver) { bridge in
             try await bridge.editedRevertNamesImpl(main: main, original: original)
@@ -2358,15 +2371,21 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     private func editedRevertNamesImpl(main: PhotoUID, original: PhotoUID) async throws -> EditedPhotoRevertNames? {
         let root = try await resolvePhotosRoot()
         guard main.volumeID == root.volumeID, original.volumeID == root.volumeID,
-            let shareID = photosShareID, let keySource = try? await fileSource()
-        else { return nil }
-        let links = try await driveSession.fetchPhotoLinksMetadata(
-            shareID: shareID, linkIDs: [main.nodeID, original.nodeID])
+            let shareID = photosShareID
+        else { throw DriveBridgeError.noPhotosShare }
+        let related = try await driveSession.fetchRelatedPhotoLinkIDs(volumeID: root.volumeID, mainLinkID: main.nodeID)
+        relatedLinkIDsByMain?[main.nodeID] = related
+        editedOriginals[main.nodeID] = nil
+        guard related.contains(original.nodeID) else { return nil }
+        let keySource = try await fileSource()
+        let links = try await driveSession.fetchEditedPhotoLinks(
+            shareID: shareID, linkIDs: [main.nodeID] + related)
         let files = try await Self.relatedFiles(
             in: links, rootKey: { try await keySource.nodeKey(ofLinkID: root.nodeID) }, crypto: crypto)
-        guard let mainName = files[main.nodeID]?.name, let originalName = files[original.nodeID]?.name else {
-            return nil
-        }
+        guard let selected = Self.selectedOriginal(main: main.nodeID, files: files),
+            let mainName = files[main.nodeID]?.name, let originalName = files[original.nodeID]?.name
+        else { throw AlbumReadIncompleteError() }
+        guard selected == original.nodeID else { return nil }
         return EditedPhotoRevertNames(main: mainName, original: originalName)
     }
 
@@ -2397,12 +2416,23 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     }
 
     /// The files among `missing` that the photos listing must still show; see `TimelineRemoteVisibilityRequirement`.
-    private func filesTheListingMustShow(_ missing: Set<String>) async throws -> Set<String> {
-        guard let photosShareID else { return missing }
-        let links = try await driveSession.fetchLinkVisibility(shareID: photosShareID, linkIDs: missing.sorted())
+    private func filesTheListingMustShow(
+        _ missing: Set<String>, uncertain: inout Set<String>
+    ) async throws -> Set<String> {
+        guard !missing.isEmpty, let photosShareID else { return missing }
+        let links = try await driveSession.fetchLinkVisibility(
+            shareID: photosShareID, linkIDs: missing.sorted(), requiresCompleteResponse: true)
         let mainIDs = TimelineRemoteVisibilityRequirement.mainPhotoLinkIDs(of: links)
-        let mainPhotos = try await driveSession.fetchLinkVisibility(shareID: photosShareID, linkIDs: mainIDs.sorted())
-        return TimelineRemoteVisibilityRequirement.awaited(missing, links: links, mainPhotos: mainPhotos)
+        let mainPhotos = try await driveSession.fetchLinkVisibility(
+            shareID: photosShareID, linkIDs: mainIDs.sorted(), requiresCompleteResponse: true)
+        let awaited = TimelineRemoteVisibilityRequirement.awaited(missing, links: links, mainPhotos: mainPhotos)
+        // Uncertain files keep their evidence, but do not prevent showing the other photos provisionally.
+        for id in awaited {
+            let link = links[id]
+            let parent = link?.mainPhotoLinkID.flatMap { mainPhotos[$0] }
+            if link?.hasExplicitState == false || parent?.hasExplicitState == false { uncertain.insert(id) }
+        }
+        return awaited
     }
 
     @discardableResult
@@ -2432,28 +2462,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             )
         }
         return result.succeeded
-    }
-
-    /// Evidence-only active links are completed uploads still converging into the Photos listing.
-    /// Deleted links and Live Photo resources already represented by their main item may be pruned.
-    private func activeNodeIDs(_ nodeIDs: Set<String>) async throws -> Set<String> {
-        let context = try await photosShareContext()
-        let ordered = nodeIDs.sorted()
-        var active = Set<String>()
-        let batchSize = UploadDedupePipeline.protonDuplicateBatchSize
-        for start in stride(from: 0, to: ordered.count, by: batchSize) {
-            let batch = Array(ordered[start..<min(start + batchSize, ordered.count)])
-            let links = try await driveSession.fetchPhotoLinksMetadata(
-                shareID: context.shareID,
-                linkIDs: batch
-            )
-            active.formUnion(
-                links.compactMap { link in
-                    guard let linkID = link.linkID, link.state == nil || link.state == 1 else { return nil }
-                    return linkID
-                })
-        }
-        return active
     }
 
     // MARK: - PhotoNameSearchProvider
@@ -2919,25 +2927,35 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         try await moveToTrash(uids)
     }
 
+    /// Pending deletions need the transport's proof when a request never started.
+    func trashPending(_ uids: [PhotoUID]) async throws {
+        try await moveToTrash(uids) { _ in try Task.checkCancellation() }
+    }
+
     /// The backup moves the photos that an edit replaced to the trash. This is no deletion by the person.
     /// Only an edit replacement of the backup trashes a replaced photo.
     func trashReplaced(_ uids: [PhotoUID]) async throws {
         try await requestGovernor.causes.run(.backup) { try await moveToTrash(uids) }
     }
 
-    private func moveToTrash(_ uids: [PhotoUID]) async throws {
+    private func moveToTrash(_ uids: [PhotoUID], beforeSend: (@Sendable ([String]) throws -> Void)? = nil) async throws
+    {
         try await withOpenSession(cause: .trashWrite) { bridge in
             try await bridge.seriesRestoreReplay.exclusive {
-                try await bridge.moveToTrashImpl(uids)
+                try await bridge.moveToTrashImpl(uids, beforeSend: beforeSend)
             }
         }
     }
 
-    private func moveToTrashImpl(_ uids: [PhotoUID]) async throws {
+    private func moveToTrashImpl(_ uids: [PhotoUID], beforeSend: (@Sendable ([String]) throws -> Void)?) async throws {
+        let root = try await resolvePhotosRoot()
+        guard !root.volumeID.isEmpty, uids.allSatisfy({ $0.volumeID == root.volumeID }) else {
+            throw DriveBridgeError.noPhotosShare
+        }
         checkedSeriesRestoreCandidates = nil
         try await seriesRestoreReplay.forget(Set(uids))
-        let root = try await resolvePhotosRoot()
-        try await driveSession.trash(volumeID: root.volumeID, linkIDs: uids.map(\.nodeID))
+        try Task.checkCancellation()
+        try await driveSession.trash(volumeID: root.volumeID, linkIDs: uids.map(\.nodeID), beforeSend: beforeSend)
         // The next library refresh drops these photos; they keep their thumbnails in Recently Deleted. They
         // join the stored listing at once, so a relaunch before the next listing keeps them too.
         let known = (timelineStore?.items(for: uids) ?? []).map {
@@ -4042,7 +4060,9 @@ extension DriveSDKBridge: SeriesDissolutionRemote {
 
     func activeUIDs(among uids: [PhotoUID]) async throws -> Set<PhotoUID> {
         try await withOpenSession(cause: .carryOver) { bridge in
-            let active = try await bridge.activeNodeIDs(Set(uids.map(\.nodeID)))
+            let context = try await bridge.photosShareContext()
+            let active = try await bridge.driveSession.fetchActiveLinkIDs(
+                shareID: context.shareID, among: Set(uids.map(\.nodeID)))
             return Set(uids.filter { active.contains($0.nodeID) })
         }
     }
@@ -4080,8 +4100,13 @@ extension DriveSDKBridge: SeriesDissolutionRemote {
 
     /// The series dissolution moves the main photos of a dissolved series to the trash; their related photos follow them.
     /// This is no deletion by the person.
-    func trashSeries(_ uids: [PhotoUID]) async throws {
-        try await requestGovernor.causes.run(.series) { try await moveToTrash(uids) }
+    func trashSeries(_ uids: [PhotoUID], beforeSend: @escaping @Sendable () throws -> Void) async throws {
+        try await requestGovernor.causes.run(.series) {
+            try await moveToTrash(uids) { _ in
+                try Task.checkCancellation()
+                try beforeSend()
+            }
+        }
         try await withOpenSession(cause: .local) { bridge in
             // The cached bursts listing still names the trashed series; the next lookup must read it again.
             bridge.burstCatalogEntries = nil

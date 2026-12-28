@@ -94,9 +94,9 @@ final class DriveSession: @unchecked Sendable {
         path: String,
         method: String,
         body: [String: Any]? = nil,
-        retryOn401: Bool = true,
+        stopAfterRefresh: DriveBatchActionError? = nil,
         reportAccountRefreshFailure: Bool = false,
-        retryOn429: Bool
+        retryOn429: Bool, beforeSend: (@Sendable () throws -> Void)? = nil
     ) async throws -> Data {
         func makeRequest() throws -> BufferedHTTPExecutor.Request {
             var request = URLRequest(url: makeURL(path))
@@ -115,10 +115,15 @@ final class DriveSession: @unchecked Sendable {
             result = try await BufferedHTTPExecutor.perform(
                 try makeRequest(), urlSession: urlSession, governor: requestGovernor,
                 label: .api(method: method, path: path),
-                retryOn401: retryOn401, retryOn429: retryOn429,
+                retryOn401: true, retryOn429: retryOn429, repeatsUnstartedWrites: stopAfterRefresh == nil,
+                beforeSend: beforeSend,
                 retryAfterRateLimit: { _ in try makeRequest() },
                 refreshAfterUnauthorized: { attempt in
-                    switch await self.refreshOutcome(after: attempt.credentialGeneration) {
+                    let outcome = await self.refreshOutcome(after: attempt.credentialGeneration)
+                    if let stopAfterRefresh {
+                        throw UploadError.retryableBackend(code: 401, message: stopAfterRefresh.localizedDescription)
+                    }
+                    switch outcome {
                     case .refreshed:
                         return try makeRequest()
                     case .unavailable where reportAccountRefreshFailure:
@@ -310,6 +315,7 @@ struct VolumeEventPage: Decodable, Equatable {
     let isComplete: Bool
 
     enum CodingKeys: String, CodingKey {
+        case code = "Code"
         case events = "Events"
         case eventID = "EventID"
         case more = "More"
@@ -326,14 +332,19 @@ struct VolumeEventPage: Decodable, Equatable {
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        let code = try values.decodeIfPresent(Int.self, forKey: .code)
         let listed = try values.decodeIfPresent([Item].self, forKey: .events)
         let more = try values.decodeIfPresent(Int.self, forKey: .more)
         let refresh = try values.decodeIfPresent(Int.self, forKey: .refresh)
         eventID = try values.decode(String.self, forKey: .eventID)
         events = listed ?? []
         hasMore = more.map { $0 != 0 } ?? false
-        requiresRefresh = refresh.map { $0 != 0 } ?? false
-        isComplete = listed != nil && (more == 0 || more == 1) && (refresh == 0 || refresh == 1) && !eventID.isEmpty
+        requiresRefresh = code == 1000 && refresh == 1
+        let envelope = try protonResponseEnvelope(
+            decoder: decoder, knownFields: ["Code", "Events", "EventID", "More", "Refresh"], arrays: ["Events"])
+        isComplete =
+            envelope.isComplete && code == 1000 && listed != nil && (more == 0 || more == 1)
+            && (refresh == 0 || refresh == 1) && !eventID.isEmpty
     }
 }
 
@@ -516,7 +527,7 @@ extension DriveSession {
                 let photo = link.fileProperties?.activeRevision?.photo
                 let related = photo?.relatedPhotoLinkIDs.map(Set.init)
                 if requiresCompleteResponse, let named = photo?.relatedPhotoLinkIDs,
-                    related?.count != named.count || named.contains(id) || named.contains("")
+                    !named.areChildren(of: id, distinct: related)
                 {
                     throw UploadError.internalFailure(.linkVisibilityIncomplete)
                 }
@@ -532,6 +543,43 @@ extension DriveSession {
             }
         }
         return result
+    }
+
+    /// Only a complete answer for this main can prove that it has no attached files.
+    func fetchRelatedPhotoLinkIDs(volumeID: String, mainLinkID: String) async throws -> [String] {
+        let response = try await readAlbumPhotoMetadata(volumeID: volumeID, linkIDs: [mainLinkID])
+        guard let main = response.mainPhotos([mainLinkID], state: 1)?[mainLinkID]
+        else { throw UploadError.internalFailure(.relatedPhotosUnavailable) }
+        return main.relatedPhotoLinkIDs
+    }
+
+    /// Undo chooses the original by name. A second answer for one file can change that choice.
+    func fetchEditedPhotoLinks(shareID: String, linkIDs: [String]) async throws -> [AlbumPhotoLinkBody] {
+        guard let main = linkIDs.first, Array(linkIDs.dropFirst()).areChildren(of: main) else {
+            throw AlbumReadIncompleteError()
+        }
+        var links: [AlbumPhotoLinkBody] = []
+        for batch in linkIDs.chunked(by: Self.metadataBatchSize) {
+            let rows = try await fetchPhotoLinksMetadata(
+                shareID: shareID, linkIDs: batch, requiringCompleteResponse: true)
+            guard rows.matchesRequest(batch) else { throw AlbumReadIncompleteError() }
+            links += rows
+        }
+        guard links.confirmsMembers(of: main, related: Set(linkIDs.dropFirst()), state: 1),
+            links.allSatisfy({ $0.state == 1 })
+        else { throw AlbumReadIncompleteError() }
+        return links
+    }
+
+    /// The links among `linkIDs` that are active now. An incomplete answer or a link without a state throws: it proves
+    /// neither a photo in the library nor a deletion.
+    func fetchActiveLinkIDs(shareID: String, among linkIDs: Set<String>) async throws -> Set<String> {
+        let links = try await fetchLinkVisibility(
+            shareID: shareID, linkIDs: linkIDs.sorted(), requiresCompleteResponse: true)
+        guard links.values.allSatisfy(\.hasExplicitState) else {
+            throw UploadError.internalFailure(.linkVisibilityIncomplete)
+        }
+        return Set(links.filter(\.value.isActive).keys)
     }
 
     private func linkVisibilityResponse(
@@ -570,10 +618,12 @@ extension DriveSession {
     /// This endpoint is a multistatus batch. It returns HTTP 200 with per-item result codes
     /// in `Responses[].Response`. A failed move must be detected from the body; ignoring it turns every
     /// failure into a silent "success" (photo gone from the grid, never in Recently Deleted).
-    func trash(volumeID: String, linkIDs: [String]) async throws {
+    func trash(
+        volumeID: String, linkIDs: [String], beforeSend: (@Sendable ([String]) throws -> Void)? = nil
+    ) async throws {
         try await batchLinkAction(
             "trash", volumeID: volumeID, linkIDs: linkIDs,
-            path: "/drive/v2/volumes/\(volumeID)/trash_multiple", method: "POST")
+            path: "/drive/v2/volumes/\(volumeID)/trash_multiple", method: "POST", beforeSend: beforeSend)
     }
 
     /// Restores photos from trash (batch). Same multistatus contract as `trash`.
@@ -588,7 +638,8 @@ extension DriveSession {
     /// partial move for success. The error names the links worth another attempt: links without an unambiguous
     /// answer, and links whose request failed for a transient reason or was never sent.
     private func batchLinkAction(
-        _ action: String, volumeID: String, linkIDs: [String], path: String, method: String
+        _ action: String, volumeID: String, linkIDs: [String], path: String, method: String,
+        beforeSend: (@Sendable ([String]) throws -> Void)? = nil
     ) async throws {
         guard !linkIDs.isEmpty else { return }
         var succeeded = 0
@@ -599,7 +650,13 @@ extension DriveSession {
         for (index, chunk) in chunks.enumerated() {
             let data: Data
             do {
-                data = try await send(path, method: method, body: ["LinkIDs": chunk])
+                // Only the caller can prove that a keeper still exists after an interrupted trash request.
+                let interrupted =
+                    action == "trash"
+                    ? DriveBatchActionError(failed: chunk.count, retryableLinkIDs: Set(chunk), total: chunk.count) : nil
+                data = try await authedData(
+                    path: path, method: method, body: ["LinkIDs": chunk], stopAfterRefresh: interrupted,
+                    retryOn429: false, beforeSend: beforeSend.map { send in { @Sendable in try send(chunk) } })
             } catch {
                 // A single request keeps its own error for the caller. Otherwise every link settles on its own: a final
                 // rejection refuses this request's links, and links of a transient failure or of unsent requests retry.

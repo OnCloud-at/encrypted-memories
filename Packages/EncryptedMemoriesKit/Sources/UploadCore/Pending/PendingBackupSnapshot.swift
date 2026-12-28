@@ -214,6 +214,8 @@ public enum PendingEffectResult: Sendable, Equatable {
 /// refused by Proton (for example a photo that is already in or out of the trash).
 public struct PendingBatchEffectResult: Sendable, Equatable {
     public var retry: Set<PhotoUID>
+    /// Only these retries are known not to have changed anything on the server.
+    public private(set) var notApplied = Set<PhotoUID>()
 
     public init(retry: Set<PhotoUID> = []) {
         self.retry = retry
@@ -223,6 +225,12 @@ public struct PendingBatchEffectResult: Sendable, Equatable {
 
     public static func retrying(_ uids: [PhotoUID]) -> PendingBatchEffectResult {
         PendingBatchEffectResult(retry: Set(uids))
+    }
+
+    public static func refused(_ uids: [PhotoUID]) -> PendingBatchEffectResult {
+        var result = retrying(uids)
+        result.notApplied = result.retry
+        return result
     }
 }
 

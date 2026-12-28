@@ -111,6 +111,54 @@ extension DriveSessionStubSuite {
             StubURLProtocol.route(route, json: activePhotos)
             let verified = try #require(try await service.mergeCompound(ofMainLink: "main", trashed: false))
             #expect(verified.related.map(\.linkID) == ["video"])
+            var next = active
+            next["LinkID"] = "next"
+            let row = "{" + activeLink + "," + activeRole + "}"
+            let other = row.replacingOccurrences(of: "main", with: "next").replacingOccurrences(
+                of: #"["video"]"#, with: "[]")
+            let both = #"{"Code":1000,"Links":[\#(other),\#(row)]}"#
+            StubURLProtocol.route(route, json: both)
+            try routeMetadata([next, activeVideo, active])
+            let before = StubURLProtocol.requests().count
+            let pair = try await service.editCompounds(earlier: "main", replacement: "next", own: true)
+            #expect(pair["main"]?.related.map(\.linkID) == ["video"])
+            #expect(pair["next"]?.related.isEmpty == true)
+            #expect(StubURLProtocol.requests().count == before + 2)
+            for invalid in [row, row + "," + row, row + "," + other + "," + other] {
+                StubURLProtocol.route(route, json: #"{"Code":1000,"Links":[\#(invalid)]}"#)
+                #expect(try await service.editCompounds(earlier: "main", replacement: "next", own: true).isEmpty)
+            }
+            StubURLProtocol.route(route, json: both)
+            var extraFile = activeVideo
+            extraFile["LinkID"] = "stranger"
+            var reparented = activeVideo
+            reparented["FileProperties"] = ["ActiveRevision": ["Photo": ["MainPhotoLinkID": "next"]]]
+            var conflictingVideo = activeVideo
+            conflictingVideo["Trashed"] = 123
+            for invalid in [
+                [active, conflictingVideo], [active, reparented], [active, video, activeVideo],
+                [main, video], [active], [active, activeVideo, extraFile],
+            ] {
+                try routeMetadata(invalid + [next])
+                #expect(try await service.editCompounds(earlier: "main", replacement: "next", own: true).isEmpty)
+            }
+            for children in [[], ["video", "video"]] {
+                var changed = active
+                let role: [String: Any] = ["MainPhotoLinkID": NSNull(), "RelatedPhotosLinkIDs": children]
+                changed["FileProperties"] = ["ActiveRevision": ["Photo": role]]
+                try routeMetadata([changed, activeVideo, next])
+                #expect(try await service.editCompounds(earlier: "main", replacement: "next", own: true).isEmpty)
+            }
+            // Only a proven own upload can omit an already trashed file.
+            try routeMetadata([active, video, next])
+            #expect(try await service.editCompounds(earlier: "main", replacement: "next", own: false).isEmpty)
+            let library = try await service.editCompounds(earlier: "main", replacement: "next", own: true)
+            #expect(library["main"]?.related.isEmpty == true)
+            #expect(library["main"]?.allRelatedLinkIDs == ["video"])
+            StubURLProtocol.route(route, json: activePhotos)
+            try routeMetadata([active, video])
+            #expect(try await service.compound(ofMainLink: "main") == nil)
+            try routeMetadata([active, activeVideo])
             let datedPhotos = activePhotos.replacingOccurrences(
                 of: #""Tags":[9999]"#, with: #""Tags":[9999],"CaptureTime":1"#)
             StubURLProtocol.route(route, json: datedPhotos)
@@ -2020,26 +2068,35 @@ extension DriveSessionStubSuite {
             #expect(lineage.health(hashKeyEpoch: "epoch", contentCheckpoint: checkpoint("one")) == .complete)
         }
 
-        @Test func relatedPhotosOfAMainPhotoNeedTheirList() throws {
-            func metadata(_ photo: String) throws -> [AlbumPhotoMetadata] {
-                let json = #"{"Link":{"LinkID":"main"},"Photo":"# + photo + "}"
-                return [try JSONDecoder().decode(AlbumPhotoMetadata.self, from: Data(json.utf8))]
-            }
+        @Test func relatedPhotosOfAMainPhotoNeedTheirList() async throws {
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let service = makeService(content: stores.content, lineage: stores.lineage)
+            let route = "POST /drive/photos/volumes/vol1/links"
+            let empty = #"{"Link":{"LinkID":"main"},"Photo":{"RelatedPhotosLinkIDs":[]}}"#
+            let frame = empty.replacingOccurrences(of: "[]", with: #"["frame"]"#)
+            StubURLProtocol.reset()
+            StubURLProtocol.route(route, json: #"{"Code":1000,"Links":[\#(frame)]}"#)
+            #expect(try await service.relatedPhotoLinkIDs(ofMainLinkID: "main") == ["frame"])
+            StubURLProtocol.route(route, json: #"{"Code":1000,"Links":[\#(empty)]}"#)
+            #expect(try await service.relatedPhotoLinkIDs(ofMainLinkID: "main").isEmpty)
 
-            #expect(
-                try ProtonUploadDedupeService.relatedPhotoLinkIDs(
-                    ofMainLinkID: "main", in: metadata(#"{"RelatedPhotosLinkIDs":["frame"]}"#)) == ["frame"])
-            #expect(
-                try ProtonUploadDedupeService.relatedPhotoLinkIDs(
-                    ofMainLinkID: "main", in: metadata(#"{"RelatedPhotosLinkIDs":[]}"#)
-                ).isEmpty)
-            // A response without the list is incomplete. Read as "no related photos", it uploads a frame again.
-            #expect(throws: UploadError.self) {
-                try ProtonUploadDedupeService.relatedPhotoLinkIDs(
-                    ofMainLinkID: "main", in: metadata(#"{"CaptureTime":1}"#))
-            }
-            #expect(throws: UploadError.self) {
-                try ProtonUploadDedupeService.relatedPhotoLinkIDs(ofMainLinkID: "main", in: [])
+            for response in [
+                #"{"Code":1000,"Links":[]}"#,
+                #"{"Code":1000,"Links":[{"Link":{"LinkID":"main"},"Photo":{"CaptureTime":1}}]}"#,
+                #"{"Code":1000,"Partial":true,"Links":[\#(empty)]}"#,
+                #"{"Code":1000,"Links":[\#(empty),\#(frame)]}"#,
+                #"{"Code":1000,"Links":[\#(frame),\#(empty)]}"#,
+                #"{"Code":1000,"Links":[\#(empty.replacingOccurrences(of: "[]", with: #"["frame","frame"]"#))]}"#,
+                #"{"Code":1000,"Links":[\#(empty.replacingOccurrences(of: "[]", with: #"["main"]"#))]}"#,
+                #"{"Code":1000,"Links":[\#(empty.replacingOccurrences(of: "[]", with: #"[""]"#))]}"#,
+                #"{"Code":1000,"Links":[{"Link":{"LinkID":"main"},"Photo":{"MainPhotoLinkID":"other","RelatedPhotosLinkIDs":[]}}]}"#,
+                #"{"Code":1000,"Links":[\#(empty.replacingOccurrences(of: "main", with: "other"))]}"#,
+            ] {
+                StubURLProtocol.route(route, json: response)
+                await #expect(throws: UploadError.internalFailure(.relatedPhotosUnavailable)) {
+                    try await service.relatedPhotoLinkIDs(ofMainLinkID: "main")
+                }
             }
         }
 

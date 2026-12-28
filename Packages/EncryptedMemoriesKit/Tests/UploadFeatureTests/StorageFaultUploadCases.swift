@@ -459,8 +459,8 @@ struct BackupExecutionLockCase: StorageFaultCase {
 /// A backed-up photo that the person removes from the backup, and the trash of its Proton photo that this owes
 /// (`PendingBackupManifestStore`), in the order of `PendingBackupCoordinator`: the exclusion, then the due states, the
 /// mark right before the trash request, the request, and its completion. A launch repeats the exclusion only while the
-/// photo still shows as included; the trash request itself can repeat, because a marked request counts as possibly
-/// done until its completion. The queue sync that the exclusion also owes is not part of this case.
+/// photo still shows as included. Here the server applies the move before the first completion statement.
+/// On restart it confirms that move. The queue sync that the exclusion also owes is not part of this case.
 struct PendingTrashCase: StorageFaultCase {
     struct World {
         let store: PendingBackupManifestStore
@@ -506,7 +506,12 @@ struct PendingTrashCase: StorageFaultCase {
         let due = store.dueSourceStatesRead(by: world.clock.now)
         guard due.complete else { return false }
         let trash = due.states.filter { $0.needsRemoteTrash && $0.desired == .excluded && $0.remote != nil }
-        guard let marked = store.beginRemoteOperation(.remoteTrash, for: trash) else { return false }
+        let applied = current?.remoteOperation == .remoteTrash
+        guard
+            let marked = store.beginRemoteOperation(
+                .remoteTrash, for: trash, checkedTrash: applied ? [Self.photo: .removed] : [:])
+        else { return false }
+        if applied { XCTAssertTrue(marked.isEmpty, "A confirmed move must not be sent again") }
         for state in trash where marked.contains(state.key) {
             guard
                 store.completeEffectResult(

@@ -3,6 +3,7 @@ import PhotosCore
 import ProtonDriveSDK
 import SQLiteTestSupport
 import Testing
+import UploadCore
 
 @testable import ProtonDriveBackend
 
@@ -112,16 +113,62 @@ import Testing
                 }
             }
 
+            @Test func aShortPageIsReadAgainBeforeTheHistoryIsDiscarded() async throws {
+                try await Self.run { bridge, _, _ in
+                    let route = "GET /drive/volumes/vol1/events/event-1"
+                    let removal =
+                        #"{"EventType":2,"ContextShareID":"share1","Link":{"LinkID":"p1","Type":2,"State":2}}"#
+                    let good = #"{"Code":1000,"EventID":"event-2","More":0,"Refresh":0,"Events":[]}"#
+                    for invalid in [
+                        #"{"Code":1000,"EventID":"event-2","Events":[\#(removal)]}"#,
+                        #"{"Code":1000}"#,
+                        #"{"Code":2000,"EventID":"wrong","More":0,"Refresh":0,"Events":[]}"#,
+                        #"{"Code":1000,"EventID":"wrong","More":0,"Refresh":2,"Events":[]}"#,
+                        #"{"Code":1000,"EventID":"event-1","More":1,"Refresh":0,"Events":[]}"#,
+                        good.replacingOccurrences(of: "event-2", with: "intermediate"),
+                        #"{"Code":1000,"EventID":"event-2","More":0,"Refresh":0,"Partial":1,"Events":[\#(removal)]}"#,
+                    ] {
+                        StubURLProtocol.routeSequence(route, responses: [(200, invalid), (200, good)])
+                        let changes = try await bridge.remoteEventChanges(
+                            since: "event-1", currentEventToken: "event-2", volumeID: "vol1")
+                        #expect(changes?.isWholeRange == true)
+                        #expect(changes?.removed.isEmpty == true)
+                        #expect(changes?.pages.map(\.eventID) == ["event-2"])
+                    }
+
+                    StubURLProtocol.routeSequence(route, responses: [(200, good), (200, good)])
+                    let early = try await bridge.remoteEventChanges(
+                        since: "event-1", currentEventToken: "event-3", volumeID: "vol1")
+                    #expect(early == nil)
+                    let short = #"{"Code":1000,"EventID":"event-3"}"#
+                    let more = #"{"Code":1000,"EventID":"event-2","More":1,"Refresh":0,"Events":[]}"#
+                    StubURLProtocol.routeSequence(route, responses: [(200, short), (200, more)])
+                    StubURLProtocol.routeSequence(
+                        "GET /drive/volumes/vol1/events/event-2",
+                        responses: [(200, short), (200, good.replacingOccurrences(of: "event-2", with: "event-3"))])
+                    let twice = try await bridge.remoteEventChanges(
+                        since: "event-1", currentEventToken: "event-3", volumeID: "vol1")
+                    #expect(twice == nil, "one retry covers the whole range")
+
+                    let reset = #"{"Code":1000,"EventID":"event-2","More":0,"Refresh":1,"Events":[]}"#
+                    StubURLProtocol.routeSequence(route, responses: [(200, reset), (200, good)])
+                    let lost = try await bridge.remoteEventChanges(
+                        since: "event-1", currentEventToken: "event-2", volumeID: "vol1")
+                    #expect(lost == nil, "a server reset is final")
+                }
+            }
+
             @Test func aCycleInTheEventPagesCannotValidateTheSavedInventory() async throws {
                 try await Self.run { bridge, store, _ in
                     StubbedLibrary.routeEvents(from: 1)
                     StubURLProtocol.route(
                         "GET /drive/volumes/vol1/events/event-1",
                         json: #"{"Code":1000,"EventID":"other","More":1,"Refresh":0,"Events":[]}"#)
-                    // The last answer lets a caller that repeats a cursor finish without hanging the run.
+                    // Repeating the cycle after the retry still requires a listing.
                     StubURLProtocol.routeSequence(
                         "GET /drive/volumes/vol1/events/other",
                         responses: [
+                            (200, #"{"Code":1000,"EventID":"event-1","More":1,"Refresh":0,"Events":[]}"#),
                             (200, #"{"Code":1000,"EventID":"event-1","More":1,"Refresh":0,"Events":[]}"#),
                             (200, #"{"Code":1000,"EventID":"event-2","More":0,"Refresh":0,"Events":[]}"#),
                         ])
@@ -500,6 +547,33 @@ import Testing
                     #expect(await Fixture.detailsRequests(governor) == 1)
                     let state = Fixture.qualification(store)
                     #expect(state?.matchedKinds[Qualification.ChangeKind.added.rawValue] == 1)
+                }
+            }
+
+            @Test func anUncertainChangeShowsOtherPhotosWithoutMovingTheCursor() async throws {
+                let partial = #"{"Code":1000,"Links":[],"Partial":true}"#
+                let child =
+                    #"{"LinkID":"p5","State":1,"FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":"p0"}}}}"#
+                for replies in [[partial], [#"{"Code":1000,"Links":[\#(child)]}"#, partial]] {
+                    try await Self.run(librarySize: 0) { bridge, store, _ in
+                        let before = store.validationToken()
+                        StubURLProtocol.routeSequence(
+                            "POST /drive/shares/share1/links/fetch_metadata", responses: replies.map { (200, $0) })
+                        await #expect(throws: UploadError.internalFailure(.linkVisibilityIncomplete)) {
+                            _ = try await Fixture.loadWithNewPhotos(bridge, listing: ["p0", "p1", "p2", "p3", "p4"])
+                        }
+                        #expect(store.validationToken() == before)
+                    }
+                }
+                try await Self.run(librarySize: 0, metadataLinks: #"{"LinkID":"p5","State":99}"#) { bridge, store, _ in
+                    let before = store.validationToken()
+                    let shown = try await Fixture.loadWithNewPhotos(
+                        bridge, count: 2, listing: ["p0", "p1", "p2", "p3", "p4", "p6"])
+                    #expect(shown.contains { $0.uid.nodeID == "p6" })
+                    #expect(store.validationToken() == before)
+                    let complete = try await Fixture.loadWithNewPhotos(bridge, count: 2)
+                    #expect(complete.contains { $0.uid.nodeID == "p5" })
+                    #expect(store.validationToken()?.hasSuffix("event-2") == true)
                 }
             }
 

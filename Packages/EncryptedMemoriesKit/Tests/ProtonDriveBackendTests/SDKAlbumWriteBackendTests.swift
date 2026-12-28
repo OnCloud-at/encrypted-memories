@@ -96,7 +96,8 @@ struct SDKAlbumWriteBackendTests {
 
     @Test func aPhotoWithoutAResultFailsTheWholeAdd() async throws {
         let client = FakeSDKAlbumWriteClient()
-        await client.setResults([result(one)])
+        let other = PhotoUID(volumeID: "other", nodeID: two.nodeID)
+        await client.setResults([result(one), result(other)])
 
         do {
             try await backend(client).addPhotos([one, two], to: "album-1")
@@ -153,12 +154,11 @@ struct SDKAlbumWriteBackendTests {
 
     @Test func aLaterSuccessNeverReplacesAnEarlierFailureOfTheSamePhoto() async throws {
         let client = FakeSDKAlbumWriteClient()
-        await client.setResults([
-            result(one, error: sdkError(domain: .api, primary: 2_501, secondary: 422)), result(one),
-        ])
-
-        await #expect(throws: AlbumError.self) {
-            try await backend(client).addPhotos([one], to: "album-1")
+        for first in [result(one), result(one, error: sdkError(domain: .api, primary: 2_501, secondary: 422))] {
+            await client.setResults([first, result(one)])
+            await #expect(throws: AlbumError.self) {
+                try await backend(client).addPhotos([one], to: "album-1")
+            }
         }
     }
 

@@ -255,9 +255,17 @@ final class PendingBackupHandoffChainTests: XCTestCase {
     func testAReceiptReplayDoesNotRearmACompletedPhoto() throws {
         let fixture = try PersistentHandoffChain()
         try fixture.record(fixture.latest, revision: 3)
-        try fixture.complete(fixture.original)
+        let pending = try XCTUnwrap(fixture.state)
+        XCTAssertEqual(fixture.store.beginRemoteOperation(.remoteTrash, for: [pending]), [])
+        XCTAssertEqual(fixture.state, pending)
+        XCTAssertEqual(
+            fixture.store.beginRemoteOperation(
+                .remoteTrash, for: [pending], checkedTrash: [fixture.original: .active]),
+            [])
+        XCTAssertEqual(fixture.state?.remote, fixture.latest)
         try fixture.complete(fixture.latest)
         let completed = try XCTUnwrap(fixture.state)
+        try fixture.record(fixture.original, revision: 1)
         try fixture.record(fixture.latest, revision: 3)
         XCTAssertEqual(fixture.state, completed, "replay must not repeat a finished remote effect")
     }
@@ -617,7 +625,8 @@ private final class PersistentHandoffChain {
 
     func complete(_ remote: PhotoUID) throws {
         let state = try XCTUnwrap(self.state)
-        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [state]), [key])
+        let alreadySent = state.remoteOperation == .remoteTrash && state.generation == generation
+        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [state]), alreadySent ? [] : [key])
         XCTAssertTrue(
             store.completeEffect(
                 .remoteTrash, for: key, generation: state.generation, remoteLinkID: remote.nodeID,

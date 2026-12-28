@@ -553,9 +553,11 @@ final class EditScenarioHarness {
                 uid = existing.uid
                 wasDuplicate = true
             } else {
+                // v1.0.5 found no MIME type for the adjustment file and stored the generic one.
                 uid = server.seedV105Upload(
                     descriptor, digest: digest, asset: asset, main: main,
-                    externalIdentifier: remoteIdentity ? asset.info.cloudIdentifier : nil)
+                    externalIdentifier: remoteIdentity ? asset.info.cloudIdentifier : nil,
+                    mimeType: descriptor.filename.hasSuffix(".AAE") ? "application/octet-stream" : "image/jpeg")
                 // v1.0.5 tagged a Live Photo and its paired video like today's runner does.
                 if plan.secondaries.contains(where: { $0.sourceResource == .livePairedVideo }),
                     item.sourceResource == .primary || item.sourceResource == .livePairedVideo

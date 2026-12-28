@@ -862,6 +862,7 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
                 }
                 // Service rule: only the main changes state. No related-file event exists.
                 table[uid.nodeID]?.state = .trashed
+                table[uid.nodeID]?.trashTime = clock
             }
             record("backup trash \(uids.map(\.nodeID))", violations: violations, trashedByBackup: uids.map(\.nodeID))
         }
@@ -1320,6 +1321,7 @@ final class EditScenarioDeviceIndex: UploadDuplicateChecking, @unchecked Sendabl
     func contentHash(forSHA1Hex sha1Hex: String) async throws -> String {
         try await server.contentHash(forSHA1Hex: sha1Hex)
     }
+    func ownPhotosVolumeID() async throws -> String { try await server.ownPhotosVolumeID() }
     func hashKeyEpoch() async throws -> String { try await server.hashKeyEpoch() }
     func findDuplicates(nameHashes: [String]) async throws -> [RemotePhotoDuplicate] {
         try await server.findDuplicates(nameHashes: nameHashes)

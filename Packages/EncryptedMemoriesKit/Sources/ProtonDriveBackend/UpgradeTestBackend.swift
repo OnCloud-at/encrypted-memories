@@ -78,6 +78,7 @@
         }
         func nameHash(forCorrectedName name: String) async throws -> String { name }
         func contentHash(forSHA1Hex sha1Hex: String) async throws -> String { sha1Hex }
+        func ownPhotosVolumeID() async throws -> String { "upgrade-fixture" }
         func hashKeyEpoch() async throws -> String { "synthetic-epoch" }
         func findDuplicates(nameHashes: [String]) async throws -> [RemotePhotoDuplicate] {
             try await links().filter { nameHashes.contains($0.name) }.map(duplicate)

@@ -270,7 +270,9 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
     }
 
     /// One scan for all links: without an index on `remote_link`, each single lookup would scan the table again.
-    public func sources(withRemoteLinkIDs linkIDs: Set<String>) -> [String: [UploadSourceIdentity]]? {
+    public func sources(
+        withRemoteLinkIDs linkIDs: Set<String>, in volumeID: String?
+    ) -> [String: [UploadSourceIdentity]]? {
         guard !linkIDs.isEmpty else { return [:] }
         guard let links = try? String(decoding: JSONEncoder().encode(linkIDs.sorted()), as: UTF8.self) else {
             return nil
@@ -282,13 +284,17 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                     db,
                     """
                     SELECT remote_link, source_kind, source_id, resource FROM upload_identity
-                    WHERE remote_link IN (SELECT value FROM json_each(?)) AND outcome IN ('uploaded', 'duplicateActive');
+                    WHERE remote_link IN (SELECT value FROM json_each(?)) AND outcome IN ('uploaded', 'duplicateActive')
+                      AND (?2 IS NULL OR COALESCE(remote_vol, '') IN ('', ?2));
                     """,
                     -1, &stmt, nil
                 ) == SQLITE_OK
             else { return nil }
             defer { sqlite3_finalize(stmt) }
-            do { try connection.bindText(stmt, 1, links) } catch { return nil }
+            do {
+                try connection.bindText(stmt, 1, links)
+                try connection.bindText(stmt, 2, volumeID)
+            } catch { return nil }
             var sourcesByLink = Dictionary(uniqueKeysWithValues: linkIDs.map { ($0, [UploadSourceIdentity]()) })
             while true {
                 switch sqlite3_step(stmt) {
@@ -310,7 +316,8 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
     }
 
     @discardableResult
-    public func forgetRemoteLinks(_ linkIDs: Set<String>, of source: UploadSourceIdentity) -> Bool {
+    public func forgetRemoteLinks(_ linkIDs: Set<String>, of source: UploadSourceIdentity, in volumeID: String?) -> Bool
+    {
         let unique = linkIDs.filter { !$0.isEmpty }
         guard !unique.isEmpty else { return true }
         return connection.withLock {
@@ -320,7 +327,8 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                     db,
                     """
                     UPDATE upload_identity SET remote_vol=NULL, remote_link=NULL, outcome=NULL
-                    WHERE remote_link=? AND source_kind=? AND source_id=?;
+                    WHERE remote_link=? AND source_kind=? AND source_id=?
+                      AND (?4 IS NULL OR COALESCE(remote_vol, '') IN ('', ?4));
                     """,
                     -1, &stmt, nil
                 ) == SQLITE_OK
@@ -333,6 +341,7 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                     try connection.bindText(stmt, 1, linkID)
                     try connection.bindText(stmt, 2, source.kind.rawValue)
                     try connection.bindText(stmt, 3, source.identifier)
+                    try connection.bindText(stmt, 4, volumeID)
                 } catch {
                     return false
                 }

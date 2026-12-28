@@ -27,8 +27,8 @@ enum AlbumAttachItemOutcome: Sendable, Equatable {
     case failed(code: Int?, message: String)
 }
 
-struct AlbumAttachResult: Sendable {
-    var outcomes: [String: AlbumAttachItemOutcome] = [:]  // keyed by photo link id
+struct AlbumAttachResult<ID: Hashable & Sendable>: Sendable {
+    var outcomes: [ID: AlbumAttachItemOutcome] = [:]
 
     var attachedCount: Int { outcomes.values.filter { $0 == .attached }.count }
     var alreadyMemberCount: Int { outcomes.values.filter { $0 == .alreadyMember }.count }
@@ -40,11 +40,11 @@ struct AlbumAttachResult: Sendable {
         return nil
     }
 
-    func requireComplete(for items: [PhotoUID]) throws {
+    func requireComplete(for items: [PhotoUID]) throws where ID == PhotoUID {
         var succeeded = 0
         var failures: [AlbumWriteItemFailure] = []
         for item in items {
-            switch outcomes[item.nodeID] {
+            switch outcomes[item] {
             case .attached?, .alreadyMember?:
                 succeeded += 1
             case .failed(let code, let message)?:
@@ -238,14 +238,16 @@ actor ProtonAlbumWriteService {
     /// Adds existing photos to `albumID`, re-encrypting their link metadata to the album key.
     /// Returns per-photo outcomes; throws only for whole-request failures (auth/network/album
     /// material) - per-item failures are reported, never masked.
-    func attach(_ items: [AlbumAttachRequestItem], albumID: String) async throws -> AlbumAttachResult {
+    func attach(_ items: [AlbumAttachRequestItem], albumID: String) async throws -> AlbumAttachResult<String> {
         try await withAdmission { service in
             try await service.attachImpl(items, albumID: albumID)
         }
     }
 
-    private func attachImpl(_ items: [AlbumAttachRequestItem], albumID: String) async throws -> AlbumAttachResult {
-        var result = AlbumAttachResult()
+    private func attachImpl(
+        _ items: [AlbumAttachRequestItem], albumID: String
+    ) async throws -> AlbumAttachResult<String> {
+        var result = AlbumAttachResult<String>()
         try Task.checkCancellation()
         guard !items.isEmpty else { return result }
         let material = try await resolveRootMaterial()
@@ -713,6 +715,11 @@ struct AlbumPhotoLinkBody: Decodable, Sendable {
     let linkID: String?
     let parentLinkID: String?
     let state: Int?
+    let trashed: Int64?
+
+    func matches(state expected: Int) -> Bool {
+        state == expected && !RemoteLinkVisibility.conflicts(isActive: expected == 1, trashTime: trashed)
+    }
     let type: Int?
     let mimeType: String?
     let name: String?
@@ -789,6 +796,7 @@ struct AlbumPhotoLinkBody: Decodable, Sendable {
         case linkID = "LinkID"
         case parentLinkID = "ParentLinkID"
         case state = "State"
+        case trashed = "Trashed"
         case type = "Type"
         case mimeType = "MIMEType"
         case
@@ -799,6 +807,35 @@ struct AlbumPhotoLinkBody: Decodable, Sendable {
         case xAttr = "XAttr"
         case fileProperties = "FileProperties"
         case photoProperties = "PhotoProperties"
+    }
+}
+
+extension Array where Element == String {
+    func areChildren(of main: String, distinct: Set<String>? = nil) -> Bool {
+        !main.isEmpty && !contains("") && !contains(main) && (distinct ?? Set(self)).count == count
+    }
+}
+
+extension Array where Element == AlbumPhotoLinkBody {
+    func matchesRequest(_ ids: [String]) -> Bool {
+        count == ids.count && Set(compactMap(\.linkID)) == Set(ids)
+    }
+
+    /// Check identities and both directions of membership before removing any trashed child.
+    func confirmsMembers(of main: String, related: Set<String>, state: Int) -> Bool {
+        var missing = related.union([main])
+        for row in self {
+            guard let id = row.linkID, missing.remove(id) != nil,
+                let role = row.fileProperties?.activeRevision?.photo, role.hasMainPhotoLinkID,
+                role.mainPhotoLinkID == (id == main ? nil : main), role.hasValidCompoundFields,
+                id == main ? row.matches(state: state) : (row.matches(state: 1) || row.state == 2)
+            else { return false }
+            if let children = role.relatedPhotoLinkIDs {
+                let expected = id == main ? related : []
+                guard children.count == expected.count, Set(children) == expected else { return false }
+            }
+        }
+        return missing.isEmpty
     }
 }
 
@@ -930,6 +967,21 @@ struct AlbumMetadataResponse<Row: Decodable>: Decodable {
     }
 
     var isComplete: Bool { code == 1000 && envelope.isComplete && links != nil }
+
+    func mainPhotos(_ ids: [String], state: Int) -> [String: AlbumPhotoMetadata.Photo]?
+    where Row == AlbumPhotoMetadata {
+        guard isComplete, let links, links.count == ids.count else { return nil }
+        var result: [String: AlbumPhotoMetadata.Photo] = [:]
+        for main in links {
+            guard let id = main.link.linkID, ids.contains(id), result[id] == nil,
+                main.link.state == nil || main.link.matches(state: state),
+                let photo = main.photo, photo.allowsMainRole, photo.hasCompleteRelatedPhotoLinkIDs,
+                photo.relatedPhotoLinkIDs.areChildren(of: id)
+            else { return nil }
+            result[id] = photo
+        }
+        return result
+    }
 
     func rows(requiringCompleteResponse: Bool) throws -> [Row] {
         if requiringCompleteResponse, !isComplete {
