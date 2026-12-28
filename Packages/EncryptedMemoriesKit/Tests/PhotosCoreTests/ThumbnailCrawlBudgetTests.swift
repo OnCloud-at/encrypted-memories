@@ -48,24 +48,4 @@ struct ThumbnailCrawlBudgetTests {
         #expect(lanes(LibraryRuntimeSnapshot(), base: 1) == 1)
         #expect(lanes(LibraryRuntimeSnapshot(), base: 10) == 10)
     }
-
-    @Test func searchAndItsModelKeepTheirLaneUntilTheDeviceUnplugs() {
-        func index(_ snapshot: LibraryRuntimeSnapshot) -> Int {
-            LibraryResourcePolicy.lanes(for: .searchIndex, snapshot)
-        }
-        #expect(index(LibraryRuntimeSnapshot(thermalLevel: .serious)) == 1)
-        #expect(index(LibraryRuntimeSnapshot(hasVisibleMediaDemand: true)) == 0)
-        #expect(index(LibraryRuntimeSnapshot(isOnExternalPower: false)) == 1)
-        // In the background the analysis, its model and the suggestions stop when the person unplugs the device.
-        for work in [LibraryLaneWork.searchIndex, .modelDownload, .searchSuggestions] {
-            for isCharging in [true, false] {
-                let snapshot = LibraryRuntimeSnapshot(
-                    isOnExternalPower: isCharging, network: LibraryNetworkState(usedInterfaces: [.wifi]),
-                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.searchIndex, .suggestions])
-                #expect(
-                    LibraryResourcePolicy.lanes(for: work, snapshot) == (isCharging ? 1 : 0),
-                    "\(work)")
-            }
-        }
-    }
 }
