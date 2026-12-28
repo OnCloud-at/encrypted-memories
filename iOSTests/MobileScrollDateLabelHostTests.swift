@@ -18,12 +18,13 @@ final class MobileScrollDateLabelHostTests: XCTestCase {
         hosted = nil
     }
 
-    private func hostInWindow() throws -> UIKitTimelineGridHostView {
+    private func hostInWindow(frame: CGRect? = nil) throws -> UIKitTimelineGridHostView {
         // A test that builds a second host closes the first window, so it does not stay in the scene.
         hosted?.close()
         let hosted = HostedTestWindow(scene: try XCTUnwrap(UIApplication.shared.foregroundWindowScene))
         self.hosted = hosted
         let window = hosted.window
+        if let frame { window.frame = frame }
         let controller = UIViewController()
         window.rootViewController = controller
         window.makeKeyAndVisible()
@@ -120,17 +121,7 @@ final class MobileScrollDateLabelHostTests: XCTestCase {
 
     /// A landscape host without a trailing side inset: an iPad in landscape reports no trailing safe-area inset.
     private func landscapeHostWithoutTrailingInset() throws -> UIKitTimelineGridHostView {
-        hosted?.close()
-        let hosted = HostedTestWindow(scene: try XCTUnwrap(UIApplication.shared.foregroundWindowScene))
-        self.hosted = hosted
-        let window = hosted.window
-        window.frame = CGRect(x: 0, y: 0, width: 852, height: 393)  // Landscape-shaped, like an iPad in landscape.
-        let controller = UIViewController()
-        window.rootViewController = controller
-        window.makeKeyAndVisible()
-        let grid = UIKitTimelineGridHostView(frame: controller.view.bounds)
-        controller.view.addSubview(grid)
-        window.layoutIfNeeded()
+        let grid = try hostInWindow(frame: CGRect(x: 0, y: 0, width: 852, height: 393))
         grid.setScrollDateLabelEnabled(true, reduceMotion: true)
         try showLabel(on: grid)
         XCTAssertGreaterThan(grid.bounds.width, grid.bounds.height, "SETUP: the host is landscape")
