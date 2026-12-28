@@ -620,11 +620,18 @@ extension DriveSession {
     /// in `Responses[].Response`. A failed move must be detected from the body; ignoring it turns every
     /// failure into a silent "success" (photo gone from the grid, never in Recently Deleted).
     func trash(
-        volumeID: String, linkIDs: [String], beforeSend: (@Sendable ([String]) throws -> Void)? = nil
+        volumeID: String, linkIDs: [String], reportsUnstartedWrite: Bool = false,
+        beforeSend: @escaping @Sendable () throws -> Void = { try AppFeaturePolicy.production.require(.trashPhotos) },
+        didTrash: (@Sendable (Set<String>) async throws -> Void)? = nil
     ) async throws {
-        try await batchLinkAction(
-            "trash", volumeID: volumeID, linkIDs: linkIDs,
-            path: "/drive/v2/volumes/\(volumeID)/trash_multiple", method: "POST", beforeSend: beforeSend)
+        do {
+            try await batchLinkAction(
+                "trash", volumeID: volumeID, linkIDs: linkIDs,
+                path: "/drive/v2/volumes/\(volumeID)/trash_multiple", method: "POST",
+                beforeSend: beforeSend, didTrash: didTrash)
+        } catch ConnectionLossWait.WriteFailure.neverStarted(let cause) where !reportsUnstartedWrite {
+            throw cause
+        }
     }
 
     /// Restores photos from trash (batch). Same multistatus contract as `trash`.
@@ -640,7 +647,8 @@ extension DriveSession {
     /// answer, and links whose request failed for a transient reason or was never sent.
     private func batchLinkAction(
         _ action: String, volumeID: String, linkIDs: [String], path: String, method: String,
-        beforeSend: (@Sendable ([String]) throws -> Void)? = nil
+        beforeSend: (@Sendable () throws -> Void)? = nil,
+        didTrash: (@Sendable (Set<String>) async throws -> Void)? = nil
     ) async throws {
         guard !linkIDs.isEmpty else { return }
         var succeeded = 0
@@ -655,7 +663,7 @@ extension DriveSession {
                 data = try await authedData(
                     path: path, method: method, body: ["LinkIDs": chunk],
                     stopAfterRefresh: action == "trash" ? chunk.count : nil,
-                    retryOn429: false, beforeSend: beforeSend.map { send in { @Sendable in try send(chunk) } })
+                    retryOn429: false, beforeSend: beforeSend)
             } catch {
                 // A single request keeps its own error for the caller. Otherwise every link settles on its own: a final
                 // rejection refuses this request's links, and links of a transient failure or of unsent requests retry.
@@ -671,6 +679,7 @@ extension DriveSession {
             }
             let responses = (try? JSONDecoder().decode(BatchLinkResponses.self, from: data))?.responses ?? []
             let byLink = Dictionary(grouping: responses.filter { $0.linkID != nil }) { $0.linkID ?? "" }
+            var confirmed = Set<String>()
             for linkID in chunk {
                 // A missing or repeated answer is ambiguous; only one answer per link settles it.
                 guard let answers = byLink[linkID], answers.count == 1, let status = answers[0].response else {
@@ -683,7 +692,7 @@ extension DriveSession {
                     if firstError == nil { firstError = error }
                 } else if let code = status.code {
                     if code == 1000 {
-                        succeeded += 1
+                        confirmed.insert(linkID)
                     } else {
                         refused += 1
                         if firstError == nil { firstError = "unsuccessful item status \(code)" }
@@ -692,6 +701,16 @@ extension DriveSession {
                     retryable.insert(linkID)
                     if firstError == nil { firstError = "missing item status" }
                 }
+            }
+            guard !confirmed.isEmpty else { continue }
+            do {
+                try await didTrash?(confirmed)
+                succeeded += confirmed.count
+            } catch {
+                // A local write failure after Proton answered cannot prove that the request never started.
+                retryable.formUnion(confirmed)
+                retryable.formUnion(chunks[(index + 1)...].joined())
+                break
             }
         }
         let failed = refused + retryable.count

@@ -322,7 +322,7 @@ public actor AlbumsRepository: AlbumManaging {
     }
 
     private static func normalized(_ error: Error) -> any Error {
-        if error is CancellationError { return error }
+        if error is CancellationError || error is AppFeatureOffError { return error }
         if let albumError = error as? AlbumError { return albumError }
         return AlbumError.requestFailed(AlbumWriteCause(error))
     }

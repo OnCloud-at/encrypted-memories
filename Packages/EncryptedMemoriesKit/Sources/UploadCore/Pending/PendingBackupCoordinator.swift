@@ -797,8 +797,8 @@ public actor PendingBackupCoordinator {
     /// "Endgültig löschen" / "Papierkorb leeren": the entries leave "Zuletzt gelöscht", the photos stay
     /// excluded from backup.
     @discardableResult
-    public func removeFromTrashList(_ uids: [PhotoUID]) -> Bool {
-        guard !closed else { return false }
+    public func removeFromTrashList(_ uids: [PhotoUID], features: AppFeaturePolicy = .production) -> Bool {
+        guard !closed, features.switchAvailability(of: .emptyTrash) == .available else { return false }
         let keys = uids.compactMap(PendingSourceKey.init(localUID:))
         guard store.unlistFromTrash(keys, at: now()) else { return false }
         reloadSourceStates(keys)

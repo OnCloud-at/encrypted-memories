@@ -515,13 +515,13 @@ struct MobilePhotoViewer: View {
         let title = group.model.mergeTitle
         let uid = currentBaseItem?.uid
         return Button {
-            guard let uid else { return }
+            guard let uid, $selection.featureRestriction.admits(.duplicateMerge) else { return }
             dismiss()
             Task { await group.model.merge(containing: uid) }
         } label: {
             Label(title, systemImage: group.model.mergeSymbol)
         }
-        .disabled(!(uid.map { group.model.canMerge(containing: $0) } ?? false))
+        .disabled(group.model.mergeRestriction == nil && !(uid.map { group.model.canMerge(containing: $0) } ?? false))
         .accessibilityLabel(title)
         .accessibilityIdentifier("duplicates.viewer.merge")
     }

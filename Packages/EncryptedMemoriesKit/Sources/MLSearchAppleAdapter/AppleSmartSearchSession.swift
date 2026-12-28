@@ -30,7 +30,8 @@ public final class AppleSmartSearchSession {
         databasePolicy: LibraryDatabasePolicy
     ) {
         if controller != nil { _ = stop() }
-        guard AppleSmartSearchBootstrap.featureAvailability() == .available else { return }
+        // A Smart Search that the project restricts keeps its controller, so Settings can explain it.
+        guard AppleSmartSearchBootstrap.featureAvailability() != .unavailable else { return }
         #if DEBUG
             let allowsDeveloperModels = true
         #else

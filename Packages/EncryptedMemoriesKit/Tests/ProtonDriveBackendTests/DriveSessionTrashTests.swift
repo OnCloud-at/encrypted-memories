@@ -336,6 +336,20 @@ extension DriveSessionStubSuite {
                 try await makeSession().restore(volumeID: "vol1", linkIDs: links)
             }
             #expect(error?.retryableLinkIDs == Set(links.suffix(10)))
+
+            StubURLProtocol.reset()
+            StubURLProtocol.route(
+                "POST /drive/v2/volumes/vol1/trash_multiple",
+                json: #"{"Code":1000,"Responses":["# + answers.joined(separator: ",") + "]}")
+            let deferred = await #expect(throws: DriveBatchActionError.self) {
+                try await makeSession().trash(
+                    volumeID: "vol1", linkIDs: links,
+                    didTrash: { _ in
+                        throw TrashedSeriesRestoreJournal.unavailable
+                    })
+            }
+            #expect(deferred?.retryableLinkIDs == Set(links))
+            #expect(StubURLProtocol.requests().count == 1)
         }
 
         @Test func aRejectedFirstRequestRetriesTheLinksOfLaterRequests() async throws {

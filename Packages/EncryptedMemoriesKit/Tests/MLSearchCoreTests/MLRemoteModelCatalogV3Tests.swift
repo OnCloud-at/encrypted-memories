@@ -198,7 +198,7 @@ import Testing
             maximumArtifactBytes: builtIn.maximumArtifactBytes, relevancePolicy: builtIn.relevancePolicy,
             localizedMetadata: builtIn.localizedMetadata, estimatedInstalledBytes: builtIn.estimatedInstalledBytes)
         let resolver = MLRemoteModelCatalogResolver(
-            trustedCatalog: MLModelCatalog(entries: [], mlFeatures: .none), allowedBaseURL: baseURL,
+            trustedCatalog: MLModelCatalog(entries: []), allowedBaseURL: baseURL,
             compatibilityRegistry: MLModelCompatibilityRegistry(recipes: [textOnly]))
         let withImage = tinyModel(parts: [fullPart(), imagePart()], capabilities: ["textEmbedding"])
         #expect(throws: MLModularModelCatalogError.partCapabilityNotInRecipe(model: tiny.rawValue, role: "image")) {

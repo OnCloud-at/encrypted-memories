@@ -9,38 +9,28 @@ enum SmartSearchSettingsContent: Equatable {
     case off
     /// The device cannot run Smart Search. The switch stays off and disabled.
     case unsupported
-    /// The switch is on and the model list loads; Smart Search then starts with the recommended model.
-    case starting
+    /// A start or local recovery needs a status without model controls.
+    case statusOnly
     /// Smart Search runs but lost its model, for example when the catalog dropped it; the person picks one.
     case modelChoice
     case status
 }
 
 enum SmartSearchSettingsPolicy {
-    static func content(
-        isSupported: Bool,
-        isEnabled: Bool,
-        hasSelectedModel: Bool,
-        isStarting: Bool
-    ) -> SmartSearchSettingsContent {
-        // Enabled Smart Search stays manageable, so it can always be turned off.
-        if isEnabled { return hasSelectedModel ? .status : .modelChoice }
-        guard isSupported else { return .unsupported }
-        return isStarting ? .starting : .off
+    static func content(_ snapshot: MLSmartSearchSnapshot, isStarting: Bool) -> SmartSearchSettingsContent {
+        if snapshot.needsLocalRecovery { return .statusOnly }
+        if snapshot.restriction != nil { return .off }
+        if snapshot.isEnabled { return snapshot.selectedModelID == nil ? .modelChoice : .status }
+        guard snapshot.isSupported else { return .unsupported }
+        return isStarting ? .statusOnly : .off
     }
 
-    /// Smart Search can be turned on only with a verified catalog that does not pause it. Smart Search that is on or
-    /// starting stays switchable, so it can always be turned off.
+    /// Smart Search can be turned on only with a verified catalog and while the project does not restrict it. Smart
+    /// Search that is on or starting stays switchable, so it can always be turned off.
     static func blocksSwitchOn(
-        isEnabled: Bool, isStarting: Bool, hasVerifiedCatalog: Bool, mlFeature: MLFeatureAvailability
+        isEnabled: Bool, isStarting: Bool, hasVerifiedCatalog: Bool, isRestricted: Bool
     ) -> Bool {
-        !isEnabled && !isStarting && (!hasVerifiedCatalog || mlFeature != .available)
-    }
-
-    /// The text of a pause from the signed catalog, shown below the switch.
-    static func pauseNotice(_ mlFeature: MLFeatureAvailability) -> String? {
-        if case .paused(let notice) = mlFeature { return notice }
-        return nil
+        !isEnabled && !isStarting && (!hasVerifiedCatalog || isRestricted)
     }
 }
 
@@ -58,12 +48,7 @@ public struct SmartSearchSettingsSection: View {
 
     public var body: some View {
         let snapshot = controller.snapshot
-        let content = SmartSearchSettingsPolicy.content(
-            isSupported: snapshot.isSupported,
-            isEnabled: snapshot.isEnabled,
-            hasSelectedModel: snapshot.selectedModelID != nil,
-            isStarting: isStarting
-        )
+        let content = SmartSearchSettingsPolicy.content(snapshot, isStarting: isStarting)
         Section {
             Toggle(isOn: enabledBinding) {
                 Text(MLSmartSearchPresentation.productName)
@@ -73,17 +58,14 @@ public struct SmartSearchSettingsSection: View {
                 content == .unsupported || snapshot.phase == .deleting
                     || SmartSearchSettingsPolicy.blocksSwitchOn(
                         isEnabled: snapshot.isEnabled, isStarting: isStarting,
-                        hasVerifiedCatalog: snapshot.hasVerifiedCatalog, mlFeature: snapshot.mlFeature)
+                        hasVerifiedCatalog: snapshot.hasVerifiedCatalog,
+                        isRestricted: snapshot.restriction != nil || snapshot.needsLocalRecovery)
             )
             .accessibilityIdentifier("smartsearch.toggle")
 
-            if content != .unsupported, let notice = SmartSearchSettingsPolicy.pauseNotice(snapshot.mlFeature) {
-                Text(notice)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            if let restriction = snapshot.restriction {
+                FeatureRestrictionNotice(restriction)
             }
-
             switch content {
             case .off:
                 EmptyView()
@@ -91,8 +73,8 @@ public struct SmartSearchSettingsSection: View {
                 Text(L10n.string("mlsearch.unsupported_device"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-            case .starting:
-                modelStatusRows
+            case .statusOnly:
+                statusRows
             case .modelChoice:
                 modelChoices
             case .status:

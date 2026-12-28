@@ -5,6 +5,7 @@ import PhotosCore
 import Testing
 import TimelineCore
 
+@testable import DesignSystemCore
 @testable import MLSearchCore
 @testable import MLSearchFeature
 
@@ -1740,7 +1741,9 @@ import TimelineCore
         }
 
         /// A controller that has no model and never indexes: the scheduler only compares its identity.
-        @MainActor private static func makeController() throws -> MLSmartSearchController {
+        @MainActor private static func makeController(
+            featureAvailability: AppFeatureAvailability = .available
+        ) throws -> MLSmartSearchController {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(
                 "scheduler-controller-\(UUID().uuidString)", isDirectory: true)
             let layout = MLModelInstallLayout(rootDirectory: root)
@@ -1751,7 +1754,45 @@ import TimelineCore
                         stateStore: FileMLSmartSearchStateStore(layout: layout),
                         installer: MLModelInstaller(layout: layout, transport: UnusedTransport()),
                         storeProvider: NoStores(), runtimeProvider: NoRuntime(), assetsProvider: { .authoritative([]) },
-                        governor: MLAlwaysPermitsIndexing(), allowsDeveloperModels: false)))
+                        governor: MLAlwaysPermitsIndexing(), allowsDeveloperModels: false,
+                        featureAvailability: featureAvailability)))
+        }
+
+        @Test func aRestrictedSmartSearchCostsOnePassAndKeepsTheLibraryRows() async throws {
+            let controller = try Self.makeController(featureAvailability: .restricted(.updateRequired))
+            for await restriction in Observations({ controller.snapshot.restriction }) {
+                guard let restriction else { continue }
+                let store = FeatureUpdate()
+                await store.prepare {
+                    #expect(store.url(for: restriction) == nil)
+                    return .production
+                }
+                await store.prepare { throw URLError(.notConnectedToInternet) }
+                #expect(store.url(for: restriction)?.absoluteString == "https://apps.apple.com/app/id6805117080")
+                #expect(store.url(for: .paused) == nil)
+                let sandbox = FeatureUpdate()
+                await sandbox.prepare { .sandbox }
+                #expect(sandbox.url(for: restriction) == nil)
+                let development = FeatureUpdate()
+                await development.prepare { .xcode }
+                #expect(development.url(for: restriction) == nil)
+                let offline = FeatureUpdate()
+                await offline.prepare { throw URLError(.notConnectedToInternet) }
+                await offline.prepare { .production }
+                #expect(offline.url(for: restriction) == nil)
+                break
+            }
+            let scheduler = SmartSearchDiscoveryScheduler(
+                runtimeState: LibraryRuntimeState(), debounce: .zero, retryDelays: Self.shortRetryDelays
+            ) { _, _ in nil }
+            defer { scheduler.reset() }
+            scheduler.update(
+                sections: [
+                    TimelineSection(id: "all", date: Date(), title: "", items: SmartSearchPreviewWarmTests.summerItems)
+                ], timelineRevision: 1, favoriteUIDs: [], coordinates: [], smartSearch: controller)
+            await scheduler.settleForTesting()
+            #expect(scheduler.discovery.forYou.contains { $0.kind == .season })
+            #expect(scheduler.metadataPassCount == 1)
         }
 
         private actor PreviewWarmProbe {

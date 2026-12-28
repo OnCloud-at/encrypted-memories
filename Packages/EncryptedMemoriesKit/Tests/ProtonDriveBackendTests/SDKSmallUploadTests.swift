@@ -348,13 +348,14 @@ struct SDKSmallUploadTests {
         request.httpMethod = "POST"
         request.httpBody = multipartBody
         request.setValue("Bearer test-access", forHTTPHeaderField: "Authorization")
+        let sends = Mutex(0)
         var received: BufferedHTTPExecutor.Response?
         do {
             received = try await BufferedHTTPExecutor.perform(
                 .init(request: request, credentialGeneration: 0),
                 urlSession: transport, governor: governor,
                 label: .api(method: "POST", path: endpointPath),
-                retryOn401: true, retryOn429: true,
+                retryOn401: true, retryOn429: true, beforeSend: { sends.withLock { $0 += 1 } },
                 retryAfterRateLimit: { $0 },
                 refreshAfterUnauthorized: { attempt in
                     #expect(await governor.snapshot().api.inFlight == 0)
@@ -365,6 +366,7 @@ struct SDKSmallUploadTests {
         } catch {
             Issue.record("The buffered executor failed: \(error)")
         }
+        #expect(sends.withLock { $0 } == 3)
         #expect(received?.response.statusCode == 200)
         #expect(received?.data == Data("response".utf8))
         let requests = SmallUploadURLProtocol.uploads

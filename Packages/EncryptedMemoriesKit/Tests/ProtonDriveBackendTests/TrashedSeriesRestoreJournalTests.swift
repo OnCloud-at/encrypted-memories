@@ -192,6 +192,15 @@ import Testing
         }
         #expect(await calls.photos.isEmpty)
         #expect(try journal.records() == [newer])
+
+        // Unrelated chunks and retries must leave this duty untouched.
+        var db: OpaquePointer?
+        try #require(sqlite3_open(directory.database.path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let reject = "CREATE TRIGGER no_rewrite BEFORE INSERT ON restore_duties BEGIN SELECT RAISE(FAIL,'rewrite'); END"
+        try #require(sqlite3_exec(db, reject, nil, nil, nil) == SQLITE_OK)
+        for _ in 0..<2 { try await replay.forget([PhotoUID(volumeID: "volume", nodeID: "other")]) }
+        #expect(try journal.records() == [newer])
         await replay.shutdown()
     }
 

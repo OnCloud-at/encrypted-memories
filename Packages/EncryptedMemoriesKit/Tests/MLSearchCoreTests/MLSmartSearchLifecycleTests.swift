@@ -367,11 +367,13 @@ import Testing
         struct WriteFailure: Error {}
         private let backing: FileMLSmartSearchStateStore
         private let lock = NSLock()
+        private var failFirstRead: Bool
         private var failing = false
         private var failingActivationWrites = false
         private var failingWhere: (@Sendable (MLSmartSearchPersistentState) -> Bool)?
 
-        init(layout: MLModelInstallLayout) {
+        init(layout: MLModelInstallLayout, failFirstRead: Bool = false) {
+            self.failFirstRead = failFirstRead
             backing = FileMLSmartSearchStateStore(layout: layout)
         }
 
@@ -382,7 +384,15 @@ import Testing
         func setFailing(where predicate: (@Sendable (MLSmartSearchPersistentState) -> Bool)?) {
             lock.withLock { failingWhere = predicate }
         }
-        func load() throws -> MLSmartSearchPersistentState? { try backing.load() }
+        func load() throws -> MLSmartSearchPersistentState? {
+            try lock.withLock {
+                if failFirstRead {
+                    failFirstRead = false
+                    throw CocoaError(.fileReadUnknown)
+                }
+            }
+            return try backing.load()
+        }
         func save(_ state: MLSmartSearchPersistentState) throws {
             if lock.withLock({
                 failing || (failingActivationWrites && state.activatedRevision != nil)
@@ -526,7 +536,11 @@ import Testing
         private let lock = NSLock()
         private var inventory: MLAssetInventorySnapshot
         init(_ uids: [PhotoUID]) { inventory = .authoritative(uids) }
-        var current: MLAssetInventorySnapshot { lock.withLock { inventory } }
+        let onRead = InventoryChangeTrigger()
+        var current: MLAssetInventorySnapshot {
+            onRead.fire()
+            return lock.withLock { inventory }
+        }
         func set(_ new: [PhotoUID]) { lock.withLock { inventory = .authoritative(new) } }
         func setSnapshot(_ new: MLAssetInventorySnapshot) { lock.withLock { inventory = new } }
         func setHydrating(_ visible: [PhotoUID]) {
@@ -1080,12 +1094,27 @@ import Testing
     #endif
 
     @Test func aCorruptSavedStateKeepsTheSavedRowsClosed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = FlakyStateStore(layout: .init(rootDirectory: root), failFirstRead: true)
+        let availability = AvailabilityBox(.switchedOff)
         let harness = try makeHarness(
-            catalog: .init(entries: []), payloads: [:], assets: [], suggestionCacheEnabled: true)
-        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
-        try Data("not-json".utf8).write(to: harness.layout.stateFileURL)
+            catalog: .init(entries: []), payloads: [:], assets: [], root: root, stateStoreOverride: store,
+            featureAvailability: availability.value, suggestionCacheEnabled: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bytes = Data("not-json".utf8)
+        try bytes.write(to: harness.layout.stateFileURL)
         await harness.lifecycle.start()
+        let transient = await harness.lifecycle.currentSnapshot()
+        #expect(transient.needsLocalRecovery && MLSmartSearchPresentation(snapshot: transient).canRetry)
+        await harness.lifecycle.retry()
         #expect(await harness.lifecycle.firstPaintAccess() == nil)
+        for value in [AppFeatureAvailability.switchedOff, .available] {
+            availability.value = value
+            await harness.lifecycle.noteSettingsVisible()
+            let snapshot = await harness.lifecycle.currentSnapshot()
+            #expect(snapshot.needsLocalRecovery && !MLSmartSearchPresentation(snapshot: snapshot).canRetry)
+            #expect(try Data(contentsOf: harness.layout.stateFileURL) == bytes)
+        }
         await harness.lifecycle.shutdown()
     }
 
@@ -1316,7 +1345,7 @@ import Testing
         nativeSearchFactoryOverride: (@Sendable () async -> (any MLNativeSearchServing)?)? = nil,
         advertisedNativeSearchBackends: Set<MLSearchBackend> = [],
         resourceCoordinator: LibraryResourceCoordinator? = nil,
-        featureAvailability: AppFeatureAvailability = .available,
+        featureAvailability: @autoclosure @escaping @Sendable () -> AppFeatureAvailability = .available,
         indexingCapacityProfile: MLIndexingCapacityProfile = .constrained,
         catalogRefreshInterval: Duration = .seconds(15 * 60),
         suggestionCacheEnabled: Bool = false,
@@ -1361,7 +1390,7 @@ import Testing
                 governor: governor,
                 resourceCoordinator: resourceCoordinator,
                 allowsDeveloperModels: allowsDeveloperModels,
-                featureAvailability: featureAvailability,
+                featureAvailability: featureAvailability(),
                 indexingCapacityProfile: indexingCapacityProfile,
                 suggestionCache: suggestionCacheEnabled
                     ? MLSearchSuggestionCache(layout: layout, accountIdentifier: "fixture", cipher: SuggestionCipher())
@@ -1460,11 +1489,13 @@ import Testing
     @Test func aFailedModelListResumesTheSwitchOnWithRetry() async throws {
         let payload = Data("model".utf8)
         let (entry, url) = downloadableEntry(id: "model", payload: payload)
+        let availability = AvailabilityBox(.available)
         let harness = try makeHarness(
             catalog: MLModelCatalog(entries: []),
             payloads: [url: payload],
             assets: [uid("asset")],
-            catalogProvider: FailingOnceCatalogProvider(MLModelCatalog(entries: [entry]))
+            catalogProvider: FailingOnceCatalogProvider(MLModelCatalog(entries: [entry])),
+            featureAvailability: availability.value
         )
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
 
@@ -1477,6 +1508,13 @@ import Testing
         #expect(MLSmartSearchModelPresentation(snapshot: failed).canRetry)
         #expect(try harness.stateStore.load() == nil)
 
+        availability.value = .switchedOff
+        let paused = await harness.lifecycle.currentSnapshot()
+        #expect(!MLSmartSearchPresentation(snapshot: paused).canRetry)
+        #expect(!MLSmartSearchModelPresentation(snapshot: paused).canRetry)
+        await harness.lifecycle.retry()
+        #expect(await harness.lifecycle.currentSnapshot().phase == failed.phase)
+        availability.value = .available
         await harness.lifecycle.retry()
 
         #expect(try harness.stateStore.load()?.selectedModelID == entry.id)
@@ -2024,14 +2062,10 @@ import Testing
         await harness.lifecycle.shutdown()
     }
 
-    private func pausedCatalog(_ entries: [MLModelCatalogEntry]) -> MLModelCatalog {
-        MLModelCatalog(entries: entries, mlFeatures: .paused(.smartSearch, notice: ["en": "Paused"]))
-    }
-
     @Test func smartSearchThatIsOffReadsTheCatalogOnlyWhileItsSettingsAreOpen() async throws {
         let payload = Data("model".utf8)
         let (entry, url) = downloadableEntry(id: "model", payload: payload)
-        let catalogProvider = RecordingCatalogProvider(pausedCatalog([entry]))
+        let catalogProvider = RecordingCatalogProvider(MLModelCatalog(entries: [entry]))
         let harness = try makeHarness(
             catalog: MLModelCatalog(entries: []), payloads: [url: payload], assets: [uid("asset")],
             catalogProvider: catalogProvider, catalogRefreshInterval: .zero)
@@ -2044,92 +2078,224 @@ import Testing
 
         await harness.lifecycle.noteSettingsVisible()
         #expect(await catalogProvider.requestCount == 1)
-        let paused = await harness.lifecycle.currentSnapshot()
-        #expect(paused.hasVerifiedCatalog)
-        #expect(paused.mlFeature != .available)
-        #expect(await !harness.lifecycle.enableRecommended(preferredLanguages: ["en"], intent: 1))
-        await harness.lifecycle.enable(with: entry.id)
-        #expect(await !harness.lifecycle.currentSnapshot().isEnabled)
-        #expect(harness.transport.downloadCount == 0)
-
-        // A later catalog without the pause makes the switch usable again.
-        await catalogProvider.replace(MLModelCatalog(entries: [entry]))
-        await harness.lifecycle.noteSettingsVisible()
-        #expect(await harness.lifecycle.currentSnapshot().mlFeature == .available)
-        #expect(await harness.lifecycle.enableRecommended(preferredLanguages: ["en"], intent: 2))
+        #expect(await harness.lifecycle.currentSnapshot().hasVerifiedCatalog)
+        #expect(await harness.lifecycle.enableRecommended(preferredLanguages: ["en"], intent: 1))
         await harness.lifecycle.awaitRecommendedStart()
         #expect(await waitForCompleteIndex(harness, total: 1))
         await harness.lifecycle.shutdown()
     }
 
-    @Test func aVerifiedCopyFromAnEarlierReadServesTheGateWithoutARequest() async throws {
-        let (entry, _) = downloadableEntry(id: "model", payload: Data("model".utf8))
-        let catalogProvider = RecordingCatalogProvider(MLModelCatalog(entries: [entry]), cached: pausedCatalog([entry]))
+    @Test func aVerifiedCopyFromAnEarlierReadServesSettingsWithoutARequest() async throws {
+        let catalog = MLModelCatalog(entries: [downloadableEntry(id: "model", payload: Data("model".utf8)).0])
+        let catalogProvider = RecordingCatalogProvider(catalog, cached: catalog)
         let harness = try makeHarness(
             catalog: MLModelCatalog(entries: []), payloads: [:], assets: [], catalogProvider: catalogProvider)
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
 
         await harness.lifecycle.start()
 
-        let snapshot = await harness.lifecycle.currentSnapshot()
-        #expect(snapshot.hasVerifiedCatalog)
-        #expect(snapshot.mlFeature != .available)
+        #expect(await harness.lifecycle.currentSnapshot().hasVerifiedCatalog)
         #expect(await catalogProvider.requestCount == 0)
         await harness.lifecycle.shutdown()
     }
 
-    @Test func aPauseThatArrivesDuringASwitchOnStopsItBeforeAnyDownload() async throws {
+    @Test func aRestrictedSmartSearchStartsNothingAndKeepsItsStoredChoice() async throws {
         let payload = Data("model".utf8)
         let (entry, url) = downloadableEntry(id: "model", payload: payload)
-        let catalogProvider = RecordingCatalogProvider(MLModelCatalog(entries: [entry]))
-        let harness = try makeHarness(
-            catalog: MLModelCatalog(entries: []), payloads: [url: payload], assets: [uid("asset")],
-            catalogProvider: catalogProvider, catalogRefreshInterval: .zero)
-        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
-        await harness.lifecycle.start()
-        await harness.lifecycle.noteSettingsVisible()
+        let catalog = MLModelCatalog(entries: [entry])
+        let first = try makeHarness(catalog: catalog, payloads: [url: payload], assets: [uid("asset")])
+        let root = first.layout.rootDirectory
+        defer { try? FileManager.default.removeItem(at: root) }
+        await first.lifecycle.start()
+        await first.lifecycle.enable(with: entry.id)
+        #expect(await waitForCompleteIndex(first, total: 1))
+        await first.lifecycle.shutdown()
 
-        // The switch-on reads the list again and finds the pause there.
-        await catalogProvider.replace(pausedCatalog([entry]))
-        #expect(await harness.lifecycle.enableRecommended(preferredLanguages: ["en"], intent: 1))
-        await harness.lifecycle.awaitRecommendedStart()
+        // A pause during native preparation discards the new session and preserves the stored choice.
+        let interrupted = AvailabilityBox(.available)
+        let native = RecordingNativeSearch(results: [])
+        let loading = try makeHarness(
+            catalog: catalog, payloads: [url: payload], assets: [uid("asset")], root: root,
+            nativeSearchFactoryOverride: {
+                interrupted.value = .switchedOff
+                return native
+            }, featureAvailability: interrupted.value)
+        await loading.lifecycle.start()
+        #expect(native.shutdownCount == 1)
+        #expect(loading.provider.builtCount == 0)
+        #expect(await !loading.lifecycle.currentSnapshot().phase.isBusy)
+        await loading.lifecycle.shutdown()
 
-        let snapshot = await harness.lifecycle.currentSnapshot()
-        #expect(!snapshot.isEnabled)
+        // A pause after the catalog arrived interrupts the first activation. Settings can reuse both files.
+        let catalogProvider = RecordingCatalogProvider(catalog)
+        let availability = AvailabilityBox(.available)
+        let resuming = try makeHarness(
+            catalog: catalog, payloads: [:], assets: [uid("asset")], root: root,
+            catalogProvider: catalogProvider, featureAvailability: availability.value)
+        let unused = TrackingSession(descriptor: entry.descriptor)
+        resuming.provider.sessionOverride = { _ in
+            availability.value = .switchedOff
+            return unused
+        }
+        await resuming.lifecycle.start()
+        #expect(unused.shutdownCount == 1)
+        resuming.provider.sessionOverride = nil
+        availability.value = .available
+        await resuming.lifecycle.noteSettingsVisible()
+        #expect(resuming.provider.attemptCount == 2)
+        #expect(await catalogProvider.requestCount == 1)
+        #expect(resuming.transport.downloadCount == 0)
+        await resuming.lifecycle.shutdown()
+
+        // The restriction ends while the app runs. The stored choice must not be written over.
+        availability.value = .switchedOff
+        let restricted = try makeHarness(
+            catalog: catalog, payloads: [url: payload], assets: [uid("asset")], root: root,
+            featureAvailability: availability.value, suggestionCacheEnabled: true)
+        await restricted.lifecycle.start()
+        #expect(await restricted.lifecycle.firstPaintAccess() == nil, "the search suggestions do not wait")
+        let snapshot = await restricted.lifecycle.currentSnapshot()
+        #expect(snapshot.isSupported)
+        #expect(snapshot.restriction == AppFeatureAvailability.switchedOff.restriction)
         #expect(snapshot.phase == .disabled)
-        #expect(!snapshot.isStartPending)
-        #expect(harness.transport.downloadCount == 0)
-        await harness.lifecycle.shutdown()
+        availability.value = .available
+        await restricted.lifecycle.enable(with: entry.id)
+        #expect(await restricted.lifecycle.currentSnapshot().isEnabled)
+        #expect(try restricted.stateStore.load()?.selectedModelID == entry.id)
+        #expect(restricted.provider.builtCount == 0)
+
+        // The visible settings resume the stored choice without a restart.
+        await restricted.lifecycle.noteSettingsVisible()
+        #expect(await restricted.lifecycle.currentSnapshot().selectedModelID == entry.id)
+        #expect(await waitForCompleteIndex(restricted, total: 1))
+        #expect(restricted.transport.downloadCount == 0, "the installed model stayed")
+        await restricted.lifecycle.shutdown()
+
+        // The failed journal write leaves an older enabled choice on disk. A settings visit must not reload it.
+        availability.value = .switchedOff
+        let flaky = FlakyStateStore(layout: first.layout)
+        let removing = try makeHarness(
+            catalog: catalog, payloads: [:], assets: [], root: root, stateStoreOverride: flaky,
+            featureAvailability: availability.value)
+        await removing.lifecycle.start()
+        flaky.setFailing(true)
+        await removing.lifecycle.disableAndPurge()
+        let failure = await removing.lifecycle.currentSnapshot()
+        #expect(MLSmartSearchPresentation(snapshot: failure).canRetry)
+        #expect(try flaky.load()?.isEnabled == true)
+        flaky.setFailing(false)
+        await removing.lifecycle.noteSettingsVisible()
+        #expect(failure.needsLocalRecovery)
+        #expect(await removing.lifecycle.currentSnapshot().phase == failure.phase)
+        availability.value = .available
+        await removing.lifecycle.noteSettingsVisible()
+        let released = await removing.lifecycle.currentSnapshot()
+        #expect(!released.isEnabled && released.needsLocalRecovery)
+        #expect(MLSmartSearchPresentation(snapshot: released).canRetry)
+        #expect(removing.provider.attemptCount == 0)
+        await removing.lifecycle.retry()
+        #expect(await !removing.lifecycle.currentSnapshot().needsLocalRecovery)
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+        await removing.lifecycle.shutdown()
     }
 
-    @Test func aPauseKeepsTheRunningIndexAndStartsNoDownload() async throws {
+    @Test func aRestrictionKeepsTheRunningIndexAndStartsNoDownload() async throws {
         let payload = Data("model".utf8)
         let update = Data("model-update".utf8)
         let (entry, url) = downloadableEntry(id: "model", payload: payload)
         let (updated, updateURL) = downloadableEntry(id: "model", payload: update, revision: "rev2")
-        let catalogProvider = RecordingCatalogProvider(MLModelCatalog(entries: [entry]))
+        let (other, otherURL) = downloadableEntry(id: "other", payload: payload)
+        let catalog = MLModelCatalog(entries: [entry, other])
+        let catalogProvider = RecordingCatalogProvider(catalog)
+        let availability = AvailabilityBox(.available)
         let harness = try makeHarness(
-            catalog: MLModelCatalog(entries: [entry]), payloads: [url: payload, updateURL: update],
-            assets: [uid("asset")], catalogProvider: catalogProvider, catalogRefreshInterval: .zero)
+            catalog: catalog, payloads: [url: payload, updateURL: update, otherURL: payload],
+            assets: [uid("asset")], catalogProvider: catalogProvider,
+            nativeSearch: RecordingNativeSearch(results: [uid("asset")]),
+            featureAvailability: availability.value,
+            catalogRefreshInterval: .zero)
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
         await harness.lifecycle.start()
         await harness.lifecycle.enable(with: entry.id)
         #expect(await waitForCompleteIndex(harness, total: 1))
-        let sessionsBefore = harness.provider.builtCount
 
-        // A weight update in the same catalog as the pause waits for the pause to end.
-        await catalogProvider.replace(pausedCatalog([updated]))
+        #expect(try await harness.lifecycle.searchUIDs("trees", scope: .text) == [uid("asset")])
+        // A restriction arrives after admission while the query waits for the inventory.
+        await harness.lifecycle.setIndexingExecutionAllowed(false)
+        let pause = { @Sendable in availability.value = .switchedOff }
+        harness.assets.onRead.arm(pause)
+        await #expect(throws: MLSmartSearchQueryError.unavailable) { try await harness.lifecycle.search("trees") }
+        availability.value = .available
+        harness.assets.onRead.arm(pause)
+        await #expect(throws: MLSmartSearchQueryError.unavailable) {
+            try await harness.lifecycle.searchSuggestionEvidence()
+        }
+        availability.value = .available
+        harness.assets.onRead.arm(pause)
+        await #expect(throws: MLSmartSearchQueryError.unavailable) {
+            try await harness.lifecycle.searchUIDs("trees", scope: .text)
+        }
+        availability.value = .available
+        await harness.lifecycle.setIndexingExecutionAllowed(true)
+        availability.value = .switchedOff
+        await catalogProvider.replace(MLModelCatalog(entries: [updated]))
         await harness.lifecycle.noteConditionsChanged()
 
+        await harness.lifecycle.select(other.id)
         let snapshot = await harness.lifecycle.currentSnapshot()
-        #expect(snapshot.mlFeature != .available)
+        #expect(snapshot.selectedModelID == entry.id)
+        #expect(snapshot.restriction == AppFeatureAvailability.switchedOff.restriction)
         #expect(snapshot.isEnabled)
-        #expect(snapshot.isSearchAvailable, "the running index keeps serving")
+        #expect(!snapshot.isSearchAvailable)
+        #expect(await harness.lifecycle.semanticIndexedAssetCount() == 0)
+        #expect(await harness.lifecycle.availableSearchScopes().isEmpty)
+        await #expect(throws: MLSmartSearchQueryError.unavailable) { try await harness.lifecycle.search("trees") }
+        await #expect(throws: MLSmartSearchQueryError.unavailable) {
+            try await harness.lifecycle.searchUIDs("trees", scope: .text)
+        }
+        await #expect(throws: MLSmartSearchQueryError.unavailable) {
+            try await harness.lifecycle.searchSuggestionEvidence()
+        }
         #expect(!snapshot.allowsModelChoice)
-        if case .ready = snapshot.phase {} else { Issue.record("search must stay ready: \(snapshot.phase)") }
-        #expect(harness.transport.downloadCount == 1, "no download starts while the catalog pauses Smart Search")
-        #expect(harness.provider.builtCount == sessionsBefore)
+        #expect(harness.transport.downloadCount == 1, "no download starts while Smart Search is restricted")
+        availability.value = .available
+        #expect(await harness.lifecycle.semanticIndexedAssetCount() == 1)
+        #expect(await harness.lifecycle.currentSnapshot().isSearchAvailable)
+        #if DEBUG
+            await catalogProvider.replace(catalog)
+            await MLModelInstaller.$beforePublishing.withValue(
+                { availability.value = .switchedOff }, operation: { await harness.lifecycle.select(other.id) })
+            availability.value = .available
+            await harness.lifecycle.noteSettingsVisible()
+            let resumed = await harness.lifecycle.currentSnapshot()
+            #expect(resumed.selectedModelID == entry.id)
+            #expect(resumed.allowsModelChoice)
+            #expect(!resumed.phase.isBusy)
+        #endif
+        let unused = TrackingSession(descriptor: updated.descriptor)
+        harness.provider.sessionOverride = { _ in
+            availability.value = .switchedOff
+            return unused
+        }
+        await catalogProvider.replace(MLModelCatalog(entries: [updated]))
+        await harness.lifecycle.noteConditionsChanged()
+        #expect(unused.shutdownCount == 1)
+        #expect(unused.indexCount == 0)
+        #expect(try harness.stateStore.load()?.activatedRevision == entry.downloadPlan?.revision)
+        #expect(harness.storeProvider.store.count(for: entry.descriptor) == 1)
+        availability.value = .available
+        #expect(await harness.lifecycle.currentSnapshot().isSearchAvailable)
         await harness.lifecycle.shutdown()
+    }
+
+    private final class AvailabilityBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: AppFeatureAvailability
+        init(_ value: AppFeatureAvailability) { current = value }
+        var value: AppFeatureAvailability {
+            get { lock.withLock { current } }
+            set { lock.withLock { current = newValue } }
+        }
     }
 
     @Test func aChoiceWaitsUntilAFailedSwitchCleanupIsRetried() async throws {
@@ -2141,12 +2307,13 @@ import Testing
         let (entryC, urlC) = downloadableEntry(id: "model-c", payload: payloadC)
         let rootDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let flaky = FlakyStateStore(layout: MLModelInstallLayout(rootDirectory: rootDir))
+        let availability = AvailabilityBox(.available)
         let harness = try makeHarness(
             catalog: MLModelCatalog(entries: [entryA, entryB, entryC]),
             payloads: [urlA: payloadA, urlB: payloadB, urlC: payloadC],
             assets: [uid("asset")],
             root: rootDir,
-            stateStoreOverride: flaky
+            stateStoreOverride: flaky, featureAvailability: availability.value
         )
         defer { try? FileManager.default.removeItem(at: rootDir) }
 
@@ -2179,6 +2346,18 @@ import Testing
         }
         #expect(failure.isRetryable)
         #expect(!FileManager.default.fileExists(atPath: harness.layout.modelDirectory(for: entryC.id).path))
+
+        availability.value = .switchedOff
+        let paused = await harness.lifecycle.currentSnapshot()
+        #expect(paused.needsLocalRecovery && MLSmartSearchPresentation(snapshot: paused).canRetry)
+        flaky.setFailing(where: nil)
+        await harness.lifecycle.retry()
+        #expect(try flaky.load()?.pendingOperation == nil)
+        let recovered = await harness.lifecycle.currentSnapshot()
+        #expect(!recovered.needsLocalRecovery && !MLSmartSearchPresentation(snapshot: recovered).canRetry)
+        #expect(recovered.phase == .notInstalled(downloadable: true))
+        #expect(harness.provider.attemptCount == 1)
+        await harness.lifecycle.shutdown()
     }
 
     @Test func enablingAgainSwitchesToTheChosenModel() async throws {
@@ -2913,12 +3092,13 @@ import Testing
         let (entryV2, urlV2) = downloadableEntry(id: "model", payload: payloadV2, revision: "rev2")
         let assets = [uid("asset")]
         let catalogProvider = RecordingCatalogProvider(MLModelCatalog(entries: [entryV1]))
+        let availability = AvailabilityBox(.available)
         let harness = try makeHarness(
             catalog: MLModelCatalog(entries: [entryV1]),
             payloads: [urlV1: payloadV1, urlV2: payloadV2],
             assets: assets,
             catalogProvider: catalogProvider,
-            catalogRefreshInterval: .zero
+            featureAvailability: availability.value, catalogRefreshInterval: .zero
         )
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
 
@@ -2929,6 +3109,31 @@ import Testing
         #expect(harness.storeProvider.store.count(for: entryV1.descriptor) == assets.count)
 
         await catalogProvider.replace(MLModelCatalog(entries: [entryV2]))
+        #if DEBUG
+            await MLModelInstaller.$beforePublishing.withValue(
+                { availability.value = .switchedOff }, operation: { await harness.lifecycle.noteConditionsChanged() })
+            #expect(harness.provider.attemptCount == 1)
+            #expect(try harness.stateStore.load()?.activatedRevision == "rev1")
+            availability.value = .available
+            let refresh = try await harness.resourceCoordinator.withHeavyPermit(
+                LibraryWorkRequest(workload: .mlModelLoading, intent: .maintenance)
+            ) { lease in
+                let admission = Task { await lease.nextYield() }
+                let refresh = Task {
+                    defer { admission.cancel() }
+                    await harness.lifecycle.noteConditionsChanged()
+                }
+                #expect(await admission.value == .higherPriorityWork)
+                availability.value = .switchedOff
+                return refresh
+            }
+            await refresh.value
+            #expect(harness.provider.attemptCount == 1)
+            #expect(try harness.stateStore.load()?.activatedRevision == "rev1")
+            #expect(harness.storeProvider.store.count(for: entryV1.descriptor) == assets.count)
+            #expect(await !harness.lifecycle.currentSnapshot().phase.isBusy)
+            availability.value = .available
+        #endif
         await harness.lifecycle.noteConditionsChanged()
 
         #expect(
@@ -3745,7 +3950,8 @@ import Testing
         try Data("leftover".utf8).write(to: layout.modelsDirectory.appendingPathComponent("leftover.bin"))
 
         let harness = try makeHarness(
-            catalog: MLModelCatalog(entries: [entryA]), payloads: [urlA: payload], assets: [uid("a")], root: root)
+            catalog: MLModelCatalog(entries: [entryA]), payloads: [urlA: payload], assets: [uid("a")], root: root,
+            featureAvailability: .switchedOff)
         await harness.lifecycle.start()
 
         #expect(await harness.lifecycle.currentSnapshot().phase == .disabled)
@@ -3815,11 +4021,12 @@ import Testing
                 pendingOperation: .switchModel(from: entryA.id, to: entryB.id)
             ))
 
+        let availability = AvailabilityBox(.switchedOff)
         let harness = try makeHarness(
             catalog: MLModelCatalog(entries: [driftedEntryA, entryB]),
             payloads: [urlA: payloadA, urlB: payloadB],
             assets: assets,
-            root: root
+            root: root, featureAvailability: availability.value
         )
         // Seed old-epoch rows that the recovery must remove.
         harness.storeProvider.store.upsert([
@@ -3827,6 +4034,11 @@ import Testing
         ])
 
         await harness.lifecycle.start()
+        #expect(try harness.stateStore.load()?.pendingOperation == nil)
+        #expect(harness.storeProvider.store.count(for: entryA.descriptor) == 0)
+        #expect(harness.provider.builtCount == 0)
+        availability.value = .available
+        await harness.lifecycle.noteSettingsVisible()
         #expect(await waitForCompleteIndex(harness, total: assets.count))
         #expect(harness.storeProvider.store.count(for: entryA.descriptor) == 0)
         #expect(harness.storeProvider.store.count(for: entryB.descriptor) == assets.count)
@@ -4043,7 +4255,10 @@ import Testing
 
         await harness.lifecycle.start()
 
-        #expect(await waitForStorageFailure(harness))
+        let snapshot = await harness.lifecycle.currentSnapshot()
+        let status = MLSmartSearchPresentation(snapshot: snapshot)
+        #expect(status.statusText == L10n.string("mlsearch.status_failed_storage"))
+        #expect(!status.canRetry && !snapshot.isSearchAvailable)
         #expect(harness.provider.builtCount == 0)
         #expect(harness.transport.downloadCount == 0)
 

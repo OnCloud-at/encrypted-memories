@@ -1,0 +1,19 @@
+{
+  "features" : [
+    "albumRemoval",
+    "duplicateMerge",
+    "editReplacement",
+    "emptyTrash",
+    "originalRevert",
+    "peopleRecognition",
+    "seriesKeepFavorites",
+    "smartSearch",
+    "trashPhotos"
+  ],
+  "kind" : "feature-switches",
+  "platforms" : [
+    "iOS",
+    "macOS"
+  ],
+  "schemaVersion" : 1
+}

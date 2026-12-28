@@ -4,8 +4,9 @@ import PhotosCore
 /// Remote reads and writes that replace an earlier upload with the edited photo. The backend implements it.
 public protocol EditReplacementRemote: PhotoCarryOverRemote {
     /// Moves the photos that an edit replaced to the Proton trash, where the person can restore them. This is no
-    /// deletion by the person.
-    func trashReplaced(_ uids: [PhotoUID]) async throws
+    /// deletion by the person. Refuses while `feature` is switched off.
+    func trashReplaced(
+        _ uids: [PhotoUID], for feature: AppFeatureID, beforeSend: @escaping @Sendable () throws -> Void) async throws
 }
 
 /// The backup calls this after uploading the new photo and its files. Only a fresh proof can authorize
@@ -16,6 +17,7 @@ public struct EditedPhotoReplacement: Sendable {
         case replaced(retiredAny: Bool)
         /// An earlier main still protects an original resource or the backup cannot verify its related files yet.
         case waiting
+        case paused
         case kept
         /// Earlier mains would wait, but the photo that replaces them left the library, for example because the
         /// person trashed it. Nothing replaces them, and the photo is not backed up.
@@ -27,14 +29,17 @@ public struct EditedPhotoReplacement: Sendable {
     public let relations: any UploadDuplicateChecking
     public let identities: any UploadIdentityStore
     public let journal: any EditReplacementJournaling
+    let features: AppFeaturePolicy
 
     public init(
         remote: any EditReplacementRemote,
         albums: any SeriesAlbumCarryOver,
         relations: any UploadDuplicateChecking,
         identities: any UploadIdentityStore,
-        journal: any EditReplacementJournaling
+        journal: any EditReplacementJournaling,
+        features: AppFeaturePolicy = .production
     ) {
+        self.features = features
         self.remote = remote
         self.albums = albums
         self.relations = relations
@@ -103,11 +108,13 @@ public struct EditedPhotoReplacement: Sendable {
         var retired = Set<String>()
         var related = Set<String>()
         var unresolved = false
+        var pauseAtSend = false
+        var paused: Bool { pauseAtSend || features.switchAvailability(of: .editReplacement) != .available }
+        var waiting: Outcome { paused ? .paused : .waiting }
 
-        // No remote evidence from discovery or from a previous attempt authorizes a move.
+        // Visibility must be current even when only reconciling earlier moves.
         if !remoteTargets.isEmpty { await relations.invalidateCachedRemoteState() }
-        var originals = Set<String>()
-        for digest in originalSHA1Hex { originals.insert(try await relations.contentHash(forSHA1Hex: digest)) }
+        var originals: Set<String>?
 
         func proof(_ id: String) async throws -> Decision {
             let fromIndex = remoteTargets.contains(id)
@@ -123,7 +130,7 @@ public struct EditedPhotoReplacement: Sendable {
                 row.kind == source.kind && row.identifier == source.identifier
             }
             // An unedited upload is itself the original. A rendered edit must still carry the original bytes.
-            var hashes: Set<String> = edited ? originals : [newer.main.contentHash]
+            var hashes: Set<String> = edited ? originals ?? [] : [newer.main.contentHash]
             if edited && hashes.isEmpty {
                 for file in newer.related {
                     for row in owners[file.linkID] ?? []
@@ -192,7 +199,7 @@ public struct EditedPhotoReplacement: Sendable {
             switch links[replacement.nodeID]?.rootCopyAnswer {
             case .activeMain: return nil
             case .trashed, nil: return .replacementGone
-            case .notFinal, .elsewhere: return .waiting
+            case .notFinal, .elsewhere: return waiting
             }
         }
 
@@ -200,27 +207,38 @@ public struct EditedPhotoReplacement: Sendable {
         var knownFavorites: Set<PhotoUID>?
         for target in targets {
             let id = target.nodeID
-            guard holdsOriginal else {
+            let pair = [target, replacement]
+            let ids = pair.map(\.nodeID)
+            guard let before = try await currentLinks(ids) else {
+                if !paused { return .waiting }
                 unresolved = true
                 continue
             }
-            let pair = [target, replacement]
-            let ids = pair.map(\.nodeID)
-            guard let before = try await currentLinks(ids) else { return .waiting }
             if let outcome = checkKeeper(before) { return outcome }
             switch before[id]?.rootCopyAnswer {
             case .trashed, nil:
                 if let files = entry.retireIntent?[id] {
                     retired.insert(id)
                     related.formUnion(files)
-                } else {
+                } else if holdsOriginal {
                     gone.insert(id)
+                } else {
+                    unresolved = true
                 }
                 continue
             case .notFinal, .elsewhere:
                 unresolved = true
                 continue
             case .activeMain: break
+            }
+            guard holdsOriginal, !paused else {
+                unresolved = true
+                continue
+            }
+            if originals == nil {
+                var hashes = Set<String>()
+                for digest in originalSHA1Hex { hashes.insert(try await relations.contentHash(forSHA1Hex: digest)) }
+                originals = hashes
             }
             func covered(_ favorites: Set<PhotoUID>) async throws -> Bool {
                 let memberships = try await current.ownAlbumIDsByPhoto(containing: pair, ownVolumeID: volumeID)
@@ -254,27 +272,39 @@ public struct EditedPhotoReplacement: Sendable {
                 decision = .unresolved
             }
             try Task.checkCancellation()
-            try journal.clearRetireIntent([id], for: source)
+            guard !paused else {
+                unresolved = true
+                continue
+            }
             switch decision {
             case .keep: kept.insert(id)
-            case .unresolved: unresolved = true
+            case .unresolved:
+                try journal.clearRetireIntent([id], for: source)
+                unresolved = true
             case .move(let earlier, let newer):
-                guard let latest = try await currentLinks(ids) else { return .waiting }
+                guard let latest = try await currentLinks(ids) else { return waiting }
                 if let outcome = checkKeeper(latest) { return outcome }
                 guard latest[id]?.rootCopyAnswer == .activeMain,
                     latest[replacement.nodeID]?.relatedPhotoLinkIDs.map({ $0 == newer.allRelatedLinkIDs }) ?? true,
                     latest[id]?.relatedPhotoLinkIDs.map({ $0 == earlier.allRelatedLinkIDs }) ?? true
-                else { return .waiting }
+                else { return waiting }
                 try Task.checkCancellation()
                 let files = earlier.related.map(\.linkID).sorted()
-                try journal.prepareToRetire([id: files], for: source)
                 knownFavorites = nil
-                try await remote.trashReplaced([target])
+                do {
+                    try await remote.trashReplaced([target], for: .editReplacement) {
+                        try journal.prepareToRetire([id: files], for: source)
+                    }
+                } catch is AppFeatureOffError {
+                    unresolved = true
+                    pauseAtSend = true
+                    continue
+                }
                 retired.insert(id)
                 related.formUnion(files)
             }
         }
-        guard let final = try await currentLinks([replacement.nodeID]) else { return .waiting }
+        guard let final = try await currentLinks([replacement.nodeID]) else { return waiting }
         if let outcome = checkKeeper(final) { return outcome }
         try Task.checkCancellation()
         let trashedLinks = retired.union(gone).union(related).union(entry.retired)
@@ -285,7 +315,7 @@ public struct EditedPhotoReplacement: Sendable {
         try journal.settleGone(gone, for: source)
         try journal.settle(kept, related: [], trashed: false, for: source)
         if edited || !unresolved { try recordUpload(of: source, edited: edited) }
-        if unresolved { return .waiting }
+        if unresolved { return waiting }
         return retired.isEmpty && gone.isEmpty ? .kept : .replaced(retiredAny: true)
     }
 

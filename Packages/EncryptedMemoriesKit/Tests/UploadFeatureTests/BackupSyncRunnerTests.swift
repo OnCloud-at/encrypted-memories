@@ -7731,6 +7731,58 @@ final class BackupSyncRunnerTests: XCTestCase {
             "related files carry no marker")
     }
 
+    func testAPausedReplacementStartsTheOriginalWaitOnlyWhenItResumes() async throws {
+        let harness = try makeReplacementHarness()
+        let edited = await uploadThenEdit(harness, keepsOriginal: false)
+        let paused = EditedPhotoReplacement(
+            remote: harness.remote, albums: FakeAlbumCarryOver(), relations: checker, identities: identityStore,
+            journal: harness.journal,
+            features: AppFeaturePolicy(requirements: [:], switches: { AppFeatureSwitches(off: [.editReplacement]) }))
+        _ = await makeRunner(identityResolver: harness.pipeline, editReplacement: paused)
+            .runUntilDrained(mode: .eligibleOnly)
+        let waiting = try XCTUnwrap(queueStore.entry(for: edited.source, revision: edited.revision))
+        XCTAssertEqual(BackupFailedItem(entry: waiting, now: clock.now).reason, L10n.string("feature.paused_title"))
+        XCTAssertNil(BackupIssueRecord.decode(waiting.lastError)?.waitingSince)
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty)
+        clock.advance(by: 8 * 86_400)
+
+        _ = await makeRunner(identityResolver: harness.pipeline, editReplacement: paused)
+            .runUntilDrained(mode: .eligibleOnly)
+        let retry = try storedRecord(of: edited)
+        XCTAssertEqual(state(of: edited), .discovered)
+        XCTAssertEqual(retry.detail, "feature.paused_title")
+        XCTAssertNil(retry.waitingSince)
+        XCTAssertNil(retry.remoteCopyUnavailable)
+        clock.advance(by: try XCTUnwrap(retry.nextAttemptAt).timeIntervalSince(clock.now) + 1)
+
+        _ = await makeRunner(identityResolver: harness.pipeline, editReplacement: harness.replacement)
+            .runUntilDrained(mode: .eligibleOnly)
+        let original = try storedRecord(of: edited)
+        XCTAssertEqual(original.detail, "backup.issue_waiting_original")
+        XCTAssertEqual(original.waitingSince, clock.now)
+        XCTAssertEqual(original.automaticRetryAttempt, 0)
+    }
+
+    func testALatePauseKeepsTheLastAttemptWithoutRecordingARetirement() async throws {
+        let harness = try makeReplacementHarness()
+        let edited = await uploadThenEdit(harness)
+        harness.remote.pauseAtTrash = true
+        let runner = makeRunner(
+            identityResolver: harness.pipeline, editReplacement: harness.replacement,
+            retry: BackupRetryPolicy(baseDelay: 1, maxDelay: 64, maxAttempts: 1))
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+        let row = try XCTUnwrap(queueStore.entry(for: edited.source, revision: edited.revision))
+        XCTAssertEqual(row.state, .discovered)
+        XCTAssertEqual(row.attempts, edited.attempts)
+        XCTAssertEqual(BackupFailedItem(entry: row, now: clock.now).reason, L10n.string("feature.paused_title"))
+        XCTAssertNil(harness.journal.entry(for: edited.source).retireIntent)
+        harness.remote.pauseAtTrash = false
+        clock.advance(by: 65)
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+        XCTAssertEqual(state(of: edited)?.isTerminalSuccess, true)
+        XCTAssertEqual(harness.remote.trashCalls, [[testUID("IMG_1.HEIC")]])
+    }
+
     func testAFailedTrashRetriesWithoutUploadingTheEditedPhotoAgain() async throws {
         let harness = try makeReplacementHarness()
         let edited = await uploadThenEdit(harness)

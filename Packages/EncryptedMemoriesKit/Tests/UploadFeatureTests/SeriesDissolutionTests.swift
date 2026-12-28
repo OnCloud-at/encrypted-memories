@@ -1,5 +1,6 @@
 import Foundation
 import PhotosCore
+import SQLiteTestSupport
 import XCTest
 
 @testable import UploadCore
@@ -34,7 +35,7 @@ final class SeriesDissolutionTests: XCTestCase {
     }
 
     /// A new orchestrator over the same journal directory and server models the next app launch.
-    private func makeOrchestrator() -> SeriesDissolutionOrchestrator {
+    private func makeOrchestrator(features: AppFeaturePolicy = .production) -> SeriesDissolutionOrchestrator {
         SeriesDissolutionOrchestrator(
             remote: server,
             albums: server,
@@ -43,7 +44,8 @@ final class SeriesDissolutionTests: XCTestCase {
             journalStore: journalStore,
             admission: admission,
             tempDirectory: tempDir.appendingPathComponent("work", isDirectory: true),
-            currentClientUID: "this-installation"
+            currentClientUID: "this-installation",
+            features: features
         )
     }
 
@@ -53,6 +55,27 @@ final class SeriesDissolutionTests: XCTestCase {
     private func keep(_ ids: String...) async throws -> SeriesDissolutionOutcome {
         try await makeOrchestrator().keepOnlyFavorites(
             seriesMainUID: main, seriesUIDs: series, favoriteUIDs: ids.map(member))
+    }
+
+    // MARK: Switched off
+
+    func testASwitchedOffSeriesActionIsNotOfferedAndCopiesNothing() async throws {
+        let off = AppFeaturePolicy(requirements: [:], switches: { AppFeatureSwitches(off: [.seriesKeepFavorites]) })
+        let orchestrator = makeOrchestrator(features: off)
+        let isOffered = await orchestrator.canDissolve(seriesUIDs: series)
+        XCTAssertFalse(isOffered)
+        do {
+            try await orchestrator.keepOnlyFavorites(
+                seriesMainUID: main, seriesUIDs: series, favoriteUIDs: [member("m2")])
+            XCTFail("the action must refuse")
+        } catch {
+            XCTAssertEqual(error as? AppFeatureOffError, AppFeatureOffError(availability: .switchedOff))
+            let failure = SeriesFailurePresentation(error: error)
+            XCTAssertFalse(failure.canRetry)
+            XCTAssertEqual(failure.message, AppFeatureRestriction.paused.message)
+        }
+        XCTAssertTrue(server.uploads.isEmpty)
+        XCTAssertNil(try journalStore.journal(forSeries: main))
     }
 
     // MARK: Happy path
@@ -210,8 +233,22 @@ final class SeriesDissolutionTests: XCTestCase {
     }
 
     func testResumeReportsAFailedTrashStepAndKeepsItsJournal() async throws {
-        server.failNextTrash()
-        _ = try? await keep("m2", "m3")
+        server.dispatchError = URLError(.timedOut)
+        do {
+            _ = try await keep("m2", "m3")
+            XCTFail("the first move timed out")
+        } catch { XCTAssertEqual((error as? URLError)?.code, .timedOut) }
+        server.dispatchError = nil
+        let pending = try XCTUnwrap(try journalStore.journal(forSeries: main))
+        XCTAssertEqual(pending.phase, .trashingSeries)
+        XCTAssertTrue(pending.allFavoritesConfirmed)
+
+        server.preparationError = AppFeatureOffError(availability: .switchedOff)
+        let paused = try await makeOrchestrator().resumePending()
+        XCTAssertThrowsError(try XCTUnwrap(paused.first).result.get()) { XCTAssertTrue($0 is AppFeatureOffError) }
+        XCTAssertEqual(try journalStore.journal(forSeries: main), pending)
+        XCTAssertTrue(server.trashCalls.isEmpty)
+        server.preparationError = nil
         server.failNextTrash()
 
         let outcomes = try await makeOrchestrator().resumePending()

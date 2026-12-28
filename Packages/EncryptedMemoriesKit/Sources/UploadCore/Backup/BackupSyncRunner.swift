@@ -921,7 +921,7 @@ public actor BackupSyncRunner {
     static func supportEventKind(of outcome: EditedPhotoReplacement.Outcome) -> SupportEventTrail.Kind {
         switch outcome {
         case .replaced: .editReplaced
-        case .waiting: .editWaiting
+        case .waiting, .paused: .editWaiting
         case .replacementGone: .editReplacementGone
         case .kept: .editKept
         }
@@ -1999,7 +1999,6 @@ public actor BackupSyncRunner {
                     }
                 }
                 let earlier = BackupIssueRecord.decode(entry.lastError)
-                let sameWait = BackupItemOutcome.isWaitingForOriginal(earlier?.detail)
                 let outcome = try await editReplacement.replaceSuperseded(
                     of: entry.source,
                     with: primaryUID,
@@ -2016,20 +2015,24 @@ public actor BackupSyncRunner {
                 switch outcome {
                 case .replaced(let retiredAny):
                     if retiredAny { await identityResolver.invalidateCachedRemoteState() }
-                case .waiting:
+                case .waiting, .paused:
                     // Some earlier mains may have retired while another still protects an original resource.
                     await identityResolver.invalidateCachedRemoteState()
                     try await preflight.markPending(resolved.candidate.snapshot)
                     // The key, not a sentence: a new language or new copy keeps the same count.
-                    let detail = "backup.issue_waiting_original"
+                    let paused = outcome == .paused
+                    let detail = paused ? BackupItemOutcome.pausedDetail : "backup.issue_waiting_original"
+                    let sameWait =
+                        paused ? earlier?.detail == detail : BackupItemOutcome.isWaitingForOriginal(earlier?.detail)
                     let waits = sameWait ? (earlier?.automaticRetryAttempt ?? 0) + 1 : 0
                     let eligibleAt = now().addingTimeInterval(
                         Self.waitingReplacementDelay(afterWaits: waits, first: min(180, longestRegularRetryWait)))
                     let since = BackupItemOutcome.waitStart(continuing: earlier, sameWait: sameWait, now: now())
-                    let ended = now().timeIntervalSince(since) >= BackupItemOutcome.longWaitThreshold
+                    let ended = !paused && now().timeIntervalSince(since) >= BackupItemOutcome.longWaitThreshold
                     let issue = BackupIssueRecord(
                         kind: .unknown, detail: detail, nextAttemptAt: ended ? nil : eligibleAt,
-                        automaticRetryAttempt: waits, waitingSince: since, remoteCopyUnavailable: ended ? true : nil)
+                        automaticRetryAttempt: waits, waitingSince: paused ? nil : since,
+                        remoteCopyUnavailable: ended ? true : nil)
                     persist(
                         entry, from: persistedState, to: ended ? .failed : .discovered, attempts: entry.attempts,
                         lastError: issue.persistedValue, updatedAt: ended ? now() : eligibleAt,

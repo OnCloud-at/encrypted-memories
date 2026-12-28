@@ -1363,7 +1363,7 @@ final class MobileLibraryModel {
 
     /// Builds the account-scoped Smart Search lifecycle. MLSearchCore owns lifecycle decisions.
     private func configureSmartSearch(session: ProtonSession, client: ProtonClientFacade, feed: UIKitThumbnailFeed) {
-        guard AppleSmartSearchBootstrap.featureAvailability() == .available else {
+        guard AppleSmartSearchBootstrap.featureAvailability() != .unavailable else {
             searchSuggestions.reset()
             smartSearchSession.stop()
             return

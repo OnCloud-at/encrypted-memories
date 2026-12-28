@@ -2,6 +2,7 @@ import AlbumCore
 import Foundation
 import PhotosCore
 import ProtonDriveSDK
+import SQLiteTestSupport
 import Testing
 import UploadCore
 
@@ -507,6 +508,11 @@ struct SDKAlbumCatalogBackendTests {
         let backend = SDKAlbumCatalogBackend(client: client)
 
         _ = try await backend.listSharedWithMeAlbums()
+        let paused = SDKAlbumCatalogBackend(
+            client: client, features: AppFeaturePolicy(requirements: [:]) { .init(off: [.albumRemoval]) })
+        await #expect(throws: AppFeatureOffError.self) {
+            try await paused.leaveSharedAlbum(.init(volumeID: shared.uid.volumeID, nodeID: shared.uid.nodeID))
+        }
         try await backend.leaveSharedAlbum(
             AlbumNodeIdentifier(volumeID: shared.uid.volumeID, nodeID: shared.uid.nodeID)
         )

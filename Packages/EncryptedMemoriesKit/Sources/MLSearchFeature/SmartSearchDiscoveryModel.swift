@@ -380,7 +380,7 @@ public final class SmartSearchDiscoveryModel {
 
     /// Visual concept suggestions need Smart Search with a selected model.
     public nonisolated static func visualConceptsAvailable(_ snapshot: MLSmartSearchSnapshot?) -> Bool {
-        snapshot?.isEnabled == true && snapshot?.selectedModelID != nil
+        snapshot?.restriction == nil && snapshot?.isEnabled == true && snapshot?.selectedModelID != nil
     }
 
     /// Whether a published suggestion may be shown for the current state. A suggestion from other library
