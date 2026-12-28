@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// On This Day on the offline fixture account. The fixture holds three photos and one video of today's month and day
@@ -237,11 +238,16 @@ final class MobileOnThisDayPeekUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         app = UITestApplication.make()
+        // On the 11-inch iPad and the open Duo, accessibility XXXL leaves a strip of the third card.
+        // Use the active display size before launch because the Duo can still report its outer window.
+        let width = XCUIScreen.main.screenshot().image.size.width
+        let textSize: UIContentSizeCategory =
+            width > 820 ? .accessibilityExtraExtraExtraLarge : .accessibilityExtraLarge
         app.launchArguments += [
             "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesOnThisDayFixture",
             "-EncryptedMemoriesFixtureToday", "2026-11-28", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
             "-EncryptedMemoriesOnThisDayManyYearsFixture",
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL",
+            "-UIPreferredContentSizeCategoryName", textSize.rawValue,
         ]
         app.launch()
         XCTAssertTrue(app.firstPhoto.waitForHostedExistence(), "the fixture library did not load")

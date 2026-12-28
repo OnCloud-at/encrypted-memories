@@ -35,12 +35,11 @@ final class MobileLibraryUITests: XCTestCase {
         let witness = photos[witnessIndex]
         XCTAssertTrue(windowSnapshot.frame.contains(witness.frame), "The witness must be a complete visible tile")
         let witnessY = witness.frame.midY
-        // The production accessibility provider preserves engine order, so every row is contiguous.
-        let lower = max(0, witnessIndex - 20)
-        let upper = min(photos.count, witnessIndex + 20)
-        let row = (lower..<upper).map { photos[$0] }
-            .filter { abs($0.frame.midY - witnessY) < 0.5 }
-        XCTAssertEqual(row.count, 20, "The production compact grid must actually reach its densest 20-column level")
+        // The touch profile changes above 820 points of usable grid width, excluding any sidebar.
+        let gridWidth = photos.reduce(CGRect.null) { $0.union($1.frame) }.width
+        let columns = gridWidth > 820 ? 30 : 20
+        let row = photos.filter { abs($0.frame.midY - witnessY) < 0.5 }
+        XCTAssertEqual(row.count, columns, "The grid must reach its densest level at width \(gridWidth)")
         let label = witness.label
         let position = witness.value as? String
         let witnessElement = app.buttons.matching(
@@ -764,7 +763,7 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(keyboard.waitForHostedDisappearance(), "Keyboard must close")
     }
 
-    /// The end of the search suggestions scrolls clear of the bottom search field, so the Smart Search hint can be read
+    /// The end of the search suggestions scrolls clear of the search field, so the Smart Search hint can be read
     /// with the keyboard up and with the keyboard down.
     func testTheSmartSearchHintScrollsAboveTheSearchField() throws {
         launch()
@@ -776,7 +775,7 @@ final class MobileLibraryUITests: XCTestCase {
         let hint = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Turn on Smart Search'")).firstMatch
         XCTAssertTrue(hint.waitForHostedExistence(), "the suggestions show no Smart Search hint")
 
-        // Recent searches make the suggestions longer than the space above the keyboard.
+        // Recent searches fill the space above the keyboard on compact displays.
         let keyboard = app.keyboards.firstMatch
         for query in ["Spring", "Winter", "Summer"] {
             if !keyboard.exists { searchField.tap() }
@@ -790,7 +789,13 @@ final class MobileLibraryUITests: XCTestCase {
             XCTAssertTrue(app.buttons[query].firstMatch.waitForHostedExistence(), "Missing recent search \(query)")
         }
         XCTAssertTrue(hint.waitForHostedExistence(), "the suggestions did not return after the searches")
-        XCTAssertTrue(keyboard.waitForHostedExistence(), "the keyboard is not up")
+        // The navigation bar can lose focus when clearing a submitted query or dragging a short list.
+        let fieldAtTop = app.navigationBars.searchFields.firstMatch.exists
+        func requireKeyboard() {
+            if fieldAtTop && !keyboard.exists { searchField.tap() }
+            XCTAssertTrue(keyboard.waitForHostedExistence(), "the keyboard is not up")
+        }
+        requireKeyboard()
 
         // On the unposed Duo outer display the system keyboard renders at y 722..967, wholly
         // below the 466x678 pt window on the inactive inner display; the suggestions fit the
@@ -804,19 +809,30 @@ final class MobileLibraryUITests: XCTestCase {
                     + "this run needs the fully open pose")
         }
 
-        scrollSuggestionsToTheEnd(hint)
-        XCTAssertTrue(keyboard.exists, "The first check needs the keyboard above the bottom edge")
-        XCTAssertLessThanOrEqual(
-            hint.frame.maxY, searchField.frame.minY, "the search field above the keyboard covers the end of the list")
+        func checkHint() {
+            XCTAssertTrue(searchField.exists && !searchField.frame.isEmpty)
+            let frame = hint.frame
+            XCTAssertTrue(!frame.isEmpty && app.liesOnScreenClearOfBars(frame), "The whole hint must be visible")
+            if fieldAtTop {
+                XCTAssertGreaterThanOrEqual(frame.minY, searchField.frame.maxY)
+            } else {
+                XCTAssertLessThanOrEqual(frame.maxY, searchField.frame.minY)
+            }
+        }
 
-        // Dragging the list down dismisses the keyboard; the field returns to the tab bar.
-        let top = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-        top.press(forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: 550)))
+        scrollSuggestionsToTheEnd(hint)
+        if fieldAtTop { requireKeyboard() }
+        XCTAssertTrue(keyboard.exists && windowFrame.intersects(keyboard.frame), "The keyboard must be on screen")
+        checkHint()
+
+        // Drag down through the keyboard to dismiss it.
+        let window = app.windows.firstMatch
+        let top = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        top.press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
         XCTAssertTrue(keyboard.waitForHostedDisappearance(), "the keyboard did not close")
         scrollSuggestionsToTheEnd(hint)
         XCTAssertFalse(keyboard.exists, "The second check needs the keyboard closed")
-        XCTAssertLessThanOrEqual(
-            hint.frame.maxY, searchField.frame.minY, "the search field in the tab bar covers the end of the list")
+        checkHint()
     }
 
     private func scrollSuggestionsToTheEnd(_ hint: XCUIElement) {

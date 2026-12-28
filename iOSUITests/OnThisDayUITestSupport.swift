@@ -15,7 +15,13 @@ extension XCUIApplication {
 extension XCTestCase {
     /// Opens the On This Day area with its calendar control and waits for the stack of one year ago.
     func openOnThisDayArea(in app: XCUIApplication) {
-        let button = app.onThisDayButton
+        var button = app.onThisDayButton
+        let more = app.navigationBars.buttons["More"]
+        if !button.exists, more.exists {
+            more.tap()
+            // The system menu exposes the title but drops the toolbar item's identifier.
+            button = app.collectionViews.buttons["On This Day"]
+        }
         XCTAssertTrue(button.waitForHostedExistence(), "the library has no On This Day button")
         XCTAssertTrue(waitUntil { button.isEnabled }, "the On This Day button stays disabled")
         button.tap()
