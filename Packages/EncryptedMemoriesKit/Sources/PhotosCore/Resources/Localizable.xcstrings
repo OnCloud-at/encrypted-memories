@@ -3564,6 +3564,14 @@
         }
       }
     },
+    "trash.whole_burst": {
+      "extractionState": "manual",
+      "comment": "Confirmation for moving one burst and all of its related frames to Recently Deleted.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The whole burst moves to Recently Deleted." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die ganze Serie wird nach „Zuletzt gelöscht“ verschoben." } }
+      }
+    },
     "viewer.burst_badge %lld %lld": {
       "extractionState": "manual",
       "comment": "Viewer badge showing the selected burst/series photo position.",

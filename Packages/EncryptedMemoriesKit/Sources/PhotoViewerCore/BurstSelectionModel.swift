@@ -29,6 +29,13 @@ public struct BurstSelectionModel: Equatable, Sendable {
     }
 
     public var hasFilmstrip: Bool { items.count > 1 }
+    enum ReadStatus { case loading, failed, ready }
+
+    func readStatus(for page: PhotoItem, belongsToPage: Bool) -> ReadStatus {
+        guard belongsToPage else { return page.isBurstCandidate ? .loading : .ready }
+        if isLoading { return .loading }
+        return loadFailed || (hasFilmstrip && !isGroupConfirmed) ? .failed : .ready
+    }
     public var canMoveNext: Bool {
         hasFilmstrip && selectedIndex.map { $0 < items.count - 1 } == true
     }
@@ -58,19 +65,13 @@ public struct BurstSelectionModel: Equatable, Sendable {
         page: PhotoItem,
         belongsToPage: Bool
     ) -> BurstExportExpansion.Result {
-        guard belongsToPage else {
-            return page.isBurstCandidate ? .burstLoading : .success(items: [current], expandedSingleSeries: false)
+        switch readStatus(for: page, belongsToPage: belongsToPage) {
+        case .loading: return .burstLoading
+        case .failed: return .burstReadFailed(failedSources: [page])
+        case .ready:
+            let wholeSeries = belongsToPage && hasFilmstrip
+            return .success(items: wholeSeries ? items : [current], expandedSingleSeries: wholeSeries)
         }
-        if isLoading { return .burstLoading }
-        // A filmstrip whose group read failed is partial knowledge: its items would silently
-        // carry only part of the series.
-        if loadFailed { return .burstReadFailed(failedSources: [page]) }
-        if hasFilmstrip {
-            return isGroupConfirmed
-                ? .success(items: items, expandedSingleSeries: true)
-                : .burstReadFailed(failedSources: [page])
-        }
-        return .success(items: [current], expandedSingleSeries: false)
     }
 
     public func gridReturnCandidates(current: PhotoItem, base: PhotoItem) -> [PhotoItem] {
@@ -116,18 +117,17 @@ public struct BurstSelectionModel: Equatable, Sendable {
     public mutating func applyLoadedGroup(_ group: [PhotoItem], containing item: PhotoItem) {
         isLoading = false
         loadFailed = false
-        guard group.count > 1 else {
-            // An answer that misses the declared members is a failed read; a seed stays visible.
-            if BurstExportExpansion.answerMissesDeclaredMembers(group, of: item) {
-                failLoading()
-                return
-            }
-            items = []
-            selectedIndex = nil
+        let shown = current(fallback: item).uid
+        let frame = group.firstIndex { $0.uid == shown }
+        // An empty answer can mean a single tagged photo. Never substitute another frame for a chosen one.
+        guard !BurstExportExpansion.answerMissesDeclaredMembers(group, of: item),
+            group.count > 1 ? frame != nil : shown == item.uid
+        else {
+            failLoading()
             return
         }
-        items = group
-        selectedIndex = group.firstIndex(where: { $0.uid == item.uid }) ?? 0
+        items = group.count > 1 ? group : []
+        selectedIndex = group.count > 1 ? frame : nil
         isGroupConfirmed = true
     }
 

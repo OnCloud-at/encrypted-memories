@@ -1,3 +1,4 @@
+import AlbumCore
 import Foundation
 import MediaByteCache
 import MediaCache
@@ -21,6 +22,7 @@ final class PhotoViewerModelRevertWiringTests: XCTestCase {
 
     private func makeModel(
         mutationAction: ViewerMutationAction?, reverter: (any EditedPhotoReverting)?, provesOriginal: Bool = true,
+        albums: (any PhotoAlbumMembershipProviding)? = nil,
         onReverted: (@MainActor @Sendable (PhotoItem) async -> Void)? = nil,
         onRevertFailedAfterClose: (@MainActor () -> Void)? = nil
     ) async -> PhotoViewerModel {
@@ -33,7 +35,7 @@ final class PhotoViewerModelRevertWiringTests: XCTestCase {
             feed: ThumbnailFeed(
                 cache: ThumbnailCache(namespace: "revert-wiring-\(UUID().uuidString)", rootDirectory: root),
                 loader: MetadataEmptyThumbnailLoader()),
-            media: MetadataFailingMediaProvider(),
+            media: MetadataFailingMediaProvider(), albumMembershipProvider: albums,
             editedOriginalProvider: StaticOriginals(answer: provesOriginal ? original : nil),
             editedPhotoReverter: reverter, mutationAction: mutationAction, onReverted: onReverted,
             onRevertFailedAfterClose: onRevertFailedAfterClose, editedOriginalLookup: lookup)
@@ -44,9 +46,32 @@ final class PhotoViewerModelRevertWiringTests: XCTestCase {
 
     func testTheCommandIsAvailableOnlyInTheOwnLibraryWithAProvenOriginalAndAReverter() async {
         let reverter = SpyReverter()
-        let own = await makeModel(mutationAction: .moveToTrash, reverter: reverter)
+        let albums = ViewerAlbums(main.uid)
+        let own = await makeModel(mutationAction: .moveToTrash, reverter: reverter, albums: albums)
         XCTAssertTrue(own.canRevertToOriginal)
+        own.toggleOriginal()
+        XCTAssertEqual(own.current, original)
+        XCTAssertEqual(own.exportItemsForDownload, [original])
+        var requests: [[PhotoItem]] = []
+        own.requestTrashChange { items, _ in requests.append(items) }
+        XCTAssertEqual(requests, [[main]], "Move to Trash sends only the edit")
+        own.toggleInfo()
+        await own.albumMembershipTask?.value
+        XCTAssertEqual(own.albumTitles, ["Home"])
+        await albums.add("Trip")
+        own.loadAlbumMemberships(for: main.uid)
+        await own.albumMembershipTask?.value
+        XCTAssertEqual(own.albumTitles, ["Home", "Trip"])
+        own.loadAlbumMemberships(for: original.uid)
+        XCTAssertFalse(own.isLoadingAlbumMemberships)
+        own.toggleInfo()
+        own.loadAlbumMemberships(for: main.uid)
+        XCTAssertFalse(own.isLoadingAlbumMemberships)
+        own.toggleInfo()
+        await own.albumMembershipTask?.value
         own.stop()
+        own.loadAlbumMemberships(for: main.uid)
+        XCTAssertFalse(own.isLoadingAlbumMemberships)
 
         for action: ViewerMutationAction? in [.restore, .saveToLibrary, nil] {
             let model = await makeModel(mutationAction: action, reverter: reverter)
@@ -159,6 +184,14 @@ final class PhotoViewerModelRevertWiringTests: XCTestCase {
 }
 
 private struct RevertFailure: Error {}
+
+private actor ViewerAlbums: PhotoAlbumMembershipProviding {
+    let member: PhotoUID
+    var titles = ["Home"]
+    init(_ member: PhotoUID) { self.member = member }
+    func add(_ title: String) { titles.append(title) }
+    func albumMembershipTitles(for photoUID: PhotoUID) async throws -> [String] { photoUID == member ? titles : [] }
+}
 
 private struct StaticOriginals: EditedPhotoOriginalProviding {
     let answer: PhotoItem?

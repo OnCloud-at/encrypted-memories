@@ -27,6 +27,21 @@ struct BurstFrameVerdictsTests {
         }
         #expect(result.frames == ["main", "frame"])
         #expect(requested == [["frame", "edit-data"]])
+        let main = PhotosListEntry(
+            linkID: "main", captureTime: 700, tags: [PhotosCore.PhotoTag.bursts.rawValue],
+            relatedPhotos: [.init(linkID: "frame"), .init(linkID: "edit-data")])
+        let answer = DriveSDKBridge.seriesAnswer(
+            frames: result.frames, containing: "main", entriesByID: ["main": main],
+            burstEntries: [main], volumeID: "v", verdicts: result.verdicts)
+        #expect(answer.map(\.burstParentUID) == [nil, PhotoUID(volumeID: "v", nodeID: "main")])
+        let unchecked = DriveSDKBridge.seriesAnswer(
+            frames: result.frames, containing: "main", entriesByID: ["main": main],
+            burstEntries: [main], volumeID: "v")
+        #expect(unchecked.last?.burstParentUID == nil, "A direct link alone does not prove a frame")
+        let other = DriveSDKBridge.seriesAnswer(
+            frames: result.frames, containing: "main", entriesByID: ["main": Self.photoWithEditData],
+            burstEntries: [Self.photoWithEditData], volumeID: "v", verdicts: result.verdicts)
+        #expect(other.last?.burstParentUID == nil, "An image without a direct relationship has no proven parent")
     }
 
     @Test("a related file of an unknown type stays a frame")
@@ -37,6 +52,8 @@ struct BurstFrameVerdictsTests {
             Self.typed(["untyped": "", "edit-data": "application/xml"])
         }
         #expect(result.frames == ["main", "frame", "untyped"])
+        #expect(result.verdicts.checked["frame"] == .unknown)
+        #expect(result.verdicts.checked["untyped"] == .unknown)
     }
 
     @Test("a related file of an undetected binary type stays a frame")
@@ -85,6 +102,8 @@ struct BurstFrameVerdictsTests {
             ]
         }
         #expect(result.frames == ["main", "frame", "clip"])
+        #expect(result.verdicts.checked["frame"] == .image)
+        #expect(result.verdicts.checked["clip"] == .unknown)
     }
 
     @Test("a related file whose name does not decrypt or has no extension stays a frame")

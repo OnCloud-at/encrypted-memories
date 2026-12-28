@@ -5,6 +5,13 @@ import XCTest
 final class ViewerMutationPolicyTests: XCTestCase {
     func testLibraryItemsMoveToTrash() {
         XCTAssertEqual(ViewerMutationPolicy.action(for: .library), .moveToTrash)
+        let uid = PhotoUID(volumeID: "v", nodeID: "page")
+        let page = PhotoItem(uid: uid, captureTime: .distantPast, mediaType: "image/jpeg", tags: [.bursts])
+        let previousBurst = BurstSelectionModel(loadFailed: true)
+        let policy = ViewerMutationPolicy(page: page, burst: previousBurst, belongsToPage: false)
+        XCTAssertFalse(policy.canRequestMoveToTrash, "The new page must read its own series")
+        XCTAssertNil(policy.moveToTrashItem)
+        XCTAssertEqual(policy.trashItem, page, "Restore uses the page independently of the burst read")
     }
 
     func testTrashItemsRestore() {

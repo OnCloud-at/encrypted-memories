@@ -24,6 +24,13 @@ import UploadCore
         model.backendRetirementForTesting = {
             observation.uids = model.items.map(\.uid)
             observation.loadState = model.loadState
+            let photo = fixture.items[0]
+            await #expect(throws: UploadError.backend(String(localized: "alert.restore_failed_message"))) {
+                try await model.restoreItems([photo])
+            }
+            await #expect(throws: CancellationError.self) {
+                try await model.trashItems(model.prepareTrash([photo.uid]))
+            }
             // A replacement account stops the retry before it opens a network backend.
             model.installIsolatedLibrary(
                 session: replacement, store: SessionKeychainStore(), backend: fixture.backend,
