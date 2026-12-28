@@ -127,10 +127,7 @@ final class MobileTimelineChromeTests: XCTestCase {
         let centre = normalizedCentre()
         XCTAssertTrue(centre.x.isFinite && centre.y.isFinite)
         XCTAssertGreaterThan(abs(centre.x - 0.5), 0.01, "SETUP: the photo must be panned, not centred")
-        let sizes = [
-            CGSize(width: 466, height: 678), CGSize(width: 951, height: 669),
-            CGSize(width: 678, height: 466), CGSize(width: 669, height: 951), originalSize,
-        ]
+        let sizes = displaySizedResizes(from: originalSize)
         var viewportSizes: Set<String> = []
         var expectedCentre = centre
         for size in sizes {
@@ -197,6 +194,17 @@ final class MobileTimelineChromeTests: XCTestCase {
         add(attachment)
     }
 
+    private func displaySizedResizes(from original: CGSize) -> [CGSize] {
+        let rotated = CGSize(width: original.height, height: original.width)
+        // UIKit treats the exact rotated scene bounds as a request to follow the current scene size.
+        return [
+            CGSize(width: 466, height: 678), CGSize(width: 951, height: 669),
+            CGSize(width: 678, height: 466), CGSize(width: 669, height: 951),
+        ].map { size in
+            size == rotated ? CGSize(width: size.width - 1, height: size.height) : size
+        } + [original]
+    }
+
     /// These are window-size inputs, not simulated folds or native display handoffs.
     @MainActor private func verifyGridStateContinuity(searching: Bool) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.foregroundWindowScene)
@@ -261,10 +269,7 @@ final class MobileTimelineChromeTests: XCTestCase {
         )
         let query = search.query
         let scope = search.scope
-        let sizes = [
-            CGSize(width: 466, height: 678), CGSize(width: 951, height: 669),
-            CGSize(width: 678, height: 466), CGSize(width: 669, height: 951), originalSize,
-        ]
+        let sizes = displaySizedResizes(from: originalSize)
         var sideAtGeometry: [String: CGFloat] = [:]
         for cycle in 0..<2 {
             for size in sizes {

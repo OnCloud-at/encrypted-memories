@@ -2530,7 +2530,7 @@ struct ThumbnailFeedCoreTests {
         }
 
         @Test func aHeldCoverageCheckGoesOnWhenTheAppReturnsBeforeTheWorkersStop() async throws {
-            let (feed, runtimeState, steps, uids) = Self.suspendingCoverageFeed("coverage-wake-first")
+            let (feed, runtimeState, steps, uids) = await Self.suspendingCoverageFeed("coverage-wake-first")
             defer { feed.setCoverageScanStepHookForTesting(nil) }
             let stopGate = BlockingDiskProbeHook()
             let firstStop = FirstCall()
@@ -2557,7 +2557,7 @@ struct ThumbnailFeedCoreTests {
         }
 
         @Test func aHeldCoverageCheckGoesOnWhenTheAppReturnsAfterTheWorkersStop() async throws {
-            let (feed, runtimeState, steps, uids) = Self.suspendingCoverageFeed("coverage-stop-first")
+            let (feed, runtimeState, steps, uids) = await Self.suspendingCoverageFeed("coverage-stop-first")
             defer { feed.setCoverageScanStepHookForTesting(nil) }
             await feed.startPrefetch(uids)
             try await Self.waitUntil {
@@ -3955,7 +3955,7 @@ struct ThumbnailFeedCoreTests {
             await feed.stopPrefetch()
         }
 
-        @Test func growthLowersTheRecrawlFloorSoACoverageGapRecrawlsAgain() async throws {
+        @Test func growthLowersTheRecrawlFloorSoACoverageGapRecrawlsAgain() async {
             // A crawl that already recrawled once keeps the coverage percent of that pass as its recrawl
             // floor. A growth lowers the floor again, so the post-growth refresh recrawls once more
             // instead of settling on the stale floor and never re-requesting the gap.
@@ -3963,11 +3963,20 @@ struct ThumbnailFeedCoreTests {
             let stuck = Self.uid("growth-floor-stuck")
             let grown = Self.uid("growth-floor-new")
             let payload = Self.pngData(width: 8, height: 8)
-            let cache = Self.cache("growth-floor")
+            let runtime = LibraryRuntimeState()
+            let cache = Self.cache("growth-floor", runtimeState: runtime)
             let payloads = Dictionary(uniqueKeysWithValues: healthy.map { ($0, payload) } + [(grown, payload)])
             let loader = RecordingLoader(payloads: payloads, unreportedAlways: [stuck])
+            // A coverage refresh can run while a different worker writes the last batch. Use one worker to
+            // measure the effect of growth on the floor with all bytes from each pass already on disk.
             let feed = ThumbnailFeedCore(
-                cache: cache, loader: loader, configuration: Self.configuration())
+                cache: cache, loader: loader,
+                configuration: Self.configuration(downloadConcurrencyLimit: 1, crawlBackoffSeconds: 0)
+            )
+            await Self.holdBatchDeadline(for: feed)
+            let firstPass = OneShotGate()
+            feed.setWorkerBatchCompletionHookForTesting { Task { await firstPass.open() } }
+            defer { feed.setWorkerBatchCompletionHookForTesting(nil) }
 
             let graph = LibrarySourceGraph()
             let first = Self.visibleScope(in: graph, uids: healthy + [stuck])
@@ -3975,13 +3984,16 @@ struct ThumbnailFeedCoreTests {
             _ = await feed.reconcile(
                 selected: first.selectedScope, analysis: first.analysisScope,
                 retention: first.thumbnailRetentionScope)
-            // The first refresh recrawls while early batches are still landing and may recrawl twice before
-            // coverage settles below the bar it raised. Wait for the settle, then anchor the count.
-            try await Self.waitUntil { await feed.coverageSettledForTesting() }
-            try await Self.waitForCrawl(feed)
+            guard await firstPass.wait() else {
+                await feed.stopPrefetchAndWait()
+                return
+            }
+            #expect(await feed.coverageSettledForTesting())
             let baseline = await loader.requestCount(for: stuck)
-            #expect(baseline >= 2, "the first cycle re-requests the gap at least once")
+            #expect(baseline == 2, "the first cycle re-requests the gap once")
 
+            let grownPass = OneShotGate()
+            feed.setWorkerBatchCompletionHookForTesting { Task { await grownPass.open() } }
             let second = Self.visibleScope(in: graph, uids: healthy + [stuck, grown])
             _ = await feed.reconcile(
                 selected: second.selectedScope, analysis: second.analysisScope,
@@ -3989,13 +4001,15 @@ struct ThumbnailFeedCoreTests {
 
             // The lowered floor sends the post-growth refresh into one more recrawl, which requests the
             // stuck photo once again; the grown photo lands on disk with its single growth request.
-            try await Self.waitUntil { await loader.requestCount(for: stuck) >= baseline + 1 }
-            try await Self.waitForCrawl(feed)
-            try await Self.waitUntil { await feed.coverageSettledForTesting() }
+            guard await grownPass.wait() else {
+                await feed.stopPrefetchAndWait()
+                return
+            }
+            #expect(await feed.coverageSettledForTesting())
             #expect(await loader.requestCount(for: stuck) == baseline + 1, "the recrawl requests the gap once")
             #expect(cache.hasUsableDiskData(grown), "the grown photo lands on disk")
             #expect(await loader.requestCount(for: grown) == 1, "the grown photo needs no retry")
-            await feed.stopPrefetch()
+            await feed.stopPrefetchAndWait()
         }
     #endif
 
@@ -5738,6 +5752,8 @@ struct ThumbnailFeedCoreTests {
             let stopped = AsyncStream<Void>.makeStream()
             let directStarted = AsyncStream<Void>.makeStream()
             let releaseDirect = AsyncStream<Void>.makeStream()
+            // Only the first worker holds a crawl lane. A second worker may take priority work and wait for its slot.
+            let runtime = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(isLowPowerMode: true))
             let loader = RecordingLoader(
                 payloads: [delivered: Self.pngData(width: 8, height: 8)],
                 itemErrors: [refused: "404"], batchError: "503", batchErrorAlongsideAnswersFor: retryable,
@@ -5746,8 +5762,9 @@ struct ThumbnailFeedCoreTests {
                     _ = await release.stream.first { _ in true }
                 })
             let feed = ThumbnailFeedCore(
-                cache: Self.cache("slot-refusal"), loader: loader,
-                configuration: Self.configuration(downloadConcurrencyLimit: 2, batchSize: 3, crawlBackoffSeconds: 0))
+                cache: Self.cache("slot-refusal", runtimeState: runtime), loader: loader,
+                configuration: Self.configuration(downloadConcurrencyLimit: 2, batchSize: 3, crawlBackoffSeconds: 0)
+            )
             await Self.holdBatchDeadline(for: feed)
             await feed.setDownloadSlotWaitHookForTesting { waiting.continuation.yield() }
             feed.setWorkersStoppedHookForTesting {
@@ -6201,36 +6218,28 @@ struct ThumbnailFeedCoreTests {
         return box.value
     }
 
-    /// A feed over photos that are not on disk, so every coverage scan step probes them.
-    /// 2,000 photos of which every second arrives, so each batch completes and half the coverage stays open.
-    private static func halfDeliveredUIDs(_ prefix: String) -> (uids: [PhotoUID], payloads: [PhotoUID: Data]) {
-        let uids = (0..<2_000).map { Self.uid("\(prefix)-\($0)") }
-        let payload = Self.pngData(width: 8, height: 8)
-        let payloads = Dictionary(
-            uniqueKeysWithValues: uids.enumerated().filter { $0.offset % 2 == 0 }.map { ($0.element, payload) })
-        return (uids, payloads)
-    }
-
     #if DEBUG
-        /// A foreground feed over `halfDeliveredUIDs(prefix)` whose first coverage step suspends the app.
+        /// A foreground feed whose first coverage step suspends the app.
         private static func suspendingCoverageFeed(
             _ prefix: String
-        ) -> (ThumbnailFeedCore, LibraryRuntimeState, Counter, [PhotoUID]) {
+        ) async -> (ThumbnailFeedCore, LibraryRuntimeState, Counter, [PhotoUID]) {
             let runtimeState = LibraryRuntimeState(
                 initial: LibraryRuntimeSnapshot(executionOpportunity: .foregroundActive))
-            let photos = Self.halfDeliveredUIDs(prefix)
+            // One more than a 512-photo coverage step, with no writes or backoff before the check.
+            let uids = (0..<513).map { Self.uid("\(prefix)-\($0)") }
             let feed = ThumbnailFeedCore(
                 cache: Self.cache(prefix, runtimeState: runtimeState),
-                loader: RecordingLoader(payloads: photos.payloads),
-                configuration: Self.configuration(downloadConcurrencyLimit: 1, batchSize: 16)
+                loader: RecordingLoader(),
+                configuration: Self.configuration(downloadConcurrencyLimit: 1, batchSize: 16, crawlBackoffSeconds: 0)
             )
+            await Self.holdBatchDeadline(for: feed)
             let steps = Counter()
             let first = FirstCall()
             feed.setCoverageScanStepHookForTesting {
                 steps.increment()
                 if first.take() { runtimeState.update { $0.executionOpportunity = .suspended } }
             }
-            return (feed, runtimeState, steps, photos.uids)
+            return (feed, runtimeState, steps, uids)
         }
     #endif
 

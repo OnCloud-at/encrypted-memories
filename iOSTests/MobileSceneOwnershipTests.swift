@@ -164,20 +164,15 @@ import UIKit
         let sessionModel = runtime.sessionModel
         let libraryModel = runtime.libraryModel
         let existing = Set(UIApplication.shared.connectedScenes.map(\.session.persistentIdentifier))
-        UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest(role: .windowApplication)) {
-            error in
-            Issue.record("second scene activation failed: \(error)")
+        let secondScene: UIWindowScene
+        do {
+            secondScene = try await HostedSceneActivation.open(excluding: existing)
+        } catch HostedSceneActivation.Failure.multipleScenesUnavailable(let error) {
+            withKnownIssue("The system cannot open a second scene in this configuration.") {
+                Issue.record("Native scene activation refused: \(error)")
+            }
+            return
         }
-
-        var second: UIWindowScene?
-        _ = try await pollUntil(every: .milliseconds(200)) {
-            second =
-                UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .first { !existing.contains($0.session.persistentIdentifier) }
-            return second != nil
-        }
-        let secondScene = try #require(second, "the platform must connect a second window scene")
         let secondID = secondScene.session.persistentIdentifier
         defer { UIApplication.shared.requestSceneSessionDestruction(secondScene.session, options: nil) }
         try await Task.sleep(for: .seconds(2))

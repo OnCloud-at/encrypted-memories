@@ -58,7 +58,9 @@ struct VideoLoaderDiagnosticsTests {
     /// The player reads many places of a high-bitrate file in turn, and each one plans the read-ahead again. Blocks
     /// that are on disk already start no work there, or the reads delay the block that the player waits for.
     @Test func readAheadStartsNoWorkForDeepBlocksThatAreOnDisk() async throws {
-        let (loader, cache, _, root) = try makeLoader()
+        // A successful load would continue the read-ahead and could claim blocks before the call being tested.
+        let failingBlocks = Set(1...10)
+        let (loader, cache, _, root) = try makeLoader(failingBlockIndices: failingBlocks)
         defer {
             loader.close()
             try? FileManager.default.removeItem(at: root)
@@ -74,12 +76,13 @@ struct VideoLoaderDiagnosticsTests {
         // A jump, as in scrubbing, loads only the two blocks at the new place.
         #expect(loader.scheduleForwardPrefetch(afterClearOffset: 4 * 64, reason: "test") == [5, 6])
         // A closed player keeps no clear content, also when a decrypt asks for its place late.
+        _ = try await loader.decryptedBlocks.block(1) { Data([1]) }
         loader.close()
         await #expect(throws: CancellationError.self) { try await loader.decryptedBlocks.block(1) { Data() } }
         #expect(!loader.decryptedBlocks.contains(1))
 
-        // While the disk takes no blocks, nothing is loaded for it: eight blocks stay ready in memory instead.
-        let (full, _, _, fullRoot) = try makeLoader(storage: .low)
+        // While the disk takes no blocks, the planner asks for eight blocks for the memory window.
+        let (full, _, _, fullRoot) = try makeLoader(failingBlockIndices: failingBlocks, storage: .low)
         defer {
             full.close()
             try? FileManager.default.removeItem(at: fullRoot)

@@ -214,25 +214,33 @@ final class DragOutTests: XCTestCase {
             mediaType: "image/heic", isLivePhoto: true, relatedVideoID: "\(node)-motion")
     }
 
-    /// Two downloads run and six wait when the drag stops. A stop that suspends lets the cancelled downloads finish into
-    /// the stager; none of them may start a waiting download then.
+    /// Keep the first two downloads open until cancellation and wait for both jobs to finish in the stager.
     func testCancelAllStartsNoQueuedDownloadAfterTheStop() async throws {
         let directory = stagingDirectory
         defer { try? FileManager.default.removeItem(at: directory) }
         let provider = CancellingFileProvider()
+        let runtimeState = LibraryRuntimeState()
         let stager = DragOutStager(
             fileProvider: provider, stagingDirectory: directory, safetyMarginBytes: 0,
-            removeLocationWhenSharing: { false })
+            runtimeState: runtimeState, removeLocationWhenSharing: { false })
+        let items = (20..<28).map(item)
 
-        _ = await stager.beginPrefetch(items: (20..<28).map(item))
-        for _ in 0..<400 where provider.writes < 2 { try await Task.sleep(for: .milliseconds(5)) }
-        let writesBeforeStop = provider.writes
-        // A stop at low priority lets the cancelled downloads finish into the stager before the stop resumes.
-        await Task.detached(priority: .background) { await stager.cancelAll() }.value
-        try await Task.sleep(for: .milliseconds(300))
+        let decision = await stager.beginPrefetch(items: items)
+        XCTAssertTrue(decision.isAllowed)
+        var starts = await provider.started.makeAsyncIterator()
+        for _ in 0..<2 {
+            let started = await starts.next()
+            _ = try XCTUnwrap(started)
+        }
+        let writesBeforeStop = await provider.writes
+        XCTAssertEqual(writesBeforeStop.count, 2)
+        let activity = runtimeState.updates()
+        await stager.cancelAll()
+        let drained = await activity.first { $0.activeUserTransferCount == 0 }
+        XCTAssertNotNil(drained)
 
-        XCTAssertEqual(writesBeforeStop, 2)
-        XCTAssertEqual(provider.writes, writesBeforeStop, "no download starts after the stop began")
+        let writesAfterStop = await provider.writes
+        XCTAssertEqual(writesAfterStop, writesBeforeStop, "no download starts after the stop began")
         XCTAssertEqual(stagedFiles(in: directory), Set<String>())
     }
 
@@ -741,18 +749,23 @@ private final class SlowFileProvider: OriginalFileProvider, @unchecked Sendable 
     }
 }
 
-/// Downloads until cancelled and counts the downloads that started.
-private final class CancellingFileProvider: OriginalFileProvider, @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-    var writes: Int { lock.withLock { count } }
+/// Keeps a write pending until its task is cancelled, without a clock that could complete it first.
+private actor CancellingFileProvider: OriginalFileProvider {
+    private let starts = AsyncStream<PhotoUID>.makeStream()
+    private(set) var writes: [PhotoUID] = []
+    var started: AsyncStream<PhotoUID> { starts.stream }
 
     func writeOriginal(
         for uid: PhotoUID, to destination: URL, onProgress: @escaping @Sendable (Double) -> Void
     ) async throws {
-        lock.withLock { count += 1 }
+        writes.append(uid)
         try Data(uid.nodeID.utf8).write(to: destination)
-        try await Task.sleep(for: .seconds(60))
+        let (pending, hold) = AsyncStream<Void>.makeStream()
+        defer { hold.finish() }
+        starts.continuation.yield(uid)
+        var wait = pending.makeAsyncIterator()
+        _ = await wait.next()
+        try Task.checkCancellation()
     }
 }
 
