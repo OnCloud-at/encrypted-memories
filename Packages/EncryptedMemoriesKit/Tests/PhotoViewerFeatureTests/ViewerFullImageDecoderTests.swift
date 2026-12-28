@@ -42,15 +42,18 @@ final class ViewerFullImageDecoderTests: XCTestCase {
     }
 
     func testStreamedDecodeAcceptsBoundedChunksWithoutCallerAggregation() async throws {
-        let data = try pngData(width: 200, height: 100)
+        let data = try imageData(
+            width: 4096, height: 64, type: .jpeg,
+            properties: [kCGImagePropertyOrientation: CGImagePropertyOrientation.right.rawValue])
         let decoded = try await ViewerFullImageDecoder.decodeStreamedCGImage(
             from: ChunkedOriginalProvider(data: data, chunkSize: 7),
             uid: PhotoUID(volumeID: "v", nodeID: "n"),
-            maxPixelSize: 50,
+            maxPixelSize: 3584,
             onProgress: { _ in }
         )
         let image = try XCTUnwrap(decoded)
-        XCTAssertEqual(max(image.width, image.height), 50)
+        XCTAssertEqual(image.width, 56)
+        XCTAssertEqual(image.height, 3584)
     }
 
     func testStreamedDecodeSuspendsAcrossBufferBoundaryAndRepeatedTeardown() async throws {
@@ -197,6 +200,12 @@ final class ViewerFullImageDecoderTests: XCTestCase {
     }
 
     private func pngData(width: Int, height: Int, usesNoise: Bool = false) throws -> Data {
+        try imageData(width: width, height: height, type: .png, usesNoise: usesNoise)
+    }
+
+    private func imageData(
+        width: Int, height: Int, type: UTType, properties: [CFString: Any]? = nil, usesNoise: Bool = false
+    ) throws -> Data {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         var state: UInt64 = 0x9E37_79B9_7F4A_7C15
@@ -226,11 +235,11 @@ final class ViewerFullImageDecoderTests: XCTestCase {
         let destination = try XCTUnwrap(
             CGImageDestinationCreateWithData(
                 data,
-                UTType.png.identifier as CFString,
+                type.identifier as CFString,
                 1,
                 nil
             ))
-        CGImageDestinationAddImage(destination, image, nil)
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary?)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         return data as Data
     }
