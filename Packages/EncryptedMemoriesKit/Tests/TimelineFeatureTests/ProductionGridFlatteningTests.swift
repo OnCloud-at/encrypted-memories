@@ -119,7 +119,7 @@ import TimelineCore
         let engine = SquareTileGridEngine.testRegular(sectionCounts: ds.sectionCounts)
         let session = GridZoomSession(
             engine: engine, bounds: { _ in GridRenderBounds(fullWidth: 1_400) }, viewportHeight: 900,
-            start: GridZoomState(level: 3, columnPhase: nil, scrollY: 200), anchor: CGPoint(x: 200, y: 300),
+            start: GridZoomState(level: 3, placement: .automatic, scrollY: 200), anchor: CGPoint(x: 200, y: 300),
             preferredMode: .squareFillCrop, reduceMotion: false)
         #expect(session != nil, "timeline sections must NOT disable the level change")
     }

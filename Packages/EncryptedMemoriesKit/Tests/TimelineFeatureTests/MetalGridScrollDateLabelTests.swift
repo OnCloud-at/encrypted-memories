@@ -493,12 +493,86 @@ struct MetalGridScrollDateLabelTests {
     }
 
     @Test func contentThatDoesNotScrollOrHasNoPhotosKeepsTheLabelOff() throws {
-        let fixture = try Fixture(count: 12)
+        let fixture = try Fixture(count: 12, fillOrder: .library)
         let host = fixture.host
         #expect(!host.scrollDateLabelHostState().isScrollable, "twelve photos fit the window")
+        #expect(host.coordinator.cellContentRect(forFlatIndex: 0)?.minX == 0)
         #expect(host.scrollDateLabelHostState().suppressesLabel)
         host.setDataSource(StubMetalGridDataSource(count: 0, volumeID: Fixture.volume))
         #expect(!host.scrollDateLabelHostState().hasItems)
+    }
+
+    @Test func aFittingLibraryStartsAtTheFirstPhotoDuringResizeAndZoom() throws {
+        let wide = try Fixture(
+            count: 4, startsAtNewest: true, fillOrder: .library, level: 0,
+            windowSize: CGSize(width: 1_200, height: 720))
+        try #require(wide.maxScrollY > 0)
+        #expect((wide.host.coordinator.cellContentRect(forFlatIndex: 0)?.minX ?? 0) > 0)
+        #expect(wide.clipView.bounds.minY == wide.maxScrollY)
+        let lastPhotoBottom = try #require(wide.host.coordinator.cellContentRect(forFlatIndex: 3)?.maxY)
+        wide.window.setContentSize(CGSize(width: 1_200, height: lastPhotoBottom.rounded(.up)))
+        wide.layoutHost()
+        #expect(wide.maxScrollY == 0)
+        let wideGrid = wide.host.coordinator
+        #expect(wideGrid.cellContentRect(forFlatIndex: 0)?.minX == 0)
+        wide.window.setContentSize(CGSize(width: 1_200, height: 820))
+        wide.layoutHost()
+        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: wide.window)
+        wide.window.setContentSize(CGSize(width: 1_200, height: 720))
+        wide.layoutHost()
+        let live = wideGrid.resizePresentationSlots(viewportSize: wide.clipView.bounds.size)
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: wide.window)
+        wide.layoutHost()
+        #expect(live.count == 4)
+        for slot in live {
+            let rect = try #require(wideGrid.cellContentRect(forFlatIndex: slot.index))
+            #expect(slot.rect == rect.offsetBy(dx: wideGrid.leadingObstructionInset, dy: -wide.clipView.bounds.minY))
+        }
+        wide.window.setContentSize(CGSize(width: 1_200, height: 820))
+        wide.layoutHost()
+        wide.host.updateFillOrder(.topLeading)
+        wide.host.updateFillOrder(.library)
+        wide.host.requestInitialViewport(.restore(GridScrollAnchor(itemID: Fixture.uid(3), topOffset: 0)))
+        #expect(wide.host.coordinator.cellContentRect(forFlatIndex: 0)?.minX == 0)
+        #expect(wide.clipView.bounds.minY == 0)
+
+        let zoomed = try Fixture(
+            count: 6, fillOrder: .library, level: 1, windowSize: CGSize(width: 1_188, height: 770))
+        let coordinator = zoomed.host.coordinator
+        let pointer = CGPoint(x: 330, y: 120)
+        try #require(coordinator.indexUnderCursorViewport(pointer) == 1)
+        try #require(coordinator.beginZoom(holding: pointer, trigger: .toolbarPlus))
+        zoomed.host.setLevel(0)
+        coordinator.endZoom()
+        #expect(coordinator.indexUnderCursorViewport(pointer) == 1)
+        zoomed.window.setContentSize(CGSize(width: 1_188, height: 820))
+        zoomed.layoutHost()
+        #expect(zoomed.maxScrollY == 0)
+        let lastSlot = try #require(coordinator.cellContentRect(forFlatIndex: 5))
+
+        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: zoomed.window)
+        zoomed.window.setContentSize(CGSize(width: 1_188, height: 770))
+        zoomed.layoutHost()
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: zoomed.window)
+        zoomed.layoutHost()
+        #expect(coordinator.cellContentRect(forFlatIndex: 5) == lastSlot)
+        #expect(coordinator.contentSize().height - zoomed.clipView.bounds.height < lastSlot.height)
+
+        let centre = CGPoint(x: 600, y: 120)
+        try #require(coordinator.indexUnderCursorViewport(centre) == 1)
+        try #require(coordinator.beginZoom(holding: centre, trigger: .toolbarPlus))
+        zoomed.host.setLevel(1)
+        coordinator.endZoom()
+        #expect(coordinator.cellContentRect(forFlatIndex: 0)?.minX == 0)
+        #expect(zoomed.maxScrollY == 0)
+
+        // Adding the next photo moves the previous row's first photo into the row above.
+        let large = try Fixture(count: 41, fillOrder: .library, level: 1)
+        large.host.scrollToFlatIndex(11)
+        let offset = large.clipView.bounds.minY
+        try #require(offset > 0 && offset < large.maxScrollY)
+        large.host.setDataSource(StubMetalGridDataSource(count: 42, volumeID: Fixture.volume))
+        #expect(large.clipView.bounds.minY == offset)
     }
 
     @Test func turningTheLabelOffHidesItAndStopsTheAnchorLookup() async throws {
@@ -715,14 +789,16 @@ struct MetalGridScrollDateLabelTests {
 
         init(
             toolbar: CGFloat = 0, count: Int = MetalGridScrollDateLabelTests.count, startsAtNewest: Bool = false,
-            presenter: MetalGridScrollDateLabelPresenter? = nil
+            presenter: MetalGridScrollDateLabelPresenter? = nil, fillOrder: GridFillOrder = .newestBottomTrailing,
+            level: Int? = nil, windowSize: CGSize? = nil
         ) throws {
             _ = NSApplication.shared
             let device = try #require(MTLCreateSystemDefaultDevice())
             host = try #require(
                 MetalGridScrollHost(
                     device: device, dataSource: StubMetalGridDataSource(count: count, volumeID: Self.volume),
-                    gridProfile: .testRegularTimeline))
+                    gridProfile: .testRegularTimeline, fillOrder: fillOrder))
+            if let level { host.setLevel(level) }
             host.topBarInset = toolbar
             let calendar = Calendar(identifier: .gregorian)
             // 300 photos per month, oldest first: January to October 2026.
@@ -733,6 +809,7 @@ struct MetalGridScrollDateLabelTests {
                     mediaType: "image/jpeg")
             }
             window.testOcclusionState = [.visible]
+            if let windowSize { window.setContentSize(windowSize) }
             window.contentView = host
             label = presenter ?? MetalGridScrollDateLabelPresenter()
             host.installScrollDateLabel(label)

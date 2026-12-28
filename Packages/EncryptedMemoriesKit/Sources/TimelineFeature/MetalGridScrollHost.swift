@@ -776,6 +776,7 @@ final class MetalGridScrollHost: NSView {
         }
         if abs(sidebar - coordinator.presentationSidebarInset) > 0.01 { ticksSinceSidebarMoved = 0 }
         coordinator.presentationSidebarInset = sidebar
+        if fillOrder == .library { _ = coordinator.updatePresentationHeight() }
         metalView.draw()
         return true
     }
@@ -805,8 +806,7 @@ final class MetalGridScrollHost: NSView {
         if followSidebarEdge() { return }
         let newFrame = viewportScreenFrame()
         let old = lastViewportScreenFrame
-        // Live resize presentation scales and slides captured slot geometry about the stationary edge.
-        // Skip engine resolution and content-size rebasing until `didEndLiveResize`.
+        // Keep the native document size frozen until release.
         if coordinator.presentationResizeActive, liveResizeStartFrame != .zero {
             coordinator.presentationSidebarInset = safeAreaInsets.left  // a sidebar can still be on its way
             // The presentation scales horizontally and slides vertically. Present synchronously during live
@@ -815,8 +815,10 @@ final class MetalGridScrollHost: NSView {
             // bottom) already handles the vertical position; adding the slide on top double-counts and snaps back on
             // release (the corner jump). So gate it off whenever the width is changing.
             let widthChanging = abs(newFrame.width - liveResizeStartFrame.width) > 0.5
+            let height = fillOrder == .library ? coordinator.updatePresentationHeight() : spacer.frame.height
             coordinator.presentationVerticalShift =
-                widthChanging ? 0 : verticalCounterScroll(start: liveResizeStartFrame, current: newFrame)
+                widthChanging
+                ? 0 : verticalCounterScroll(start: liveResizeStartFrame, current: newFrame, height: height)
             metalView.draw()
             lastViewportScreenFrame = newFrame
             return
@@ -833,7 +835,7 @@ final class MetalGridScrollHost: NSView {
     /// the grid, and the OPPOSITE edge gives up a fraction `f` of the height change - Apple's shared-loss slide
     /// (the grid drifts toward the dragging edge instead of the dragging edge guillotining it). 0 when the height
     /// did not change (pure-horizontal). `f` ≈ ⅓ (the opposite edge's share; tunable).
-    private func verticalCounterScroll(start: NSRect, current: NSRect) -> CGFloat {
+    private func verticalCounterScroll(start: NSRect, current: NSRect, height: CGFloat) -> CGFloat {
         let dH = start.height - current.height  // shrink positive (screen y-up height == viewport height)
         guard abs(dH) > 0.5 else { return 0 }
         // A bottom-edge drag keeps maxY fixed. A top-edge drag keeps minY fixed.
@@ -845,7 +847,7 @@ final class MetalGridScrollHost: NSView {
         // [0, maxScroll] at the NEW height. (At the bottom, growing pins the last row and reveals older rows at the
         // top instead of opening a void below; symmetric at the top.)
         let startScrollY = coordinator.presentationStartScrollY
-        let maxScroll = max(0, spacer.frame.height - current.height)
+        let maxScroll = max(0, height - current.height)
         let clampedScroll = min(max(0, startScrollY - rawShift), maxScroll)
         return startScrollY - clampedScroll
     }

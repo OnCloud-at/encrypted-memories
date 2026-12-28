@@ -38,6 +38,10 @@ package struct GridColumnGeometry: Equatable, Sendable {
         side = SquareTileGridEngine.nominalSlotSide(columns: columns, gap: gap, width: width)
     }
 
+    func rows(for count: Int, phase: Int = 0) -> Int {
+        count > 0 ? (count + phase % columns + columns - 1) / columns : 0
+    }
+
     package func origin(of column: Int) -> CGFloat {
         CGFloat(column) * pitch
     }

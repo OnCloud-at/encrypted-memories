@@ -41,7 +41,7 @@ import TimelineCore
                 GridZoomSession(
                     engine: engine, bounds: bounds, viewportHeight: size.height,
                     start: GridZoomState(
-                        level: level, columnPhase: nil, scrollY: (max(0, height - size.height) * place).rounded()),
+                        level: level, placement: .automatic, scrollY: (max(0, height - size.height) * place).rounded()),
                     anchor: anchor ?? centre, preferredMode: .squareFillCrop, reduceMotion: reduceMotion))
         }
 
@@ -50,7 +50,7 @@ import TimelineCore
             let own = bounds(state.level)
             let plan = engine.framePlan(
                 level: state.level, viewportSize: own.viewport(height: size.height),
-                scrollOffset: CGPoint(x: 0, y: state.scrollY), overscan: 0, columnPhase: state.columnPhase)
+                scrollOffset: CGPoint(x: 0, y: state.scrollY), overscan: 0, columnPhase: state.placement.phase)
             var rects: [Int: CGRect] = [:]
             for slot in plan.visibleSlots where own.translate(slot.viewportRect).intersects(viewport) {
                 rects[slot.index] = own.translate(slot.viewportRect)
@@ -131,7 +131,7 @@ import TimelineCore
             let top: CGFloat = ladder == "regularTimeline" ? 0 : -100
             // The centre of an even number of columns is a gap. Start inside a photo on every surface.
             let point = CGPoint(x: surface.centre.x + 16, y: surface.centre.y)
-            let start = GridZoomState(level: 2, columnPhase: nil, scrollY: top)
+            let start = GridZoomState(level: 2, placement: .automatic, scrollY: top)
             let photo = try #require(surface.settled(start).first { $0.value.contains(point) }?.key)
             let zoom = try #require(
                 GridZoomSession(
@@ -475,7 +475,7 @@ import TimelineCore
             #expect(
                 GridZoomSession(
                     engine: engine, bounds: { _ in GridRenderBounds(fullWidth: 1_000) }, viewportHeight: 700,
-                    start: GridZoomState(level: 2, columnPhase: nil, scrollY: 0), anchor: CGPoint(x: 500, y: 350),
+                    start: GridZoomState(level: 2, placement: .automatic, scrollY: 0), anchor: CGPoint(x: 500, y: 350),
                     preferredMode: .squareFillCrop, reduceMotion: false) == nil)
         }
     }

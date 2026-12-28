@@ -518,10 +518,6 @@ struct MobileTimelineScreen: View {
             ?? (searchPerson == nil ? model.items : [])
     }
 
-    private var usesTopLeadingProjection: Bool {
-        hasSearchQuery || refinement.isActive
-    }
-
     /// Separates full-library and projected identities by parity. The UIKit host can then distinguish a real
     /// content replacement from selection, toolbar and presentation updates without scanning every photo UID.
     private var visibleContentRevision: UInt64 {
@@ -570,8 +566,8 @@ struct MobileTimelineScreen: View {
                     thumbnailFeed: feed,
                     metadataProvider: model.backend,
                     level: fixtureGridLevel,
-                    fillOrder: usesTopLeadingProjection ? .topLeading : .newestBottomTrailing,
-                    initialViewportPlacement: usesTopLeadingProjection ? .oldest : .automatic,
+                    fillOrder: hasProjectionCriteria ? .topLeading : .library,
+                    initialViewportPlacement: hasProjectionCriteria ? .oldest : .automatic,
                     displayMode: displayMode,
                     selectionMode: selection.isSelecting,
                     selectedUIDs: selection.selected,
