@@ -54,6 +54,17 @@ final class ViewerFullImageDecoderTests: XCTestCase {
         let image = try XCTUnwrap(decoded)
         XCTAssertEqual(image.width, 56)
         XCTAssertEqual(image.height, 3584)
+
+        var halves: [UInt8] = [0, 0]
+        try halves.withUnsafeMutableBytes { bytes in
+            let context = try XCTUnwrap(
+                CGContext(
+                    data: bytes.baseAddress, width: 1, height: 2, bitsPerComponent: 8, bytesPerRow: 1,
+                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            context.interpolationQuality = .none
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 2))
+        }
+        XCTAssertGreaterThan(halves[0], halves[1], "Rotating right must put the brighter left half at the top")
     }
 
     func testStreamedDecodeSuspendsAcrossBufferBoundaryAndRepeatedTeardown() async throws {
@@ -215,7 +226,7 @@ final class ViewerFullImageDecoderTests: XCTestCase {
                 pixels[index] = UInt8(truncatingIfNeeded: state >> 24)
                 pixels[index + 1] = UInt8(truncatingIfNeeded: state >> 32)
                 pixels[index + 2] = UInt8(truncatingIfNeeded: state >> 40)
-            } else {
+            } else if (index / 4) % width < width / 2 {
                 pixels[index] = 255
             }
             pixels[index + 3] = 255

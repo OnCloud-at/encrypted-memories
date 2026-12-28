@@ -442,6 +442,10 @@ public enum ViewerFullImageDecoder {
         context.setBlendMode(.copy)
         context.interpolationQuality = .high
         context.draw(image, in: rect)
+        // A lazy JPEG read can fail during the draw even when the header was complete.
+        guard CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+            CGImageSourceGetStatus(source) == .statusComplete
+        else { return nil }
         return context.makeImage()
     }
 }
