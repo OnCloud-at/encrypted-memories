@@ -434,21 +434,22 @@ struct MobileFilterGridScreen: View {
             if phase.isFailure { phase = .loading }
             return
         }
-        let token = snapshotReconciler.beginLoad()
-        let library = model.snapshot
-        let worker = Task.detached(priority: .userInitiated) { () -> TimelineSnapshot? in
-            guard !Task.isCancelled else { return nil }
-            let items = library.items(withUIDs: photos)
-            guard !Task.isCancelled else { return nil }
-            return TimelineSnapshot(trustingOrderOf: items.filter(collection.id.allowsMember))
+        await snapshotReconciler.prepareAndPublish {
+            let library = model.snapshot
+            let worker = Task.detached(priority: .userInitiated) { () -> TimelineSnapshot? in
+                guard !Task.isCancelled else { return nil }
+                let items = library.items(withUIDs: photos)
+                guard !Task.isCancelled else { return nil }
+                return TimelineSnapshot(trustingOrderOf: items.filter(collection.id.allowsMember))
+            }
+            return await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+        } onPublish: {
+            phase = .loaded
         }
-        let shown = await withTaskCancellationHandler {
-            await worker.value
-        } onCancel: {
-            worker.cancel()
-        }
-        guard !Task.isCancelled, let shown, snapshotReconciler.publishLoaded(shown, token: token) else { return }
-        phase = .loaded
     }
 
     private func open(_ item: PhotoItem) {

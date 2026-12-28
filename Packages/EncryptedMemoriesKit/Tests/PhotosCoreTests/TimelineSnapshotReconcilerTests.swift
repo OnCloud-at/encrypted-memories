@@ -98,6 +98,44 @@ struct TimelineSnapshotReconcilerTests {
         #expect(!owner.publishLoaded(snapshot(["a", "b"]), token: pendingLoad))
     }
 
+    @Test(arguments: [false, true])
+    func aCollectionLoadOnlyRebuildsIfItStillOwnsPublication(newerLoad: Bool) async {
+        let removalGate = SnapshotTransformGate(blockedCalls: 1)
+        let loadGate = SnapshotTransformGate(blockedCalls: 1)
+        let owner = TimelineSnapshotReconciler(snapshot: snapshot(["a", "b"])) {
+            await removalGate.transform($0, removing: $1)
+        }
+        let epoch = owner.epoch
+        let removal = Task { await owner.remove([uid("a")], within: epoch) }
+        await removalGate.waitForCalls(1)
+
+        var preparations = 0
+        var published: [String] = []
+        let load = Task {
+            await owner.prepareAndPublish {
+                preparations += 1
+                return await loadGate.transform(snapshot(["b", "c"]), removing: [])
+            } onPublish: {
+                published = owner.presentationItems.map(\.uid.nodeID)
+            }
+        }
+        await loadGate.waitForCalls(1)
+        await removalGate.release(0)
+        #expect(await removal.value)
+        #expect(owner.presentationItems.map(\.uid.nodeID) == ["b"])
+
+        if newerLoad {
+            let retry = owner.beginLoad()
+            #expect(owner.publishLoaded(snapshot(["b", "newer"]), token: retry))
+        }
+        await loadGate.release(0)
+
+        #expect(await load.value == !newerLoad)
+        #expect(preparations == (newerLoad ? 1 : 2))
+        #expect(published == (newerLoad ? [] : ["c", "b"]))
+        #expect(owner.presentationItems.map(\.uid.nodeID) == (newerLoad ? ["newer", "b"] : ["c", "b"]))
+    }
+
     @Test func resetFencesBothSuspendedRemovalsAndOldLoadTokens() async {
         let gate = SnapshotTransformGate(blockedCalls: 1)
         let owner = TimelineSnapshotReconciler(snapshot: snapshot(["a", "b"])) {
