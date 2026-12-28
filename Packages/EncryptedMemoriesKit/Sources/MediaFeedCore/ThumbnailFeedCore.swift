@@ -1824,10 +1824,7 @@ public actor ThumbnailFeedCore {
 
             // A worker registers a cancellation-ignoring SDK loader after its bounded timeout.
             // Read this collection after the workers finish so no late native owner escapes.
-            let lateLoaders = Array(timedOutLoaderTasks.values)
-            for task in lateLoaders {
-                await task.value
-            }
+            await waitForTimedOutLoaders()
 
             let directLoads = retiredDirectDecodeTasks
             retiredDirectDecodeTasks.removeAll(keepingCapacity: false)
@@ -1849,6 +1846,10 @@ public actor ThumbnailFeedCore {
             else { continue }
             break
         }
+    }
+
+    func waitForTimedOutLoaders() async {
+        for task in timedOutLoaderTasks.values { await task.value }
     }
 
     /// Clears the encrypted thumbnail tier and its coverage state as one feed operation, then restarts the

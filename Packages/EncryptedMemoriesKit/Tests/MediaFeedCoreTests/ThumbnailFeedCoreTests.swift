@@ -1566,6 +1566,7 @@ struct ThumbnailFeedCoreTests {
             while await feed.downloadCountersForTesting().workersRunning {
                 try #require(await events.next() != nil)
             }
+            await feed.waitForTimedOutLoaders()
             try #require(await feed.crawlWakePendingForTesting())
         #endif
     }
