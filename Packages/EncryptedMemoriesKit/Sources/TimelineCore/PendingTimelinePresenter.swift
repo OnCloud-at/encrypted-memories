@@ -672,7 +672,8 @@ public final class PendingTimelinePresenter {
         let presentLocal = Dictionary(uniqueKeysWithValues: present.map { ($0.value.item.uid, $0.key) })
         let baseBadges = badges(for: input.pending, gridUIDs: presentLocal)
         let hidden = replacements.hidden
-        guard !visible.isEmpty || !placed.isEmpty || !anchors.isEmpty || !hidden.isEmpty else {
+        let filtersRemote = !anchors.isEmpty || !hidden.isEmpty
+        guard !visible.isEmpty || !placed.isEmpty || filtersRemote else {
             let changed = input.remote != input.shown
             return MergeResult(
                 snapshot: changed ? input.remote : input.shown, snapshotChanged: changed, localUIDs: [],
@@ -688,15 +689,18 @@ public final class PendingTimelinePresenter {
         // Three streams sorted by one presentation key; a linear merge keeps their total order.
         var anchored: [(key: PhotoItem, item: PhotoItem)] = placed
         anchored.append(contentsOf: replacements.heldEarlier.map { (input.anchors[$0.uid]?.key ?? $0, $0) })
-        var canonical: [PhotoItem] = []
-        canonical.reserveCapacity(remoteItems.count)
-        for (index, item) in remoteItems.enumerated() {
-            if index % cancellationStride == 0, Task.isCancelled { return nil }
-            if hidden.contains(item.uid) { continue }
-            if let anchor = anchors[item.uid] {
-                anchored.append((anchor.key, item))
-            } else {
-                canonical.append(item)
+        var canonical = remoteItems
+        if filtersRemote {
+            canonical = []
+            canonical.reserveCapacity(remoteItems.count)
+            for (index, item) in remoteItems.enumerated() {
+                if index % cancellationStride == 0, Task.isCancelled { return nil }
+                if hidden.contains(item.uid) { continue }
+                if let anchor = anchors[item.uid] {
+                    anchored.append((anchor.key, item))
+                } else {
+                    canonical.append(item)
+                }
             }
         }
         anchored.sort { TimelineOrder.areInIncreasingOrder($0.key, $1.key) }
