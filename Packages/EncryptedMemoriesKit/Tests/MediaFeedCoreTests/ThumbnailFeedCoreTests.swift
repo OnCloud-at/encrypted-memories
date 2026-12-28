@@ -1600,25 +1600,22 @@ struct ThumbnailFeedCoreTests {
         )
     }
 
-    @Test func aHotDeviceHoldsTheCrawlLoadsPhotosOnScreenAtOnceAndRunsAgainWhenItCoolsDown() async throws {
+    @Test(arguments: [
+        LibraryRuntimeSnapshot(thermalLevel: .critical),
+        LibraryRuntimeSnapshot(memoryPressure: .critical),
+        LibraryRuntimeSnapshot(memoryHeadroom: .critical),
+    ])
+    func criticalPressureHoldsOnlyTheCrawlUntilRecovery(_ pressure: LibraryRuntimeSnapshot) async throws {
         let crawled = (0..<3).map { Self.uid("held-crawl-\($0)") }
         let visible = Self.uid("held-crawl-visible")
         let loader = LaneRecordingLoader(payload: Self.pngData(width: 24, height: 24))
-        let runtimeState = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(thermalLevel: .critical))
+        let runtimeState = LibraryRuntimeState(initial: pressure)
         let feed = Self.gatedFeed("held-crawl", runtimeState: runtimeState, loader: loader)
         await feed.startPrefetch(crawled)
 
         // The workers stop instead of polling, and nothing loads: nobody on screen asked for a photo.
-        let stopped = Counter()
-        let waiter = Task {
-            try await feed.waitForPrefetchToFinish()
-            stopped.increment()
-        }
-        try await Self.waitUntil { stopped.value() == 1 }
-        #expect(stopped.value() == 1, "the crawl workers stop while the device is critically hot")
-        waiter.cancel()
-        _ = try? await waiter.value
-        #expect(await loader.requests.isEmpty, "the crawl loads nothing")
+        await Self.join(Task { try? await feed.waitForPrefetchToFinish() }, "the crawl workers stop")
+        try #require(await loader.requests.isEmpty, "the crawl loads nothing")
         #expect(await feed.hasPendingThumbnailWork(), "the crawl keeps its place")
 
         // A photo on screen loads at once.
@@ -1627,7 +1624,7 @@ struct ThumbnailFeedCoreTests {
         #expect(await loader.requests.map(\.priority) == [.visibleNow], "a photo on screen loads")
         #expect(await loader.requests.flatMap(\.uids) == [visible])
 
-        runtimeState.update { $0.thermalLevel = .nominal }
+        runtimeState.update { $0 = .initial }
         try await Self.waitUntil { await loader.requests.count == 4 }
         #expect(await loader.requests.dropFirst().map(\.priority) == Array(repeating: .idleLibraryCrawl, count: 3))
         #expect(Set(await loader.requests.flatMap(\.uids)) == Set(crawled + [visible]), "the crawl runs again")

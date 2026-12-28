@@ -220,6 +220,11 @@ public struct LibraryResourceCoordinatorMetrics: Sendable, Equatable {
 public struct LibraryResourcePolicy: Sendable, Equatable {
     public init() {}
 
+    static func hasCriticalPressure(_ snapshot: LibraryRuntimeSnapshot) -> Bool {
+        snapshot.thermalLevel == .critical || snapshot.memoryPressure == .critical
+            || snapshot.memoryHeadroom == .critical
+    }
+
     public func budget(
         for request: LibraryWorkRequest,
         snapshot: LibraryRuntimeSnapshot,
@@ -252,9 +257,7 @@ public struct LibraryResourcePolicy: Sendable, Equatable {
         if snapshot.executionOpportunity == .suspended {
             return result(false, 0, .executionSuspended)
         }
-        if snapshot.thermalLevel == .critical || snapshot.memoryPressure == .critical
-            || snapshot.memoryHeadroom == .critical
-        {
+        if Self.hasCriticalPressure(snapshot) {
             return result(false, 0, .criticalPressure)
         }
         if snapshot.storagePressure == .critical, request.intent < .userInitiated,

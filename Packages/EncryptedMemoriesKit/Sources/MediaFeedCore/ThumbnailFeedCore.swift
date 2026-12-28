@@ -2282,12 +2282,8 @@ public actor ThumbnailFeedCore {
         if !priority.isEmpty || (crawlRemains && crawlWakeTask == nil) { startWorkers() }
     }
 
-    /// How many crawl batches may run at once in the state of the device; none means that the crawl waits. It waits
-    /// while the device is nearly full, because the cache cannot keep what it downloads, while the app is suspended,
-    /// and while the device is critically hot. With a running upload, in Low Power Mode and while the device is
-    /// seriously hot, one batch runs. The network does not matter: the "Use Cellular Data" switch applies to backup
-    /// uploads only. Visible photos still load. In a background window of iOS the crawl also runs under the
-    /// coordinator's permit (`backgroundWindowPermit`).
+    /// The shared lane policy can pause the crawl while visible photos still load.
+    /// In an iOS background window the crawl also needs the coordinator's permit.
     private struct ThumbnailCrawlGate: Sendable {
         let runtimeState: LibraryRuntimeState
         let laneLimit: Int

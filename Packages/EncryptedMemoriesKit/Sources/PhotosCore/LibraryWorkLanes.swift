@@ -53,7 +53,7 @@ extension LibraryResourcePolicy {
         case .thumbnailCrawl:
             // A video that plays or loads shares the connection with the crawl. A nearly full device cannot keep what
             // the crawl downloads. The network does not matter.
-            if snapshot.storagePressure == .critical || snapshot.thermalLevel == .critical
+            if snapshot.storagePressure == .critical || hasCriticalPressure(snapshot)
                 || snapshot.activeVideoPlaybackCount > 0
             {
                 return 0
