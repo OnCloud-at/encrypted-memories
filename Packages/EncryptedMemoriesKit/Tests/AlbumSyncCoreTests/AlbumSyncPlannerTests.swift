@@ -28,14 +28,18 @@ import Testing
         #expect(plan.missingRemote == 1)
     }
 
-    @Test func trashedRemoteIsNeverAttached() {
+    @Test(arguments: [[:], ["shared": "copy-a"]])
+    func trashedRemoteIsNeitherAttachedNorCountedAsAMember(membersByContent: [String: String]) {
         let plan = AlbumSyncPlanner.plan(
             orderedLocalIdentifiers: ["a"],
-            remoteLinks: ["a": link("l1", trashed: true)],
-            existingChildLinkIDs: []
+            remoteLinks: ["a": link("copy-b", sha1: "shared", trashed: true)],
+            existingChildLinkIDs: Set(membersByContent.values),
+            memberWithSameContent: membersByContent
         )
         #expect(plan.toAttach.isEmpty)
         #expect(plan.trashedRemote == 1)
+        #expect(plan.trashedRemoteIdentifiers == ["a"])
+        #expect(plan.alreadyMember == 0)
     }
 
     @Test func repeatedSyncIsFullNoOp() {
@@ -110,17 +114,6 @@ import Testing
             memberWithSameContent: ["": "member"]
         )
         #expect(plan.toAttach.map(\.uid.nodeID) == ["la", "lb"])
-        #expect(plan.alreadyMember == 0)
-    }
-
-    @Test func aTrashedCopyIsNeverAMember() {
-        let plan = AlbumSyncPlanner.plan(
-            orderedLocalIdentifiers: ["a"],
-            remoteLinks: ["a": link("copy-b", sha1: "shared", trashed: true)],
-            existingChildLinkIDs: ["copy-a"],
-            memberWithSameContent: ["shared": "copy-a"]
-        )
-        #expect(plan.trashedRemote == 1)
         #expect(plan.alreadyMember == 0)
     }
 }

@@ -1,6 +1,7 @@
 import Foundation
 import KeychainTestSupport
 import ProtonAuth
+import ProtonDriveSDK
 import Synchronization
 import Testing
 
@@ -21,10 +22,7 @@ struct SDKSmallUploadTests {
     @Test func sendsOpaqueMultipartBodyOnceWithSessionAuthentication() async throws {
         SmallUploadURLProtocol.reset(uploadStatuses: [200])
 
-        let response = try await makeClient().requestSmallUpload(
-            method: "POST", url: endpoint, content: multipartBody, metadata: metadata,
-            headers: [("Content-Type", [multipartContentType])]
-        ).get()
+        let response = try await bufferedUpload().get()
 
         #expect(response.statusCode == 200)
         #expect(response.data == Data("response".utf8))
@@ -88,10 +86,7 @@ struct SDKSmallUploadTests {
         // A second attempt would succeed. It must never be made.
         SmallUploadURLProtocol.reset(uploadStatuses: [status, 200])
 
-        let response = try await makeClient().requestSmallUpload(
-            method: "POST", url: endpoint, content: multipartBody, metadata: metadata,
-            headers: [("Content-Type", [multipartContentType])]
-        ).get()
+        let response = try await bufferedUpload().get()
 
         #expect(response.statusCode == status)
         #expect(SmallUploadURLProtocol.uploads.count == 1)
@@ -104,10 +99,7 @@ struct SDKSmallUploadTests {
             refresh: (200, #"{"AccessToken":"new-access","RefreshToken":"new-refresh"}"#)
         )
 
-        let response = try await makeClient().requestSmallUpload(
-            method: "POST", url: endpoint, content: multipartBody, metadata: metadata,
-            headers: [("Content-Type", [multipartContentType])]
-        ).get()
+        let response = try await bufferedUpload().get()
 
         #expect(response.statusCode == 200)
         #expect(
@@ -126,13 +118,11 @@ struct SDKSmallUploadTests {
             refresh: (200, #"{"AccessToken":"new-access","RefreshToken":"new-refresh"}"#)
         )
 
-        let response = try await makeClient().requestSmallUpload(
-            method: "POST", url: endpoint, content: multipartBody, metadata: metadata,
-            headers: [("Content-Type", [multipartContentType])]
-        ).get()
+        let response = try await bufferedUpload().get()
 
         #expect(response.statusCode == 401)
         #expect(SmallUploadURLProtocol.uploads.count == 2, "the refreshed resend is the last attempt")
+        #expect(SmallUploadURLProtocol.uploads.allSatisfy { $0.body == multipartBody })
         #expect(SmallUploadURLProtocol.refreshes.count == 1)
     }
 
@@ -143,10 +133,7 @@ struct SDKSmallUploadTests {
             redirectLocation: "https://untrusted.invalid/drive/photos/volumes/fixture/files"
         )
 
-        let response = try await makeClient().requestSmallUpload(
-            method: "POST", url: endpoint, content: multipartBody, metadata: metadata,
-            headers: [("Content-Type", [multipartContentType])]
-        ).get()
+        let response = try await bufferedUpload().get()
 
         #expect(response.statusCode == status, "the redirect status must reach the SDK unchanged")
         #expect(
@@ -249,10 +236,7 @@ struct SDKSmallUploadTests {
     @Test func failedRefreshReturnsUnauthorizedWithoutResendingUpload() async throws {
         SmallUploadURLProtocol.reset(uploadStatuses: [401, 200], refresh: (401, "{}"))
 
-        let response = try await makeClient().requestSmallUpload(
-            method: "POST", url: endpoint, content: multipartBody, metadata: metadata,
-            headers: [("Content-Type", [multipartContentType])]
-        ).get()
+        let response = try await bufferedUpload().get()
 
         #expect(response.statusCode == 401)
         #expect(SmallUploadURLProtocol.uploads.count == 1)
@@ -263,10 +247,7 @@ struct SDKSmallUploadTests {
     func ambiguousTransportFailuresNeverResend(code: URLError.Code) async {
         SmallUploadURLProtocol.reset(uploadStatuses: [200], uploadFailure: code)
 
-        let result = await makeClient().requestSmallUpload(
-            method: "POST", url: endpoint, content: multipartBody, metadata: metadata,
-            headers: [("Content-Type", [multipartContentType])]
-        )
+        let result = await bufferedUpload()
 
         guard case .failure(let error) = result else {
             Issue.record("Expected the original transport failure")
@@ -829,6 +810,13 @@ struct SDKSmallUploadTests {
             return code
         } catch {}
         return nil
+    }
+
+    private func bufferedUpload() async -> Result<HttpClientResponse, NSError> {
+        await makeClient().requestSmallUpload(
+            method: "POST", url: endpoint, content: multipartBody, metadata: metadata,
+            headers: [("Content-Type", [multipartContentType])]
+        )
     }
 
     private func makeClient(

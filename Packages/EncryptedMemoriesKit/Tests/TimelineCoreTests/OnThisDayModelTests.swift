@@ -1074,18 +1074,6 @@ import Testing
         #expect(!world.model.isExpanded)
     }
 
-    @Test func revealOfAPhotoThatLeftTheLibraryKeepsTheAreaOpenAndReportsIt() {
-        let world = World()
-        let a = world.item("a", 2025)
-        let b = world.item("b", 2025, hour: 13)
-        world.model.update(library: world.library([a, b], authority: .authoritative))
-        world.model.openOnScreen()
-        world.model.update(library: world.library([b], authority: .authoritative))
-
-        #expect(world.model.reveal(a.uid) == .targetUnavailable)
-        #expect(world.model.isExpanded)
-    }
-
     // MARK: Library model
 
     #if DEBUG
@@ -1541,7 +1529,8 @@ import Testing
         #expect(world.model.targetUnavailableNotice == notices)
     }
 
-    @Test func onlyAPhotoThatLeftTheLibraryShowsTheNotice() {
+    @Test(arguments: [true, false])
+    func onlyAPhotoThatLeftTheLibraryShowsTheNotice(gridHoldsItem: Bool) {
         let world = World()
         let a = world.item("a", 2025)
         let b = world.item("b", 2025, hour: 13)
@@ -1549,8 +1538,7 @@ import Testing
         world.model.openOnScreen()
         world.model.update(library: world.library([b], authority: .authoritative))
 
-        // Also when the grid could not place it: the photo left the library, and the notice says so.
-        #expect(world.model.reveal(a.uid, gridHoldsItem: false) == .targetUnavailable)
+        #expect(world.model.reveal(a.uid, gridHoldsItem: gridHoldsItem) == .targetUnavailable)
 
         #expect(world.model.isExpanded)
         #expect(world.model.showsTargetUnavailable)

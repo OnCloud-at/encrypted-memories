@@ -1786,18 +1786,6 @@ final class UploadBackupSyncQueueTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), original)
     }
 
-    private func sqliteCount(url: URL, table: String) -> Int {
-        var handle: OpaquePointer?
-        guard sqlite3_open(url.path, &handle) == SQLITE_OK else { return -1 }
-        defer { sqlite3_close(handle) }
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM \(table);", -1, &statement, nil) == SQLITE_OK else {
-            return -1
-        }
-        defer { sqlite3_finalize(statement) }
-        return sqlite3_step(statement) == SQLITE_ROW ? Int(sqlite3_column_int64(statement, 0)) : -1
-    }
-
     /// `updateStates` writes every revision of the source or none: a missing row and a failed statement both leave the
     /// rows that came before them unchanged (#1004).
     func testUpdateStatesChangesEveryRevisionOrNone() throws {
@@ -1907,30 +1895,14 @@ final class UploadBackupSyncQueueTests: XCTestCase {
     }
 
     func testFailedBackedUpRevisionReadLeavesQueueOperational() throws {
-        let url = tempDir.appendingPathComponent(UploadBackupSyncQueueManifestStore.databaseFileName)
-        let store = try XCTUnwrap(UploadBackupSyncQueueManifestStore(url: url))
-        defer { store.close() }
-        var handle: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
-        defer { sqlite3_close(handle) }
-        // Force prepare to fail on the live store, then restore the table before testing backup writes.
-        XCTAssertEqual(
-            sqlite3_exec(handle, "ALTER TABLE backup_sync_queue RENAME TO unavailable_queue;", nil, nil, nil),
-            SQLITE_OK)
-        XCTAssertTrue(store.backedUpRevisions(kind: .photoLibraryAsset).isEmpty)
-        XCTAssertEqual(
-            sqlite3_exec(handle, "ALTER TABLE unavailable_queue RENAME TO backup_sync_queue;", nil, nil, nil),
-            SQLITE_OK)
-        XCTAssertTrue(store.isOperational(), "cosmetic read failure must not set the sticky health latch")
-        let entry = UploadBackupSyncQueueEntry(
-            source: source("after-read-failure"), revision: revision(10), originalFilename: "photo.heic",
-            updatedAt: Date())
-        XCTAssertTrue(store.upsert(entry))
-        XCTAssertEqual(try store.entry(for: entry.source, revision: entry.revision)?.state, entry.state)
-        XCTAssertTrue(store.isOperational())
+        try assertBackedUpRevisionReadFailureLeavesQueueOperational(refreshingSchema: false)
     }
 
     func testFailedBackedUpRevisionPrepareLeavesQueueOperational() throws {
+        try assertBackedUpRevisionReadFailureLeavesQueueOperational(refreshingSchema: true)
+    }
+
+    private func assertBackedUpRevisionReadFailureLeavesQueueOperational(refreshingSchema: Bool) throws {
         let url = tempDir.appendingPathComponent(UploadBackupSyncQueueManifestStore.databaseFileName)
         let store = try XCTUnwrap(UploadBackupSyncQueueManifestStore(url: url))
         defer { store.close() }
@@ -1941,9 +1913,10 @@ final class UploadBackupSyncQueueTests: XCTestCase {
         XCTAssertEqual(
             sqlite3_exec(handle, "ALTER TABLE backup_sync_queue RENAME TO unavailable_queue;", nil, nil, nil),
             SQLITE_OK)
-        // Refresh this connection's schema before the cosmetic query prepares against the renamed table.
-        XCTAssertEqual(store.catalogReplayState(), .notStarted)
-        XCTAssertTrue(store.isOperational())
+        if refreshingSchema {
+            XCTAssertEqual(store.catalogReplayState(), .notStarted)
+            XCTAssertTrue(store.isOperational())
+        }
         XCTAssertTrue(store.backedUpRevisions(kind: .photoLibraryAsset).isEmpty)
         XCTAssertEqual(
             sqlite3_exec(handle, "ALTER TABLE unavailable_queue RENAME TO backup_sync_queue;", nil, nil, nil),
