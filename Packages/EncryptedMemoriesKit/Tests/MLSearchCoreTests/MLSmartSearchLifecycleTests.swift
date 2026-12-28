@@ -367,11 +367,13 @@ import Testing
         struct WriteFailure: Error {}
         private let backing: FileMLSmartSearchStateStore
         private let lock = NSLock()
+        private var failFirstRead: Bool
         private var failing = false
         private var failingActivationWrites = false
         private var failingWhere: (@Sendable (MLSmartSearchPersistentState) -> Bool)?
 
-        init(layout: MLModelInstallLayout) {
+        init(layout: MLModelInstallLayout, failFirstRead: Bool = false) {
+            self.failFirstRead = failFirstRead
             backing = FileMLSmartSearchStateStore(layout: layout)
         }
 
@@ -382,7 +384,15 @@ import Testing
         func setFailing(where predicate: (@Sendable (MLSmartSearchPersistentState) -> Bool)?) {
             lock.withLock { failingWhere = predicate }
         }
-        func load() throws -> MLSmartSearchPersistentState? { try backing.load() }
+        func load() throws -> MLSmartSearchPersistentState? {
+            try lock.withLock {
+                if failFirstRead {
+                    failFirstRead = false
+                    throw CocoaError(.fileReadUnknown)
+                }
+            }
+            return try backing.load()
+        }
         func save(_ state: MLSmartSearchPersistentState) throws {
             if lock.withLock({
                 failing || (failingActivationWrites && state.activatedRevision != nil)
@@ -1084,14 +1094,27 @@ import Testing
     #endif
 
     @Test func aCorruptSavedStateKeepsTheSavedRowsClosed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = FlakyStateStore(layout: .init(rootDirectory: root), failFirstRead: true)
+        let availability = AvailabilityBox(.switchedOff)
         let harness = try makeHarness(
-            catalog: .init(entries: []), payloads: [:], assets: [], suggestionCacheEnabled: true)
-        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
-        try Data("not-json".utf8).write(to: harness.layout.stateFileURL)
+            catalog: .init(entries: []), payloads: [:], assets: [], root: root, stateStoreOverride: store,
+            featureAvailability: availability.value, suggestionCacheEnabled: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bytes = Data("not-json".utf8)
+        try bytes.write(to: harness.layout.stateFileURL)
         await harness.lifecycle.start()
+        let transient = await harness.lifecycle.currentSnapshot()
+        #expect(transient.needsLocalRecovery && MLSmartSearchPresentation(snapshot: transient).canRetry)
+        await harness.lifecycle.retry()
         #expect(await harness.lifecycle.firstPaintAccess() == nil)
-        let snapshot = await harness.lifecycle.currentSnapshot()
-        #expect(snapshot.needsLocalRecovery && MLSmartSearchPresentation(snapshot: snapshot).canRetry)
+        for value in [AppFeatureAvailability.switchedOff, .available] {
+            availability.value = value
+            await harness.lifecycle.noteSettingsVisible()
+            let snapshot = await harness.lifecycle.currentSnapshot()
+            #expect(snapshot.needsLocalRecovery && !MLSmartSearchPresentation(snapshot: snapshot).canRetry)
+            #expect(try Data(contentsOf: harness.layout.stateFileURL) == bytes)
+        }
         await harness.lifecycle.shutdown()
     }
 
@@ -4232,7 +4255,10 @@ import Testing
 
         await harness.lifecycle.start()
 
-        #expect(await waitForStorageFailure(harness))
+        let snapshot = await harness.lifecycle.currentSnapshot()
+        let status = MLSmartSearchPresentation(snapshot: snapshot)
+        #expect(status.statusText == L10n.string("mlsearch.status_failed_storage"))
+        #expect(!status.canRetry && !snapshot.isSearchAvailable)
         #expect(harness.provider.builtCount == 0)
         #expect(harness.transport.downloadCount == 0)
 

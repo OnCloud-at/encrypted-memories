@@ -129,7 +129,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public let hasVerifiedCatalog: Bool
     /// Set while the project restricts Smart Search.
     public let restriction: AppFeatureRestriction?
-    /// A failed state read or unfinished cleanup can be retried even when the feature is off.
+    /// A failed state read or unfinished cleanup stays visible even when the feature is off.
     public let needsLocalRecovery: Bool
     /// Selectable catalog entries for this environment.
     public let availableModels: [MLModelCatalogEntry]

@@ -398,7 +398,7 @@ public actor MLSmartSearchLifecycle {
         let availability = deps.featureAvailability()
         let needsLocalRecovery =
             if case .failed(let failure) = phase {
-                failure.isRetryable && (stateLoadFailed || persistent.pendingOperation != nil)
+                stateLoadFailed || (failure.isRetryable && persistent.pendingOperation != nil)
             } else { false }
         return MLSmartSearchSnapshot(
             isSupported: availability == .available || availability.restriction != nil,
@@ -488,7 +488,7 @@ public actor MLSmartSearchLifecycle {
             phase = .failed(
                 MLSmartSearchFailure(
                     kind: .storage,
-                    isRetryable: true,
+                    isRetryable: !(error is DecodingError),
                     debugDescription: "state read failed: \(String(describing: error))"
                 ))
             emit()
