@@ -2412,13 +2412,16 @@ public actor MLSmartSearchLifecycle {
         let nativeSettled = nativeSearch == nil ? 0 : (lastNativeProgress?.settled ?? 0)
         let nativeUnavailable = nativeSearch == nil ? 0 : (lastNativeProgress?.unavailableAssets ?? 0)
         let faceTotal = lastFaceStep?.photos ?? 0
-        let unavailableUIDs = (semanticIsActive ? semanticUnavailableAssetUIDs : [])
-            .union(nativeSearch == nil ? [] : nativeUnavailableAssetUIDs)
+        let semanticUIDs = semanticIsActive ? semanticUnavailableAssetUIDs : []
+        let nativeUIDs = nativeSearch == nil ? [] : nativeUnavailableAssetUIDs
+        let (larger, smaller) =
+            semanticUIDs.count >= nativeUIDs.count ? (semanticUIDs, nativeUIDs) : (nativeUIDs, semanticUIDs)
+        let unavailableCount = larger.count + smaller.count(where: { !larger.contains($0) })
         return MLSmartSearchAggregateProgress(
             totalWorkUnits: semanticTotal + nativeTotal + faceTotal,
             settledWorkUnits: semanticSettled + nativeSettled + faceTotal - (lastFaceStep?.remaining ?? 0),
             permanentlyUnavailableAssets: max(
-                unavailableUIDs.count,
+                unavailableCount,
                 max(semanticUnavailable, nativeUnavailable)
             ),
             deferredWorkUnits: (nativeSearch == nil ? 0 : (lastNativeProgress?.retryPending ?? 0))
