@@ -1,13 +1,10 @@
 import BackgroundTasks
 import Foundation
-import PhotoLibraryBackupAdapter
 import PhotosCore
 import UIKit
-import UploadCore
 
-/// The iOS scheduler of one kind of continued processing task: the request, the registration of its launch handler and
-/// the system card. The shared submission decides when to submit; the shared session owns the work, the card texts and
-/// the one result.
+/// The iOS scheduler for continued backup and Merge All. The shared submission decides when to submit; each
+/// session owns its work, the card texts and the one result.
 @MainActor
 final class ContinuedProcessingTask {
     typealias MakeSession =
@@ -15,21 +12,7 @@ final class ContinuedProcessingTask {
         -> any ContinuedTaskSession
 
     /// Every request's identifier starts with its prefix; Info.plist permits `<prefix>*`.
-    nonisolated static let photoBackupPrefix = "at.oncloud.encryptedmemories.photo-backup.continued."
     nonisolated static let duplicatesMergePrefix = "at.oncloud.encryptedmemories.duplicates-merge.continued."
-
-    /// The photo backup, after the person chose "Continue" in the continued-backup prompt (#1108).
-    static let photoBackup = ContinuedProcessingTask(
-        kind: .continuedBackup, identifierPrefix: photoBackupPrefix, title: PhotoLibraryContinuedBackupCard.title,
-        subtitle: PhotoLibraryContinuedBackupCard.preparingSubtitle
-    ) {
-        guard let controller = PhotoLibraryBackupSharedRef.shared.controller else { return nil }
-        return { completion, report in
-            PhotoLibraryContinuedBackupSession(
-                controller: controller, completion: completion,
-                endShortGrace: { PhotoBackupBackgroundGrace.shared.end() }, report: report)
-        }
-    }
 
     private(set) var submission: ContinuedTaskSubmission!
     private let kind: BackgroundWindowKind
@@ -38,6 +21,7 @@ final class ContinuedProcessingTask {
 
     init(
         kind: BackgroundWindowKind, identifierPrefix: String, title: String, subtitle: String,
+        onSlotReleased: @escaping @MainActor () -> Void = {},
         session: @escaping @MainActor () -> MakeSession?
     ) {
         self.kind = kind
@@ -64,7 +48,8 @@ final class ContinuedProcessingTask {
                     try await BGTaskScheduler.shared.submitTaskRequest(
                         Self.request(identifier: identifier, title: title, subtitle: subtitle))
                 }
-            })
+            },
+            onSlotReleased: onSlotReleased)
     }
 
     /// The request for one action of the person: it runs now or fails now, so it never starts later without the person.
@@ -98,7 +83,9 @@ final class ContinuedProcessingTask {
             }
             shown = card
         }
+        let recordExpiration = submission.expirationHandler(for: identifier)
         task.expirationHandler = { @Sendable [kind] in
+            recordExpiration()
             BackgroundWorkLog.system.expirationReceived(kind)
             Task { @MainActor in session.expire() }
         }

@@ -587,6 +587,15 @@ final class CoreArchitectureGateTests: XCTestCase {
         )
     }
 
+    func testContinuedProcessingRequestsHaveOneIOSAdapter() throws {
+        let appFiles = try swiftFiles(in: repoRoot.appendingPathComponent("iOSApp"))
+        let requestOwners = try appFiles.filter {
+            try contains("BGContinuedProcessingTaskRequest", in: strippedCode(of: $0))
+        }
+        XCTAssertEqual(
+            requestOwners.count, 1, requestOwners.map { repoRelativePath(of: $0) }.joined(separator: ", "))
+    }
+
     func testPackageManifestKeepsUniversalCoreDependenciesOneWay() throws {
         let manifest = try String(contentsOf: packageManifest, encoding: .utf8)
         var violations: [String] = []
