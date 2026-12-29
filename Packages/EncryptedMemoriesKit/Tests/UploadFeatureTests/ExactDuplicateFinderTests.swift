@@ -2960,6 +2960,49 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(state(of: kept), .active)
     }
 
+    func testEveryAttachmentPageIncludesItsKeeper() async throws {
+        let limit = UploadDedupePipeline.protonDuplicateBatchSize
+        for (count, change) in [(limit - 1, false), (limit, false), (limit, true)] {
+            let base = EditScenarioServer()
+            server = base
+            let kept = base.seedLink(digest: digest("still"))
+            let source = base.seedLink(digest: digest("still"))
+            let children = Set((0..<count).map { base.seedLink(digest: digest("file-\($0)"), main: kept).nodeID })
+            let intent = ExactDuplicateMergeIntent(
+                volumeID: kept.volumeID, kept: kept.nodeID, contentHash: hash("still"), hashKeyEpoch: epoch,
+                members: [
+                    .init(
+                        link: source.nodeID,
+                        moves: [.init(from: source.nodeID, to: kept.nodeID, contentHash: hash("still"))])
+                ], trashedAt: nil)
+            XCTAssertTrue(mergeJournal.record([intent]))
+            base.personTrash(source)
+            let pages = VisibilityReadLog()
+            let checker = CopyBoundaryChecker(
+                base: base,
+                visibilityRead: { ids in
+                    guard !children.isDisjoint(with: ids) else { return }
+                    pages.record(ids)
+                    if change && pages.calls.count == 2 { base.personTrash(kept) }
+                },
+                visibilityRewrite: { _, answer in
+                    var result = answer
+                    result[kept.nodeID]?.relatedPhotoLinkIDs = children
+                    return result
+                })
+            let clear = await finder(checker: checker).confirmNoPendingMerges()
+            XCTAssertEqual(pages.calls.prefix(2).map(\.count), count < limit ? [limit] : [limit, 2])
+            XCTAssertTrue(pages.calls.allSatisfy { $0.contains(kept.nodeID) })
+            if change {
+                XCTAssertFalse(clear)
+                XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
+            } else {
+                XCTAssertTrue(clear)
+                XCTAssertEqual(state(of: source), .trashed)
+            }
+        }
+    }
+
     func testRecoveryRechecksTheKeepersVideoAfterReadingTheSource() async throws {
         enum Change: CaseIterable { case removedVideo, trashedKeeper, addedSourceVideo, emptyList, wrongParent }
         for change in Change.allCases {

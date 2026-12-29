@@ -2929,28 +2929,38 @@ public struct ExactDuplicateFinder: Sendable {
         }
         // A missing file read must not shrink the set that the final visibility answer has to prove.
         var compounds: [UploadRemoteCompound] = []
-        var files = expected
         for link in expected {
             guard let before = link == successor ? edit : copies[link], let copy = current[link],
                 copy.provesOriginal(before.requirements, sameEpoch: sameEpoch && finalEpochMatches),
                 copy.compound.allRelatedLinkIDs == copy.requirements.namedRelatedLinks,
                 named[link] == copy.requirements.namedRelatedLinks
             else { return nil }
-            files += copy.compound.related.map(\.linkID)
             compounds.append(copy.compound)
         }
-        let last = try await readAfterTrash(files, validatingRoles: false)
-        try recordRecoveryRequirements(&intent, copies: [:], named: Self.relatedNames(in: last))
-        for compound in compounds {
-            let main = compound.main.linkID
-            guard last[main]?.rootCopyAnswer == .activeMain,
-                Self.agreesWithRelatedNames(last[main], compound: compound),
-                compound.related.allSatisfy({ child in
-                    let role = last[child.linkID]
-                    return role?.rootCopyAnswer == .elsewhere && role?.mainPhotoLinkID == main
-                })
-            else { return nil }
-        }
+        // Each page proves its own children alongside every main. Never reuse a previous page's main.
+        let capacity = UploadDedupePipeline.protonDuplicateBatchSize - expected.count
+        guard capacity > 0 else { return nil }
+        var children = compounds.flatMap { compound in
+            compound.related.map { (link: $0.linkID, main: compound.main.linkID) }
+        }[...]
+        let paged = children.count > capacity
+        repeat {
+            let page = children.prefix(capacity)
+            let last = try await readAfterTrash(expected + page.map(\.link), validatingRoles: false)
+            try recordRecoveryRequirements(&intent, copies: [:], named: Self.relatedNames(in: last))
+            for compound in compounds {
+                let main = compound.main.linkID
+                guard last[main]?.rootCopyAnswer == .activeMain,
+                    !paged || last[main]?.relatedPhotoLinkIDs != nil,
+                    Self.agreesWithRelatedNames(last[main], compound: compound)
+                else { return nil }
+            }
+            for child in page {
+                let role = last[child.link]
+                guard role?.rootCopyAnswer == .elsewhere, role?.mainPhotoLinkID == child.main else { return nil }
+            }
+            children = children.dropFirst(page.count)
+        } while !children.isEmpty
         let finalRequirements = sourceRequirements(intent)
         if let recovered {
             guard finalEpochMatches, let holder = current[recovered],
