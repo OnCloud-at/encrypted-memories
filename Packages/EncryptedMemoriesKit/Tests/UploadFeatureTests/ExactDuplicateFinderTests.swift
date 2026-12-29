@@ -2881,36 +2881,49 @@ final class ExactDuplicateFinderTests: XCTestCase {
     }
 
     func testRecoveryRechecksTheKeepersVideoAfterReadingTheSource() async throws {
-        let base = try XCTUnwrap(server)
-        let kept = base.seedLink(digest: digest("still"))
-        let source = base.seedLink(digest: digest("still"))
-        let keptVideo = base.seedLink(digest: digest("video"), main: kept)
-        let sourceVideo = base.seedLink(digest: digest("video"), main: source)
-        indexServer()
-        let intent = ExactDuplicateMergeIntent(
-            volumeID: kept.volumeID, kept: kept.nodeID, contentHash: hash("still"), hashKeyEpoch: epoch,
-            members: [
-                .init(
-                    link: source.nodeID,
-                    moves: [
-                        .init(from: source.nodeID, to: kept.nodeID, contentHash: hash("still")),
-                        .init(from: sourceVideo.nodeID, to: keptVideo.nodeID, contentHash: hash("video")),
-                    ])
-            ], trashedAt: nil)
-        XCTAssertTrue(mergeJournal.record([intent]))
-        base.personTrash(source)
-        let checker = CopyBoundaryChecker(
-            base: base,
-            trashedCompoundRewrite: { link, copy in
-                if link == source.nodeID { base.personTrash(keptVideo) }
-                return copy
-            })
+        enum Change: CaseIterable { case removedVideo, trashedKeeper, addedSourceVideo }
+        for change in Change.allCases {
+            server = EditScenarioServer()
+            let base = try XCTUnwrap(server)
+            let kept = base.seedLink(digest: digest("still"))
+            let source = base.seedLink(digest: digest("still"))
+            let keptVideo = base.seedLink(digest: digest("video"), main: kept)
+            let sourceVideo = base.seedLink(digest: digest("video"), main: source)
+            indexServer()
+            let intent = ExactDuplicateMergeIntent(
+                volumeID: kept.volumeID, kept: kept.nodeID, contentHash: hash("still"), hashKeyEpoch: epoch,
+                members: [
+                    .init(
+                        link: source.nodeID,
+                        moves: [
+                            .init(from: source.nodeID, to: kept.nodeID, contentHash: hash("still")),
+                            .init(from: sourceVideo.nodeID, to: keptVideo.nodeID, contentHash: hash("video")),
+                        ])
+                ], trashedAt: nil)
+            XCTAssertTrue(mergeJournal.record([intent]))
+            base.personTrash(source)
+            let checker = CopyBoundaryChecker(
+                base: base,
+                trashedCompoundRewrite: { link, copy in
+                    guard link == source.nodeID else { return copy }
+                    if change == .removedVideo { base.personTrash(keptVideo) }
+                    if change == .addedSourceVideo {
+                        _ = base.seedLink(digest: Data(repeating: 7, count: 20), main: source)
+                    }
+                    return copy
+                })
+            let remote = LastHolderFactsRemote(base: base, holder: kept, children: [keptVideo]) {
+                if change == .trashedKeeper { base.personTrash(kept) }
+            }
 
-        let canEmpty = await finder(checker: checker).confirmNoPendingMerges()
+            let canEmpty = await finder(remote: remote, checker: checker).confirmNoPendingMerges()
 
-        XCTAssertFalse(canEmpty)
-        XCTAssertEqual(state(of: source), .active)
-        XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
+            XCTAssertFalse(canEmpty, "\(change)")
+            XCTAssertEqual(state(of: source), .active, "\(change)")
+            let pending = try XCTUnwrap(mergeJournal.pendingMerges())
+            XCTAssertEqual(pending.count, 1, "\(change)")
+            XCTAssertTrue(mergeJournal.clear(pending))
+        }
     }
 
     func testRecoveryCannotClearAfterTheEpochChangesDuringTheLastHolderRead() async throws {
@@ -4645,8 +4658,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let reads = server.readCounts
         XCTAssertEqual(reads.favorites - readsBefore.favorites, 1)
         XCTAssertEqual(
-            reads.visibility - readsBefore.visibility, 4 * groups.count,
-            "each group confirms visibility before and after the trash")
+            reads.visibility - readsBefore.visibility, 5 * groups.count,
+            "each group also confirms the keeper after the last node read")
         XCTAssertEqual(reads.compound - readsBefore.compound, 7 * groups.count)
         XCTAssertEqual(violations, [])
     }
@@ -7643,10 +7656,11 @@ private struct SharedMemberFactsRemote: EditScenarioDuplicateRemote {
 private struct LastHolderFactsRemote: EditScenarioDuplicateRemote {
     let base: EditScenarioServer
     let holder: PhotoUID
+    var children: [PhotoUID] = []
     let beforeFinalRead: @Sendable () -> Void
 
     func nodeFacts(of uids: [PhotoUID]) async throws -> [PhotoUID: ExactDuplicateNodeFacts] {
-        if uids == [holder] { beforeFinalRead() }
+        if uids == [holder] + children { beforeFinalRead() }
         return try await base.nodeFacts(of: uids)
     }
 }

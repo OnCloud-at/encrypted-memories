@@ -2549,6 +2549,7 @@ public struct ExactDuplicateFinder: Sendable {
         let compound: UploadRemoteCompound
         let requirements: RecoveryRequirements
         let coveredSingleValues: Set<Data>
+        let fileCountMatches: Bool
         let hasCompleteDetails: Bool
 
         func carries(_ required: RecoveryRequirements, from source: String) -> Bool {
@@ -2584,7 +2585,7 @@ public struct ExactDuplicateFinder: Sendable {
 
         func provesOriginal(_ required: RecoveryRequirements, sameEpoch: Bool) -> Bool {
             let links = Set(requirements.files.map(\.link))
-            guard required.namedRelatedLinks.isSubset(of: links) else { return false }
+            guard fileCountMatches, required.namedRelatedLinks.isSubset(of: links) else { return false }
             if sameEpoch { return required.files.isSubset(of: requirements.files) }
             return required.files.allSatisfy { links.contains($0.link) }
         }
@@ -2717,11 +2718,15 @@ public struct ExactDuplicateFinder: Sendable {
             let requirements = try Self.recoveryRequirements(
                 for: compound, facts: node, related: details, sharedChild: sharedChild)
             let values = node.flatMap { Self.singleValues(for: compound, facts: $0) }
-            let hasDetails = values != nil && compound.related.allSatisfy { details[$0.linkID] != nil }
+            // The newer node can already know about a changed attachment, even on a trashed source.
+            // Keep the observed evidence, but do not use an incomplete file list as proof.
+            let fileCountMatches = node?.relatedFileCount == compound.related.count
+            let hasDetails =
+                fileCountMatches && values != nil && compound.related.allSatisfy { details[$0.linkID] != nil }
             copies[photo.nodeID] = RecoveryCopy(
                 compound: compound, requirements: requirements,
                 coveredSingleValues: try RecoveryRequirements.detailDigests(values?.preserved ?? []),
-                hasCompleteDetails: hasDetails)
+                fileCountMatches: fileCountMatches, hasCompleteDetails: hasDetails)
         }
         return (copies, named)
     }
@@ -2901,7 +2906,9 @@ public struct ExactDuplicateFinder: Sendable {
         let compounds: [UploadRemoteCompound]
         if let recovered {
             guard finalEpochMatches, let holder = current[recovered],
-                coversSources(holder, requirements: finalRequirements, intent: intent)
+                coversSources(holder, requirements: finalRequirements, intent: intent),
+                // Another device can trash the keeper while its files and details are being read.
+                try await readAfterTrash([recovered])[recovered]?.rootCopyAnswer == .activeMain
             else {
                 return nil
             }
