@@ -989,7 +989,7 @@ struct MobilePhotoViewer: View {
             if mutations.needsBurstReread {
                 rereadBurst(for: item) {
                     if self.mutations?.needsBurstReread == true {
-                        selection.actionError = MobileSelectionError(message: String(localized: "viewer.trash_failed"))
+                        selection.actionError = MobileSelectionError(message: L10n.string("trash.delete_failed"))
                     } else {
                         prepareViewerTrash()
                     }

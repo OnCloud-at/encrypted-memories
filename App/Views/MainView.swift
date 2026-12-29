@@ -2541,7 +2541,7 @@ struct MainView: View {
         viewer.rereadBurstForTrash { viewer in
             guard viewerModel === viewer else { return }
             if viewer.mutations.needsBurstReread {
-                trashActionFailureMessage = String(localized: "alert.trash_failed_message")
+                trashActionFailureMessage = L10n.string("trash.delete_failed")
             } else {
                 viewer.requestTrashChange(requestTrash)
             }
