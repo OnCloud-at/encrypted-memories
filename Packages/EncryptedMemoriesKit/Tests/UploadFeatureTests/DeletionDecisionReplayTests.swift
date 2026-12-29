@@ -125,23 +125,26 @@ final class DeletionDecisionReplayTests: XCTestCase {
 
     @MainActor
     func testReplayLeavesMovedAndLaterRevisionsAlone() async throws {
-        try await withWorld { world in
-            try world.journal.recordDeletionDecision(.keptDeleted, revisions: world.revisions, for: world.source)
-            let moved = world.entry(world.revisions[0], state: .completed)
-            let later = world.entry(.init(rawValue: 3))
-            XCTAssertTrue(
-                world.queue.updateState(
-                    source: moved.source, revision: moved.revision,
-                    state: moved.state, attempts: nil, lastError: nil, updatedAt: world.date))
-            XCTAssertTrue(world.queue.upsert(later))
-            XCTAssertEqual(try world.queue.entry(for: moved.source, revision: moved.revision), moved)
-            try DeletionDecisionReplay.apply(
-                try world.journal.pendingDeletionDecision(for: world.source),
-                queue: world.queue, journal: world.journal, at: world.date)
-            XCTAssertEqual(try world.queue.entry(for: world.source, revision: moved.revision), moved)
-            XCTAssertEqual(try world.queue.entry(for: world.source, revision: later.revision), later)
-            XCTAssertEqual(try world.rows()[1].state, .failedPermanent)
-            XCTAssertTrue(try world.journal.pendingDeletionDecisions().isEmpty)
+        for keep in [false, true] {
+            try await withWorld { world in
+                let choice: EditReplacementDeletionChoice = keep ? .keptDeleted : .backUpAgain(world.revisions[1])
+                try world.journal.recordDeletionDecision(choice, revisions: world.revisions, for: world.source)
+                let moved = world.entry(world.revisions[0], state: .completed)
+                let later = world.entry(.init(rawValue: 3))
+                XCTAssertTrue(
+                    world.queue.updateState(
+                        source: moved.source, revision: moved.revision,
+                        state: moved.state, attempts: nil, lastError: nil, updatedAt: world.date))
+                if keep { XCTAssertTrue(world.queue.upsert(later)) }
+                XCTAssertEqual(try world.queue.entry(for: moved.source, revision: moved.revision), moved)
+                try DeletionDecisionReplay.apply(
+                    try world.journal.pendingDeletionDecision(for: world.source),
+                    queue: world.queue, journal: world.journal, at: world.date)
+                XCTAssertEqual(try world.queue.entry(for: world.source, revision: moved.revision), moved)
+                if keep { XCTAssertEqual(try world.queue.entry(for: world.source, revision: later.revision), later) }
+                XCTAssertEqual(try world.rows()[1].state, keep ? .skippedRemoteDeletion : .discovered)
+                XCTAssertTrue(try world.journal.pendingDeletionDecisions().isEmpty)
+            }
         }
     }
 
@@ -169,12 +172,15 @@ final class DeletionDecisionReplayTests: XCTestCase {
                         source: world.source, revision: changed.revision, state: changed.state, attempts: nil,
                         lastError: changed.lastError, updatedAt: world.date))
             }
+            XCTAssertNotNil(
+                try DeletionDecisionReplay.prepareLatestChoice(
+                    for: world.source, queue: world.queue, journal: world.journal))
             try DeletionDecisionReplay.apply(
                 try world.journal.pendingDeletionDecision(for: world.source),
                 queue: world.queue, journal: world.journal, at: world.date)
             XCTAssertEqual(try world.queue.entry(for: world.source, revision: otherReason.revision), otherReason)
             XCTAssertEqual(try world.queue.entry(for: world.source, revision: otherState.revision), otherState)
-            XCTAssertEqual(try world.rows().map(\.state), [.failedPermanent, .failedPermanent])
+            XCTAssertEqual(try world.rows().map(\.state), [.skippedRemoteDeletion, .skippedRemoteDeletion])
             XCTAssertTrue(try world.journal.pendingDeletionDecisions().isEmpty)
         }
     }
@@ -199,10 +205,25 @@ final class DeletionDecisionReplayTests: XCTestCase {
             XCTAssertEqual(try world.rows(), ended)
             try world.journal.recordDeletionDecision(
                 .backUpAgain(world.revisions[1]), revisions: world.revisions, for: world.source)
+            var protected = ended[0]
+            protected.remoteCommitReconciliation = .init(
+                source: world.source,
+                identity: .init(
+                    correctedName: "photo.heic", nameHash: "n", sha1Hex: "ab", sha1Digest: Data([171]), contentHash: "c"
+                ),
+                receipt: .init(remoteVolumeID: "vol", remoteLinkID: "saved"))
+            XCTAssertTrue(world.queue.upsert(protected))
+            let done = await DeletionDecisionReplay.run(queue: world.queue, journal: world.journal, at: world.date)
+            XCTAssertFalse(done)
+            XCTAssertEqual(try world.rows(), [protected, ended[1]])
+            XCTAssertEqual(try world.journal.pendingDeletionDecisions().count, 2)
+            protected.revision = .init(rawValue: 3)
+            XCTAssertTrue(world.queue.upsertBatch([ended[0], protected]))
             try DeletionDecisionReplay.apply(
                 try world.journal.pendingDeletionDecision(for: world.source),
                 queue: world.queue, journal: world.journal, at: world.date)
             XCTAssertEqual(try world.rows().map(\.state), [.dismissedFailure, .discovered])
+            XCTAssertEqual(try world.queue.entry(for: world.source, revision: protected.revision), protected)
         }
     }
 

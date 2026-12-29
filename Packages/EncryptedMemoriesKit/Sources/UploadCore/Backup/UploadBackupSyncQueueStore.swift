@@ -811,9 +811,10 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         return isOperational() ? result : nil
     }
 
-    /// The same newest revision, resource priority and tie break govern the list and each write.
+    /// Fresh choices use the list winner. A replay checks each recorded revision before grouping.
     private func scanProblems(
         _ reader: OpaquePointer?, source target: UploadSourceIdentity? = nil, keys: [ProblemKey]? = nil,
+        replay: (choice: DeletionDecisionRow.Choice, revisions: Set<Int64>)? = nil,
         winner: ((UploadBackupSyncQueueEntry, ProblemKey) -> Void)? = nil
     ) -> BackupProblemSnapshot.Index? {
         let filter =
@@ -902,6 +903,13 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
             let key = ProblemKey(
                 sqlite3_column_int64(stmt, 7), source: source, revision: revision,
                 state: state, error: error, receipt: receipt)
+            if let replay {
+                guard source == target, replay.revisions.contains(revision), entry.acceptsDeletionChoice(replay.choice)
+                else { continue }
+                guard !receipt else { return nil }
+                result.siblings[source, default: [:]][entry.revision] = key
+                continue
+            }
             if sqlite3_column_int(stmt, 8) == 0 {
                 if let current = last?.entry, current.source == source,
                     current.endedDeletedInProton
@@ -961,30 +969,44 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
 
     /// Nil is an unreadable photo. An empty answer proves this question is no longer open.
     private func decisionLocked(
-        _ source: UploadSourceIdentity, _ choice: DeletionDecisionRow.Choice
+        _ source: UploadSourceIdentity, _ choice: DeletionDecisionRow.Choice, recorded: Set<Int64>? = nil
     )
         -> BackupProblemSnapshot.Proof?
     {
         var match: (UploadBackupRevision, ProblemKey)?
         guard
             let index = scanProblems(
-                db, source: source,
+                db, source: source, replay: recorded.map { (choice, $0) },
                 winner: { entry, key in
                     if entry.source == source, entry.acceptsDeletionChoice(choice) { match = (entry.revision, key) }
                 })
         else { return nil }
+        if recorded != nil { return index.siblings[source] ?? [:] }
         guard let (revision, key) = match, index.causes.contains(where: { $0.actions.contains(.backUpAgain) })
         else { return [:] }
         return index.siblings[source] ?? [revision: key]
     }
 
     func decision(
-        _ source: UploadSourceIdentity, _ choice: DeletionDecisionRow.Choice
+        _ source: UploadSourceIdentity, _ choice: DeletionDecisionRow.Choice, recorded: Set<Int64>? = nil
     ) throws -> BackupProblemSnapshot.Proof {
         guard isOperational(),
-            let proof = connection.withLock({ readerMayProceedLocked() ? decisionLocked(source, choice) : nil })
+            let proof = connection.withLock({
+                readerMayProceedLocked() ? decisionLocked(source, choice, recorded: recorded) : nil
+            })
         else { throw UploadError.internalFailure(.localStateUnavailable) }
         return proof
+    }
+
+    func replayDecision(_ rows: [DeletionDecisionRow], at date: Date) throws {
+        guard let first = rows.first, isOperational() else { throw UploadError.internalFailure(.localStateUnavailable) }
+        let count = updateStatesUnobserved(of: first.source, updatedAt: date) {
+            let recorded = Set(rows.map(\.revision))
+            guard let pending = decisionLocked(first.source, first.choice, recorded: recorded) else { return nil }
+            return rows.compactMap { pending[.init(rawValue: $0.revision)] == nil ? nil : $0.update }
+        }
+        guard let count else { throw UploadError.internalFailure(.localStateUnavailable) }
+        if count > 0 { notifyDecisions([first.source]) }
     }
 
     /// The file intent and SQLite cannot commit together. Repeat the check under BEGIN IMMEDIATE.
@@ -994,16 +1016,13 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         guard let first = rows.first, isOperational() else { throw UploadError.internalFailure(.localStateUnavailable) }
         var stale = false
         let updates = rows.map(\.update)
-        let committed = updateStatesUnobserved(of: first.source, updates, updatedAt: date) {
-            guard let actual = decisionLocked(first.source, first.choice) else { return false }
+        let count = updateStatesUnobserved(of: first.source, updatedAt: date) {
+            guard let actual = decisionLocked(first.source, first.choice) else { return nil }
             stale = Set(actual.keys) != Set(updates.map(\.revision)) || (expected != nil && expected != actual)
-            return !stale
+            return stale ? nil : updates
         }
         if stale { return false }
-        guard committed else { throw UploadError.internalFailure(.localStateUnavailable) }
-        for update in updates {
-            recordSupportEvent(source: first.source, state: update.state, lastError: update.lastError)
-        }
+        guard count != nil else { throw UploadError.internalFailure(.localStateUnavailable) }
         return true
     }
 
@@ -1741,19 +1760,19 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         }
     }
 
-    /// One transaction: every revision changes, or none does. A missing row or a failed statement rolls back all of
-    /// them, so a caller that sees false never finds one of them changed.
+    /// Select and write in one transaction. Zero is a proven no-op. Nil means the entire write failed.
     private func updateStatesUnobserved(
-        of source: UploadSourceIdentity, _ updates: [StateUpdate], updatedAt: Date,
-        validate: () -> Bool = { true }
-    ) -> Bool {
-        connection.withLock {
+        of source: UploadSourceIdentity, updatedAt: Date, select: () -> [StateUpdate]?
+    ) -> Int? {
+        var updates: [StateUpdate] = []
+        let committed = connection.withLock {
             var stmt: OpaquePointer?
             guard requireOperational(sqlite3_prepare_v2(db, Self.updateStateSQL, -1, &stmt, nil) == SQLITE_OK)
             else { return false }
             defer { sqlite3_finalize(stmt) }
             return connection.immediateTransaction {
-                guard validate() else { return false }
+                guard let selected = select() else { return false }
+                updates = selected
                 for update in updates {
                     sqlite3_reset(stmt)
                     sqlite3_clear_bindings(stmt)
@@ -1771,6 +1790,9 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                 return true
             }
         }
+        guard committed else { return nil }
+        for update in updates { recordSupportEvent(source: source, state: update.state, lastError: update.lastError) }
+        return updates.count
     }
 
     private static let updateStateSQL = """
@@ -2945,8 +2967,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     @discardableResult
     public func updateStates(of source: UploadSourceIdentity, _ updates: [StateUpdate], updatedAt: Date) -> Bool {
         guard !updates.isEmpty else { return true }
-        guard updateStatesUnobserved(of: source, updates, updatedAt: updatedAt) else { return false }
-        for update in updates { recordSupportEvent(source: source, state: update.state, lastError: update.lastError) }
+        guard updateStatesUnobserved(of: source, updatedAt: updatedAt, select: { updates }) != nil else { return false }
         notify(UploadBackupSyncQueueChange(sources: [source]))
         return true
     }

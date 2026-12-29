@@ -136,7 +136,7 @@ public enum DeletionDecisionReplay {
         journal: any DeletionDecisionLog, at date: Date
     ) throws {
         guard let first = rows.first else { return }
-        if try queue.applyDecision(rows, expected: nil, at: date) { queue.notifyDecisions([first.source]) }
+        try queue.replayDecision(rows, at: date)
         try journal.settleDeletionDecision(id: first.decisionID, for: first.source)
     }
 
@@ -153,7 +153,7 @@ public enum DeletionDecisionReplay {
         }
     }
 
-    /// A committed or superseded intent no longer has the same eligible revisions. Settle it without a queue write.
+    /// Settle an earlier intent only when none of its recorded revisions still waits for the choice.
     /// A still applicable or unreadable intent is replaced by the new choice on the same journal line.
     public static func prepareLatestChoice(
         for source: UploadSourceIdentity, queue: UploadBackupSyncQueueManifestStore, journal: any DeletionDecisionLog
@@ -161,8 +161,8 @@ public enum DeletionDecisionReplay {
         let rows: [DeletionDecisionRow]
         do { rows = try journal.pendingDeletionDecision(for: source) } catch { return .unreadable }
         guard let first = rows.first else { return nil }
-        let current = try queue.decision(source, first.choice)
-        if Set(current.keys.map(\.rawValue)) == Set(rows.map(\.revision)) { return .notApplied }
+        let pending = try queue.decision(source, first.choice, recorded: Set(rows.map(\.revision)))
+        guard pending.isEmpty else { return .notApplied }
         try journal.settleDeletionDecision(id: first.decisionID, for: source)
         return nil
     }
