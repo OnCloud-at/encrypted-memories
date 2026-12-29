@@ -724,9 +724,21 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         _ people: [FacePerson], winner: FacePersonID, choices: FacePersonDetails?, in library: Set<PhotoUID>,
         progress: Progress? = nil
     ) throws -> PersonCorrection {
-        guard people.count > 1, Set(people.map(\.id)).count == people.count else { throw FaceStoreError.invalidFace }
+        let participants = Set(people.map(\.id))
+        guard people.count > 1, participants.count == people.count else { throw FaceStoreError.invalidFace }
         progress?.totalUnitCount = 1
         let correction = try correct(winner) { change in
+            // A face filed under another group may still belong to a person being merged.
+            try run("SELECT \(Self.columns) FROM faces") { statement in
+                try Task.checkCancellation()
+                let indexed = FacePersonID(rawValue: sqlite3_column_int64(statement, 1))
+                let sealed = member(statement, requireIndex: false)?.person
+                if sealed != indexed,
+                    participants.contains(indexed) || sealed.map(participants.contains) == true
+                {
+                    throw FaceStoreError.unavailable
+                }
+            }
             var result = try Record(nil)
             var largest: (id: FacePersonID, count: Int)?
             for person in people {

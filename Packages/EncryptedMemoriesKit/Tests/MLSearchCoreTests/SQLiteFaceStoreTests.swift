@@ -315,7 +315,7 @@ extension SQLiteFaceStore {
             #expect(try reopened.persons(minimumPhotos: 1) == before)
         }
 
-        try withStore { store, _ in
+        try withStore { store, url in
             try store.replaceFaces(
                 [
                     FaceAnalysis(uid: uid("a1"), faces: [face(anna)]),
@@ -346,6 +346,17 @@ extension SQLiteFaceStore {
             let all = try store.analyzedPhotos()
             try store.apply(.update(group(other, in: store), [.name("Ben"), .birthday(birthDate)]), in: all)
             let participants = try [group(large, in: store), group(other, in: store)]
+            // The bad index points outside the two selected groups. The sealed assignment still identifies Ben.
+            try execute("UPDATE faces SET person_id=0 WHERE node_id='b1'", at: url)
+            let beforeRefusal = try store.persons(minimumPhotos: 1)
+            #expect(throws: FaceStoreError.unavailable) {
+                _ = try store.merge(participants, winner: large, choices: .init(name: "Anna"), in: all)
+            }
+            #expect(try store.persons(minimumPhotos: 1) == beforeRefusal)
+            let back = FaceAnalysis(uid: uid("b1"), faces: [try face(ben)])
+            try store.replaceFaces([back], version: version)
+            #expect(try store.faces(in: back.uid).first?.person == other)
+            #expect(try store.photos(ofPeopleNamed: "Ben") == [uid("b1"), uid("b2")])
             #expect(throws: FaceStoreError.choiceRequired) {
                 _ = try store.merge(participants, winner: large, choices: nil, in: all)
             }
@@ -600,9 +611,7 @@ extension SQLiteFaceStore {
             #expect(file.range(of: Data("Annabelle".utf8)) == nil)
             #expect(file.range(of: MLFloat16Codec.encodeLittleEndian(anna)) == nil)
         }
-    }
 
-    @Test func anAgeCountsFullYearsOnTheDayOfThePhoto() throws {
         let zone = try #require(TimeZone(identifier: "Europe/Vienna"))
         let birth = FaceBirthDate(year: 2020, month: 5, day: 10)
         // 2024-05-09 22:00 UTC is already the birthday in Vienna.

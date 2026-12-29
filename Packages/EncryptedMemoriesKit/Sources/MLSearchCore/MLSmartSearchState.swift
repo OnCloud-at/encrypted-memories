@@ -10,12 +10,6 @@ extension LibraryRuntimeSnapshot {
     }
 }
 
-extension LibraryNetworkState {
-    package var permitsAutomaticModelTransfer: Bool {
-        isDetermined && isReachable && !isConstrained && !isExpensive
-    }
-}
-
 /// A failed step may resume automatically even when there is no useful manual action.
 public struct MLSmartSearchFailure: Sendable, Equatable {
     public enum Kind: String, Sendable, Codable {
@@ -248,7 +242,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     )
 
     /// Smart Search is off. False while the saved state is not read.
-    public var isOff: Bool { hasRestoredState && !isEnabled }
+    public var isOff: Bool { hasRestoredState && !isEnabled && removal == .none }
 
     /// Smart Search is off, and its settings can turn it on or show what it still waits for.
     public var canBeTurnedOn: Bool { isSupported && isOff && mlFeature == .available }

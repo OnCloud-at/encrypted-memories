@@ -1562,7 +1562,8 @@ import Testing
         let runtime = LibraryRuntimeState()
         let attempts = CommitCounter()
         let local = localModelEntry()
-        let (face, _) = faceEntry(payload: Data("model".utf8))
+        let payload = Data("model".utf8)
+        let (face, url) = faceEntry(payload: payload)
         let native = RecordingNativeSearch(results: [])
         let harness = try makeHarness(
             catalog: .init(entries: [face, local]), payloads: [:], assets: [uid("a")],
@@ -1590,6 +1591,34 @@ import Testing
         #expect(!snapshot.permitsAutomaticSuggestionGeneration)
         #expect(!snapshot.permitsAutomaticSuggestionMetadata)
         await harness.lifecycle.shutdown()
+
+        let layout = harness.layout
+        let transport = ScriptedTransport(payloads: [url: payload], failFirst: [url: 1], failure: CancellationError())
+        let index = FaceIndex(
+            layout: layout, installer: MLModelInstaller(layout: layout, transport: transport),
+            makeStore: {
+                SQLiteFaceStore(
+                    url: layout.faceDatabaseURL, accountIdentifier: "fixture", cipher: TestDerivedCipher(key: 1))
+            }, makeAnalyzer: { OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) })
+        let inventory = MLAssetInventorySnapshot.authoritative([uid("a")])
+        // test-rule-exception: The instant anchors both requests. The test never waits or measures elapsed time.
+        let start = ContinuousClock.now
+        await index.open(now: start)
+        await index.removeMissingPhotos(from: inventory, library: 0) { inventory }
+        func request() async -> FaceIndex.Need {
+            await index.need(
+                model: face, allowsInstallation: true, permitsWork: true, library: 0,
+                inventory: inventory, now: start, installed: {})
+        }
+        _ = await request()
+        await index.installation?.value
+        _ = await request()
+        await index.installation?.value
+        guard case .analysis = await request() else {
+            Issue.record("A cancelled download must be eligible again as soon as the conditions allow it")
+            return
+        }
+        await index.close()
     }
 
     @Test func smartSearchFindsPeopleByNameAndDeletesThemWhenItIsTurnedOff() async throws {
@@ -1724,12 +1753,23 @@ import Testing
         harness.assets.setSnapshot(.init(uids: [uid("a")], isAuthoritative: false, isAuthoritativeForFaces: true))
         await harness.lifecycle.noteLibraryChanged()
         try await resolveName()
+        let ordinarySearch = try await harness.lifecycle.searchUIDs("anna", scope: .semantic)
+        try #require(ordinarySearch == [uid("a")])
+        let adding = ContinuationGate()
+        let beforeLibraryChange = await holdSearch(adding)
+        harness.assets.setSnapshot(.authoritative([uid("a"), uid("another")]))
+        await harness.lifecycle.noteLibraryChanged()
+        adding.release()
+        #expect(try await beforeLibraryChange.value == ordinarySearch)
+        harness.assets.setSnapshot(.init(uids: [uid("a")], isAuthoritative: false, isAuthoritativeForFaces: true))
+        await harness.lifecycle.noteLibraryChanged()
+        try await resolveName()
         let hiding = ContinuationGate()
         let beforeEdit = await holdSearch(hiding)
         let hidden = try #require(try await harness.lifecycle.editPerson(.hide(person, true)))
         hiding.release()
         #expect(await query.matches(forCommittedQuery: "anna")?.all == [])
-        await #expect(throws: MLSmartSearchQueryError.staleEpoch) { _ = try await beforeEdit.value }
+        #expect(try await beforeEdit.value == ordinarySearch)
         try await harness.lifecycle.editPerson(.undo(hidden))
         try await resolveName()
         let searching = ContinuationGate()
@@ -1750,6 +1790,7 @@ import Testing
         await #expect(throws: FaceStoreError.unavailable) { _ = try await pendingEdit.value }
         let failed = await harness.lifecycle.currentSnapshot()
         #expect(!failed.isEnabled && failed.removal == .pending)
+        #expect(!failed.isOff && !failed.canBeTurnedOn)
         #expect(MLSmartSearchPresentation(snapshot: failed).canRetry)
         if case .failed(let reason) = failed.phase {
             #expect(reason.kind == .storage && reason.isRetryable)
@@ -1796,8 +1837,17 @@ import Testing
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
         let faces = try #require(harness.faces)
         if rest == .zero {
-            // A second transaction can fail or lose authority even though the first removal committed.
+            let dbURL = harness.layout.faceDatabaseURL
+            try FileManager.default.createDirectory(at: dbURL, withIntermediateDirectories: true)
             await faces.open()
+            #expect(await faces.store == nil)
+            let openDeadline = try #require(await faces.retryAt)
+            try FileManager.default.removeItem(at: dbURL)
+            await faces.open(now: openDeadline - .milliseconds(1))
+            #expect(await faces.store == nil)
+            await faces.open(now: openDeadline)
+
+            // A second transaction can fail or lose authority even though the first removal committed.
             let store = try #require(await faces.store)
             let version = FaceAnalysisVersion(detectorRevision: "r", model: face.descriptor)
             try store.replaceFaces(

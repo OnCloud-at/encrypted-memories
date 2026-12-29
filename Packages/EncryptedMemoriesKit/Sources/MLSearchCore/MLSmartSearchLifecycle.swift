@@ -1335,15 +1335,15 @@ public actor MLSmartSearchLifecycle {
             let found = try? await deps.faces?.read({ try $0.photos(ofPeopleNamed: text) })
         {
             peopleUIDs = found
-            hasBackend = hasBackend || !found.isEmpty
         }
         let currentInventory = await deps.assetsProvider()
-        guard generation == sessionGeneration, allowsPeople, scope != .all || revision === peopleRevision,
+        guard generation == sessionGeneration, allowsPeople,
             currentInventory.sourceEpoch == initialInventory.sourceEpoch
         else { throw MLSmartSearchQueryError.staleEpoch }
         try Task.checkCancellation()
+        if revision !== peopleRevision { peopleUIDs.removeAll() }
         if let semanticFailure, peopleUIDs.isEmpty && nativeUIDs.isEmpty { throw semanticFailure }
-        guard hasBackend else { throw MLSmartSearchQueryError.unavailable }
+        guard hasBackend || !peopleUIDs.isEmpty else { throw MLSmartSearchQueryError.unavailable }
         let allowedUIDs = Set(currentInventory.uids)
         let ranked =
             scope == .all

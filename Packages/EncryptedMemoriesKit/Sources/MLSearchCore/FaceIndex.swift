@@ -110,9 +110,14 @@ public actor FaceIndex {
 
     // MARK: - Lifecycle
 
-    func open() {
-        guard store == nil else { return }
-        store = makeStore()
+    func open(now: ContinuousClock.Instant = .now) {
+        guard store == nil, retryAt.map({ now >= $0 }) ?? true else { return }
+        guard let opened = makeStore() else {
+            retryAt = now + max(retryDelay, .seconds(1))
+            return
+        }
+        store = opened
+        retryAt = nil
         notifyObservers()
     }
 
@@ -157,7 +162,7 @@ public actor FaceIndex {
         guard inventory.isAuthoritativeForFaces else { return .rest(retry) }
         if let retryAt, now < retryAt { return .rest(now.duration(to: retryAt)) }
         retryAt = nil
-        if store == nil { open() }
+        if store == nil { open(now: now) }
         guard store != nil else { return .rest(retry) }
         if cleanedLibrary?.generation != library || cleanedLibrary?.inventory != inventory {
             if removal == nil, now < nextSweep { return .rest(now.duration(to: nextSweep)) }
@@ -239,7 +244,11 @@ public actor FaceIndex {
                 nextInstallation = nil
                 await installer.removeInstalledRevisions(of: entry.id, keeping: revision)
             } catch {
-                PhotoDiagnostics.shared.increment("ml.faces.modelInstallFailed")
+                if Task.isCancelled || error is CancellationError || error as? MLModelInstallError == .cancelled {
+                    nextInstallation = nil
+                } else {
+                    PhotoDiagnostics.shared.increment("ml.faces.modelInstallFailed")
+                }
             }
             installation = nil
             if !Task.isCancelled { await installed() }
