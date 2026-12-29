@@ -58,17 +58,8 @@ extension DriveCrypto {
     /// Encrypts `text` to `recipient`'s key with an EMBEDDED signature by `signer` (names, hash keys).
     func encryptAndSign(text: String, to recipient: UnlockableKey, signer: DriveCryptoSigner) throws -> String {
         let recipientRing = try ring([recipient])
-        let signerRing = try ring([signer.key])
-        defer {
-            recipientRing.clearPrivateParams()
-            signerRing.clearPrivateParams()
-        }
-        let plain = CryptoGo.CryptoNewPlainMessageFromString(text)
-        let message = try recipientRing.encrypt(plain, privateKey: signerRing)
-        var error: NSError?
-        let armored = message.getArmored(&error)
-        guard error == nil, !armored.isEmpty else { throw DriveCryptoWriteError.encryptFailed }
-        return armored
+        defer { recipientRing.clearPrivateParams() }
+        return try encrypt(text: text, to: recipientRing, signer: signer)
     }
 
     /// Encrypts `text` to `recipient`'s key without a signature. Used to re-encrypt an existing
@@ -78,8 +69,24 @@ extension DriveCrypto {
     func encrypt(text: String, to recipient: UnlockableKey) throws -> String {
         let recipientRing = try ring([recipient])
         defer { recipientRing.clearPrivateParams() }
+        return try encrypt(text: text, to: recipientRing)
+    }
+
+    func encryptAlbumLink(
+        name: String, passphrase: String, to album: UnlockableKey, signer: DriveCryptoSigner
+    ) throws -> (String, String) {
+        let recipient = try ring([album])
+        defer { recipient.clearPrivateParams() }
+        let signedName = try encrypt(text: name, to: recipient, signer: signer)
+        try Task.checkCancellation()
+        return (signedName, try encrypt(text: passphrase, to: recipient))
+    }
+
+    private func encrypt(text: String, to recipient: CryptoKeyRing, signer: DriveCryptoSigner? = nil) throws -> String {
+        let signerRing = try signer.map { try ring([$0.key]) }
+        defer { signerRing?.clearPrivateParams() }
         let plain = CryptoGo.CryptoNewPlainMessageFromString(text)
-        let message = try recipientRing.encrypt(plain, privateKey: nil)
+        let message = try recipient.encrypt(plain, privateKey: signerRing)
         var error: NSError?
         let armored = message.getArmored(&error)
         guard error == nil, !armored.isEmpty else { throw DriveCryptoWriteError.encryptFailed }
@@ -108,11 +115,5 @@ extension DriveCrypto {
         let armoredSignature = signature.getArmored(&error)
         guard error == nil, !armoredSignature.isEmpty else { throw DriveCryptoWriteError.encryptFailed }
         return (armoredMessage, armoredSignature)
-    }
-
-    /// Decrypts a link's armored `NodePassphrase` with its parent key to obtain the cleartext
-    /// passphrase needed to encrypt it with an album key.
-    func decryptPassphrase(_ armored: String, parent: UnlockableKey) throws -> String {
-        try decryptArmored(armored, with: [parent]).getString()
     }
 }
