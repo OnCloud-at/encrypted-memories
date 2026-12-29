@@ -64,7 +64,11 @@ public final class TimelineSnapshotReconciler {
     }
 
     public func isCurrent(_ token: LoadToken) -> Bool {
-        token.epoch == epoch && token.generation == loadGeneration && token.revision == revision
+        isLatest(token) && token.revision == revision
+    }
+
+    private func isLatest(_ token: LoadToken) -> Bool {
+        token.epoch == epoch && token.generation == loadGeneration
     }
 
     @discardableResult
@@ -75,6 +79,24 @@ public final class TimelineSnapshotReconciler {
         return true
     }
 
+    /// Rebuilds after a confirmed removal wins publication. A newer load or route ends this request.
+    @discardableResult
+    public func prepareAndPublish(
+        _ prepare: @MainActor () async -> TimelineSnapshot?,
+        onPublish: () -> Void = {}
+    ) async -> Bool {
+        while !Task.isCancelled {
+            let token = beginLoad()
+            guard let prepared = await prepare(), !Task.isCancelled else { return false }
+            if publishLoaded(prepared, token: token) {
+                onPublish()
+                return true
+            }
+            guard isLatest(token) else { return false }
+        }
+        return false
+    }
+
     @discardableResult
     public func remove(
         _ uids: Set<PhotoUID>, within operationEpoch: UUID,
@@ -83,7 +105,6 @@ public final class TimelineSnapshotReconciler {
         guard operationEpoch == epoch else { return false }
         // A load that started before the confirmed server mutation cannot republish old content.
         revision &+= 1
-        loadGeneration &+= 1
         while true {
             let baseRevision = revision
             let updated = await transform(snapshot, uids)
@@ -94,9 +115,8 @@ public final class TimelineSnapshotReconciler {
             // or account epoch change, rather than cancellation alone, retires this publication.
             withPublication {
                 snapshot = updated
-                revision &+= 1
                 // Also reject loads started while this transform was suspended.
-                loadGeneration &+= 1
+                revision &+= 1
             }
             return true
         }

@@ -57,9 +57,11 @@ struct MobileFilterGridScreen: View {
     /// The open smart collection; nil on every other route.
     private var collection: ShownSmartCollection? { filter.smartCollection.map(smartCollections.collection) }
 
-    /// What a smart collection shows depends on its photos and on the library that holds them.
+    /// What the grid needs to rebuild. Analysis hints update independently in the navigation chrome and empty copy.
     private struct CollectionSource: Equatable {
-        let collection: ShownSmartCollection
+        let id: SmartCollectionID
+        let photos: Set<PhotoUID>?
+        let failed: Bool
         let libraryRevision: UInt64
         let isLibraryLoading: Bool
     }
@@ -67,7 +69,11 @@ struct MobileFilterGridScreen: View {
     private var collectionSource: CollectionSource? {
         collection.map {
             CollectionSource(
-                collection: $0, libraryRevision: model.timelineRevision, isLibraryLoading: model.loadState.isLoading)
+                id: $0.id,
+                photos: $0.photos,
+                failed: $0.content == .failed,
+                libraryRevision: model.timelineRevision,
+                isLibraryLoading: model.loadState.isLoading)
         }
     }
 
@@ -79,12 +85,10 @@ struct MobileFilterGridScreen: View {
                     snapshotReconciler.reset()
                     return await load()
                 }
-                // A return to this screen keeps what it showed; only a dropped publication is missing.
-                await load()
                 await smartCollections.follow(id, in: model.smartSearch)
             }
-            .onChange(of: collectionSource) { _, source in
-                if source != nil { Task { await load() } }
+            .task(id: collectionSource) {
+                if collectionSource != nil { await load() }
             }
             .onChange(of: viewerRouter.completedMutation) { _, mutation in
                 guard let mutation, snapshot.index(of: mutation.uid) != nil else { return }
@@ -421,6 +425,7 @@ struct MobileFilterGridScreen: View {
 
     /// Shows the photos of the collection that the library holds. Without the library nothing is known yet.
     private func show(_ collection: ShownSmartCollection) async {
+        guard !Task.isCancelled else { return }
         guard collection.content != .failed else {
             phase = .failed("")
             return
@@ -429,13 +434,22 @@ struct MobileFilterGridScreen: View {
             if phase.isFailure { phase = .loading }
             return
         }
-        let token = snapshotReconciler.beginLoad()
-        let library = model.snapshot
-        let shown = await Task.detached(priority: .userInitiated) {
-            TimelineSnapshot(trustingOrderOf: library.items(withUIDs: photos).filter(collection.id.allowsMember))
-        }.value
-        guard snapshotReconciler.publishLoaded(shown, token: token) else { return }
-        phase = .loaded
+        await snapshotReconciler.prepareAndPublish {
+            let library = model.snapshot
+            let worker = Task.detached(priority: .userInitiated) { () -> TimelineSnapshot? in
+                guard !Task.isCancelled else { return nil }
+                let items = library.items(withUIDs: photos)
+                guard !Task.isCancelled else { return nil }
+                return TimelineSnapshot(trustingOrderOf: items.filter(collection.id.allowsMember))
+            }
+            return await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+        } onPublish: {
+            phase = .loaded
+        }
     }
 
     private func open(_ item: PhotoItem) {

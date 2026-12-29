@@ -14,6 +14,7 @@ import QuartzCore
 struct PhotoMapAnnotationDiff: Equatable, Sendable {
     let removedCellIDs: Set<PhotoLocationCellID>
     let addedCells: [AggregatedCoordinate]
+    let desiredCellByID: [PhotoLocationCellID: AggregatedCoordinate]
     /// A new cell starts where the old cell containing its hero was shown. Looking up only bounded display-cell
     /// heroes keeps the transition mapping O(member count) without building a second whole-library UID map.
     let sourceCellIDByAddedCellID: [PhotoLocationCellID: PhotoLocationCellID]
@@ -23,7 +24,8 @@ struct PhotoMapAnnotationDiff: Equatable, Sendable {
 
     static func make(
         current: [PhotoLocationCellID: AggregatedCoordinate],
-        desired cells: [AggregatedCoordinate]
+        desired cells: [AggregatedCoordinate],
+        animated: Bool
     ) -> PhotoMapAnnotationDiff {
         let desired = Dictionary(uniqueKeysWithValues: cells.map { ($0.cellID, $0) })
         var removed = Set(current.keys).subtracting(desired.keys)
@@ -33,6 +35,11 @@ struct PhotoMapAnnotationDiff: Equatable, Sendable {
             guard let newCell = desired[cellID], newCell != oldCell else { continue }
             removed.insert(cellID)
             added.append(newCell)
+        }
+        guard animated else {
+            return PhotoMapAnnotationDiff(
+                removedCellIDs: removed, addedCells: added, desiredCellByID: [:],
+                sourceCellIDByAddedCellID: [:], destinationCellIDByRemovedCellID: [:])
         }
         let addedHeroUIDs = Set(added.map(\.uid))
         var oldCellIDByAddedHeroUID: [PhotoUID: PhotoLocationCellID] = [:]
@@ -69,6 +76,7 @@ struct PhotoMapAnnotationDiff: Equatable, Sendable {
         return PhotoMapAnnotationDiff(
             removedCellIDs: removed,
             addedCells: added,
+            desiredCellByID: desired,
             sourceCellIDByAddedCellID: sourceCellIDByAddedCellID,
             destinationCellIDByRemovedCellID: destinationCellIDByRemovedCellID
         )
@@ -294,10 +302,10 @@ public final class PhotoMapAnnotationLoader {
             let coordinates = query.coordinates(in: plan.boundingBox)
             let cells = policy.aggregatedCoordinates(from: coordinates, using: plan)
             guard !Task.isCancelled else { return }
-            let diff = PhotoMapAnnotationDiff.make(current: currentCells, desired: cells)
+            let diff = PhotoMapAnnotationDiff.make(
+                current: currentCells, desired: cells, animated: animateResizeTransition)
             guard !Task.isCancelled else { return }
             await self?.applyCells(
-                cells,
                 diff: diff,
                 previousCells: currentCells,
                 generation: generation,
@@ -308,7 +316,6 @@ public final class PhotoMapAnnotationLoader {
     }
 
     private func applyCells(
-        _ cells: [AggregatedCoordinate],
         diff: PhotoMapAnnotationDiff,
         previousCells: [PhotoLocationCellID: AggregatedCoordinate],
         generation: Int,
@@ -318,8 +325,6 @@ public final class PhotoMapAnnotationLoader {
         guard generation == reloadGeneration, sourceGeneration == index.coordinateGeneration, let mapView else {
             return
         }
-        let desiredCellByID = Dictionary(uniqueKeysWithValues: cells.map { ($0.cellID, $0) })
-
         if !diff.removedCellIDs.isEmpty {
             let stale = diff.removedCellIDs.compactMap { annotationByCellID[$0] }
             let removedUIDs = Set(stale.map(\.uid))
@@ -327,7 +332,7 @@ public final class PhotoMapAnnotationLoader {
                 remove(
                     stale,
                     from: mapView,
-                    desiredCellByID: desiredCellByID,
+                    desiredCellByID: diff.desiredCellByID,
                     destinationCellIDByRemovedCellID: diff.destinationCellIDByRemovedCellID,
                     animated: animateResizeTransition
                 )
