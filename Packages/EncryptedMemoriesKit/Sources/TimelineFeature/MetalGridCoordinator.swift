@@ -921,23 +921,10 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
         let scaled = presentationSnapshotSlots.map { s in
             GridRenderSlot(
                 index: s.index, column: s.column, row: s.row,
-                rect: Self.presentationScaledRect(s.rect, scale: k, insetX: inset, anchorY: anchorY).offsetBy(
+                rect: gridScaledRect(s.rect, scale: k, around: CGPoint(x: inset, y: anchorY)).offsetBy(
                     dx: 0, dy: dy))
         }
         return scaled
-    }
-
-    /// Scales a viewport rectangle about its left inset and horizontal anchor.
-    ///
-    /// The anchored content stays fixed and cells remain square. A scale of `1` is the identity.
-    nonisolated static func presentationScaledRect(
-        _ r: CGRect, scale k: CGFloat, insetX: CGFloat, anchorY: CGFloat
-    ) -> CGRect {
-        CGRect(
-            x: insetX + (r.minX - insetX) * k,
-            y: anchorY + (r.minY - anchorY) * k,
-            width: r.width * k,
-            height: r.height * k)
     }
 
     /// The vertical counter-scroll slide (viewport pixels, y-down) for a height change of `dH` (= startH − curH,

@@ -15,6 +15,15 @@ package func gridInterpolatedRect(from: CGRect, to: CGRect, progress: CGFloat) -
         height: from.height + (to.height - from.height) * progress)
 }
 
+/// Scales a rectangle while keeping the anchor fixed in viewport coordinates.
+package func gridScaledRect(_ rect: CGRect, scale: CGFloat, around anchor: CGPoint) -> CGRect {
+    CGRect(
+        x: anchor.x + (rect.minX - anchor.x) * scale,
+        y: anchor.y + (rect.minY - anchor.y) * scale,
+        width: rect.width * scale,
+        height: rect.height * scale)
+}
+
 /// One horizontal mapping for slot placement, queries and zoom.
 package struct GridColumnGeometry: Equatable, Sendable {
     package let columns: Int

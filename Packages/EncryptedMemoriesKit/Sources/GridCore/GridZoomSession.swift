@@ -465,11 +465,7 @@ package struct GridZoomSession: Sendable {
 
     private func frameRect(from: CGRect, to: CGRect, progress: CGFloat, overstretchScale: CGFloat) -> CGRect {
         guard progress < 0 else { return gridInterpolatedRect(from: from, to: to, progress: progress) }
-        return CGRect(
-            x: anchorPoint.x + (from.minX - anchorPoint.x) * overstretchScale,
-            y: anchorPoint.y + (from.minY - anchorPoint.y) * overstretchScale,
-            width: from.width * overstretchScale,
-            height: from.height * overstretchScale)
+        return gridScaledRect(from, scale: overstretchScale, around: anchorPoint)
     }
 
     private func draws(of pair: Pair, position u: Double) -> [GridZoomDraw] {

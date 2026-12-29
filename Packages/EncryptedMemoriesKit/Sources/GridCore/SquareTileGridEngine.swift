@@ -202,15 +202,6 @@ public struct SquareTileGridEngine: Equatable, Sendable {
         return max(1, (w - g * (c - 1)) / c)
     }
 
-    /// Picks the column count whose width-filled slot is closest to `side`. The live over-zoom path uses this
-    /// calculation between integer detents.
-    public static func columnsForFixedSide(side: CGFloat, gap: CGFloat, width: CGFloat) -> Int {
-        let s = max(1, side)
-        let g = max(0, gap)
-        let w = max(1, width)
-        return max(1, Int(((w + g) / (s + g)).rounded()))
-    }
-
     // MARK: global index and section/item coordinates
 
     public func globalIndex(section: Int, item: Int) -> Int? {
