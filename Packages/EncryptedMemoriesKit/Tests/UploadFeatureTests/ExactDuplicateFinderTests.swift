@@ -2845,22 +2845,20 @@ final class ExactDuplicateFinderTests: XCTestCase {
             XCTAssertTrue(mergeJournal.record([intent]))
             base.personTrash(source)
             base.personTrash(kept)
-            let reads = VisibilityReadLog()
+            let changed = CopyEvidenceSwitch()
             let checker = CopyBoundaryChecker(
                 base: base,
-                visibilityRead: { ids in
-                    guard base.links.contains(where: { $0.linkID == source.nodeID && $0.state == .active }) else {
-                        return
-                    }
-                    reads.record(ids)
-                    if reads.calls.count == (video ? 1 : 2) {
-                        base.personRestore(kept)
-                        base.serverTime += 7200
-                        base.personTrash(kept)
-                    }
+                visibilityRead: { _ in
+                    guard !changed.isSet,
+                        base.links.contains(where: { $0.linkID == source.nodeID && $0.state == .active })
+                    else { return }
+                    changed.set()
+                    base.personRestore(kept)
+                    base.serverTime += 7200
+                    base.personTrash(kept)
                 })
             await finder(checker: checker).resolvePendingMerges()
-            XCTAssertGreaterThanOrEqual(reads.calls.count, video ? 1 : 2)
+            XCTAssertTrue(changed.isSet)
             XCTAssertEqual(state(of: source), .active)
             XCTAssertEqual(state(of: kept), .trashed, "video: \(video)")
             let pending = try XCTUnwrap(mergeJournal.pendingMerges())
@@ -4199,6 +4197,42 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(state(of: duplicate), .trashed)
         XCTAssertEqual(restores, [])
         XCTAssertEqual(mergeJournal.pendingMerges(), [])
+    }
+
+    func testUnreadableDetailsAfterADeliberateDeletionRequireTheSameTrashAndTheOriginalSource() async throws {
+        for (delay, unreadableKeeper, change) in [
+            (Int64(7200), true, false), (7200, false, false), (90000, true, false), (90000, false, false),
+            (7200, true, true),
+        ] {
+            let base = EditScenarioServer()
+            server = base
+            let kept = base.seedLink(digest: digest("a"))
+            let source = base.seedLink(digest: digest("a"))
+            let intent = pendingIntent(kept: kept, duplicate: source, seed: "a", trashedAt: base.serverTime)
+            base.personTrash(source)
+            base.serverTime += delay
+            base.personTrash(kept)
+            base.makeDetailsUnreadable(of: unreadableKeeper ? kept : source)
+            let changed = CopyEvidenceSwitch()
+            let checker = CopyBoundaryChecker(
+                base: base,
+                visibilityRead: { _ in
+                    guard change, !changed.isSet,
+                        base.links.contains(where: { $0.linkID == source.nodeID && $0.state == .active })
+                    else { return }
+                    changed.set()
+                    base.personRestore(kept)
+                    base.serverTime += 60
+                    base.personTrash(kept)
+                })
+            XCTAssertTrue(mergeJournal.record([intent]))
+            let allowed = await finder(checker: checker).confirmNoPendingMerges()
+            XCTAssertEqual(changed.isSet, change)
+            XCTAssertEqual(state(of: source), .active)
+            XCTAssertEqual(state(of: kept), .trashed)
+            XCTAssertEqual(allowed, !change, "delay=\(delay), keeper=\(unreadableKeeper)")
+            if change { XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1) }
+        }
     }
 
     /// The person's later deletion stands only when the kept photo provably held everything of the deleted copies.
