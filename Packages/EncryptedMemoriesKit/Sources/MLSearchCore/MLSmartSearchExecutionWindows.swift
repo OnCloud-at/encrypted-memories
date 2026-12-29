@@ -6,6 +6,7 @@ public final class MLSmartSearchExecutionWindows {
     private let lifecycle: MLSmartSearchLifecycle
     private var isForeground: Bool
     private var windowIsOpen = false
+    private var releaseAfterWindow = false
     private var transition: WorkCompletion?
 
     public init(lifecycle: MLSmartSearchLifecycle, isForeground: Bool) {
@@ -29,9 +30,9 @@ public final class MLSmartSearchExecutionWindows {
         let isOff = await lifecycle.restoredEnablement == false
         let result: MLBackgroundProcessingResult = isOff ? .deferred : await lifecycle.performBackgroundCatchUp()
         windowIsOpen = false
+        releaseAfterWindow = !isForeground
         await applyExecution().wait()
         guard !Task.isCancelled else { return .interrupted }
-        if !isForeground { await lifecycle.releaseMemory() }
         switch result {
         case .complete: return .ran
         case .deferred: return .notNeeded
@@ -51,6 +52,14 @@ public final class MLSmartSearchExecutionWindows {
                 let allowed = isForeground || windowIsOpen
                 await lifecycle.setIndexingExecutionAllowed(allowed)
                 guard allowed == (isForeground || windowIsOpen) else { continue }
+                // The observer can be cancelled before the index stops. Only this worker joins the final step.
+                if releaseAfterWindow {
+                    releaseAfterWindow = false
+                    if !allowed {
+                        await lifecycle.releaseMemory()
+                        if isForeground || windowIsOpen { continue }
+                    }
+                }
                 transition = nil
                 return
             }

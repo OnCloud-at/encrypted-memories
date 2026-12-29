@@ -1425,6 +1425,7 @@ import Vision
         catalogRefreshInterval: Duration = .seconds(15 * 60),
         suggestionCacheEnabled: Bool = false,
         freeSpace: FreeSpace? = nil,
+        releaseDerivedResources: @escaping @Sendable () async -> Void = {},
         restBetweenFaceSweeps: Duration = .zero,
         permitsFaceDownload: @escaping @Sendable () -> Bool = { true },
         makeFaceAnalyzer: (@Sendable (MLInstalledModel) async throws -> any FaceAnalyzer)? = nil
@@ -1488,6 +1489,7 @@ import Vision
                 allowsDeveloperModels: allowsDeveloperModels,
                 featureAvailability: featureAvailability,
                 indexingCapacityProfile: indexingCapacityProfile,
+                releaseDerivedResources: releaseDerivedResources,
                 suggestionCache: suggestionCacheEnabled
                     ? MLSearchSuggestionCache(layout: layout, accountIdentifier: "fixture", cipher: SuggestionCipher())
                     : nil,
@@ -3488,8 +3490,10 @@ import Vision
         let (entry, url) = downloadableEntry(id: "background-model", payload: payload)
         let first = uid("first")
         let second = uid("second")
+        let released = Completion()
         let harness = try makeHarness(
-            catalog: MLModelCatalog(entries: [entry]), payloads: [url: payload], assets: [first])
+            catalog: MLModelCatalog(entries: [entry]), payloads: [url: payload], assets: [first],
+            releaseDerivedResources: { released.mark() })
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
         let windows = MLSmartSearchExecutionWindows(lifecycle: harness.lifecycle, isForeground: false)
         await harness.lifecycle.start()
@@ -3497,8 +3501,18 @@ import Vision
         await harness.lifecycle.enable(with: entry.id)
         #expect(harness.provider.embedder.totalCalls == 0, "no window is open")
 
+        await harness.provider.embedder.blockNextEmbedding()
+        let expired = Task { await windows.runWindow() }
+        await harness.provider.embedder.waitUntilEmbeddingStarted()
+        expired.cancel()
+        #expect(await expired.value == .interrupted)
+        #expect(!released.isDone, "the running step still owns the model")
+        await harness.provider.embedder.releaseEmbedding()
+        await windows.setForeground(false)()
+        #expect(released.isDone, "the expired window released the model after the step ended")
+
         #expect(await windows.runWindow() == .ran)
-        #expect(harness.provider.embedder.callCount(first) == 1)
+        #expect(harness.storeProvider.store.count(for: entry.descriptor) == 1)
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred, "the closed window ends the index")
 
         // The person opens the app while a window runs: its end leaves the index running.
