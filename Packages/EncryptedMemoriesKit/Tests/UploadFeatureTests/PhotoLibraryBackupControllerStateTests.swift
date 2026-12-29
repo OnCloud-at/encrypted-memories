@@ -873,13 +873,12 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertEqual(
                 controller.activeExecutionRunID, "carried", "the run keeps its lock while its writer retires")
 
-            let settled = CompletionLatch()
-            let waiter = Task.immediate { @MainActor in
+            let settled = WorkCompletion()
+            let waiter = Task.immediate {
                 await controller.waitUntilRunSettled("carried")
-                await settled.markCompleted()
+                settled.finish()
             }
-            let settledWhileRetiring = await settled.isCompleted()
-            XCTAssertFalse(settledWhileRetiring, "the run has not settled while its writer retires")
+            XCTAssertFalse(settled.isFinished, "the run has not settled while its writer retires")
 
             await writer.release()
             await writerTask.value
@@ -2703,7 +2702,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let controller = fixture.controller
             fixture.scan.open.value = true
             let scan = await controller.backgroundRefreshScan()
-            XCTAssertEqual(scan, .scanned)
+            XCTAssertEqual(scan, .ran)
             guard controller.installSyncRunForTesting(runID: "submitted", task: Task {}) else {
                 XCTFail("the submitted run must be active before delivery")
                 await controller.shutdown()
@@ -3519,7 +3518,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
 
             fixture.scan.open.value = true
             let scan = await controller.backgroundRefreshScan()
-            XCTAssertEqual(scan, .scanned)
+            XCTAssertEqual(scan, .ran)
             XCTAssertFalse(controller.status.hasOutstandingWork)
             XCTAssertFalse(fixture.fixture.defaults.bool(forKey: legacyAnswer))
 
@@ -3557,7 +3556,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await continuation.value
             let result = await refresh.value
             XCTAssertEqual(scanWasCancelled, false)
-            XCTAssertEqual(result, .scanned)
+            XCTAssertEqual(result, .ran)
             await controller.shutdown()
         }
 
@@ -3883,27 +3882,43 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         }
 
         func testALongWindowDoesNotInterruptAShortScan() async throws {
-            let fixture = try makeRefreshFixture(prefix: "refresh-scan-running")
+            let runtime = LibraryRuntimeState.makeProcessState()
+            let fixture = try makeRefreshFixture(prefix: "refresh-scan-running", runtime: runtime)
             defer { fixture.cleanup() }
             let controller = fixture.controller
-            let (started, start) = AsyncStream<Void>.makeStream()
-            let (held, release) = AsyncStream<Void>.makeStream()
+            let started = WorkCompletion()
+            let release = WorkCompletion()
             controller.replaceScanForTesting {
-                start.yield()
-                for await _ in held {}
+                started.finish()
+                await release.wait()
                 XCTAssertFalse(Task.isCancelled)
             }
-            let refresh = Task { @MainActor in await controller.backgroundRefreshScan() }
-            var scan = started.makeAsyncIterator()
-            _ = await scan.next()
-
+            let refresh = Task { await controller.backgroundRefreshScan() }
+            await started.wait()
+            let completion = try XCTUnwrap(controller.refreshScanCompletionForTesting)
             XCTAssertEqual(controller.windowState(isShort: false), .ready)
-            let upload = Task.immediate { await controller.backgroundCatchUp(owner: .iOSBackgroundTask) }
+
+            let scheduler = BackgroundWorkScheduler(runtimeState: runtime)
+            scheduler.accountStarted([controller.backgroundWorkUnit(owner: .iOSBackgroundTask)])
+            let ended = WorkCompletion()
+            let upload = Task {
+                defer { ended.finish() }
+                return await scheduler.run(.photoBackup)
+            }
+            while completion.waiterCount == 0, !ended.isFinished { await Task.yield() }
+            XCTAssertEqual(completion.waiterCount, 1)
+
+            let writer = NonCooperativeWriterLatch()
+            controller.instantWorkRetirementTimeout = .zero
+            XCTAssertTrue(controller.installInstantWorkTaskForTesting(makeNonCooperativeWriter(writer)))
+            await writer.waitUntilBlocked()
             release.finish()
             let refreshEnd = await refresh.value
-            let outcome = await upload.value
-
             XCTAssertEqual(refreshEnd, .ran)
+            XCTAssertTrue(controller.isRetiringInstantWorkForTesting)
+            XCTAssertFalse(completion.isFinished, "the scan still owns the run lock")
+            await writer.release()
+            let outcome = await upload.value
             XCTAssertEqual(outcome, .ran)
             XCTAssertEqual(controller.reconcileStartsForTesting, 1)
             await controller.shutdown()

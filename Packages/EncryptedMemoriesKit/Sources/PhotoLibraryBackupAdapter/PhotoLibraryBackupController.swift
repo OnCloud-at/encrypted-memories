@@ -110,7 +110,7 @@ public final class PhotoLibraryBackupController {
     /// crashed/expired owner is recoverable while a healthy owner (heartbeat every 30s) never is.
     private static let lockLease: TimeInterval = BackupExecutionLockManifestStore.defaultLeaseInterval
     private static let liveChangeDebounceNanoseconds: UInt64 = 750_000_000
-    static let instantWorkRetirementTimeout: Duration = .milliseconds(250)
+    @ObservationIgnored var instantWorkRetirementTimeout: Duration = .milliseconds(250)
 
     public private(set) var accessState: PhotoBackupAccessState
     public private(set) var isEnabled: Bool
@@ -1537,7 +1537,6 @@ public final class PhotoLibraryBackupController {
                     weak self, monitor, engine, queueStore, catalogStore, catalogRetryRows, statusSetupTask,
                     scanBody, displayCycleID, refreshScan
                 ] in
-                defer { refreshScan.completion.finish() }
                 await self?.joinDeletionReplay()
                 await statusSetupTask?.value
                 self?.refreshFromQueue()
@@ -2334,6 +2333,7 @@ public final class PhotoLibraryBackupController {
         }
 
         internal var isRetiringInstantWorkForTesting: Bool { isRetiringInstantWork }
+        var refreshScanCompletionForTesting: WorkCompletion? { activeRefreshScan?.completion }
 
         /// Sets the flag that a shutdown sets first, without closing a store: the stores close only after several awaits.
         internal func markShuttingDownForTesting() { isShuttingDown = true }
@@ -3090,7 +3090,9 @@ public final class PhotoLibraryBackupController {
         heartbeatTask?.cancel()
         heartbeatTask = nil
         lockStore?.release(runID: runID)
-        let scannedOnly = activeRefreshScan != nil
+        // A cancelled catalog writer can outlive the scan task and keep its lock until this run settles.
+        let refreshScan = activeRefreshScan
+        defer { refreshScan?.completion.finish() }
         activeRunID = nil
         activeRunOwner = nil
         activeRefreshScan = nil
@@ -3154,7 +3156,7 @@ public final class PhotoLibraryBackupController {
         }
         // A refresh scan uploads nothing, so it never counts as a pass without progress. In the background it plans and
         // starts no pass. A scene that came to the foreground during the scan found the pass busy: its pass starts now.
-        if scannedOnly {
+        if refreshScan != nil {
             let inForeground = !runtimeSignals.current().isAppInBackground
             logNext(inForeground ? .foregroundPassAfterScan : .none)
             if inForeground { syncNow() }
