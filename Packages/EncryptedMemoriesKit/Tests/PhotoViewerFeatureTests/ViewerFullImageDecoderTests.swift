@@ -45,15 +45,20 @@ final class ViewerFullImageDecoderTests: XCTestCase {
         let data = try imageData(
             width: 4096, height: 64, type: .jpeg,
             properties: [kCGImagePropertyOrientation: CGImagePropertyOrientation.right.rawValue])
-        let decoded = try await ViewerFullImageDecoder.decodeStreamedCGImage(
-            from: ChunkedOriginalProvider(data: data, chunkSize: 7),
-            uid: PhotoUID(volumeID: "v", nodeID: "n"),
-            maxPixelSize: 3584,
-            onProgress: { _ in }
-        )
+        let cap = 3584
+        func stream(_ bytes: Data) async throws -> CGImage? {
+            try await ViewerFullImageDecoder.decodeStreamedCGImage(
+                from: ChunkedOriginalProvider(data: bytes, chunkSize: 7),
+                uid: PhotoUID(volumeID: "v", nodeID: "n"),
+                maxPixelSize: cap,
+                onProgress: { _ in }
+            )
+        }
+
+        let decoded = try await stream(data)
         let image = try XCTUnwrap(decoded)
         XCTAssertEqual(image.width, 56)
-        XCTAssertEqual(image.height, 3584)
+        XCTAssertEqual(image.height, cap)
 
         var halves: [UInt8] = [0, 0]
         try halves.withUnsafeMutableBytes { bytes in
@@ -65,6 +70,19 @@ final class ViewerFullImageDecoderTests: XCTestCase {
             context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 2))
         }
         XCTAssertGreaterThan(halves[0], halves[1], "Rotating right must put the brighter left half at the top")
+
+        // A JPEG can end at its first scan header. Preserve the display decoder's recovery or refusal.
+        let scan = try XCTUnwrap(data.range(of: Data([0xFF, 0xDA]))).upperBound
+        let length = Int(data[scan]) << 8 | Int(data[scan + 1])
+        let header = data.prefix(scan + length)
+        let display = ViewerFullImageDecoder.decodeCGImage(
+            header, maxPixelSize: ViewerImageLoadPolicy.maxDisplayPixelSize)
+        let streamed = try await stream(header)
+        let buffered = ViewerFullImageDecoder.decodeCGImage(header, maxPixelSize: cap)
+        for recovered in [streamed, buffered] {
+            XCTAssertEqual(recovered?.width, display == nil ? nil : image.width)
+            XCTAssertEqual(recovered?.height, display == nil ? nil : image.height)
+        }
     }
 
     func testStreamedDecodeSuspendsAcrossBufferBoundaryAndRepeatedTeardown() async throws {
