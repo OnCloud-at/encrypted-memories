@@ -2720,7 +2720,7 @@ struct MainView: View {
                 }
                 .help(L10n.string("albums.more_actions"))
                 .accessibilityLabel(L10n.string("albums.more_actions"))
-                .disabled(isTrashMutating || !viewerModel.canActOnCurrent)
+                .disabled(isTrashMutating || !viewerModel.canOpenActionsMenu(for: viewerMutationAction))
             }
         } else {
             // Click / ⌘-click / ⇧-click / drag-marquee select directly, while an album's native menu can

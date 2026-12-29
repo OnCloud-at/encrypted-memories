@@ -160,6 +160,8 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
                 XCTAssertEqual(model.mutations.libraryItem, plainMember, "favorites and albums still follow the frame")
                 model.requestTrashChange { items, _ in requests.append(items) }
                 XCTAssertTrue(requests.isEmpty, "The series scope is still pending for this viewer")
+                XCTAssertFalse(model.canActOnCurrent, "Favorite and album actions still require a confirmed frame")
+                XCTAssertTrue(model.canOpenActionsMenu(for: .moveToTrash), "The menu must allow a new series read")
             }
 
             // Download stays available and hands the page's main photo, never the shown member

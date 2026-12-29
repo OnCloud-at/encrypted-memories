@@ -311,7 +311,7 @@ public final class PhotoViewerModel {
         ViewerMutationPolicy(
             page: baseCurrent, burst: burstSelection, selected: burstSelection.current(fallback: baseCurrent)
         ) {
-            pageIndex.index(of: $0) != nil || isLibraryPage($0)
+            pages.index(of: $0) != nil || isLibraryPage($0)
         }
     }
     public func requestTrashChange(_ send: ([PhotoItem], _ closeViewer: Bool) -> Void) {
@@ -479,6 +479,10 @@ public final class PhotoViewerModel {
     /// Only a confirmed series can make another frame an action target.
     public var canActOnCurrent: Bool {
         current.uid == baseCurrent.uid || (!isLoadingBurst && !burstSelection.loadFailed)
+    }
+
+    public func canOpenActionsMenu(for action: ViewerMutationAction) -> Bool {
+        action == .moveToTrash ? mutations.canRequestMoveToTrash : canActOnCurrent
     }
 
     /// The photo that a search for similar ones starts from: the shown frame when `library` holds it, or the page.
