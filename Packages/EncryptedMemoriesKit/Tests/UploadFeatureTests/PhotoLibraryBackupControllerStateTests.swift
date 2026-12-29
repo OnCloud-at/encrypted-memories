@@ -1276,11 +1276,23 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let fixture = try makeControllerFixture(prefix: "photo-backup-activation-paused", enabled: true)
             defer { fixture.cleanup() }
             fixture.controller.setAccessStateForTesting(.full)
+            let scheduler = BackgroundWorkScheduler(runtimeState: LibraryRuntimeState())
+            let backup = fixture.controller.backgroundWorkUnit(owner: .iOSBackgroundTask)
+            scheduler.accountStarted([backup])
             fixture.controller.pauseBackup()
-
             fixture.controller.applicationDidBecomeActive()
 
             XCTAssertFalse(fixture.controller.isSyncing)
+            XCTAssertFalse(scheduler.needsWindow(.photoBackup))
+            XCTAssertFalse(scheduler.needsWindow(.libraryRefresh))
+            scheduler.accountStarted([
+                backup,
+                BackgroundWorkUnit(
+                    .widget, requests: { [.libraryRefresh: .distantPast] }, state: { _ in .ready }, run: { _ in .ran }),
+            ])
+            XCTAssertTrue(scheduler.needsWindow(.libraryRefresh))
+            await fixture.controller.resumeBackup()
+            XCTAssertTrue(scheduler.needsWindow(.photoBackup))
             await fixture.controller.shutdown()
         }
 

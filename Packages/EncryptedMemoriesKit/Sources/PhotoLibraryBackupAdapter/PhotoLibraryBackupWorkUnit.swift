@@ -3,6 +3,8 @@ import PhotosCore
 import UploadCore
 
 extension PhotoLibraryBackupController {
+    public var requestsBackgroundBackup: Bool { isEnabled && !isUserPaused }
+
     /// The backup's share of a background window. A long window runs a backup pass. The short window, about 30 seconds
     /// on iOS, only scans the photo library, so that the next long window starts with a ready queue; it uploads nothing.
     public func backgroundWorkUnit(
@@ -11,7 +13,7 @@ extension PhotoLibraryBackupController {
         BackgroundWorkUnit(
             .backup, needsLibrary: false,
             requests: { [weak self] in
-                guard let self, isEnabled else { return [:] }
+                guard let self, requestsBackgroundBackup else { return [:] }
                 return [
                     .photoBackup: nextAutomaticAttemptAt ?? .distantPast,
                     .libraryRefresh: .distantPast,
