@@ -77,11 +77,10 @@ public struct BackupProblemScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { if source.backupController == nil { ToolbarItem(placement: .cancellationAction) { done } } }
             .navigationDestination(item: $route) { reason in
-                if let controller = source.backupController, let snapshot = session.snapshot, source.owns(owner) {
-                    grid(snapshot, controller, reason).navigationTitle(reason.label.0)
-                    .followProblems(source, session, owner)
-                    .onChange(of: snapshot.id) { _, _ in
-                        if session.counts[reason] == nil { route = nil }
+                if let controller = source.backupController, source.owns(owner) {
+                    BackupProblemDestination(session: session, reason: reason, route: $route) { snapshot in
+                        grid(snapshot, controller, reason).navigationTitle(reason.label.0)
+                        .followProblems(source, session, owner)
                     }
                 }
             }
@@ -89,9 +88,6 @@ public struct BackupProblemScreen: View {
         .followProblems(source, session, owner)
         .onAppear { installSession() }
         .onChange(of: source.id) { _, _ in installSession() }
-        .onChange(of: session.snapshot?.id) { _, _ in
-            if let route, session.counts[route] == nil { self.route = nil }
-        }
         .onDisappear {
             guard route == nil else { return }
             restoreTask?.cancel()
@@ -228,6 +224,23 @@ public struct BackupProblemScreen: View {
         ProblemGrid(snapshot: snapshot, controller: controller, session: session, reason: reason, previews: previews)
             .id(reason)
             .backupProblemPreviews(previews)
+    }
+}
+
+/// Navigation can keep the destination after the list changes. Read the current snapshot in its own body.
+struct BackupProblemDestination<Content: View>: View {
+    let session: BackupProblemListSession
+    let reason: BackupProblemSnapshot.Reason
+    @Binding var route: BackupProblemSnapshot.Reason?
+    let content: (BackupProblemSnapshot) -> Content
+
+    var body: some View {
+        if let snapshot = session.snapshot {
+            content(snapshot)
+                .onChange(of: session.counts[reason], initial: true) { _, count in
+                    if count == nil, route == reason { route = nil }
+                }
+        }
     }
 }
 
