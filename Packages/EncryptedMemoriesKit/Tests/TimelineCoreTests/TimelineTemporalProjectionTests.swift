@@ -8,14 +8,15 @@ import Testing
     @Test func anEventIDCarriesItsLabelAsLowercaseHexOfItsUTF8Bytes() {
         let first = item("first", date: date(2026, 3, 4, 10, 0))
         let second = item("second", date: date(2026, 3, 4, 11, 0))
+        let third = item("third", date: date(2026, 3, 4, 12, 0))
         let enrichment = TimelineTemporalEnrichment(
             placeLabelsByUID: [:],
-            eventLabelsByUID: [first.uid: "Café Zürich"]
+            eventLabelsByUID: [first.uid: "Café Zürich", third.uid: "Café Zürich"]
         )
 
         let projection = TimelineTemporalProjection(
             mode: .months,
-            sections: [section("March", [second, first])],
+            sections: [section("March", [second, first, third])],
             calendar: Self.calendar,
             enrichment: enrichment
         )
@@ -24,6 +25,8 @@ import Testing
         let labeled = day.events.first { $0.eventLabel == "Café Zürich" }
         let unlabeled = day.events.first { $0.eventLabel == nil }
         #expect(labeled?.id == "\(day.id)-event-436166c3a9205ac3bc72696368")
+        #expect(labeled?.itemUIDs == [first.uid, third.uid])
+        #expect(labeled?.representativeItemUID == third.uid)
         #expect(unlabeled?.id == "\(day.id)-event-unlabeled")
     }
 
