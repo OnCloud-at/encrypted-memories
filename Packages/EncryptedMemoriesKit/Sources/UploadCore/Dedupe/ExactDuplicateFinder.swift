@@ -2647,9 +2647,10 @@ public struct ExactDuplicateFinder: Sendable {
         let firstEpoch = try? await checker.hashKeyEpoch()
         let (copies, observedNames) = try await recoveryCopies(of: links, visibility: mains, volumeID: intent.volumeID)
         var named = observedNames
-        // A complete visibility read may omit a purged original. The surviving holder still has to
-        // carry every recorded file and detail after a second, matching visibility read.
-        func recordedOriginal(_ link: String, in snapshot: ExactDuplicateMergeIntent) -> Bool {
+        // A listed original can have new attachments even when its file read fails.
+        // Only a confirmed absence lets the surviving copy stand in on recorded evidence alone.
+        func completeOriginal(_ link: String, in snapshot: ExactDuplicateMergeIntent) -> Bool {
+            if visibility[link] != nil { return copies[link]?.hasCompleteDetails == true }
             guard let evidence = snapshot.recoveryRequirements?[link], !evidence.singleValues.isEmpty,
                 evidence.files.contains(.init(link: link, hash: snapshot.contentHash))
             else { return false }
@@ -2661,7 +2662,7 @@ public struct ExactDuplicateFinder: Sendable {
             for link in links {
                 guard let copy = copies[link] else {
                     if visibility[link] == nil, intent.recoveryRequiresOriginals != true,
-                        firstEpoch == intent.hashKeyEpoch, recordedOriginal(link, in: intent)
+                        firstEpoch == intent.hashKeyEpoch, completeOriginal(link, in: intent)
                     {
                         continue
                     }
@@ -2683,18 +2684,9 @@ public struct ExactDuplicateFinder: Sendable {
         try Task.checkCancellation()
         guard !interruptedRead || refreshedCheckpoint else { return nil }
         guard visibility[intent.kept] == nil || mains[intent.kept] != nil else { return nil }
-        let sourcesComplete = intent.members.allSatisfy { member in
-            if visibility[member.link] != nil { return copies[member.link]?.hasCompleteDetails == true }
-            return recordedOriginal(member.link, in: intent)
-        }
-        // A legacy intent recorded the keeper's files without its details. Only a complete read
-        // can supply the missing evidence before another main stands in for it.
+        let sourcesComplete = intent.members.allSatisfy { completeOriginal($0.link, in: intent) }
         let protectKeeper = !laterDeletion && mains[intent.kept]?.isActive != true
-        if protectKeeper {
-            guard recordedOriginal(intent.kept, in: intent), copies[intent.kept]?.fileCountMatches != false else {
-                return nil
-            }
-        }
+        guard !protectKeeper || completeOriginal(intent.kept, in: intent) else { return nil }
         let allowsHolder = sameEpoch && sourcesComplete && intent.recoveryRequiresOriginals != true
         return try await verifiedRecovery(
             &intent, mains: mains, copies: copies, sameEpoch: sameEpoch, allowsHolder: allowsHolder,

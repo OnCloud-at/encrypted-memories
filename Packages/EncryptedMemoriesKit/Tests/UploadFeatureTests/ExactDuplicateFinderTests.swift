@@ -2786,10 +2786,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
             let kept = base.seedLink(digest: digest("still"))
             let source = base.seedLink(digest: digest("still"))
             let child = video ? base.seedLink(digest: digest("only video"), main: kept) : nil
-            if !video {
-                let camera = StoredDetail(section: "Camera", field: "Model", value: Data("[6]".utf8))
-                base.setStoredDetails([camera], of: kept)
-            }
+            let camera = StoredDetail(section: "Camera", field: "Model", value: Data("[6]".utf8))
+            if !video { base.setStoredDetails([camera], of: kept) }
             indexServer()
             let group = try await onlyGroup()
             let remote = AfterTrashRemote(base: base) {
@@ -2835,9 +2833,23 @@ final class ExactDuplicateFinderTests: XCTestCase {
             let allowed = await finder(checker: disappearing).confirmNoPendingMerges()
             XCTAssertFalse(allowed)
             XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
+            let saved = try XCTUnwrap(mergeJournal.pendingMerges()?.first)
             base.personRestore(kept)
             let afterRestore = await finder.confirmNoPendingMerges()
             XCTAssertTrue(afterRestore)
+
+            // The source now covers the saved details, but a new video on the keeper is unreadable.
+            XCTAssertTrue(mergeJournal.record([saved]))
+            base.setStoredDetails([camera], of: source)
+            let added = base.seedLink(digest: digest("late video"), main: kept)
+            base.personTrash(kept)
+            base.relatedLookupFailsForTrashedMain = true
+            let canDiscard = await finder(checker: unreadable).confirmNoPendingMerges()
+            XCTAssertFalse(canDiscard)
+            XCTAssertEqual(state(of: kept), .active)
+            let rechecked = await finder.confirmNoPendingMerges()
+            XCTAssertTrue(rechecked)
+            XCTAssertEqual(state(of: added), .active)
         }
     }
 
