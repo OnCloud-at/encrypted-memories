@@ -370,13 +370,13 @@ struct ReleasePage: View {
 
     let pictures: [Picture]
     let openTarget: (() -> Void)?
-    @Environment(\.dismiss) private var dismiss
+    let close: () -> Void
     @Environment(\.dynamicTypeSize) private var type
     @State private var index = 0
 
     var body: some View {
         #if os(macOS)
-            page.frame(width: 480, height: 488).onExitCommand { dismiss() }
+            page.frame(width: 480, height: 488).onExitCommand(perform: close)
         #else
             if #available(iOS 27, *), UIDevice.current.userInterfaceIdiom == .phone {
                 page.presentationPlacement(.leading).presentationDragIndicator(.visible)
@@ -415,9 +415,7 @@ struct ReleasePage: View {
                     }
                     Spacer()
                 #endif
-                Button {
-                    dismiss()
-                } label: {
+                Button(action: close) {
                     Text(L10n.string("action.done"))
                         #if os(iOS)
                             .frame(maxWidth: .infinity).padding(.vertical, 6)
@@ -451,7 +449,6 @@ struct ReleasePage: View {
                     if let action = picture.action, let openTarget {
                         Button(L10n.string(action)) {
                             openTarget()
-                            dismiss()
                         }
                         .frame(minHeight: 44)
                     }

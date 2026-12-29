@@ -6,6 +6,9 @@ import PhotosCore
 import SwiftUI
 import TipKit
 import UploadCore
+#if os(macOS)
+    import AppKit
+#endif
 
 @MainActor
 enum IntroductionLaunch {
@@ -91,6 +94,9 @@ struct ReleaseIntroductionSheet: ViewModifier {
     @State private var presentingHistory: Introductions?
     @State private var pictures: [ReleasePage.Picture] = []
     @State private var requestedSearch = false
+    #if os(macOS)
+        @State private var quittingWindow: NSWindow?
+    #endif
 
     private var canShow: Bool {
         ready && phase == .active && IntroductionLaunch.admitted
@@ -104,11 +110,20 @@ struct ReleaseIntroductionSheet: ViewModifier {
             .sheet(isPresented: $isPresented, onDismiss: dismissed) {
                 ReleasePage(
                     pictures: pictures,
-                    openTarget: ReleaseIntroduction.canOpenSearch(smartSearch()) ? { requestedSearch = true } : nil
+                    openTarget: ReleaseIntroduction.canOpenSearch(smartSearch()) ? requestSearch : nil,
+                    close: { isPresented = false }
                 )
                 .onAppear {
                     if IntroductionLaunch.admitted { presentingHistory?.releaseAppeared() } else { isPresented = false }
                 }
+                #if os(macOS)
+                    .background {
+                        IntroductionQuitShortcut { parent in
+                            quittingWindow = parent
+                            isPresented = false
+                        }
+                    }
+                #endif
             }
             .task(id: canShow) {
                 guard !Task.isCancelled, canShow, let history = IntroductionLaunch.history,
@@ -127,6 +142,20 @@ struct ReleaseIntroductionSheet: ViewModifier {
                 }
             }
             .onDisappear { releaseClaim() }
+            #if os(macOS)
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { note in
+                    guard let quittingWindow, note.object as? NSWindow === quittingWindow,
+                        quittingWindow.attachedSheet == nil
+                    else { return }
+                    self.quittingWindow = nil
+                    NSApp.terminate(nil)
+                }
+            #endif
+    }
+
+    private func requestSearch() {
+        requestedSearch = true
+        isPresented = false
     }
 
     private func releaseClaim() {
@@ -143,6 +172,43 @@ struct ReleaseIntroductionSheet: ViewModifier {
         }
     }
 }
+
+#if os(macOS)
+    /// AppKit disables Quit while the sheet is attached. Close this sheet before asking the app to quit.
+    private struct IntroductionQuitShortcut: NSViewRepresentable {
+        let closeForQuit: (NSWindow) -> Void
+
+        func makeNSView(context: Context) -> MonitorView { MonitorView() }
+
+        func updateNSView(_ view: MonitorView, context: Context) { view.closeForQuit = closeForQuit }
+
+        static func dismantleNSView(_ view: MonitorView, coordinator: ()) { view.removeMonitor() }
+
+        final class MonitorView: NSView {
+            var closeForQuit: ((NSWindow) -> Void)?
+            private var monitor: Any?
+
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                removeMonitor()
+                guard window != nil else { return }
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    guard let self, let sheet = window, event.window === sheet, let parent = sheet.sheetParent,
+                        event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+                        event.charactersIgnoringModifiers?.lowercased() == "q", let closeForQuit
+                    else { return event }
+                    closeForQuit(parent)
+                    return nil
+                }
+            }
+
+            func removeMonitor() {
+                if let monitor { NSEvent.removeMonitor(monitor) }
+                monitor = nil
+            }
+        }
+    }
+#endif
 
 struct LibraryIntroductions: ViewModifier {
     let ready: Bool
