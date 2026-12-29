@@ -4,8 +4,7 @@ import MLSearchCore
 import PhotoLibraryBackupAdapter
 import PhotosCore
 import SwiftUI
-import TipKit
-import UploadCore
+
 #if os(macOS)
     import AppKit
 #endif
@@ -14,13 +13,11 @@ import UploadCore
 enum IntroductionLaunch {
     private static let launchHistory: Introductions? = {
         #if ENCRYPTED_MEMORIES_UPGRADE_TEST
-            Tips.hideAllTipsForTesting()
             return nil
         #else
             #if DEBUG
                 #if os(iOS)
                     if MobileUITestLaunch.isRequested {
-                        Tips.hideAllTipsForTesting()
                         let arguments = ProcessInfo.processInfo.arguments
                         guard arguments.contains("-EncryptedMemoriesIntroductionUpdate"),
                             let defaults = UserDefaults(suiteName: "introduction-fixture")
@@ -35,7 +32,6 @@ enum IntroductionLaunch {
                 if NSClassFromString("XCTestCase") != nil
                     || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
                 {
-                    Tips.hideAllTipsForTesting()
                     return nil
                 }
             #endif
@@ -66,21 +62,45 @@ enum IntroductionLaunch {
     static var welcomes: Bool {
         admitted
             && history?.offer(
-                session: .signedOut, external: AppRoutes.inbox.hasExternalArrival, now: .now) == .welcome
+                session: .signedOut, external: AppRoutes.inbox.hasExternalArrival) == .welcome
     }
-
-    static let tips: TipGroup? = {
-        guard (try? Tips.configure([.displayFrequency(.daily)])) != nil else { return nil }
-        return TipGroup(.firstAvailable) { BackupTip() }
-    }()
 }
 
-private struct BackupTip: Tip {
-    var title: Text { Text(L10n.string("intro.backup")) }
-    var message: Text? { Text(L10n.string("intro.backup_tip")) }
-    var image: Image? { Image(systemName: "arrow.up.circle") }
-    var actions: [Action] { Action(title: L10n.string("empty.set_up_backup")) }
-    var options: [any TipOption] { MaxDisplayCount(1) }
+struct PhotoBackupAccessNote: View {
+    let access: PhotoBackupAccessState
+    var offersSettings = false
+
+    var body: some View {
+        if access == .limited {
+            Text(L10n.string("settings.photos_backup_limited")).foregroundStyle(.secondary)
+        } else if access.isDenied {
+            #if os(macOS)
+                Text("settings.photos_backup_denied_macos").foregroundStyle(.orange)
+            #else
+                Text("settings.photos_backup_denied_ios").foregroundStyle(.orange)
+            #endif
+        }
+        if offersSettings, access == .limited || access.isDenied, let settingsURL = URL(string: Self.settingsLocation) {
+            Link(L10n.string("action.open_settings"), destination: settingsURL)
+        }
+    }
+
+    private static var settingsLocation: String {
+        #if os(macOS)
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Photos"
+        #else
+            UIApplication.openSettingsURLString
+        #endif
+    }
+}
+
+extension PhotoLibraryBackupController {
+    func disableFromUserAction() {
+        #if os(iOS)
+            PhotoBackupBackgroundCoordinator.shared.backupStopped()
+        #endif
+        disableBackup()
+    }
 }
 
 /// The release belongs to the window, so a link can open any tab after the sheet closes.
@@ -88,6 +108,7 @@ struct ReleaseIntroductionSheet: ViewModifier {
     let ready: Bool
     let smartSearch: () -> MLSmartSearchController?
     let openSearch: () -> Void
+    let backup: PhotoLibraryBackupController?
     @Environment(\.scenePhase) private var phase
     @State private var window = UUID()
     @State private var isPresented = false
@@ -102,7 +123,7 @@ struct ReleaseIntroductionSheet: ViewModifier {
         ready && phase == .active && IntroductionLaunch.admitted
             && IntroductionLaunch.history?.offer(
                 session: AppRoutes.inbox.session, external: AppRoutes.inbox.hasExternalArrival,
-                libraryReady: true, now: .now) == .release
+                libraryReady: true) == .release
     }
 
     func body(content: Content) -> some View {
@@ -111,6 +132,7 @@ struct ReleaseIntroductionSheet: ViewModifier {
                 ReleasePage(
                     pictures: pictures,
                     openTarget: ReleaseIntroduction.canOpenSearch(smartSearch()) ? requestSearch : nil,
+                    backup: backup,
                     close: { isPresented = false }
                 )
                 .onAppear {
@@ -209,83 +231,3 @@ struct ReleaseIntroductionSheet: ViewModifier {
         }
     }
 #endif
-
-struct LibraryIntroductions: ViewModifier {
-    let ready: Bool
-    let uploads: UploadQueueStats?
-    let backup: () -> LibraryEmptyBackupAction?
-    let automaticBackupIsRunning: Bool
-    let backupIsOff: Bool
-    @Environment(\.scenePhase) private var phase
-    @State private var place = PhotoLibraryContinuedBackupPrompt.Asker(marker: .stored())
-    @State private var showsTip = false
-    #if os(iOS)
-        @Environment(\.introductionProbe) private var probe
-    #endif
-
-    private var interrupted: Bool {
-        if !IntroductionLaunch.admitted || automaticBackupIsRunning || (uploads?.active ?? 0) > 0
-            || (uploads?.queued ?? 0) > 0
-        {
-            return true
-        }
-        #if os(iOS)
-            return probe == nil || PhotoBackupContinuedTask.shared.submission.hasActiveTask
-        #else
-            return false
-        #endif
-    }
-
-    private var canShowTip: Bool {
-        guard ready, phase == .active, !interrupted, let history = IntroductionLaunch.history else { return false }
-        return history.offer(
-            session: AppRoutes.inbox.session, external: AppRoutes.inbox.hasExternalArrival,
-            libraryReady: true, backupAvailableAndOff: backupIsOff, now: .now) == .backup
-            && IntroductionLaunch.tips?.currentTip != nil
-    }
-
-    func body(content: Content) -> some View {
-        let canShow = canShowTip
-        content
-            .safeAreaInset(edge: .top, alignment: .leading, spacing: 0) {
-                if showsTip, canShow, let tip = IntroductionLaunch.tips?.currentTip {
-                    TipView(tip) { _ in
-                        tip.invalidate(reason: .actionPerformed)
-                        if let action = backup(), action.isOffered(for: .all) { action.perform() }
-                    }
-                    .frame(maxWidth: 350)
-                    .padding(.horizontal)
-                }
-            }
-            .task(id: canShow) { await presentTip() }
-            .onDisappear { place.questionClosed() }
-    }
-
-    private func presentTip() async {
-        if showsTip {
-            showsTip = false
-            place.questionClosed()
-        }
-        guard canShowTip else { return }
-        let start = ContinuousClock.now
-        place.sceneBecameActive(at: start)
-        while !Task.isCancelled, ContinuousClock.now < start + .seconds(6) {
-            #if os(iOS)
-                place.coverChanged(isCovered: probe?.coversPlace(ownQuestionShows: false) != false, at: .now)
-            #endif
-            switch place.nextWhenCalm(at: .now) {
-            case .none: return
-            case .ask:
-                showsTip = canShowTip && backup()?.isOffered(for: .all) == true
-                if !showsTip { place.questionClosed() }
-                return
-            case .held, .wait:
-                #if os(iOS)
-                    try? await Task.sleep(for: MobileContinuedBackupPromptModifier.coverCheckInterval)
-                #else
-                    try? await Task.sleep(for: PhotoLibraryContinuedBackupPrompt.Asker.calmDelay)
-                #endif
-            }
-        }
-    }
-}

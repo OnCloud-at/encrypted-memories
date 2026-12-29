@@ -479,24 +479,14 @@ struct MainView: View {
             WindowSheetReader(onChange: { windowShowsSheet = $0 }, onMenuChange: { windowShowsMenu = $0 })
         )
         .modifier(
-            LibraryIntroductions(
-                ready: model.libraryReady && timelineModel.initialLibraryLoadState.knownCount != nil
-                    && onThisDayHostState.allowsArea && !onThisDayCover.isCovered
-                    && !showsOnThisDayArea && !uploadCoordinator.isDestinationSheetPresented,
-                uploads: uploadCoordinator.stats,
-                backup: { emptyLibraryBackupAction },
-                automaticBackupIsRunning: model.photoBackupController?.isSyncing == true
-                    || model.backupController?.isSyncing == true,
-                backupIsOff: backupIsOff)
-        )
-        .modifier(
             ReleaseIntroductionSheet(
                 ready: windowAppearsActive,
                 smartSearch: { model.smartSearch },
                 openSearch: {
                     model.selectedSettingsTab = .smartSearch
                     openSettings()
-                })
+                },
+                backup: model.photoBackupController)
         )
         .task(id: AppRoutes.inbox.pending) { await openPendingRoute() }
         // Settings shows the thumbnails of hidden memories from the feed of the library window that appeared last.

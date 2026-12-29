@@ -92,6 +92,7 @@ struct IntroductionStage: View {
 
     let scene: IntroductionScene
     let selected: Bool
+    var showsBackupMarks = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
@@ -118,6 +119,19 @@ struct IntroductionStage: View {
                     let group = scene.items.indices.filter { scene.items[$0].group == item.group }
                     let place = placement(arrangement, at: index, rank: group.firstIndex(of: index) ?? 0, in: size)
                     IntroductionPhotoTile(image: photos.tiles[item.photo])
+                        .overlay(alignment: .bottomTrailing) {
+                            if showsBackupMarks {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(.white, .green)
+                                    .padding(4)
+                                    .transition(.scale.combined(with: .opacity))
+                            }
+                        }
+                        .animation(
+                            reduceMotion ? nil : .easeInOut(duration: 0.2).delay(Double(index) * 0.04),
+                            value: showsBackupMarks
+                        )
                         .frame(width: place.frame.width, height: place.frame.height)
                         .clipShape(.rect(cornerRadius: place.radius))
                         .shadow(color: .black.opacity(0.22), radius: 5, y: 3)

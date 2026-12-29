@@ -518,7 +518,8 @@ private struct MobileMainTabView: View {
                     openSearch: {
                         sceneContext.settingsPath = [.smartSearch]
                         sceneContext.settingsPresented = true
-                    })
+                    },
+                    backup: libraryModel.photoBackup)
             )
             // The continued backup question, asked only while nothing covers the root (#1108).
             .continuedBackupPrompt(controller: libraryModel.photoBackup)

@@ -68,7 +68,7 @@ final class BackupLocalDataPurgeTests: XCTestCase {
         )
 
         let next = Introductions(release: 1, defaults: defaults, existingLibrary: { false })
-        XCTAssertNil(next.offer(session: .signedOut, external: false, now: .distantFuture))
+        XCTAssertNil(next.offer(session: .signedOut, external: false))
         XCTAssertNil(defaults.string(forKey: "backup.folderBookmarks.v1"))
         XCTAssertTrue(BackupLocalDataPurge.isPurgePending(defaults: defaults))
     }

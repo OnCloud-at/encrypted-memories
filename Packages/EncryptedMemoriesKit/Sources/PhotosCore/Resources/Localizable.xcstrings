@@ -8433,11 +8433,25 @@
         "de": { "stringUnit": { "state": "translated", "value": "Findet Fotos nach Ort, Zeit und Inhalt." } }
       }
     },
-    "intro.backup_tip": {
+    "intro.backup_summary": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Back up this device’s photos to Proton Drive." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Sichere die Fotos dieses Geräts in Proton Drive." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Backs up your photos and videos to Proton Drive, encrypted." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sichert deine Fotos und Videos verschlüsselt in Proton Drive." } }
+      }
+    },
+    "intro.next": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Next" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Weiter" } }
+      }
+    },
+    "intro.photos_backup": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Photos Backup" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Foto-Backup" } }
       }
     },
     "intro.new": {

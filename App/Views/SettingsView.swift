@@ -603,7 +603,7 @@ private struct PhotoLibraryBackupSection: View {
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     if controller.accessState.isDenied {
-                        photoAccessDeniedNote
+                        PhotoBackupAccessNote(access: controller.accessState).font(.system(size: 11))
                     }
                     Spacer()
                     Button(L10n.string("settings.photos_backup_enable")) {
@@ -655,14 +655,9 @@ private struct PhotoLibraryBackupSection: View {
                         }
                     }
                 }
-                if display.asksForPhotoAccess {
-                    // The backup is on, but the app may not read the photos: where to grant the access (#1731).
-                    photoAccessDeniedNote
-                }
-                if controller.accessState == .limited {
-                    Text(L10n.string("settings.photos_backup_limited"))
+                if display.asksForPhotoAccess || controller.accessState == .limited {
+                    PhotoBackupAccessNote(access: display.asksForPhotoAccess ? .denied : controller.accessState)
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
                 }
                 if let message = controller.lastMessage {
                     Text(message)
@@ -672,7 +667,7 @@ private struct PhotoLibraryBackupSection: View {
                 }
                 HStack {
                     Spacer()
-                    Button(L10n.string("settings.photos_backup_disable")) { controller.disableBackup() }
+                    Button(L10n.string("settings.photos_backup_disable")) { controller.disableFromUserAction() }
                         .controlSize(.small)
                 }
                 .sheet(isPresented: $showFailedList) {
@@ -687,13 +682,6 @@ private struct PhotoLibraryBackupSection: View {
             controller.firstBackupScreenSeen()
             rowModel.cancel()
         }
-    }
-
-    /// Missing Photos access and where to grant it, for a backup that is off or on.
-    private var photoAccessDeniedNote: some View {
-        Text("settings.photos_backup_denied_macos")
-            .font(.system(size: 11))
-            .foregroundStyle(.orange)
     }
 }
 

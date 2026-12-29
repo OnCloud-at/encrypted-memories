@@ -5,12 +5,6 @@ import Testing
 
 @MainActor struct IntroductionsTests {
     private let midnight = Date(timeIntervalSinceReferenceDate: 0)
-    private var calendar: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .gmt
-        return calendar
-    }
-
     private func withInstallation(_ run: (UserDefaults) -> Void) throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -18,15 +12,19 @@ import Testing
         run(defaults)
     }
 
-    @Test func signingInEndsTheWelcomeEvenWhenTheKeychainSignsInAutomatically() throws {
+    @Test func firstSignInReplacesWelcomeWithTheSameTourEvenWithASavedSession() throws {
         try withInstallation { defaults in
             let history = Introductions(release: 1, defaults: defaults, existingLibrary: { false })
-            #expect(history.offer(session: .signedOut, external: false, now: midnight) == .welcome)
-            #expect(history.offer(session: .signedOut, external: true, now: midnight) == nil)
-            #expect(history.offer(session: .restoring, external: false, now: midnight) == nil)
+            #expect(history.offer(session: .signedOut, external: false) == .welcome)
+            #expect(history.offer(session: .signedOut, external: true) == nil)
+            #expect(history.offer(session: .restoring, external: false) == nil)
             history.signedIn(at: midnight)
-            #expect(history.offer(session: .usable, external: false, libraryReady: true, now: midnight) == nil)
-            #expect(history.offer(session: .signedOut, external: false, now: midnight) == nil)
+            #expect(history.offer(session: .usable, external: false, libraryReady: true) == .release)
+            #expect(history.offer(session: .signedOut, external: false) == nil)
+            history.releaseAppeared()
+            let reopened = Introductions(release: 1, defaults: defaults, existingLibrary: { true })
+            reopened.signedIn(at: midnight)
+            #expect(reopened.offer(session: .usable, external: false, libraryReady: true) == nil)
         }
     }
 
@@ -42,7 +40,7 @@ import Testing
         try withInstallation { defaults in
             let history = Introductions(
                 release: 1, defaults: defaults, existingLibrary: { Introductions.hasLibrary(in: base) })
-            #expect(history.offer(session: .signedOut, external: false, now: midnight) == .welcome)
+            #expect(history.offer(session: .signedOut, external: false) == .welcome)
         }
 
         let database = LibraryDatabaseLocation.databaseURL(uid: "existing-account", in: base)
@@ -51,18 +49,18 @@ import Testing
         try withInstallation { defaults in
             let history = Introductions(
                 release: 1, defaults: defaults, existingLibrary: { Introductions.hasLibrary(in: base) })
-            #expect(history.offer(session: .signedOut, external: false, now: midnight) == nil)
+            #expect(history.offer(session: .signedOut, external: false) == nil)
             history.signedIn(at: midnight)
-            #expect(history.offer(session: .usable, external: false, libraryReady: true, now: midnight) == .release)
+            #expect(history.offer(session: .usable, external: false, libraryReady: true) == .release)
         }
     }
 
     @Test func anUnreadableLibraryIsNeitherAnUpdateNorANewInstall() throws {
         try withInstallation { defaults in
             let history = Introductions(release: 1, defaults: defaults, existingLibrary: { nil })
-            #expect(history.offer(session: .signedOut, external: false, now: midnight) == nil)
+            #expect(history.offer(session: .signedOut, external: false) == nil)
             history.signedIn(at: midnight)
-            #expect(history.offer(session: .usable, external: false, libraryReady: true, now: midnight) == nil)
+            #expect(history.offer(session: .usable, external: false, libraryReady: true) == nil)
             #expect(defaults.object(forKey: Introductions.key) == nil)
         }
     }
@@ -71,9 +69,9 @@ import Testing
         try withInstallation { defaults in
             let history = Introductions(release: 1, defaults: defaults, existingLibrary: { true })
             history.signedIn(at: midnight)
-            #expect(history.offer(session: .usable, external: true, libraryReady: true, now: midnight) == .release)
-            #expect(history.offer(session: .usable, external: false, now: midnight) == nil)
-            #expect(history.offer(session: .restoring, external: false, libraryReady: true, now: midnight) == nil)
+            #expect(history.offer(session: .usable, external: true, libraryReady: true) == .release)
+            #expect(history.offer(session: .usable, external: false) == nil)
+            #expect(history.offer(session: .restoring, external: false, libraryReady: true) == nil)
             let firstWindow = UUID()
             let otherWindow = UUID()
             #expect(history.claimRelease(for: firstWindow))
@@ -83,49 +81,27 @@ import Testing
             history.closeRelease(for: firstWindow)
             #expect(history.claimRelease(for: otherWindow))
             let restart = Introductions(release: 1, defaults: defaults, existingLibrary: { false })
-            #expect(restart.offer(session: .usable, external: false, libraryReady: true, now: midnight) == .release)
+            #expect(restart.offer(session: .usable, external: false, libraryReady: true) == .release)
             #expect(restart.claimRelease(for: firstWindow))
             restart.releaseAppeared()
             #expect(!restart.releaseTakesPriority)
             restart.closeRelease(for: firstWindow)
             let restored = Introductions(release: 1, defaults: defaults, existingLibrary: { false })
-            #expect(restored.offer(session: .usable, external: false, libraryReady: true, now: midnight) == nil)
-            #expect(restored.offer(session: .signedOut, external: false, now: midnight) == nil)
+            #expect(restored.offer(session: .usable, external: false, libraryReady: true) == nil)
+            #expect(restored.offer(session: .signedOut, external: false) == nil)
         }
     }
 
     @Test func onlyANewPageCanIntroduceAnotherRelease() throws {
         try withInstallation { defaults in
-            Introductions(release: 1, defaults: defaults, existingLibrary: { false }).signedIn(at: midnight)
-            let tomorrow = midnight.addingTimeInterval(86_400)
+            let initial = Introductions(release: 1, defaults: defaults, existingLibrary: { false })
+            initial.signedIn(at: midnight)
+            initial.releaseAppeared()
             let next = Introductions(release: 2, defaults: defaults, existingLibrary: { true })
-            #expect(next.offer(session: .usable, external: false, libraryReady: true, now: tomorrow) == .release)
+            #expect(next.offer(session: .usable, external: false, libraryReady: true) == .release)
             next.releaseAppeared()
             let reopened = Introductions(release: 2, defaults: defaults, existingLibrary: { false })
-            #expect(
-                reopened.offer(
-                    session: .usable, external: false, libraryReady: true, backupAvailableAndOff: true,
-                    now: tomorrow, calendar: calendar) == .backup)
-        }
-    }
-
-    @Test func backupWaitsForAnotherCalendarDayAndAnAvailableActionAcrossAccounts() throws {
-        try withInstallation { defaults in
-            let history = Introductions(release: 1, defaults: defaults, existingLibrary: { false })
-            history.signedIn(at: midnight.addingTimeInterval(-2))
-            @MainActor func offer(_ seconds: TimeInterval, off: Bool) -> Introductions.Offer? {
-                history.offer(
-                    session: .usable, external: false, libraryReady: true, backupAvailableAndOff: off,
-                    now: midnight.addingTimeInterval(seconds), calendar: calendar)
-            }
-            #expect(offer(-1, off: true) == nil)
-            history.signedIn(at: midnight)
-            #expect(offer(0, off: false) == nil)
-            #expect(offer(0, off: true) == .backup)
-            #expect(
-                history.offer(
-                    session: .usable, external: true, libraryReady: true, backupAvailableAndOff: true,
-                    now: midnight, calendar: calendar) == nil)
+            #expect(reopened.offer(session: .usable, external: false, libraryReady: true) == nil)
         }
     }
 }

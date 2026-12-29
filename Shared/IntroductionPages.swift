@@ -1,5 +1,6 @@
 import DesignSystemCore
 import MLSearchCore
+import PhotoLibraryBackupAdapter
 import PhotosCore
 import SwiftUI
 
@@ -277,7 +278,8 @@ enum ReleaseIntroduction {
                 ? .init(searchScene(enabled: false), "intro.off", "intro.recognition", action: "action.open_settings")
                 : nil
         let duplicates = ReleasePage.Picture(duplicatesScene, "duplicates.title", "intro.duplicates")
-        return [collections, searchPicture, duplicates].compactMap { $0 }
+        let backup = ReleasePage.Picture(backupScene, "intro.backup", "intro.backup_summary", offersBackup: true)
+        return [collections, searchPicture, duplicates, backup].compactMap { $0 }
     }
 
     private static func items(_ groups: [[String]]) -> [IntroductionScene.Item] {
@@ -342,6 +344,17 @@ enum ReleaseIntroduction {
             steps: [.pairs(titles, merged: []), .pairs(titles, merged: [0])], ambient: "dusk")
     }
 
+    private static var backupScene: IntroductionScene {
+        IntroductionScene(
+            items: items([
+                [
+                    "waves", "lake", "dusk", "tulip", "alps", "puppy", "coffee", "trees", "cat", "hike", "beach",
+                    "balloon",
+                ]
+            ]),
+            steps: [.grid], ambient: "lake")
+    }
+
     static func canOpenSearch(_ search: MLSmartSearchController?) -> Bool {
         guard let search, search.snapshot.isOff else { return false }
         let starting = search.startSwitch.isStarting(search.snapshot)
@@ -356,20 +369,23 @@ struct ReleasePage: View {
         let detail: String.LocalizationValue
 
         let action: String.LocalizationValue?
+        let offersBackup: Bool
 
         fileprivate init(
             _ scene: IntroductionScene, _ title: String.LocalizationValue, _ detail: String.LocalizationValue,
-            action: String.LocalizationValue? = nil
+            action: String.LocalizationValue? = nil, offersBackup: Bool = false
         ) {
             self.scene = scene
             self.title = title
             self.detail = detail
             self.action = action
+            self.offersBackup = offersBackup
         }
     }
 
     let pictures: [Picture]
     let openTarget: (() -> Void)?
+    let backup: PhotoLibraryBackupController?
     let close: () -> Void
     @Environment(\.dynamicTypeSize) private var type
     @State private var index = 0
@@ -388,8 +404,13 @@ struct ReleasePage: View {
 
     private var page: some View {
         VStack(alignment: leading ? .leading : .center, spacing: 12) {
-            Text(L10n.string("intro.new")).font(.footnote.weight(.semibold))
-                .dynamicTypeSize(...DynamicTypeSize.accessibility1).foregroundStyle(.secondary)
+            HStack {
+                Text(L10n.string("intro.new")).font(.footnote.weight(.semibold))
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1).foregroundStyle(.secondary)
+                Spacer()
+                Button(L10n.string("infopanel.close"), systemImage: "xmark", action: close)
+                    .labelStyle(.iconOnly)
+            }
             #if os(macOS)
                 slide(index).id(index)
             #else
@@ -415,18 +436,22 @@ struct ReleasePage: View {
                     }
                     Spacer()
                 #endif
-                Button(action: close) {
-                    Text(L10n.string("action.done"))
+                Button {
+                    if lastPage { close() } else { index += 1 }
+                } label: {
+                    Text(L10n.string(lastPage ? "action.done" : "intro.next"))
                         #if os(iOS)
                             .frame(maxWidth: .infinity).padding(.vertical, 6)
                         #endif
                 }
                 .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("introduction.done")
+                .accessibilityIdentifier(lastPage ? "introduction.done" : "introduction.next")
             }
         }
         .padding(18).tint(ProtonColor.primary)
     }
+
+    private var lastPage: Bool { index == pictures.count - 1 }
 
     private var leading: Bool {
         #if os(macOS)
@@ -441,8 +466,12 @@ struct ReleasePage: View {
         return GeometryReader { proxy in
             ScrollView {
                 VStack(alignment: leading ? .leading : .center, spacing: 8) {
-                    IntroductionStage(scene: picture.scene, selected: position == index)
-                        .frame(height: artworkHeight(available: proxy.size.height))
+                    IntroductionStage(
+                        scene: picture.scene, selected: position == index,
+                        showsBackupMarks: picture.offersBackup && backup?.isEnabled == true
+                            && backup?.accessState == .full
+                    )
+                    .frame(height: artworkHeight(available: proxy.size.height))
                     Text(L10n.string(picture.title)).font(.title.bold()).accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("introduction.title.\(position)")
                     Text(L10n.string(picture.detail)).foregroundStyle(.secondary)
@@ -451,6 +480,9 @@ struct ReleasePage: View {
                             openTarget()
                         }
                         .frame(minHeight: 44)
+                    }
+                    if picture.offersBackup, let backup {
+                        IntroductionBackupToggle(controller: backup)
                     }
                 }
                 .multilineTextAlignment(leading ? .leading : .center)
@@ -466,6 +498,35 @@ struct ReleasePage: View {
         #else
             type.isAccessibilitySize ? 180 : max(180, min(470, available - 155))
         #endif
+    }
+}
+
+private struct IntroductionBackupToggle: View {
+    let controller: PhotoLibraryBackupController
+    @State private var enabling = false
+
+    var body: some View {
+        Toggle(L10n.string("intro.photos_backup"), isOn: Binding(get: { controller.isEnabled }, set: setBackup))
+            .toggleStyle(.switch)
+            .disabled(
+                !controller.isAvailable || (!controller.isEnabled && (enabling || controller.accessState.isDenied))
+            )
+            .accessibilityIdentifier("introduction.backup")
+        PhotoBackupAccessNote(access: controller.accessState, offersSettings: true)
+    }
+
+    private func setBackup(_ enabled: Bool) {
+        guard IntroductionLaunch.admitted else { return }
+        if enabled {
+            guard !enabling else { return }
+            enabling = true
+            Task {
+                await controller.enableBackup()
+                enabling = false
+            }
+        } else {
+            controller.disableFromUserAction()
+        }
     }
 }
 

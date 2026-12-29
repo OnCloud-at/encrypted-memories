@@ -67,8 +67,9 @@ final class MobileLibraryUITests: XCTestCase {
         ]
         app.launch()
         let question = app.alerts["Backup im Hintergrund fortsetzen?"]
+        let next = app.buttons["introduction.next"]
         let close = app.buttons["introduction.done"]
-        XCTAssertTrue(close.waitForHostedExistence(), "The update appears while the backup is running")
+        XCTAssertTrue(next.waitForHostedExistence(), "The update appears while the backup is running")
         XCTAssertFalse(question.exists)
         let title = app.staticTexts["introduction.title.0"]
         XCTAssertTrue(title.waitForHostedExistence())
@@ -80,11 +81,20 @@ final class MobileLibraryUITests: XCTestCase {
         if !picture.frame.contains(copy.frame) { picture.swipeUp() }
         XCTAssertGreaterThan(copy.frame.height, 100, "The journey uses the largest text size")
         XCTAssertTrue(picture.frame.insetBy(dx: -1, dy: -1).contains(copy.frame), "The sentence fits after scrolling")
-        XCTAssertTrue(close.isHittable)
+        XCTAssertTrue(next.isHittable)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "Duplicates at the largest text size"
         screenshot.lifetime = .keepAlways
         add(screenshot)
+        next.tap()
+        XCTAssertTrue(close.waitForHostedExistence())
+        let backup = app.switches["introduction.backup"]
+        XCTAssertTrue(backup.waitForHostedExistence())
+        XCTAssertEqual(backup.value as? String, "1", "An existing backup remains enabled")
+        let backupScreenshot = XCTAttachment(screenshot: app.screenshot())
+        backupScreenshot.name = "Photos backup tour"
+        backupScreenshot.lifetime = .keepAlways
+        add(backupScreenshot)
         close.tap()
         XCTAssertTrue(close.waitForHostedDisappearance())
         XCTAssertTrue(question.waitForHostedExistence(), "The backup question follows the update")
@@ -94,7 +104,7 @@ final class MobileLibraryUITests: XCTestCase {
 
         launch("-EncryptedMemoriesIntroductionUpdate")
         XCTAssertTrue(firstPhoto.waitForHostedExistence())
-        XCTAssertFalse(app.buttons["introduction.done"].waitForExistence(timeout: 5))
+        XCTAssertFalse(next.waitForExistence(timeout: 5))
     }
 
     func testLibraryShowsThePhotosOfTheAccount() {
