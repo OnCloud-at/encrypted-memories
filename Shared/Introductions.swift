@@ -19,14 +19,15 @@ enum IntroductionLaunch {
                 #if os(iOS)
                     if MobileUITestLaunch.isRequested {
                         let arguments = ProcessInfo.processInfo.arguments
-                        guard arguments.contains("-EncryptedMemoriesIntroductionUpdate"),
+                        let firstSignIn = arguments.contains("-EncryptedMemoriesIntroductionFirstSignIn")
+                        guard firstSignIn || arguments.contains("-EncryptedMemoriesIntroductionUpdate"),
                             let defaults = UserDefaults(suiteName: "introduction-fixture")
                         else { return nil }
                         if arguments.contains("-EncryptedMemoriesIntroductionReset") {
                             defaults.removePersistentDomain(forName: "introduction-fixture")
                         }
                         return Introductions(
-                            release: ReleaseIntroduction.number, defaults: defaults, existingLibrary: { true })
+                            release: ReleaseIntroduction.number, defaults: defaults, existingLibrary: { !firstSignIn })
                     }
                 #endif
                 if NSClassFromString("XCTestCase") != nil

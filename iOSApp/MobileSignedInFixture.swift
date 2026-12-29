@@ -202,6 +202,9 @@ import os
             } else if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesContinuedBackupPromptFixture") {
                 installContinuedBackupPromptFixture()
             }
+            if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesIntroductionFirstSignIn") {
+                _ = installBackupFixture(named: "introduction-backup", install: { _ in true })
+            }
             if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesSmartCollectionsFixture") {
                 runtime.libraryModel.installIsolatedSmartSearchForTesting(
                     MobileFixtureSmartSearch.makeController(directory: cacheDirectory, pets: Array(items.prefix(3))))

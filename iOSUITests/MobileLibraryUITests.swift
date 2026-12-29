@@ -113,6 +113,35 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Select"].exists)
     }
 
+    func testFirstSignInOffersPhotosBackupOff() {
+        app = UITestApplication.make()
+        app.launchArguments += [
+            "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesIntroductionFirstSignIn",
+            "-EncryptedMemoriesIntroductionReset", "-AppleLanguages", "(de)", "-AppleLocale", "de_AT",
+        ]
+        app.resetAuthorizationStatus(for: .photos)
+        app.launch()
+
+        let next = app.buttons["introduction.next"]
+        XCTAssertTrue(next.waitForHostedExistence())
+        next.tap()
+        XCTAssertTrue(app.staticTexts["introduction.title.1"].waitForHostedExistence())
+        next.tap()
+
+        let backup = app.switches["introduction.backup"]
+        XCTAssertTrue(backup.waitForHostedExistence())
+        XCTAssertEqual(backup.value as? String, "0")
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "First sign-in Photos backup off"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+
+        let done = app.buttons["introduction.done"]
+        done.tap()
+        XCTAssertTrue(done.waitForHostedDisappearance())
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+    }
+
     /// A slow inspection drag shows no date label. A brisk drag shows the month and year beside the scroll indicator,
     /// and the label fades out after the scrolling stops. The DEBUG test element keeps the last state and counts the
     /// appearances (and the appearances laid out opaque inside the grid), because XCTest queries wait for an idle app
