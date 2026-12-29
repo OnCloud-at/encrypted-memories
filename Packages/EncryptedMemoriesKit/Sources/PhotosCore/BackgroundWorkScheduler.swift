@@ -27,12 +27,15 @@ public struct BackgroundWorkUnit {
 
     public enum End: String, Sendable, BackgroundLogName {
         case ran
+        /// The device stopped permitting this visit. A lower rank can yield back when the unit is ready again.
+        case blocked
         case notNeeded
         case interrupted
 
         fileprivate var outcome: BackgroundWindowOutcome {
             switch self {
             case .ran: .ran
+            case .blocked: .deferred
             case .notNeeded: .notNeeded
             case .interrupted: .failed
             }
@@ -406,6 +409,7 @@ public final class BackgroundWorkScheduler {
             }
             guard let end = await run(unit, in: kind, round: round, yieldingTo: open[..<index]) else { continue }
             if unit.rank == .backup { round.finishBackupWindows(end.outcome) }
+            if end == .blocked { continue }
             open.remove(at: index)
             if end == .interrupted || (end == .ran && outcome != .failed) { outcome = end.outcome }
         }
@@ -427,7 +431,7 @@ public final class BackgroundWorkScheduler {
         let work = Task<BackgroundWorkUnit.End?, Never> {
             guard !Task.isCancelled else { return nil }
             guard runtimeState.snapshot().executionOpportunity.permitsLibraryStep, unit.isReady(in: kind) else {
-                return .notNeeded
+                return nil
             }
             let end = await unit.run(kind)
             return Task.isCancelled ? nil : end

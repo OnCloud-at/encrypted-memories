@@ -3882,6 +3882,11 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         }
 
         func testALongWindowDoesNotInterruptAShortScan() async throws {
+            try await checkLongWindowAfterScan(losesWiFi: false)
+            try await checkLongWindowAfterScan(losesWiFi: true)
+        }
+
+        private func checkLongWindowAfterScan(losesWiFi: Bool) async throws {
             let runtime = LibraryRuntimeState.makeProcessState()
             let fixture = try makeRefreshFixture(prefix: "refresh-scan-running", runtime: runtime)
             defer { fixture.cleanup() }
@@ -3899,7 +3904,17 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertEqual(controller.windowState(isShort: false), .ready)
 
             let scheduler = BackgroundWorkScheduler(runtimeState: runtime)
-            scheduler.accountStarted([controller.backgroundWorkUnit(owner: .iOSBackgroundTask)])
+            scheduler.accountStarted([
+                controller.backgroundWorkUnit(owner: .iOSBackgroundTask),
+                BackgroundWorkUnit(
+                    .timeline, needsLibrary: false,
+                    state: { _ in runtime.snapshot().network.isExpensive ? .ready : .idle },
+                    run: { _ in
+                        XCTAssertEqual(controller.reconcileStartsForTesting, 0)
+                        runtime.update { $0.network.isExpensive = false }
+                        return .ran
+                    }),
+            ])
             let ended = WorkCompletion()
             let upload = Task {
                 defer { ended.finish() }
@@ -3909,17 +3924,24 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertEqual(completion.waiterCount, 1)
 
             let writer = NonCooperativeWriterLatch()
-            controller.instantWorkRetirementTimeout = .zero
-            XCTAssertTrue(controller.installInstantWorkTaskForTesting(makeNonCooperativeWriter(writer)))
-            await writer.waitUntilBlocked()
+            if losesWiFi {
+                runtime.update { $0.network.isExpensive = true }
+            } else {
+                controller.instantWorkRetirementTimeout = .zero
+                XCTAssertTrue(controller.installInstantWorkTaskForTesting(makeNonCooperativeWriter(writer)))
+                await writer.waitUntilBlocked()
+            }
             release.finish()
             let refreshEnd = await refresh.value
             XCTAssertEqual(refreshEnd, .ran)
-            XCTAssertTrue(controller.isRetiringInstantWorkForTesting)
-            XCTAssertFalse(completion.isFinished, "the scan still owns the run lock")
-            await writer.release()
+            if !losesWiFi {
+                XCTAssertTrue(controller.isRetiringInstantWorkForTesting)
+                XCTAssertFalse(completion.isFinished, "the scan still owns the run lock")
+                await writer.release()
+            }
             let outcome = await upload.value
             XCTAssertEqual(outcome, .ran)
+            XCTAssertFalse(runtime.snapshot().network.isExpensive)
             XCTAssertEqual(controller.reconcileStartsForTesting, 1)
             await controller.shutdown()
         }
