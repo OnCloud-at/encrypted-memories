@@ -57,7 +57,7 @@ private final class LocationWriteBarrier: @unchecked Sendable {
 }
 
 @Suite struct PhotoLocationStoreTests {
-    @Test func roundTripsEncryptedCoordinates() {
+    @Test func roundTripsEncryptedCoordinates() throws {
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let key = SymmetricKey(size: .bits256)
@@ -69,6 +69,30 @@ private final class LocationWriteBarrier: @unchecked Sendable {
         let reopened = PhotoLocationStore(directory: dir)
         reopened.configure(accountUID: "acct", key: key)
         #expect(reopened.load() == coords)
+
+        let lease = try #require(reopened.captureSessionLease())
+        let added = coord("c", 47.1, 13.1)
+        let updated = coord("a", 46.8, 12.0)
+        let expected = PhotoLocationSnapshot(coordinates: [updated, coords[1], added], noLocationUIDs: [uid("d")])
+        for page in [
+            PhotoLocationDelta(coordinates: [coord("a", 46, 11)], noLocationUIDs: [uid("c"), uid("d")]),
+            PhotoLocationDelta(coordinates: [added, updated], noLocationUIDs: [uid("a"), uid("b")]),
+        ] {
+            let write = try #require(reopened.captureWriteLease(ifCurrent: lease))
+            try #require(reopened.append(page, compactionSnapshot: expected, with: write))
+        }
+        #expect(reopened.loadSnapshot() == expected)
+
+        // Only the authenticated prefix may contribute after damage to the final update.
+        let journal = try #require(
+            try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+                .first { $0.pathExtension == "log" })
+        var bytes = try Data(contentsOf: journal)
+        bytes[bytes.count - 1] ^= 1
+        try bytes.write(to: journal)
+        let prefix = PhotoLocationSnapshot(
+            coordinates: [coord("a", 46, 11), coords[1]], noLocationUIDs: [uid("c"), uid("d")])
+        #expect(reopened.loadSnapshot() == prefix)
     }
 
     @Test func onDiskBlobIsNeverPlaintext() throws {
@@ -85,19 +109,28 @@ private final class LocationWriteBarrier: @unchecked Sendable {
         #expect(!String(decoding: bytes, as: UTF8.self).contains("47.812345"))  // coordinate not in cleartext
     }
 
-    @Test func wrongKeyOrAccountReadsEmpty() {
+    @Test func wrongKeyOrAccountReadsEmpty() throws {
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = PhotoLocationStore(directory: dir)
-        store.configure(accountUID: "acct", key: SymmetricKey(size: .bits256))
-        store.save([coord("a", 47.8, 13.0)])
+        let key = SymmetricKey(size: .bits256)
+        let session = store.configure(accountUID: "acct", key: key)
+        let pins = (0..<512).map { coord(String($0), 47.8, 13.0) }
+        store.save(pins)
+        let lease = try #require(store.captureWriteLease(ifCurrent: session))
+        let page = PhotoLocationDelta(noLocationUIDs: Set(pins.map(\.uid)))
+        try #require(store.append(page, compactionSnapshot: PhotoLocationSnapshot(coordinates: pins), with: lease))
+        let restored = store.loadSnapshot()
+        #expect(restored.coordinates == pins)
+        #expect(restored.noLocationUIDs.isEmpty)
+        #expect(restored.noLocationUIDs.capacity < pins.count)
 
         let wrongKey = PhotoLocationStore(directory: dir)
         wrongKey.configure(accountUID: "acct", key: SymmetricKey(size: .bits256))
         #expect(wrongKey.load().isEmpty)
 
         let wrongAccount = PhotoLocationStore(directory: dir)
-        wrongAccount.configure(accountUID: "other", key: SymmetricKey(size: .bits256))
+        wrongAccount.configure(accountUID: "other", key: key)
         #expect(wrongAccount.load().isEmpty)
     }
 
