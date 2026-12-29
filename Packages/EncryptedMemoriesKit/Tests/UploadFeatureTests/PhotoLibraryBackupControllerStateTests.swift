@@ -3682,27 +3682,37 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         }
 
         func testTheEndOfAWindowStopsThePassItCarries() async throws {
-            let fixture = try makeRefreshFixture(prefix: "window-end-stops-pass")
+            let runtime = LibraryRuntimeState.makeProcessState()
+            let fixture = try makeRefreshFixture(prefix: "window-end-stops-pass", runtime: runtime)
             defer { fixture.cleanup() }
             let controller = fixture.controller
-            controller.replaceScanForTesting {
-                let (held, _) = AsyncStream<Void>.makeStream()
-                for await _ in held {}
-                throw CancellationError()
-            }
-            for kind in [BackgroundWindowKind.photoBackup, .libraryRefresh] {
-                let scheduler = BackgroundWorkScheduler(runtimeState: LibraryRuntimeState())
-                scheduler.accountStarted([controller.backgroundWorkUnit(owner: .iOSBackgroundTask)])
+            let scheduler = BackgroundWorkScheduler(runtimeState: runtime)
+            scheduler.accountStarted([controller.backgroundWorkUnit(owner: .iOSBackgroundTask)])
+            let cases: [(BackgroundWindowKind, Bool)] = [
+                (.photoBackup, false), (.libraryRefresh, false), (.photoBackup, true),
+            ]
+            for (kind, returns) in cases {
+                let started = WorkCompletion()
+                let release = WorkCompletion()
+                controller.replaceScanForTesting {
+                    started.finish()
+                    await release.wait()
+                    XCTAssertEqual(Task.isCancelled, !returns)
+                    try Task.checkCancellation()
+                }
                 let window = Task { await scheduler.run(kind) }
-                let started = await waitUntil { controller.isSyncing }
-                XCTAssertTrue(started)
-
+                await started.wait()
+                let runID = try XCTUnwrap(controller.activeExecutionRunID)
+                if returns { runtime.update { $0.executionOpportunity = .foregroundInactive } }
                 window.cancel()
-
-                let stopped = await waitUntil { !controller.isSyncing }
-                XCTAssertTrue(stopped, "\(kind)")
-                if !stopped { controller.stopSync() }
                 _ = await window.value
+                if returns {
+                    XCTAssertEqual(controller.activeExecutionRunID, runID)
+                    XCTAssertFalse(controller.isRunnerStopPendingForTesting)
+                }
+                release.finish()
+                await controller.waitUntilRunSettled(runID)
+                XCTAssertFalse(controller.isSyncing)
             }
             await controller.shutdown()
         }

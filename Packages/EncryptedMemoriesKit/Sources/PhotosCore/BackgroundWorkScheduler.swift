@@ -435,7 +435,9 @@ public final class BackgroundWorkScheduler {
         let reconsider = {
             // Backup handles transient network changes itself. Indexing and suggestions lose their grant when the
             // charger window leaves, even when another processing window remains.
-            if !self.runtimeState.snapshot().executionOpportunity.permitsLibraryStep
+            let opportunity = self.runtimeState.snapshot().executionOpportunity
+            let keepsUpload = unit.rank == .backup && kind != .libraryRefresh && opportunity == .foregroundInactive
+            if (!opportunity.permitsLibraryStep && !keepsUpload)
                 || (round.refreshesBackup && round.backup.flatMap({ round.kind(for: $0) }) != nil)
                 || higher.contains(where: { round.kind(for: $0) != nil })
                 || (unit.rank != .backup && round.kind(for: unit) == nil)

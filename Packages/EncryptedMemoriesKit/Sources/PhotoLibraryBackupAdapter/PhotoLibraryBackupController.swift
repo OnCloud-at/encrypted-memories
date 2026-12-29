@@ -277,8 +277,6 @@ public final class PhotoLibraryBackupController {
     /// The admission of each waiting window. It runs while the window's run starts, before the run is reported active,
     /// because a waiting window resumes only later and another callback of the app can run before that.
     private var deferredStartAdmissions: [UUID: @MainActor (String) -> Void] = [:]
-    /// Background windows that hold a run they took over. Each wait ends with that run or with its window.
-    private var adoptedRunWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     /// The last `startSync` call deferred its pass to the first network path.
     private var lastStartWasDeferred = false
     let backgroundLog: BackgroundWorkLog
@@ -1282,7 +1280,7 @@ public final class PhotoLibraryBackupController {
             // A stop already ends the active pass, for example at the end of its short grace before iOS suspended the
             // app. The window does not take that pass over: it waits for its end, or for its own expiry, and then
             // runs its own pass.
-            await waitForAdoptedRun(StartedBackupRun(runID: stoppingRunID, task: stopping))
+            try? await stopping.valueUntilCancelled()
             guard !Task.isCancelled else { return .interrupted }
         }
         var started = runID == nil ? startSync(owner: owner, onAdmitted: onRunAdmitted) : nil
@@ -1301,7 +1299,7 @@ public final class PhotoLibraryBackupController {
             onRunStarted?(run.runID)
             await runner?.backgroundOpportunityChanged()
             await reconcileWake?.signal()
-            await waitForAdoptedRun(run)
+            try? await run.task.valueUntilCancelled()
             // The person's retry waited for Wi-Fi while the taken-over pass ran, and that pass does not carry it. The
             // window still has time, so it runs the retry as its own pass instead of leaving it to a later window.
             guard !Task.isCancelled, manualWiFiRetryPending, runtimeSignals.current().canEndWiFiWait,
@@ -1310,7 +1308,7 @@ public final class PhotoLibraryBackupController {
             backgroundLog.notice(
                 .photoBackup, "window.carriesRetryAfterTakeover", [(.init("owner"), Self.logValue(owner))])
             onRunStarted?(retry.runID)
-            await retry.task.value
+            try? await retry.task.valueUntilCancelled()
             return Task.isCancelled ? .interrupted : .ran
         }
         guard let run = started else {
@@ -1324,7 +1322,7 @@ public final class PhotoLibraryBackupController {
             return Task.isCancelled ? .interrupted : .notNeeded
         }
         onRunStarted?(run.runID)
-        await run.task.value
+        try? await run.task.valueUntilCancelled()
         return Task.isCancelled ? .interrupted : .ran
     }
 
@@ -1972,13 +1970,13 @@ public final class PhotoLibraryBackupController {
         stopCurrentSync()
     }
 
-    /// Stops the run of an expired OS background window of `owner`. While a scene is in the foreground, the person
-    /// watches the backup: a window keeps a run that it took over from an automatic pass, and a continued processing
-    /// task keeps every run it carries, because the person accepted it for that backup (#1108).
+    /// The foreground takes over the processing window's upload pass, including during scene activation.
+    /// A refresh scan still belongs to its short window.
     public func stopBackgroundWindowRun(runID: String, for owner: BackupExecutionOwner = .iOSBackgroundTask) {
         guard activeRunID == runID else { return }
-        if !runtimeSignals.current().isAppInBackground, owner == .iOSContinuedTask || activeRunOwner == .foreground {
-            return
+        if !runtimeSignals.current().isAppInBackground {
+            if activeRunOwner == .iOSBackgroundTask { activeRunOwner = .foreground }
+            if owner == .iOSContinuedTask || activeRunOwner == .foreground { return }
         }
         stopCurrentSync()
     }
@@ -2609,31 +2607,6 @@ public final class PhotoLibraryBackupController {
         guard activeRunOwner == .foreground, let activeRunID, let syncTask, runtimeSignals.current().isAppInBackground
         else { return nil }
         return StartedBackupRun(runID: activeRunID, task: syncTask)
-    }
-
-    /// Waits for a run that a background window took over. The cancellation of the window ends the wait at once; the
-    /// run then belongs to the app again, and the window's expiration decides whether it stops.
-    private func waitForAdoptedRun(_ run: StartedBackupRun) async {
-        let id = UUID()
-        Task { @MainActor [weak self] in
-            await run.task.value
-            self?.endAdoptedRunWait(id)
-        }
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                guard !Task.isCancelled else {
-                    continuation.resume()
-                    return
-                }
-                adoptedRunWaiters[id] = continuation
-            }
-        } onCancel: {
-            Task { @MainActor [weak self] in self?.endAdoptedRunWait(id) }
-        }
-    }
-
-    private func endAdoptedRunWait(_ id: UUID) {
-        adoptedRunWaiters.removeValue(forKey: id)?.resume()
     }
 
     private func cancelDeferredStartWait(_ id: UUID) {
