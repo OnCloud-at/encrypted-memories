@@ -5053,9 +5053,10 @@ struct ThumbnailFeedCoreTests {
         await afterClearFeed.stopPrefetch()
     }
 
-    @Test func liveCacheClearRestartsCurrentCrawlWithoutStaleCoverage() async throws {
+    @MainActor @Test func liveCacheClearRestartsCurrentCrawlWithoutStaleCoverage() async throws {
         let uids = (0..<4).map { Self.uid("live-clear-\($0)") }
-        let cache = Self.cache("live-clear")
+        let runtime = LibraryRuntimeState()
+        let cache = Self.cache("live-clear", runtimeState: runtime)
         let loader = RecordingLoader(
             payloads: Dictionary(uniqueKeysWithValues: uids.map { ($0, Self.pngData(width: 8, height: 8)) })
         )
@@ -5063,16 +5064,22 @@ struct ThumbnailFeedCoreTests {
             cache: cache,
             loader: loader,
             configuration: Self.configuration(downloadConcurrencyLimit: 1, batchSize: 2),
-            coverageStore: Self.checkpointStore(for: cache)
+            coverageStore: Self.checkpointStore(for: cache),
+            resourceCoordinator: await Self.coordinator(runtime)
         )
 
         await feed.startPrefetch(uids)
-        try await Self.waitForCrawl(feed)
+        try await feed.waitForPrefetchToFinish()
         #expect(await loader.requestCount() == uids.count)
 
+        let unit = feed.backgroundWorkUnit(isOwed: { false }, waitForStart: {})
+        runtime.update { $0.executionOpportunity = .backgroundPermitted }
+        #expect(unit.state(.photoBackup) == .idle)
         await feed.clearCacheAndRestartPrefetch()
-        try await Self.waitUntil { await loader.requestCount() == uids.count * 2 }
-        try await Self.waitForCrawl(feed)
+        let scheduler = BackgroundWorkScheduler(runtimeState: runtime)
+        scheduler.accountStarted([unit])
+        #expect(await scheduler.run(.photoBackup) == .ran)
+        #expect(await loader.requestCount() == uids.count * 2)
 
         for uid in uids { #expect(cache.hasUsableDiskData(uid)) }
         #expect(uids.allSatisfy { cache.hasUsableDiskData($0) })

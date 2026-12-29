@@ -1087,10 +1087,10 @@ public actor ThumbnailFeedCore {
     ) -> BackgroundWorkUnit {
         BackgroundWorkUnit(
             .thumbnails,
-            state: { [runtimeState = cache.runtimeState] in
+            state: { [weak self, runtimeState = cache.runtimeState] in
                 BackgroundWorkUnit.libraryState(
                     in: $0, work: .thumbnailCrawl, request: LibraryBackgroundWorkTuning.crawlBatch,
-                    isOwed: isOwed(), runtime: runtimeState)
+                    isOwed: self?.prefetchCompletion != nil || isOwed(), runtime: runtimeState)
             },
             run: { [weak self] _ in
                 await waitForStart()
