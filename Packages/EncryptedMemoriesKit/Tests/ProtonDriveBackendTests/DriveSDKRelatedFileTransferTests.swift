@@ -485,6 +485,48 @@ struct DriveSDKRelatedFileTransferTests {
         #expect(requestCount == 1)
     }
 
+    @Test func storageReadsDeliverExactlyTheEncryptedBodyAndDoNotRepairTruncation() async throws {
+        _ = relatedStreamCryptoReady
+        var error: NSError?
+        let key = try #require(CryptoGo.CryptoGenerateSessionKey(&error))
+        defer { _ = key.clear() }
+        let text = String(repeating: "abcdefgh", count: 8192)
+        let encrypted = try key.encrypt(CryptoGo.CryptoNewPlainMessageFromString(text))
+        let truncated = Data(encrypted.prefix(encrypted.count / 2))
+        RelatedFileBlockHTTP.reset(routes: ["/full": encrypted, "/short": truncated])
+        defer { RelatedFileBlockHTTP.reset() }
+        let governor = ProtonRequestGovernor()
+        let client = SDKHttpClient(
+            driveSession: makeSession(directory: FileManager.default.temporaryDirectory, governor: governor),
+            requestGovernor: governor, urlProtocolClasses: [RelatedFileBlockHTTP.self])
+        let crypto = DriveCrypto(addressKeys: [], signers: [])
+        for (path, expected) in [("full", encrypted), ("short", truncated)] {
+            let response = try await client.requestDownloadFromStorage(
+                method: "GET", url: "https://fixture.invalid/\(path)", content: Data(), headers: [],
+                downloadStreamCreator: ProtonDriveClientConfiguration.defaultDownloadStreamCreator
+            ).get()
+            guard case .stream(let source) = response.source, let onEnd = response.onStreamEnd else {
+                Issue.record("Expected a storage stream")
+                return
+            }
+            #expect(source.sessionBytes != nil)
+            let reader = AsyncBytesDownloadStream(stream: source, onEnd: onEnd)
+            var received = Data()
+            while received.count <= expected.count {
+                let (data, count) = try await reader.read(upTo: 8192)
+                if count == 0 { break }
+                received.append(data)
+            }
+            #expect(received == expected)
+            if path == "full" {
+                #expect(try crypto.decryptBlock(received, sessionKey: key) == Data(text.utf8))
+            } else {
+                #expect(throws: (any Error).self) { try crypto.decryptBlock(received, sessionKey: key) }
+            }
+        }
+        #expect(RelatedFileBlockHTTP.policies.count == 2)
+    }
+
     /// The blocks of an opened original load once until they are removed or damaged. Each open asks for the revision. A
     /// file that is only copied stays out of the cache.
     @Test func anOpenedOriginalLoadsOnceAndACopiedFileKeepsItsNetworkRule() async throws {

@@ -1,0 +1,184 @@
+diff --git a/Sources/Client/ProtonDriveClient/HttpClientProtocol.swift b/Sources/Client/ProtonDriveClient/HttpClientProtocol.swift
+index 0d4d5757d..854416e65 100644
+--- a/Sources/Client/ProtonDriveClient/HttpClientProtocol.swift
++++ b/Sources/Client/ProtonDriveClient/HttpClientProtocol.swift
+@@ -57,0 +58 @@ public struct HttpClientStream {
++    let onStreamEnd: ((Error?) -> Void)?
+@@ -69 +70,2 @@ public struct HttpClientStream {
+-        statusCode: Int
++        statusCode: Int,
++        onStreamEnd: ((Error?) -> Void)? = nil
+@@ -71,0 +74 @@ public struct HttpClientStream {
++        self.onStreamEnd = onStreamEnd
+@@ -80,0 +84,2 @@ public struct AnyAsyncSequence<Element>: AsyncSequence {
++    // A custom creator can transform the sequence. Only an unwrapped URLSession response uses its concrete iterator.
++    let sessionBytes: URLSession.AsyncBytes?
+@@ -83,0 +89 @@ public struct AnyAsyncSequence<Element>: AsyncSequence {
++        sessionBytes = sequence as? URLSession.AsyncBytes
+diff --git a/Sources/Client/ProtonDriveClient/Networking/HttpClientRequestProcessor.swift b/Sources/Client/ProtonDriveClient/Networking/HttpClientRequestProcessor.swift
+index 8158555e7..51b2dc666 100644
+--- a/Sources/Client/ProtonDriveClient/Networking/HttpClientRequestProcessor.swift
++++ b/Sources/Client/ProtonDriveClient/Networking/HttpClientRequestProcessor.swift
+@@ -301 +301 @@ enum HttpClientRequestProcessor {
+-            boxedStreamingData = BoxedStreamingData(downloadStream: stream, logger: client.logger)
++            boxedStreamingData = BoxedStreamingData(downloadStream: stream, onEnd: response.onStreamEnd, logger: client.logger)
+diff --git a/Sources/Client/ProtonDriveClient/Networking/Model/BoxedDownloadStream.swift b/Sources/Client/ProtonDriveClient/Networking/Model/BoxedDownloadStream.swift
+index 59a0465e3..b5e428b73 100644
+--- a/Sources/Client/ProtonDriveClient/Networking/Model/BoxedDownloadStream.swift
++++ b/Sources/Client/ProtonDriveClient/Networking/Model/BoxedDownloadStream.swift
+@@ -32,3 +32,7 @@ final class AsyncBytesDownloadStream {
+-    private var iterator: AnyAsyncIterator<UInt8>
+-    
+-    init(stream: AnyAsyncSequence<UInt8>) {
++    private let readBytes: (Int) async throws -> Data
++    private let onEnd: ((Error?) -> Void)?
++    private let lock = NSLock()
++    private var reading = false
++    private var ended: Result<Void, Error>?
++
++    init(stream: AnyAsyncSequence<UInt8>, onEnd: ((Error?) -> Void)? = nil) {
+@@ -36 +40,6 @@ final class AsyncBytesDownloadStream {
+-        self.iterator = stream.makeAsyncIterator()
++        self.onEnd = onEnd
++        if let bytes = stream.sessionBytes {
++            readBytes = Self.reader(bytes.makeAsyncIterator())
++        } else {
++            readBytes = Self.reader(stream.makeAsyncIterator())
++        }
+@@ -38 +47,16 @@ final class AsyncBytesDownloadStream {
+-    
++
++    /// Erase the read, not each byte. The closure owns one iterator for the entire response.
++    private static func reader<I: AsyncIteratorProtocol>(_ source: I) -> (Int) async throws -> Data
++    where I.Element == UInt8 {
++        var iterator = source
++        return { limit in
++            var bytes = [UInt8]()
++            bytes.reserveCapacity(min(limit, 64 * 1024))
++            while bytes.count < limit, let byte = try await iterator.next() {
++                bytes.append(byte)
++                if bytes.count & 1023 == 0 { try Task.checkCancellation() }
++            }
++            return Data(bytes)
++        }
++    }
++
+@@ -40,7 +64,19 @@ final class AsyncBytesDownloadStream {
+-        let pointer = UnsafeMutablePointer<UInt8>.allocate(capacity: bufferSize)
+-        var receivedBytes = 0
+-        while let byte = try await self.iterator.next() {
+-            pointer[receivedBytes] = byte
+-            receivedBytes += 1
+-            if receivedBytes == bufferSize {
+-                break
++        guard bufferSize > 0 else { return (Data(), 0) }
++        // Native callbacks arrive in separate tasks. Never advance an iterator twice concurrently.
++        let previous = try lock.withLock {
++            guard !reading else { throw URLError(.cannotDecodeContentData) }
++            reading = true
++            return ended
++        }
++        defer { lock.withLock { reading = false } }
++        if let previous {
++            try previous.get()
++            return (Data(), 0)
++        }
++        do {
++            try Task.checkCancellation()
++            let data = try await readBytes(bufferSize)
++            try Task.checkCancellation()
++            if data.count < bufferSize {
++                lock.withLock { ended = .success(()) }
++                onEnd?(nil)
+@@ -47,0 +84,5 @@ final class AsyncBytesDownloadStream {
++            return (data, data.count)
++        } catch {
++            lock.withLock { ended = .failure(error) }
++            onEnd?(error)
++            throw error
+@@ -49,4 +89,0 @@ final class AsyncBytesDownloadStream {
+-        
+-        let data = Data(bytesNoCopy: pointer, count: receivedBytes,
+-                        deallocator: .custom { _, _ in pointer.deallocate() })
+-        return (data, receivedBytes)
+diff --git a/Sources/Client/ProtonDriveClient/Networking/Model/BoxedStreamingData.swift b/Sources/Client/ProtonDriveClient/Networking/Model/BoxedStreamingData.swift
+index 09358bc86..2ef90d872 100644
+--- a/Sources/Client/ProtonDriveClient/Networking/Model/BoxedStreamingData.swift
++++ b/Sources/Client/ProtonDriveClient/Networking/Model/BoxedStreamingData.swift
+@@ -24,2 +24,2 @@ final class BoxedStreamingData {
+-    init(downloadStream stream: AnyAsyncSequence<UInt8>, logger: Logger) {
+-        let source = BoxedDownloadStream.Source.stream(AsyncBytesDownloadStream(stream: stream))
++    init(downloadStream stream: AnyAsyncSequence<UInt8>, onEnd: ((Error?) -> Void)?, logger: Logger) {
++        let source = BoxedDownloadStream.Source.stream(AsyncBytesDownloadStream(stream: stream, onEnd: onEnd))
+diff --git a/Tests/DownloadStreamTests.swift b/Tests/DownloadStreamTests.swift
+new file mode 100644
+index 000000000..98a1b8b6f
+--- /dev/null
++++ b/Tests/DownloadStreamTests.swift
+@@ -0,0 +1,66 @@
++import Foundation
++import Testing
++
++@testable import ProtonDriveSDK
++
++@Suite struct DownloadStreamTests {
++    @Test(arguments: [0, 1, 7, 8, 9, 17])
++    func aCustomStreamKeepsItsTransformAndEndsOnce(length: Int) async throws {
++        let (source, producer) = AsyncStream<UInt8>.makeStream()
++        for value in 0..<length { producer.yield(UInt8(value)) }
++        producer.finish()
++        var ends = 0
++        let stream = AsyncBytesDownloadStream(stream: AnyAsyncSequence(source.map { $0 + 1 })) { error in
++            #expect(error == nil)
++            ends += 1
++        }
++        #expect(try await stream.read(upTo: 0).1 == 0)
++        #expect(ends == 0)
++        var bytes = Data()
++        for _ in 0..<(length / 8 + 3) {
++            let (page, count) = try await stream.read(upTo: 8)
++            #expect(page.count == count && count <= 8)
++            bytes.append(page)
++        }
++        #expect(bytes == Data((0..<length).map { UInt8($0 + 1) }))
++        #expect(ends == 1)
++    }
++
++    @Test func aFailedReadNeverPublishesItsPrefixOrLaterReturnsEOF() async throws {
++        let (source, producer) = AsyncThrowingStream<UInt8, Error>.makeStream()
++        producer.yield(1)
++        producer.finish(throwing: URLError(.networkConnectionLost))
++        var failures = 0
++        let stream = AsyncBytesDownloadStream(stream: AnyAsyncSequence(source)) { error in
++            #expect((error as? URLError)?.code == .networkConnectionLost)
++            failures += 1
++        }
++        for _ in 0..<2 {
++            await #expect(throws: URLError.self) { try await stream.read(upTo: 8) }
++        }
++        #expect(failures == 1)
++    }
++
++    @Test func cancellationAndOverlappingReadsLeaveNoPartialAnswer() async throws {
++        let (started, signal) = AsyncStream<Void>.makeStream()
++        let (source, producer) = AsyncStream<UInt8>.makeStream()
++        defer { producer.finish() }
++        producer.yield(1)
++        let stream = AsyncBytesDownloadStream(stream: AnyAsyncSequence(source.map { value in
++            signal.yield(())
++            return value
++        }))
++        // Native callbacks look up the same reader in separate tasks.
++        let registry = CallbackHandleRegistry()
++        let handle = registry.register(stream)
++        defer { registry.remove(handle) }
++        let pending = Task {
++            let active = try #require(registry.get(handle, as: AsyncBytesDownloadStream.self))
++            return try await active.read(upTo: 8)
++        }
++        for await _ in started { break }
++        await #expect(throws: URLError.self) { try await stream.read(upTo: 8) }
++        pending.cancel()
++        await #expect(throws: CancellationError.self) { try await pending.value }
++    }
++}

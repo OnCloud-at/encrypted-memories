@@ -218,14 +218,9 @@ final class SDKHttpClient: HttpClientProtocol, @unchecked Sendable {
             }
             let retryAfter = ProtonRetryAfter.seconds(from: http)
             completion.recordResponse(statusCode: http.statusCode, retryAfter: retryAfter)
-            let stream = PermitFinishingAsyncSequence(
-                source: downloadStreamCreator(bytes),
-                completion: completion,
-                responseStatusCode: http.statusCode,
-                retryAfter: retryAfter
-            )
             return HttpClientStream(
-                source: .stream(AnyAsyncSequence(stream)), headers: Self.headerPairs(http), statusCode: http.statusCode)
+                source: .stream(downloadStreamCreator(bytes)), headers: Self.headerPairs(http),
+                statusCode: http.statusCode, onStreamEnd: completion.finishStream)
         } catch {
             completion.finish(statusCode: nil, cancelled: FailureCancellation.isCancellation(error))
             throw error
@@ -372,44 +367,6 @@ private final class ErrorBox: @unchecked Sendable {
     var value: Error? { lock.withLock { _value } }
 }
 
-struct PermitFinishingAsyncSequence: AsyncSequence {
-    typealias Element = UInt8
-
-    struct Iterator: AsyncIteratorProtocol {
-        var source: AnyAsyncIterator<UInt8>
-        let completion: StreamPermitCompletion
-        let responseStatusCode: Int
-        let retryAfter: TimeInterval?
-
-        mutating func next() async throws -> UInt8? {
-            do {
-                let value = try await source.next()
-                if value == nil {
-                    completion.finish(statusCode: responseStatusCode, retryAfter: retryAfter)
-                }
-                return value
-            } catch {
-                completion.finish(statusCode: nil, cancelled: FailureCancellation.isCancellation(error))
-                throw error
-            }
-        }
-    }
-
-    let source: AnyAsyncSequence<UInt8>
-    let completion: StreamPermitCompletion
-    let responseStatusCode: Int
-    let retryAfter: TimeInterval?
-
-    func makeAsyncIterator() -> Iterator {
-        Iterator(
-            source: source.makeAsyncIterator(),
-            completion: completion,
-            responseStatusCode: responseStatusCode,
-            retryAfter: retryAfter
-        )
-    }
-}
-
 final class StreamPermitCompletion: @unchecked Sendable {
     private let lock = NSLock()
     private var completed = false
@@ -428,6 +385,15 @@ final class StreamPermitCompletion: @unchecked Sendable {
             guard !completed else { return }
             fallbackStatusCode = statusCode
             fallbackRetryAfter = retryAfter
+        }
+    }
+
+    func finishStream(_ error: Error?) {
+        if let error {
+            finish(statusCode: nil, cancelled: FailureCancellation.isCancellation(error))
+        } else {
+            let response = lock.withLock { (fallbackStatusCode, fallbackRetryAfter) }
+            finish(statusCode: response.0, retryAfter: response.1)
         }
     }
 
