@@ -4020,6 +4020,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
     func testTheLastOfTwoOppositeMergesRestoresACopyAfterRestart() async throws {
         let first = server.seedLink(digest: digest("a"))
         let second = server.seedLink(digest: digest("a"))
+        server.setFavorite(true, of: second)
         indexServer()
         let group = try await onlyGroup()
         let folder = directory.appendingPathComponent("other")
@@ -4028,6 +4029,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let other = finder(mergeJournal: otherJournal)
         let base = try XCTUnwrap(server)
         let delayed = BeforeTrashRemote(base: base) { _ in
+            // A change after one request leaves makes the other device rank the opposite copy first.
+            base.setFavorite(false, of: second)
             do {
                 _ = try await other.merge(group, keeping: first)
                 XCTAssertEqual(otherJournal.pendingMerges(), [])
@@ -4037,7 +4040,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         }
         var device = finder(remote: delayed)
         device.keptReadRetryDelay = .zero
-        _ = await device.merge(chosen([(group, second)]))
+        _ = await device.merge(requestsFor([(group, second)]))
         XCTAssertEqual(state(of: first), .trashed)
         XCTAssertEqual(state(of: second), .trashed)
         await finder.resolvePendingMerges()
