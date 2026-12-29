@@ -45,6 +45,16 @@ final class ViewerReplacementFollowTests: XCTestCase {
         XCTAssertNil(follow(items, current: 1, replacements: ["u0": "t"], timeline: ["a", "u0", "t", "b"]))
     }
 
+    func testAnEditHiddenFromTheViewerDoesNotReplaceTheOpenPage() {
+        let visible = item("before-edit")
+        let hidden = item("hidden-edit")
+        let followed = ViewerReplacementFollow.follow(
+            TimelineSnapshot(trustingOrderOf: [visible]), current: 0,
+            replacements: [visible.uid: hidden.uid], timeline: TimelineSnapshot(trustingOrderOf: [hidden]),
+            canShowReplacement: { $0.uid != hidden.uid })
+        XCTAssertNil(followed)
+    }
+
     func testOpenPhotoMovesToItsReplacementThatAlreadyHasAPage() throws {
         let items = [item("a"), item("u0"), item("t")]
         let followed = try XCTUnwrap(follow(items, current: 1, replacements: ["u0": "t"], timeline: ["a", "t"]))

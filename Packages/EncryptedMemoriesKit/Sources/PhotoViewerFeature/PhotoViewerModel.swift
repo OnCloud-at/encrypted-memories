@@ -451,12 +451,16 @@ public final class PhotoViewerModel {
         return true
     }
 
+    /// The visibility of replacement photos within the collection that opened this viewer.
+    @ObservationIgnored public var canShowReplacement: ((PhotoItem) -> Bool)?
+
     /// Swaps photos that the backup replaced in `timeline` for their replacement. The open page reloads only when
     /// its own photo was replaced; see `ViewerReplacementFollow`.
     public func followReplacements(_ replacements: [PhotoUID: PhotoUID], in timeline: TimelineSnapshot) {
         guard
             let followed = ViewerReplacementFollow.follow(
-                pages, current: index, replacements: replacements, timeline: timeline)
+                pages, current: index, replacements: replacements, timeline: timeline,
+                canShowReplacement: { canShowReplacement?($0) ?? true })
         else { return }
         let replacesCurrent = followed.pages.items[followed.current].uid != baseCurrent.uid
         pages = followed.pages

@@ -1628,6 +1628,9 @@ struct MainView: View {
                 gridProxy: gridProxy,
                 onOpen: { item, items in
                     openPhoto(item, items, proxy: nil, followsReplacements: true, zoomsFromGrid: false)
+                    viewerModel?.canShowReplacement = { candidate in
+                        !model.visibleViewerItems(in: [candidate]).isEmpty
+                    }
                 },
                 onShare: { share, anchor in
                     guard let account = onThisDayAccount?.id, self.model.facade === facade else { return nil }
