@@ -50,9 +50,8 @@ public enum ViewerFullImageDecoder {
     /// Decodes image bytes into a ready-to-upload/draw `CGImage`, optionally bounded to a maximum longest-side
     /// pixel size.
     ///
-    /// `kCGImageSourceShouldCacheImmediately` forces rasterization during this call, so platform adapters can run
-    /// it off the main actor and avoid a lazy decode during first draw. `kCGImageSourceCreateThumbnailWithTransform`
-    /// bakes EXIF orientation.
+    /// Both paths apply EXIF orientation and rasterize during this call, so platform adapters can run it
+    /// off the main actor and avoid a lazy decode during first draw.
     ///
     /// - Parameter maxPixelSize: when non-nil, the longest side is capped at `min(maxPixelSize, originalLongest)`
     ///   - the memory-bounded viewer display decode (screen-sized), so a huge original never decodes into a giant
@@ -373,13 +372,18 @@ public enum ViewerFullImageDecoder {
 
     private static func image(from source: CGImageSource, maxPixelSize: Int?) -> CGImage? {
         let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-        let originalLongest = max(
-            props?[kCGImagePropertyPixelWidth] as? Int ?? 0,
-            props?[kCGImagePropertyPixelHeight] as? Int ?? 0
-        )
+        let width = props?[kCGImagePropertyPixelWidth] as? Int ?? 0
+        let height = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
+        let originalLongest = max(width, height)
         let target: Int
         if let maxPixelSize {
             target = originalLongest > 0 ? min(maxPixelSize, originalLongest) : maxPixelSize
+            if target > ViewerImageLoadPolicy.maxDisplayPixelSize, target <= ViewerImageLoadPolicy.maxZoomedPixelSize,
+                let props,
+                let image = zoomedJPEG(source, properties: props, width: width, height: height, target: target)
+            {
+                return image
+            }
         } else {
             target = originalLongest > 0 ? originalLongest : 100_000
         }
@@ -400,5 +404,48 @@ public enum ViewerFullImageDecoder {
             kCGImageSourceShouldCacheImmediately: true
         ]
         return CGImageSourceCreateImageAtIndex(source, 0, fallbackOptions as CFDictionary)
+    }
+
+    /// Drawing directly saves a temporary bitmap the size of the zoomed JPEG. Let Image I/O subsample at
+    /// half size (rounded up) or below and handle fractional dimensions and non-square pixels.
+    private static func zoomedJPEG(
+        _ source: CGImageSource, properties: [CFString: Any], width: Int, height: Int, target: Int
+    ) -> CGImage? {
+        let longest = max(width, height)
+        let shortest = min(width, height)
+        guard shortest > 0, longest < 2 * target - 1, (shortest * target).isMultiple(of: longest),
+            CGImageSourceGetType(source) as String? == "public.jpeg",
+            properties[kCGImagePropertyDPIWidth] as? Double == properties[kCGImagePropertyDPIHeight] as? Double
+        else { return nil }
+        let rect = CGRect(x: 0, y: 0, width: width * target / longest, height: height * target / longest)
+        let orientation = properties[kCGImagePropertyOrientation] as? UInt32 ?? 1
+        let transform: CGAffineTransform
+        switch CGImagePropertyOrientation(rawValue: orientation) {
+        case .up: transform = .identity
+        case .right: transform = .init(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: rect.width)
+        case .left: transform = .init(a: 0, b: 1, c: -1, d: 0, tx: rect.height, ty: 0)
+        case .down: transform = .init(a: -1, b: 0, c: 0, d: -1, tx: rect.width, ty: rect.height)
+        default: return nil
+        }
+        let size = rect.applying(transform).size
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let image = CGImageSourceCreateImageAtIndex(source, 0, options),
+            image.width == width, image.height == height, image.bitsPerComponent == 8,
+            let space = image.colorSpace, space.model == .rgb, image.contentHeadroom <= 1,
+            !image.shouldToneMap, !image.containsImageSpecificToneMappingMetadata,
+            let context = CGContext(
+                data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,
+                bytesPerRow: 0, space: space,
+                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue)
+        else { return nil }
+        context.concatenate(transform)
+        context.setBlendMode(.copy)
+        context.interpolationQuality = .high
+        context.draw(image, in: rect)
+        // A lazy JPEG read can fail during the draw even when the header was complete.
+        guard CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+            CGImageSourceGetStatus(source) == .statusComplete
+        else { return nil }
+        return context.makeImage()
     }
 }

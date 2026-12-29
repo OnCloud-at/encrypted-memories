@@ -42,15 +42,47 @@ final class ViewerFullImageDecoderTests: XCTestCase {
     }
 
     func testStreamedDecodeAcceptsBoundedChunksWithoutCallerAggregation() async throws {
-        let data = try pngData(width: 200, height: 100)
-        let decoded = try await ViewerFullImageDecoder.decodeStreamedCGImage(
-            from: ChunkedOriginalProvider(data: data, chunkSize: 7),
-            uid: PhotoUID(volumeID: "v", nodeID: "n"),
-            maxPixelSize: 50,
-            onProgress: { _ in }
-        )
+        let data = try imageData(
+            width: 4096, height: 64, type: .jpeg,
+            properties: [kCGImagePropertyOrientation: CGImagePropertyOrientation.right.rawValue])
+        let cap = 3584
+        func stream(_ bytes: Data) async throws -> CGImage? {
+            try await ViewerFullImageDecoder.decodeStreamedCGImage(
+                from: ChunkedOriginalProvider(data: bytes, chunkSize: 7),
+                uid: PhotoUID(volumeID: "v", nodeID: "n"),
+                maxPixelSize: cap,
+                onProgress: { _ in }
+            )
+        }
+
+        let decoded = try await stream(data)
         let image = try XCTUnwrap(decoded)
-        XCTAssertEqual(max(image.width, image.height), 50)
+        XCTAssertEqual(image.width, 56)
+        XCTAssertEqual(image.height, cap)
+
+        var halves: [UInt8] = [0, 0]
+        try halves.withUnsafeMutableBytes { bytes in
+            let context = try XCTUnwrap(
+                CGContext(
+                    data: bytes.baseAddress, width: 1, height: 2, bitsPerComponent: 8, bytesPerRow: 1,
+                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            context.interpolationQuality = .none
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 2))
+        }
+        XCTAssertGreaterThan(halves[0], halves[1], "Rotating right must put the brighter left half at the top")
+
+        // A JPEG can end at its first scan header. Preserve the display decoder's recovery or refusal.
+        let scan = try XCTUnwrap(data.range(of: Data([0xFF, 0xDA]))).upperBound
+        let length = Int(data[scan]) << 8 | Int(data[scan + 1])
+        let header = data.prefix(scan + length)
+        let display = ViewerFullImageDecoder.decodeCGImage(
+            header, maxPixelSize: ViewerImageLoadPolicy.maxDisplayPixelSize)
+        let streamed = try await stream(header)
+        let buffered = ViewerFullImageDecoder.decodeCGImage(header, maxPixelSize: cap)
+        for recovered in [streamed, buffered] {
+            XCTAssertEqual(recovered?.width, display == nil ? nil : image.width)
+            XCTAssertEqual(recovered?.height, display == nil ? nil : image.height)
+        }
     }
 
     func testStreamedDecodeSuspendsAcrossBufferBoundaryAndRepeatedTeardown() async throws {
@@ -197,6 +229,12 @@ final class ViewerFullImageDecoderTests: XCTestCase {
     }
 
     private func pngData(width: Int, height: Int, usesNoise: Bool = false) throws -> Data {
+        try imageData(width: width, height: height, type: .png, usesNoise: usesNoise)
+    }
+
+    private func imageData(
+        width: Int, height: Int, type: UTType, properties: [CFString: Any]? = nil, usesNoise: Bool = false
+    ) throws -> Data {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         var state: UInt64 = 0x9E37_79B9_7F4A_7C15
@@ -206,7 +244,7 @@ final class ViewerFullImageDecoderTests: XCTestCase {
                 pixels[index] = UInt8(truncatingIfNeeded: state >> 24)
                 pixels[index + 1] = UInt8(truncatingIfNeeded: state >> 32)
                 pixels[index + 2] = UInt8(truncatingIfNeeded: state >> 40)
-            } else {
+            } else if (index / 4) % width < width / 2 {
                 pixels[index] = 255
             }
             pixels[index + 3] = 255
@@ -226,11 +264,11 @@ final class ViewerFullImageDecoderTests: XCTestCase {
         let destination = try XCTUnwrap(
             CGImageDestinationCreateWithData(
                 data,
-                UTType.png.identifier as CFString,
+                type.identifier as CFString,
                 1,
                 nil
             ))
-        CGImageDestinationAddImage(destination, image, nil)
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary?)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         return data as Data
     }
