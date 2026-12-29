@@ -974,7 +974,8 @@ public actor MLModelInstaller {
         var hasher = SHA256()
         while true {
             if cancellable { try Task.checkCancellation() }
-            let chunk = try handle.read(upToCount: 4 << 20)
+            // FileHandle can keep every block alive until the enclosing task yields.
+            let chunk = try autoreleasepool { try handle.read(upToCount: 256 << 10) }
             #if DEBUG
                 didReadArtifactChunk?(chunk?.isEmpty != false)
             #endif
