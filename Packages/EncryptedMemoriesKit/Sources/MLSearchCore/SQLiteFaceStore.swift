@@ -471,7 +471,11 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     private func pages(of id: FacePersonID?, editing: Bool = false, _ visit: ([Member]) throws -> Void) throws {
         var person = id?.rawValue ?? 0
         var face: Int64 = 0
-        let condition = id == nil ? "(person_id,face_id)>(?,?)" : "person_id=? AND face_id>?"
+        // A noninteger group cannot advance the grouped cursor or serve as membership evidence.
+        let condition =
+            id == nil
+            ? "(person_id,face_id)>(?,?) AND typeof(person_id)='integer'"
+            : "person_id=? AND face_id>?"
         var count = 0
         func read() throws -> [Member] {
             var rows: [Member] = []
