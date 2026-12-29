@@ -1,5 +1,6 @@
 import Foundation
 import MapKit
+import MediaLocationCore
 import PhotosCore
 import os
 
@@ -21,14 +22,17 @@ import os
 @MainActor
 public final class PhotoMapPrewarmer {
     private static let logger = Logger(subsystem: "at.oncloud.encryptedmemories", category: "Map")
+    private var framing: Task<Void, Never>?
     private var snapshotter: MKMapSnapshotter?
     private var prewarmedRect: MKMapRect?
     private let defaults: UserDefaults
-    var isPrewarming: Bool { snapshotter != nil }
+    var isPrewarming: Bool { framing != nil || snapshotter != nil }
 
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
     public func cancel() {
+        framing?.cancel()
+        framing = nil
         snapshotter?.cancel()
         snapshotter = nil
         prewarmedRect = nil
@@ -47,16 +51,38 @@ public final class PhotoMapPrewarmer {
         return CGSize(width: parts[0], height: parts[1])
     }
 
-    public func prewarm(coordinates: [PhotoCoordinate]) {
+    public func prewarm(_ session: LocationCrawlSession) {
+        framing?.cancel()
+        framing = nil
         guard MapAndPlacesPolicy.isEnabled(defaults: defaults) else {
             cancel()
             return
         }
         guard let viewportSize = Self.rememberedViewport(defaults: defaults),
-            let rect = PhotoMapAnnotationLoader.denseCoreMapRect(for: coordinates),
-            let visible = Self.visibleMapRect(framing: rect, in: viewportSize),
-            !(prewarmedRect.map { MKMapRectEqualToRect($0, visible) } ?? false)
+            !session.index.coordinates.isEmpty, ProcessInfo.processInfo.thermalState != .critical
         else { return }
+        let owner = session.captureOwnerLease()
+        let revision = session.index.revision
+        let coordinates = session.index.coordinates
+        framing = Task.detached(priority: .utility) { [weak self, weak session] in
+            guard !Task.isCancelled else { return }
+            let rect = PhotoMapAnnotationLoader.denseCoreMapRect(for: coordinates)
+            await MainActor.run { [weak self, weak session] in
+                guard let self, !Task.isCancelled else { return }
+                self.framing = nil
+                guard let session, session.captureOwnerLease() == owner, session.index.revision == revision,
+                    MapAndPlacesPolicy.isEnabled(defaults: self.defaults),
+                    Self.rememberedViewport(defaults: self.defaults) == viewportSize,
+                    ProcessInfo.processInfo.thermalState != .critical, let rect,
+                    let visible = Self.visibleMapRect(framing: rect, in: viewportSize)
+                else { return }
+                self.start(visible, in: viewportSize)
+            }
+        }
+    }
+
+    private func start(_ visible: MKMapRect, in viewportSize: CGSize) {
+        guard !(prewarmedRect.map { MKMapRectEqualToRect($0, visible) } ?? false) else { return }
         // Another account's locations replaced the index: its area wins.
         snapshotter?.cancel()
         let options = MKMapSnapshotter.Options()

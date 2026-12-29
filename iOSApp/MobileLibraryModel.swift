@@ -1359,7 +1359,7 @@ final class MobileLibraryModel {
 
     func resumeMapAndPlaces() {
         guard MapAndPlacesPolicy.isEnabled() else { return }
-        mapPrewarmer.prewarm(coordinates: locationIndex.coordinates)
+        mapPrewarmer.prewarm(locationCrawl)
         startLocationCrawlIfNeeded()
     }
 
@@ -1659,14 +1659,14 @@ final class MobileLibraryModel {
                     await locationLeaseOpenedForTesting?()
                 #endif
                 let savedLocations = await Task.detached(priority: .utility) {
-                    locationStore.loadSnapshot()
+                    PhotoLocationIndex.Prepared(locationStore.loadSnapshot())
                 }.value
                 guard !Task.isCancelled, loadGeneration == self.loadToken, self.session == session,
                     locationStore.isCurrentSessionLease(locationLease)
                 else { return }
                 self.locationIndex.replaceAll(savedLocations)
                 // Map tiles come from Apple, so this runs only where the Map was opened before.
-                self.mapPrewarmer.prewarm(coordinates: self.locationIndex.coordinates)
+                self.mapPrewarmer.prewarm(self.locationCrawl)
                 let client = try await ProtonDriveBackendFactory.makeFacade(
                     session: session,
                     store: store,
