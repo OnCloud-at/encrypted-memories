@@ -1771,28 +1771,47 @@ struct ThumbnailFeedCoreTests {
             await setup.feed.stopPrefetchAndWait()
         }
 
-        @Test func aLateDownloadWithoutPressureLeavesTheWorkersTheirDiskWork() async throws {
-            // Without pressure there is no limit: the download slots hold the crawl back, as before the lanes. A worker
-            // does not sleep for a lane, so photos that sit on disk already are still checked off while the download runs.
+        @Test func aLateDownloadWithoutPressureLeavesTheWorkersTheirDiskWork() async {
             let late = Self.uid("late-nominal-late")
             let onDisk = (0..<3).map { Self.uid("late-nominal-disk-\($0)") }
-            let cache = Self.cache("late-nominal")
-            for uid in onDisk { cache.storeToDisk(Self.pngData(width: 24, height: 24), for: uid) }
-            let loader = PartialLateLoader(payload: Self.pngData(width: 24, height: 24))
+            let cache = Self.cache("late-nominal", runtimeState: LibraryRuntimeState())
+            let payload = Self.pngData(width: 24, height: 24)
+            for uid in onDisk { cache.storeToDisk(payload, for: uid) }
+            let loader = PartialLateLoader(payload: payload)
             let feed = ThumbnailFeedCore(
                 cache: cache, loader: loader,
-                configuration: Self.configuration(
-                    downloadConcurrencyLimit: 1, initialDownloadConcurrency: 1, batchSize: 1)
+                configuration: .init(
+                    downloadConcurrencyLimit: 2, minimumDownloadConcurrency: 2, batchSize: 1, crawlBackoffSeconds: 0)
             )
-            await feed.startPrefetch([late] + onDisk)
+            let graph = LibrarySourceGraph()
+            #expect(await feed.bindDerivedDataEpoch(graph.runtimeEpoch))
+            func reconcile(_ uids: [PhotoUID]) async {
+                let scope = Self.visibleScope(in: graph, uids: uids)
+                _ = await feed.reconcile(
+                    selected: scope.selectedScope, analysis: scope.analysisScope,
+                    retention: scope.thumbnailRetentionScope)
+            }
 
-            try await Self.waitUntil { await feed.timedOutLoaderCountForTesting() == 1 }
-            await Self.settle()
+            let deadline = await Self.controlBatchDeadline(for: feed)
+            await reconcile([late] + onDisk)
+            #expect(await Self.waitForTurns { await loader.requests == [[late]] })
+            deadline.finish()
+            #expect(await Self.waitForTurns { await feed.coverageWaiterCountForTesting() == 2 })
             #expect(await feed.crawlLaneWaiterCountForTesting() == 0, "no worker sleeps for a lane without pressure")
             #expect(await feed.crawlLaneRefusalCountForTesting() == 0, "no lane is refused without pressure")
 
+            // Both workers reached the end. Growth can use the free slot before the late download returns.
+            await Self.holdBatchDeadline(for: feed)
+            let grown = Self.uid("late-nominal-grown")
+            await reconcile([late] + onDisk + [grown])
+            #expect(await Self.waitForTurns { await loader.requests == [[late], [grown]] })
+            #expect(await Self.waitForTurns { await feed.coverageWaiterCountForTesting() == 2 })
+            #expect(cache.hasUsableDiskData(grown))
+            #expect(await feed.timedOutLoaderCountForTesting() == 1)
+            #expect(await feed.coverageRefreshStartCountForTesting() == 0)
+
             await loader.release()
-            await Self.join(Task { await feed.stopPrefetchAndWait() }, "the feed stops")
+            await feed.stopPrefetchAndWait()
         }
 
         @Test func stoppingTheFeedEndsWorkersThatSleepForALane() async throws {
@@ -2213,10 +2232,8 @@ struct ThumbnailFeedCoreTests {
             )
             feed.setCoverageScanStepHookForTesting { steps.increment() }
             defer { feed.setCoverageScanStepHookForTesting(nil) }
-            let slotWaits = Counter()
-            await feed.setDownloadSlotWaitHookForTesting { slotWaits.increment() }
             await feed.startPrefetch([a, b])
-            try await Self.waitUntil { slotWaits.value() >= 3 }
+            try await Self.waitUntil { await feed.slotWaiterCountForTesting() == 1 }
             #expect(await coordinator.metrics().permitsAcquired == 1, "the wait for a slot holds no permit")
 
             // A backup item gets the permit while the slot is still taken.
@@ -2253,17 +2270,14 @@ struct ThumbnailFeedCoreTests {
                     downloadTimeoutSeconds: 0.2),
                 resourceCoordinator: coordinator
             )
-            let slotWaits = Counter()
-            await feed.setDownloadSlotWaitHookForTesting { slotWaits.increment() }
             await feed.startPrefetch((0..<3).map { Self.uid("slot-limit-\($0)") })
-            try await Self.waitUntil { slotWaits.value() >= 3 }
+            try await Self.waitUntil { await feed.slotWaiterCountForTesting() == 2 }
 
             // The first loader returns; the next batch times out and keeps the slot; the other worker must wait.
             await loader.open(0)
             try await Self.waitUntil { await loader.calls.count == 2 }
             try await Self.waitUntil { await feed.downloadCountersForTesting().activeDownloaders == 0 }
-            let waits = slotWaits.value()
-            try await Self.waitUntil { slotWaits.value() >= waits + 3 }
+            try await Self.waitUntil { await feed.slotWaiterCountForTesting() == 2 }
             #expect(await loader.calls.count == 2, "no third load while a timed-out one keeps the only slot")
             #expect(await loader.peakOutstanding <= 1, "never two outstanding loads above the limit")
 
@@ -2287,8 +2301,6 @@ struct ThumbnailFeedCoreTests {
                     downloadTimeoutSeconds: 5),
                 clock: { clock.read() }, resourceCoordinator: await Self.coordinator(runtimeState)
             )
-            let slotWaits = Counter()
-            await feed.setDownloadSlotWaitHookForTesting { slotWaits.increment() }
             let returned = OneShotGate()
             let resume = OneShotGate()
             let first = FirstCall()
@@ -2304,11 +2316,10 @@ struct ThumbnailFeedCoreTests {
             try await Self.waitUntil { await loader.calls == [visible] }
             // The demand window of the photo on screen ends, so only the slot holds the crawl batch back.
             clock.advance(10)
-            let waits = slotWaits.value()
             await resume.open()
             try await Self.waitUntil {
                 let loads = await loader.calls.count
-                return slotWaits.value() >= waits + 3 || loads > 1
+                return await feed.slotWaiterCountForTesting() == 1 || loads > 1
             }
             #expect(await loader.calls == [visible], "the crawl batch waits for the slot")
             #expect(await loader.peakOutstanding <= 1, "never two loads in one slot")
@@ -2330,8 +2341,6 @@ struct ThumbnailFeedCoreTests {
                     downloadConcurrencyLimit: 1, batchSize: 1, downloadTimeoutSeconds: 0.2),
                 resourceCoordinator: coordinator
             )
-            let slotWaits = Counter()
-            await feed.setDownloadSlotWaitHookForTesting { slotWaits.increment() }
             let returned = OneShotGate()
             let resume = OneShotGate()
             let first = FirstCall()
@@ -2342,7 +2351,7 @@ struct ThumbnailFeedCoreTests {
                 await resume.wait()
             }
             await feed.startPrefetch([Self.uid("stop-at-permit-a"), Self.uid("stop-at-permit-b")])
-            try await Self.waitUntil { slotWaits.value() >= 3 }
+            try await Self.waitUntil { await feed.slotWaiterCountForTesting() == 1 }
             let backupEntered = OneShotGate()
             let backupRelease = OneShotGate()
             let backup = Task {
@@ -2510,13 +2519,10 @@ struct ThumbnailFeedCoreTests {
                     downloadTimeoutSeconds: 0.2),
                 resourceCoordinator: coordinator
             )
-            let slotWaits = Counter()
-            await feed.setDownloadSlotWaitHookForTesting { slotWaits.increment() }
             await feed.startPrefetch([Self.uid("slot-wait-visible-a"), Self.uid("slot-wait-visible-b")])
             try await Self.waitUntil { await loader.calls.count == 1 }
             try await Self.waitUntil { await feed.downloadCountersForTesting().activeDownloaders == 0 }
-            let waits = slotWaits.value()
-            try await Self.waitUntil { slotWaits.value() >= waits + 4 }
+            try await Self.waitUntil { await feed.slotWaiterCountForTesting() == 2 }
             let permits = await coordinator.metrics().permitsAcquired
 
             // While both workers wait for the slot, Low Power Mode begins and a photo appears on screen.
@@ -3676,26 +3682,32 @@ struct ThumbnailFeedCoreTests {
         }
 
         @Test func endOfCrawlCoverageRefreshIsSingleFlightAndSkipsRedundantScan() async throws {
-            // Many workers reach the drained end together, but the coverage refresh is single-flight: exactly one
-            // runs. The crawl's per-item
-            // `diskPresence` tracking already established full coverage during the drain, that one refresh settles
-            // from the known state without a redundant full `cache.has` re-scan.
-            let uids = (0..<40).map { Self.uid("single-flight-\($0)") }
+            // Two workers drain the queue while the last thumbnail is still downloading into the only slot.
+            let last = Self.uid("single-flight-last")
+            let cached = (0..<3).map { Self.uid("single-flight-\($0)") }
             let cache = Self.cache("single-flight")
             let png = Self.pngData(width: 8, height: 8)
-            for uid in uids { cache.storeToDisk(png, for: uid) }
+            for uid in cached { cache.storeToDisk(png, for: uid) }
+            let loader = ControlledLateLoader(payloads: [last: png])
             let feed = ThumbnailFeedCore(
-                cache: cache, loader: RecordingLoader(),
-                configuration: Self.configuration(downloadConcurrencyLimit: 8))
-
-            await feed.startPrefetch(uids)
-            try await Self.waitUntil { await feed.coverageRefreshStartCountForTesting() >= 1 }
-            try await Task.sleep(for: .milliseconds(120))  // give any stampede a chance to (wrongly) start more
-
-            #expect(await feed.coverageRefreshStartCountForTesting() == 1)  // one refresh, not one per worker
-            #expect(await feed.coverageFullScanCountForTesting() == 0)  // Known state means no redundant full sweep.
-            #expect(uids.allSatisfy { cache.hasUsableDiskData($0) })
-            await feed.stopPrefetch()
+                cache: cache, loader: loader,
+                configuration: Self.configuration(downloadConcurrencyLimit: 3, batchSize: 1))
+            await Self.holdBatchDeadline(for: feed)
+            await feed.startPrefetch(cached + [last])
+            #expect(await Self.waitForTurns { await loader.isWaiting() })
+            #expect(
+                await Self.waitForTurns {
+                    if await feed.slotWaiterCountForTesting() > 0 { return true }
+                    return await feed.coverageWaiterCountForTesting() == 2
+                })
+            #expect(await feed.coverageRefreshStartCountForTesting() == 0)
+            await loader.release()
+            #expect(await Self.waitForTurns { await !feed.hasRunningCrawlForTesting() })
+            #expect(await loader.requestedOrder() == [last])
+            #expect(await feed.coverageRefreshStartCountForTesting() == 1)
+            #expect(await feed.coverageFullScanCountForTesting() == 0)
+            #expect((cached + [last]).allSatisfy { cache.hasUsableDiskData($0) })
+            await feed.stopPrefetchAndWait()
         }
 
         @Test func coverageRefreshResumesAfterVisibleDemandQuiets() async throws {
@@ -5521,13 +5533,7 @@ struct ThumbnailFeedCoreTests {
             )
 
             await feed.startPrefetch(uids)
-            // The configuration allows one download at a time. The first worker holds that slot inside the
-            // loader; the second one has taken its batch and polls for a free slot.
-            try await Self.waitUntil {
-                let pending = await feed.hasPendingThumbnailWork()
-                return await loader.requestCount() == 1 && !pending
-            }
-            try await Task.sleep(for: .milliseconds(300))
+            try await Self.waitUntil { await feed.slotWaiterCountForTesting() == 1 }
             let waiting = await feed.downloadCountersForTesting()
             #expect(waiting.activeDownloaders == 1)
             #expect(waiting.downloadInFlight == 1)
@@ -5606,14 +5612,26 @@ struct ThumbnailFeedCoreTests {
             )
         )
 
+        #if DEBUG
+            let deadline = await Self.controlBatchDeadline(for: feed)
+        #endif
         await feed.startPrefetch(uids)
-        try await Self.waitUntil { await loader.cancellations() == 1 }
-        try await Task.sleep(for: .milliseconds(350))
-
+        #if DEBUG
+            #expect(await Self.waitForTurns { await loader.isWaiting() })
+            deadline.finish()
+            #expect(await Self.waitForTurns { await feed.slotWaiterCountForTesting() == 1 })
+            #expect(await Self.waitForTurns { await loader.cancellations() == 1 })
+        #else
+            try await Self.waitUntil { await loader.cancellations() == 1 }
+        #endif
         #expect(await loader.requestCount() == 1)
         #expect(await loader.isWaiting())
-        await loader.release()
         await feed.stopPrefetch()
+        #if DEBUG
+            await feed.waitForRetiredWorkersForTesting()
+            #expect(await feed.slotWaiterCountForTesting() == 0)
+        #endif
+        await loader.release()
     }
 
     @Test func timeoutCancelsCooperativeLoaderAndCrawlContinues() async throws {
@@ -5760,6 +5778,21 @@ struct ThumbnailFeedCoreTests {
             let counters = await feed.downloadCountersForTesting()
             #expect(counters.activeDownloaders == 0)
             #expect(counters.downloadInFlight == 0)
+        }
+
+        private static func waitForTurns(_ condition: () async -> Bool) async -> Bool {
+            // test-rule-exception: scheduler turns bound a stalled callback without a clock or extra photos.
+            for _ in 0..<100_000 {
+                if await condition() { return true }
+                await Task.yield()
+            }
+            return false
+        }
+
+        private static func controlBatchDeadline(for feed: ThumbnailFeedCore) async -> AsyncStream<Void>.Continuation {
+            let deadline = AsyncStream<Void>.makeStream()
+            await feed.setBatchDeadlineForTesting { _ in _ = await deadline.stream.first { _ in true } }
+            return deadline.continuation
         }
 
         private static func holdBatchDeadline(for feed: ThumbnailFeedCore) async {

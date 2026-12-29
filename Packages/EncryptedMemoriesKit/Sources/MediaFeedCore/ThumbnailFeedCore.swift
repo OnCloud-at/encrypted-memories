@@ -347,9 +347,8 @@ public actor ThumbnailFeedCore {
     private nonisolated let crawlGate: ThumbnailCrawlGate
     /// The crawl batches that run now. A photo on screen takes no lane.
     private var crawlLanesInUse = 0
-    /// The workers that found every crawl lane in use. They sleep until a lane frees, a photo on screen arrives or
-    /// the budget grows; none of them polls on a timer.
-    private var laneWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private enum WorkerWait { case lane, slot, coverage }
+    private var workerWaiters: [WorkerWait: [UUID: CheckedContinuation<Void, Never>]] = [:]
     /// Watches the budget while a worker waits for a lane. Upload start and end publish no snapshot, so a growing
     /// budget after an upload ends reaches the waiters at the next lane that frees.
     private var laneWatchTask: Task<Void, Never>?
@@ -396,10 +395,11 @@ public actor ThumbnailFeedCore {
     private var visibleDiskWorkerCount = 0
     private var visibleDiskWorkerTasks: [UUID: Task<Void, Never>] = [:]
     private var retiredVisibleDiskWorkerTasks: [Task<Void, Never>] = []
-    /// Reserved crawl/priority candidates whose encrypted presence is being checked off actor. Coverage cannot
-    /// be declared settled until these reservations return, even if their source queues are already empty.
-    private var diskProbeBatchesInFlight = 0
+    /// A batch leaves the queue before its disk checks and can then wait for a download slot. Coverage
+    /// must not send those photos back to the queue while another worker still owns them.
+    private var preparingBatches = 0
     private var downloadInFlight = 0
+    private var hasUnfinishedBatches: Bool { preparingBatches > 0 || downloadInFlight > 0 }
     /// The photos of each crawl batch that is downloading, by batch. Only `loadDirectDecoded` reads it, to count
     /// a direct load that overlaps a batch (`thumb.directLoadOverlapsBatch`). It never delays a load.
     private var batchesInFlight: [UUID: Set<PhotoUID>] = [:]
@@ -997,7 +997,8 @@ public actor ThumbnailFeedCore {
         trimPriorityQueueIfNeeded()
         endWindowPermitWaits()
         // A photo on screen takes no lane, so a worker that waits for one takes this photo.
-        wakeCrawlLaneWaiters()
+        wakeWorkers(.lane)
+        wakeWorkers(.coverage)
         startWorkers()
         return true
     }
@@ -1075,7 +1076,7 @@ public actor ThumbnailFeedCore {
     /// Cancelling the waiter leaves the feed running, so account teardown can join the caller before the feed.
     public func waitForPrefetchToFinish() async throws {
         while prefetchEnabled, ownerLeaseIsCurrent(),
-            workersRunning || diskProbeBatchesInFlight > 0 || downloadInFlight > 0 || timedOutLoaders > 0
+            workersRunning || hasUnfinishedBatches || timedOutLoaders > 0
         {
             try await Task.sleep(for: .milliseconds(250))
         }
@@ -2010,7 +2011,7 @@ public actor ThumbnailFeedCore {
                 withheldRetry.removeAll()
                 withheldRequeues.removeAll()
                 visibleDiskDemand.cancelAll()
-                diskProbeBatchesInFlight = 0
+                preparingBatches = 0
                 sequential = []
                 sequentialIndex = 0
                 resetGenerationStatistics()
@@ -2101,6 +2102,7 @@ public actor ThumbnailFeedCore {
         // still-missing addition one further request, because a large library settles from the fast path
         // above the recrawl bar and never asks for the newcomer on its own.
         growthAddedSinceSettle.append(contentsOf: added)
+        wakeWorkers(.coverage)
         if crawlWakeTask == nil { startWorkers() }
     }
 
@@ -2272,38 +2274,48 @@ public actor ThumbnailFeedCore {
 
     private func releaseCrawlLane() {
         crawlLanesInUse -= 1
-        wakeCrawlLaneWaiters()
+        wakeWorkers(.lane)
     }
 
-    /// Sleeps until a lane may be free. The caller found no lane and has not suspended since, so no wake is lost.
-    private func waitForCrawlLane() async {
+    /// The worker checks the condition on this actor immediately before registering.
+    private func waitForWorkerChange(_ reason: WorkerWait) async {
         guard !Task.isCancelled else { return }
         let id = UUID()
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                if Task.isCancelled {
-                    continuation.resume()
-                    return
-                }
-                laneWaiters[id] = continuation
-                watchCrawlLaneBudget()
+                workerWaiters[reason, default: [:]][id] = continuation
+                if reason == .lane { watchCrawlLaneBudget() }
+                #if DEBUG
+                    if reason == .slot { downloadSlotWaitHookForTesting?() }
+                #endif
             }
         } onCancel: {
-            Task { await self.cancelLaneWaiter(id) }
+            Task { await self.cancelWorkerWait(id, reason: reason) }
         }
     }
 
-    private func cancelLaneWaiter(_ id: UUID) {
-        laneWaiters.removeValue(forKey: id)?.resume()
-        if laneWaiters.isEmpty { stopWatchingCrawlLaneBudget() }
+    private func cancelWorkerWait(_ id: UUID, reason: WorkerWait) {
+        workerWaiters[reason]?.removeValue(forKey: id)?.resume()
+        if reason == .lane, workerWaiters[reason]?.isEmpty == true { stopWatchingCrawlLaneBudget() }
     }
 
-    private func wakeCrawlLaneWaiters() {
-        guard !laneWaiters.isEmpty else { return }
-        let waiters = laneWaiters
-        laneWaiters.removeAll(keepingCapacity: true)
-        stopWatchingCrawlLaneBudget()
+    private func wakeWorkers(_ reason: WorkerWait) {
+        guard let waiters = workerWaiters.removeValue(forKey: reason) else { return }
+        if reason == .lane { stopWatchingCrawlLaneBudget() }
         for waiter in waiters.values { waiter.resume() }
+    }
+
+    private func waitForDownloadSlot(_ generation: UInt64) async {
+        while activeDownloaders + timedOutLoaders >= targetConcurrency, !Task.isCancelled,
+            generation == prefetchGeneration, ownerLeaseIsCurrent()
+        {
+            await waitForWorkerChange(.slot)
+        }
+    }
+
+    private func releaseDownloadSlot() {
+        activeDownloaders = max(0, activeDownloaders - 1)
+        if activeDownloaders + timedOutLoaders < targetConcurrency { wakeWorkers(.slot) }
     }
 
     private func watchCrawlLaneBudget() {
@@ -2323,7 +2335,7 @@ public actor ThumbnailFeedCore {
     }
 
     private func crawlBudgetChanged(_ snapshot: LibraryRuntimeSnapshot) {
-        if crawlLaneIsFree(crawlGate.lanes(snapshot)) { wakeCrawlLaneWaiters() }
+        if crawlLaneIsFree(crawlGate.lanes(snapshot)) { wakeWorkers(.lane) }
     }
 
     /// In a background window every batch waits for the coordinator's single heavy permit, so a waiting backup item
@@ -2407,15 +2419,17 @@ public actor ThumbnailFeedCore {
             // waits while it holds either; then it takes the permit and counts its slot before it takes photos.
             var windowPermit: LibraryBackgroundWindowPermit?
             var countedSlot = false
-            if priority.isEmpty, isInBackgroundWindow() {
-                while activeDownloaders + timedOutLoaders >= targetConcurrency, !Task.isCancelled,
-                    generation == prefetchGeneration, ownerLeaseIsCurrent()
-                {
-                    #if DEBUG
-                        downloadSlotWaitHookForTesting?()
-                    #endif
-                    try? await Task.sleep(for: .milliseconds(60))
+            func releaseAdmission() {
+                windowPermit?.release()
+                windowPermit = nil
+                if countedSlot {
+                    releaseDownloadSlot()
+                    countedSlot = false
                 }
+            }
+            defer { releaseAdmission() }
+            if priority.isEmpty, isInBackgroundWindow() {
+                await waitForDownloadSlot(generation)
                 guard !Task.isCancelled, generation == prefetchGeneration, ownerLeaseIsCurrent() else { return }
                 // A photo on screen that arrived during the slot wait loads without the crawl's permit, as at the top.
                 windowPermit = priority.isEmpty ? await backgroundWindowPermit() : nil
@@ -2423,22 +2437,12 @@ public actor ThumbnailFeedCore {
                     await windowPermitReturnHookForTesting?()
                 #endif
                 // No suspension from here to the count: the state that admitted the batch is the state it runs in.
-                guard !Task.isCancelled, generation == prefetchGeneration, ownerLeaseIsCurrent() else {
-                    windowPermit?.release()
-                    return
-                }
+                guard !Task.isCancelled, generation == prefetchGeneration, ownerLeaseIsCurrent() else { return }
                 if let permit = windowPermit {
-                    guard activeDownloaders + timedOutLoaders < targetConcurrency, !permit.mustStop else {
-                        permit.release()
-                        continue
-                    }
+                    guard activeDownloaders + timedOutLoaders < targetConcurrency, !permit.mustStop else { continue }
                     activeDownloaders += 1
                     countedSlot = true
                 }
-            }
-            defer {
-                windowPermit?.release()
-                if countedSlot { activeDownloaders = max(0, activeDownloaders - 1) }
             }
             #if DEBUG
                 testingHooks.afterWindowPermitWait()
@@ -2457,12 +2461,8 @@ public actor ThumbnailFeedCore {
                 if !laneReserved {
                     // Every lane is in use. Give back the permit and the download slot that this turn holds, then
                     // sleep until a lane frees, a photo on screen arrives or the budget grows.
-                    windowPermit?.release()
-                    if countedSlot {
-                        activeDownloaders = max(0, activeDownloaders - 1)
-                        countedSlot = false
-                    }
-                    await waitForCrawlLane()
+                    releaseAdmission()
+                    await waitForWorkerChange(.lane)
                     continue
                 }
                 try? await Task.sleep(for: Self.windowPermitRetryDelay)
@@ -2496,9 +2496,9 @@ public actor ThumbnailFeedCore {
                         }
                         continue
                     }
-                    if diskProbeBatchesInFlight > 0 {
-                        windowPermit?.release()
-                        try? await Task.sleep(for: .milliseconds(10))
+                    if hasUnfinishedBatches || coverageRefreshInFlight {
+                        releaseAdmission()
+                        await waitForWorkerChange(.coverage)
                         continue
                     }
                     // Coverage is verified for this crawl; nothing remains.
@@ -2511,15 +2511,6 @@ public actor ThumbnailFeedCore {
                         try? await Task.sleep(for: .milliseconds(150))
                         continue
                     }
-                    // Single-flight: exactly one worker runs the end-of-crawl coverage refresh; the rest idle
-                    // (staying available for a demand burst) rather than each scanning. Combined with the
-                    // chunked, demand-aborting `runCoverageRefresh`, this means one bounded refresh per drain,
-                    // never a stampede of N full-library scans on the serial actor.
-                    guard !coverageRefreshInFlight else {
-                        windowPermit?.release()
-                        try? await Task.sleep(for: .milliseconds(150))
-                        continue
-                    }
                     coverageRefreshInFlight = true
                     // Under a permit the refresh also stops when the coordinator asks for the permit back or the
                     // window ends; the release below then lets a waiting backup item go first.
@@ -2527,6 +2518,7 @@ public actor ThumbnailFeedCore {
                         !self.coverageMayRun(windowPermit)
                     })
                     coverageRefreshInFlight = false
+                    wakeWorkers(.coverage)
                     switch outcome {
                     case .aborted:
                         continue  // A live viewport, a stop or a changed session; the loop decides again.
@@ -2557,12 +2549,9 @@ public actor ThumbnailFeedCore {
                 continue
             }
             if !countedSlot {
-                while activeDownloaders + timedOutLoaders >= targetConcurrency, !Task.isCancelled {
-                    #if DEBUG
-                        downloadSlotWaitHookForTesting?()
-                    #endif
-                    try? await Task.sleep(for: .milliseconds(60))
-                }
+                preparingBatches += 1
+                defer { finishedPreparingBatch() }
+                await waitForDownloadSlot(generation)
             }
             guard !Task.isCancelled, generation == prefetchGeneration, ownerLeaseIsCurrent() else { return }
             // Another worker can record a refusal during the disk probe or slot wait. Recheck before dispatch.
@@ -2592,7 +2581,6 @@ public actor ThumbnailFeedCore {
                     await self?.publishMemoryOnlyArrival(image, for: uid, writerGeneration: writerGeneration) ?? false
                 }
             )
-            activeDownloaders = max(0, activeDownloaders - 1)
             releasePriorityReservations(for: chunk, generation: generation)
             if let lateLoader = snapshot.lateLoader {
                 timedOutLoaders += 1
@@ -2603,9 +2591,9 @@ public actor ThumbnailFeedCore {
                 }
                 timedOutLoaderTasks[taskID] = tracker
             } else {
-                downloadInFlight = max(0, downloadInFlight - chunk.count)
-                batchesInFlight[batchID] = nil
+                finishedDownload(batchID, itemCount: chunk.count)
             }
+            releaseDownloadSlot()
             guard generation == prefetchGeneration, ownerLeaseIsCurrent() else { return }
             let completed = snapshot.delivered.count
             let reportedDelivered = snapshot.delivered.filter(isReportedForPrefetch)
@@ -2666,7 +2654,10 @@ public actor ThumbnailFeedCore {
                 aimdSuccessStreak += 1
                 if aimdSuccessStreak >= 4 {
                     aimdSuccessStreak = 0
-                    targetConcurrency = min(configuration.downloadConcurrencyLimit, targetConcurrency + 1)
+                    if targetConcurrency < configuration.downloadConcurrencyLimit {
+                        targetConcurrency += 1
+                        wakeWorkers(.slot)
+                    }
                 }
             }
             // Arrival wake: bytes just landed on disk. If a viewport is recently live, tell the host to
@@ -2812,13 +2803,23 @@ public actor ThumbnailFeedCore {
         )
     }
 
+    private func finishedPreparingBatch() {
+        preparingBatches = max(0, preparingBatches - 1)
+        if !hasUnfinishedBatches { wakeWorkers(.coverage) }
+    }
+
+    private func finishedDownload(_ batchID: UUID, itemCount: Int) {
+        downloadInFlight = max(0, downloadInFlight - itemCount)
+        batchesInFlight[batchID] = nil
+        if !hasUnfinishedBatches { wakeWorkers(.coverage) }
+    }
+
     private func timedOutLoaderFinished(taskID: UUID, batchID: UUID, itemCount: Int) {
         timedOutLoaderTasks[taskID] = nil
         timedOutLoaders = max(0, timedOutLoaders - 1)
-        downloadInFlight = max(0, downloadInFlight - itemCount)
-        batchesInFlight[batchID] = nil
-        // The late download gives its lane back.
-        wakeCrawlLaneWaiters()
+        finishedDownload(batchID, itemCount: itemCount)
+        if activeDownloaders + timedOutLoaders < targetConcurrency { wakeWorkers(.slot) }
+        wakeWorkers(.lane)
     }
 
     /// Reserves queue candidates on the actor, then yields it while the dedicated executor performs the actual
@@ -3032,8 +3033,8 @@ public actor ThumbnailFeedCore {
             return nil
         }
         let generation = prefetchGeneration
-        diskProbeBatchesInFlight += 1
-        defer { diskProbeBatchesInFlight = max(0, diskProbeBatchesInFlight - 1) }
+        preparingBatches += 1
+        defer { finishedPreparingBatch() }
         let probes = await probeUsableDisk(
             uids,
             priority: priority,
@@ -3951,7 +3952,9 @@ public actor ThumbnailFeedCore {
         func crawlLaneRefusalCountForTesting() -> Int { crawlLaneRefusalsForTesting }
 
         /// Debug-only seam that reports how many workers sleep for a crawl lane.
-        func crawlLaneWaiterCountForTesting() -> Int { laneWaiters.count }
+        func crawlLaneWaiterCountForTesting() -> Int { workerWaiters[.lane]?.count ?? 0 }
+        func coverageWaiterCountForTesting() -> Int { workerWaiters[.coverage]?.count ?? 0 }
+        func slotWaiterCountForTesting() -> Int { workerWaiters[.slot]?.count ?? 0 }
 
         /// Debug-only seam that reports the batches that timed out and still download.
         func timedOutLoaderCountForTesting() -> Int { timedOutLoaders }
