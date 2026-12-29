@@ -9,8 +9,8 @@ import ProtonCoreCryptoGoInterface
 /// belongs to the run, it is never stored in a property, and the scope clears it when the run ends, also when the
 /// run throws or is cancelled. The class is not `Sendable`, but the compiler does not enforce that in the current
 /// language mode (a probe that captured a ring in `Task { }` and in `group.addTask` gave no diagnostic), so the
-/// rule that no other task takes the ring is held by four scope calls: index rows, unresolved name repair,
-/// media-type names, and media-type order metadata. Each works through its links in one task.
+/// caller must keep the ring local to one batch. Related-file reads construct it lazily after fetching the
+/// parent and release it at the end of the read.
 ///
 /// The answers equal those of the per-call path: the same parent key value gives the same keys and the same errors.
 /// A link whose passphrase or name does not decrypt throws its own error and leaves the ring usable for the next
@@ -22,7 +22,7 @@ final class DriveParentKeyRing {
     /// True once the scope has cleared the ring; a later use throws.
     private var isCleared = false
 
-    fileprivate init(crypto: DriveCrypto, parent: UnlockableKey) {
+    init(crypto: DriveCrypto, parent: UnlockableKey) {
         self.crypto = crypto
         self.parent = parent
     }

@@ -196,15 +196,18 @@ extension DriveSessionStubSuite {
                 (#"{"iOS.photos":{"PlaybackStyle":true}}"#, false),
                 (#"{"iOS.photos":[]}"#, false),
             ]
+            let video = try JSONDecoder().decode(
+                AlbumPhotoLinkBody.self,
+                from: JSONSerialization.data(withJSONObject: [
+                    "LinkID": "video", "MIMEType": "video/quicktime", "Name": fixture.photoNameMessage,
+                ]))
             for (payload, expected) in payloads {
                 let encrypted = try fixture.crypto.encrypt(text: payload, to: node)
                 let link = try fixture.playbackLink(xattr: encrypted)
                 let result = try await LivePhotoMotionLinks.answer(
-                    links: [link], nameLinkIDs: [], rootKey: { fixture.rootKey },
-                    decrypt: { try fixture.crypto.decryptName($0, parent: $1) }, playbackPhotoIDs: ["main"],
-                    decryptPlayback: { link, parent in
-                        try LivePhotoMotionLinks.isLoopingPlayback(of: link, parent: parent, crypto: fixture.crypto)
-                    })
+                    links: [link, video], nameLinkIDs: ["video"], rootKey: { fixture.rootKey },
+                    playbackPhotoIDs: ["main"], crypto: fixture.crypto)
+                #expect(result.files["video"]?.name == fixture.photoName)
                 #expect(result.playback == ["main": expected])
             }
         }
@@ -226,14 +229,13 @@ extension DriveSessionStubSuite {
                 }
             }
             #expect(throws: (any Error).self) {
-                try LivePhotoMotionLinks.isLoopingPlayback(of: link, parent: fixture.rootKey, crypto: fixture.crypto)
+                try fixture.crypto.withParentRing(fixture.rootKey) { parent in
+                    try LivePhotoMotionLinks.isLoopingPlayback(of: link, parent: parent, crypto: fixture.crypto)
+                }
             }
             let result = try await LivePhotoMotionLinks.answer(
                 links: [link], nameLinkIDs: [], rootKey: { fixture.rootKey },
-                decrypt: { try fixture.crypto.decryptName($0, parent: $1) }, playbackPhotoIDs: ["main"],
-                decryptPlayback: { link, parent in
-                    try LivePhotoMotionLinks.isLoopingPlayback(of: link, parent: parent, crypto: fixture.crypto)
-                })
+                playbackPhotoIDs: ["main"], crypto: fixture.crypto)
             #expect(result.playback.isEmpty, "real key/decrypt failure must remain unread")
             let selection = try await LivePhotoMotionLinks().motions(
                 of: ["main": ["paired", "edited"]], stored: [:],
