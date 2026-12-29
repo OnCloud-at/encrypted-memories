@@ -2921,6 +2921,18 @@ public struct ExactDuplicateFinder: Sendable {
             else { return nil }
             compounds = active.compactMap { current[$0]?.compound }
         }
+        if successor != nil {
+            // The edit can hold the old main as an attachment. It cannot inherit a local backup of that main.
+            var leaving = Set(links.filter { mains[$0]?.isActive != true })
+            for link in leaving {
+                if let known = intent.recoveryRequirements?[link] { leaving.formUnion(known.namedRelatedLinks) }
+            }
+            leaving.formUnion(intent.relatedMovesByDestination.keys)
+            let owners = identities.sources(withRemoteLinkIDs: leaving)
+            guard !journal.namesAnyLink(leaving),
+                !identities.isNeededElsewhere(leaving, except: { _, _ in false }, sources: { owners?[$0] })
+            else { return nil }
+        }
         let bindings =
             successor == nil ? recoveryBindings(for: intent, compounds: compounds, sameEpoch: finalEpochMatches) : []
         guard let bindings else { return nil }

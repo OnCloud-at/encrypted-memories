@@ -4098,16 +4098,25 @@ final class ExactDuplicateFinderTests: XCTestCase {
     }
 
     func testAPendingMergeLeavesTheDuplicateInTheTrashWhenAnEditReplacedTheKeptPhoto() async throws {
-        let (kept, duplicate, edit, finder) = try await pendingMergeReplacedByEdit(editFiles: ["a"])
+        for bound in [false, true] {
+            server = EditScenarioServer()
+            let (kept, duplicate, edit, finder) = try await pendingMergeReplacedByEdit(editFiles: ["a"])
+            let owner = bound ? row("asset", names: kept.nodeID, contentHash: hash("a")) : nil
 
-        _ = try await finder.duplicateGroups()
+            _ = try await finder.duplicateGroups()
 
-        XCTAssertEqual(state(of: duplicate), .trashed, "no unedited copy returns next to the edit")
-        XCTAssertEqual(state(of: kept), .trashed)
-        XCTAssertEqual(state(of: edit), .active)
-        XCTAssertEqual(restores, [])
-        XCTAssertEqual(mergeJournal.pendingMerges(), [], "the check ends")
-        XCTAssertEqual(violations, [])
+            if let owner {
+                XCTAssertEqual(state(of: duplicate), .active)
+                XCTAssertEqual(store.record(for: owner)?.remoteLinkID, duplicate.nodeID)
+            } else {
+                XCTAssertEqual(state(of: duplicate), .trashed, "no unedited copy returns next to the edit")
+                XCTAssertEqual(restores, [])
+            }
+            XCTAssertEqual(state(of: kept), .trashed)
+            XCTAssertEqual(state(of: edit), .active)
+            XCTAssertEqual(mergeJournal.pendingMerges(), [], "the check ends")
+            XCTAssertEqual(violations, [])
+        }
     }
 
     func testAnEditWithoutExplicitPhotoStateCannotStandForTheKeeperDuringRecovery() async throws {
