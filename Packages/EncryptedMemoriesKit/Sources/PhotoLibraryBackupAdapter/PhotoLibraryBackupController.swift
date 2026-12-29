@@ -122,6 +122,8 @@ public final class PhotoLibraryBackupController {
     }
 
     private static let enabledDefaultsKey = "photoBackup.enabled.v1"
+    // The old prompt recorded either answer using the same marker.
+    private static let legacyContinuationAnswerKey = "photoBackup.continuedPrompt.asked.v1"
     private static let userPausedDefaultsKey = "photoBackup.userPaused.v1"
     /// The build that last reopened the photos that Proton refused until the backup stopped.
     static let refusalReopenBuildDefaultsKey = "photoBackup.refusalReopenBuild.v1"
@@ -1922,7 +1924,8 @@ public final class PhotoLibraryBackupController {
 
     public var continuationRunID: String? {
         guard canRunBackup, activeRefreshScan == nil, runnerStopTask == nil, !isRetiringInstantWork,
-            status.phase == .uploading, status.photoDisplayProgress?.isTotalKnown == true, status.activeTransfer != nil
+            status.phase == .uploading, status.photoDisplayProgress?.isTotalKnown == true, status.activeTransfer != nil,
+            !defaults.bool(forKey: Self.legacyContinuationAnswerKey)
         else { return nil }
         return activeRunID
     }
@@ -2240,12 +2243,14 @@ public final class PhotoLibraryBackupController {
         @discardableResult
         internal func installSyncRunForTesting(
             runID: String,
-            task: Task<Void, Never>
+            task: Task<Void, Never>,
+            status: BackupStatus? = nil
         ) -> Bool {
             guard syncTask == nil, activeRunID == nil, runnerStopTask == nil else { return false }
             activeRunID = runID
             syncTask = task
             isSyncing = true
+            if let status { self.status = status }
             return true
         }
 
@@ -3124,6 +3129,12 @@ public final class PhotoLibraryBackupController {
         {
             // Keep the queue date rather than the automatic resume's later fallback wake.
             settledStatus = finalProjection.status
+            // A successful scan and the final queue projection must both confirm the old backlog is gone.
+            if !ended.stopped, photoDisplayContext.scanFinished, finalProjection.status.totalConsidered != nil,
+                !finalProjection.status.hasOutstandingWork, defaults.bool(forKey: Self.legacyContinuationAnswerKey)
+            {
+                defaults.removeObject(forKey: Self.legacyContinuationAnswerKey)
+            }
         }
         var finalProgress = finalProjection?.progress ?? lastProjectedProgress
         let waitedForWiFi = passWaitedForWiFi

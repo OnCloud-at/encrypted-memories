@@ -3461,6 +3461,51 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await controller.shutdown()
         }
 
+        func testAnAnsweredLegacyBacklogKeepsBackingUpWithoutRequestingContinuation() async throws {
+            let runtime = LibraryRuntimeState.makeProcessState()
+            runtime.update { $0.executionOpportunity = .backgroundPermitted }
+            let fixture = try makeLaunchResumeFixture(
+                prefix: "continued-backup-legacy-answer", source: .mobileDataOff(runtime))
+            defer { fixture.cleanup() }
+            let controller = fixture.controller
+            let legacyAnswer = "photoBackup.continuedPrompt.asked.v1"
+            fixture.fixture.defaults.set(true, forKey: legacyAnswer)
+
+            var uploading = BackupStatus()
+            uploading.phase = .uploading
+            uploading.totalConsidered = 1
+            uploading.hasOutstandingWork = true
+            uploading.photoDisplayProgress = .init(isTotalKnown: true, isChecking: false, fraction: 0.5)
+            uploading.activeTransfer = .init(
+                activeItemCount: 1, completedBytes: 50, totalBytes: 100, completedItemEquivalents: 0.5)
+            XCTAssertTrue(controller.installSyncRunForTesting(runID: "existing", task: Task {}, status: uploading))
+            XCTAssertTrue(controller.isEnabled && controller.isSyncing)
+            XCTAssertNil(controller.continuationRunID, "the old answer did not record permission to continue")
+            await controller.finishSyncForTesting(runID: "existing")
+            XCTAssertTrue(controller.status.hasOutstandingWork)
+            XCTAssertTrue(fixture.fixture.defaults.bool(forKey: legacyAnswer))
+
+            let queue = try XCTUnwrap(controller.queueStoreForTesting)
+            XCTAssertTrue(
+                queue.upsert(
+                    .init(
+                        source: .init(kind: .fileURL, identifier: "waiting-photo"), revision: .init(rawValue: 1),
+                        originalFilename: "waiting-photo.jpg", state: .completed, updatedAt: .now)))
+            XCTAssertTrue(controller.installSyncRunForTesting(runID: "unscanned", task: Task {}))
+            await controller.finishSyncForTesting(runID: "unscanned")
+            XCTAssertTrue(fixture.fixture.defaults.bool(forKey: legacyAnswer), "a queue read alone does not prove drainage")
+
+            fixture.scan.open.value = true
+            let scan = await controller.backgroundRefreshScan()
+            XCTAssertEqual(scan, .scanned)
+            XCTAssertFalse(controller.status.hasOutstandingWork)
+            XCTAssertFalse(fixture.fixture.defaults.bool(forKey: legacyAnswer))
+
+            XCTAssertTrue(controller.installSyncRunForTesting(runID: "later", task: Task {}, status: uploading))
+            XCTAssertEqual(controller.continuationRunID, "later")
+            await controller.shutdown()
+        }
+
         func testContinuationLeavesAnAlreadyRunningRefreshScanAlone() async throws {
             let fixture = try makeRefreshFixture(prefix: "refresh-scan-continued-task")
             defer { fixture.cleanup() }
