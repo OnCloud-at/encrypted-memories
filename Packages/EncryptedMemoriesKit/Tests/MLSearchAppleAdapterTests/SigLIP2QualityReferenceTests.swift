@@ -85,14 +85,35 @@ import Testing
              "add_bos": false, "add_eos": false, "pieces": [{"piece": "a", "score": 0}, {"piece": "b", "score": 0},
              {"piece": "c", "score": 0\(String(repeating: " ", count: 32_768))}, {"piece": "ab"
             """
-        try Data((prefix + #", "score": -1}]}"#).utf8).write(to: url)
-        let tokenizer = try SentencePieceBPETokenizer(fileURL: url)
-        #expect(try tokenizer.tokenize("ab").inputIDs.first == 3)
+        let valid = prefix + #", "score": -1}]}"#
+        let compact = valid.replacingOccurrences(of: ", ", with: ",").replacingOccurrences(of: ": ", with: ":")
+        for export in [valid, compact] {
+            try Data(export.utf8).write(to: url)
+            #if DEBUG
+                let tokenizer = try SentencePieceBPETokenizer.$beforeFullRead.withValue(
+                    { Issue.record("Expected the exported vocabulary to load in batches") },
+                    operation: { try SentencePieceBPETokenizer(fileURL: url) }
+                )
+            #else
+                let tokenizer = try SentencePieceBPETokenizer(fileURL: url)
+            #endif
+            #expect(try tokenizer.tokenize("ab").inputIDs.first == 3)
+        }
 
         try Data((prefix + "}]}").utf8).write(to: url)
         #expect(throws: SentencePieceBPETokenizerError.invalidVocabulary) {
             _ = try SentencePieceBPETokenizer(fileURL: url)
         }
+
+        #if DEBUG
+            try Data(valid.utf8.dropLast()).write(to: url)
+            #expect(throws: SentencePieceBPETokenizerError.invalidVocabulary) {
+                try SentencePieceBPETokenizer.$beforeFullRead.withValue(
+                    { try Data(valid.utf8).write(to: url, options: .atomic) },
+                    operation: { _ = try SentencePieceBPETokenizer(fileURL: url) }
+                )
+            }
+        #endif
     }
 
     private static func artifactDirectory() -> URL? {

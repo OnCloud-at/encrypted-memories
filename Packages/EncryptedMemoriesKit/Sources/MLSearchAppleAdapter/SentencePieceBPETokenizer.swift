@@ -10,7 +10,7 @@ public enum SentencePieceBPETokenizerError: Error, Equatable {
 ///
 /// Supports optional lowercasing, space escaping, score-based merges, byte fallback,
 /// and fixed-length special-token padding.
-public final class SentencePieceBPETokenizer: MLTextTokenizer, @unchecked Sendable {
+public final class SentencePieceBPETokenizer: MLTextTokenizer {
     private struct Document: Decodable {
         struct Piece: Decodable {
             let piece: String
@@ -60,6 +60,10 @@ public final class SentencePieceBPETokenizer: MLTextTokenizer, @unchecked Sendab
     private let addEOS: Bool
     private let lowercases: Bool
 
+    #if DEBUG
+        @TaskLocal static var beforeFullRead: (@Sendable () throws -> Void)?
+    #endif
+
     public convenience init(data: Data) throws {
         guard let document = try? JSONDecoder().decode(Document.self, from: data) else {
             throw SentencePieceBPETokenizerError.invalidVocabulary
@@ -71,9 +75,12 @@ public final class SentencePieceBPETokenizer: MLTextTokenizer, @unchecked Sendab
     }
 
     public convenience init(fileURL: URL) throws {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+
         let batches: (Document, Vocabulary)?
         do {
-            batches = try Self.readBatches(fileURL)
+            batches = try Self.readBatches(handle)
         } catch is DecodingError {
             // A different field order or a nested array may span an apparent record boundary.
             batches = nil
@@ -81,7 +88,11 @@ public final class SentencePieceBPETokenizer: MLTextTokenizer, @unchecked Sendab
         if let (header, vocabulary) = batches {
             try self.init(header, vocabulary: vocabulary)
         } else {
-            try self.init(data: Data(contentsOf: fileURL, options: .mappedIfSafe))
+            #if DEBUG
+                try Self.beforeFullRead?()
+            #endif
+            try handle.seek(toOffset: 0)
+            try self.init(data: handle.readToEnd() ?? Data())
         }
     }
 
@@ -133,11 +144,11 @@ public final class SentencePieceBPETokenizer: MLTextTokenizer, @unchecked Sendab
 
     // The exported vocabulary ends with a single array. Decode complete slices
     // directly into the lookup table so only one slice needs a JSON index.
-    private static func readBatches(_ url: URL) throws -> (Document, Vocabulary)? {
+    private static func readBatches(_ handle: FileHandle) throws -> (Document, Vocabulary)? {
         let blockSize = 32 * 1024
-        guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > blockSize else { return nil }
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
+        let size = try handle.seekToEnd()
+        guard size > blockSize else { return nil }
+        try handle.seek(toOffset: 0)
 
         func read() throws -> Data? {
             try autoreleasepool { try handle.read(upToCount: blockSize) }
@@ -150,13 +161,14 @@ public final class SentencePieceBPETokenizer: MLTextTokenizer, @unchecked Sendab
 
         var vocabulary = Vocabulary()
         // The 256,000-piece export averages 42 bytes per entry. This is only a capacity hint.
-        vocabulary.byText.reserveCapacity(min(256_000, size / 42))
+        vocabulary.byText.reserveCapacity(Int(min(256_000, size / 42)))
         func append(_ records: Data) throws {
             let batch = Data("[".utf8) + records + Data("]".utf8)
             vocabulary.append(try decoder.decode([Document.Piece].self, from: batch))
         }
 
-        let separator = Data(#"}, {"piece":"#.utf8)
+        let compact = Data(#"},{"piece":"#.utf8)
+        let separator = buffer.range(of: compact) == nil ? Data(#"}, {"piece":"#.utf8) : compact
         while let next = try read(), !next.isEmpty {
             guard let split = buffer.range(of: separator, options: .backwards) else { return nil }
             let comma = split.lowerBound + 1
