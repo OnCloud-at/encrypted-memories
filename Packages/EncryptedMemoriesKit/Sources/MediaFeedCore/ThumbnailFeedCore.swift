@@ -11,6 +11,11 @@ public enum BackgroundThumbnailDecodeResult: Sendable {
 }
 
 public struct ThumbnailFeedCoreConfiguration: Sendable, Equatable {
+    /// About 2,000 wide local thumbnails fit the densest desktop grid and its prefetch bands.
+    /// Keep the lower budget on Macs with less memory.
+    package static let desktopDecodedMemoryBudgetBytes = min(
+        1_536 * 1024 * 1024, max(256 * 1024 * 1024, Int(Double(ProcessInfo.processInfo.physicalMemory) * 0.15)))
+
     public let targetPixels: CGFloat
     public let downloadConcurrencyLimit: Int
     public let initialDownloadConcurrency: Int

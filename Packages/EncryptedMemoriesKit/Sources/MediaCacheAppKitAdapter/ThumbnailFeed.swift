@@ -34,7 +34,7 @@ public actor ThumbnailFeed {
             initialDownloadConcurrency: max(2, concurrency / 2),
             minimumDownloadConcurrency: 2,
             batchSize: batch,
-            decodedMemoryBudgetBytes: Self.decodedRAMBudgetBytes(),
+            decodedMemoryBudgetBytes: ThumbnailFeedCoreConfiguration.desktopDecodedMemoryBudgetBytes,
             maxConcurrentDecodes: max(1, ProcessInfo.processInfo.activeProcessorCount),
             priorityQueueLimit: 600,
             sequentialScanLimit: 128,
@@ -55,13 +55,6 @@ public actor ThumbnailFeed {
             diagnostics: diagnostics,
             clock: clock
         )
-    }
-
-    static func decodedRAMBudgetBytes() -> Int {
-        let physical = Double(ProcessInfo.processInfo.physicalMemory)
-        let floor = 256.0 * 1024 * 1024
-        let ceiling = 20.0 * 1024 * 1024 * 1024
-        return Int(min(max(physical * 0.15, floor), ceiling))
     }
 
     static func wrapperRAMBudgetBytes() -> Int {

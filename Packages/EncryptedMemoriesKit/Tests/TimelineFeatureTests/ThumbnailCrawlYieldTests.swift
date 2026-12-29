@@ -61,6 +61,15 @@ struct ThumbnailCrawlYieldTests {
         let result = await feed.warmDecoded([ThumbnailRequest(uid: uid)], priority: .visibleNow, limit: 1)
         #expect(result.decodedFromDisk == 1)
         #expect(result.queuedNetwork == 0)
+        // Scale the desktop budget down to one 8 × 8 tile. The next tile must evict the first,
+        // which remains available on disk without a download.
+        let next = PhotoUID(volumeID: "v", nodeID: "next")
+        cache.storeToDisk(Self.bytes(), for: next)
+        feed.applyMemoryPressure(scale: Double(8 * 8 * 4) / (1_536 * 1_024 * 1_024), purge: false)
+        _ = await feed.warmDecoded([next], limit: 1)
+        #expect(feed.memoryCGImage(for: next) != nil)
+        #expect(feed.memoryCGImage(for: uid) == nil)
+        #expect(await feed.warmDecoded([uid], limit: 1).decodedFromDisk == 1)
         #expect(await loader.fetchOrder().isEmpty)  // decrypted disk to RAM with zero network
     }
 
