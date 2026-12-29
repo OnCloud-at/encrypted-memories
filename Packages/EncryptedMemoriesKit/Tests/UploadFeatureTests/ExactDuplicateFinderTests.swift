@@ -2703,6 +2703,12 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertTrue(writes.isSet, "A retry must attempt a durable write even when the evidence matches")
         XCTAssertEqual(trash.emptied, 0)
         XCTAssertEqual(mergeJournal.pendingMerges(), [checkpoint])
+
+        server.personTrash(source)
+        server.personEmptyTrash()
+        try await RecentlyDeletedEmptying.empty(trash, checkingMergesWith: finder, accountDataDirectory: directory)
+        XCTAssertEqual(trash.emptied, 1)
+        XCTAssertEqual(mergeJournal.pendingMerges(), [])
     }
 
     func testTheRankedCopyPreservesTheFavoriteAndClearsRecovery() async throws {

@@ -2647,11 +2647,24 @@ public struct ExactDuplicateFinder: Sendable {
         let firstEpoch = try? await checker.hashKeyEpoch()
         let (copies, observedNames) = try await recoveryCopies(of: links, visibility: mains, volumeID: intent.volumeID)
         var named = observedNames
+        // A complete visibility read may omit a purged original. The surviving holder still has to
+        // carry every recorded file and detail after a second, matching visibility read.
+        func recordedOriginal(_ link: String, in snapshot: ExactDuplicateMergeIntent) -> Bool {
+            guard let evidence = snapshot.recoveryRequirements?[link], !evidence.singleValues.isEmpty,
+                evidence.files.contains(.init(link: link, hash: snapshot.contentHash))
+            else { return false }
+            return evidence.namedRelatedLinks.allSatisfy { evidence.relatedDetails[$0]?.isEmpty == false }
+        }
         var refreshedCheckpoint = interruptedRead
         if interruptedRead {
             // Corroborate the complete compound. A restored main can omit a child that is still in the trash.
             for link in links {
                 guard let copy = copies[link] else {
+                    if visibility[link] == nil, intent.recoveryRequiresOriginals != true,
+                        firstEpoch == intent.hashKeyEpoch, recordedOriginal(link, in: intent)
+                    {
+                        continue
+                    }
                     refreshedCheckpoint = false
                     continue
                 }
@@ -2672,10 +2685,7 @@ public struct ExactDuplicateFinder: Sendable {
         guard visibility[intent.kept] == nil || mains[intent.kept] != nil else { return nil }
         let sourcesComplete = intent.members.allSatisfy { member in
             if visibility[member.link] != nil { return copies[member.link]?.hasCompleteDetails == true }
-            guard let evidence = intent.recoveryRequirements?[member.link], !evidence.singleValues.isEmpty,
-                evidence.files.contains(.init(link: member.link, hash: intent.contentHash))
-            else { return false }
-            return true
+            return recordedOriginal(member.link, in: intent)
         }
         let allowsHolder = sameEpoch && sourcesComplete && intent.recoveryRequiresOriginals != true
         return try await verifiedRecovery(
