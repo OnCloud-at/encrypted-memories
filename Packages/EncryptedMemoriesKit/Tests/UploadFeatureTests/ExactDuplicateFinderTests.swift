@@ -4148,6 +4148,11 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(state(of: second), .trashed)
         await finder.resolvePendingMerges()
         XCTAssertEqual(state(of: first), .active)
+        // The source alone cannot prove the original favourite. Both copies return before the next check.
+        XCTAssertEqual(state(of: second), .active)
+        XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
+        let verified = await finder.confirmNoPendingMerges()
+        XCTAssertTrue(verified)
         XCTAssertEqual(mergeJournal.pendingMerges(), [])
     }
 
