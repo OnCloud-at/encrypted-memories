@@ -30,6 +30,12 @@ struct MobileBackupScreen: View {
             BackupProblemScreen(source: .backup(controller), load: problemPreviews)
         }
     }
+
+    static func photosBackupToggle(controller: PhotoLibraryBackupController) -> PhotoLibraryBackupToggle {
+        PhotoLibraryBackupToggle(controller, isAvailable: controller.isAvailable) {
+            PhotoBackupBackgroundCoordinator.shared.backupStopped()
+        }
+    }
 }
 
 /// A synthetic identifier must not reach PhotoKit. Even a failed lookup can prompt for Photos access.
@@ -122,9 +128,7 @@ private struct MobilePhotoBackupSections: View {
     var body: some View {
         let isAvailable = controller.isAvailable
         Section {
-            PhotoLibraryBackupToggle(controller, isAvailable: isAvailable) {
-                PhotoBackupBackgroundCoordinator.shared.backupStopped()
-            }
+            MobileBackupScreen.photosBackupToggle(controller: controller)
             if !isAvailable {
                 Text(String(localized: "settings.photos_backup_unavailable"))
                     .font(.footnote)

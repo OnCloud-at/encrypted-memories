@@ -3,6 +3,8 @@ import PhotosCore
 import Testing
 
 @testable import EncryptedMemoriesMobile
+@testable import PhotoLibraryBackupAdapter
+@testable import UploadFeature
 
 /// The pending-processing-request check that a refresh window runs before it submits a long-window request. The
 /// scheduler double replaces the real `BGTaskScheduler`, which answers on no simulator, and the limit of the
@@ -37,6 +39,43 @@ import Testing
         PhotoBackupProcessingRequestCheck(
             pendingIdentifiers: { await scheduler.identifiers() },
             submit: { scheduler.submit() })
+    }
+
+    @Test func reenablingPhotosBackupSchedulesProcessingWhenTheAppLeaves() async throws {
+        let suite = "backup-consent-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var configuration = PhotoLibraryBackupController.Configuration(
+            accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults,
+            runtimeSignals: .init(current: { .unconstrained }, updates: { AsyncStream { $0.finish() } }))
+        configuration.currentAccessState = { .full }
+        configuration.requestAccess = { .full }
+        let backend = StalledUploadBackend(canUpload: true)
+        let controller = PhotoLibraryBackupController(
+            configuration: configuration, identityResolver: backend, uploader: backend)
+        controller.setEnabledForTesting()
+        controller.replaceScanForTesting {}
+        let coordinator = PhotoBackupBackgroundCoordinator.shared
+        var processingRequests = 0
+        coordinator.submitProcessingForTesting = { processingRequests += 1 }
+        defer {
+            coordinator.backupStopped()
+            coordinator.submitProcessingForTesting = nil
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        coordinator.configure(controller: controller)
+        let toggle = MobileBackupScreen.photosBackupToggle(controller: controller)
+        #expect(controller.isAvailable)
+        toggle.disableBackup()
+        #expect(!controller.isEnabled)
+        await toggle.enableBackup()
+        #expect(controller.isEnabled)
+        let earlierRequests = processingRequests
+        coordinator.applicationDidEnterBackground(controller: controller)
+        #expect(processingRequests == earlierRequests + 1)
+        await controller.shutdown()
     }
 
     @Test func aPendingRequestStaysAndNothingNewIsSubmitted() async {

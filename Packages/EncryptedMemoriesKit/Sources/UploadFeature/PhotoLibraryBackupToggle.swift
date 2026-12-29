@@ -6,13 +6,18 @@ import SwiftUI
 public struct PhotoLibraryBackupToggle: View {
     private let controller: PhotoLibraryBackupController
     private let isAvailable: Bool
-    private let onStop: () -> Void
+    let enableBackup: @MainActor () async -> Void
+    let disableBackup: @MainActor () -> Void
     @State private var requestingAccess = false
 
     public init(_ controller: PhotoLibraryBackupController, isAvailable: Bool, onStop: @escaping () -> Void = {}) {
         self.controller = controller
         self.isAvailable = isAvailable
-        self.onStop = onStop
+        enableBackup = controller.enableBackup
+        disableBackup = {
+            onStop()
+            controller.disableBackup()
+        }
     }
 
     public var body: some View {
@@ -31,12 +36,11 @@ public struct PhotoLibraryBackupToggle: View {
             guard !requestingAccess, controller.canChangeConsent(isAvailable: controller.isAvailable) else { return }
             requestingAccess = true
             Task {
-                await controller.enableBackup()
+                await enableBackup()
                 requestingAccess = false
             }
         } else {
-            onStop()
-            controller.disableBackup()
+            disableBackup()
         }
     }
 }
