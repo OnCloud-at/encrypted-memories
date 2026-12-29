@@ -301,6 +301,7 @@ extension SQLiteFaceStore {
                     try store.merge(shown, winner: winner, choices: nil, in: library, progress: progress)
                 }
             }
+            #expect(!progress.isFinished)
             #expect(try store.persons(minimumPhotos: 1) == shown)
 
             try store.replaceFaces([FaceAnalysis(uid: uid("b2"), faces: [try face(ben)])], version: version)
