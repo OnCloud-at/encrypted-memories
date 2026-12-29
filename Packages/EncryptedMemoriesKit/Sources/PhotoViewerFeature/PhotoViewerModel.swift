@@ -666,27 +666,25 @@ public final class PhotoViewerModel {
         }
         // Instant: if we already have the sharp original cached, show it - no spinner, no network.
         let cached = Self.fullImageCache.object(forKey: item.uid.cacheKey)
-        if item.isLoopingLivePhoto || (cached?.pixelSize ?? 0) > 0 {
-            prepareMotion(for: item)
-        }
-        if let cached, cached.pixelSize > 0 {
+        if item.isLoopingLivePhoto { prepareMotion(for: item) }
+        let hasSharpStill = (cached?.pixelSize ?? 0) > 0
+        if let cached, hasSharpStill {
             image = cached.image
             isSharp = true
             loadedSharpPixelSize = cached.pixelSize
             requestedSharpPixelSize = cached.pixelSize
-            return
-        }
-        // Otherwise show the preview of an earlier visit or the thumbnail synchronously, so rapid arrow navigation
-        // always shows something, and defer the heavy load so flicking past photos doesn't fire a network
-        // storm - only the photo you actually land on loads its preview/original.
-        if let cached {
-            image = cached.image
-        } else if let visibleThumbnail {
-            image = visibleThumbnail.memoryImage(for: item.uid)
+            guard hasPendingMotion(for: item) else { return }
         } else {
-            image = feed.memoryImage(for: item.uid)
+            // Show a preview or thumbnail while navigating. Only the photo we land on loads its original.
+            if let cached {
+                image = cached.image
+            } else if let visibleThumbnail {
+                image = visibleThumbnail.memoryImage(for: item.uid)
+            } else {
+                image = feed.memoryImage(for: item.uid)
+            }
+            isSharp = false
         }
-        isSharp = false
 
         let generation = originalLoadGeneration
         startedLoadCount += 1
@@ -699,7 +697,7 @@ public final class PhotoViewerModel {
             if self.hasPendingMotion(for: item) {
                 self.prepareMotion(for: item)
             }
-            guard generation == self.originalLoadGeneration else { return }
+            guard !hasSharpStill, generation == self.originalLoadGeneration else { return }
             if self.image == nil {
                 // A Duplicates copy reads only its cached thumbnail here, so the preview below never waits for it.
                 let thumb: NSImage?
