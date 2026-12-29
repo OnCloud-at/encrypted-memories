@@ -2687,10 +2687,18 @@ public struct ExactDuplicateFinder: Sendable {
             if visibility[member.link] != nil { return copies[member.link]?.hasCompleteDetails == true }
             return recordedOriginal(member.link, in: intent)
         }
+        // A legacy intent recorded the keeper's files without its details. Only a complete read
+        // can supply the missing evidence before another main stands in for it.
+        let protectKeeper = !laterDeletion && mains[intent.kept]?.isActive != true
+        if protectKeeper {
+            guard recordedOriginal(intent.kept, in: intent), copies[intent.kept]?.fileCountMatches != false else {
+                return nil
+            }
+        }
         let allowsHolder = sameEpoch && sourcesComplete && intent.recoveryRequiresOriginals != true
         return try await verifiedRecovery(
             &intent, mains: mains, copies: copies, sameEpoch: sameEpoch, allowsHolder: allowsHolder,
-            protectKeeper: !laterDeletion && mains[intent.kept]?.isActive != true)
+            protectKeeper: protectKeeper)
     }
 
     private func copiesRestored(_ resolution: MergeResolution) -> Bool {
@@ -2928,12 +2936,8 @@ public struct ExactDuplicateFinder: Sendable {
         let compounds: [UploadRemoteCompound]
         if let recovered {
             guard finalEpochMatches, let holder = current[recovered],
-                coversSources(holder, requirements: finalRequirements, intent: intent),
-                // Another device can trash the keeper while its files and details are being read.
-                try await readAfterTrash([recovered])[recovered]?.rootCopyAnswer == .activeMain
-            else {
-                return nil
-            }
+                coversSources(holder, requirements: finalRequirements, intent: intent)
+            else { return nil }
             compounds = [holder.compound]
         } else {
             guard
@@ -2943,6 +2947,14 @@ public struct ExactDuplicateFinder: Sendable {
             else { return nil }
             compounds = active.compactMap { current[$0]?.compound }
         }
+        // Another device can trash a restored original or change a holder's attachments during the node read.
+        let last = try await readAfterTrash(compounds.map { $0.main.linkID }, validatingRoles: false)
+        try recordRecoveryRequirements(&intent, copies: [:], named: Self.relatedNames(in: last))
+        for compound in compounds {
+            let state = last[compound.main.linkID]
+            guard state?.rootCopyAnswer == .activeMain, Self.agreesWithRelatedNames(state, compound: compound)
+            else { return nil }
+        }
         if successor != nil {
             // The edit can hold the old main as an attachment. It cannot inherit a local backup of that main.
             var leaving = Set(links.filter { mains[$0]?.isActive != true })
@@ -2951,8 +2963,7 @@ public struct ExactDuplicateFinder: Sendable {
             }
             leaving.formUnion(intent.relatedMovesByDestination.keys)
             let owners = identities.sources(withRemoteLinkIDs: leaving)
-            guard !journal.namesAnyLink(leaving),
-                !identities.isNeededElsewhere(leaving, except: { _, _ in false }, sources: { owners?[$0] })
+            guard localKeepReason(links: leaving, hashes: [:], epoch: intent.hashKeyEpoch, owners: owners) == nil
             else { return nil }
         }
         let bindings =

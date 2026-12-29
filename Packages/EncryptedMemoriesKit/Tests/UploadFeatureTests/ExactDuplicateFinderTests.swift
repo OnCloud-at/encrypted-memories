@@ -2709,6 +2709,25 @@ final class ExactDuplicateFinderTests: XCTestCase {
         try await RecentlyDeletedEmptying.empty(trash, checkingMergesWith: finder, accountDataDirectory: directory)
         XCTAssertEqual(trash.emptied, 1)
         XCTAssertEqual(mergeJournal.pendingMerges(), [])
+
+        // Now only the source survives. It can leave the library during the last node read.
+        let base = try XCTUnwrap(server)
+        let lost = base.seedLink(digest: digest("still"))
+        XCTAssertTrue(mergeJournal.record([plainRecoveryIntent(kept: lost, source: kept)]))
+        let interrupted = await finder(mergeJournal: failedClear).confirmNoPendingMerges()
+        XCTAssertFalse(interrupted)
+        base.personTrash(lost)
+        base.personEmptyTrash()
+        let read = CopyEvidenceSwitch()
+        let remote = LastHolderFactsRemote(base: base, holder: kept) {
+            if read.isSet { base.personTrash(kept) }
+            read.set()
+        }
+        let allowed = await finder(remote: remote).confirmNoPendingMerges()
+        XCTAssertFalse(allowed)
+        XCTAssertEqual(state(of: kept), .active)
+        let verified = await finder.confirmNoPendingMerges()
+        XCTAssertTrue(verified)
     }
 
     func testTheRankedCopyPreservesTheFavoriteAndClearsRecovery() async throws {
@@ -2785,6 +2804,19 @@ final class ExactDuplicateFinderTests: XCTestCase {
             if let child { XCTAssertEqual(state(of: child), .active) }
             let canEmpty = await finder.confirmNoPendingMerges()
             XCTAssertTrue(canEmpty)
+
+            guard !video else { continue }
+            // An older dispatch recorded the keeper's files without the camera details.
+            var legacy = plainRecoveryIntent(kept: kept, source: source)
+            legacy.recoveryRequirements = [kept.nodeID: .init(files: [.init(link: kept.nodeID, hash: hash("still"))])]
+            XCTAssertTrue(mergeJournal.record([legacy]))
+            base.personTrash(kept)
+            let unreadable = CopyBoundaryChecker(base: base, trashedCompoundRewrite: { _, _ in nil })
+            let accepted = await finder(checker: unreadable).confirmNoPendingMerges()
+            XCTAssertFalse(accepted)
+            XCTAssertEqual(state(of: kept), .active)
+            let verified = await finder.confirmNoPendingMerges()
+            XCTAssertTrue(verified)
         }
     }
 
@@ -2896,7 +2928,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
     }
 
     func testRecoveryRechecksTheKeepersVideoAfterReadingTheSource() async throws {
-        enum Change: CaseIterable { case removedVideo, trashedKeeper, addedSourceVideo }
+        enum Change: CaseIterable { case removedVideo, trashedKeeper, addedSourceVideo, emptyList }
         for change in Change.allCases {
             server = EditScenarioServer()
             let base = try XCTUnwrap(server)
@@ -2929,6 +2961,11 @@ final class ExactDuplicateFinderTests: XCTestCase {
                 })
             let remote = LastHolderFactsRemote(base: base, holder: kept, children: [keptVideo]) {
                 if change == .trashedKeeper { base.personTrash(kept) }
+                if change == .emptyList {
+                    base.setVisibility(
+                        .init(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, relatedPhotoLinkIDs: []),
+                        for: kept.nodeID)
+                }
             }
 
             let canEmpty = await finder(remote: remote, checker: checker).confirmNoPendingMerges()
