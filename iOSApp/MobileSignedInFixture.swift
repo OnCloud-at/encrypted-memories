@@ -199,10 +199,9 @@ import os
                 installDeletedBackupFixture(failedItems: true)
             } else if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesPausedBackupFixture") {
                 installPausedBackupFixture()
-            } else if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesContinuedBackupPromptFixture") {
-                installContinuedBackupPromptFixture()
-            }
-            if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesIntroductionFirstSignIn") {
+            } else if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesRunningBackupFixture") {
+                installRunningBackupFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesIntroductionFirstSignIn") {
                 _ = installBackupFixture(named: "introduction-backup", install: { _ in true })
             }
             if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesSmartCollectionsFixture") {
@@ -460,12 +459,10 @@ import os
             }
         }
 
-        /// A first backup that checks many photos, so the app asks whether it may continue in the background (#1108).
-        /// The question's answer of an earlier run is forgotten, so each launch can ask.
-        private func installContinuedBackupPromptFixture() {
-            UserDefaults.standard.removeObject(forKey: PhotoLibraryContinuedBackupPrompt.askedMarkerKey)
+        /// A first backup with queued photos and an active pass.
+        private func installRunningBackupFixture() {
             _ = installBackupFixture(
-                named: "continued-backup-prompt", install: { $0.installContinuedBackupPromptFixtureForTesting() })
+                named: "running-backup", install: { $0.installRunningBackupFixtureForTesting() })
         }
 
         /// A backup controller on its own fixture stores, installed into the library model when `install` prepared it.

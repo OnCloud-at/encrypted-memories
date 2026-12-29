@@ -892,9 +892,16 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         func testWaitingForARunThatIsNeitherActiveNorSettlingReturnsAtOnce() async throws {
             let fixture = try makeControllerFixture(prefix: "photo-backup-run-settled-unknown")
             defer { fixture.cleanup() }
-            await fixture.controller.waitUntilRunSettled("never-started")
-            XCTAssertNil(fixture.controller.activeExecutionRunID)
-            await fixture.controller.shutdown()
+            let controller = fixture.controller
+            var unknown = controller.runSettlement("never-started").makeAsyncIterator()
+            let absent = await unknown.next()
+            XCTAssertNil(absent)
+
+            XCTAssertTrue(controller.installSyncRunForTesting(runID: "teardown", task: Task {}))
+            var interrupted = controller.runSettlement("teardown").makeAsyncIterator()
+            await controller.shutdown()
+            let outcome = await interrupted.next()
+            XCTAssertNil(outcome, "teardown closes the channel without lending it another run's result")
         }
 
         func testRetirementRejectsNewTargetedWriter() async throws {
@@ -2250,14 +2257,20 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         /// scan. The app goes to the background, and a window takes that pass over before the pass may end. An expiring
         /// window is cancelled while the pass ends: after the pass released its lock, before the window continues.
         private func runTakeover(
-            prefix: String, retryPending: Bool, wiFiReturns: Bool, windowExpires: Bool
+            prefix: String, retryPending: Bool, wiFiReturns: Bool, windowExpires: Bool,
+            windowOwner: BackupExecutionOwner = .iOSBackgroundTask
         ) async throws -> Takeover {
             let signals = FakeBackupRuntimeSignals(waitsForWiFi: true, networkDetermined: true)
             let expiry = WindowExpiry()
+            let returnDuringSettlement = LockedFlag(false)
             let fixture = try makeWiFiWaitFixture(
                 prefix: prefix, source: signals.source,
                 backgroundLog: BackgroundWorkLog { _, line in
                     if windowExpires, line.hasPrefix("pass.next") { expiry.expire() }
+                    if returnDuringSettlement.value, line.hasPrefix("pass.ended") {
+                        returnDuringSettlement.value = false
+                        signals.setWaitsForWiFi(false)
+                    }
                 })
             let controller = fixture.controller
             let owners = OwnerRecorder()
@@ -2279,8 +2292,27 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertTrue(held, "on cellular the automatic pass starts as its own pass")
 
             signals.setAppInBackground(true)
-            if wiFiReturns { signals.setWaitsForWiFi(false) }
             let windowRuns = PassCounter()
+            if windowOwner == .iOSContinuedTask {
+                let runID = try XCTUnwrap(controller.activeExecutionRunID)
+                let runs = AsyncStream<Void>.makeStream()
+                let probe = ContinuedTaskProbe(
+                    controller: controller, runID: runID, directory: fixture.directory,
+                    onCarry: {
+                        _ = windowRuns.increment()
+                        runs.continuation.yield()
+                    })
+                probe.start()
+                var carried = runs.stream.makeAsyncIterator()
+                _ = await carried.next()
+                XCTAssertTrue(probe.protection.isProtected(owner: controller, runID: runID))
+                returnDuringSettlement.value = wiFiReturns
+                released.value = true
+                await probe.task?.value
+                return Takeover(
+                    controller: controller, owners: owners, windowRuns: windowRuns, cleanup: fixture.cleanup)
+            }
+            if wiFiReturns { signals.setWaitsForWiFi(false) }
             let window = Task { @MainActor in
                 _ = await controller.backgroundCatchUp(owner: .iOSBackgroundTask) { _ in _ = windowRuns.increment() }
             }
@@ -2608,7 +2640,12 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             var cards: [String] { recorded.events.filter { $0.hasPrefix("card ") }.map { String($0.dropFirst(5)) } }
             var results: [Bool] { recorded.results }
 
-            init(controller: PhotoLibraryBackupController, directory: URL, settlementWait: Duration = .seconds(5)) {
+            init(
+                controller: PhotoLibraryBackupController, runID: String, directory: URL,
+                settlementWait: Duration = .seconds(5),
+                onCarry: @escaping @MainActor () -> Void = {},
+                onCard: @escaping () -> Void = {}
+            ) {
                 ledger = BackgroundWindowLedger(
                     fileURL: directory.appendingPathComponent("continued-windows.json"), isPurgePending: { false })
                 let recorded = recorded
@@ -2618,22 +2655,93 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                     recorded.heard(success, settled: settled)
                 }
                 session = PhotoLibraryContinuedBackupSession(
-                    controller: controller, completion: completion, protection: protection, endShortGrace: {},
+                    controller: controller, submittedRunID: runID, submittedOutcome: controller.runSettlement(runID),
+                    completion: completion,
+                    protection: protection, endShortGrace: onCarry,
                     log: BackgroundWorkLog { _, line in recorded.record(String(line.prefix { $0 != " " })) },
                     settlementWait: settlementWait, progressInterval: .milliseconds(1),
                     report: { card in
                         recorded.record("card \(card.title) \(card.progress.completedUnitCount)")
+                        onCard()
                     })
             }
 
             func start() { task = Task { await session.run() } }
         }
 
+        func testAContinuedTaskDeliveredDuringFinalProjectionWaitsForItsRun() async throws {
+            try await assertLateContinuation(deliveredDuringAnotherRun: false)
+            try await assertLateContinuation(deliveredDuringAnotherRun: true)
+        }
+
+        private func assertLateContinuation(deliveredDuringAnotherRun: Bool) async throws {
+            let runtime = LibraryRuntimeState.makeProcessState()
+            runtime.update { $0.executionOpportunity = .backgroundPermitted }
+            let fixture = try makeLaunchResumeFixture(
+                prefix: "continued-late-delivery", source: .mobileDataOff(runtime),
+                rowState: deliveredDuringAnotherRun ? .discovered : .completed,
+                rowUpdatedAt: Date().addingTimeInterval(3_600))
+            defer { fixture.cleanup() }
+            let controller = fixture.controller
+            fixture.scan.open.value = true
+            let scan = await controller.backgroundRefreshScan()
+            XCTAssertEqual(scan, .scanned)
+            guard controller.installSyncRunForTesting(runID: "submitted", task: Task {}) else {
+                XCTFail("the submitted run must be active before delivery")
+                await controller.shutdown()
+                return
+            }
+            await controller.refreshStatusFromQueueForTesting()
+            let cards = AsyncStream<Void>.makeStream()
+            let probe = ContinuedTaskProbe(
+                controller: controller, runID: "submitted", directory: fixture.fixture.directory,
+                onCard: { cards.continuation.yield() })
+            if deliveredDuringAnotherRun {
+                await controller.finishSyncForTesting(runID: "submitted")
+                XCTAssertTrue(controller.status.hasOutstandingWork)
+                let queue = try XCTUnwrap(controller.queueStoreForTesting)
+                XCTAssertTrue(
+                    queue.upsert(
+                        .init(
+                            source: .init(kind: .fileURL, identifier: "waiting-photo"), revision: .init(rawValue: 1),
+                            originalFilename: "waiting-photo.jpg", state: .completed, updatedAt: Date())))
+                XCTAssertTrue(controller.installSyncRunForTesting(runID: "other", task: Task {}))
+                await controller.refreshStatusFromQueueForTesting()
+                XCTAssertEqual(
+                    controller.status.phase, .completed, "the other run looks complete before its settlement")
+                await probe.session.run()
+                XCTAssertEqual(probe.results, [false], "another run's status cannot complete the submitted run")
+                XCTAssertEqual(controller.activeExecutionRunID, "other")
+                await controller.finishSyncForTesting(runID: "other")
+                await controller.shutdown()
+                return
+            }
+            let projection = NonCooperativeWriterLatch()
+            let settlement = Task { @MainActor in
+                await BackupStatusProjector.$beforeFileClaimFilter.withValue({ await projection.waitUntilReleased() }) {
+                    await controller.finishSyncForTesting(runID: "submitted")
+                }
+            }
+            await projection.waitUntilBlocked()
+            XCTAssertNil(controller.activeExecutionRunID)
+            probe.start()
+            var shown = cards.stream.makeAsyncIterator()
+            _ = await shown.next()
+            XCTAssertFalse(probe.events.contains("continued.end"), "the card cannot finish during final projection")
+            await projection.release()
+            await settlement.value
+            await probe.task?.value
+            XCTAssertEqual(probe.results, [true])
+            XCTAssertEqual(fixture.scan.starts.count, 1, "late delivery does not start another pass")
+            await controller.shutdown()
+        }
+
         func testAnExpiredContinuedTaskInTheBackgroundStopsItsPassAndReportsAStopOnce() async throws {
             let manual = try await makeRunningManualPass(prefix: "backup-continued-expiry")
             defer { manual.fixture.cleanup() }
             let controller = manual.fixture.controller
-            let probe = ContinuedTaskProbe(controller: controller, directory: manual.fixture.fixture.directory)
+            let probe = ContinuedTaskProbe(
+                controller: controller, runID: manual.runID, directory: manual.fixture.fixture.directory)
             probe.start()
             _ = await waitUntil { probe.protection.isProtected(owner: controller, runID: manual.runID) }
 
@@ -2660,7 +2768,8 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let manual = try await makeRunningManualPass(prefix: "backup-continued-pause")
             defer { manual.fixture.cleanup() }
             let controller = manual.fixture.controller
-            let probe = ContinuedTaskProbe(controller: controller, directory: manual.fixture.fixture.directory)
+            let probe = ContinuedTaskProbe(
+                controller: controller, runID: manual.runID, directory: manual.fixture.fixture.directory)
             probe.start()
             _ = await waitUntil { probe.protection.isProtected(owner: controller, runID: manual.runID) }
 
@@ -2676,13 +2785,22 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         /// Over two rounds: the task carries the running pass, then starts its own pass for the work that is still owed,
         /// and reports success with a full ring and the app's own headline once nothing is owed (#1108).
         func testAContinuedTaskCarriesTheNextRoundUntilNothingIsOwedAndReportsSuccess() async throws {
+            try await assertContinuationAfterAProgressingPass(defersNextPhoto: false)
+        }
+
+        func testAContinuedTaskLeavesFutureRetriesForTheirDueDate() async throws {
+            try await assertContinuationAfterAProgressingPass(defersNextPhoto: true)
+        }
+
+        private func assertContinuationAfterAProgressingPass(defersNextPhoto: Bool) async throws {
             let runtime = LibraryRuntimeState.makeProcessState()
             runtime.update {
                 $0.executionOpportunity = .foregroundActive
                 $0.network = LibraryNetworkState(isReachable: true, isExpensive: false)
             }
+            let nextDate = Date().addingTimeInterval(defersNextPhoto ? 3_600 : -60)
             let fixture = try makeLaunchResumeFixture(
-                prefix: "backup-continued-two-rounds", source: .mobileDataOff(runtime))
+                prefix: "backup-continued-two-rounds", source: .mobileDataOff(runtime), rowUpdatedAt: nextDate)
             defer { fixture.cleanup() }
             let controller = fixture.controller
             let queue = try XCTUnwrap(
@@ -2690,24 +2808,44 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                     url: fixture.fixture.directory.appendingPathComponent(
                         PhotoLibraryBackupController.queueDatabaseFileName)))
             defer { queue.close() }
-            func row(_ identifier: String, _ state: UploadBackupSyncQueueState) -> UploadBackupSyncQueueEntry {
+            func row(
+                _ identifier: String, _ state: UploadBackupSyncQueueState, at date: Date = Date()
+            ) -> UploadBackupSyncQueueEntry {
                 UploadBackupSyncQueueEntry(
                     source: .init(kind: .fileURL, identifier: identifier), revision: .init(rawValue: 1),
-                    originalFilename: "\(identifier).jpg", state: state, lastError: nil, updatedAt: Date())
+                    originalFilename: "\(identifier).jpg", state: state, lastError: nil, updatedAt: date)
             }
-            XCTAssertTrue(queue.upsertBatch([row("first-photo", .discovered), row("second-photo", .discovered)]))
-            let firstRelease = LockedFlag(false)
-            let firstRun = Task { while !firstRelease.value { try? await Task.sleep(for: .milliseconds(5)) } }
+            XCTAssertTrue(
+                queue.upsertBatch([
+                    row("first-photo", .discovered, at: nextDate), row("second-photo", .discovered, at: nextDate),
+                ]))
+            let firstRelease = NonCooperativeWriterLatch()
+            let firstRun = Task { await firstRelease.waitUntilReleased() }
+            await firstRelease.waitUntilBlocked()
             XCTAssertTrue(controller.installSyncRunForTesting(runID: "first", task: firstRun))
-            let probe = ContinuedTaskProbe(controller: controller, directory: fixture.fixture.directory)
+            await controller.refreshStatusFromQueueForTesting()
+            if defersNextPhoto {
+                XCTAssertEqual(controller.status.phase, .checking)
+                XCTAssertTrue(controller.status.hasOutstandingWork)
+                XCTAssertNil(controller.continuationRunID, "a deferred row cannot start the system task")
+            }
+            let probe = ContinuedTaskProbe(controller: controller, runID: "first", directory: fixture.fixture.directory)
             probe.start()
             let carried = await waitUntil { probe.protection.isProtected(owner: controller, runID: "first") }
             XCTAssertTrue(carried)
 
             // The first pass backs up two photos; one is still owed.
             XCTAssertTrue(queue.upsertBatch([row("waiting-photo", .completed), row("first-photo", .completed)]))
-            firstRelease.value = true
+            if defersNextPhoto { fixture.scan.open.value = true }
+            await firstRelease.release()
             await controller.finishSyncForTesting(runID: "first")
+            if defersNextPhoto {
+                await probe.task?.value
+                XCTAssertEqual(probe.results, [false], "the deferred work keeps the backup incomplete")
+                XCTAssertEqual(fixture.scan.starts.count, 0, "a continued task cannot rescan for a future retry")
+                await controller.shutdown()
+                return
+            }
             let secondRound = await waitUntil { fixture.scan.starts.count == 1 }
             XCTAssertTrue(secondRound, "the task starts the next pass itself")
             XCTAssertEqual(fixture.scan.owners.values, [.iOSContinuedTask])
@@ -2740,7 +2878,8 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let manual = try await makeRunningManualPass(prefix: "backup-continued-shutdown")
             defer { manual.fixture.cleanup() }
             let controller = manual.fixture.controller
-            let probe = ContinuedTaskProbe(controller: controller, directory: manual.fixture.fixture.directory)
+            let probe = ContinuedTaskProbe(
+                controller: controller, runID: manual.runID, directory: manual.fixture.fixture.directory)
             probe.start()
             _ = await waitUntil { probe.protection.isProtected(owner: controller, runID: manual.runID) }
 
@@ -2759,7 +2898,8 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let manual = try await makeRunningManualPass(prefix: "backup-continued-off")
             defer { manual.fixture.cleanup() }
             let controller = manual.fixture.controller
-            let probe = ContinuedTaskProbe(controller: controller, directory: manual.fixture.fixture.directory)
+            let probe = ContinuedTaskProbe(
+                controller: controller, runID: manual.runID, directory: manual.fixture.fixture.directory)
             probe.start()
             _ = await waitUntil { probe.protection.isProtected(owner: controller, runID: manual.runID) }
 
@@ -2778,6 +2918,15 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             try await assertManualRetryResumesAfterWiFiWait(
                 networkDetermined: true, returnsDuringScan: false, returnsInBackgroundWindow: true,
                 windowOwner: .iOSContinuedTask)
+            let takeover = try await runTakeover(
+                prefix: "continued-wifi-during-settlement", retryPending: true, wiFiReturns: true, windowExpires: false,
+                windowOwner: .iOSContinuedTask)
+            defer { takeover.cleanup() }
+            XCTAssertEqual(takeover.owners.values, [.manual, .foreground, .iOSContinuedTask])
+            XCTAssertEqual(takeover.windowRuns.count, 2, "the continued task carries both runs")
+            XCTAssertFalse(
+                takeover.controller.isManualWiFiRetryPendingForTesting, "the carried window restarts the retry")
+            await takeover.controller.shutdown()
         }
 
         func testAnExpiredWindowStopsTheResumeAtLaunchItTookOverWhileTheAppStaysInTheBackground() async throws {
@@ -3309,6 +3458,39 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertEqual(end, .scanned, "a scan needs no network")
             XCTAssertEqual(scans.count, 1)
             XCTAssertEqual(controller.deferredStartWaiterCountForTesting, 0)
+            await controller.shutdown()
+        }
+
+        func testContinuationLeavesAnAlreadyRunningRefreshScanAlone() async throws {
+            let fixture = try makeRefreshFixture(prefix: "refresh-scan-continued-task")
+            defer { fixture.cleanup() }
+            let controller = fixture.controller
+            let latch = NonCooperativeWriterLatch()
+            let scans = PassCounter()
+            let events = AsyncStream<Bool>.makeStream()
+            controller.replaceScanForTesting {
+                guard scans.increment() == 1 else { return }
+                await withTaskCancellationHandler {
+                    await latch.waitUntilReleased()
+                } onCancel: {
+                    events.continuation.yield(true)
+                }
+            }
+            let refresh = Task { @MainActor in await controller.backgroundRefreshScan() }
+            await latch.waitUntilBlocked()
+            XCTAssertNil(controller.continuationRunID)
+
+            let continuation = Task { @MainActor in
+                await controller.backgroundCatchUp(owner: .iOSContinuedTask)
+                events.continuation.yield(false)
+            }
+            var observed = events.stream.makeAsyncIterator()
+            let scanWasCancelled = await observed.next()
+            await latch.release()
+            await continuation.value
+            let result = await refresh.value
+            XCTAssertEqual(scanWasCancelled, false)
+            XCTAssertEqual(result, .scanned)
             await controller.shutdown()
         }
 
@@ -4130,42 +4312,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: directory)
         }
-    }
-
-    /// The continued backup prompt estimates a short backlog by the catalog rows of the photos that still send bytes;
-    /// settled rows and rows whose bytes are committed already do not count (#1108).
-    func testTheOutstandingVolumeComesFromTheCatalogRowsOfThePhotosThatStillSendBytes() async throws {
-        let fixture = try makeControllerFixture(prefix: "backup-continued-volume", enabled: true)
-        defer { fixture.cleanup() }
-        let catalog = try XCTUnwrap(
-            PhotoLibraryCatalogManifestStore(
-                url: fixture.directory.appendingPathComponent(PhotoLibraryBackupController.catalogDatabaseFileName)))
-        let photo = PhotoBackupAssetInfo(
-            localIdentifier: "catalogued-photo", creationDate: nil, modificationDate: Date(timeIntervalSince1970: 200),
-            pixelWidth: 4_000, pixelHeight: 3_000, durationSeconds: 0, isLivePhoto: false, isVideo: false,
-            resources: [.init(role: .originalPhoto, originalFilename: "photo.heic", mimeType: "image/heic")])
-        XCTAssertTrue(catalog.upsertBatch([PhotoLibraryCatalogMapper.entry(for: photo, observedAt: Date())]))
-        catalog.close()
-        let queue = try XCTUnwrap(
-            UploadBackupSyncQueueManifestStore(
-                url: fixture.directory.appendingPathComponent(PhotoLibraryBackupController.queueDatabaseFileName)))
-        func row(_ identifier: String, _ state: UploadBackupSyncQueueState) -> UploadBackupSyncQueueEntry {
-            UploadBackupSyncQueueEntry(
-                source: .init(kind: .photoLibraryAsset, identifier: identifier), revision: .init(rawValue: 1),
-                originalFilename: "\(identifier).heic", state: state, lastError: nil, updatedAt: Date())
-        }
-        XCTAssertTrue(
-            queue.upsertBatch([
-                row("catalogued-photo", .discovered), row("uncatalogued-photo", .uploading),
-                row("committed-photo", .needsRemoteReconciliation), row("done-photo", .completed),
-            ]))
-        queue.close()
-
-        let bytes = await fixture.controller.estimatedOutstandingBytes(limit: 99)
-        XCTAssertEqual(bytes, 12_000_000, "a 12 MP photo of the catalog and an unknown item count as 6 MB each")
-        let tooMany = await fixture.controller.estimatedOutstandingBytes(limit: 1)
-        XCTAssertNil(tooMany, "more photos than the limit: the count decides")
-        await fixture.controller.shutdown()
     }
 
     #if DEBUG

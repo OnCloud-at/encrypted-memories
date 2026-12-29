@@ -100,6 +100,9 @@ struct PhotoBackupAccessNote: View {
 extension PhotoLibraryBackupController {
     func enableFromUserAction() async {
         await enableBackup()
+        #if os(iOS)
+            if isEnabled, !isShutDown { PhotoBackupBackgroundCoordinator.shared.backupResumed(controller: self) }
+        #endif
     }
 
     func disableFromUserAction() {

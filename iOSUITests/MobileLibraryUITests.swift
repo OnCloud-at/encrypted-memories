@@ -61,16 +61,14 @@ final class MobileLibraryUITests: XCTestCase {
         app = UITestApplication.make()
         app.launchArguments += [
             "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesIntroductionUpdate",
-            "-EncryptedMemoriesIntroductionReset", "-EncryptedMemoriesContinuedBackupPromptFixture",
+            "-EncryptedMemoriesIntroductionReset", "-EncryptedMemoriesRunningBackupFixture",
             "-AppleLanguages", "(de)", "-AppleLocale", "de_AT",
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
         ]
         app.launch()
-        let question = app.alerts["Backup im Hintergrund fortsetzen?"]
         let next = app.buttons["introduction.next"]
         let close = app.buttons["introduction.done"]
         XCTAssertTrue(next.waitForHostedExistence(), "The update appears while the backup is running")
-        XCTAssertFalse(question.exists)
         let title = app.staticTexts["introduction.title.0"]
         XCTAssertTrue(title.waitForHostedExistence())
         title.swipeLeft()
@@ -97,9 +95,6 @@ final class MobileLibraryUITests: XCTestCase {
         add(backupScreenshot)
         close.tap()
         XCTAssertTrue(close.waitForHostedDisappearance())
-        XCTAssertTrue(question.waitForHostedExistence(), "The backup question follows the update")
-        question.buttons["Nicht jetzt"].tap()
-        XCTAssertTrue(question.waitForHostedDisappearance())
         app.terminate()
 
         launch("-EncryptedMemoriesIntroductionUpdate")

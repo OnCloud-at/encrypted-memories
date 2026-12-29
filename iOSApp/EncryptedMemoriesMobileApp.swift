@@ -517,8 +517,6 @@ private struct MobileMainTabView: View {
                     smartSearch: { libraryModel.smartSearch },
                     backup: libraryModel.photoBackup)
             )
-            // The continued backup question, asked only while nothing covers the root (#1108).
-            .continuedBackupPrompt(controller: libraryModel.photoBackup)
             // Settings is a scene-level presentation so the toolbar button and the command open it over any tab.
             // Settings opens on its first page again, unless a route opened Settings again while it closed.
             .sheet(
