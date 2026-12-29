@@ -991,10 +991,12 @@ private actor SQLiteRecordingExecutor: MLDerivedPipelineExecutor {
 }
 
 struct TestDerivedCipher: MLDerivedDataCipher {
+    @TaskLocal static var didSeal: (@Sendable (MLDerivedDataCipherContext) -> Void)?
     let key: UInt8
 
     func seal(_ plaintext: Data, context: MLDerivedDataCipherContext) throws -> Data {
-        contextTag(context) + Data(plaintext.reversed().map { $0 ^ key })
+        Self.didSeal?(context)
+        return contextTag(context) + Data(plaintext.reversed().map { $0 ^ key })
     }
 
     func open(_ ciphertext: Data, context: MLDerivedDataCipherContext) throws -> Data {

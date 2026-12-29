@@ -278,6 +278,59 @@ extension SQLiteFaceStore {
     }
 
     @Test func mergeAndSeparateMoveFacesAndKeepOneName() throws {
+        #expect(throws: Never.self) {
+            try withStore { store, url in
+                let photos = try ["a1", "a2", "b1"].map {
+                    FaceAnalysis(uid: uid($0), faces: [try face($0.hasPrefix("a") ? anna : ben)])
+                }
+                try store.replaceFaces(photos, version: version)
+                let library = Set(photos.map(\.uid))
+                let shown = try store.persons(minimumPhotos: 1)
+                let winner = try #require(shown.first).id
+                try execute("UPDATE faces SET person_id=person_id || 'x' WHERE node_id='b1'", at: url)
+                let change = try store.merge(shown, winner: winner, choices: nil, in: library)
+                #expect(try store.faces(in: uid("b1")).first?.person == winner)
+                try store.apply(.undo(change), in: library)
+                #expect(try store.persons(minimumPhotos: 1) == shown)
+            }
+        }
+
+        try withStore { store, _ in
+            let inputs = try ["a1", "a2", "b1"].map {
+                FaceAnalysis(uid: uid($0), faces: [try face($0.hasPrefix("a") ? anna : ben)])
+            }
+            try store.replaceFaces(inputs, version: version)
+            let library = Set(inputs.map(\.uid))
+            let shown = try store.persons(minimumPhotos: 1)
+            let winner = try #require(shown.first).id
+            let progress = Progress(totalUnitCount: -1)
+            let b1 = uid("b1")
+            #expect(throws: CancellationError.self) {
+                try TestDerivedCipher.$didSeal.withValue({ context in
+                    if context.uid == b1 { progress.cancel() }
+                }) {
+                    try store.merge(shown, winner: winner, choices: nil, in: library, progress: progress)
+                }
+            }
+            #expect(try store.persons(minimumPhotos: 1) == shown)
+        }
+
+        try withStore { store, _ in
+            let inputs = try ["a1", "a2", "b1"].map {
+                FaceAnalysis(uid: uid($0), faces: [try face($0.hasPrefix("a") ? anna : ben)])
+            }
+            try store.replaceFaces(inputs, version: version)
+            let shown = try store.persons(minimumPhotos: 1)
+            let winner = try #require(shown.first).id
+            try store.replaceFaces([FaceAnalysis(uid: uid("b2"), faces: [try face(ben)])], version: version)
+            try store.removePhotos([uid("b1")])
+            let current = try store.persons(minimumPhotos: 1)
+            #expect(throws: FaceStoreError.changed) {
+                try store.merge(shown, winner: winner, choices: nil, in: store.analyzedPhotos())
+            }
+            #expect(try store.persons(minimumPhotos: 1) == current)
+        }
+
         try withStore { store, url in
             let inputs = try (0..<503).map { i in
                 FaceAnalysis(uid: uid("page-\(i)"), faces: [try face(i < 501 ? anna : ben)])
@@ -289,18 +342,17 @@ extension SQLiteFaceStore {
             let before = try store.persons(minimumPhotos: 1)
             try #require(before.map(\.photoCount) == [501, 2])
             let winner = before[0].id
-            // Fail on the last move, after a whole page and the change to the winner's name.
+            // Fail while saving the final details, after the membership pages were written.
             try execute(
                 """
-                CREATE TRIGGER stop_move BEFORE UPDATE ON faces
-                WHEN OLD.person_id<>NEW.person_id AND (SELECT COUNT(*) FROM faces WHERE person_id=OLD.person_id)=1
+                CREATE TRIGGER stop_move BEFORE INSERT ON face_persons
                 BEGIN SELECT RAISE(ABORT,'stop'); END;
                 """, at: url)
             let failed = Progress(totalUnitCount: -1)
             #expect(throws: FaceStoreError.unavailable) {
                 try store.apply(.merge(before, winner: winner, choices: nil, progress: failed), in: library)
             }
-            #expect(failed.completedUnitCount == 501 && !failed.isFinished)
+            #expect(failed.completedUnitCount == 503 && !failed.isFinished)
             store.close()
             try execute("DROP TRIGGER stop_move", at: url)
             let reopened = try #require(open(url))
@@ -630,11 +682,10 @@ extension SQLiteFaceStore {
             let hidden = try #require(try store.persons(minimumPhotos: 1).first)
             #expect(hidden.isHidden && hidden.details.name == "Annabelle")
             try store.apply(.undo(hiddenChange), in: [uid("a1")])
-            #expect(
-                try store.persons().first
-                    == FacePerson(
-                        id: person.id, details: .init(name: "Annabelle"), areDetailsUnreadable: false, isHidden: false,
-                        photoCount: 1, cover: person.cover))
+            let restored = try #require(try store.persons().first)
+            #expect(restored.id == person.id && restored.details == .init(name: "Annabelle"))
+            #expect(!restored.areDetailsUnreadable && !restored.isHidden)
+            #expect(restored.photoCount == 1 && restored.cover == person.cover)
             let file = try bytes(at: url)
             #expect(file.range(of: Data("Annabelle".utf8)) == nil)
             #expect(file.range(of: MLFloat16Codec.encodeLittleEndian(anna)) == nil)
