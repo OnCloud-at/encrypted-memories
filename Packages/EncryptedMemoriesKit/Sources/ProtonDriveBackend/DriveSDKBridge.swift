@@ -394,12 +394,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             account = cached
             DebugLog.log("bridge: OFFLINE - using cached account data (\(cached.addresses.count) addresses)")
         }
-        let accountClient = try SDKAccountClientBuilder.build(account: account, keyPassword: session.keyPassword)
-        DebugLog.log("bridge: account client built (\(accountClient.unlockedByKeyID.count) unlocked keys)")
-
-        // Crypto for streaming: the same address keys, kept as (armored, passphrase) so we can
-        // derive share/node keys and the per-file content session key on demand.
         let crypto = DriveCrypto(account: account, keyPassword: session.keyPassword)
+        let accountClient = crypto.accountClient(addresses: account.addresses)
+        DebugLog.log("bridge: account client built (\(accountClient.unlockedByKeyID.count) unlocked keys)")
         let photosVolumeBootstrap = PhotosVolumeBootstrapService(session: driveSession, crypto: crypto)
 
         let caches = policy.sdkCacheDirectory

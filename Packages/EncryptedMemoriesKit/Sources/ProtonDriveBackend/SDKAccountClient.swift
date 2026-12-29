@@ -1,12 +1,11 @@
 import Foundation
-import ProtonCoreCrypto
 import ProtonCoreCryptoGoInterface
 import ProtonCoreDataModel
 import ProtonDriveSDK
 
 /// Supplies the Proton Drive SDK with the user's addresses and their *unlocked* private keys,
 /// so the C# core can decrypt node/thumbnail metadata. All key material is unlocked once at
-/// sign-in (see `SDKAccountClientBuilder`) and read synchronously here, as the SDK requires.
+/// sign-in and read synchronously here, as the SDK requires.
 ///
 /// The SDK uses its own address type. The app maps its ProtonCore account
 /// data into the SDK-owned `AccountClientAddress` through `SDKAddressDescriptor`, which keeps the
@@ -127,29 +126,15 @@ struct SDKAddressDescriptor: Equatable, Sendable {
     }
 }
 
-enum SDKAccountClientBuilder {
-    /// Unlocks every active address key using the mailbox key password from the fork payload.
-    static func build(account: AccountData, keyPassword: String) throws -> SDKAccountClient {
+extension DriveCrypto {
+    /// A key the SDK cannot serialize stays available to the streaming and signing paths.
+    func accountClient(addresses: [Address]) -> SDKAccountClient {
         var unlocked: [String: Data] = [:]
-
-        for address in account.addresses {
-            for key in address.keys where key.active == 1 {
-                guard let data = try? unlock(key, userKeys: account.userKeys, keyPassword: keyPassword) else {
-                    continue
-                }
-                unlocked[key.keyID] = data
-            }
+        for signer in signers {
+            guard let key = try? unlockedKey(signer.key) else { continue }
+            defer { _ = key.clearPrivateParams() }
+            if let data = try? key.serialize() { unlocked[signer.addressKeyID] = data }
         }
-        return SDKAccountClient(addresses: account.addresses, unlockedByKeyID: unlocked)
-    }
-
-    private static func unlock(_ key: Key, userKeys: [Key], keyPassword: String) throws -> Data {
-        let passphrase = try key.passphrase(userKeys: userKeys, mailboxPassphrase: keyPassword)
-        var error: NSError?
-        guard let cryptoKey = CryptoGo.CryptoNewKeyFromArmored(key.privateKey, &error), error == nil else {
-            throw error ?? CocoaError(.coderInvalidValue)
-        }
-        let unlockedKey = try cryptoKey.unlock(passphrase.value.data(using: .utf8))
-        return try unlockedKey.serialize()
+        return SDKAccountClient(addresses: addresses, unlockedByKeyID: unlocked)
     }
 }
