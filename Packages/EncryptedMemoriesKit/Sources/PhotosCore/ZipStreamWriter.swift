@@ -92,7 +92,8 @@ public final class ZipStreamWriter {
         defer { try? source.close() }
         var crc: UInt32 = 0xFFFF_FFFF
         var size: UInt64 = 0
-        while let chunk = try source.read(upToCount: max(4_096, bufferSize)), !chunk.isEmpty {
+        let readSize = max(4_096, bufferSize)
+        while let chunk = try autoreleasepool(invoking: { try source.read(upToCount: readSize) }), !chunk.isEmpty {
             try Task.checkCancellation()
             crc = Self.updateCRC32(crc, with: chunk)
             size += UInt64(chunk.count)
