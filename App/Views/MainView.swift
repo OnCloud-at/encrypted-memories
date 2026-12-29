@@ -484,11 +484,10 @@ struct MainView: View {
                     && onThisDayHostState.allowsArea && !onThisDayCover.isCovered
                     && !showsOnThisDayArea && !uploadCoordinator.isDestinationSheetPresented,
                 uploads: uploadCoordinator.stats,
-                backup: { model.photoBackupController?.isEnabled == true ? nil : emptyLibraryBackupAction },
+                backup: { emptyLibraryBackupAction },
                 automaticBackupIsRunning: model.photoBackupController?.isSyncing == true
                     || model.backupController?.isSyncing == true,
-                backupIsOff: model.photoBackupController?.isEnabled != true
-                    && model.backupController?.folders.isEmpty == true)
+                backupIsOff: backupIsOff)
         )
         .modifier(
             ReleaseIntroductionSheet(
@@ -1327,9 +1326,13 @@ struct MainView: View {
         return model.pendingGrid?.displayedFavorites(favorites) ?? favorites
     }
 
+    private var backupIsOff: Bool {
+        model.photoBackupController?.isEnabled != true && model.backupController?.folders.isEmpty == true
+    }
+
     private var emptyLibraryBackupAction: LibraryEmptyBackupAction? {
         model.backupController.map { backup in
-            LibraryEmptyBackupAction(isAvailable: backup.isAvailable, isEnabled: !backup.folders.isEmpty) {
+            LibraryEmptyBackupAction(isAvailable: backup.isAvailable, isEnabled: !backupIsOff) {
                 model.selectedSettingsTab = .backup
                 openSettings()
             }
