@@ -3875,13 +3875,15 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             var scan = started.makeAsyncIterator()
             _ = await scan.next()
 
-            let outcome = await controller.backgroundCatchUp(owner: .iOSBackgroundTask)
+            XCTAssertEqual(controller.windowState(isShort: false), .ready)
+            let upload = Task.immediate { await controller.backgroundCatchUp(owner: .iOSBackgroundTask) }
             release.finish()
             let refreshEnd = await refresh.value
+            let outcome = await upload.value
 
-            XCTAssertEqual(outcome, .notNeeded)
             XCTAssertEqual(refreshEnd, .ran)
-            XCTAssertEqual(controller.reconcileStartsForTesting, 0)
+            XCTAssertEqual(outcome, .ran)
+            XCTAssertEqual(controller.reconcileStartsForTesting, 1)
             await controller.shutdown()
         }
 

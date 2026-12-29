@@ -1343,7 +1343,6 @@ public final class PhotoLibraryBackupController {
         guard isEnabled else { return .idle }
         guard !isUserPaused, accessState.allowsBackup else { return .blocked }
         if isShort, isSyncing { return .idle }
-        if !isShort, activeRefreshScan != nil { return .blocked }
         let runtime = LibraryRuntimeState.shared.snapshot()
         if !isShort, runtime.executionOpportunity >= .backgroundPermitted,
             !LibraryResourcePolicy().budget(
