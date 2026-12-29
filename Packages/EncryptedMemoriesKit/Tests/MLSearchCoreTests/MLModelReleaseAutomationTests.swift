@@ -195,19 +195,40 @@ import Testing
     }
 
     @Test func failedPhysicalDeviceGateIsRejected() throws {
-        let fixture = try makeFixture(runtimeIOSPhysical: false)
-        defer { try? FileManager.default.removeItem(at: fixture.root) }
-
-        let result = try runRelease(fixture)
-
-        #expect(result.status != 0)
-        #expect(result.error.contains("Qualification gate failed"))
+        for face in [false, true] {
+            let fixture = try makeFixture(runtimeIOSPhysical: false, face: face)
+            defer { try? FileManager.default.removeItem(at: fixture.root) }
+            let result = try runRelease(fixture, allowEmptyV1: face)
+            #expect(result.status != 0)
+            #expect(result.error.contains("Qualification gate failed"))
+        }
     }
 
     @Test func modelPackageCandidateIsAccepted() throws {
         let fixture = try makeFixture(modelPackageExtension: "mlpackage")
         defer { try? FileManager.default.removeItem(at: fixture.root) }
 
+        func rejectMissingEvidence(_ candidate: Fixture, fields: [String]) throws {
+            let url = candidate.qualification.appendingPathComponent("\(candidate.modelID).json")
+            let report = try Self.loadJSON(url)
+            for field in fields {
+                var incomplete = report
+                if field == "textP95Milliseconds" {
+                    incomplete.removeValue(forKey: field)
+                } else {
+                    var gates = try #require(report["gates"] as? [String: Bool])
+                    gates.removeValue(forKey: field)
+                    incomplete["gates"] = gates
+                }
+                try Self.writeJSON(incomplete, to: url)
+                let rejected = try runRelease(candidate, allowEmptyV1: true)
+                #expect(rejected.status != 0, "Accepted missing \(field)")
+                #expect(rejected.error.contains("Qualification gate failed"))
+            }
+            try Self.writeJSON(report, to: url)
+        }
+
+        try rejectMissingEvidence(fixture, fields: ["textP95Milliseconds", "modelTokenizerPair"])
         let result = try runRelease(fixture)
 
         #expect(result.status == 0, Comment(rawValue: result.error))
@@ -215,6 +236,21 @@ import Testing
         let models = try #require(catalog["models"] as? [[String: Any]])
         let artifacts = try #require(models.first?["artifacts"] as? [[String: Any]])
         #expect(artifacts.contains { ($0["path"] as? String)?.hasPrefix("SigLIP2.mlpackage/") == true })
+
+        let face = try makeFixture(face: true)
+        defer { try? FileManager.default.removeItem(at: face.root) }
+        try Data(contentsOf: fixture.signingSeed).write(to: face.signingSeed)
+        try rejectMissingEvidence(face, fields: ["faceQuality"])
+        let combined = try runRelease(face, sequence: 2, previousOutput: fixture.output, modularCatalog: true)
+        try #require(combined.status == 0, Comment(rawValue: combined.error))
+        for version in [2, 3] {
+            let document = try Self.loadJSON(face.output.appendingPathComponent("catalog-v\(version).json"))
+            let entries = try #require(document["models"] as? [[String: Any]])
+            let region = try #require(entries.first { $0["id"] as? String == face.modelID })
+            let search = try #require(entries.first { $0["id"] as? String == fixture.modelID })
+            #expect(region["qualification"] == nil)
+            #expect((search["qualification"] as? [String: Any])?["textP95Milliseconds"] as? Double == 5)
+        }
     }
 
     @Test func duplicateManifestPathsAreRejectedWithoutCrashing() throws {
@@ -345,7 +381,11 @@ import Testing
         #expect(retirementResult.error.contains("Retirement would remove the final V1 model"))
     }
 
-    @Test func onlyThePreviewChannelCanRetireAModelThatShippedAppsCanSelect() throws {
+    private static var strictReaders: [String: [[String: Any]]] {
+        ["production": [["apps": "Fixture", "recipes": ["siglip-dual-encoder-v1"]]], "preview": []]
+    }
+
+    @Test func retirementRespectsTheConfiguredReaders() throws {
         let first = try makeFixture()
         let retirement = try makeFixture()
         defer {
@@ -356,6 +396,22 @@ import Testing
         let firstResult = try runRelease(first)
         #expect(firstResult.status == 0, Comment(rawValue: firstResult.error))
 
+        let strictURL = retirement.root.appendingPathComponent("strict.json")
+        var file = try Self.loadJSON(
+            Self.repositoryRoot.appendingPathComponent("Tools/MLModels/catalog-compatibility.json"))
+        file["strictReaders"] = Self.strictReaders
+        try Self.writeJSON(file, to: strictURL)
+        let strict = try runRelease(
+            retirement,
+            sequence: 2,
+            previousOutput: first.output,
+            includeModel: false,
+            retiredModelIDs: ["siglip2-base-patch16-256"],
+            allowEmptyV1: true, compatibility: strictURL
+        )
+        #expect(strict.status != 0)
+        #expect(strict.error.contains("lose model siglip2-base-patch16-256"))
+
         let production = try runRelease(
             retirement,
             sequence: 2,
@@ -364,25 +420,13 @@ import Testing
             retiredModelIDs: ["siglip2-base-patch16-256"],
             allowEmptyV1: true
         )
-        #expect(production.status != 0)
-        #expect(production.error.contains("Apps 1.0.5 and earlier lose model siglip2-base-patch16-256"))
-
-        let preview = try runRelease(
-            retirement,
-            sequence: 2,
-            previousOutput: first.output,
-            includeModel: false,
-            retiredModelIDs: ["siglip2-base-patch16-256"],
-            channel: "preview",
-            allowEmptyV1: true
-        )
-        #expect(preview.status == 0, Comment(rawValue: preview.error))
+        #expect(production.status == 0, Comment(rawValue: production.error))
         let catalog = try Self.loadJSON(retirement.output.appendingPathComponent("catalog-v2.json"))
         let models = try #require(catalog["models"] as? [[String: Any]])
         #expect(models.first?["availability"] as? String == "retired")
     }
 
-    @Test func onlyThePreviewChannelCanPublishARecipeThatShippedAppsDoNotKnow() throws {
+    @Test func aNewRecipeRespectsTheConfiguredReaders() throws {
         let fixture = try makeFixture(modelID: "siglip-next", compatibilityKey: "siglip-dual-encoder-v2")
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         var compatibility = try Self.loadJSON(
@@ -396,17 +440,18 @@ import Testing
         let compatibilityURL = fixture.root.appendingPathComponent("catalog-compatibility.json")
         try Self.writeJSON(compatibility, to: compatibilityURL)
 
-        let production = try runRelease(fixture, allowEmptyV1: true, compatibility: compatibilityURL)
-        #expect(production.status != 0)
-        #expect(production.error.contains("model siglip-next uses unknown recipe siglip-dual-encoder-v2"))
+        let strictURL = fixture.root.appendingPathComponent("strict.json")
+        compatibility["strictReaders"] = Self.strictReaders
+        try Self.writeJSON(compatibility, to: strictURL)
+        let strict = try runRelease(fixture, allowEmptyV1: true, compatibility: strictURL)
+        #expect(strict.status != 0)
+        #expect(strict.error.contains("model siglip-next uses unknown recipe siglip-dual-encoder-v2"))
 
-        let preview = try runRelease(
-            fixture,
-            channel: "preview",
-            allowEmptyV1: true,
-            compatibility: compatibilityURL
-        )
+        let preview = try runRelease(fixture, channel: "preview", allowEmptyV1: true, compatibility: strictURL)
         #expect(preview.status == 0, Comment(rawValue: preview.error))
+        try FileManager.default.removeItem(at: fixture.output)
+        let production = try runRelease(fixture, allowEmptyV1: true, compatibility: compatibilityURL)
+        #expect(production.status == 0, Comment(rawValue: production.error))
         let catalog = try Self.loadJSON(fixture.output.appendingPathComponent("catalog-v2.json"))
         let models = try #require(catalog["models"] as? [[String: Any]])
         #expect(models.first?["compatibilityKey"] as? String == "siglip-dual-encoder-v2")
@@ -1410,12 +1455,31 @@ import Testing
         modelPayload: String = "compiled-model",
         modelID: String = "siglip2-base-patch16-256",
         compatibilityKey: String = "siglip-dual-encoder-v1",
-        capabilities: [String] = ["imageEmbedding", "textEmbedding"]
+        capabilities: [String] = ["imageEmbedding", "textEmbedding"],
+        face: Bool = false
     ) throws -> Fixture {
+        var releaseManifest: [String: Any] = [
+            "schemaVersion": 1,
+            "modelID": modelID,
+            "compatibilityKey": compatibilityKey,
+            "sourceRevision": "3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab",
+            "descriptorVersion": descriptorVersion,
+            "embeddingDimension": 768,
+            "role": "dualEncoder",
+            "capabilities": capabilities,
+            "licenseIdentifier": "Apache-2.0",
+        ]
+        if face {
+            let url = Self.repositoryRoot.appendingPathComponent("Tools/MLModels/SFace/release-manifest.json")
+            releaseManifest = try Self.loadJSON(url)
+        }
+        let modelID = try #require(releaseManifest["modelID"] as? String)
+        let sourceRevision = try #require(releaseManifest["sourceRevision"] as? String)
+        let capabilities = try #require(releaseManifest["capabilities"] as? [String])
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ml-release-tests-\(UUID().uuidString)", isDirectory: true)
         let model = root.appendingPathComponent("model", isDirectory: true)
-        let modelRootName = "SigLIP2.\(modelPackageExtension)"
+        let modelRootName = face ? "SFace.mlmodelc" : "SigLIP2.\(modelPackageExtension)"
         let compiled = model.appendingPathComponent(modelRootName, isDirectory: true)
         let evidence = root.appendingPathComponent("evidence", isDirectory: true)
         let qualification = root.appendingPathComponent("qualification", isDirectory: true)
@@ -1426,26 +1490,21 @@ import Testing
         try FileManager.default.createDirectory(at: qualification, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: notices, withIntermediateDirectories: true)
 
-        let modelData = Data(modelPayload.utf8)
-        let tokenizerData = Data("tokenizer".utf8)
-        let modelFile = compiled.appendingPathComponent("weights.bin")
-        let tokenizerFile = model.appendingPathComponent("tokenizer.json")
-        try modelData.write(to: modelFile)
-        try tokenizerData.write(to: tokenizerFile)
-        let modelHash = Self.sha256(modelData)
-        let tokenizerHash = Self.sha256(tokenizerData)
-        let rows = [
-            ("\(modelRootName)/weights.bin", modelHash, modelData.count),
-            ("tokenizer.json", tokenizerHash, tokenizerData.count),
+        let notice = Data("Apache-2.0 test notice".utf8)
+        let files = [
+            ("\(modelRootName)/weights.bin", Data(modelPayload.utf8)),
+            face ? ("LICENSE.txt", notice) : ("tokenizer.json", Data("tokenizer".utf8)),
         ]
+        let rows = try files.sorted { $0.0 < $1.0 }.map { path, data in
+            try data.write(to: model.appendingPathComponent(path))
+            return (path, Self.sha256(data), data.count)
+        }
+        let fields = [
+            "modelID", "compatibilityKey", "sourceRevision", "descriptorVersion", "embeddingDimension", "role",
+        ]
+        let header = try fields.map { field in "\(field):\(try #require(releaseManifest[field]))" }
         let fingerprint =
-            ([
-                "modelID:\(modelID)",
-                "compatibilityKey:\(compatibilityKey)",
-                "sourceRevision:3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab",
-                "descriptorVersion:\(descriptorVersion)",
-                "embeddingDimension:768",
-                "role:dualEncoder",
+            (header + [
                 "capabilities:\(capabilities.sorted().joined(separator: ","))",
                 "licenseIdentifier:Apache-2.0",
             ] + rows.map { "\($0.0):\($0.1):\($0.2)" }).joined(separator: "\n")
@@ -1460,38 +1519,31 @@ import Testing
         if duplicateManifestPath { manifestFiles.append(manifestFiles[0]) }
         let manifest: [String: Any] = [
             "schema_version": 1,
-            "revision": "3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab",
+            "revision": sourceRevision,
             "tools": ["coremltools": "9.0"],
             "files": manifestFiles,
         ]
         try Self.writeJSON(manifest, to: model.appendingPathComponent("artifact-manifest.json"))
-        let releaseManifest: [String: Any] = [
-            "schemaVersion": 1,
-            "modelID": modelID,
-            "compatibilityKey": compatibilityKey,
-            "sourceRevision": "3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab",
-            "descriptorVersion": descriptorVersion,
-            "embeddingDimension": 768,
-            "role": "dualEncoder",
-            "capabilities": capabilities,
-            "licenseIdentifier": "Apache-2.0",
-        ]
         try Self.writeJSON(releaseManifest, to: model.appendingPathComponent("release-manifest.json"))
 
-        let gates: [String: Any] = [
+        var gates = [
             "sourceCoreMLNumerics": true,
-            "tokenizerCompatibility": true,
-            "searchQuality": true,
-            "modelTokenizerPair": true,
             "licenseAndProvenance": true,
             "artifactSizeAndDisk": true,
             "runtimeMacOS": true,
             "runtimeIOSPhysical": runtimeIOSPhysical,
         ]
-        let report: [String: Any] = [
+        if face {
+            gates["faceQuality"] = true
+        } else {
+            gates["tokenizerCompatibility"] = true
+            gates["searchQuality"] = true
+            gates["modelTokenizerPair"] = true
+        }
+        var report: [String: Any] = [
             "schemaVersion": 1,
             "modelID": modelID,
-            "sourceRevision": "3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab",
+            "sourceRevision": sourceRevision,
             "artifactRevision": artifactRevision,
             "converterRevision": String(repeating: "a", count: 40),
             "qualificationCorpusRevision": String(repeating: "b", count: 40),
@@ -1501,23 +1553,22 @@ import Testing
             "osVersion": "26.0",
             "peakResidentBytes": 100_000_000,
             "imageP95Milliseconds": 10.0,
-            "textP95Milliseconds": 5.0,
             "reachedSeriousThermalState": false,
             "neuralEngineExecutionVerified": true,
             "gates": gates,
         ]
+        if !face { report["textP95Milliseconds"] = 5.0 }
         try Self.writeJSON(
             report,
             to: qualification.appendingPathComponent("\(modelID).json")
         )
-        let notice = Data("Apache-2.0 test notice".utf8)
         let noticeURL = notices.appendingPathComponent("\(modelID).txt")
         try notice.write(to: noticeURL)
         let releaseEvidence: [String: Any] = [
             "schemaVersion": 1,
             "modelID": modelID,
-            "sourceRevision": "3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab",
-            "sourceURL": "https://example.test/models/siglip2",
+            "sourceRevision": sourceRevision,
+            "sourceURL": "https://example.test/models/\(modelID)",
             "licenseIdentifier": "Apache-2.0",
             "licenseURL": "https://example.test/licenses/apache-2.0",
             "noticeSHA256": Self.sha256(notice),

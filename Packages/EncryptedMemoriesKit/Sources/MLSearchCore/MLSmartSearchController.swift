@@ -148,9 +148,9 @@ public final class MLSmartSearchQueryCoordinator {
     /// Ranked result UIDs for `resolvedQuery`, best first. During debounce or evaluation of a
     /// newer `requestedQuery`, the last resolved pair remains available so hosts can keep their currently
     /// committed grid authoritative until that newer query is committed.
-    public private(set) var rankedUIDs: [PhotoUID]?
+    private var result: MLQueryMatches?
     public private(set) var isSearching = false
-    /// Normalized query currently being resolved, and the exact query that owns `rankedUIDs`.
+    /// Normalized query currently being resolved, and the exact query that owns the result.
     /// Hosts never combine results with an independently committed lexical query by timing alone.
     public private(set) var requestedQuery: String?
     public private(set) var resolvedQuery: String?
@@ -190,7 +190,7 @@ public final class MLSmartSearchQueryCoordinator {
         let sequence = querySequence
         let trimmed = Self.normalized(query)
         guard !trimmed.isEmpty else {
-            rankedUIDs = nil
+            result = nil
             isSearching = false
             requestedQuery = nil
             resolvedQuery = nil
@@ -203,23 +203,42 @@ public final class MLSmartSearchQueryCoordinator {
         pendingTask = Task { [lifecycle, debounce, maximumCandidateResults] in
             try? await Task.sleep(for: debounce)
             guard !Task.isCancelled else { return }
-            let results = try? await lifecycle.searchUIDs(
+            let results = try? await lifecycle.queryMatches(
                 trimmed,
                 scope: scope,
                 limit: maximumCandidateResults
             )
             guard !Task.isCancelled, sequence == self.querySequence else { return }
-            self.rankedUIDs = results
+            self.result = results
+            self.observeNames(for: trimmed, matches: results)
             self.resolvedQuery = trimmed
             self.isSearching = false
         }
     }
 
-    /// The ranked UIDs as a set when `query` is exactly the query that owns them, otherwise `nil`. A host passes its
-    /// committed, trimmed search text, so the result of an older query never filters the grid of a newer one.
-    public func rankedMatches(forCommittedQuery query: String) -> Set<PhotoUID>? {
-        guard resolvedQuery == query else { return nil }
-        return rankedUIDs.map(Set.init)
+    /// A retained name match follows the current library even when the text does not change.
+    private func observeNames(for text: String, matches: MLQueryMatches?) {
+        guard let names = matches?.names else { return }
+        let current = withObservationTracking {
+            names.valid
+        } onChange: { [weak self, weak names] in
+            guard let names else { return }
+            Task { @MainActor in await self?.refreshNames(for: text, previous: names) }
+        }
+        if !current { Task { [weak self] in await self?.refreshNames(for: text, previous: names) } }
+    }
+
+    private func refreshNames(for text: String, previous: MLNameRevision) async {
+        guard scope == .all, requestedQuery == text, let result, result.names === previous else { return }
+        let refreshed = try? await lifecycle.nameMatches(for: text, ordinary: result.matches.ordinary)
+        guard scope == .all, requestedQuery == text, self.result?.names === previous else { return }
+        self.result = refreshed ?? MLQueryMatches(matches: result.matches.ordinary, names: nil)
+        observeNames(for: text, matches: self.result)
+    }
+
+    /// A committed query keeps its result while the next query resolves. Revocation takes effect synchronously.
+    public func matches(forCommittedQuery query: String) -> PhotoSearchMatches? {
+        resolvedQuery == query ? result?.current : nil
     }
 
     /// True while `query` itself is still being resolved, so a host keeps its grid on the last result.
@@ -236,9 +255,29 @@ public final class MLSmartSearchQueryCoordinator {
     public func clear() {
         pendingTask?.cancel()
         querySequence &+= 1
-        rankedUIDs = nil
+        result = nil
         isSearching = false
         requestedQuery = nil
         resolvedQuery = nil
     }
+}
+
+/// The lifecycle invalidates all names from the previous library or edit in the same actor turn.
+@Observable final class MLNameRevision: @unchecked Sendable {
+    private let lock = NSLock()
+    @ObservationIgnored private var current = true
+    var valid: Bool {
+        access(keyPath: \.valid)
+        return lock.withLock { current }
+    }
+
+    func invalidate() {
+        withMutation(keyPath: \.valid) { lock.withLock { current = false } }
+    }
+}
+
+struct MLQueryMatches: Sendable {
+    let matches: PhotoSearchMatches
+    let names: MLNameRevision?
+    var current: PhotoSearchMatches { names?.valid == false ? matches.ordinary : matches }
 }

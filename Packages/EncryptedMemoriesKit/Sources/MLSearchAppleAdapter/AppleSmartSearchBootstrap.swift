@@ -12,7 +12,7 @@ import PhotosCore
 public enum AppleSmartSearchBootstrap {
     /// Directory name of the Smart Search root inside an account's data directory. Everything
     /// Smart Search persists lives under it; purge deletes it recursively.
-    public static let rootDirectoryName = "SmartSearch"
+    public static let rootDirectoryName = SmartSearchLocalFiles.productionDirectory
 
     public static func smartSearchRoot(
         accountDirectory: URL,
@@ -135,13 +135,33 @@ public enum AppleSmartSearchBootstrap {
             // Keep the replay floor when the user purges derived Smart Search data.
             legacyCacheDirectory: selectedCatalogEndpoint.channel == .production ? layout.rootDirectory : nil
         )
+        let installer = MLModelInstaller(layout: layout, transport: URLSessionMLModelArtifactTransport())
+        let faces = FaceIndex(
+            layout: layout,
+            installer: MLModelInstaller(
+                layout: layout,
+                transport: URLSessionMLModelArtifactTransport(
+                    automaticWork: { workGate.permitsIndexing() && workGate.permitsAutomaticDownload() })),
+            permitsDownload: { workGate.permitsAutomaticDownload() },
+            makeStore: {
+                SQLiteFaceStore(
+                    url: layout.faceDatabaseURL, accountIdentifier: accountUID, policy: databasePolicy,
+                    cipher: derivedCipher)
+            },
+            makeAnalyzer: { model in
+                let modelURL = try await AppleSmartSearchRuntimeProvider.loadableModelURL(
+                    artifactURL: model.installDirectory.appendingPathComponent(model.record.modelRootPath),
+                    runtimeCacheDirectory: model.runtimeCacheDirectory)
+                return AppleFaceAnalyzer(
+                    feed: feed, embedder: try await CoreMLFaceEmbedder(modelURL: modelURL, entry: model.entry))
+            })
         let lifecycle = MLSmartSearchLifecycle(
             dependencies: .init(
                 catalog: catalog,
                 catalogProvider: catalogProvider,
                 layout: layout,
                 stateStore: FileMLSmartSearchStateStore(layout: layout),
-                installer: MLModelInstaller(layout: layout, transport: URLSessionMLModelArtifactTransport()),
+                installer: installer,
                 storeProvider: SQLiteMLIndexStoreProvider(
                     url: layout.indexDatabaseURL, policy: databasePolicy, cipher: cipher),
                 runtimeProvider: AppleSmartSearchRuntimeProvider(
@@ -151,13 +171,14 @@ public enum AppleSmartSearchBootstrap {
                 assetsProvider: assetsProvider,
                 nativeSearchFactory: nativeSearchFactory,
                 advertisedNativeSearchBackends: [.recognizedText, .documentText],
-                governor: MLClosureIndexingGovernor({ workGate.permitsIndexing() }),
+                governor: workGate,
                 allowsDeveloperModels: allowsDeveloperModels,
                 featureAvailability: featureAvailability(),
                 indexingCapacityProfile: indexingCapacityProfile,
                 releaseDerivedResources: { await imageSource.releaseMemory() },
                 suggestionCache: MLSearchSuggestionCache(
-                    layout: layout, accountIdentifier: accountUID, cipher: derivedCipher)
+                    layout: layout, accountIdentifier: accountUID, cipher: derivedCipher),
+                faces: faces
             ),
             initiallyAllowsIndexingExecution: !CoreMLComputePolicy.requiresCPUOnly
         )

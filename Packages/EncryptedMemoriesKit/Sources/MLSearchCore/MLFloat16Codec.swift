@@ -24,6 +24,17 @@ public enum MLFloat16Codec {
         return data
     }
 
+    /// Appends the elements of packed little-endian binary16 bytes to `vector`.
+    public static func decodeLittleEndian(_ bytes: UnsafeRawBufferPointer, into vector: inout ContiguousArray<Float32>)
+    {
+        let count = bytes.count / bytesPerElement
+        vector.reserveCapacity(vector.count + count)
+        for index in 0..<count {
+            let bits = bytes.loadUnaligned(fromByteOffset: index * bytesPerElement, as: UInt16.self)
+            vector.append(float32(fromBits: UInt16(littleEndian: bits)))
+        }
+    }
+
     /// Converts `Float32` to a binary16 bit pattern with round-to-nearest-even, overflow to ±inf, gradual
     /// underflow to subnormals, NaN preserved.
     public static func float16Bits(from value: Float32) -> UInt16 {

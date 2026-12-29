@@ -2513,8 +2513,8 @@ struct MainView: View {
             && semanticQuery?.isResolving(committedQuery: normalizedCommittedSearchText) == true
     }
 
-    private var committedSemanticMatches: Set<PhotoUID>? {
-        semanticQuery?.rankedMatches(forCommittedQuery: normalizedCommittedSearchText)
+    private var committedSemanticMatches: PhotoSearchMatches? {
+        semanticQuery?.matches(forCommittedQuery: normalizedCommittedSearchText)
     }
 
     private func trashSelected() {

@@ -83,13 +83,8 @@ public actor CoreMLDualEncoder: MLAssetEmbedder, MLTextQueryEncoder {
     private let imageSource: any CoreMLImageSource
     private let tokenizer: any MLTextTokenizer
     private let schema: CoreMLDualEncoderSchema
-    private let modelAsset: MLModelAsset
-    private let computePolicy: CoreMLComputePolicy
+    private let model: CoreMLResidentModel
     private let imageConstraint: MLImageConstraint
-    private var activeFunction: String?
-    private var activeModel: MLModel?
-    private var activeComputePolicy: CoreMLComputePolicy?
-    private var residencyGeneration: UInt64 = 0
 
     public init(
         modelURL: URL,
@@ -113,11 +108,8 @@ public actor CoreMLDualEncoder: MLAssetEmbedder, MLTextQueryEncoder {
         self.imageSource = imageSource
         self.tokenizer = tokenizer
         self.schema = schema
-        self.modelAsset = modelAsset
-        self.computePolicy = computePolicy
+        self.model = CoreMLResidentModel(asset: modelAsset, computePolicy: computePolicy)
         self.imageConstraint = imageConstraint
-        self.activeFunction = nil
-        self.activeModel = nil
     }
 
     public func embed(uid: PhotoUID, descriptor: MLModelDescriptor) async -> MLEmbeddingOutcome {
@@ -135,14 +127,10 @@ public actor CoreMLDualEncoder: MLAssetEmbedder, MLTextQueryEncoder {
                     constraint: imageConstraint,
                     options: [.cropAndScale: schema.imageCropMode.visionOption.rawValue]
                 )
-                let input = try MLDictionaryFeatureProvider(dictionary: [schema.imageInput: feature])
-                let model = try await model(for: schema.imageFunction)
-                try Task.checkCancellation()
-                let output = try await model.prediction(from: input)
-                try Task.checkCancellation()
                 return .embedded(
-                    try Self.embedding(
-                        from: output, name: schema.embeddingOutput, dimension: descriptor.embeddingDimension))
+                    try await model.embedding(
+                        function: schema.imageFunction, inputs: [schema.imageInput: feature],
+                        output: schema.embeddingOutput, dimension: descriptor.embeddingDimension))
             } catch let error as CoreMLDualEncoderError {
                 let failure = AppleSmartSearchRuntimeFailureTranslator.translate(error)
                 if failure.isPermanent {
@@ -175,42 +163,12 @@ public actor CoreMLDualEncoder: MLAssetEmbedder, MLTextQueryEncoder {
         if let maskInput = schema.endTokenMaskInput {
             features[maskInput] = MLFeatureValue(multiArray: inputs.endMask)
         }
-        let provider = try MLDictionaryFeatureProvider(dictionary: features)
-        let model = try await model(for: schema.textFunction)
-        try Task.checkCancellation()
-        let output = try await model.prediction(from: provider)
-        try Task.checkCancellation()
-        return try Self.embedding(from: output, name: schema.embeddingOutput, dimension: descriptor.embeddingDimension)
+        return try await model.embedding(
+            function: schema.textFunction, inputs: features,
+            output: schema.embeddingOutput, dimension: descriptor.embeddingDimension)
     }
 
-    public func releaseModel() {
-        residencyGeneration &+= 1
-        activeModel = nil
-        activeFunction = nil
-        activeComputePolicy = nil
-    }
-
-    private func model(for function: String) async throws -> MLModel {
-        try Task.checkCancellation()
-        let policy = computePolicy.resolved(requiresCPUOnly: CoreMLComputePolicy.requiresCPUOnly)
-        if activeFunction == function, activeComputePolicy == policy, let activeModel { return activeModel }
-
-        // A multi-function CLIP asset can otherwise retain both large function models. Release
-        // the inactive one before loading its replacement to keep device memory bounded.
-        releaseModel()
-        let generation = residencyGeneration
-        let configuration = policy.modelConfiguration
-        configuration.functionName = function
-        let loaded = try await MLModel.load(asset: modelAsset, configuration: configuration)
-        try Task.checkCancellation()
-        guard generation == residencyGeneration,
-            policy == computePolicy.resolved(requiresCPUOnly: CoreMLComputePolicy.requiresCPUOnly)
-        else { throw CancellationError() }
-        activeModel = loaded
-        activeFunction = function
-        activeComputePolicy = policy
-        return loaded
-    }
+    public func releaseModel() { model.release() }
 
     private static func validate(
         imageDescription: MLModelDescription,
@@ -218,21 +176,7 @@ public actor CoreMLDualEncoder: MLAssetEmbedder, MLTextQueryEncoder {
         descriptor: MLModelDescriptor,
         schema: CoreMLDualEncoderSchema
     ) throws -> MLImageConstraint {
-        guard let imageInput = imageDescription.inputDescriptionsByName[schema.imageInput],
-            imageInput.type == .image,
-            let imageConstraint = imageInput.imageConstraint
-        else {
-            throw CoreMLDualEncoderError.invalidStaticInputContract(schema.imageInput)
-        }
-        if let side = schema.imagePixelSide {
-            guard imageConstraint.pixelsWide == side, imageConstraint.pixelsHigh == side else {
-                throw CoreMLDualEncoderError.invalidStaticInputContract(
-                    "\(schema.imageInput) expects \(side)x\(side), artifact is "
-                        + "\(imageConstraint.pixelsWide)x\(imageConstraint.pixelsHigh)"
-                )
-            }
-        }
-
+        let imageConstraint = try validateImage(imageDescription, descriptor: descriptor, schema: schema)
         guard let tokenDescription = textDescription.inputDescriptionsByName[schema.tokenInput],
             tokenDescription.type == .multiArray,
             let tokenConstraint = tokenDescription.multiArrayConstraint,
@@ -259,8 +203,31 @@ public actor CoreMLDualEncoder: MLAssetEmbedder, MLTextQueryEncoder {
             }
         }
 
-        try validateOutput(imageDescription, descriptor: descriptor, schema: schema)
         try validateOutput(textDescription, descriptor: descriptor, schema: schema)
+        return imageConstraint
+    }
+
+    static func validateImage(
+        _ imageDescription: MLModelDescription,
+        descriptor: MLModelDescriptor,
+        schema: CoreMLDualEncoderSchema
+    ) throws -> MLImageConstraint {
+        guard let imageInput = imageDescription.inputDescriptionsByName[schema.imageInput],
+            imageInput.type == .image,
+            let imageConstraint = imageInput.imageConstraint
+        else {
+            throw CoreMLDualEncoderError.invalidStaticInputContract(schema.imageInput)
+        }
+        if let side = schema.imagePixelSide {
+            guard imageConstraint.pixelsWide == side, imageConstraint.pixelsHigh == side else {
+                throw CoreMLDualEncoderError.invalidStaticInputContract(
+                    "\(schema.imageInput) expects \(side)x\(side), artifact is "
+                        + "\(imageConstraint.pixelsWide)x\(imageConstraint.pixelsHigh)"
+                )
+            }
+        }
+
+        try validateOutput(imageDescription, descriptor: descriptor, schema: schema)
         return imageConstraint
     }
 
@@ -277,19 +244,6 @@ public actor CoreMLDualEncoder: MLAssetEmbedder, MLTextQueryEncoder {
         else {
             throw CoreMLDualEncoderError.invalidOutputSchema(schema.embeddingOutput)
         }
-    }
-
-    private static func embedding(
-        from provider: any MLFeatureProvider,
-        name: String,
-        dimension: Int
-    ) throws -> ContiguousArray<Float32> {
-        guard let array = provider.featureValue(for: name)?.multiArrayValue,
-            array.count == dimension
-        else {
-            throw CoreMLDualEncoderError.invalidEmbedding
-        }
-        return try CoreMLArrayCodec.float32Values(from: array)
     }
 }
 

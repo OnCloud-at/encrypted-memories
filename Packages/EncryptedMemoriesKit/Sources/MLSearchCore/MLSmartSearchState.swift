@@ -1,7 +1,16 @@
 import Foundation
 import PhotosCore
 
-/// A user-recoverable Smart Search failure. `isRetryable` gates the UI retry action.
+extension LibraryRuntimeSnapshot {
+    package var permitsAutomaticModelPreparation: Bool {
+        LibraryResourcePolicy().budget(
+            for: .init(workload: .mlModelLoading, intent: .automatic, memoryClass: .large),
+            snapshot: self
+        ).isAdmitted
+    }
+}
+
+/// A failed step may resume automatically even when there is no useful manual action.
 public struct MLSmartSearchFailure: Sendable, Equatable {
     public enum Kind: String, Sendable, Codable {
         case catalog
@@ -12,6 +21,25 @@ public struct MLSmartSearchFailure: Sendable, Equatable {
         case storage
         /// The device has too little free space for the model download.
         case insufficientStorage
+    }
+
+    var needsNetwork: Bool {
+        switch kind {
+        case .catalog, .download, .verification, .installation: true
+        case .modelLoad, .storage, .insufficientStorage: false
+        }
+    }
+
+    init(writing error: any Error) {
+        let full = DeviceStorage.isOutOfSpace(error)
+        let cocoa = (error as? CocoaError)?.code
+        let posix = (error as? POSIXError)?.code
+        let blocked =
+            cocoa == .fileWriteNoPermission || cocoa == .fileReadNoPermission
+            || posix == .EACCES || posix == .EPERM || posix == .EROFS
+        self.init(
+            kind: full ? .insufficientStorage : .storage, isRetryable: !blocked,
+            debugDescription: String(describing: error))
     }
 
     public let kind: Kind
@@ -54,6 +82,11 @@ public enum MLSmartSearchPhase: Sendable, Equatable {
     case deleting
     case failed(MLSmartSearchFailure)
 
+    var failure: MLSmartSearchFailure? {
+        if case .failed(let failure) = self { return failure }
+        return nil
+    }
+
     public var isBusy: Bool {
         switch self {
         case .loadingCatalog, .downloading, .verifying, .installing, .preparingModel, .switchingModel, .deleting:
@@ -71,6 +104,7 @@ public enum MLSmartSearchPhase: Sendable, Equatable {
 /// Keeping the aggregation in Core gives every host one truthful status without exposing pipeline
 /// implementation details in platform UI.
 public struct MLSmartSearchAggregateProgress: Sendable, Equatable {
+    public let hasUnknownWork: Bool
     public let totalWorkUnits: Int
     public let settledWorkUnits: Int
     /// Unfinished native work with a scheduled retry, not work in the initial indexing queue.
@@ -81,8 +115,10 @@ public struct MLSmartSearchAggregateProgress: Sendable, Equatable {
         totalWorkUnits: Int,
         settledWorkUnits: Int,
         permanentlyUnavailableAssets: Int,
-        deferredWorkUnits: Int = 0
+        deferredWorkUnits: Int = 0,
+        hasUnknownWork: Bool = false
     ) {
+        self.hasUnknownWork = hasUnknownWork
         self.totalWorkUnits = max(0, totalWorkUnits)
         self.settledWorkUnits = min(max(0, settledWorkUnits), max(0, totalWorkUnits))
         self.deferredWorkUnits = min(max(0, deferredWorkUnits), self.totalWorkUnits - self.settledWorkUnits)
@@ -90,9 +126,10 @@ public struct MLSmartSearchAggregateProgress: Sendable, Equatable {
     }
 
     public var fraction: Double? {
-        totalWorkUnits > 0 ? Double(settledWorkUnits) / Double(totalWorkUnits) : nil
+        guard totalWorkUnits > 0, !hasUnknownWork else { return nil }
+        return isComplete ? 1 : min(0.99, Double(settledWorkUnits) / Double(totalWorkUnits))
     }
-    public var isComplete: Bool { settledWorkUnits == totalWorkUnits }
+    public var isComplete: Bool { !hasUnknownWork && settledWorkUnits == totalWorkUnits }
 }
 
 /// User-facing indexing state shared by native analysis and the optional semantic model.
@@ -111,6 +148,17 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public let isSupported: Bool
     /// Smart Search runs native Apple Vision analysis and the selected semantic model together.
     public let isEnabled: Bool
+    public enum Removal: Sendable { case none, unknown, pending }
+    public let removal: Removal
+    private let switching: Bool
+    private let online: Bool
+    var failure: MLSmartSearchFailure? { phase.failure }
+    var offline: Bool { !online && failure?.isRetryable == true && failure?.needsNetwork == true }
+    var canRetry: Bool {
+        guard let failure, isEnabled || isStartPending || removal != .none else { return false }
+        return failure.isRetryable && !offline && failure.kind != .insufficientStorage
+    }
+    public var needsRemovalConfirmation: Bool { isEnabled || removal == .unknown }
     /// The saved state was read. Before that, `isEnabled` false means unknown, not off.
     public let hasRestoredState: Bool
     /// Only collections that the device has confirmed.
@@ -146,10 +194,13 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public init(
         isSupported: Bool = true,
         isEnabled: Bool,
+        removal: Removal = .none,
+        switching: Bool = false,
         hasRestoredState: Bool = false,
         smartCollections: [SmartCollectionID] = [],
         selectedModelID: MLModelID?,
         phase: MLSmartSearchPhase,
+        online: Bool = true,
         installedModelBytes: Int64,
         hasActivatedModel: Bool = false,
         isStartPending: Bool = false,
@@ -162,6 +213,9 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     ) {
         self.isSupported = isSupported
         self.isEnabled = isEnabled
+        self.removal = removal
+        self.switching = switching
+        self.online = online
         self.hasRestoredState = hasRestoredState
         self.smartCollections = smartCollections
         self.selectedModelID = selectedModelID
@@ -188,7 +242,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     )
 
     /// Smart Search is off. False while the saved state is not read.
-    public var isOff: Bool { hasRestoredState && !isEnabled }
+    public var isOff: Bool { hasRestoredState && !isEnabled && removal == .none }
 
     /// Smart Search is off, and its settings can turn it on or show what it still waits for.
     public var canBeTurnedOn: Bool { isSupported && isOff && mlFeature == .available }
@@ -196,7 +250,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     /// The person may choose a model now: whenever no model work runs, and while the first model downloads,
     /// which the choice stops. A pause of the signed catalog allows no choice.
     public var allowsModelChoice: Bool {
-        guard isEnabled, mlFeature == .available else { return false }
+        guard isEnabled, !switching, mlFeature == .available else { return false }
         if case .downloading = phase, !hasActivatedModel { return true }
         return !phase.isBusy
     }
@@ -220,7 +274,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         switch indexingState {
         case .ready(let progress): return progress.isComplete
         case .waiting(let progress):
-            return progress.totalWorkUnits > 0
+            return !progress.hasUnknownWork && progress.totalWorkUnits > 0
                 && progress.settledWorkUnits + progress.deferredWorkUnits == progress.totalWorkUnits
         default: return false
         }
@@ -233,7 +287,9 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         switch indexingState {
         case .indexing: return false
         case .waiting(let progress):
-            guard progress.settledWorkUnits + progress.deferredWorkUnits == progress.totalWorkUnits else {
+            guard !progress.hasUnknownWork,
+                progress.settledWorkUnits + progress.deferredWorkUnits == progress.totalWorkUnits
+            else {
                 return false
             }
         case .ready(let progress):
@@ -304,9 +360,11 @@ public struct FileMLSmartSearchStateStore: MLSmartSearchStateStore {
     }
 
     public func load() throws -> MLSmartSearchPersistentState? {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
-        let data = try Data(contentsOf: fileURL)
-        return try JSONDecoder().decode(MLSmartSearchPersistentState.self, from: data)
+        do {
+            return try JSONDecoder().decode(MLSmartSearchPersistentState.self, from: Data(contentsOf: fileURL))
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        }
     }
 
     public func save(_ state: MLSmartSearchPersistentState) throws {

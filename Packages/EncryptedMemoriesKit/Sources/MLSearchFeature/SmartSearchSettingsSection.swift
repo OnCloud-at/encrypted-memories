@@ -7,6 +7,8 @@ import SwiftUI
 /// What the Smart Search section shows below its switch.
 enum SmartSearchSettingsContent: Equatable {
     case off
+    case unknown
+    case removing
     /// The device cannot run Smart Search. The switch stays off and disabled.
     case unsupported
     /// The switch is on and the model list loads; Smart Search then starts with the recommended model.
@@ -21,8 +23,10 @@ enum SmartSearchSettingsPolicy {
         isSupported: Bool,
         isEnabled: Bool,
         hasSelectedModel: Bool,
-        isStarting: Bool
+        isStarting: Bool, removal: MLSmartSearchSnapshot.Removal = .none
     ) -> SmartSearchSettingsContent {
+        if removal == .pending { return .removing }
+        if removal == .unknown { return .unknown }
         // Enabled Smart Search stays manageable, so it can always be turned off.
         if isEnabled { return hasSelectedModel ? .status : .modelChoice }
         guard isSupported else { return .unsupported }
@@ -62,7 +66,7 @@ public struct SmartSearchSettingsSection: View {
             isSupported: snapshot.isSupported,
             isEnabled: snapshot.isEnabled,
             hasSelectedModel: snapshot.selectedModelID != nil,
-            isStarting: isStarting
+            isStarting: isStarting, removal: snapshot.removal
         )
         Section {
             Toggle(isOn: enabledBinding) {
@@ -70,9 +74,9 @@ public struct SmartSearchSettingsSection: View {
             }
             // Removal must commit before Smart Search can be turned on again.
             .disabled(
-                content == .unsupported || snapshot.phase == .deleting
+                content == .unsupported || content == .removing
                     || SmartSearchSettingsPolicy.blocksSwitchOn(
-                        isEnabled: snapshot.isEnabled, isStarting: isStarting,
+                        isEnabled: snapshot.needsRemovalConfirmation, isStarting: isStarting,
                         hasVerifiedCatalog: snapshot.hasVerifiedCatalog, mlFeature: snapshot.mlFeature)
             )
             .accessibilityIdentifier("smartsearch.toggle")
@@ -85,8 +89,10 @@ public struct SmartSearchSettingsSection: View {
             }
 
             switch content {
+            case .unknown, .removing:
+                statusRows
             case .off:
-                EmptyView()
+                if case .failed = snapshot.phase { statusRows }
             case .unsupported:
                 Text(L10n.string("mlsearch.unsupported_device"))
                     .font(.footnote)
@@ -113,6 +119,7 @@ public struct SmartSearchSettingsSection: View {
                 try? await Task.sleep(for: .seconds(15 * 60))
             }
         }
+        .task { await controller.lifecycleActor.observeConnectionInSettings() }
         .alert(
             L10n.string("mlsearch.disable_confirm_title \(MLSmartSearchPresentation.productName)"),
             isPresented: $confirmingDisable
@@ -161,12 +168,12 @@ public struct SmartSearchSettingsSection: View {
     private var enabledBinding: Binding<Bool> {
         Binding(
             // The switch looks on while Smart Search starts, before anything is stored.
-            get: { controller.snapshot.isEnabled || isStarting },
+            get: { controller.snapshot.needsRemovalConfirmation || isStarting },
             set: { enable in
                 if enable {
                     // Starts at once with the recommended model; the picker below changes it at any time.
                     controller.enableRecommended()
-                } else if controller.snapshot.isEnabled {
+                } else if controller.snapshot.needsRemovalConfirmation {
                     confirmingDisable = true
                 } else {
                     controller.cancelRecommendedEnable()
@@ -284,7 +291,10 @@ public struct SmartSearchSettingsSection: View {
     private var modelStatusRows: some View {
         let presentation = controller.modelPresentation
         // The overall status already names a model step when no indexing runs; do not repeat it.
-        if let status = presentation.statusText, status != controller.presentation.statusText {
+        if let status = presentation.statusText,
+            !controller.snapshot.isEnabled || controller.snapshot.selectedModelID == nil
+                || status != controller.presentation.statusText
+        {
             ActivityProgressRow(
                 title: status, detail: presentation.detailText, fraction: presentation.progressFraction)
             if presentation.canRetry {
@@ -340,6 +350,7 @@ public struct SmartSearchSettingsSection: View {
     }
 
     private var statusSymbolName: String {
+        if case .failed = controller.snapshot.phase { return "exclamationmark.triangle.fill" }
         if controller.presentation.presentsAsReady { return "checkmark.circle.fill" }
         switch controller.snapshot.indexingState {
         case .indexing: return "sparkles"

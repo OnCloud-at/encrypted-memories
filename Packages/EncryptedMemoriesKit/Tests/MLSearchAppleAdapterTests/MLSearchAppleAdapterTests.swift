@@ -13,11 +13,13 @@ import Testing
 /// Adapter tests that do not require a model artifact. A local opt-in smoke covers the real model.
 @Suite struct MLSearchAppleAdapterTests {
     private enum GateSignal: CaseIterable, Sendable {
-        case thermal, lowPower, playback, search, userTransfer
+        case thermal, serious, memory, lowPower, playback, search, userTransfer
 
         func setActive(_ active: Bool, in snapshot: inout LibraryRuntimeSnapshot) {
             switch self {
             case .thermal: snapshot.thermalLevel = active ? .critical : .nominal
+            case .serious: snapshot.thermalLevel = active ? .serious : .nominal
+            case .memory: snapshot.memoryPressure = active ? .critical : .normal
             case .lowPower: snapshot.isLowPowerMode = active
             case .playback: snapshot.activeVideoPlaybackCount = active ? 1 : 0
             case .search: snapshot.activeSearchCount = active ? 1 : 0
@@ -69,8 +71,7 @@ import Testing
 
     @Test func gateWakePolicyWakesOnlyForAnOpeningOfAClosedGate() {
         var policy = SmartSearchGateWakePolicy(permits: true)
-        // A runtime change that leaves the open gate open, such as the network path, wakes nothing. A change that
-        // closes the gate cannot start indexing. Only the change that opens the closed gate wakes, once.
+        // Only the change that opens the closed indexing gate wakes, once.
         let wakes = [
             policy.runtimeChanged(permits: true, gateIsOpenNow: true),
             policy.runtimeChanged(permits: false, gateIsOpenNow: false),

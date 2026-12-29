@@ -30,7 +30,7 @@ import Testing
         #expect(universe.snapshot() == .hydrating)
     }
 
-    @Test func assetUniversePreservesSourceScopeOrderAndAuthority() {
+    @Test func assetUniversePreservesSourceScopeOrderAndAuthority() throws {
         let source = LibrarySource(
             id: SourceID("source"),
             capabilities: [.readThumbnail]
@@ -111,6 +111,27 @@ import Testing
         universe.resetSourceSession(to: otherEpoch.epoch)
         #expect(universe.publish(otherEpoch))
         #expect(universe.snapshot() == MLAssetInventorySnapshot(analysisScope: otherEpoch))
+
+        // When an additional source joins, the main view alone determines which photos qualify for People.
+        let additional = LibrarySource(id: SourceID("additional"), capabilities: [.readThumbnail], isIncluded: false)
+        _ = otherGraph.commitSourceSet([source, additional], using: otherGraph.beginSourceSetRefresh())
+        for (input, nodes) in [(source, ["a", "both"]), (additional, ["both", "other"])] {
+            // The first photo has no known capture date, so the timeline does not show it.
+            let items = nodes.map {
+                LibrarySourceItem(
+                    item: PhotoItem(uid: uid($0), captureTime: .distantPast, mediaType: "image/jpeg"),
+                    knownFields: $0 == "a" ? [] : .requiredForProjection)
+            }
+            _ = otherGraph.commit(items, validationToken: nil, using: try #require(otherGraph.beginRefresh(input.id)))
+            if input == source {
+                // The additional source is still loading. It must not hold back the removal of photos from the library.
+                let early = MLAssetInventorySnapshot(analysisScope: otherGraph.snapshot().analysisScope)
+                #expect(!early.isAuthoritative && early.isAuthoritativeForFaces)
+            }
+        }
+        let inventory = MLAssetInventorySnapshot(analysisScope: otherGraph.snapshot().analysisScope)
+        #expect(Set(inventory.uids) == [uid("a"), uid("both"), uid("other")])
+        #expect(Set(inventory.uidsForFaces) == [uid("a"), uid("both")])
     }
 
     @Test func nonAuthoritativeScopeImmediatelyHidesExplicitlyRemovedSource() {

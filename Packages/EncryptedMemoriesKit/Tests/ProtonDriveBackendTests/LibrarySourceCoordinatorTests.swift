@@ -137,14 +137,13 @@ struct LibrarySourceCoordinatorTests {
         let recorder = LibrarySourceChangeRecorder()
         _ = await coordinator.attach { change in await recorder.store(change) }
         let primaryUID = PhotoUID(volumeID: "primary-volume", nodeID: "primary-photo")
-        await coordinator.replacePrimaryInventory(
-            [
-                PhotoItem(
-                    uid: primaryUID,
-                    captureTime: Date(timeIntervalSince1970: 1),
-                    mediaType: "image/jpeg"
-                )
-            ], authority: .authoritative)
+        let primary = PhotoItem(uid: primaryUID, captureTime: Date(timeIntervalSince1970: 1), mediaType: "image/jpeg")
+        // The same photos arrive again as a complete inventory while the other sources are not known yet.
+        for authority in [SourceInventoryAuthority.cached, .authoritative] {
+            await coordinator.replacePrimaryInventory([primary], authority: authority)
+            let scope = try #require(await recorder.latest()).analysisScope
+            #expect(scope.isMainProjectionAuthoritative == (authority == .authoritative) && !scope.isAuthoritative)
+        }
 
         await coordinator.refresh()
 

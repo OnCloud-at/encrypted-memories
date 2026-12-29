@@ -1,0 +1,336 @@
+import Foundation
+import PhotosCore
+
+/// The people of one account: the face store, the face model and the face pass. It belongs to Smart Search: its
+/// lifecycle opens it, runs the pass in the indexing loop and deletes the files when Smart Search is turned off.
+public actor FaceIndex {
+    /// What the pass works on. Another model or another library needs a new `prepare`.
+    private struct Work: Equatable {
+        let model: MLModelCatalogEntry
+        let library: UInt64
+        let inventory: MLAssetInventorySnapshot
+    }
+
+    /// What the indexing loop does next for the people.
+    enum Need: Sendable {
+        case nothing
+        /// Work waits until this time has passed.
+        case rest(Duration)
+        /// The sweep is complete except for these known inputs.
+        case deferred(Duration, Step)
+        /// Call `removeMissingPhotos`. It needs no model and no indexing permission.
+        case removal
+        /// Call `runStep` for this library.
+        case analysis
+    }
+
+    /// The state of the pass after a step.
+    struct Step: Sendable {
+        let photos: Int
+        let remaining: Int
+        let deferred: Int
+    }
+
+    /// Nil until the first sweep. Unavailable thumbnails still count as unfinished.
+    private var fraction: Double?
+
+    func progress(for library: UInt64, model: MLModelCatalogEntry?, inventory: MLAssetInventorySnapshot) -> Double? {
+        guard let model, prepared == Work(model: model, library: library, inventory: inventory),
+            inventory.isAuthoritativeForFaces
+        else { return nil }
+        return fraction
+    }
+
+    private let layout: MLModelInstallLayout
+    private let installer: MLModelInstaller
+    private let makeStore: @Sendable () -> SQLiteFaceStore?
+    private let makeAnalyzer: @Sendable (MLInstalledModel) async throws -> any FaceAnalyzer
+    private let retryDelay: Duration
+    private let restBetweenSweeps: Duration
+
+    private(set) var store: SQLiteFaceStore?
+    private var active: (model: MLModelCatalogEntry, pass: FacePass)?
+    /// The model whose installed files were checked. An error of the pass asks for a new check.
+    private var verified: (entry: MLModelCatalogEntry, record: MLModelInstallRecord)?
+    private(set) var installation: Task<Void, Never>?
+    private var nextInstallation: ContinuousClock.Instant?
+    /// The work of the last successful `prepare`, and its number of photos.
+    private var prepared: Work?
+    private var photos = 0
+    /// Thumbnail wakes share one deadline for the next sweep.
+    private var stopped: Step?
+    private(set) var retryAt: ContinuousClock.Instant?
+    private var removal:
+        (library: UInt64, inventory: MLAssetInventorySnapshot, libraryUIDs: Set<PhotoUID>, cursor: PhotoUID?)?
+    private let permitsDownload: @Sendable () -> Bool
+    /// The library whose missing photos are gone from the store.
+    private var cleanedLibrary: (generation: UInt64, inventory: MLAssetInventorySnapshot)?
+    private var nextSweep = ContinuousClock.now
+    private var observers: [UUID: AsyncStream<Void>.Continuation] = [:]
+
+    /// `retryDelay` is the shortest time between two downloads of the model that fail. `restBetweenSweeps` is the
+    /// shortest time between two sweeps of the library. A new library or new
+    /// thumbnails in the meantime wait for the next one.
+    package init(
+        layout: MLModelInstallLayout, installer: MLModelInstaller, retryDelay: Duration = .seconds(120),
+        restBetweenSweeps: Duration = .seconds(60),
+        permitsDownload: @escaping @Sendable () -> Bool = { true },
+        makeStore: @escaping @Sendable () -> SQLiteFaceStore?,
+        makeAnalyzer: @escaping @Sendable (MLInstalledModel) async throws -> any FaceAnalyzer
+    ) {
+        self.layout = layout
+        self.installer = installer
+        self.retryDelay = retryDelay
+        self.restBetweenSweeps = restBetweenSweeps
+        self.permitsDownload = permitsDownload
+        self.makeStore = makeStore
+        self.makeAnalyzer = makeAnalyzer
+    }
+
+    // MARK: - People
+
+    /// Reads people and faces. Nil while Smart Search is off.
+    func read<Result: Sendable>(_ body: @Sendable (SQLiteFaceStore) throws -> Result) throws -> Result? {
+        try store.map(body)
+    }
+
+    /// One element now and one after each change of people or faces.
+    func changes() -> AsyncStream<Void> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let id = UUID()
+            observers[id] = continuation
+            continuation.yield()
+            continuation.onTermination = { [weak self] _ in Task { await self?.removeObserver(id) } }
+        }
+    }
+
+    private func removeObserver(_ id: UUID) { observers[id] = nil }
+
+    func notifyObservers() { for observer in observers.values { observer.yield() } }
+
+    // MARK: - Lifecycle
+
+    func open(now: ContinuousClock.Instant = .now) {
+        guard store == nil, retryAt.map({ now >= $0 }) ?? true else { return }
+        guard let opened = makeStore() else {
+            retryAt = now + max(retryDelay, .seconds(1))
+            return
+        }
+        store = opened
+        retryAt = nil
+        notifyObservers()
+    }
+
+    /// Call after the indexing loop ended. Ends a model download too, so the caller can delete the files.
+    func cancelInstallation() async {
+        installation?.cancel()
+        if installation != nil { await installer.cancelAllInstalls() }
+        await installation?.value
+        installation = nil
+        nextInstallation = nil
+    }
+
+    func close() async {
+        await cancelInstallation()
+        await releaseMemory()
+        active = nil
+        verified = nil
+        prepared = nil
+        stopped = nil
+        retryAt = nil
+        removal = nil
+        cleanedLibrary = nil
+        nextSweep = .now
+        store?.close()
+        store = nil
+        fraction = nil
+        notifyObservers()
+    }
+
+    func releaseMemory() async { await active?.pass.releaseMemory() }
+
+    // MARK: - Pass
+
+    /// Reconciliation never waits for a model or an indexing permit. A retry always has a deadline.
+    func need(
+        model entry: MLModelCatalogEntry?, allowsInstallation: Bool, permitsWork: Bool, library: UInt64,
+        inventory: MLAssetInventorySnapshot, now: ContinuousClock.Instant = .now,
+        admitted: @escaping @Sendable () -> Bool = { true }, installed: @escaping @Sendable () async -> Void
+    ) -> Need {
+        guard !Task.isCancelled else { return .nothing }
+        let retry = max(retryDelay, .seconds(1))
+        guard inventory.isAuthoritativeForFaces else { return .rest(retry) }
+        if let retryAt, now < retryAt { return .rest(now.duration(to: retryAt)) }
+        retryAt = nil
+        if store == nil { open(now: now) }
+        guard store != nil else { return .rest(retry) }
+        if cleanedLibrary?.generation != library || cleanedLibrary?.inventory != inventory {
+            if removal == nil, now < nextSweep { return .rest(now.duration(to: nextSweep)) }
+            return .removal
+        }
+        guard let entry, let plan = entry.downloadPlan else { return .nothing }
+        let idle = prepared == Work(model: entry, library: library, inventory: inventory) ? stopped : nil
+        if let idle {
+            guard idle.deferred > 0 else { return .nothing }
+            if now < nextSweep { return .deferred(now.duration(to: nextSweep), idle) }
+        }
+        guard permitsWork, admitted(), !Task.isCancelled else {
+            return idle.map { .deferred(retry, $0) } ?? .rest(retry)
+        }
+        if verified?.entry != entry {
+            if let nextInstallation, now < nextInstallation { return .rest(now.duration(to: nextInstallation)) }
+            guard let record = installer.installedRecord(for: entry, revision: plan.revision) else {
+                active = nil
+                prepared = nil
+                if allowsInstallation, permitsDownload() {
+                    install(entry, revision: plan.revision, admitted: admitted, installed)
+                }
+                return .rest(retry)
+            }
+            verified = (entry, record)
+        }
+        return .analysis
+    }
+
+    /// Keep a failed batch pending. The next turn rechecks the library before taking another batch.
+    func removeMissingPhotos(
+        from inventory: MLAssetInventorySnapshot, library: UInt64,
+        current: @Sendable () async -> MLAssetInventorySnapshot
+    ) async {
+        guard let store, inventory.isAuthoritativeForFaces else { return }
+        do {
+            if removal?.library != library || removal?.inventory != inventory {
+                removal = (library, inventory, Set(inventory.uidsForFaces), nil)
+            }
+            guard let page = removal else { return }
+            let batch = try store.photoPage(after: page.cursor)
+            guard await current() == inventory, !Task.isCancelled, self.store === store else {
+                removal = nil
+                return
+            }
+            let missing = batch.ids.subtracting(page.libraryUIDs)
+            if !missing.isEmpty {
+                try store.removePhotos(missing)
+                notifyObservers()
+            }
+            removal?.cursor = batch.next
+            if batch.next == nil {
+                removal = nil
+                cleanedLibrary = (library, inventory)
+                nextSweep = .now + restBetweenSweeps
+            }
+        } catch {
+            retryAt = .now + max(retryDelay, .seconds(1))
+            PhotoDiagnostics.shared.increment("ml.faces.removalFailed")
+        }
+    }
+
+    private func install(
+        _ entry: MLModelCatalogEntry, revision: String, admitted: @escaping @Sendable () -> Bool,
+        _ installed: @escaping @Sendable () async -> Void
+    ) {
+        guard installation == nil else { return }
+        nextInstallation = .now + retryDelay
+        installation = Task {
+            guard !Task.isCancelled, admitted(), permitsDownload() else {
+                installation = nil
+                nextInstallation = nil
+                return
+            }
+            do {
+                let record = try await installer.install(entry) { _ in }
+                try Task.checkCancellation()
+                verified = (entry, record)
+                nextInstallation = nil
+                await installer.removeInstalledRevisions(of: entry.id, keeping: revision)
+            } catch {
+                if Task.isCancelled || MLModelInstallError.isCancellation(error) {
+                    nextInstallation = nil
+                } else {
+                    PhotoDiagnostics.shared.increment("ml.faces.modelInstallFailed")
+                }
+            }
+            installation = nil
+            if !Task.isCancelled { await installed() }
+        }
+    }
+
+    /// Analyses at most `maximumPhotos` photos. Throws only when it is cancelled.
+    func runStep(
+        model entry: MLModelCatalogEntry, inventory: MLAssetInventorySnapshot, libraryGeneration: UInt64,
+        maximumPhotos: Int, isCurrent: @Sendable () async -> Bool, shouldContinue: @Sendable () -> Bool
+    ) async throws -> Step {
+        let work = Work(model: entry, library: libraryGeneration, inventory: inventory)
+        var earlierFailures = 0
+        do {
+            let pass = try await pass(for: entry)
+            var before = await pass.remaining
+            // A failed commit leaves its queue in place.
+            if prepared != work {
+                let library = inventory.uidsForFaces
+                try await pass.prepare(library: library)
+                fraction = nil
+                prepared = work
+                photos = library.count
+                before = photos
+            } else if let stopped, before == 0 {
+                await pass.retryDeferred()
+                before = stopped.deferred
+            }
+            stopped = nil
+            earlierFailures = await pass.deferredPhotos
+            let hasMore = try await pass.runStep(
+                maximumPhotos: maximumPhotos, isCurrent: isCurrent, shouldContinue: shouldContinue)
+            let remaining = await pass.remaining
+            let deferred = await pass.deferredPhotos
+            let done = photos - remaining - deferred
+            fraction = photos == 0 ? 1 : Double(done) / Double(photos)
+            if remaining != before || !hasMore { notifyObservers() }
+            let step = Step(photos: photos, remaining: remaining + deferred, deferred: deferred)
+            if !hasMore {
+                stopped = step
+                if deferred > 0 { nextSweep = .now + max(restBetweenSweeps, .seconds(1)) }
+            }
+            return step
+        } catch {
+            try Task.checkCancellation()
+            // Check the installed files on the first failure, including a reload of an active model.
+            if active?.model != entry || earlierFailures == 0 { verified = nil }
+            fraction = nil
+            let remaining = await active?.pass.remaining ?? 0
+            let deferred = await active?.pass.deferredPhotos ?? 0
+            if prepared == work, photos > 0, remaining + deferred > 0 {
+                fraction = Double(photos - remaining - deferred) / Double(photos)
+            }
+            notifyObservers()
+            PhotoDiagnostics.shared.increment("ml.faces.stepFailed")
+            let step = Step(photos: photos, remaining: remaining + deferred, deferred: deferred)
+            // An input error advanced the queue. A storage or load failure did not and must back off.
+            if prepared != work || deferred <= earlierFailures || remaining == 0 {
+                verified = nil
+                if prepared == work, deferred > earlierFailures, remaining == 0 {
+                    stopped = step
+                    nextSweep = .now + max(retryDelay, restBetweenSweeps, .seconds(1))
+                } else {
+                    retryAt = .now + max(retryDelay, .seconds(1))
+                }
+                await releaseMemory()
+            }
+            return step
+        }
+    }
+
+    private func pass(for entry: MLModelCatalogEntry) async throws -> FacePass {
+        if let active, active.model == entry { return active.pass }
+        guard let store, let (model, record) = verified, model == entry else { throw FaceStoreError.unavailable }
+        let analyzer = try await makeAnalyzer(
+            MLInstalledModel(
+                entry: entry, record: record,
+                installDirectory: layout.installDirectory(for: entry.id, revision: record.revision),
+                runtimeCacheDirectory: layout.runtimeCacheDirectory(for: entry.id, revision: record.revision)))
+        let pass = FacePass(store: store, analyzer: analyzer)
+        active = (entry, pass)
+        prepared = nil
+        return pass
+    }
+}

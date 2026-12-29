@@ -111,7 +111,7 @@ import Testing
         TimelineSearchProjection(
             key: TimelineSearchProjectionKey(
                 sourceRevision: 1, query: query, context: TimelineSearchContext(photoNames: names),
-                semanticMatches: semantic),
+                semanticMatches: semantic.map { PhotoSearchMatches(rankedUIDs: Array($0)) }),
             sections: [section(items ?? [named, renamed, unnamed])])
     }
 

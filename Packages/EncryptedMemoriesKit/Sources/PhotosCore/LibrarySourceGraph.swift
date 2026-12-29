@@ -389,6 +389,10 @@ public struct DerivedDataScope<Kind: DerivedDataScopeKind>: Sendable, Equatable 
     public let authorizationOnlyUIDs: Set<PhotoUID>
     /// The same identities, newest first. The thumbnail crawl fetches them after every library photo.
     public let authorizationOnlyOrder: [PhotoUID]
+    /// The part of `uids` that only sources outside the main projection list. Faces are never looked for in them.
+    public let uidsOutsideMainProjection: Set<PhotoUID>
+    /// Whether every source of the main projection is complete, also while an additional source is not.
+    public let isMainProjectionAuthoritative: Bool
     public let isAuthoritative: Bool
     public let revision: UInt64
 
@@ -397,6 +401,8 @@ public struct DerivedDataScope<Kind: DerivedDataScopeKind>: Sendable, Equatable 
         sourceIDs: Set<SourceID>,
         orderedUIDs: [PhotoUID],
         authorizationOnlyUIDs: [PhotoUID] = [],
+        uidsOutsideMainProjection: Set<PhotoUID> = [],
+        isMainProjectionAuthoritative: Bool = false,
         isAuthoritative: Bool,
         revision: UInt64
     ) {
@@ -408,6 +414,8 @@ public struct DerivedDataScope<Kind: DerivedDataScopeKind>: Sendable, Equatable 
         self.authorizationOnlyOrder = authorizationOnlyUIDs.filter { !listed.contains($0) && seen.insert($0).inserted }
         self.authorizationOnlyUIDs = Set(self.authorizationOnlyOrder)
         self.uids = seen
+        self.uidsOutsideMainProjection = uidsOutsideMainProjection
+        self.isMainProjectionAuthoritative = isMainProjectionAuthoritative
         self.isAuthoritative = isAuthoritative
         self.revision = revision
     }
@@ -1280,6 +1288,8 @@ public final class LibrarySourceGraph {
         let analysisScope: AnalysisDerivedDataScope = makeScope(
             records: analysisRecords,
             orderedUIDs: analysisOrder,
+            uidsOutsideMainProjection: analysisRecords.allSatisfy(\.source.isIncluded)
+                ? [] : Set(analysisOrder).subtracting(selectedRecords.lazy.flatMap(\.items).map(\.uid)),
             requiredCapability: .readThumbnail
         )
         let retentionScope: RetentionDerivedDataScope = makeScope(
@@ -1351,24 +1361,31 @@ public final class LibrarySourceGraph {
         records included: [Record],
         orderedUIDs: [PhotoUID],
         authorizationOnlyUIDs: [PhotoUID] = [],
+        uidsOutsideMainProjection: Set<PhotoUID> = [],
         requiredCapability: LibrarySourceCapabilities = [],
         isComplete: Bool = true
     ) -> DerivedDataScope<Kind> {
         let sourceIDs = Set(included.map(\.source.id))
+        let main = included.filter(\.source.isIncluded)
         let authoritative =
             isComplete && sourceSetAuthority == .authoritative
             && included.allSatisfy {
-                $0.accessState == .available && $0.authority == .authoritative
-                    && $0.source.capabilities.contains(requiredCapability)
+                Self.isComplete($0) && $0.source.capabilities.contains(requiredCapability)
             }
         return DerivedDataScope<Kind>(
             epoch: epoch,
             sourceIDs: sourceIDs,
             orderedUIDs: orderedUIDs,
             authorizationOnlyUIDs: authorizationOnlyUIDs,
+            uidsOutsideMainProjection: uidsOutsideMainProjection,
+            isMainProjectionAuthoritative: !main.isEmpty && main.allSatisfy(Self.isComplete),
             isAuthoritative: authoritative,
             revision: revision
         )
+    }
+
+    private static func isComplete(_ record: Record) -> Bool {
+        record.accessState == .available && record.authority == .authoritative
     }
 
     private func retentionUIDs() -> Set<PhotoUID> {

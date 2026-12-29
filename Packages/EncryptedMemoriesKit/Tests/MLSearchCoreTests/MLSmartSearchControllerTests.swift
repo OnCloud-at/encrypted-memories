@@ -34,6 +34,15 @@ import Testing
                 phase: .ready(.init(total: 10, indexed: 10, permanentlyUnindexable: 0)),
                 installedModelBytes: 0, availableModels: [], isSearchAvailable: true, indexingState: .ready(progress)))
         #expect(presentation.unavailableNote == nil)
+
+        let failure = MLSmartSearchFailure(kind: .storage, isRetryable: true, debugDescription: "index")
+        let scheduled = MLSmartSearchPresentation(
+            snapshot: .init(
+                isEnabled: true, selectedModelID: MLModelID("model"),
+                phase: .ready(.init(total: 10, indexed: 10, permanentlyUnindexable: 0)),
+                installedModelBytes: 0, availableModels: [], isSearchAvailable: true, indexingState: .failed(failure)))
+        #expect(!scheduled.presentsAsReady)
+        #expect(!scheduled.canRetry)
     }
 }
 
@@ -305,7 +314,7 @@ import Testing
 
         let coordinator = MLSmartSearchQueryCoordinator(
             lifecycle: lifecycle, initialScope: .text, debounce: .milliseconds(1))
-        #expect(coordinator.rankedMatches(forCommittedQuery: "invoice") == nil)
+        #expect(coordinator.matches(forCommittedQuery: "invoice") == nil)
         #expect(!coordinator.isResolving(committedQuery: "invoice"))
 
         coordinator.update(query: "  invoice ")
@@ -313,20 +322,25 @@ import Testing
         #expect(!coordinator.isResolving(committedQuery: "receipt"))
         #expect(await waitUntilMainActor { !coordinator.isSearching })
 
-        #expect(coordinator.rankedMatches(forCommittedQuery: "invoice") == [expected])
-        #expect(coordinator.rankedMatches(forCommittedQuery: "receipt") == nil, "another query never gets the result")
+        let result = try #require(coordinator.matches(forCommittedQuery: "invoice"))
+        #expect(result.all == [expected] && result.ordinary === result)
+        #expect(coordinator.matches(forCommittedQuery: "receipt") == nil, "another query never gets the result")
         #expect(!coordinator.isResolving(committedQuery: "invoice"))
+
+        await lifecycle.noteLibraryChanged()
+        #expect(coordinator.matches(forCommittedQuery: "invoice") === result)
+        #expect(!coordinator.isSearching)
 
         // A newer query is under way: the old result stays with the old query, and the new query has none yet.
         coordinator.update(query: "receipt")
         #expect(coordinator.isResolving(committedQuery: "receipt"))
-        #expect(coordinator.rankedMatches(forCommittedQuery: "invoice") == [expected], "the old result is still held")
-        #expect(coordinator.rankedMatches(forCommittedQuery: "receipt") == nil, "the new query has no result yet")
+        #expect(coordinator.matches(forCommittedQuery: "invoice") === result, "the old result is still held")
+        #expect(coordinator.matches(forCommittedQuery: "receipt") == nil, "the new query has no result yet")
 
         #expect(MLSmartSearchQueryCoordinator.normalized("  invoice \n") == "invoice")
 
         coordinator.clear()
-        #expect(coordinator.rankedMatches(forCommittedQuery: "invoice") == nil)
+        #expect(coordinator.matches(forCommittedQuery: "invoice") == nil)
 
         await catalogProvider.release()
         await lifecycle.shutdown()
@@ -413,7 +427,7 @@ import Testing
         #expect(throws: (any Error).self) {
             try store.save(MLSmartSearchPersistentState(isEnabled: true))
         }
-        #expect(try store.load() == nil)
+        #expect(throws: (any Error).self) { try store.load() }
     }
 
     @Test func saveIsAtomicAndRoundTrips() throws {

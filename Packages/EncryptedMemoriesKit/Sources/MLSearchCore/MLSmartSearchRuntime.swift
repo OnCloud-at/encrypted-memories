@@ -8,18 +8,30 @@ import PhotosCore
 /// authoritative snapshots.
 public struct MLAssetInventorySnapshot: Sendable, Equatable {
     public let uids: [PhotoUID]
+    /// The photos in which faces are looked for: `uids` without those outside the main view.
+    public var uidsForFaces: [PhotoUID] {
+        guard isAuthoritativeForFaces else { return [] }
+        return uidsWithoutFaces.isEmpty ? uids : uids.filter { !uidsWithoutFaces.contains($0) }
+    }
+    private let uidsWithoutFaces: Set<PhotoUID>
+    /// Whether `uidsForFaces` is complete, so a photo that it does not list has left the library.
+    public let isAuthoritativeForFaces: Bool
     public let isAuthoritative: Bool
     public let sourceEpoch: LibrarySourceEpoch?
     public let sourceRevision: UInt64?
 
     public init(
         uids: [PhotoUID],
+        uidsWithoutFaces: Set<PhotoUID> = [],
         isAuthoritative: Bool,
+        isAuthoritativeForFaces: Bool? = nil,
         sourceEpoch: LibrarySourceEpoch? = nil,
         sourceRevision: UInt64? = nil
     ) {
         self.uids = uids
+        self.uidsWithoutFaces = uidsWithoutFaces
         self.isAuthoritative = isAuthoritative
+        self.isAuthoritativeForFaces = isAuthoritativeForFaces ?? isAuthoritative
         self.sourceEpoch = sourceEpoch
         self.sourceRevision = sourceRevision
     }
@@ -34,7 +46,9 @@ public struct MLAssetInventorySnapshot: Sendable, Equatable {
     public init(analysisScope scope: AnalysisDerivedDataScope) {
         self.init(
             uids: scope.orderedUIDs,
+            uidsWithoutFaces: scope.uidsOutsideMainProjection,
             isAuthoritative: scope.isAuthoritative,
+            isAuthoritativeForFaces: scope.isMainProjectionAuthoritative,
             sourceEpoch: scope.epoch,
             sourceRevision: scope.revision
         )
@@ -216,24 +230,22 @@ public protocol MLIndexStoreProvider: Sendable {
 /// thermal state, low power, visible thumbnail demand and lifecycle phase into one answer.
 public protocol MLIndexingGovernor: Sendable {
     func permitsIndexing() -> Bool
+    /// The runtime whose preparation budget is already checked by the live indexing gate.
+    var preparationRuntime: LibraryRuntimeState? { get }
+}
+
+extension MLIndexingGovernor {
+    public var preparationRuntime: LibraryRuntimeState? { nil }
+
+    func permitsPreparation(in runtime: LibraryRuntimeState) -> Bool {
+        permitsIndexing() && (preparationRuntime === runtime || runtime.snapshot().permitsAutomaticModelPreparation)
+    }
 }
 
 /// Trivially permissive governor for tests and previews.
 public struct MLAlwaysPermitsIndexing: MLIndexingGovernor {
     public init() {}
     public func permitsIndexing() -> Bool { true }
-}
-
-/// Closure-backed governor so hosts can compose existing workload signals (thermal, low
-/// power, visible thumbnail demand, app lifecycle) without a new type per platform.
-public struct MLClosureIndexingGovernor: MLIndexingGovernor {
-    private let permits: @Sendable () -> Bool
-
-    public init(_ permits: @escaping @Sendable () -> Bool) {
-        self.permits = permits
-    }
-
-    public func permitsIndexing() -> Bool { permits() }
 }
 
 // Search and indexing are satisfied by MLSearchService's existing API; only shutdown is new.

@@ -7,7 +7,7 @@ import PhotosCore
 ///
 /// Combines current system pressure with active and recent viewport demand. The grace period keeps indexing
 /// suspended until newly visible thumbnails have had time to arrive.
-public final class AppleSmartSearchWorkGate: @unchecked Sendable {
+public final class AppleSmartSearchWorkGate: MLIndexingGovernor, @unchecked Sendable {
     typealias DemandRefreshScheduler = @Sendable (@escaping @Sendable () -> Void) -> Void
 
     private static let demandRefreshDelay: Duration = .seconds(2)
@@ -55,22 +55,34 @@ public final class AppleSmartSearchWorkGate: @unchecked Sendable {
         self.scheduleDemandRefresh = scheduleDemandRefresh
     }
 
-    /// The callback runs when a change of a runtime input (thermal state, Low Power Mode, visible demand, playback,
-    /// search, user transfers) can open a gate that was closed, so a closed gate opens again without a polling loop.
-    /// A change that closes the gate or leaves it as it was wakes nothing.
+    /// Resume work when indexing becomes possible or a pending download gains an eligible path.
+    /// Local indexing never needs a connection.
     public func setIndexingWake(_ callback: @escaping @Sendable () -> Void) {
+        _ = setIndexingWake(updates: runtimeState.updates, callback)
+    }
+
+    func setIndexingWake(
+        updates: () -> AsyncStream<LibraryRuntimeSnapshot>, _ callback: @escaping @Sendable () -> Void
+    ) -> Task<Void, Never> {
         indexingWakeLock.withLock {
             indexingWake = callback
-            guard runtimeObservation == nil else { return }
+            if let runtimeObservation { return runtimeObservation }
             // The baseline is the state at registration, so a change before the task runs still wakes.
-            wakePolicy = SmartSearchGateWakePolicy(permits: permits(GateInputs(runtimeState.snapshot())))
-            let updates = runtimeState.updates()
-            runtimeObservation = Task { [weak self] in
-                for await snapshot in updates {
+            let initial = runtimeState.snapshot()
+            wakePolicy = SmartSearchGateWakePolicy(permits: permits(GateInputs(initial)))
+            let stream = updates()
+            let observation = Task { [weak self] in
+                var couldTransfer = initial.network.permitsAutomaticModelTransfer
+                for await snapshot in stream {
                     guard let self else { return }
-                    if let wake = self.wakeForRuntimeChange(snapshot) { wake() }
+                    let canTransfer = snapshot.network.permitsAutomaticModelTransfer
+                    let wake = self.wakeForRuntimeChange(snapshot, transferOpened: !couldTransfer && canTransfer)
+                    couldTransfer = canTransfer
+                    wake?()
                 }
             }
+            runtimeObservation = observation
+            return observation
         }
     }
 
@@ -78,13 +90,17 @@ public final class AppleSmartSearchWorkGate: @unchecked Sendable {
         var wakePolicyForTesting: SmartSearchGateWakePolicy? { indexingWakeLock.withLock { wakePolicy } }
     #endif
 
-    private func wakeForRuntimeChange(_ snapshot: LibraryRuntimeSnapshot) -> (@Sendable () -> Void)? {
+    private func wakeForRuntimeChange(
+        _ snapshot: LibraryRuntimeSnapshot, transferOpened: Bool
+    ) -> (@Sendable () -> Void)? {
         let permitted = permits(GateInputs(snapshot))
         return indexingWakeLock.withLock {
             // The gate can have closed again since this update; a wake against a closed gate finds nothing to do.
-            let openNow = permits(GateInputs(runtimeState.snapshot()))
-            guard wakePolicy?.runtimeChanged(permits: permitted, gateIsOpenNow: openNow) == true else { return nil }
-            return indexingWake
+            let current = runtimeState.snapshot()
+            let openNow = permits(GateInputs(current))
+            let indexingOpened = wakePolicy?.runtimeChanged(permits: permitted, gateIsOpenNow: openNow) == true
+            let downloadReady = transferOpened && openNow && current.network.permitsAutomaticModelTransfer
+            return indexingOpened || downloadReady ? indexingWake : nil
         }
     }
 
@@ -102,6 +118,12 @@ public final class AppleSmartSearchWorkGate: @unchecked Sendable {
     deinit {
         runtimeObservation?.cancel()
     }
+
+    func permitsAutomaticDownload() -> Bool {
+        runtimeState.snapshot().network.permitsAutomaticModelTransfer
+    }
+
+    public var preparationRuntime: LibraryRuntimeState? { runtimeState }
 
     public func permitsIndexing() -> Bool {
         guard hostPermitsIndexing() else { return false }
@@ -121,7 +143,8 @@ public final class AppleSmartSearchWorkGate: @unchecked Sendable {
             hasVisibleMediaDemand: inputs.hasVisibleMediaDemand || inputs.isPlayingVideo || inputs.isSearching,
             hasActiveUserInitiatedTransfer: inputs.hasUserTransfer
         )
-        return !governor.budget(for: .backgroundSemanticIndexing, signals: signals).shouldYield
+        return inputs.admitsPreparation
+            && !governor.budget(for: .backgroundSemanticIndexing, signals: signals).shouldYield
     }
 
     private func publishCurrentVisibleDemand() -> Bool {
@@ -145,10 +168,10 @@ public final class AppleSmartSearchWorkGate: @unchecked Sendable {
         }
     }
 
-    /// The runtime values that `permitsIndexing` reads. Other runtime changes, such as the network path, never wake the
-    /// indexing loop.
+    /// The runtime values that `permitsIndexing` reads.
     private struct GateInputs {
         let thermalLevel: LibraryThermalLevel
+        let admitsPreparation: Bool
         let isLowPowerMode: Bool
         let hasVisibleMediaDemand: Bool
         let isPlayingVideo: Bool
@@ -156,6 +179,7 @@ public final class AppleSmartSearchWorkGate: @unchecked Sendable {
         let hasUserTransfer: Bool
 
         init(_ snapshot: LibraryRuntimeSnapshot, visibleDemand: Bool? = nil) {
+            admitsPreparation = snapshot.permitsAutomaticModelPreparation
             thermalLevel = snapshot.thermalLevel
             isLowPowerMode = snapshot.isLowPowerMode
             hasVisibleMediaDemand = visibleDemand ?? snapshot.hasVisibleMediaDemand

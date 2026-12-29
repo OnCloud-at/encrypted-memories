@@ -134,5 +134,27 @@ public struct MLModelCompatibilityRegistry: Sendable, Equatable {
             ),
             estimatedInstalledBytes: 760_000_000
         ),
+        MLModelCompatibilityRecipe(
+            key: "sface-face-embedding-v1",
+            family: "SFace",
+            role: .regionEmbedder,
+            capabilities: [.regionEmbedding],
+            tokenizerID: "none",
+            preprocessingID: "face-align-112",
+            runtimeContract: .imageEncoder(imagePixelSide: 112),
+            embeddingDimension: 128,
+            descriptorVersionRange: 1...65_535,
+            // The license goes with every copy of the model.
+            runtimeResourcePaths: ["LICENSE.txt"],
+            license: .apache2,
+            maximumArtifactBytes: 40_000_000,
+            relevancePolicy: .unfiltered,
+            localizedMetadata: .init(
+                selectionTitleKey: "mlsearch.model_generic_title",
+                selectionDescriptionKey: "mlsearch.model_generic_description",
+                queryLanguages: .englishOnly
+            ),
+            estimatedInstalledBytes: 20_000_000
+        ),
     ])
 }

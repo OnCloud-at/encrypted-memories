@@ -1,4 +1,5 @@
 import Foundation
+import PhotosCore
 
 /// On-disk layout of all Smart Search state for one account.
 ///
@@ -8,6 +9,7 @@ import Foundation
 /// <root>/                            (e.g. …/Application Support/EncryptedMemories/<uid>/SmartSearch)
 ///   state.json                       lifecycle state (enabled, selection, journal)
 ///   ml-search-index-v1.sqlite(+wal/shm)  encrypted vector index
+///   ml-face-index-v1.sqlite(+wal/shm)    faces and people, boxes, vectors and names encrypted
 ///   models/<modelID>/<revision>/     verified installed artifacts + install.json
 ///   runtime-cache/<modelID>/<revision>/ generated Core ML files that are rebuilt before use
 ///   tmp/                             partial downloads and staging dirs
@@ -18,7 +20,7 @@ import Foundation
 /// and nothing inside it is shared with any other subsystem.
 public struct MLModelInstallLayout: Sendable, Equatable {
     public static let installRecordFileName = "install.json"
-    public static let stateFileName = "state.json"
+    public static let stateFileName = SmartSearchLocalFiles.stateFile
 
     public let rootDirectory: URL
 
@@ -33,6 +35,7 @@ public struct MLModelInstallLayout: Sendable, Equatable {
     }
     public var temporaryDirectory: URL { rootDirectory.appendingPathComponent("tmp", isDirectory: true) }
     public var indexDatabaseURL: URL { rootDirectory.appendingPathComponent(SQLiteMLIndexStore.databaseFileName) }
+    public var faceDatabaseURL: URL { rootDirectory.appendingPathComponent(SQLiteFaceStore.databaseFileName) }
     public var derivedIndexDatabaseURL: URL {
         rootDirectory.appendingPathComponent(SQLiteMLDerivedPipelineStore.databaseFileName)
     }

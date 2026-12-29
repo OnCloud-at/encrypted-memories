@@ -203,12 +203,17 @@ enum FixtureWorkloads {
             defer { stores.closeStore() }
         #endif
         let state = FileMLSmartSearchStateStore(layout: layout)
+        var dependencies = MLSmartSearchLifecycle.Dependencies(
+            catalog: MLModelCatalog(entries: [modelEntry]), layout: layout, stateStore: state, installer: installer,
+            storeProvider: stores, runtimeProvider: provider,
+            assetsProvider: { .authoritative(index ? assets : []) }, governor: MLAlwaysPermitsIndexing(),
+            allowsDeveloperModels: false)
+        #if !UPGRADE_RECORDING
+            // Replay uses a synthetic transport without a platform network monitor.
+            dependencies.runtime = LibraryRuntimeState()
+        #endif
         let lifecycle = MLSmartSearchLifecycle(
-            dependencies: .init(
-                catalog: MLModelCatalog(entries: [modelEntry]), layout: layout, stateStore: state, installer: installer,
-                storeProvider: stores, runtimeProvider: provider,
-                assetsProvider: { .authoritative(index ? assets : []) }, governor: MLAlwaysPermitsIndexing(),
-                allowsDeveloperModels: false), configuration: .init(indexRetryDelay: .milliseconds(10)))
+            dependencies: dependencies, configuration: .init(indexRetryDelay: .milliseconds(10)))
         await lifecycle.start()
         if recording {
             await lifecycle.enable(with: modelEntry.id)

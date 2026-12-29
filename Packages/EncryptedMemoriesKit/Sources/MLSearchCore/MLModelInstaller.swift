@@ -30,6 +30,10 @@ public enum MLModelInstallError: Error, Equatable {
     /// The volume has less free space than the remaining download plus a reserve for the system.
     case insufficientStorage(requiredBytes: Int64, availableBytes: Int64)
     case cancelled
+
+    static func isCancellation(_ error: any Error) -> Bool {
+        error is CancellationError || error as? Self == .cancelled
+    }
 }
 
 /// Durable record written into an install directory after every artifact verified. Its presence

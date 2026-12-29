@@ -211,7 +211,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     ) -> Bool {
         let directory = LibraryDatabaseLocation.accountDirectory(uid: uid, in: policy.libraryDatabaseBaseDirectory)
         let name = PendingBackupManifestStore.databaseFileName
-        let pendingFamily = [name, name + "-journal", name + "-wal", name + "-shm"]
+        let pendingFamily: Set<String> = [name, name + "-journal", name + "-wal", name + "-shm"]
         do {
             let files = Set(try FileManager.default.contentsOfDirectory(atPath: directory.path))
             let family = files.intersection(pendingFamily)
@@ -230,9 +230,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         }
         let caches = purgeCaches()
         let sdkStore = SDKMetadataStore.purgeMetadataCompletely(in: policy.sdkCacheDirectory, uid: uid)
-        let accountDirectory = LibraryDatabaseLocation.purgeAccountData(
-            uid: uid, in: policy.libraryDatabaseBaseDirectory,
-            keeping: LibraryDatabaseLocation.scopeRecoveryKeptFileNames.union(pendingFamily))
+        let accountDirectory = LibraryDatabaseLocation.purgeScopeRecoveryAccountData(
+            uid: uid, in: policy.libraryDatabaseBaseDirectory, keeping: pendingFamily)
         return caches && sdkStore && accountDirectory
     }
 

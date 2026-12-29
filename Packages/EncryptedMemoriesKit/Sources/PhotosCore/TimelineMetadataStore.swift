@@ -140,6 +140,15 @@ public enum LibraryDatabaseLocation {
     /// marker shows once more.
     public static let scopeRecoveryKeptFileNames: Set<String> = [OnThisDayHiddenSet.sealedFileName]
 
+    /// Preserve user choices during recovery of the signed-in account. Sign-out uses the full purge below.
+    package static func purgeScopeRecoveryAccountData(
+        uid: String, in base: URL, keeping additional: Set<String> = []
+    ) -> Bool {
+        let kept = scopeRecoveryKeptFileNames.union(additional).union(SmartSearchLocalFiles.roots)
+        guard purgeAccountData(uid: uid, in: base, keeping: kept) else { return false }
+        return SmartSearchLocalFiles.purgeDerivedData(in: accountDirectory(uid: uid, in: base))
+    }
+
     /// Removes the per-account library directory (database, WAL sidecars, and anything a future feature parked next
     /// to them). Returns whether the directory existed and was removed. With `kept` file names, only the other entries
     /// of the directory are removed and the directory stays; it then returns whether no other entry is left. A
@@ -155,19 +164,7 @@ public enum LibraryDatabaseLocation {
             guard fileManager.fileExists(atPath: directory.path) else { return false }
             return (try? fileManager.removeItem(at: directory)) != nil
         }
-        let entries: [URL]
-        do {
-            entries = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
-            return true
-        } catch {
-            return false
-        }
-        var removedAll = true
-        for entry in entries where !kept.contains(entry.lastPathComponent) {
-            if !LocalFileRemoval.removeIfPresent(entry, fileManager: fileManager) { removedAll = false }
-        }
-        return removedAll
+        return (try? LocalFileRemoval.removeContents(of: directory, keeping: kept)) != nil
     }
 }
 

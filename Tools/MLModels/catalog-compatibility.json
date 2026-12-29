@@ -26,15 +26,23 @@
       "maximumFileBytes": 900000000,
       "license": "Apache-2.0",
       "modelClass": "large"
+    },
+    {
+      "key": "sface-face-embedding-v1",
+      "minimumDescriptorVersion": 1,
+      "maximumDescriptorVersion": 65535,
+      "embeddingDimension": 128,
+      "role": "regionEmbedder",
+      "capabilities": ["regionEmbedding"],
+      "requiredRuntimeResources": ["LICENSE.txt"],
+      "maximumBytes": 40000000,
+      "maximumFileBytes": 40000000,
+      "license": "Apache-2.0",
+      "modelClass": "small"
     }
   ],
   "strictReaders": {
-    "production": [
-      {
-        "apps": "1.0.5 and earlier",
-        "recipes": ["clip-dual-encoder-v1", "siglip-dual-encoder-v1"]
-      }
-    ],
+    "production": [],
     "preview": []
   }
 }

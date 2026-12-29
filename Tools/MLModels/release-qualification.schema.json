@@ -17,10 +17,29 @@
     "osVersion",
     "peakResidentBytes",
     "imageP95Milliseconds",
-    "textP95Milliseconds",
     "reachedSeriousThermalState",
     "neuralEngineExecutionVerified",
     "gates"
+  ],
+  "oneOf": [
+    {
+      "required": ["textP95Milliseconds"],
+      "properties": {
+        "gates": {
+          "required": ["tokenizerCompatibility", "searchQuality", "modelTokenizerPair"],
+          "properties": { "faceQuality": false }
+        }
+      }
+    },
+    {
+      "properties": {
+        "textP95Milliseconds": false,
+        "gates": {
+          "required": ["faceQuality"],
+          "properties": { "tokenizerCompatibility": false, "searchQuality": false, "modelTokenizerPair": false }
+        }
+      }
+    }
   ],
   "properties": {
     "schemaVersion": { "const": 1 },
@@ -43,9 +62,6 @@
       "additionalProperties": false,
       "required": [
         "sourceCoreMLNumerics",
-        "tokenizerCompatibility",
-        "searchQuality",
-        "modelTokenizerPair",
         "licenseAndProvenance",
         "artifactSizeAndDisk",
         "runtimeMacOS",
@@ -55,6 +71,7 @@
         "sourceCoreMLNumerics": { "const": true },
         "tokenizerCompatibility": { "const": true },
         "searchQuality": { "const": true },
+        "faceQuality": { "const": true },
         "modelTokenizerPair": { "const": true },
         "licenseAndProvenance": { "const": true },
         "artifactSizeAndDisk": { "const": true },

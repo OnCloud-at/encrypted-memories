@@ -502,7 +502,7 @@ struct MobileTimelineScreen: View {
     /// filter/flatten work runs once in TimelineCore, never synchronously from `body`.
     private var visibleItems: [PhotoItem] {
         guard hasProjectionCriteria else { return model.gridItems }
-        return (resolvedSearchProjection ?? searchProjection)?.presentationItems ?? model.items
+        return searchProjection?.retained(for: searchKey).presentationItems ?? model.items
     }
 
     private var usesTopLeadingProjection: Bool {
@@ -512,8 +512,8 @@ struct MobileTimelineScreen: View {
     /// Separates full-library and projected identities by parity. The UIKit host can then distinguish a real
     /// content replacement from selection, toolbar and presentation updates without scanning every photo UID.
     private var visibleContentRevision: UInt64 {
-        if hasProjectionCriteria, let projection = resolvedSearchProjection ?? searchProjection {
-            return projection.revision &* 4 &+ 1
+        if hasProjectionCriteria, let projection = searchProjection?.retained(for: searchKey) {
+            return projection.revision
         }
         return model.gridRevision
     }
@@ -809,10 +809,6 @@ struct MobileTimelineScreen: View {
             && semanticQuery?.isResolving(committedQuery: normalizedCommittedSearchText) == true
     }
 
-    private var committedSemanticMatches: Set<PhotoUID>? {
-        semanticQuery?.rankedMatches(forCommittedQuery: normalizedCommittedSearchText)
-    }
-
     /// The text query that file names can match; a structured suggestion has none.
     private var nameQuery: String {
         committedSuggestionMatches == nil ? normalizedCommittedSearchText : ""
@@ -834,7 +830,7 @@ struct MobileTimelineScreen: View {
             sourceRevision: model.timelineRevision,
             query: normalizedCommittedSearchText,
             context: TimelineSearchContext(favoriteUIDs: model.favoriteUIDs, photoNames: photoNames),
-            semanticMatches: committedSemanticMatches,
+            semanticMatches: semanticQuery?.matches(forCommittedQuery: normalizedCommittedSearchText),
             refinement: refinement
         )
     }

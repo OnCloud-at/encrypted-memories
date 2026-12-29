@@ -30,6 +30,8 @@ public actor MLSmartSearchLifecycle {
     public struct Configuration: Sendable {
         /// Delay before re-attempting indexing after a pass ends with transient failures.
         public var indexRetryDelay: Duration
+        typealias RetryTime = @Sendable () -> ContinuousClock.Instant
+        var retryNow: RetryTime = { .now }
         /// Fallback cadence for rechecking a closed indexing gate. Hosts wake the loop when a change can open the gate
         /// (`noteConditionsChanged`), so this only covers an opening that no host reports.
         public var closedGateRecheckDelay: Duration
@@ -77,6 +79,8 @@ public actor MLSmartSearchLifecycle {
         /// from the live runtime so the shared UI doesn't flicker or hide OCR while the native
         /// index is being opened behind the resource coordinator.
         public var advertisedNativeSearchBackends: Set<MLSearchBackend>
+
+        public var runtime: LibraryRuntimeState
         public var governor: any MLIndexingGovernor
         /// Cross-feature admission owner for model loading, inference and indexing quanta.
         /// Network downloads remain governed by their transport and never hold a heavy permit.
@@ -92,6 +96,8 @@ public actor MLSmartSearchLifecycle {
         /// Shared adapter caches outlive individual native/semantic sessions.
         public var releaseDerivedResources: @Sendable () async -> Void
         public var suggestionCache: MLSearchSuggestionCache?
+        /// The people of the library; nil in a composition without them.
+        public var faces: FaceIndex?
 
         public init(
             catalog: MLModelCatalog,
@@ -105,12 +111,14 @@ public actor MLSmartSearchLifecycle {
             nativeSearchFactory: (@Sendable () async -> (any MLNativeSearchServing)?)? = nil,
             advertisedNativeSearchBackends: Set<MLSearchBackend> = [],
             governor: any MLIndexingGovernor,
+            runtime: LibraryRuntimeState = .shared,
             resourceCoordinator: LibraryResourceCoordinator = .shared,
             allowsDeveloperModels: Bool,
             featureAvailability: AppFeatureAvailability = .available,
             indexingCapacityProfile: MLIndexingCapacityProfile = .constrained,
             releaseDerivedResources: @escaping @Sendable () async -> Void = {},
-            suggestionCache: MLSearchSuggestionCache? = nil
+            suggestionCache: MLSearchSuggestionCache? = nil,
+            faces: FaceIndex? = nil
         ) {
             self.catalog = catalog
             self.catalogProvider = catalogProvider ?? StaticMLModelCatalogProvider(catalog)
@@ -123,24 +131,35 @@ public actor MLSmartSearchLifecycle {
             self.nativeSearchFactory = nativeSearchFactory
             self.advertisedNativeSearchBackends = advertisedNativeSearchBackends
             self.governor = governor
+            self.runtime = runtime
             self.resourceCoordinator = resourceCoordinator
             self.allowsDeveloperModels = allowsDeveloperModels
             self.featureAvailability = featureAvailability
             self.indexingCapacityProfile = indexingCapacityProfile
             self.releaseDerivedResources = releaseDerivedResources
             self.suggestionCache = suggestionCache
+            self.faces = faces
         }
     }
 
     private let deps: Dependencies
     private let configuration: Configuration
-    private var catalog: MLModelCatalog
+    private var catalog: MLModelCatalog {
+        didSet {
+            if oldValue.faceModel != catalog.faceModel {
+                lastFaceStep = nil
+                faceWorkPending = true
+                notifyPeople()
+            }
+        }
+    }
 
     private var persistent = MLSmartSearchPersistentState()
     private var phase: MLSmartSearchPhase = .disabled
     private var indexingState: MLSmartSearchIndexingState = .idle
     private var session: (any MLSmartSearchSession)?
     private var nativeSearch: (any MLNativeSearchServing)?
+    private var openingNative = false
     /// The collections confirmed by the current native runtime.
     private var smartCollections: [SmartCollectionID] = []
     private var nativeParallelismRamp: MLNativeParallelismRamp
@@ -161,11 +180,27 @@ public actor MLSmartSearchLifecycle {
     #endif
     private var lastCoverage = MLIndexCoverage(total: 0, indexed: 0, permanentlyUnindexable: 0)
     private var lastNativeProgress: MLDerivedPipelineProgress?
+    private var lastFaceStep: FaceIndex.Step?
+    private var inventoryKnown = false
+    private var faceWorkPending = true
+    private struct Retry {
+        let deadline: ContinuousClock.Instant
+        let failure: MLSmartSearchFailure?
+        let wake: UInt64?
+        func isDue(_ now: ContinuousClock.Instant, _ generation: UInt64) -> Bool {
+            deadline <= now || wake.map { $0 != generation } == true
+        }
+    }
+    private var nativeRetry: Retry?
+    private var semanticRetry: Retry?
     private var semanticUnavailableAssetUIDs: Set<PhotoUID> = []
     /// The library generation that `semanticUnavailableAssetUIDs` covers; each pass then adds its new failures.
     private var semanticUnavailableLibraryGeneration: UInt64?
     private var nativeUnavailableAssetUIDs: Set<PhotoUID> = []
     private var libraryGeneration: UInt64 = 0
+    private var peopleRevision = MLNameRevision() {
+        didSet { oldValue.invalidate() }
+    }
     private var semanticIndexedLibraryGeneration: UInt64?
     private var nativeIndexedLibraryGeneration: UInt64?
     /// The last authoritative inventory whose native work was enqueued, even while other stages still run.
@@ -182,7 +217,6 @@ public actor MLSmartSearchLifecycle {
     private var lastCatalogRefreshAt: ContinuousClock.Instant?
     /// A verified catalog is present: a read in this process or the last verified copy on disk.
     private var isCatalogVerified = false
-    private var catalogRefreshInProgress = false
     private var catalogRefreshTask: Task<Void, Never>?
     private var activationGeneration: UInt64 = 0
     /// The preferred languages of a switch-on that waits for the model list; a retry resumes it, and turning
@@ -195,9 +229,6 @@ public actor MLSmartSearchLifecycle {
     /// The model whose download runs now, so choosing another first model can stop it.
     private var hostedDownloads: [UUID: (generation: UInt64, owner: Task<MLModelInstallRecord, Error>)] = [:]
 
-    /// `true` while a model switch is mid-flight: the still-running old-epoch index loop must
-    /// not overwrite switch/download phases.
-    private var switchInProgress = false
     private var indexTask: Task<Void, Never>?
     private var indexTaskID: UUID?
     private var activationTasks: [UUID: Task<Void, Never>] = [:]
@@ -214,7 +245,24 @@ public actor MLSmartSearchLifecycle {
     /// observed before the indexing loop parks after that pass.
     private var kickGeneration: UInt64 = 0
     private var started = false
-    private var stateLoadFailed = false
+    private enum Operation: Equatable {
+        case unknown
+        case purge(saved: Bool)
+        case catalog
+        case model(MLModelID)
+        case importing(MLModelID)
+    }
+    private var operation: Operation?
+    private var catalogRead: UInt64?
+
+    @discardableResult
+    private func begin(_ next: Operation?) -> UInt64 {
+        activationGeneration &+= 1
+        operation = next
+        catalogRead = nil
+        return activationGeneration
+    }
+
     /// A known permanent runtime failure is not retried by automatic wakeups or repeated intents
     /// during this actor session. The marker is deliberately in-memory: it is not invented
     /// persisted state, and a relaunch gets a chance to recover from a changed environment.
@@ -249,6 +297,91 @@ public actor MLSmartSearchLifecycle {
     }
 
     // MARK: - Observation
+
+    /// All public reads and edits go through the lifecycle. A pending purge also closes access
+    /// when its journal write failed and Settings offers Retry.
+    private var allowsPeople: Bool {
+        persistent.isEnabled && !isShutDown && persistent.pendingOperation != .purge
+    }
+
+    public func peopleChanges() async -> AsyncStream<Void>? {
+        guard allowsPeople else { return nil }
+        return await deps.faces?.changes()
+    }
+
+    private func notifyPeople() {
+        if let faces = deps.faces { Task { await faces.notifyObservers() } }
+    }
+
+    private func readPeople<Result: Sendable>(
+        includeProgress: Bool = false,
+        _ read: @Sendable (SQLiteFaceStore, MLAssetInventorySnapshot, Double?) throws -> Result
+    ) async throws -> Result {
+        guard allowsPeople, let faces = deps.faces else { throw FaceStoreError.unavailable }
+        let session = sessionGeneration
+        let library = libraryGeneration
+        let revision = peopleRevision
+        let model = catalog.faceModel
+        let inventory = await deps.assetsProvider()
+        let progress = includeProgress ? await faces.progress(for: library, model: model, inventory: inventory) : nil
+        guard allowsPeople, session == sessionGeneration,
+            let result = try await faces.read({ try read($0, inventory, progress) })
+        else { throw FaceStoreError.unavailable }
+        let current = await deps.assetsProvider()
+        guard allowsPeople, session == sessionGeneration, library == libraryGeneration,
+            revision === peopleRevision, model == catalog.faceModel, inventory == current
+        else { throw FaceStoreError.changed }
+        return result
+    }
+
+    public func peopleDirectory() async throws -> PeopleDirectory {
+        try await readPeople(includeProgress: true) {
+            try PeopleDirectory($0.persons(in: Set($1.uidsForFaces)), progress: $2)
+        }
+    }
+
+    /// Photo info can name a person before the group is large enough for the overview.
+    public func person(_ id: FacePersonID) async throws -> FacePerson? {
+        try await readPeople { store, inventory, _ in
+            try store.persons(minimumPhotos: 1, in: Set(inventory.uidsForFaces), matching: id)
+                .first { !$0.isHidden && $0.photoCount > 0 }
+        }
+    }
+
+    public func personPhotos(_ id: FacePersonID) async throws -> Set<PhotoUID> {
+        try await readPeople { store, inventory, _ in try store.visiblePhotos(of: id, in: Set(inventory.uidsForFaces)) }
+    }
+
+    public func people(in uid: PhotoUID) async throws -> [FaceInPhoto] {
+        try await readPeople { store, inventory, _ in
+            try inventory.uidsForFaces.contains(uid) ? store.faces(in: uid) : []
+        }
+    }
+
+    public func mergeCandidates(for person: FacePerson) async throws -> [FacePerson] {
+        try await readPeople { store, inventory, _ in
+            try store.mergeCandidates(
+                for: person, among: store.persons(minimumPhotos: 1, in: Set(inventory.uidsForFaces)))
+        }
+    }
+
+    @discardableResult
+    public func editPerson(_ edit: PersonEdit) async throws -> PersonCorrection? {
+        let session = sessionGeneration
+        let library = libraryGeneration
+        guard allowsPeople, let faces = deps.faces, let store = await faces.store else {
+            throw FaceStoreError.unavailable
+        }
+        let inventory = await deps.assetsProvider()
+        guard allowsPeople, session == sessionGeneration, library == libraryGeneration,
+            inventory.isAuthoritativeForFaces
+        else { throw FaceStoreError.unavailable }
+        // No suspension between validating this library and committing the edit.
+        let result = try store.apply(edit, in: Set(inventory.uidsForFaces))
+        peopleRevision = MLNameRevision()
+        notifyPeople()
+        return result
+    }
 
     public func currentSnapshot() -> MLSmartSearchSnapshot { makeSnapshot() }
 
@@ -328,7 +461,7 @@ public actor MLSmartSearchLifecycle {
     }
 
     private func firstPaintLeaseIsAllowed() -> Bool {
-        started && !isShutDown && !Task.isCancelled && !stateLoadFailed && persistent.pendingOperation == nil
+        started && !isShutDown && !Task.isCancelled && operation != .unknown && persistent.pendingOperation == nil
     }
 
     private func firstPaintLeaseIsCurrent(generation: UInt64, state: MLSearchFirstPaintState) -> Bool {
@@ -343,7 +476,7 @@ public actor MLSmartSearchLifecycle {
     }
 
     private func suggestionCacheIdentity() -> MLSearchSuggestionCacheIdentity? {
-        guard started, !isShutDown, !Task.isCancelled, !stateLoadFailed, persistent.pendingOperation == nil else {
+        guard started, !isShutDown, !Task.isCancelled, operation != .unknown, persistent.pendingOperation == nil else {
             return nil
         }
         guard persistent.isEnabled && persistent.selectedModelID != nil else {
@@ -399,13 +532,26 @@ public actor MLSmartSearchLifecycle {
     }
 
     private func makeSnapshot() -> MLSmartSearchSnapshot {
+        let state: MLSmartSearchIndexingState
+        if !persistent.isEnabled {
+            state = .idle
+        } else if let failure = nativeRetry?.failure ?? semanticRetry?.failure {
+            state = .failed(failure)
+        } else if case .ready = indexingState, hasUnknownWork {
+            state = .waiting(aggregateProgress())
+        } else {
+            state = indexingState
+        }
         var snapshot = MLSmartSearchSnapshot(
             isSupported: deps.featureAvailability == .available,
             isEnabled: persistent.isEnabled,
-            hasRestoredState: started && !stateLoadFailed,
-            smartCollections: persistent.isEnabled ? smartCollections : [],
+            removal: operation == .unknown ? .unknown : persistent.pendingOperation == .purge ? .pending : .none,
+            switching: persistent.pendingOperation != nil,
+            hasRestoredState: started && operation != .unknown,
+            smartCollections: persistent.isEnabled && persistent.pendingOperation != .purge ? smartCollections : [],
             selectedModelID: persistent.selectedModelID,
             phase: phase,
+            online: deps.runtime.snapshot().network.isReachable,
             installedModelBytes: activeModel?.record.installedByteCount ?? 0,
             hasActivatedModel: persistent.activatedRevision != nil,
             isStartPending: pendingRecommendedEnable != nil,
@@ -417,7 +563,7 @@ public actor MLSmartSearchLifecycle {
             isSearchAvailable: persistent.isEnabled
                 && ((session != nil && lastCoverage.indexed > 0)
                     || (nativeSearch != nil && (lastNativeProgress?.completed ?? 0) > 0)),
-            indexingState: indexingState
+            indexingState: state
         )
         snapshot.nativeResultsGeneration = lastNativeProgress?.generation
         snapshot.hasEnqueuedInventory = enqueuedInventory != nil
@@ -436,30 +582,46 @@ public actor MLSmartSearchLifecycle {
             resumeStateRestoreWaiters()
             return
         }
-        let restored = restorePersistentState()
-        resumeStateRestoreWaiters()
-        guard restored else { return }
-        // Publish the durable user intent before any capability probe, catalog request, database
-        // setup or model load can suspend. Controllers must never invent "off" while an enabled
-        // cold start is still restoring its runtime.
-        phase = persistent.isEnabled ? .selectingModel : .disabled
-        indexingState = .idle
-        emit()
-        if persistent.isEnabled {
-            await activateNativeSearch()
-            startIndexingLoopIfAvailable()
-            startCatalogRefreshLoopIfNeeded()
-        }
-        if persistent.isEnabled, !(await refreshCatalog()) {
-            await recoverLocallyInstalledSemanticModelAfterCatalogFailure()
+        await restoreAndResume()
+    }
+
+    private func restoreAndResume() async {
+        do {
+            let stored = try deps.stateStore.load()
+            persistent = stored ?? .init()
+            operation = nil
+            resumeStateRestoreWaiters()
+        } catch {
+            operation = .unknown
+            phase = .failed(.init(kind: .storage, isRetryable: false, debugDescription: String(describing: error)))
+            resumeStateRestoreWaiters()
+            emit()
             return
         }
-        await resumePersistentState()
-        // Smart Search that is off reads no catalog at launch; a verified copy from an earlier read serves the gate.
-        if !persistent.isEnabled, !isCatalogVerified, let cached = await deps.catalogProvider.cachedCatalog() {
-            catalog = cached
-            isCatalogVerified = true
-            emit()
+        if persistent.pendingOperation == .purge {
+            operation = .purge(saved: true)
+            await performPurge()
+            return
+        }
+        // Publish the saved choice before any work can suspend.
+        phase = persistent.isEnabled ? .selectingModel : .disabled
+        indexingState = persistent.isEnabled && nativeStartPending ? .waiting(aggregateProgress()) : .idle
+        emit()
+        let generation = begin(.catalog)
+        if persistent.isEnabled {
+            await activateNativeSearch()
+            guard selectionIsCurrent(generation) else { return }
+            startIndexingLoopIfAvailable()
+            startCatalogRefreshLoopIfNeeded()
+            await prepare(intent: .automatic, refresh: true)
+        } else {
+            // While off only Settings may start a network request.
+            if let cached = await deps.catalogProvider.cachedCatalog(), !isSuperseded(generation), !isCatalogVerified {
+                catalog = cached
+                isCatalogVerified = true
+                emit()
+            }
+            if !isSuperseded(generation) { operation = nil }
         }
     }
 
@@ -469,57 +631,33 @@ public actor MLSmartSearchLifecycle {
         for waiter in waiters { waiter.resume() }
     }
 
-    private func restorePersistentState() -> Bool {
-        do {
-            // The read throws when the stored state cannot be read; nil means that no state file exists yet.
-            let stored = try deps.stateStore.load()
-            persistent = stored ?? MLSmartSearchPersistentState()
-            stateLoadFailed = false
-            return true
-        } catch {
-            stateLoadFailed = true
-            phase = .failed(
-                MLSmartSearchFailure(
-                    kind: .storage,
-                    isRetryable: true,
-                    debugDescription: "state read failed: \(String(describing: error))"
-                ))
-            emit()
-            return false
+    /// Resume the saved intent before considering a fresh activation.
+    private func prepare(intent: LibraryWorkIntent, refresh: Bool = false, localOnly: Bool = false) async {
+        let generation = activationGeneration
+        var local = localOnly
+        if refresh {
+            let success = await readCatalog(required: true)
+            guard selectionIsCurrent(generation) else { return }
+            if !success {
+                guard persistent.pendingOperation == nil, !Task.isCancelled else { return }
+                local = true
+            }
         }
-    }
-
-    private func resumePersistentState() async {
-        guard !isShutDown, !Task.isCancelled else { return }
-        switch persistent.pendingOperation {
-        case .purge:
-            // A purge that began before a crash completes before anything else may run.
-            await performPurge()
-            return
-        case .switchModel(let from, let to):
+        if case .switchModel(let from, let to) = persistent.pendingOperation {
+            phase = .switchingModel(to: to)
+            emit()
             guard
                 await completeSwitchCleanup(
-                    from: from,
-                    to: to,
-                    descriptor: persistent.activatedDescriptor
-                )
+                    from: from, to: to, descriptor: persistent.activatedDescriptor, expectedGeneration: generation)
             else { return }
-        case nil:
-            break
         }
-
-        guard persistent.isEnabled else {
-            phase = .disabled
-            indexingState = .idle
-            emit()
+        guard selectionIsCurrent(generation), !Task.isCancelled else { return }
+        guard let id = persistent.selectedModelID else {
+            if !local { enterModelSelection() }
             return
         }
-        await activateNativeSearch()
-        guard persistent.selectedModelID != nil else {
-            enterModelSelection()
-            return
-        }
-        await activateSelectedModel()
+        operation = .model(id)
+        await activateSelectedModel(intent: intent, localOnly: local)
     }
 
     /// Stops new work, awaits active tasks, releases model resources, and closes storage.
@@ -527,8 +665,9 @@ public actor MLSmartSearchLifecycle {
     public func shutdown() async {
         guard !isShutDown else { return }
         isShutDown = true
+        peopleRevision.invalidate()
         resumeStateRestoreWaiters()
-        activationGeneration &+= 1
+        begin(nil)
         recommendedStartTask?.cancel()
         await stopActivations()
         await stopCatalogRefreshLoop()
@@ -554,12 +693,13 @@ public actor MLSmartSearchLifecycle {
         startIntentSequence = intent
         stopWaitingRecommendedStart()
         guard started, !isShutDown, deps.featureAvailability == .available, !persistent.isEnabled,
-            persistent.pendingOperation == nil, !stateLoadFailed, isNotPaused
+            persistent.pendingOperation == nil, operation != .unknown, isNotPaused
         else {
             // The snapshot carries the applied intent, so the host stops showing the refused switch-on.
             emit()
             return false
         }
+        begin(.catalog)
         pendingRecommendedEnable = preferredLanguages
         emit()
         recommendedStartTask = Task { await self.startRecommended(intent: intent) }
@@ -573,7 +713,10 @@ public actor MLSmartSearchLifecycle {
         let wasPending = pendingRecommendedEnable != nil
         stopWaitingRecommendedStart()
         pendingRecommendedEnable = nil
-        if wasPending, !persistent.isEnabled { phase = .disabled }
+        if wasPending, !persistent.isEnabled {
+            begin(nil)
+            phase = .disabled
+        }
         emit()
     }
 
@@ -589,14 +732,15 @@ public actor MLSmartSearchLifecycle {
         await recommendedStartTask?.value
     }
 
-    private func startRecommended(intent: UInt64) async {
+    private func startRecommended(intent: UInt64, work: LibraryWorkIntent = .userInitiated) async {
         guard let preferredLanguages = pendingRecommendedEnable else { return }
         // The built-in catalog has no download plans, so a fresh signed catalog is required once.
+        guard intent == startIntentSequence, !Task.isCancelled else { return }
         let catalogIsFresh =
             lastCatalogRefreshAt.map { $0.duration(to: .now) < configuration.catalogRefreshInterval } ?? false
         if !catalogIsFresh {
             // A failed list stays visible with a retry that resumes this switch-on.
-            guard await refreshCatalog() else { return }
+            guard await readCatalog(required: true) else { return }
         }
         // A cancelled start belongs to an intent or Retry that replaced it, even when its list request succeeded.
         guard !isShutDown, !Task.isCancelled, !persistent.isEnabled, startIntentSequence == intent,
@@ -618,30 +762,25 @@ public actor MLSmartSearchLifecycle {
             emit()
             return
         }
-        await enable(with: model.id)
+        await enable(with: model.id, intent: work)
     }
 
     /// Turns Smart Search on with the chosen model: native analysis starts at once, and the model
     /// downloads, installs and indexes afterwards. When Smart Search is already on, this switches
     /// to `id` instead.
-    public func enable(with id: MLModelID) async {
+    public func enable(with id: MLModelID, intent: LibraryWorkIntent = .userInitiated) async {
         guard started, !isShutDown, deps.featureAvailability == .available else { return }
         guard !persistent.isEnabled else {
-            await select(id)
+            await select(id, intent: intent)
             return
         }
-        guard persistent.pendingOperation == nil, !stateLoadFailed, isNotPaused,
+        guard persistent.pendingOperation == nil, operation != .unknown, isNotPaused,
             let target = catalog.entry(for: id), isSelectable(target)
         else { return }
-        activationGeneration &+= 1
+        // A failed first write leaves the switch off. Only a new tap can start the search.
+        guard persistState(.init(isEnabled: true, selectedModelID: id)) else { return }
+        begin(.model(id))
         blockedRuntimeFailure = nil
-        // One atomic write stores the intent and the model before any download or index work. A
-        // failed write keeps both in memory, publishes a retryable failure and creates no data.
-        persistent.isEnabled = true
-        persistent.selectedModelID = id
-        persistent.activatedRevision = nil
-        persistent.activatedDescriptor = nil
-        guard persistState() else { return }
         startCatalogRefreshLoopIfNeeded()
         // Publish the intent before native setup can suspend. Settings must never look idle
         // while the first download is about to start.
@@ -651,22 +790,15 @@ public actor MLSmartSearchLifecycle {
             : .notInstalled(downloadable: false)
         emit()
         let generation = activationGeneration
-        await activateNativeSearch(intent: .userInitiated)
-        guard !isShutDown, persistent.isEnabled, activationGeneration == generation else { return }
+        await activateNativeSearch(intent: intent)
+        guard selectionIsCurrent(generation) else { return }
         startIndexingLoopIfAvailable()
-        // Download outside an activation, as a model switch does: native indexing keeps running meanwhile.
-        let installed =
-            if let plan = target.downloadPlan {
-                deps.installer.installedRecord(for: target, revision: plan.revision)
-            } else {
-                deps.installer.anyInstalledRecord(for: target)
-            }
-        if installed == nil, target.isDownloadable {
-            guard await downloadAndInstall(target, expectedGeneration: generation) != nil,
-                !isShutDown, persistent.isEnabled, activationGeneration == generation
+        if target.isDownloadable, canPrepare(intent), installedRecord(for: target) == nil {
+            guard await downloadAndInstall(target, expectedGeneration: generation, intent: intent) != nil,
+                selectionIsCurrent(generation)
             else { return }
         }
-        await activateSelectedModel(intent: .userInitiated)
+        await activateSelectedModel(intent: intent)
     }
 
     /// Turns Smart Search off and deletes every model, index and derived artifact on this device.
@@ -677,80 +809,46 @@ public actor MLSmartSearchLifecycle {
 
     /// Select a model. The same selection is a no-op; another model runs the transactional switch,
     /// retires the old epoch, activates the new model, and starts a clean reindex.
-    public func select(_ id: MLModelID) async {
+    public func select(_ id: MLModelID, intent: LibraryWorkIntent = .userInitiated) async {
         // A journaled switch whose cleanup failed must finish first (Retry); a choice now would overwrite it.
         guard !isShutDown, persistent.isEnabled, persistent.pendingOperation == nil, id != persistent.selectedModelID,
             let target = catalog.entry(for: id), isSelectable(target)
         else { return }
 
-        // Selecting another model is an explicit new runtime candidate. Do not carry a permanent
-        // failure from the previous model epoch into that candidate.
-        activationGeneration &+= 1
-        let selectionGeneration = activationGeneration
+        let selectionGeneration = begin(.model(id))
+        phase = .switchingModel(to: id)
+        emit()
         blockedRuntimeFailure = nil
         await retireSupersededDownloads(keeping: selectionGeneration)
         guard selectionIsCurrent(selectionGeneration) else { return }
 
-        let previousSelection = persistent.selectedModelID
-        let previousActivatedRevision = persistent.activatedRevision
-        let previousActivatedDescriptor = persistent.activatedDescriptor
-        let previousID = previousSelection
-        // A selection that never activated, such as a first model whose download was just stopped, serves nothing:
-        // the choice replaces it right away like a dropped selection.
-        let startsWithoutActiveModel = previousID == nil || previousActivatedRevision == nil
+        let previousID = persistent.selectedModelID
+        let startsWithoutActiveModel = persistent.activatedRevision == nil || previousID == nil
+        var next = persistent
+        next.selectedModelID = id
+        next.activatedRevision = nil
         if startsWithoutActiveModel {
-            // Persist a choice that replaces a dropped or never activated selection before download, so a failed
-            // transfer is retryable after relaunch. Existing selections use the switch journal below
-            // and remain serving until their replacement is installed.
-            persistent.selectedModelID = id
-            persistent.activatedRevision = nil
-            persistent.activatedDescriptor = nil
-            guard persistState() else {
-                persistent.selectedModelID = previousSelection
-                persistent.activatedRevision = previousActivatedRevision
-                persistent.activatedDescriptor = previousActivatedDescriptor
-                return
-            }
+            next.activatedDescriptor = nil
+            guard persistState(next) else { return }
         }
-        switchInProgress = true
-        defer {
-            switchInProgress = false
-            // A fast index can finish while selection still owns the visible phase. Once that
-            // owner retires, let the existing loop publish its durable coverage without reindexing.
-            if !isShutDown, persistent.isEnabled, persistent.pendingOperation == nil,
-                activationGeneration == selectionGeneration, case .ready = indexingState,
-                lastCoverage.isComplete, semanticIndexedLibraryGeneration == libraryGeneration
-            {
-                switch phase {
-                case .waiting, .indexing, .ready: kick()
-                default: break  // Preserve failures and phases owned by another operation.
-                }
-            }
+        guard canPrepare(intent) else {
+            deferPreparation()
+            return
         }
-
-        // Make the target installable without disturbing the current installation. A hosted target
-        // is ready only when its exact signed revision is installed.
-        let targetRecord =
-            if let plan = target.downloadPlan {
-                deps.installer.installedRecord(for: target, revision: plan.revision)
-            } else {
-                deps.installer.anyInstalledRecord(for: target)
-            }
-        if targetRecord == nil {
+        if installedRecord(for: target) == nil {
             guard target.isDownloadable else {
                 if startsWithoutActiveModel {
                     // The replaced selection never activated: no index to remove, only its files.
                     if let previousID, previousID != id, let previousEntry = catalog.entry(for: previousID) {
                         await deps.installer.uninstall(previousEntry)
                     }
+                    guard selectionIsCurrent(selectionGeneration) else { return }
                     phase = .notInstalled(downloadable: false)
                     emit()
                     startIndexingLoopIfAvailable()
                     return
                 }
-                // Nothing to switch to yet: keep the current model active and report why.
-                phase = .switchingModel(to: id)
-                emit()
+                // Keep the current model active.
                 phase = .failed(
                     MLSmartSearchFailure(
                         kind: .download,
@@ -758,36 +856,19 @@ public actor MLSmartSearchLifecycle {
                         debugDescription: "no hosted artifact for \(id.rawValue)"
                     ))
                 emit()
-                await activateSelectedModel(intent: .userInitiated)
                 return
             }
-            guard await downloadAndInstall(target, expectedGeneration: selectionGeneration) != nil else { return }
+            guard await downloadAndInstall(target, expectedGeneration: selectionGeneration, intent: intent) != nil
+            else { return }
         }
 
         guard selectionIsCurrent(selectionGeneration) else { return }
 
-        // Journal the switch before touching shared state. If the journal write fails, revert in
-        // memory and keep the current model serving.
-        // Keep the activated descriptor until cleanup commits so catalog drift cannot retarget it.
-        persistent.pendingOperation = .switchModel(from: previousID, to: id)
-        persistent.selectedModelID = id
-        persistent.activatedRevision = nil
-        guard persistState() else {
-            persistent.pendingOperation = nil
-            if startsWithoutActiveModel {
-                persistent.selectedModelID = id
-                persistent.activatedRevision = nil
-                persistent.activatedDescriptor = nil
-            } else {
-                persistent.selectedModelID = previousID
-                persistent.activatedRevision = previousActivatedRevision
-                persistent.activatedDescriptor = previousActivatedDescriptor
-            }
-            return
-        }
+        // Keep the active descriptor until the switch commits.
+        next.pendingOperation = .switchModel(from: previousID, to: id)
+        guard persistState(next) else { return }
         phase = .switchingModel(to: id)
         emit()
-
         // Retire the old epoch, commit the journal, then activate the new epoch from a clean slate.
         // Keep this ordered and idempotent so it also serves crash recovery.
         await stopActivations()
@@ -796,22 +877,14 @@ public actor MLSmartSearchLifecycle {
         guard selectionIsCurrent(selectionGeneration) else { return }
         await teardownSession()
         guard selectionIsCurrent(selectionGeneration) else { return }
-        guard
-            await completeSwitchCleanup(
-                from: previousID,
-                to: id,
-                descriptor: previousActivatedDescriptor,
-                expectedGeneration: selectionGeneration
-            )
-        else { return }
-        guard selectionIsCurrent(selectionGeneration) else { return }
-        await activateSelectedModel(intent: .userInitiated)
+        await prepare(intent: intent)
         #if DEBUG
             await selectionCompletionGate?()
         #endif
     }
 
     private func enterModelSelection() {
+        operation = nil
         phase = .selectingModel
         emit()
         startIndexingLoopIfAvailable()
@@ -821,70 +894,40 @@ public actor MLSmartSearchLifecycle {
         !isShutDown && persistent.isEnabled && activationGeneration == generation
     }
 
-    /// Retry after a retryable failure (download, model load, storage). A storage failure may
-    /// have interrupted a journaled operation; recovery re-runs that operation (idempotent)
-    /// instead of blindly re-activating over it.
     public func retry() async {
-        guard !isShutDown else { return }
-        if stateLoadFailed {
-            guard restorePersistentState() else { return }
-            await resumePersistentState()
+        guard makeSnapshot().canRetry else { return }
+        await resume(intent: .userInitiated)
+    }
+
+    private func resume(intent: LibraryWorkIntent) async {
+        guard !isShutDown, !Task.isCancelled else { return }
+        if persistent.pendingOperation == .purge {
+            if case .failed = phase { await performPurge() }
             return
         }
-        guard case .failed(let failure) = phase, failure.isRetryable else { return }
-        if !persistent.isEnabled, persistent.pendingOperation == nil {
-            // Off: only the model list of a pending switch-on can fail.
-            if failure.kind == .catalog, pendingRecommendedEnable != nil {
-                // As the start's own task, so a newer intent can stop it like the first attempt. The phase
-                // leaves the failure before the first suspension, so a second Retry tap starts nothing.
-                let intent = startIntentSequence
-                recommendedStartTask?.cancel()
-                phase = .loadingCatalog
-                emit()
-                let task = Task { await self.startRecommended(intent: intent) }
-                recommendedStartTask = task
-                await task.value
-            }
+        if operation == .unknown {
+            await restoreAndResume()
             return
         }
-        guard persistent.isEnabled || persistent.pendingOperation == .purge else { return }
-        if failure.kind == .catalog {
-            guard await refreshCatalog() else { return }
-            if persistent.selectedModelID == nil {
-                enterModelSelection()
-            } else {
-                await activateSelectedModel(intent: .userInitiated)
-            }
+        guard !phase.isBusy, activationTasks.isEmpty, hostedDownloads.isEmpty, catalogRead == nil else { return }
+        guard case .failed(let failure) = phase else { return }
+        if pendingRecommendedEnable != nil {
+            begin(.catalog)
+            await startRecommended(intent: startIntentSequence, work: intent)
             return
         }
-        if failure.kind == .storage, persistent.isEnabled, persistent.pendingOperation == nil {
-            // A failed state write may have interrupted enabling or a model choice. Store the intent
-            // again before any work resumes.
-            guard persistState() else { return }
-            await activateNativeSearch(intent: .userInitiated)
-            guard persistent.selectedModelID != nil else {
-                enterModelSelection()
-                return
-            }
-            startIndexingLoopIfAvailable()
-            await activateSelectedModel(intent: .userInitiated)
+        if case .model(let id) = operation, id != persistent.selectedModelID, persistent.pendingOperation == nil {
+            await select(id, intent: intent)
             return
         }
-        switch persistent.pendingOperation {
-        case .purge:
-            await performPurge()
-        case .switchModel(let from, let to):
-            guard
-                await completeSwitchCleanup(
-                    from: from,
-                    to: to,
-                    descriptor: persistent.activatedDescriptor
-                )
-            else { return }
-            await activateSelectedModel(intent: .userInitiated)
-        case nil:
-            await activateSelectedModel(intent: .userInitiated)
+        if failure.kind == .storage || failure.kind == .insufficientStorage, persistent.pendingOperation == nil,
+            !persistState()
+        {
+            return
         }
+        begin(operation)
+        startCatalogRefreshLoopIfNeeded()
+        await prepare(intent: intent, refresh: failure.kind == .catalog)
     }
 
     #if DEBUG
@@ -914,6 +957,9 @@ public actor MLSmartSearchLifecycle {
             persistent.pendingOperation == nil,
             let entry = catalog.entry(for: id)
         else { return }
+        let generation = begin(.importing(id))
+        await retireSupersededDownloads(keeping: generation)
+        guard selectionIsCurrent(generation) else { return }
         phase = .installing
         emit()
         let installResult: Result<MLModelInstallRecord, any Error>
@@ -936,17 +982,19 @@ public actor MLSmartSearchLifecycle {
             }
             return
         }
+        guard selectionIsCurrent(generation) else { return }
         if case .failure(let error) = installResult {
             phase = .failed(
                 MLSmartSearchFailure(
                     kind: .installation,
-                    isRetryable: true,
+                    isRetryable: false,
                     debugDescription: String(describing: error)
                 ))
             emit()
             return
         }
         if persistent.selectedModelID == id {
+            operation = .model(id)
             blockedRuntimeFailure = nil
             await activateSelectedModel(intent: .userInitiated)
         } else {
@@ -957,21 +1005,86 @@ public actor MLSmartSearchLifecycle {
     /// The host's library changed (new or deleted assets): schedule an indexing catch-up.
     public func noteLibraryChanged() {
         libraryGeneration &+= 1
+        peopleRevision = MLNameRevision()
+        lastFaceStep = nil
+        inventoryKnown = false
+        faceWorkPending = true
+        notifyPeople()
         enqueuedInventory = nil
         if !smartCollections.isEmpty { emit() }
         kick()
     }
 
-    /// Scheduling conditions changed (thermal recovered, power connected, app foregrounded).
     public func noteConditionsChanged() async {
         kick()
-        await refreshCatalogIfDue()
+        await wake()
     }
 
-    /// The Smart Search settings are visible. Smart Search that is off contacts the model server only then, at most
-    /// once per refresh interval, so the switch can follow the gate of the signed catalog.
+    public func observeConnectionInSettings() async {
+        var path = deps.runtime.snapshot().network
+        for await update in deps.runtime.updates() where update.network != path {
+            let previous = path
+            path = update.network
+            guard !Task.isCancelled else { return }
+            if !previous.isReachable && path.isReachable
+                || !previous.permitsAutomaticModelTransfer && path.permitsAutomaticModelTransfer
+            {
+                Task { await noteSettingsVisible() }
+            } else if case .failed = phase {
+                emit()
+            }
+        }
+    }
+
     public func noteSettingsVisible() async {
-        await refreshCatalogIfDue(whileOff: true)
+        if !started {
+            await start()
+            guard !persistent.isEnabled, operation == nil else { return }
+        }
+        await wake(settings: true)
+    }
+
+    private func wake(settings: Bool = false) async {
+        guard started, !isShutDown, !Task.isCancelled else { return }
+        if operation == .unknown || persistent.pendingOperation == .purge {
+            await resume(intent: .automatic)
+            return
+        }
+        if nativeStartPending, nativeRetry == nil, persistent.isEnabled, persistent.pendingOperation == nil,
+            activationTasks.isEmpty, canPrepare(.automatic)
+        {
+            await activateNativeSearch()
+        }
+        guard deps.featureAvailability == .available, catalogRead == nil else { return }
+        if case .failed(let failure) = phase, persistent.isEnabled || pendingRecommendedEnable != nil,
+            failure.isRetryable || failure.kind == .storage
+        {
+            emit()
+            guard canPrepare(.automatic), !failure.needsNetwork || canTransfer(.automatic) else { return }
+            await resume(intent: .automatic)
+            return
+        }
+        if case .notInstalled(downloadable: true) = phase, case .model(let id) = operation,
+            persistent.isEnabled, activationTasks.isEmpty, hostedDownloads.isEmpty, canPrepare(.automatic)
+        {
+            if id != persistent.selectedModelID {
+                await select(id, intent: .automatic)
+            } else {
+                begin(operation)
+                await prepare(intent: .automatic)
+            }
+            return
+        }
+        if settings, persistent.isEnabled, !phase.isBusy, session == nil, isCatalogVerified,
+            persistent.pendingOperation == nil, activationTasks.isEmpty, hostedDownloads.isEmpty,
+            canPrepare(.automatic),
+            case .notInstalled = phase
+        {
+            begin(operation)
+            await prepare(intent: .automatic, localOnly: true)
+            guard case .notInstalled = phase else { return }
+        }
+        await refreshCatalogIfDue(whileOff: settings)
     }
 
     /// Platform hosts grant execution time, not a second indexer. Closing the opportunity joins
@@ -980,16 +1093,22 @@ public actor MLSmartSearchLifecycle {
         guard !isShutDown else { return }
         indexingExecutionIsAllowed = allowed
         if !allowed {
+            indexTask?.cancel()
             await stopActivations()
             await stopIndexing()
         }
         // A foreground transition may arrive while the cancelled quantum is draining.
         if indexingExecutionIsAllowed {
-            if persistent.isEnabled, activationTasks.isEmpty,
+            if phase == .notInstalled(downloadable: true) || phase.failure != nil {
+                await wake()
+                startIndexingLoopIfAvailable()
+            } else if persistent.isEnabled, activationTasks.isEmpty, hostedDownloads.isEmpty, catalogRead == nil,
+                persistent.pendingOperation == nil, !phase.isBusy || phase == .preparingModel,
                 phase == .preparingModel || (session == nil && nativeSearch == nil)
                     || (persistent.selectedModelID != nil && session == nil)
             {
-                _ = beginActivation { [self] in await prepareSelectedModel() }
+                let generation = activationGeneration
+                _ = beginActivation { [self] in await prepareSelectedModel(generation: generation) }
             } else {
                 startIndexingLoopIfAvailable()
             }
@@ -1003,10 +1122,9 @@ public actor MLSmartSearchLifecycle {
     /// coalesce on that loop; cancellation removes only this waiter, never another owner's work.
     public func performBackgroundCatchUp() async -> MLBackgroundProcessingResult {
         guard !isShutDown, !Task.isCancelled else { return .cancelled }
+        guard operation != .unknown, persistent.pendingOperation == nil else { return .deferred }
         guard persistent.isEnabled else { return .complete }
-        guard indexingExecutionIsAllowed, persistent.pendingOperation == nil,
-            session != nil || nativeSearch != nil || !activationTasks.isEmpty
-        else { return .deferred }
+        guard indexingExecutionIsAllowed, hasIndexWork || !activationTasks.isEmpty else { return .deferred }
         let id = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -1037,6 +1155,7 @@ public actor MLSmartSearchLifecycle {
     /// residency under memory pressure.
     public func releaseMemory() async {
         await deps.releaseDerivedResources()
+        await deps.faces?.releaseMemory()
         await session?.releaseMemory()
     }
 
@@ -1155,10 +1274,25 @@ public actor MLSmartSearchLifecycle {
         scope: MLSearchScope = .all,
         limit: Int = 50
     ) async throws -> [PhotoUID] {
+        try await queryMatches(text, scope: scope, limit: limit).current.rankedUIDs
+    }
+
+    func nameMatches(for text: String, ordinary: PhotoSearchMatches) async throws -> MLQueryMatches {
+        let revision = peopleRevision
+        let people = try await readPeople { store, inventory, _ in
+            guard inventory.isAuthoritativeForFaces else { return [PhotoUID]() }
+            let found = try store.photos(ofPeopleNamed: text)
+            return inventory.uidsForFaces.filter(found.contains)
+        }
+        return MLQueryMatches(matches: ordinary.including(people: people), names: revision)
+    }
+
+    func queryMatches(_ text: String, scope: MLSearchScope, limit: Int) async throws -> MLQueryMatches {
         guard !isShutDown, persistent.isEnabled, limit > 0 else {
             throw MLSmartSearchQueryError.unavailable
         }
         let generation = sessionGeneration
+        let revision = peopleRevision
         let initialInventory = await deps.assetsProvider()
         guard generation == sessionGeneration, !isShutDown else {
             throw MLSmartSearchQueryError.staleEpoch
@@ -1169,9 +1303,17 @@ public actor MLSmartSearchLifecycle {
         var nativeUIDs: [PhotoUID] = []
         var hasBackend = false
 
+        var semanticFailure: (any Error)?
         if semanticRequested, session != nil, lastCoverage.indexed > 0 {
-            hasBackend = true
-            semanticUIDs = try await search(text, limit: limit).results.map(\.uid)
+            do {
+                semanticUIDs = try await search(text, limit: limit).results.map(\.uid)
+                hasBackend = true
+            } catch {
+                guard scope == .all, !(error is CancellationError),
+                    error as? MLSmartSearchQueryError != .staleEpoch
+                else { throw error }
+                semanticFailure = error
+            }
         }
         if nativeRequested, let nativeSearch {
             let backends = await nativeSearch.availableBackends()
@@ -1188,17 +1330,29 @@ public actor MLSmartSearchLifecycle {
                 nativeUIDs = await nativeSearch.search(text, scope: scope, limit: limit)
             }
         }
-        guard hasBackend else { throw MLSmartSearchQueryError.unavailable }
+        var peopleUIDs: Set<PhotoUID> = []
+        if scope == .all, allowsPeople, initialInventory.isAuthoritativeForFaces,
+            let found = try? await deps.faces?.read({ try $0.photos(ofPeopleNamed: text) })
+        {
+            peopleUIDs = found
+        }
         let currentInventory = await deps.assetsProvider()
-        guard generation == sessionGeneration, !isShutDown,
+        guard generation == sessionGeneration, allowsPeople,
             currentInventory.sourceEpoch == initialInventory.sourceEpoch
         else { throw MLSmartSearchQueryError.staleEpoch }
+        try Task.checkCancellation()
+        if revision !== peopleRevision { peopleUIDs.removeAll() }
+        if let semanticFailure, peopleUIDs.isEmpty && nativeUIDs.isEmpty { throw semanticFailure }
+        guard hasBackend || !peopleUIDs.isEmpty else { throw MLSmartSearchQueryError.unavailable }
         let allowedUIDs = Set(currentInventory.uids)
         let ranked =
             scope == .all
             ? MLSearchRankFusion.interleaved([semanticUIDs, nativeUIDs], limit: limit)
             : Array((semanticRequested ? semanticUIDs : nativeUIDs).prefix(limit))
-        return Array(ranked.lazy.filter { allowedUIDs.contains($0) }.prefix(limit))
+        // A name finds every photo of its person, in library order and beyond the limit of the ranked candidates.
+        let people = peopleUIDs.isEmpty ? [] : currentInventory.uidsForFaces.filter(peopleUIDs.contains)
+        let ordinary = PhotoSearchMatches(rankedUIDs: ranked.filter(allowedUIDs.contains))
+        return MLQueryMatches(matches: ordinary.including(people: people), names: people.isEmpty ? nil : revision)
     }
 
     // MARK: - Activation
@@ -1238,6 +1392,7 @@ public actor MLSmartSearchLifecycle {
         // Installer children are deliberately coalesced, not cancelled by a single caller.
         // This lifecycle-wide stop owns every installation, so cancel them before joining callers.
         await deps.installer.cancelAllInstalls()
+        await deps.faces?.cancelInstallation()
         for task in tasks { await task.value }
     }
 
@@ -1265,119 +1420,116 @@ public actor MLSmartSearchLifecycle {
     }
 
     private func prepareNativeSearch(intent: LibraryWorkIntent = .automatic) async {
-        guard !isShutDown, !Task.isCancelled, persistent.isEnabled, nativeSearch == nil,
-            indexingExecutionIsAllowed || intent == .userInitiated
-        else { return }
-        guard let nativeSearchFactory = deps.nativeSearchFactory else { return }
+        guard !isShutDown, !Task.isCancelled, persistent.isEnabled else { return }
+        // Names are readable at once, also before a model or an indexing permit exists.
         let generation = activationGeneration
+        await deps.faces?.open()
+        guard selectionIsCurrent(generation), !Task.isCancelled, nativeSearch == nil, !openingNative,
+            nativeRetry == nil, let nativeSearchFactory = deps.nativeSearchFactory, canPrepare(intent)
+        else { return }
+        openingNative = true
+        defer { openingNative = false }
         let created: (any MLNativeSearchServing)?
         do {
             created = try await deps.resourceCoordinator.withHeavyPermit(
                 LibraryWorkRequest(workload: .mlModelLoading, intent: intent, memoryClass: .medium)
-            ) { _ in
-                await nativeSearchFactory()
-            }
-        } catch {
-            return
-        }
-        guard !isShutDown, !Task.isCancelled, persistent.isEnabled, activationGeneration == generation else {
+            ) { _ in await nativeSearchFactory() }
+        } catch { return }
+        guard selectionIsCurrent(generation), !Task.isCancelled else {
             await created?.shutdown()
             return
         }
-        let createdProgress = await created?.progress()
-        let createdCeiling = await created?.maximumConcurrentAssets() ?? 1
-        let createdCollections = await created?.smartCollections() ?? []
-        guard !isShutDown, !Task.isCancelled, persistent.isEnabled, activationGeneration == generation else {
-            await created?.shutdown()
+        guard let created else {
+            nativeRetry = storageFailure("native analysis store unavailable")
+            emit()
+            return
+        }
+        let createdProgress = await created.progress()
+        let createdCeiling = await created.maximumConcurrentAssets()
+        let createdCollections = await created.smartCollections()
+        guard selectionIsCurrent(generation), !Task.isCancelled else {
+            await created.shutdown()
             return
         }
         nativeSearch = created
         smartCollections = createdCollections
         lastNativeProgress = createdProgress
+        nativeParallelismRamp = MLNativeParallelismRamp(ceiling: createdCeiling, profile: deps.indexingCapacityProfile)
         nativeIndexedLibraryGeneration = nil
         enqueuedInventory = nil
-        if nativeSearch != nil {
-            nativeParallelismRamp = MLNativeParallelismRamp(
-                ceiling: createdCeiling,
-                profile: deps.indexingCapacityProfile
-            )
-            let aggregate = aggregateProgress()
-            indexingState =
-                aggregate.totalWorkUnits > 0 && aggregate.isComplete
-                ? .ready(aggregate)
-                : .indexing(aggregate)
-        }
-        // Publish the confirmed capabilities, including an empty result, before semantic startup.
+        indexingState = .indexing(aggregateProgress())
+        // Publish restored OCR availability before catalog or semantic startup can suspend.
         emit()
+    }
+
+    private var hasIndexWork: Bool {
+        session != nil || nativeSearch != nil || deps.faces != nil || nativeRetry != nil
     }
 
     private func startIndexingLoopIfAvailable() {
         guard !isShutDown, indexingExecutionIsAllowed, indexTask == nil, activationTasks.isEmpty,
-            persistent.pendingOperation == nil, phase != .preparingModel,
-            session != nil || nativeSearch != nil
+            persistent.pendingOperation == nil, phase != .preparingModel, hasIndexWork
         else { return }
         startIndexingLoop()
     }
 
     private func isCurrent(_ token: ActivationToken) -> Bool {
-        guard !isShutDown, !Task.isCancelled,
-            persistent.isEnabled,
-            persistent.selectedModelID == token.entry.id,
-            activationGeneration == token.generation,
-            catalog.entry(for: token.entry.id) == token.entry
-        else {
-            return false
-        }
-        return true
+        !Task.isCancelled && selectionIsCurrent(token.generation) && persistent.selectedModelID == token.entry.id
+            && catalog.entry(for: token.entry.id) == token.entry
     }
 
-    private func activateSelectedModel(intent: LibraryWorkIntent = .automatic) async {
-        await awaitActivation { [self] in await prepareSelectedModel(intent: intent) }
-    }
-
-    private func prepareSelectedModel(intent: LibraryWorkIntent = .automatic) async {
-        guard !isShutDown, !Task.isCancelled, persistent.isEnabled, persistent.pendingOperation == nil,
-            indexingExecutionIsAllowed || intent == .userInitiated
-        else {
-            return
-        }
-
-        let token: ActivationToken? =
-            if let selectedID = persistent.selectedModelID,
-                let entry = catalog.entry(for: selectedID),
-                canKeepUsing(entry)
-            {
-                ActivationToken(generation: activationGeneration, entry: entry)
-            } else {
-                nil
-            }
-        await prepareNativeSearch(intent: intent)
-        guard !isShutDown, persistent.isEnabled else { return }
-        guard let token else {
-            enterModelSelection()
-            return
-        }
-        guard isCurrent(token) else { return }
-
-        let entry = token.entry
-        let selectedID = entry.id
-
-        let previousModel = activeModel?.entry.id == selectedID ? activeModel : nil
-        let record: MLModelInstallRecord?
+    private func installedRecord(for entry: MLModelCatalogEntry) -> MLModelInstallRecord? {
         if let plan = entry.downloadPlan {
-            if let installed = deps.installer.installedRecord(for: entry, revision: plan.revision) {
-                record = installed
-            } else {
-                record = await downloadAndInstall(
-                    entry,
-                    preserving: previousModel,
-                    expectedGeneration: token.generation
-                )
-            }
-        } else {
-            record = deps.installer.anyInstalledRecord(for: entry)
+            return deps.installer.installedRecord(for: entry, revision: plan.revision)
         }
+        return deps.installer.anyInstalledRecord(for: entry)
+    }
 
+    private func canPrepare(_ intent: LibraryWorkIntent) -> Bool {
+        intent == .userInitiated || (indexingExecutionIsAllowed && deps.governor.permitsPreparation(in: deps.runtime))
+    }
+
+    private func deferPreparation() {
+        phase = .notInstalled(downloadable: true)
+        emit()
+    }
+
+    private func canTransfer(_ intent: LibraryWorkIntent) -> Bool {
+        let path = deps.runtime.snapshot().network
+        return path.isReachable && (intent == .userInitiated || path.permitsAutomaticModelTransfer)
+    }
+
+    private func activateSelectedModel(intent: LibraryWorkIntent, localOnly: Bool = false) async {
+        let generation = activationGeneration
+        await awaitActivation { [self] in
+            await prepareSelectedModel(intent: intent, localOnly: localOnly, generation: generation)
+        }
+    }
+
+    private func prepareSelectedModel(
+        intent: LibraryWorkIntent = .automatic, localOnly: Bool = false, generation: UInt64
+    ) async {
+        guard selectionIsCurrent(generation), !Task.isCancelled, persistent.pendingOperation == nil else { return }
+        await prepareNativeSearch(intent: intent)
+        guard selectionIsCurrent(generation), !Task.isCancelled else { return }
+        guard let selectedID = persistent.selectedModelID, let entry = catalog.entry(for: selectedID),
+            canKeepUsing(entry)
+        else {
+            if !localOnly { enterModelSelection() }
+            return
+        }
+        let token = ActivationToken(generation: generation, entry: entry)
+        let previousModel = activeModel?.entry.id == selectedID ? activeModel : nil
+        guard canPrepare(intent) else {
+            if !localOnly { deferPreparation() }
+            return
+        }
+        var record = installedRecord(for: entry)
+        if record == nil, localOnly { return }
+        if record == nil, entry.downloadPlan != nil {
+            record = await downloadAndInstall(
+                entry, preserving: previousModel, expectedGeneration: token.generation, intent: intent)
+        }
         guard isCurrent(token) else { return }
         guard let record else {
             if !entry.isDownloadable {
@@ -1413,21 +1565,12 @@ public actor MLSmartSearchLifecycle {
                 revision: record.revision
             )
         )
-        if let blocked = blockedRuntimeFailure,
-            blocked.modelID == selectedID,
-            blocked.revision == record.revision
-        {
-            phase =
-                previousModel == nil
-                ? .failed(
-                    MLSmartSearchFailure(
-                        kind: .modelLoad,
-                        isRetryable: blocked.failure.isRetryable,
-                        debugDescription: blocked.failure.debugDescription
-                    ))
-                : .ready(lastCoverage)
-            emit()
-            startIndexingLoopIfAvailable()
+        if let blocked = blockedRuntimeFailure, blocked.modelID == selectedID, blocked.revision == record.revision {
+            settle(
+                .failed(
+                    .init(
+                        kind: .modelLoad, isRetryable: blocked.failure.isRetryable,
+                        debugDescription: blocked.failure.debugDescription)), preserving: previousModel)
             return
         }
         let governor = deps.governor
@@ -1474,17 +1617,12 @@ public actor MLSmartSearchLifecycle {
                     PhotoDiagnostics.shared.increment("ml.suggestions.firstPaintRemoveFailed")
                 }
             }
-            persistent.activatedRevision = record.revision
-            persistent.activatedDescriptor = entry.descriptor
-            guard persistState() else {
-                persistent.activatedRevision = previousRevision
-                persistent.activatedDescriptor = previousDescriptor
+            var activated = persistent
+            activated.activatedRevision = record.revision
+            activated.activatedDescriptor = entry.descriptor
+            guard persistState(activated) else {
                 await newSession.shutdown()
-                if isCurrent(token), previousModel != nil {
-                    phase = .ready(lastCoverage)
-                    emit()
-                    startIndexingLoopIfAvailable()
-                }
+                if isCurrent(token) { startIndexingLoopIfAvailable() }
                 return
             }
 
@@ -1504,52 +1642,32 @@ public actor MLSmartSearchLifecycle {
                 )
             }
             guard isCurrent(token) else { return }
+            operation = nil
             phase = .waiting(lastCoverage)
             indexingState = .waiting(aggregateProgress())
             emit()
             startIndexingLoop()
         } catch is CancellationError {
             return
-        } catch let failure as MLRuntimeFailure {
-            guard isCurrent(token) else { return }
-            if failure.isPermanent {
-                blockedRuntimeFailure = BlockedRuntimeFailure(
-                    modelID: selectedID,
-                    revision: record.revision,
-                    failure: failure
-                )
-            }
-            settleFailedActivation(
-                previousModel: previousModel,
-                isRetryable: failure.isRetryable,
-                debugDescription: failure.debugDescription
-            )
         } catch {
             guard isCurrent(token) else { return }
-            settleFailedActivation(
-                previousModel: previousModel,
-                isRetryable: true,
-                debugDescription: String(describing: error)
-            )
+            let failure = error as? MLRuntimeFailure
+            if let failure, failure.isPermanent {
+                blockedRuntimeFailure = .init(modelID: selectedID, revision: record.revision, failure: failure)
+            }
+            settle(
+                .failed(
+                    .init(
+                        kind: .modelLoad, isRetryable: failure?.isRetryable ?? true,
+                        debugDescription: failure?.debugDescription ?? String(describing: error))),
+                preserving: previousModel)
         }
     }
 
-    /// A model that could not load keeps serving its predecessor, or reports the failure when there is none.
-    private func settleFailedActivation(
-        previousModel: MLInstalledModel?,
-        isRetryable: Bool,
-        debugDescription: String
-    ) {
-        if previousModel != nil {
-            phase = .ready(lastCoverage)
-        } else {
-            phase = .failed(
-                MLSmartSearchFailure(
-                    kind: .modelLoad,
-                    isRetryable: isRetryable,
-                    debugDescription: debugDescription
-                ))
-        }
+    /// An automatic update may leave an older revision of the same model serving.
+    private func settle(_ outcome: MLSmartSearchPhase, preserving previous: MLInstalledModel?) {
+        if previous != nil { operation = nil }
+        phase = previous == nil ? outcome : .ready(lastCoverage)
         emit()
         startIndexingLoopIfAvailable()
     }
@@ -1569,22 +1687,31 @@ public actor MLSmartSearchLifecycle {
     private func downloadAndInstall(
         _ entry: MLModelCatalogEntry,
         preserving previousModel: MLInstalledModel? = nil,
-        expectedGeneration: UInt64
+        expectedGeneration: UInt64, intent: LibraryWorkIntent
     ) async -> MLModelInstallRecord? {
-        if isSuperseded(expectedGeneration) { return nil }
+        guard selectionIsCurrent(expectedGeneration) else { return nil }
         guard isNotPaused else {
-            // A model that serves keeps serving; without one, Smart Search waits for the pause to end.
-            phase = previousModel == nil ? .notInstalled(downloadable: false) : .ready(lastCoverage)
-            emit()
-            startIndexingLoopIfAvailable()
+            settle(.notInstalled(downloadable: false), preserving: previousModel)
+            return nil
+        }
+        guard canPrepare(intent), canTransfer(intent) else {
+            if !deps.runtime.snapshot().network.isReachable {
+                phase = .failed(.init(kind: .download, isRetryable: true, debugDescription: "offline"))
+                emit()
+            } else {
+                deferPreparation()
+            }
             return nil
         }
         phase = .downloading(MLModelTransferProgress(bytesReceived: 0, totalBytes: entry.downloadPlan?.totalByteCount))
         lastEmittedDownloadFraction = -1
         emit()
         let id = UUID()
-        let owner = Task { [weak self, installer = deps.installer] in
-            try await installer.install(entry) { [weak self] progress in
+        let owner = Task<MLModelInstallRecord, Error> { [self, installer = deps.installer] in
+            guard !Task.isCancelled, self.selectionIsCurrent(expectedGeneration), self.canPrepare(intent),
+                self.canTransfer(intent)
+            else { throw CancellationError() }
+            return try await installer.install(entry) { [weak self] progress in
                 guard let self else { return }
                 await self.noteDownloadProgress(progress, expectedGeneration: expectedGeneration)
             }
@@ -1602,75 +1729,40 @@ public actor MLSmartSearchLifecycle {
             phase = .installing
             emit()
             return record
-        } catch is CancellationError {
-            if isSuperseded(expectedGeneration) { return nil }
-            settleCancelledInstall(of: entry, previousModel: previousModel)
-            return nil
-        } catch let error as MLModelInstallError {
-            if isSuperseded(expectedGeneration) { return nil }
-            if error == .cancelled {
-                settleCancelledInstall(of: entry, previousModel: previousModel)
-                return nil
-            }
-            let kind: MLSmartSearchFailure.Kind
-            var requiredBytes: Int64?
-            switch error {
-            case .insufficientStorage(let required, _):
-                // Retry measures again after the person frees space.
-                kind = .insufficientStorage
-                requiredBytes = required
-            case .checksumMismatch, .sizeMismatch:
-                kind = .verification
-            case .artifactMissing, .ambiguousModelArtifact, .installRecordUnreadable, .notDownloadable,
-                .unsafeArtifactPath, .licenseProhibitsDistribution:
-                kind = .installation
-            case .cancelled:
-                kind = .download
-            }
-            // The shared policy decides whether a new attempt can help. The license, a missing download plan and a
-            // layout that the entry itself makes unsafe or ambiguous stay blocked until the catalog ships a
-            // different entry. A cancellation returned above and never reaches this line.
-            let isRetryable =
-                FailurePolicy.resolve(
-                    error.failureCause, situation: .awaitedByPerson, safety: .safeRead, retriesExhausted: true
-                ).retry != .never
-            phase =
-                previousModel == nil
-                ? .failed(
-                    MLSmartSearchFailure(
-                        kind: kind,
-                        isRetryable: isRetryable,
-                        debugDescription: String(describing: error),
-                        requiredBytes: requiredBytes
-                    ))
-                : .ready(lastCoverage)
-            emit()
-            startIndexingLoopIfAvailable()
-            return nil
         } catch {
-            if isSuperseded(expectedGeneration) { return nil }
-            phase =
-                previousModel == nil
-                ? .failed(
-                    MLSmartSearchFailure(
-                        kind: .download,
-                        isRetryable: true,
-                        debugDescription: String(describing: error)
-                    ))
-                : .ready(lastCoverage)
-            emit()
-            startIndexingLoopIfAvailable()
+            guard selectionIsCurrent(expectedGeneration) else { return nil }
+            let outcome: MLSmartSearchPhase
+            if MLModelInstallError.isCancellation(error) {
+                outcome = .notInstalled(downloadable: entry.isDownloadable)
+            } else {
+                outcome = .failed(Self.installFailure(error))
+            }
+            settle(outcome, preserving: previousModel)
             return nil
         }
     }
 
-    private func settleCancelledInstall(of entry: MLModelCatalogEntry, previousModel: MLInstalledModel?) {
-        phase =
-            previousModel == nil
-            ? persistent.isEnabled ? .notInstalled(downloadable: entry.isDownloadable) : .disabled
-            : .ready(lastCoverage)
-        emit()
-        startIndexingLoopIfAvailable()
+    private static func installFailure(_ error: any Error) -> MLSmartSearchFailure {
+        guard let install = error as? MLModelInstallError else {
+            return .init(
+                kind: DeviceStorage.isOutOfSpace(error) ? .insufficientStorage : .download,
+                isRetryable: true, debugDescription: String(describing: error))
+        }
+        let kind: MLSmartSearchFailure.Kind
+        var requiredBytes: Int64?
+        switch install {
+        case .insufficientStorage(let required, _):
+            kind = .insufficientStorage
+            requiredBytes = required
+        case .checksumMismatch, .sizeMismatch: kind = .verification
+        case .cancelled: kind = .download
+        default: kind = .installation
+        }
+        let policy = FailurePolicy.resolve(
+            install.failureCause, situation: .awaitedByPerson, safety: .safeRead, retriesExhausted: true)
+        return .init(
+            kind: kind, isRetryable: policy.retry != .never, debugDescription: String(describing: error),
+            requiredBytes: requiredBytes)
     }
 
     private func noteDownloadProgress(
@@ -1697,7 +1789,7 @@ public actor MLSmartSearchLifecycle {
         generation: UInt64,
         passID: UUID
     ) -> Bool {
-        guard !switchInProgress else { return false }
+        guard operation == nil else { return false }
         guard generation == sessionGeneration, passID == activeIndexPassID else { return false }
         guard let activeModel, progress.descriptor == activeModel.entry.descriptor else { return false }
         switch phase {
@@ -1747,6 +1839,7 @@ public actor MLSmartSearchLifecycle {
     private func startIndexingLoop() {
         guard !isShutDown, persistent.isEnabled, indexingExecutionIsAllowed else { return }
         indexTask?.cancel()
+        semanticRetry = nil
         let generation = sessionGeneration
         let id = UUID()
         indexTaskID = id
@@ -1769,16 +1862,22 @@ public actor MLSmartSearchLifecycle {
         var scheduledInventory = MLAssetInventorySnapshot.hydrating
         var scheduledAssets: [PhotoUID] = []
         var scheduledNativeAssets: [MLPipelineAssetRevision] = []
-        // Photos without a thumbnail wait here until the next kick or the retry delay, also while native work goes on.
-        var semanticRetry: (kickGeneration: UInt64, notBefore: ContinuousClock.Instant)?
-
-        while !Task.isCancelled,
+        while !Task.isCancelled, !isShutDown,
             generation == sessionGeneration,
             indexingExecutionIsAllowed,
             persistent.isEnabled,
-            session != nil || nativeSearch != nil
+            hasIndexWork
         {
             let observedKickGeneration = kickGeneration
+            let now = configuration.retryNow()
+            if nativeRetry?.isDue(now, observedKickGeneration) == true {
+                nativeRetry = nil
+                if nativeStartPending {
+                    await prepareNativeSearch()
+                    continue
+                }
+            }
+            if semanticRetry?.isDue(now, observedKickGeneration) == true { semanticRetry = nil }
             let observedLibraryGeneration = libraryGeneration
             let semanticNeedsPass =
                 session != nil
@@ -1789,20 +1888,58 @@ public actor MLSmartSearchLifecycle {
                 && (lastNativeProgress?.isComplete != true
                     || nativeIndexedLibraryGeneration != observedLibraryGeneration)
 
-            if !semanticNeedsPass, !nativeNeedsPass {
+            let faceModel = catalog.faceModel
+            if faceModel == nil { lastFaceStep = nil }
+            var analyzeFaces = false
+            var faceRest: Duration?
+            let faceInventory = deps.faces == nil ? .hydrating : await deps.assetsProvider()
+            func current() -> Bool {
+                faceTurnIsCurrent(generation, observedLibraryGeneration, faceModel)
+            }
+            guard current() else { continue }
+            let need = await deps.faces?.need(
+                model: faceModel, allowsInstallation: isNotPaused, permitsWork: indexingExecutionIsAllowed,
+                library: observedLibraryGeneration, inventory: faceInventory,
+                admitted: { [deps, indexTask] in
+                    indexTask?.isCancelled == false && deps.governor.permitsPreparation(in: deps.runtime)
+                },
+                installed: { [weak self] in await self?.kick() })
+            guard current() else { continue }
+            faceWorkPending = true
+            switch need {
+            case .analysis: analyzeFaces = true
+            case .rest(let rest): faceRest = rest
+            case .deferred(let rest, let step):
+                faceRest = rest
+                lastFaceStep = step
+                faceWorkPending = false
+            case .removal:
+                await deps.faces?.removeMissingPhotos(
+                    from: faceInventory, library: observedLibraryGeneration, current: deps.assetsProvider)
+                guard current() else { continue }
+                faceRest = .zero
+            case .nothing, nil: faceWorkPending = false
+            }
+            if analyzeFaces, let faceModel {
+                do {
+                    try await runFaceStep(
+                        model: faceModel, inventory: faceInventory, generation: generation,
+                        library: observedLibraryGeneration)
+                } catch { return }
+                guard current() else { continue }
+            }
+            if !semanticNeedsPass, !nativeNeedsPass, !analyzeFaces {
+                if faceRest == .zero { continue }
                 let inventory = await deps.assetsProvider()
+                guard current() else { continue }
+                inventoryKnown = inventory.isAuthoritative
                 let aggregate = aggregateProgress()
-                indexingState =
-                    inventory.isAuthoritative
-                    ? .ready(aggregate) : .waiting(aggregate)
+                indexingState = aggregate.isComplete ? .ready(aggregate) : .waiting(aggregate)
                 if session != nil {
-                    updatePhaseFromIndexLoop(
-                        inventory.isAuthoritative
-                            ? .ready(lastCoverage) : .waiting(lastCoverage)
-                    )
+                    updatePhaseFromIndexLoop(aggregate.isComplete ? .ready(lastCoverage) : .waiting(lastCoverage))
                 }
                 emit()
-                await waitForKick(timeout: nil, since: observedKickGeneration)
+                await waitForKick(timeout: faceRest, since: observedKickGeneration)
                 continue
             }
 
@@ -1811,15 +1948,22 @@ public actor MLSmartSearchLifecycle {
                     refreshCoverageFromStoreCount(descriptor: activeModel.entry.descriptor)
                     updatePhaseFromIndexLoop(.waiting(lastCoverage))
                 }
-                if let nativeSearch { lastNativeProgress = await nativeSearch.progress() }
+                if let nativeSearch {
+                    let progress = await nativeSearch.progress()
+                    guard current() else { continue }
+                    lastNativeProgress = progress
+                }
                 indexingState = .waiting(aggregateProgress())
                 emit()
+                if faceRest == .zero { continue }
                 await waitForKick(timeout: configuration.closedGateRecheckDelay, since: observedKickGeneration)
                 continue
             }
 
             if scheduledLibraryGeneration != observedLibraryGeneration {
                 let inventory = await deps.assetsProvider()
+                guard current() else { continue }
+                inventoryKnown = inventory.isAuthoritative
                 scheduledInventory = inventory
                 scheduledAssets = inventory.uids
                 // A partial inventory may add vectors but cannot authorize deletion. Its writes are not
@@ -1838,10 +1982,10 @@ public actor MLSmartSearchLifecycle {
             }
             guard generation == sessionGeneration else { return }
 
-            // Native Vision receives the first turn; native and semantic workloads remain serial.
+            // Native and semantic workloads remain serial.
             let nativeOutcome: MLDerivedPipelinePassOutcome?
             var nativeLeaseDecision: LibraryWorkContinuationDecision?
-            if nativeNeedsPass, let nativeSearch {
+            if nativeNeedsPass, nativeRetry == nil, let nativeSearch {
                 let expectedInventory = scheduledInventory
                 let allowsDestructiveReconciliation = expectedInventory.isAuthoritative
                 let assetsProvider = deps.assetsProvider
@@ -1924,42 +2068,32 @@ public actor MLSmartSearchLifecycle {
                     )
                 )
                 if nativeOutcome.reason == .storageFailure {
-                    await parkAfterStorageFailure("native analysis store unavailable", since: observedKickGeneration)
-                    continue
-                }
-                // The detailed UID set is only needed to suppress assets with terminal input
-                // failures. On the overwhelmingly common zero-failure path, avoid a second
-                // derived-store scan after every short indexing quantum.
-                if nativeOutcome.progress.permanentFailure == 0 {
-                    nativeUnavailableAssetUIDs = []
+                    nativeRetry = storageFailure("native analysis store unavailable")
                 } else {
                     do {
-                        let unavailableAssetUIDs = try await nativeSearch?.unavailableAssetUIDs() ?? []
-                        guard generation == sessionGeneration, !Task.isCancelled else { return }
-                        nativeUnavailableAssetUIDs = unavailableAssetUIDs
+                        let unavailable: Set<PhotoUID> =
+                            nativeOutcome.progress.permanentFailure == 0
+                            ? [] : try await nativeSearch?.unavailableAssetUIDs() ?? []
+                        guard current() else { continue }
+                        nativeUnavailableAssetUIDs = unavailable
+                        if scheduledInventory.isAuthoritative { enqueuedInventory = scheduledInventory }
+                        lastNativeProgress = nativeOutcome.progress
+                        if nativeOutcome.reason == .drained, nativeOutcome.progress.isComplete {
+                            nativeIndexedLibraryGeneration = observedLibraryGeneration
+                        } else if nativeOutcome.reason == .retryPending {
+                            nativeRetry = retryAfterWake(observedKickGeneration)
+                        }
                     } catch {
-                        guard generation == sessionGeneration, !Task.isCancelled else { return }
-                        await parkAfterStorageFailure(
-                            "native analysis suppression state unavailable", since: observedKickGeneration)
-                        continue
+                        guard current() else { continue }
+                        nativeRetry = storageFailure("native analysis suppression state unavailable")
                     }
-                }
-                if scheduledInventory.isAuthoritative, observedLibraryGeneration == libraryGeneration {
-                    enqueuedInventory = scheduledInventory
-                }
-                lastNativeProgress = nativeOutcome.progress
-                if nativeOutcome.reason == .drained, nativeOutcome.progress.isComplete {
-                    nativeIndexedLibraryGeneration = observedLibraryGeneration
                 }
             }
 
             var semanticOutcome: MLIndexPassOutcome?
             var semanticReconciliationFailed = false
             var semanticLeaseDecision: LibraryWorkContinuationDecision?
-            if semanticNeedsPass,
-                semanticRetry.map({
-                    $0.kickGeneration != observedKickGeneration || $0.notBefore <= ContinuousClock.now
-                }) ?? true,
+            if semanticNeedsPass, semanticRetry == nil,
                 let session,
                 let activeModel,
                 deps.governor.permitsIndexing(),
@@ -2042,7 +2176,7 @@ public actor MLSmartSearchLifecycle {
                 acceptedIndexProgressSettled = 0
                 guard generation == sessionGeneration, !Task.isCancelled else { return }
                 if case .failed = outcome.progress.phase {
-                    await parkAfterStorageFailure("semantic index store unavailable", since: observedKickGeneration)
+                    semanticRetry = storageFailure("semantic index store unavailable")
                     continue
                 }
                 // The set only suppresses assets with a terminal failure, and each of them is a permanent failure
@@ -2059,15 +2193,14 @@ public actor MLSmartSearchLifecycle {
                         semanticUnavailableAssetUIDs = unavailableAssetUIDs
                     } catch {
                         guard generation == sessionGeneration, !Task.isCancelled else { return }
-                        await parkAfterStorageFailure(
-                            "semantic suppression state unavailable", since: observedKickGeneration)
+                        semanticRetry = storageFailure("semantic suppression state unavailable")
                         continue
                     }
                 }
                 semanticUnavailableLibraryGeneration = observedLibraryGeneration
                 lastCoverage = outcome.coverage
                 if outcome.ranToCompletion {
-                    semanticRetry = (observedKickGeneration, .now + configuration.indexRetryDelay)
+                    if !lastCoverage.isComplete { semanticRetry = retryAfterWake(observedKickGeneration) }
                     let currentInventory = await deps.assetsProvider()
                     guard generation == sessionGeneration, !Task.isCancelled else { return }
                     if scheduledInventory.isAuthoritative,
@@ -2087,29 +2220,22 @@ public actor MLSmartSearchLifecycle {
             guard generation == sessionGeneration, !Task.isCancelled else { return }
 
             if semanticReconciliationFailed {
-                await parkAfterStorageFailure(
-                    "semantic reconciliation store unavailable", since: observedKickGeneration)
+                semanticRetry = storageFailure("semantic reconciliation store unavailable")
                 continue
             }
 
-            let semanticComplete =
-                semanticOutcome.map { $0.ranToCompletion && $0.coverage.isComplete }
-                ?? !semanticNeedsPass
-            let nativeComplete = nativeOutcome?.progress.isComplete ?? !nativeNeedsPass
-            if semanticComplete && nativeComplete {
-                indexingState =
-                    scheduledInventory.isAuthoritative
-                    ? .ready(aggregateProgress()) : .waiting(aggregateProgress())
-                if semanticOutcome != nil {
-                    updatePhaseFromIndexLoop(
-                        scheduledInventory.isAuthoritative
-                            ? .ready(lastCoverage) : .waiting(lastCoverage)
-                    )
-                }
-                emit()
-                await waitForKick(timeout: nil, since: observedKickGeneration)
-            } else if deps.governor.permitsIndexing(),
-                nativeOutcome?.reason == .workQuantumCompleted
+            if (!semanticNeedsPass
+                || semanticIndexedLibraryGeneration == observedLibraryGeneration && lastCoverage.isComplete)
+                && (!nativeNeedsPass
+                    || nativeIndexedLibraryGeneration == observedLibraryGeneration
+                        && lastNativeProgress?.isComplete == true)
+            {
+                continue
+            }
+            if faceRest == .zero { continue }
+            if deps.governor.permitsIndexing(),
+                analyzeFaces
+                    || nativeOutcome?.reason == .workQuantumCompleted
                     || Self.didYield(nativeLeaseDecision)
                     || semanticOutcome.map({
                         !$0.ranToCompletion && (Self.didYield(semanticLeaseDecision) || $0.report.total > 0)
@@ -2126,19 +2252,54 @@ public actor MLSmartSearchLifecycle {
                 emit()
                 let delay =
                     deps.governor.permitsIndexing()
-                    ? configuration.indexRetryDelay
-                    : configuration.closedGateRecheckDelay
-                await waitForKick(timeout: delay, since: observedKickGeneration)
+                    ? configuration.indexRetryDelay : configuration.closedGateRecheckDelay
+                await waitForKick(timeout: min(delay, faceRest ?? delay), since: observedKickGeneration)
             }
         }
     }
 
-    /// Publishes a retryable storage failure of the indexing loop and waits for the next kick or the retry delay.
-    private func parkAfterStorageFailure(_ description: String, since observedKickGeneration: UInt64) async {
-        indexingState = .failed(
-            MLSmartSearchFailure(kind: .storage, isRetryable: true, debugDescription: description))
-        emit()
-        await waitForKick(timeout: configuration.indexRetryDelay, since: observedKickGeneration)
+    /// One turn of the face pass.
+    private func runFaceStep(
+        model: MLModelCatalogEntry, inventory: MLAssetInventorySnapshot, generation: UInt64, library: UInt64
+    ) async throws {
+        guard let faces = deps.faces else { return }
+        let governor = deps.governor
+        let maximumPhotos = min(
+            configuration.nativeAnalysisQuantumAssets, deps.indexingCapacityProfile.nativeQuantumAssets)
+        let current = deps.assetsProvider
+        let step = try await deps.resourceCoordinator.withHeavyPermit(
+            LibraryWorkRequest(
+                workload: .mlIndexing, intent: .automatic, memoryClass: .medium,
+                demand: LibraryWorkDemand(
+                    maximumInternalParallelism: 1, maximumItemsPerQuantum: maximumPhotos,
+                    maximumWallTime: deps.indexingCapacityProfile.automaticTimeSlice))
+        ) { lease in
+            let limit = min(maximumPhotos, lease.budget.maxItemsPerQuantum)
+            return try await faces.runStep(
+                model: model, inventory: inventory, libraryGeneration: library, maximumPhotos: limit,
+                isCurrent: { [self] in
+                    guard await current() == inventory else { return false }
+                    return await faceTurnIsCurrent(generation, library, model)
+                },
+                shouldContinue: { governor.permitsIndexing() && lease.shouldContinue() })
+        }
+        if faceTurnIsCurrent(generation, library, model) { lastFaceStep = step }
+    }
+
+    private func faceTurnIsCurrent(_ generation: UInt64, _ library: UInt64, _ model: MLModelCatalogEntry?) -> Bool {
+        !Task.isCancelled && !isShutDown && indexingExecutionIsAllowed && persistent.isEnabled
+            && generation == sessionGeneration && library == libraryGeneration && model == catalog.faceModel
+    }
+
+    /// Keep a storage failure visible while the independent face pass continues.
+    private func storageFailure(_ description: String) -> Retry {
+        Retry(
+            deadline: configuration.retryNow() + configuration.indexRetryDelay,
+            failure: .init(kind: .storage, isRetryable: false, debugDescription: description), wake: nil)
+    }
+
+    private func retryAfterWake(_ wake: UInt64) -> Retry {
+        Retry(deadline: configuration.retryNow() + configuration.indexRetryDelay, failure: nil, wake: wake)
     }
 
     private func nativeQuantumDisposition(
@@ -2228,9 +2389,15 @@ public actor MLSmartSearchLifecycle {
             return
         }
         lastNativeProgress = progress
-        let aggregate = aggregateProgress()
-        indexingState = aggregate.isComplete ? .ready(aggregate) : .indexing(aggregate)
+        indexingState = .indexing(aggregateProgress())
         emit()
+    }
+
+    private var nativeStartPending: Bool { nativeSearch == nil && deps.nativeSearchFactory != nil }
+
+    private var hasUnknownWork: Bool {
+        !inventoryKnown || nativeStartPending || (deps.faces != nil && faceWorkPending)
+            || (session == nil && nativeSearch == nil && lastFaceStep == nil)
     }
 
     private func aggregateProgress() -> MLSmartSearchAggregateProgress {
@@ -2244,23 +2411,27 @@ public actor MLSmartSearchLifecycle {
         let nativeTotal = nativeSearch == nil ? 0 : (lastNativeProgress?.total ?? 0)
         let nativeSettled = nativeSearch == nil ? 0 : (lastNativeProgress?.settled ?? 0)
         let nativeUnavailable = nativeSearch == nil ? 0 : (lastNativeProgress?.unavailableAssets ?? 0)
+        let faceTotal = lastFaceStep?.photos ?? 0
         let unavailableUIDs = (semanticIsActive ? semanticUnavailableAssetUIDs : [])
             .union(nativeSearch == nil ? [] : nativeUnavailableAssetUIDs)
         return MLSmartSearchAggregateProgress(
-            totalWorkUnits: semanticTotal + nativeTotal,
-            settledWorkUnits: semanticSettled + nativeSettled,
+            totalWorkUnits: semanticTotal + nativeTotal + faceTotal,
+            settledWorkUnits: semanticSettled + nativeSettled + faceTotal - (lastFaceStep?.remaining ?? 0),
             permanentlyUnavailableAssets: max(
                 unavailableUIDs.count,
                 max(semanticUnavailable, nativeUnavailable)
             ),
-            deferredWorkUnits: nativeSearch == nil ? 0 : (lastNativeProgress?.retryPending ?? 0)
+            deferredWorkUnits: (nativeSearch == nil ? 0 : (lastNativeProgress?.retryPending ?? 0))
+                + (lastFaceStep?.deferred ?? 0),
+            hasUnknownWork: hasUnknownWork
         )
     }
 
     /// Phase writes from the index loop are suppressed while a switch or purge is staging
     /// its own phases.
     private func updatePhaseFromIndexLoop(_ newPhase: MLSmartSearchPhase) {
-        guard !switchInProgress, !phase.isBusy || phase == .preparingModel else { return }
+        guard operation == nil, !phase.isBusy else { return }
+        if case .failed = phase { return }
         phase = newPhase
     }
 
@@ -2330,8 +2501,13 @@ public actor MLSmartSearchLifecycle {
 
     private func waitForKick(timeout: Duration?, since observedGeneration: UInt64) async {
         guard kickGeneration == observedGeneration else { return }
+        let now = configuration.retryNow()
+        let timeout = [
+            timeout, nativeRetry.map { now.duration(to: $0.deadline) },
+            semanticRetry.map { now.duration(to: $0.deadline) },
+        ].compactMap { $0 }.min()
         if !backgroundPassIsAwaitingActivation {
-            if case .ready = indexingState {
+            if case .ready = indexingState, nativeRetry?.failure == nil, semanticRetry?.failure == nil {
                 finishBackgroundPasses(.complete)
             } else {
                 finishBackgroundPasses(.deferred)
@@ -2381,6 +2557,7 @@ public actor MLSmartSearchLifecycle {
         indexTaskID = nil
         activeIndexPassID = nil
         acceptedIndexProgressSettled = 0
+        semanticRetry = nil
         if !backgroundPassIsAwaitingActivation { finishBackgroundPasses(.cancelled) }
     }
 
@@ -2396,9 +2573,7 @@ public actor MLSmartSearchLifecycle {
         sessionGeneration &+= 1
         activeIndexPassID = nil
         acceptedIndexProgressSettled = 0
-        if let session {
-            await session.shutdown()
-        }
+        await session?.shutdown()
         session = nil
         activeModel = nil
         resetSemanticState()
@@ -2406,37 +2581,27 @@ public actor MLSmartSearchLifecycle {
 
     private func shutdownNativeSearch() async {
         await nativeSearch?.shutdown()
+        await deps.faces?.close()
+        lastFaceStep = nil
         await deps.releaseDerivedResources()
         nativeSearch = nil
         smartCollections = []
         enqueuedInventory = nil
-        nativeParallelismRamp = MLNativeParallelismRamp(
-            ceiling: 1,
-            profile: deps.indexingCapacityProfile
-        )
+        nativeRetry = nil
+        nativeParallelismRamp = MLNativeParallelismRamp(ceiling: 1, profile: deps.indexingCapacityProfile)
         lastNativeProgress = nil
         nativeUnavailableAssetUIDs = []
         nativeIndexedLibraryGeneration = nil
     }
 
-    /// Journaled switch cleanup, shared verbatim by the live switch path and crash recovery:
-    /// retire the old epoch's vectors, remove the old artifacts (awaited, never fire-and-
-    /// forget), then commit the journal. Idempotent; re-running after any interruption
-    /// converges to the same state. Returns `false` when the journal commit could not be
-    /// persisted; the pending operation stays journaled (and in memory) so `retry()` or the
-    /// next `start()` finishes it.
-    @discardableResult
+    /// Restart and live switches retire the saved descriptor before clearing the journal.
     private func completeSwitchCleanup(
         from: MLModelID?,
         to: MLModelID,
         descriptor: MLModelDescriptor?,
-        expectedGeneration: UInt64? = nil
+        expectedGeneration: UInt64
     ) async -> Bool {
-        if let expectedGeneration,
-            isShutDown || !persistent.isEnabled || activationGeneration != expectedGeneration
-        {
-            return false
-        }
+        guard selectionIsCurrent(expectedGeneration) else { return false }
         if let from {
             if let descriptor {
                 guard let store = deps.storeProvider.openStore(),
@@ -2456,83 +2621,67 @@ public actor MLSmartSearchLifecycle {
                 await deps.installer.uninstall(previousEntry)
             }
         }
-        if let expectedGeneration,
-            isShutDown || !persistent.isEnabled || activationGeneration != expectedGeneration
-        {
-            return false
-        }
+        guard selectionIsCurrent(expectedGeneration) else { return false }
         // A switch that returns to the earlier model on the same revision makes the search state equal again.
         firstPaintGeneration &+= 1
         do {
             try deps.suggestionCache?.remove()
         } catch {
-            phase = .failed(
-                MLSmartSearchFailure(
-                    kind: .storage, isRetryable: true, debugDescription: "suggestion cache cleanup failed"))
+            phase = .failed(.init(writing: error))
             emit()
             return false
         }
-        persistent.selectedModelID = to
-        persistent.activatedRevision = nil
-        persistent.activatedDescriptor = nil
-        persistent.pendingOperation = nil
-        guard persistState() else {
-            // Keep the journal in memory too: retry/start re-run this exact cleanup.
-            persistent.pendingOperation = .switchModel(from: from, to: to)
-            persistent.activatedDescriptor = descriptor
-            return false
-        }
-        return true
+        return persistState(.init(isEnabled: true, selectedModelID: to))
     }
 
     /// Full disable: stop everything, close every handle, delete every Smart Search artifact,
     /// return to the clean disabled state. Idempotent and journaled (a crash mid-purge
     /// completes on next start).
     private func performPurge() async {
+        guard phase != .deleting else { return }
         firstPaintGeneration &+= 1
-        activationGeneration &+= 1
+        begin(operation)
         recommendedStartTask?.cancel()
         pendingRecommendedEnable = nil
-        // Journal first: any crash from here on re-runs the purge. If the journal itself
-        // cannot be written, the purge does not start silently; the failure phase is honest
-        // and `retry()` re-attempts the whole purge.
+        peopleRevision = MLNameRevision()
         persistent.pendingOperation = .purge
         persistent.isEnabled = false
-        guard persistState() else { return }
-        await stopActivations()
-        await stopCatalogRefreshLoop()
-
+        let root = deps.layout.rootDirectory
+        let journal = Result {
+            if operation != .purge(saved: true) {
+                operation = .purge(saved: false)
+                try LocalFileRemoval.requireDirectoryIfPresent(at: root)
+                try deps.stateStore.save(persistent)
+                operation = .purge(saved: true)
+            }
+        }
         phase = .deleting
         indexingState = .idle
         emit()
-
+        await stopActivations()
+        await stopCatalogRefreshLoop()
         await stopIndexing()
         await teardownSession()
         await shutdownNativeSearch()
         deps.storeProvider.closeStore()
 
-        // Everything Smart Search owns lives under the layout root; one recursive delete is
-        // the provably complete purge (index DB + WAL/SHM, models, temp files, state).
+        // Delete the marker last so an interrupted purge always resumes.
         do {
-            try FileManager.default.removeItem(at: deps.layout.rootDirectory)
-        } catch let error as NSError
-            where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError
-        {
-            // Already gone; purge is idempotent.
+            try journal.get()
+            try LocalFileRemoval.removeContents(of: root, keeping: [MLModelInstallLayout.stateFileName])
+            try LocalFileRemoval.removeItemIfPresent(root)
         } catch {
-            // Files may remain: stay journaled (state file might survive inside the root) and
-            // report a retryable storage failure instead of pretending the purge completed.
             phase = .failed(
                 MLSmartSearchFailure(
                     kind: .storage,
-                    isRetryable: true,
+                    isRetryable: Self.canRetryRemoval(error),
                     debugDescription: "purge failed: \(String(describing: error))"
                 ))
             emit()
             return
         }
 
-        // No persisted state left: a relaunch loads the default disabled state.
+        operation = nil
         persistent = MLSmartSearchPersistentState()
         blockedRuntimeFailure = nil
         phase = .disabled
@@ -2540,155 +2689,100 @@ public actor MLSmartSearchLifecycle {
         emit()
     }
 
-    /// Persist the current state. On failure: emit an honest, retryable `.failed(.storage)`
-    /// phase and return `false`; callers must not continue without an atomic state commit.
-    private func persistState() -> Bool {
+    /// Interruption and contention can clear immediately. Other failures wait for a change in conditions.
+    private static func canRetryRemoval(_ error: any Error) -> Bool {
+        if let code = (error as? POSIXError)?.code { return [.EINTR, .EAGAIN, .EBUSY].contains(code) }
+        guard let cause = (error as NSError).userInfo[NSUnderlyingErrorKey] as? any Error else { return false }
+        return canRetryRemoval(cause)
+    }
+
+    /// Publish a replacement only after its complete state has committed.
+    private func persistState(_ replacement: MLSmartSearchPersistentState? = nil) -> Bool {
         do {
-            try deps.stateStore.save(persistent)
-            stateLoadFailed = false
+            try deps.stateStore.save(replacement ?? persistent)
+            if let replacement { persistent = replacement }
             return true
         } catch {
-            phase = .failed(
-                MLSmartSearchFailure(
-                    kind: .storage,
-                    isRetryable: true,
-                    debugDescription: "state write failed: \(String(describing: error))"
-                ))
+            phase = .failed(.init(writing: error))
             emit()
             return false
         }
     }
 
-    private func recoverLocallyInstalledSemanticModelAfterCatalogFailure() async {
-        guard !isShutDown,
-            persistent.isEnabled,
-            let selectedID = persistent.selectedModelID,
-            let entry = catalog.entry(for: selectedID),
-            canKeepUsing(entry)
-        else {
-            return
+    /// The caller owns the next step. A background probe cannot replace its error or selection.
+    private func readCatalog(required: Bool) async -> Bool {
+        guard !isShutDown, !Task.isCancelled, catalogRead == nil, persistent.pendingOperation != .purge else {
+            return false
         }
-        let hasVerifiedInstall: Bool
-        if let plan = entry.downloadPlan {
-            hasVerifiedInstall = deps.installer.installedRecord(for: entry, revision: plan.revision) != nil
-        } else {
-            hasVerifiedInstall = deps.installer.anyInstalledRecord(for: entry) != nil
+        let generation = activationGeneration
+        catalogRead = generation
+        defer { if catalogRead == generation { catalogRead = nil } }
+        if required {
+            phase = .loadingCatalog
+            emit()
         }
-        guard hasVerifiedInstall else { return }
-        await activateSelectedModel()
-    }
-
-    /// Refreshes only the signed distribution data. Runtime contracts, dimensions and
-    /// licensing remain compiled into the app and are validated by the provider.
-    private func refreshCatalog() async -> Bool {
-        guard !isShutDown, !Task.isCancelled else { return false }
-        phase = .loadingCatalog
-        emit()
         do {
             let refreshed = try await deps.catalogProvider.catalog()
-            guard !isShutDown else { return false }
+            guard !isSuperseded(generation) else { return false }
+            let changed = !isCatalogVerified || catalog != refreshed
             catalog = refreshed
             lastCatalogRefreshAt = .now
             isCatalogVerified = true
+            if changed {
+                emit()
+                kick()
+            }
             return true
         } catch {
-            // A cancelled request belongs to an intent that a newer one replaced; it reports nothing.
-            guard !isShutDown, !Task.isCancelled else { return false }
-            phase = .failed(
-                MLSmartSearchFailure(
-                    kind: .catalog,
-                    isRetryable: true,
-                    debugDescription: String(describing: error)
-                ))
-            emit()
+            guard !isSuperseded(generation) else { return false }
+            if required {
+                phase = .failed(.init(kind: .catalog, isRetryable: true, debugDescription: String(describing: error)))
+                emit()
+            } else {
+                PhotoDiagnostics.shared.emit("MLCatalogRefresh", ["errorKind": "provider"], throttleSeconds: 60)
+            }
             return false
         }
     }
 
-    private func refreshCatalogIfDue(whileOff: Bool = false) async {
-        guard started, !isShutDown, deps.featureAvailability == .available, persistent.isEnabled || whileOff,
-            !catalogRefreshInProgress
+    private func refreshCatalogIfDue(whileOff: Bool) async {
+        guard persistent.pendingOperation == nil, persistent.isEnabled || whileOff,
+            pendingRecommendedEnable == nil,
+            lastCatalogRefreshAt.map({ $0.duration(to: .now) >= configuration.catalogRefreshInterval }) ?? true
         else { return }
-        let now = ContinuousClock.now
-        if let lastCatalogRefreshAt,
-            lastCatalogRefreshAt.duration(to: now) < configuration.catalogRefreshInterval
+        let previous = catalog
+        let owner = activationGeneration
+        guard await readCatalog(required: false), selectionIsCurrent(owner), persistent.pendingOperation == nil,
+            let id = persistent.selectedModelID, let entry = catalog.entry(for: id), canKeepUsing(entry)
+        else { return }
+        let old = previous.entry(for: id)
+        let changed = old?.descriptor != entry.descriptor || old?.downloadPlan != entry.downloadPlan
+        if !changed, case .model(let target) = operation, target != id,
+            previous.entry(for: target) != catalog.entry(for: target)
         {
-            return
-        }
-
-        catalogRefreshInProgress = true
-        defer { catalogRefreshInProgress = false }
-        let refreshed: MLModelCatalog
-        do {
-            refreshed = try await deps.catalogProvider.catalog()
-        } catch {
-            PhotoDiagnostics.shared.emit(
-                "MLCatalogRefresh", ["errorKind": error is CancellationError ? "cancelled" : "provider"],
-                throttleSeconds: 60)
-            return
-        }
-        guard !isShutDown else { return }
-        let wasVerified = isCatalogVerified
-        isCatalogVerified = true
-        lastCatalogRefreshAt = now
-        let previousCatalog = catalog
-        catalog = refreshed
-        let recoveredFromCatalogFailure =
-            if case .failed(let failure) = phase {
-                failure.kind == .catalog
+            if let next = catalog.entry(for: target), isSelectable(next) {
+                await select(target, intent: .automatic)
             } else {
-                false
-            }
-        if previousCatalog != refreshed || recoveredFromCatalogFailure || !wasVerified { emit() }
-        // Smart Search that is off uses only the gate of the catalog.
-        guard persistent.isEnabled else { return }
-
-        if persistent.selectedModelID == nil {
-            enterModelSelection()
-            return
-        }
-
-        guard let selectedID = persistent.selectedModelID,
-            let entry = refreshed.entry(for: selectedID),
-            canKeepUsing(entry)
-        else {
-            if recoveredFromCatalogFailure {
-                phase = activeModel == nil ? .selectingModel : .ready(lastCoverage)
+                let generation = begin(nil)
+                await retireSupersededDownloads(keeping: generation)
+                guard selectionIsCurrent(generation) else { return }
+                phase = .waiting(lastCoverage)
                 emit()
-                startIndexingLoopIfAvailable()
+                kick()
             }
             return
         }
-        if let previousEntry = previousCatalog.entry(for: selectedID),
-            previousEntry.descriptor != entry.descriptor
-                || previousEntry.downloadPlan != entry.downloadPlan
+        if let activeModel, activeModel.entry.id == id, activeModel.entry.descriptor == entry.descriptor,
+            entry.downloadPlan == nil || activeModel.entry.downloadPlan == entry.downloadPlan
         {
-            activationGeneration &+= 1
-            let refreshGeneration = activationGeneration
-            await retireSupersededDownloads(keeping: refreshGeneration)
-            guard selectionIsCurrent(refreshGeneration) else { return }
+            return
         }
-
-        let needsActivation: Bool
-        if let plan = entry.downloadPlan {
-            let active = activeModel?.entry.id == selectedID ? activeModel : nil
-            needsActivation =
-                active == nil
-                || active?.record.revision != plan.revision
-                || active?.entry.descriptor != entry.descriptor
-                || active?.entry.downloadPlan != entry.downloadPlan
-        } else if let active = activeModel, active.entry.id == selectedID {
-            needsActivation = active.entry.descriptor != entry.descriptor
-        } else {
-            needsActivation = deps.installer.anyInstalledRecord(for: entry) != nil
-        }
-        if needsActivation {
-            await activateSelectedModel(intent: .automatic)
-        } else if recoveredFromCatalogFailure {
-            phase = activeModel == nil ? .selectingModel : .ready(lastCoverage)
-            emit()
-            startIndexingLoopIfAvailable()
-        }
+        guard changed || (!phase.isBusy && activationTasks.isEmpty && hostedDownloads.isEmpty && entry.isDownloadable)
+        else { return }
+        let generation = begin(.model(id))
+        await retireSupersededDownloads(keeping: generation)
+        guard selectionIsCurrent(generation) else { return }
+        await prepare(intent: .automatic)
     }
 
     private func startCatalogRefreshLoopIfNeeded() {
@@ -2704,7 +2798,7 @@ public actor MLSmartSearchLifecycle {
                     return
                 }
                 guard !Task.isCancelled else { return }
-                await self?.refreshCatalogIfDue()
+                await self?.wake()
             }
         }
     }
