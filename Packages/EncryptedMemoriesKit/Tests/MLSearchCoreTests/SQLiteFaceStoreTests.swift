@@ -346,17 +346,15 @@ extension SQLiteFaceStore {
             let all = try store.analyzedPhotos()
             try store.apply(.update(group(other, in: store), [.name("Ben"), .birthday(birthDate)]), in: all)
             let participants = try [group(large, in: store), group(other, in: store)]
-            // The bad index points outside the two selected groups. The sealed assignment still identifies Ben.
-            try execute("UPDATE faces SET person_id=0 WHERE node_id='b1'", at: url)
-            let beforeRefusal = try store.persons(minimumPhotos: 1)
-            #expect(throws: FaceStoreError.unavailable) {
-                _ = try store.merge(participants, winner: large, choices: .init(name: "Anna"), in: all)
+            for (index, scopedLibrary) in [("0", all.subtracting([uid("b1")])), ("person_id || 'x'", all)] {
+                try execute("UPDATE faces SET person_id=\(index) WHERE node_id='b1'", at: url)
+                let shown = try store.persons(minimumPhotos: 1, in: scopedLibrary)
+                let repaired = try store.merge(shown, winner: large, choices: .init(name: "Anna"), in: scopedLibrary)
+                #expect(try store.faces(in: uid("b1")).first?.person == large)
+                try store.apply(.undo(repaired), in: scopedLibrary)
+                #expect(try store.faces(in: uid("b1")).first?.person == other)
+                #expect(try store.photos(ofPeopleNamed: "Ben") == [uid("b1"), uid("b2")])
             }
-            #expect(try store.persons(minimumPhotos: 1) == beforeRefusal)
-            let back = FaceAnalysis(uid: uid("b1"), faces: [try face(ben)])
-            try store.replaceFaces([back], version: version)
-            #expect(try store.faces(in: back.uid).first?.person == other)
-            #expect(try store.photos(ofPeopleNamed: "Ben") == [uid("b1"), uid("b2")])
             #expect(throws: FaceStoreError.choiceRequired) {
                 _ = try store.merge(participants, winner: large, choices: nil, in: all)
             }
@@ -376,6 +374,36 @@ extension SQLiteFaceStore {
             #expect(try store.faces(in: uid("b1")).first?.details == .init(name: "Ben", birthDate: birthDate))
             #expect(try store.faces(in: uid("a1")).first?.details == .init(name: "Anna"))
             #expect(throws: FaceStoreError.unavailable) { try store.apply(.undo(joined), in: all) }
+        }
+
+        try withStore { store, url in
+            let inputs = try ["a1", "a2", "b1", "b2"].map {
+                FaceAnalysis(uid: uid($0), faces: [try face($0.hasPrefix("a") ? anna : ben)])
+            }
+            try store.replaceFaces(inputs, version: version)
+            let library = Set(inputs.map(\.uid))
+            let winner = try #require(try store.faces(in: uid("a1")).first?.person)
+            let source = try #require(try store.faces(in: uid("b1")).first?.person)
+            try name("Other", source, in: store)
+            try execute(
+                """
+                CREATE TABLE preserved_face AS SELECT payload FROM faces WHERE node_id='b1';
+                UPDATE faces SET payload=x'00' WHERE node_id='b1';
+                """, at: url)
+            let shown = try store.persons(minimumPhotos: 1, in: library)
+            let changed = try store.merge(shown, winner: winner, choices: nil, in: library)
+            #expect(try store.faces(in: uid("b1")).isEmpty)
+            #expect(try store.faces(in: uid("b2")).first?.person == winner)
+            let directory = try PeopleDirectory(store.persons(in: library), progress: nil)
+            #expect(directory.named.map(\.id) == [winner])
+            #expect(try store.photos(ofPeopleNamed: "Other") == [uid("a1"), uid("a2"), uid("b2")])
+            try execute(
+                "UPDATE faces SET payload=(SELECT payload FROM preserved_face) WHERE node_id='b1';",
+                at: url)
+            #expect(try store.faces(in: uid("b1")).first?.person == source)
+            #expect(try store.faces(in: uid("b1")).first?.details.name == "Other")
+            try store.apply(.undo(changed), in: library)
+            #expect(try store.photos(ofPeopleNamed: "Other") == [uid("b1"), uid("b2")])
         }
 
         try withStore { store, _ in

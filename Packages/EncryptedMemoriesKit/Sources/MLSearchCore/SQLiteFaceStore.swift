@@ -130,6 +130,7 @@ public struct PersonCorrection: Sendable {
     public let person: FacePersonID
     fileprivate let id = UUID()
     fileprivate var prior: [FaceID: (FacePersonID, Bool)] = [:]
+    fileprivate var restoresCachedMembers = false
     fileprivate var originals: [FacePersonID: Original] = [:]
 }
 
@@ -190,6 +191,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             return result
         }
     }
+    private static let facesPerPage = 500
     private static let columns = "face_id, person_id, volume_id, node_id, quality, payload"
 
     /// An edit invalidates the previous undo. Background analysis does not.
@@ -475,8 +477,8 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             var rows: [Member] = []
             count = 0
             try run(
-                "SELECT \(Self.columns) FROM faces WHERE \(condition) ORDER BY person_id,face_id LIMIT 500",
-                [.integer(person), .integer(face)]
+                "SELECT \(Self.columns) FROM faces WHERE \(condition) ORDER BY person_id,face_id LIMIT ?",
+                [.integer(person), .integer(face), .integer(Int64(Self.facesPerPage))]
             ) {
                 count += 1
                 person = sqlite3_column_int64($0, 1)
@@ -488,16 +490,12 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         repeat {
             try Task.checkCancellation()
             try visit(editing ? read() : connection.withLock(read))
-        } while count == 500
+        } while count == Self.facesPerPage
     }
 
-    private func photoIDs(of id: FacePersonID, editing: Bool = false, progress: Progress? = nil) throws -> Set<PhotoUID>
-    {
+    private func photoIDs(of id: FacePersonID, editing: Bool = false) throws -> Set<PhotoUID> {
         var photos = Set<PhotoUID>()
-        try pages(of: id, editing: editing) { rows in
-            photos.formUnion(rows.map(\.face.uid))
-            progress?.totalUnitCount += Int64(rows.count)
-        }
+        try pages(of: id, editing: editing) { photos.formUnion($0.lazy.map(\.face.uid)) }
         return photos
     }
 
@@ -720,6 +718,61 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         return choice
     }
 
+    private struct MergeMembers {
+        var faces: [FaceID] = []
+        var photos: Set<PhotoUID> = []
+    }
+
+    /// The sealed assignment decides which merges include each face.
+    private func mergeMembers(
+        of participants: Set<FacePersonID>, in library: Set<PhotoUID>, progress: Progress?
+    ) throws -> (members: [FacePersonID: MergeMembers], hasUnreadable: Bool, repairsIndex: Bool) {
+        var members: [FacePersonID: MergeMembers] = [:]
+        var hasUnreadable = false
+        var repairsIndex = false
+        try run("SELECT \(Self.columns) FROM faces ORDER BY face_id") { statement in
+            try Task.checkCancellation()
+            if progress?.isCancelled == true { throw CancellationError() }
+            guard let row = member(statement, requireIndex: false) else {
+                hasUnreadable = true
+                return
+            }
+            guard participants.contains(row.person) else { return }
+            members[row.person, default: MergeMembers()].faces.append(row.face.id)
+            if library.contains(row.face.uid) {
+                members[row.person, default: MergeMembers()].photos.insert(row.face.uid)
+                repairsIndex = repairsIndex || !Self.index(statement, agreesWith: row.person)
+            }
+        }
+        return (members, hasUnreadable, repairsIndex)
+    }
+
+    private func mergeAssignments(
+        _ ids: [FaceID], from source: FacePersonID, progress: Progress?, change: inout PersonCorrection
+    ) throws {
+        for start in stride(from: 0, to: ids.count, by: Self.facesPerPage) {
+            try Task.checkCancellation()
+            if progress?.isCancelled == true { throw CancellationError() }
+            let batch = ids[start..<min(start + Self.facesPerPage, ids.count)]
+            let placeholders = Array(repeating: "?", count: batch.count).joined(separator: ",")
+            var rows: [(Member, Bool)] = []
+            try run(
+                "SELECT \(Self.columns) FROM faces WHERE face_id IN (\(placeholders)) ORDER BY face_id",
+                batch.map { .integer($0.rawValue) }
+            ) { statement in
+                guard let row = member(statement, requireIndex: false), row.person == source else {
+                    throw FaceStoreError.changed
+                }
+                rows.append((row, !Self.index(statement, agreesWith: row.person)))
+            }
+            guard rows.count == batch.count else { throw FaceStoreError.changed }
+            for (row, repairIndex) in rows {
+                try assign(row, to: change.person, repairIndex: repairIndex, change: &change)
+            }
+            progress?.completedUnitCount += Int64(rows.count)
+        }
+    }
+
     func merge(
         _ people: [FacePerson], winner: FacePersonID, choices: FacePersonDetails?, in library: Set<PhotoUID>,
         progress: Progress? = nil
@@ -728,28 +781,20 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         guard people.count > 1, participants.count == people.count else { throw FaceStoreError.invalidFace }
         progress?.totalUnitCount = 1
         let correction = try correct(winner) { change in
-            // A face filed under another group may still belong to a person being merged.
-            try run("SELECT \(Self.columns) FROM faces") { statement in
-                try Task.checkCancellation()
-                let indexed = FacePersonID(rawValue: sqlite3_column_int64(statement, 1))
-                let sealed = member(statement, requireIndex: false)?.person
-                if sealed != indexed,
-                    participants.contains(indexed) || sealed.map(participants.contains) == true
-                {
-                    throw FaceStoreError.unavailable
-                }
-            }
+            let proof = try mergeMembers(of: participants, in: library, progress: progress)
+            progress?.totalUnitCount += proof.members.values.reduce(0) { $0 + Int64($1.faces.count) }
             var result = try Record(nil)
             var largest: (id: FacePersonID, count: Int)?
             for person in people {
                 let id = person.id
                 let (row, value) = try original(id)
-                let count = try photoIDs(of: id, editing: true, progress: progress).intersection(library).count
+                let count = proof.members[id]?.photos.count ?? 0
                 guard !person.isHidden, value.details.hidden != true, !person.areDetailsUnreadable,
                     value.details == person.details,
                     count > 0 || (person.photoCount == 0 && value.details.name != nil)
                 else { throw FaceStoreError.changed }
-                if count > (largest?.count ?? 0) { largest = (id, count) }
+                let shownCount = proof.repairsIndex || proof.hasUnreadable ? person.photoCount : count
+                if shownCount > (largest?.count ?? 0) { largest = (id, shownCount) }
                 try result.keepExtensions(from: value)
                 change.originals[id] = row
             }
@@ -761,10 +806,11 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 contactIdentifier: Self.resolve(values.map(\.contactIdentifier), choice: choices?.contactIdentifier),
                 coverID: Self.resolve(values.map(\.coverID), choice: choices?.coverID))
             try write(result, of: winner)
-            try decide(winner, in: library, progress: progress, change: &change)
-            for person in people where person.id != winner {
-                try decide(person.id, in: library, progress: progress, change: &change)
-                try save(Original(), for: person.id)
+            change.restoresCachedMembers = true
+            for source in [winner] + people.map(\.id).filter({ $0 != winner }) {
+                try mergeAssignments(
+                    proof.members[source]?.faces ?? [], from: source, progress: progress, change: &change)
+                if source != winner, !proof.hasUnreadable { try save(Original(), for: source) }
             }
         }
         progress?.completedUnitCount += 1
@@ -802,22 +848,32 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         var movedCover = false
         try pages(of: source, editing: true) { page in
             if progress?.isCancelled == true { throw CancellationError() }
-            for var row in page where library.contains(row.face.uid) {
+            for row in page where library.contains(row.face.uid) {
                 let moves = moving?.contains(row.face.uid) != false
                 if moves {
                     remaining.remove(row.face.uid)
                     if row.face.id == cover { movedCover = true }
-                    row.person = change.person
                 }
-                if row.decided && row.person == source { continue }
-                change.prior[row.face.id] = (source, row.decided)
-                row.decided = true
-                try save(row)
+                try assign(row, to: moves ? change.person : source, change: &change)
             }
             progress?.completedUnitCount += Int64(page.count)
         }
         guard remaining.isEmpty else { throw FaceStoreError.invalidFace }
         return movedCover
+    }
+
+    private func assign(
+        _ row: Member, to person: FacePersonID, repairIndex: Bool = false, change: inout PersonCorrection
+    ) throws {
+        if row.person == person, row.decided {
+            if repairIndex { try save(row) }
+            return
+        }
+        change.prior[row.face.id] = (row.person, row.decided)
+        var updated = row
+        updated.person = person
+        updated.decided = true
+        try save(updated)
     }
 
     private func undo(_ change: PersonCorrection, in library: Set<PhotoUID>) throws {
@@ -827,7 +883,9 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             try transaction {
                 for (person, row) in change.originals { try save(row, for: person) }
                 for (id, prior) in change.prior {
-                    guard var row = try member(id), library.contains(row.face.uid) else { continue }
+                    guard var row = try member(id),
+                        change.restoresCachedMembers || library.contains(row.face.uid)
+                    else { continue }
                     (row.person, row.decided) = prior
                     try save(row)
                 }
@@ -897,6 +955,10 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         return result
     }
 
+    private static func index(_ statement: OpaquePointer, agreesWith person: FacePersonID) -> Bool {
+        sqlite3_column_type(statement, 1) == SQLITE_INTEGER && sqlite3_column_int64(statement, 1) == person.rawValue
+    }
+
     /// The only membership reader. An unreadable row supplies neither a match nor identity evidence.
     private func member(_ statement: OpaquePointer, requireIndex: Bool = true) -> Member? {
         let uid = Self.uid(statement, 2)
@@ -911,7 +973,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         return data.withUnsafeBytes { bytes in
             let person = FacePersonID(
                 rawValue: Int64(littleEndian: bytes.loadUnaligned(fromByteOffset: 32, as: Int64.self)))
-            guard !requireIndex || person.rawValue == sqlite3_column_int64(statement, 1) else { return nil }
+            guard !requireIndex || Self.index(statement, agreesWith: person) else { return nil }
             let sides = (0..<4).map {
                 Double(bitPattern: UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: $0 * 8, as: UInt64.self)))
             }

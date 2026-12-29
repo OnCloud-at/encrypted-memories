@@ -1690,6 +1690,37 @@ import Testing
                 _ = try await harness.lifecycle.searchUIDs("anna", scope: .semantic)
             }
         }
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
+        harness.governor.set(false)
+        let calls = CommitCounter()
+        _ = try await MutableAssets.$beforeRead.withValue(
+            { calls.increment() }, operation: { try await harness.lifecycle.searchUIDs("anna", limit: 1) })
+        func holdSearch(_ gate: ContinuationGate) async -> Task<[PhotoUID], any Error> {
+            let count = CommitCounter()
+            let pending = Task {
+                try await MutableAssets.$beforeRead.withValue({
+                    count.increment()
+                    if count.value == calls.value { await gate.wait() }
+                }) { try await harness.lifecycle.searchUIDs("anna", limit: 1) }
+            }
+            await gate.waitForEntry()
+            return pending
+        }
+        let ranking = try await harness.lifecycle.searchUIDs("anna", scope: .semantic, limit: 1)
+        try #require(ranking.count == 1)
+        let nameOnly = Set([uid("a"), uid("b")]).subtracting(ranking)
+        try #require(!nameOnly.isEmpty)
+        let adding = ContinuationGate()
+        let beforeLibraryChange = await holdSearch(adding)
+        harness.assets.setSnapshot(
+            .init(
+                uids: [uid("a"), uid("b"), uid("other"), uid("added")],
+                uidsWithoutFaces: [uid("other"), uid("added")], isAuthoritative: true))
+        await harness.lifecycle.noteLibraryChanged()
+        adding.release()
+        let afterLibraryChange = try await beforeLibraryChange.value
+        #expect(afterLibraryChange == ranking && nameOnly.isDisjoint(with: afterLibraryChange))
+
         harness.assets.setHydrating([uid("a"), uid("b")])
         #expect(try await harness.lifecycle.searchUIDs("anna", limit: 1).count <= 1)
         #expect(try await harness.lifecycle.people(in: uid("a")).isEmpty)
@@ -1698,7 +1729,7 @@ import Testing
             .init(uids: [uid("a"), uid("b")], uidsWithoutFaces: [uid("a"), uid("b")], isAuthoritative: false))
         #expect(try await harness.lifecycle.searchUIDs("anna", limit: 1).count <= 1)
         let directory = try await harness.lifecycle.peopleDirectory()
-        #expect(directory.visible.isEmpty && directory.named.first?.photoCount == 0)
+        #expect(directory.visible.isEmpty && directory.named.isEmpty)
         #expect(try await harness.lifecycle.personPhotos(person.id).isEmpty)
         #expect(try await harness.lifecycle.person(person.id) == nil)
         #expect(try await harness.lifecycle.people(in: uid("a")).isEmpty)
@@ -1714,20 +1745,6 @@ import Testing
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
         #expect(try await faces.read { try $0.analyzedPhotos() } == [uid("a")])
 
-        let calls = CommitCounter()
-        _ = try await MutableAssets.$beforeRead.withValue(
-            { calls.increment() }, operation: { try await harness.lifecycle.searchUIDs("anna") })
-        func holdSearch(_ gate: ContinuationGate) async -> Task<[PhotoUID], any Error> {
-            let count = CommitCounter()
-            let pending = Task {
-                try await MutableAssets.$beforeRead.withValue({
-                    count.increment()
-                    if count.value == calls.value { await gate.wait() }
-                }) { try await harness.lifecycle.searchUIDs("anna") }
-            }
-            await gate.waitForEntry()
-            return pending
-        }
         let query = await MLSmartSearchQueryCoordinator(lifecycle: harness.lifecycle, debounce: .zero)
         @MainActor func resolveName() async throws {
             try await FixedTextEncoder.$unavailable.withValue(true) {
@@ -1755,15 +1772,6 @@ import Testing
         try await resolveName()
         let ordinarySearch = try await harness.lifecycle.searchUIDs("anna", scope: .semantic)
         try #require(ordinarySearch == [uid("a")])
-        let adding = ContinuationGate()
-        let beforeLibraryChange = await holdSearch(adding)
-        harness.assets.setSnapshot(.authoritative([uid("a"), uid("another")]))
-        await harness.lifecycle.noteLibraryChanged()
-        adding.release()
-        #expect(try await beforeLibraryChange.value == ordinarySearch)
-        harness.assets.setSnapshot(.init(uids: [uid("a")], isAuthoritative: false, isAuthoritativeForFaces: true))
-        await harness.lifecycle.noteLibraryChanged()
-        try await resolveName()
         let hiding = ContinuationGate()
         let beforeEdit = await holdSearch(hiding)
         let hidden = try #require(try await harness.lifecycle.editPerson(.hide(person, true)))

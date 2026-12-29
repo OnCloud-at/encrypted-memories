@@ -1732,7 +1732,7 @@ public actor MLSmartSearchLifecycle {
         } catch {
             guard selectionIsCurrent(expectedGeneration) else { return nil }
             let outcome: MLSmartSearchPhase
-            if error is CancellationError || error as? MLModelInstallError == .cancelled {
+            if MLModelInstallError.isCancellation(error) {
                 outcome = .notInstalled(downloadable: entry.isDownloadable)
             } else {
                 outcome = .failed(Self.installFailure(error))

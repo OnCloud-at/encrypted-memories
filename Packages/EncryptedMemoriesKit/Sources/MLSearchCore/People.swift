@@ -10,9 +10,9 @@ public struct PeopleDirectory: Sendable {
     init(_ people: [FacePerson], progress: Double?) {
         self.progress = progress
         hidden = people.filter { $0.isHidden && !$0.areDetailsUnreadable && $0.photoCount > 0 }
-        named = people.filter { !$0.isHidden && $0.details.name != nil }
+        named = people.filter { !$0.isHidden && $0.photoCount > 0 && $0.details.name != nil }
         visible =
-            named.filter { $0.photoCount > 0 }
+            named
             + people.filter {
                 !$0.isHidden && $0.photoCount >= SQLiteFaceStore.minimumPhotos && $0.details.name == nil
             }

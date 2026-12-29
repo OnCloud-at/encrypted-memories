@@ -244,7 +244,7 @@ public actor FaceIndex {
                 nextInstallation = nil
                 await installer.removeInstalledRevisions(of: entry.id, keeping: revision)
             } catch {
-                if Task.isCancelled || error is CancellationError || error as? MLModelInstallError == .cancelled {
+                if Task.isCancelled || MLModelInstallError.isCancellation(error) {
                     nextInstallation = nil
                 } else {
                     PhotoDiagnostics.shared.increment("ml.faces.modelInstallFailed")
