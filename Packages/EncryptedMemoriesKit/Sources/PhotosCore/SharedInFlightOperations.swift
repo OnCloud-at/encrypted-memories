@@ -7,7 +7,7 @@ import Foundation
 /// caller waits for it any more. `invalidate()` detaches every running operation, so later callers start new ones,
 /// while the callers that already wait keep the answer of the operation they joined. `invalidateAndJoin()` also
 /// cancels the detached operations and waits until they ended, before their owner shuts the client down.
-actor SharedInFlightOperations<Key: Hashable & Sendable, Value: Sendable> {
+package actor SharedInFlightOperations<Key: Hashable & Sendable, Value: Sendable> {
     private struct Flight {
         var task: Task<Void, Never>?
         var waiters: [UUID: CheckedContinuation<Value, any Error>] = [:]
@@ -19,7 +19,9 @@ actor SharedInFlightOperations<Key: Hashable & Sendable, Value: Sendable> {
         private var callerCountWatchers: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
     #endif
 
-    func run(
+    package init() {}
+
+    package func run(
         _ key: Key,
         operation: @escaping @Sendable () async throws -> Value
     ) async throws -> Value {
@@ -35,12 +37,12 @@ actor SharedInFlightOperations<Key: Hashable & Sendable, Value: Sendable> {
     }
 
     /// The callers that wait now, over all running operations.
-    var waitingCallers: Int { flights.values.reduce(0) { $0 + $1.waiters.count } }
+    package var waitingCallers: Int { flights.values.reduce(0) { $0 + $1.waiters.count } }
 
     #if DEBUG
         /// Returns once `count` callers wait, without a clock. It lets a test start the next caller only after the
         /// previous one joined.
-        func waitUntilCallersWait(_ count: Int) async {
+        package func waitUntilCallersWait(_ count: Int) async {
             if waitingCallers >= count { return }
             await withCheckedContinuation { continuation in
                 callerCountWatchers.append((count, continuation))
@@ -48,11 +50,11 @@ actor SharedInFlightOperations<Key: Hashable & Sendable, Value: Sendable> {
         }
     #endif
 
-    func invalidate() {
+    package func invalidate() {
         current.removeAll()
     }
 
-    func invalidateAndJoin() async {
+    package func invalidateAndJoin() async {
         current.removeAll()
         let tasks = flights.values.compactMap(\.task)
         for task in tasks { task.cancel() }

@@ -204,14 +204,34 @@ public final class PhotoLocationIndex: PhotoPlaceSupportSource {
 
     /// Replace the whole index, including the persisted negative-result cache.
     public func replaceAll(_ snapshot: PhotoLocationSnapshot) {
+        replaceAll(Prepared(snapshot))
+    }
+
+    /// Build membership and query buckets alongside the detached store read.
+    public struct Prepared: Sendable {
+        fileprivate let coordinates: [PhotoCoordinate]
+        fileprivate let seen: Set<PhotoUID>
+        fileprivate let negatives: Set<PhotoUID>
+        fileprivate let buckets: [PhotoLocationQuerySnapshot.BucketID: [PhotoCoordinate]]
+
+        public init(_ snapshot: PhotoLocationSnapshot) {
+            coordinates = snapshot.coordinates
+            var members = Set(coordinates.lazy.map(\.uid))
+            negatives = snapshot.noLocationUIDs.subtracting(members)
+            members.formUnion(negatives)
+            seen = members
+            buckets = PhotoLocationIndex.makeBuckets(coordinates)
+        }
+    }
+
+    public func replaceAll(_ prepared: Prepared) {
         invalidatePlaceEvidence()
         resetPlaceEvidenceAdmission()
         allowed = nil
-        coordinates = snapshot.coordinates
-        seen = Set(coordinates.map(\.uid))
-        noLocationUIDs = snapshot.noLocationUIDs.subtracting(seen)
-        seen.formUnion(noLocationUIDs)
-        rebuildBuckets()
+        coordinates = prepared.coordinates
+        seen = prepared.seen
+        noLocationUIDs = prepared.negatives
+        buckets = prepared.buckets
         revision += 1
         warmPlaceEvidence()
     }
@@ -285,7 +305,7 @@ public final class PhotoLocationIndex: PhotoPlaceSupportSource {
             noLocationUIDs = retainedNegatives
             seen = Set(retained.map(\.uid))
             seen.formUnion(noLocationUIDs)
-            rebuildBuckets()
+            buckets = Self.makeBuckets(retained)
             scanProgress.found = retained.count
             invalidatePlaceEvidence()
             resetPlaceEvidenceAdmission()
@@ -367,16 +387,19 @@ public final class PhotoLocationIndex: PhotoPlaceSupportSource {
         querySnapshot().coordinates(in: box)
     }
 
-    private func rebuildBuckets() {
-        buckets.removeAll(keepingCapacity: true)
+    private nonisolated static func makeBuckets(
+        _ coordinates: [PhotoCoordinate]
+    ) -> [PhotoLocationQuerySnapshot.BucketID: [PhotoCoordinate]] {
+        var buckets: [PhotoLocationQuerySnapshot.BucketID: [PhotoCoordinate]] = [:]
         buckets.reserveCapacity(min(coordinates.count, 512))
         for coordinate in coordinates {
             guard Self.isValid(coordinate) else { continue }
             buckets[PhotoLocationQuerySnapshot.bucketID(for: coordinate), default: []].append(coordinate)
         }
+        return buckets
     }
 
-    private static func isValid(_ coordinate: PhotoCoordinate) -> Bool {
+    private nonisolated static func isValid(_ coordinate: PhotoCoordinate) -> Bool {
         coordinate.latitude.isFinite
             && coordinate.longitude.isFinite
             && (-90...90).contains(coordinate.latitude)

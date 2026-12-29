@@ -394,12 +394,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             account = cached
             DebugLog.log("bridge: OFFLINE - using cached account data (\(cached.addresses.count) addresses)")
         }
-        let accountClient = try SDKAccountClientBuilder.build(account: account, keyPassword: session.keyPassword)
-        DebugLog.log("bridge: account client built (\(accountClient.unlockedByKeyID.count) unlocked keys)")
-
-        // Crypto for streaming: the same address keys, kept as (armored, passphrase) so we can
-        // derive share/node keys and the per-file content session key on demand.
         let crypto = DriveCrypto(account: account, keyPassword: session.keyPassword)
+        let accountClient = crypto.accountClient(addresses: account.addresses)
+        DebugLog.log("bridge: account client built (\(accountClient.unlockedByKeyID.count) unlocked keys)")
         let photosVolumeBootstrap = PhotosVolumeBootstrapService(session: driveSession, crypto: crypto)
 
         let caches = policy.sdkCacheDirectory
@@ -2318,7 +2315,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         in links: [AlbumPhotoLinkBody], rootKey: () async throws -> UnlockableKey, crypto: DriveCrypto
     ) async throws -> [String: BurstFrameVerdicts.RelatedFile] {
         try await RelatedFileRead.files(
-            in: links, rootKey: rootKey, decrypt: { try crypto.decryptName($0, parent: $1) })
+            in: links, rootKey: { DriveParentKeyRing(crypto: crypto, parent: try await rootKey()) },
+            decrypt: { try $1.decryptName($0) })
     }
 
     /// The original of an edited photo of the own library, or nil. Each answer is kept for the session. A photo of
@@ -3277,11 +3275,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             let answer = try await LivePhotoMotionLinks.answer(
                 links: batches.flatMap { $0 }, nameLinkIDs: nameLinkIDs,
                 rootKey: { try await self.fileSource().nodeKey(ofLinkID: try await self.resolvePhotosRoot().nodeID) },
-                decrypt: { try crypto.decryptName($0, parent: $1) },
-                playbackPhotoIDs: playbackPhotoIDs,
-                decryptPlayback: { link, parent in
-                    try LivePhotoMotionLinks.isLoopingPlayback(of: link, parent: parent, crypto: crypto)
-                })
+                playbackPhotoIDs: playbackPhotoIDs, crypto: crypto)
             DebugLog.log(
                 "timeline: read the type of \(linkIDs.count) Live Photo related files in \(batches.count) requests, "
                     + "\(Int(Date().timeIntervalSince(start) * 1000)) ms, names read \(answer.namesRead); "

@@ -441,25 +441,16 @@ actor ProtonAlbumWriteService {
             throw AlbumPayloadPreparationError.linkMetadataUnavailable
         }
         try Task.checkCancellation()
-        let clearName = try crypto.decryptName(armoredName, parent: root)
+        let (clearName, photoKey) = try crypto.withParentRing(root) { parent in
+            let name = try parent.decryptName(armoredName)
+            try Task.checkCancellation()
+            return (name, try parent.unlockNode(key: nodeKey, passphrase: nodePassphrase))
+        }
         try Task.checkCancellation()
-        let clearPassphrase = try crypto.decryptPassphrase(nodePassphrase, parent: root)
+        let (newName, newPassphrase) = try crypto.encryptAlbumLink(
+            name: clearName, passphrase: photoKey.passphrase, to: album.key, signer: signer)
         try Task.checkCancellation()
-        let newName = try crypto.encryptAndSign(text: clearName, to: album.key, signer: signer)
-        try Task.checkCancellation()
-        let newPassphrase = try crypto.encrypt(text: clearPassphrase, to: album.key)
-        try Task.checkCancellation()
-        guard
-            let sha1 = try await resolveSHA1Hex(
-                item: item,
-                revisionXAttr: metadata.activeRevisionXAttr,
-                link: link,
-                nodeKey: nodeKey,
-                nodePassphrase: nodePassphrase,
-                root: root,
-                crypto: crypto
-            )
-        else {
+        guard let sha1 = try resolveSHA1Hex(item: item, metadata: metadata, photoKey: photoKey, crypto: crypto) else {
             throw AlbumPayloadPreparationError.contentHashUnavailable
         }
         try Task.checkCancellation()
@@ -605,23 +596,14 @@ actor ProtonAlbumWriteService {
     // MARK: SHA1 resolution (for ContentHash)
 
     private nonisolated static func resolveSHA1Hex(
-        item: AlbumAttachRequestItem,
-        revisionXAttr: String?,
-        link: AlbumPhotoLinkBody,
-        nodeKey: String,
-        nodePassphrase: String,
-        root: UnlockableKey,
-        crypto: DriveCrypto
-    ) async throws -> String? {
-        try Task.checkCancellation()
+        item: AlbumAttachRequestItem, metadata: AlbumPhotoMetadata, photoKey: UnlockableKey, crypto: DriveCrypto
+    ) throws -> String? {
         if let sha1 = item.sha1Hex, !sha1.isEmpty { return sha1.lowercased() }
-        // Fallback: the SHA1 digest Proton clients store in the (revision) XAttr.
-        guard let armoredXAttr = revisionXAttr ?? link.xAttr ?? link.fileProperties?.activeRevision?.xAttr else {
-            return nil
-        }
+        let link = metadata.link
+        guard let xAttr = metadata.activeRevisionXAttr ?? link.xAttr ?? link.fileProperties?.activeRevision?.xAttr
+        else { return nil }
         try Task.checkCancellation()
-        guard let photoKey = try? crypto.unlockNode(key: nodeKey, passphrase: nodePassphrase, parent: root),
-            let data = try? crypto.decryptXAttr(armoredXAttr, node: photoKey),
+        guard let data = try? crypto.decryptXAttr(xAttr, node: photoKey),
             let digest = (try? JSONDecoder().decode(AlbumXAttrDigests.self, from: data))?.common?.digests?.sha1,
             !digest.isEmpty
         else {

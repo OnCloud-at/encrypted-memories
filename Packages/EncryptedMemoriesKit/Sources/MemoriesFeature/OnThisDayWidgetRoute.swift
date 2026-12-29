@@ -34,7 +34,7 @@ public enum OnThisDayWidgetRoute {
         timeout: Duration = readinessTimeout
     ) async -> PhotoUID? {
         guard let request = model.takeLink() else { return nil }
-        let resolution = await resolve(request.token, in: model, folder: folder, timeout: timeout)
+        let resolution = await resolve(request, in: model, folder: folder, timeout: timeout)
         guard !Task.isCancelled else {
             model.releaseLink(request)
             return nil
@@ -52,15 +52,14 @@ public enum OnThisDayWidgetRoute {
     }
 
     private static func resolve(
-        _ token: String, in model: OnThisDayModel, folder: OnThisDayWidgetFolder, timeout: Duration
+        _ request: OnThisDayModel.LinkRequest, in model: OnThisDayModel,
+        folder: OnThisDayWidgetFolder, timeout: Duration
     ) async -> Resolution {
         guard let keys = await storedKeys(of: folder) else { return .unknown }
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-        while !Task.isCancelled, model.linkablePhotos == nil, clock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        guard let photos = model.linkablePhotos else { return .unknown }
+        await model.waitForLink(request, timeout: timeout)
+        guard !Task.isCancelled, model.pendingLink() == request, let photos = model.linkablePhotos
+        else { return .unknown }
+        let token = request.token
         // The shown day's cards answer a tap on today's widget at once; only a photo of another card or day needs the
         // whole library, which takes about a microsecond per photo away from the main actor.
         let cards = OnThisDayWidgetExporter.cards(of: model.content.stacks).map(\.uid)

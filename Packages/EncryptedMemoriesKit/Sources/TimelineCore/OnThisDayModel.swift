@@ -532,7 +532,33 @@ public final class OnThisDayModel {
     /// Counts the widget links; the library area takes each one once.
     public private(set) var linkRequestSignal = 0
     /// The link that waits for the library area until a resolution of it ends.
-    @ObservationIgnored private var waitingLink: LinkRequest?
+    @ObservationIgnored private var waitingLink: LinkRequest? {
+        didSet { for waiter in linkWaiters.values { waiter.finish() } }
+    }
+    @ObservationIgnored var waitUntilLinkDeadline: @MainActor (ContinuousClock.Instant) async throws -> Void = {
+        try await Task.sleep(until: $0, clock: .continuous)
+    }
+    @ObservationIgnored private var linkWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+
+    /// Each window can stop waiting independently. Read the current library again after a wake, since a
+    /// replacement or a hidden-memory update can arrive before this task resumes.
+    package func waitForLink(_ request: LinkRequest, timeout: Duration) async {
+        guard waitingLink == request, linkablePhotos == nil, timeout > .zero, !Task.isCancelled else { return }
+        let id = UUID()
+        let (events, waiter) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        linkWaiters[id] = waiter
+        let deadline = ContinuousClock.now + timeout
+        let timer = Task { [waitUntilLinkDeadline] in
+            try? await waitUntilLinkDeadline(deadline)
+            waiter.finish()
+        }
+        defer {
+            timer.cancel()
+            linkWaiters[id] = nil
+        }
+        for await _ in events where linkablePhotos != nil { break }
+    }
+
     /// How many resolutions of the waiting link run; while one runs, the link does not expire.
     @ObservationIgnored private var linkResolutions = 0
 
@@ -713,6 +739,9 @@ public final class OnThisDayModel {
         // Each sync step of the library recomputes. An equal value notifies no observer (the Observable macro compares
         // Equatable values), so an unchanged result leaves the control and the area alone.
         content = library.isComplete && !hiddenMemories.isUnknown ? .ready(stacks) : .loading(stacks)
+        if case .ready = content {
+            for waiter in linkWaiters.values { waiter.yield() }
+        }
         searchNextMemory(in: library.snapshot, after: reference, calendar: calendar, excluding: hidden)
         keepShownCards(in: stacks)
         if let playingUID, !stacks.contains(where: { shownUID(in: $0) == playingUID }) {

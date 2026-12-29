@@ -60,6 +60,17 @@ struct LivePhotoMotionLinks: Sendable {
     /// edited motion, and the read delivers each type together with the name, so only the requested names of videos
     /// decrypt. A failed root key read keeps the types, like the order pass of the same load: only the photos that
     /// need a name stay undecided until the next refresh.
+    static func answer(
+        links: [AlbumPhotoLinkBody], nameLinkIDs: Set<String>, rootKey: () async throws -> UnlockableKey,
+        playbackPhotoIDs: Set<String>, crypto: DriveCrypto
+    ) async throws -> Answer {
+        try await answer(
+            links: links, nameLinkIDs: nameLinkIDs,
+            rootKey: { DriveParentKeyRing(crypto: crypto, parent: try await rootKey()) },
+            decrypt: { try $1.decryptName($0) }, playbackPhotoIDs: playbackPhotoIDs,
+            decryptPlayback: { try isLoopingPlayback(of: $0, parent: $1, crypto: crypto) })
+    }
+
     static func answer<Key>(
         links: [AlbumPhotoLinkBody], nameLinkIDs: Set<String>, rootKey: () async throws -> Key,
         decrypt: (_ armoredName: String, _ rootKey: Key) throws -> String,
@@ -67,18 +78,12 @@ struct LivePhotoMotionLinks: Sendable {
         decryptPlayback: (_ link: AlbumPhotoLinkBody, _ rootKey: Key) throws -> Bool
     ) async throws -> Answer {
         var key: Key?
-        var keyFailure: (any Error)?
-        func sharedRootKey() async throws -> Key {
-            if let key { return key }
-            if let keyFailure { throw keyFailure }
-            do {
-                let read = try await rootKey()
-                key = read
-                return read
-            } catch {
-                keyFailure = error
-                throw error
-            }
+        var keyRequested = false
+        func loadKey() async throws -> Key {
+            keyRequested = true
+            let read = try await rootKey()
+            key = read
+            return read
         }
         var answer: Answer
         do {
@@ -86,7 +91,7 @@ struct LivePhotoMotionLinks: Sendable {
                 in: links,
                 decryptingNamesWhere: { link in
                     (link.linkID.map(nameLinkIDs.contains) ?? false) && isVideo(link.mimeType ?? "")
-                }, rootKey: sharedRootKey, decrypt: decrypt)
+                }, rootKey: loadKey, decrypt: decrypt)
             answer = Answer(files: files)
         } catch {
             try UploadError.rethrowIfCancelled(error)
@@ -108,7 +113,8 @@ struct LivePhotoMotionLinks: Sendable {
                 continue
             }
             do {
-                answer.playback[id] = try decryptPlayback(link, try await sharedRootKey())
+                if !keyRequested { _ = try await loadKey() }
+                if let key { answer.playback[id] = try decryptPlayback(link, key) }
             } catch {
                 try UploadError.rethrowIfCancelled(error)
             }
@@ -134,12 +140,12 @@ struct LivePhotoMotionLinks: Sendable {
     }
 
     static func isLoopingPlayback(
-        of link: AlbumPhotoLinkBody, parent: UnlockableKey, crypto: DriveCrypto
+        of link: AlbumPhotoLinkBody, parent: DriveParentKeyRing, crypto: DriveCrypto
     ) throws -> Bool {
         guard let xattr = playbackXAttr(of: link), let key = link.nodeKey, let passphrase = link.nodePassphrase else {
             throw DriveCryptoError.keyRing
         }
-        let node = try crypto.unlockNode(key: key, passphrase: passphrase, parent: parent)
+        let node = try parent.unlockNode(key: key, passphrase: passphrase)
         return isLoopingPlayback(in: try crypto.decryptXAttr(xattr, node: node))
     }
 

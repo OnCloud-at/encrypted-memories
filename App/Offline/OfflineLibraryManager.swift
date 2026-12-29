@@ -193,7 +193,7 @@ final class OfflineLibraryManager {
             let sessionLease = self.locationStore.configure(accountUID: accountUID, key: key)
             let store = self.locationStore
             let snapshot = await Task.detached(priority: .utility) {
-                store.loadSnapshot()
+                PhotoLocationIndex.Prepared(store.loadSnapshot())
             }.value
             guard !Task.isCancelled,
                 self.locationConfigurationGeneration == configurationGeneration,
@@ -202,7 +202,7 @@ final class OfflineLibraryManager {
             else { return }
             self.locationIndex.replaceAll(snapshot)
             // Map tiles come from Apple, so this runs only where the Map was opened before.
-            self.mapPrewarmer.prewarm(coordinates: self.locationIndex.coordinates)
+            self.mapPrewarmer.prewarm(self.locationCrawl)
             self.locationConfigurationTask = nil
         }
         if cacheRemovalGate.isClosed { cacheRemovalGate = JoinedShutdownGate() }
@@ -322,7 +322,7 @@ final class OfflineLibraryManager {
 
     func resumeMapAndPlaces(items: [PhotoItem]?, metadata: any PhotoMetadataProvider) {
         guard MapAndPlacesPolicy.isEnabled() else { return }
-        mapPrewarmer.prewarm(coordinates: locationIndex.coordinates)
+        mapPrewarmer.prewarm(locationCrawl)
         startLocationCrawl(items: items, metadata: metadata)
     }
 

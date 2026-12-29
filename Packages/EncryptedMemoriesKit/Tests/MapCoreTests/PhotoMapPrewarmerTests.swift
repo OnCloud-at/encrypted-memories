@@ -1,5 +1,6 @@
 import Foundation
 import MapKit
+import MediaLocationCore
 import PhotosCore
 import Testing
 
@@ -28,9 +29,11 @@ struct PhotoMapPrewarmerTests {
         defaults.set(false, forKey: AppSettingsKey.mapAndPlacesEnabled)
         PhotoMapPrewarmer.rememberViewport(CGSize(width: 500, height: 500), defaults: defaults)
         let prewarmer = PhotoMapPrewarmer(defaults: defaults)
-        prewarmer.prewarm(coordinates: [
+        let session = LocationCrawlSession(platform: .init(headStart: .zero, requiresStoreSession: false))
+        session.index.replaceAll([
             PhotoCoordinate(uid: PhotoUID(volumeID: "v", nodeID: "p"), latitude: 48, longitude: 16, date: .now)
         ])
+        prewarmer.prewarm(session)
         #expect(!prewarmer.isPrewarming)
     }
 }

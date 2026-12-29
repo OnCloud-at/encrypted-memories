@@ -1,4 +1,5 @@
 import Foundation
+import ProtonCoreCryptoDrivePatchedGoImplementation
 import ProtonCoreDataModel
 import Testing
 
@@ -144,24 +145,37 @@ struct SDKAccountClientAddressMappingTests {
         #expect(client.getAddressPrimaryPrivateKey(addressId: "nope") == nil)
     }
 
-    @Test func getAddressPrivateKeysReturnsActiveUnlockedKeysInOrder() {
-        let keyAData = Data("key-a-data".utf8)
-        let keyCData = Data("key-c-data".utf8)
+    @Test func getAddressPrivateKeysReturnsActiveUnlockedKeysInOrder() throws {
+        injectDefaultCryptoImplementation()
+        let builder = DriveCrypto(addressKeys: [], signers: [])
+        let user = makeKey(keyID: "user", keyFlags: 3, active: 1, primary: 1)
+        user.privateKey = try builder.generateLockedNodeKey(passphrase: "mailbox")
+        let root = UnlockableKey(armored: user.privateKey, passphrase: "mailbox")
+        let signer = DriveCryptoSigner(addressID: "a", addressKeyID: "user", email: "a@example.test", key: root)
+        let token = try builder.encryptWithDetachedSignature(text: "address", to: root, signer: signer)
+        let signed = makeKey(keyID: "signed", keyFlags: 3, active: 1, primary: 1)
+        signed.privateKey = try builder.generateLockedNodeKey(passphrase: "address")
+        signed.token = token.message
+        signed.signature = token.signature
+        let rejected = makeKey(keyID: "rejected", keyFlags: 3, active: 1, primary: 0)
+        rejected.privateKey = signed.privateKey
+        rejected.token = token.message
+        rejected.signature = try builder.encryptWithDetachedSignature(text: "other", to: root, signer: signer).signature
         let address = makeAddress(
-            addressID: "addr-1", email: "user@example.test", order: 0, status: .enabled,
+            addressID: "a", email: signer.email, order: 0, status: .enabled,
             keys: [
-                makeKey(keyID: "key-a", keyFlags: 3, active: 1, primary: 0),  // active + unlocked
-                makeKey(keyID: "key-b", keyFlags: 3, active: 0, primary: 0),  // inactive: excluded
-                makeKey(keyID: "key-c", keyFlags: 3, active: 1, primary: 0),  // active, unlocked
-                makeKey(keyID: "key-d", keyFlags: 3, active: 1, primary: 0),  // active, never unlocked
-            ]
-        )
-        let client = SDKAccountClient(
-            addresses: [address],
-            unlockedByKeyID: ["key-a": keyAData, "key-c": keyCData]
-        )
-
-        #expect(client.getAddressPrivateKeys(addressId: "addr-1") == [keyAData, keyCData])
+                signed, rejected, makeKey(keyID: "inactive", keyFlags: 3, active: 0, primary: 0),
+                makeKey(keyID: "unreadable", keyFlags: 3, active: 1, primary: 0), user,
+            ])
+        let account = AccountData(
+            userID: nil, userKeys: [user], addresses: [address], accountInfo: .init(quota: nil, primaryEmail: nil))
+        let crypto = DriveCrypto(account: account, keyPassword: "mailbox")
+        let client = crypto.accountClient(addresses: account.addresses)
+        #expect(crypto.signers.map(\.addressKeyID) == ["signed", "unreadable", "user"])
+        let keys = try #require(client.getAddressPrivateKeys(addressId: "a"))
+        #expect(keys.count == 2)
+        #expect(keys.first == client.getAddressPrimaryPrivateKey(addressId: "a"))
+        #expect(keys.last == client.unlockedByKeyID["user"])
     }
 
     @Test func getAddressPrivateKeysReturnsNilWhenNothingIsAvailable() {

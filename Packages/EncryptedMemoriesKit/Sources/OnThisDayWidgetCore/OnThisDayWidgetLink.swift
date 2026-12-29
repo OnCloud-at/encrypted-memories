@@ -40,9 +40,7 @@ public enum OnThisDayWidgetLink {
         /// The token bytes of `uid`: the start of the HMAC of its volume, a zero byte and its node.
         func bytes(for uid: PhotoUID) -> Data {
             var hmac = labelled
-            hmac.update(data: Data(uid.volumeID.utf8))
-            hmac.update(data: Data([0]))
-            hmac.update(data: Data(uid.nodeID.utf8))
+            hmac.update(data: Data("\(uid.volumeID)\0\(uid.nodeID)".utf8))
             return Data(hmac.finalize().prefix(OnThisDayLinkToken.byteCount))
         }
     }

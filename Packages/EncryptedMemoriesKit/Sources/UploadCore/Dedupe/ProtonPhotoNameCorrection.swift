@@ -35,9 +35,8 @@ public enum ProtonPhotoNameCorrection {
             base = ext.isEmpty ? "emptyName" : "emptyName.\(ext)"
         }
 
-        let placeholder = placeholderName(for: base)
         let cleaned = removingInvalidCharacters(from: base)
-        guard !cleaned.isEmpty, isValid(cleaned) else { return placeholder }
+        guard isValid(cleaned) else { return placeholderName(for: base) }
         return cleaned
     }
 

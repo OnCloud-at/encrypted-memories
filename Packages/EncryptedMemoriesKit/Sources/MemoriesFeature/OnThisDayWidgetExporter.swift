@@ -589,14 +589,23 @@ private final class Worker: @unchecked Sendable {
     /// same content, when a newer export replaced this one, or while another account's folder is still there.
     func export(_ request: ExportRequest, thumbnail: OnThisDayWidgetExporter.CachedThumbnail) async -> ExportResult {
         guard !blockedByOtherOwner else { return ExportResult(changed: false, missing: false, failed: true) }
-        var photos: [OnThisDayWidgetStore.Photo] = []
-        var stored: [StoredContent.Card] = []
+        // A retry still reads every card, but unchanged thumbnails already passed JPEG conversion.
+        var sources: [(card: ExportRequest.Card, data: Data, identity: StoredContent.Card)] = []
         for card in request.cards {
             guard !Task.isCancelled else { return ExportResult(changed: false, missing: false, failed: false) }
-            guard let cached = await thumbnail(card.uid), let jpeg = OnThisDayWidgetImage.jpeg(fromThumbnail: cached)
-            else { continue }
-            photos.append(OnThisDayWidgetStore.Photo(yearsAgo: card.yearsAgo, uid: card.uid, jpeg: jpeg))
-            stored.append(.init(uid: card.uid, digest: Data(SHA256.hash(data: cached))))
+            guard let cached = await thumbnail(card.uid) else { continue }
+            sources.append((card, cached, .init(uid: card.uid, digest: Data(SHA256.hash(data: cached)))))
+        }
+        if let storedContent, storedContent.request == request, sources.map(\.identity) == storedContent.cards {
+            return ExportResult(changed: false, missing: sources.count < request.cards.count, failed: false)
+        }
+        var photos: [OnThisDayWidgetStore.Photo] = []
+        var stored: [StoredContent.Card] = []
+        for (card, data, identity) in sources {
+            guard !Task.isCancelled else { return ExportResult(changed: false, missing: false, failed: false) }
+            guard let jpeg = OnThisDayWidgetImage.jpeg(fromThumbnail: data) else { continue }
+            photos.append(.init(yearsAgo: card.yearsAgo, uid: card.uid, jpeg: jpeg))
+            stored.append(identity)
         }
         let missing = stored.count < request.cards.count
         let content = StoredContent(request: request, cards: stored)
