@@ -1,0 +1,108 @@
+diff --git a/Sources/Client/ProtonDriveClient/Networking/Model/StreamForUpload.swift b/Sources/Client/ProtonDriveClient/Networking/Model/StreamForUpload.swift
+index 073e00c..89f536d 100644
+--- a/Sources/Client/ProtonDriveClient/Networking/Model/StreamForUpload.swift
++++ b/Sources/Client/ProtonDriveClient/Networking/Model/StreamForUpload.swift
+@@ -32 +32 @@ public final class StreamForUpload: NSObject, StreamDelegate, @unchecked Sendabl
+-    private var remainingBytes: [UInt8] = []
++    private var remainingBytes = 0..<0
+@@ -139,8 +139,6 @@ public final class StreamForUpload: NSObject, StreamDelegate, @unchecked Sendabl
+-            guard self.remainingBytes.isEmpty else {
+-                processRemainingBytes()
+-                return
+-            }
+-
+-            let baseAddress = buffer.baseAddress!
+-            readChunk(buffer) { result in
+-                self.handleReadResult(result, baseAddress: baseAddress)
++            if remainingBytes.isEmpty {
++                readChunk(buffer) { result in
++                    self.handleReadResult(result)
++                }
++            } else {
++                writeBufferedBytes(failure: "Failed to append stream data")
+@@ -151,14 +149,8 @@ public final class StreamForUpload: NSObject, StreamDelegate, @unchecked Sendabl
+-    private func processRemainingBytes() {
+-        do {
+-            try remainingBytes.withUnsafeBufferPointer { buffer in
+-                let bytesWritten = output.write(buffer.baseAddress!, maxLength: remainingBytes.count)
+-                if bytesWritten < 0 {
+-                    throw makeError(output.streamError, fallbackMessage: "Failed to append stream data")
+-                } else if bytesWritten < remainingBytes.count {
+-                    // We have bytes in the memory from the last time
+-                    // we were writing to the stream. We use them instead of asking the SDK.
+-                    // Once all the remaining bytes are written, ask the SDK for more
+-                    remainingBytes = Array(remainingBytes[bytesWritten...])
+-                } else {
+-                    remainingBytes = []
+-                }
++    private func handleReadResult(_ result: Result<Int32, Error>) {
++        switch result {
++        case .success(0):
++            closeAndCleanUp()
++        case .success(let read):
++            guard read > 0, read <= buffer.count else {
++                invokeStreamError(nil, fallbackMessage: "Invalid stream read length")
++                return
+@@ -166,2 +158,3 @@ public final class StreamForUpload: NSObject, StreamDelegate, @unchecked Sendabl
+-            hasFinishedWriting()
+-        } catch {
++            remainingBytes = 0..<Int(read)
++            writeBufferedBytes(failure: "Failed to write stream data")
++        case .failure(let error):
+@@ -172,24 +165,7 @@ public final class StreamForUpload: NSObject, StreamDelegate, @unchecked Sendabl
+-    private func handleReadResult(_ result: Result<Int32, Error>, baseAddress: UnsafeMutableRawPointer) {
+-        do {
+-            switch result {
+-            case .success(let read):
+-                if read == 0 {
+-                    // Marks the state closed so a deferred .hasSpaceAvailable does not trigger another read.
+-                    closeAndCleanUp()
+-                } else {
+-                    let bytesWritten = output.write(baseAddress, maxLength: Int(read))
+-                    if bytesWritten < 0 {
+-                        throw makeError(output.streamError, fallbackMessage: "Failed to write stream data")
+-                    } else if bytesWritten < Int(read) {
+-                        // Keep the remaining, unwritten bytes in the memory.
+-                        // On the next .hasSpaceAvailable event, we will write
+-                        // these bytes from the memory instead of asking the SDK.
+-                        remainingBytes = Array(self.buffer[bytesWritten..<Int(read)])
+-                    }
+-                }
+-            case .failure(let error):
+-                throw error
+-            }
+-            hasFinishedWriting()
+-        } catch {
+-            invokeStreamError(error)
++    // Only the active writer owns the buffer. Do not refill it until this range is empty.
++    private func writeBufferedBytes(failure: String) {
++        let start = remainingBytes.lowerBound
++        let written = output.write(buffer.baseAddress!.advanced(by: start), maxLength: remainingBytes.count)
++        guard written >= 0 else {
++            invokeStreamError(output.streamError, fallbackMessage: failure)
++            return
+@@ -196,0 +173,2 @@ public final class StreamForUpload: NSObject, StreamDelegate, @unchecked Sendabl
++        remainingBytes = remainingBytes.dropFirst(written)
++        hasFinishedWriting()
+diff --git a/Tests/UploadStreamTests.swift b/Tests/UploadStreamTests.swift
+index bc2f0fd..f479d58 100644
+--- a/Tests/UploadStreamTests.swift
++++ b/Tests/UploadStreamTests.swift
+@@ -30 +30 @@ final class UploadStreamTests: XCTestCase, @unchecked Sendable {
+-        let output = RecordingUploadOutput(closed: closed, firstWriteLimit: 1)
++        let output = RecordingUploadOutput(closed: closed, writeLimit: 1)
+@@ -49 +49 @@ final class UploadStreamTests: XCTestCase, @unchecked Sendable {
+-        XCTAssertEqual(output.writeSizes, [3, 2])
++        XCTAssertEqual(output.writeSizes, [3, 2, 1])
+@@ -136 +136 @@ private final class RecordingUploadOutput: OutputStream, @unchecked Sendable {
+-    private let firstWriteLimit: Int?
++    private let writeLimit: Int?
+@@ -142 +142 @@ private final class RecordingUploadOutput: OutputStream, @unchecked Sendable {
+-    init(closed: XCTestExpectation, firstWriteLimit: Int? = nil) {
++    init(closed: XCTestExpectation, writeLimit: Int? = nil) {
+@@ -144 +144 @@ private final class RecordingUploadOutput: OutputStream, @unchecked Sendable {
+-        self.firstWriteLimit = firstWriteLimit
++        self.writeLimit = writeLimit
+@@ -154 +154 @@ private final class RecordingUploadOutput: OutputStream, @unchecked Sendable {
+-            let count = storedWriteSizes.isEmpty ? min(firstWriteLimit ?? maxLength, maxLength) : maxLength
++            let count = min(writeLimit ?? maxLength, maxLength)
