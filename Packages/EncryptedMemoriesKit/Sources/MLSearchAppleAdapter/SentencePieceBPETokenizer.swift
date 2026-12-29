@@ -60,41 +60,43 @@ public final class SentencePieceBPETokenizer: MLTextTokenizer, @unchecked Sendab
     private let addEOS: Bool
     private let lowercases: Bool
 
-    public init(data: Data) throws {
-        let document: Document
-        do {
-            document = try JSONDecoder().decode(Document.self, from: data)
-        } catch {
+    public convenience init(data: Data) throws {
+        guard let document = try? JSONDecoder().decode(Document.self, from: data) else {
             throw SentencePieceBPETokenizerError.invalidVocabulary
         }
+        var vocabulary = Vocabulary()
+        vocabulary.byText.reserveCapacity(document.pieces.count)
+        vocabulary.append(document.pieces)
+        try self.init(document, vocabulary: vocabulary)
+    }
+
+    public convenience init(fileURL: URL) throws {
+        let batches: (Document, Vocabulary)?
+        do {
+            batches = try Self.readBatches(fileURL)
+        } catch is DecodingError {
+            // A different field order or a nested array may span an apparent record boundary.
+            batches = nil
+        }
+        if let (header, vocabulary) = batches {
+            try self.init(header, vocabulary: vocabulary)
+        } else {
+            try self.init(data: Data(contentsOf: fileURL, options: .mappedIfSafe))
+        }
+    }
+
+    private init(_ document: Document, vocabulary: Vocabulary) throws {
         guard document.type == "sentencepiece-bpe" else {
             throw SentencePieceBPETokenizerError.unsupportedType(document.type)
         }
-        guard document.contextLength > 0, !document.pieces.isEmpty else {
+        guard document.contextLength > 0, vocabulary.count > 0 else {
             throw SentencePieceBPETokenizerError.invalidVocabulary
         }
 
-        var byText: [String: Candidate] = [:]
-        byText.reserveCapacity(document.pieces.count)
-        var byteIDs = [Int32](repeating: -1, count: 256)
-        for (index, piece) in document.pieces.enumerated() {
-            let id = Int32(index)
-            // Byte-fallback pieces are control tokens, never direct matches.
-            if piece.piece.count == 6, piece.piece.hasPrefix("<0x"), piece.piece.hasSuffix(">"),
-                let byte = UInt8(piece.piece.dropFirst(3).dropLast(), radix: 16)
-            {
-                byteIDs[Int(byte)] = id
-                continue
-            }
-            // First writer wins on duplicate surface forms (matches sentencepiece).
-            if byText[piece.piece] == nil {
-                byText[piece.piece] = Candidate(id: id, score: piece.score)
-            }
-        }
-
         self.contextLength = document.contextLength
-        self.piecesByText = byText
-        self.byteFallbackIDs = byteIDs.contains(-1) ? [] : byteIDs
+        self.piecesByText = vocabulary.byText
+        let bytes = vocabulary.byteIDs
+        self.byteFallbackIDs = bytes.contains(-1) ? [] : bytes
         self.padID = document.padID
         self.bosID = document.bosID
         self.eosID = document.eosID
@@ -104,8 +106,67 @@ public final class SentencePieceBPETokenizer: MLTextTokenizer, @unchecked Sendab
         self.lowercases = document.lowercase ?? false
     }
 
-    public convenience init(fileURL: URL) throws {
-        try self.init(data: Data(contentsOf: fileURL, options: .mappedIfSafe))
+    private struct Vocabulary {
+        var byText: [String: Candidate] = [:]
+        var byteIDs = [Int32](repeating: -1, count: 256)
+        var count = 0
+
+        mutating func append(_ pieces: [Document.Piece]) {
+            for piece in pieces {
+                let id = Int32(count)
+                count += 1
+                // Byte-fallback pieces are control tokens, never direct matches.
+                if piece.piece.hasPrefix("<0x"), piece.piece.count == 6, piece.piece.hasSuffix(">"),
+                    let byte = UInt8(piece.piece.dropFirst(3).dropLast(), radix: 16)
+                {
+                    byteIDs[Int(byte)] = id
+                    continue
+                }
+                // First writer wins on duplicate surface forms (matches sentencepiece).
+                let candidate = Candidate(id: id, score: piece.score)
+                if let first = byText.updateValue(candidate, forKey: piece.piece) {
+                    byText[piece.piece] = first
+                }
+            }
+        }
+    }
+
+    // The exported vocabulary ends with a single array. Decode complete slices
+    // directly into the lookup table so only one slice needs a JSON index.
+    private static func readBatches(_ url: URL) throws -> (Document, Vocabulary)? {
+        let blockSize = 32 * 1024
+        guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > blockSize else { return nil }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+
+        func read() throws -> Data? {
+            try autoreleasepool { try handle.read(upToCount: blockSize) }
+        }
+
+        guard var buffer = try read(), let array = buffer.firstIndex(of: UInt8(ascii: "[")) else { return nil }
+        let decoder = JSONDecoder()
+        let header = try decoder.decode(Document.self, from: buffer[...array] + Data("]}".utf8))
+        buffer.removeSubrange(...array)
+
+        var vocabulary = Vocabulary()
+        // The 256,000-piece export averages 42 bytes per entry. This is only a capacity hint.
+        vocabulary.byText.reserveCapacity(min(256_000, size / 42))
+        func append(_ records: Data) throws {
+            let batch = Data("[".utf8) + records + Data("]".utf8)
+            vocabulary.append(try decoder.decode([Document.Piece].self, from: batch))
+        }
+
+        let separator = Data(#"}, {"piece":"#.utf8)
+        while let next = try read(), !next.isEmpty {
+            guard let split = buffer.range(of: separator, options: .backwards) else { return nil }
+            let comma = split.lowerBound + 1
+            try append(buffer[..<comma])
+            buffer = Data(buffer[(comma + 1)...])
+            buffer.append(next)
+        }
+        guard buffer.suffix(2).elementsEqual("]}".utf8) else { return nil }
+        try append(buffer.dropLast(2))
+        return (header, vocabulary)
     }
 
     public func tokenize(_ text: String) throws -> MLTokenizedText {

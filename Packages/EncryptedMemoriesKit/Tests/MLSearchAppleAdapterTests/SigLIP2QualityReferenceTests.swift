@@ -76,6 +76,25 @@ import Testing
         }
     }
 
+    @Test func vocabularyRejectsAnIncompleteFinalPiece() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let prefix = """
+            {"type": "sentencepiece-bpe", "context_length": 2, "pad_id": 0, "unk_id": 1,
+             "add_bos": false, "add_eos": false, "pieces": [{"piece": "a", "score": 0}, {"piece": "b", "score": 0},
+             {"piece": "c", "score": 0\(String(repeating: " ", count: 32_768))}, {"piece": "ab"
+            """
+        try Data((prefix + #", "score": -1}]}"#).utf8).write(to: url)
+        let tokenizer = try SentencePieceBPETokenizer(fileURL: url)
+        #expect(try tokenizer.tokenize("ab").inputIDs.first == 3)
+
+        try Data((prefix + "}]}").utf8).write(to: url)
+        #expect(throws: SentencePieceBPETokenizerError.invalidVocabulary) {
+            _ = try SentencePieceBPETokenizer(fileURL: url)
+        }
+    }
+
     private static func artifactDirectory() -> URL? {
         ProcessInfo.processInfo.environment["ENCRYPTED_MEMORIES_SIGLIP2_ARTIFACT"]
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
