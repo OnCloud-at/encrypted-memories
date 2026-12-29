@@ -31,6 +31,43 @@ import TimelineCore
         return rep.representation(using: .png, properties: [:])!
     }
 
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func settledZoomSharpensAResidentThumbnail() async throws {
+        let uid = PhotoUID(volumeID: "test", nodeID: "zoom")
+        let cache = ThumbnailCache(
+            namespace: "zoom-upgrade-\(UUID().uuidString)",
+            rootDirectory: timelineFeatureTestCacheRoot("zoom-upgrade"))
+        cache.storeToDisk(Self.pngData(side: 320), for: uid)
+        let feed = ThumbnailFeed(cache: cache, loader: StubLoader(), concurrency: 1, batch: 1)
+        let small = ThumbnailRequest(uid: uid, pixelSize: 96)
+        let prepared = await feed.feedCore.warmDecoded(
+            [small], priority: .visibleNow, limit: 1, useRequestedPixels: true)
+        try #require(prepared.decodedFromDisk == 1)
+        try #require(feed.memoryCGImage(for: uid)?.width == 96)
+        let item = PhotoItem(uid: uid, captureTime: .distantPast, mediaType: "image/png")
+        let source = RealMetalGridDataSource(
+            sections: [.init(id: "zoom", date: .distantPast, title: "", items: [item])], feed: feed)
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let grid = try #require(
+            MetalGridCoordinator(
+                device: device, dataSource: source,
+                gridProfile: TimelineGridProfileConfiguration.production.defaultProfile))
+        grid.streamTextures(visibleUIDs: [uid], overscanUIDs: [], uploadPixels: 96)
+        try #require(grid.cache.isResident(uid))
+
+        let (wakes, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        defer { continuation.finish() }
+        source.onImagesAvailable = { continuation.yield() }
+        let pending = grid.streamTextures(visibleUIDs: [uid], overscanUIDs: [], allowUpgrade: true, uploadPixels: 256)
+        try #require(pending, "The larger settled tile requests a sharper decode")
+        var updates = wakes.makeAsyncIterator()
+        while (feed.memoryCGImage(for: uid)?.width ?? 0) < 256 {
+            try #require(await updates.next() != nil, "The larger decode reaches the visible grid")
+        }
+        grid.streamTextures(visibleUIDs: [uid], overscanUIDs: [], allowUpgrade: true, uploadPixels: 256)
+        #expect(!grid.cache.residentTextureNeedsMeaningfulUpgrade(uid))
+    }
+
     /// Two visible thumbnails whose stored images are smaller than their tiles cannot get sharper. At critical pressure
     /// the decoded tier holds one image, so frames that ask for the evicted one again would never end.
     @Test @MainActor func criticalPressurePurgesBothTiersAndFramesReadAgainOnlyAfterIt() async throws {

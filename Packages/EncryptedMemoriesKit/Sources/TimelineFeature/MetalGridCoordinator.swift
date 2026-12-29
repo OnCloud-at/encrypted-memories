@@ -1253,7 +1253,7 @@ extension MetalGridCoordinator {
     // MARK: Texture streaming (visible-first upload + off-main warm)
 
     @discardableResult
-    private func streamTextures(
+    func streamTextures(
         visibleUIDs: [PhotoUID],
         overscanUIDs: [PhotoUID],
         allowUpgrade: Bool = false,
@@ -1272,6 +1272,7 @@ extension MetalGridCoordinator {
             now: now,
             hasImage: { [dataSource] uid in dataSource.hasImage(for: uid) },
             canRetry: { [dataSource] uid in dataSource.canRetryThumbnail(for: uid) },
+            needsSharperSource: { [dataSource] uid in dataSource.needsSharperSource(for: uid, pixels: uploadPixels) },
             provideImage: { [dataSource] uid in dataSource.image(for: uid) },
             signposts: composeSignposts
         )

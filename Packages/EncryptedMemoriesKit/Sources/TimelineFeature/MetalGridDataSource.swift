@@ -13,6 +13,8 @@ protocol MetalGridDataSource: AnyObject {
     var flatUIDs: [PhotoUID] { get }
     /// Cheap "is a RAM image ready?" check (no decode/conversion) - drives upload selection.
     func hasImage(for uid: PhotoUID) -> Bool
+    /// True when RAM has an image whose decode is too small for the settled tile.
+    func needsSharperSource(for uid: PhotoUID, pixels: Int) -> Bool
     /// True when a missing thumbnail can still make progress through disk/network/decode. Backend-refused
     /// thumbnails draw as stable placeholders and must not keep the display link or warm queue alive.
     func canRetryThumbnail(for uid: PhotoUID) -> Bool
@@ -49,6 +51,7 @@ extension MetalGridDataSource {
     func retireLocalDemand() {}
     func resolveOverlays(for uids: [PhotoUID]) {}
     func canRetryThumbnail(for uid: PhotoUID) -> Bool { true }
+    func needsSharperSource(for uid: PhotoUID, pixels: Int) -> Bool { false }
     func prefetchWarm(_ requests: [ThumbnailRequest]) {}  // only the real source decodes; test sources opt out
     func setUserInteractionActive(_ active: Bool, owner: ThumbnailInteractionOwner) {}
 }
@@ -129,6 +132,10 @@ final class RealMetalGridDataSource: MetalGridDataSource {
 
     func hasImage(for uid: PhotoUID) -> Bool { feed.memoryCGImage(for: uid) != nil }
 
+    func needsSharperSource(for uid: PhotoUID, pixels: Int) -> Bool {
+        feed.feedCore.decodedNeedsSharperSource(uid, forPixels: pixels)
+    }
+
     func canRetryThumbnail(for uid: PhotoUID) -> Bool {
         !feed.isKnownUnfetchable(uid)
     }
@@ -160,7 +167,7 @@ final class RealMetalGridDataSource: MetalGridDataSource {
                 duplicateFiltered += 1
                 return false
             }
-            guard feed.memoryCGImage(for: request.uid) == nil else {
+            guard !hasImage(for: request.uid) || needsSharperSource(for: request.uid, pixels: request.pixelSize) else {
                 residentFiltered += 1
                 return false
             }
