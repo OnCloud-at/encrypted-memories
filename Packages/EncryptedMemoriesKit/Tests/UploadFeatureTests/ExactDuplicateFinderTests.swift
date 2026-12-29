@@ -2788,6 +2788,47 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(pending.recoveryRequirements?[source.nodeID]?.namedRelatedLinks, [child.nodeID])
     }
 
+    func testJointTrashDuringAnAttachmentReadCannotGiveUpTheKeepersCamera() async throws {
+        for initiallyLater in [true, false] {
+            let base = EditScenarioServer()
+            server = base
+            let kept = base.seedLink(digest: digest("still"))
+            let source = base.seedLink(digest: digest("still"))
+            let other = base.seedLink(digest: digest("still"))
+            let child = base.seedLink(digest: digest("video"), main: other)
+            base.setStoredDetails([StoredDetail(section: "Camera", field: "Model", value: Data("[6]".utf8))], of: kept)
+            let intent = pendingIntent(
+                kept: kept, duplicate: source, and: other, seed: "still", trashedAt: base.serverTime)
+            XCTAssertTrue(mergeJournal.record([intent]))
+            base.personTrash(source)
+            base.personTrash(other)
+            if initiallyLater { base.serverTime += 7200 }
+            base.personTrash(kept)
+            let changed = CopyEvidenceSwitch()
+            let checker = CopyBoundaryChecker(
+                base: base,
+                visibilityRead: { ids in
+                    guard ids.contains(child.nodeID), !changed.isSet,
+                        base.links.contains(where: { $0.linkID == other.nodeID && $0.state == .active })
+                    else { return }
+                    changed.set()
+                    base.serverTime += 7200
+                    base.personTrash(source)
+                    base.afterNextVisibilityRead {
+                        if !initiallyLater { base.personRestore(source) }
+                        base.personRestore(kept)
+                        base.serverTime += 60
+                        base.personTrash(kept)
+                    }
+                })
+            await finder(checker: checker).resolvePendingMerges()
+            XCTAssertTrue(changed.isSet)
+            let pending = try XCTUnwrap(mergeJournal.pendingMerges())
+            XCTAssertTrue(state(of: kept) == .active || !pending.isEmpty, "initially later: \(initiallyLater)")
+            XCTAssertTrue(mergeJournal.clear(pending))
+        }
+    }
+
     func testASecondDeletionWhileRestoringTheSourceStands() async throws {
         for video in [true, false] {
             let base = EditScenarioServer()
