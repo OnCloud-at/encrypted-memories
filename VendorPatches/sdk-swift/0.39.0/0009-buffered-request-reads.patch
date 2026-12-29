@@ -1,0 +1,158 @@
+diff --git a/Sources/Client/ProtonDriveClient/Networking/HttpClientRequestProcessor.swift b/Sources/Client/ProtonDriveClient/Networking/HttpClientRequestProcessor.swift
+index 51b2dc666..81a020226 100644
+--- a/Sources/Client/ProtonDriveClient/Networking/HttpClientRequestProcessor.swift
++++ b/Sources/Client/ProtonDriveClient/Networking/HttpClientRequestProcessor.swift
+@@ -88,24 +88,5 @@ enum HttpClientRequestProcessor {
+-        var contentData = Data()
+-        if httpRequestData.hasSdkContentHandle {
+-            // the API calls are performed in a non-streaming way,
+-            // so we buffer all request data in-memory before making a call
+-            let bufferLength = client.configuration.httpTransferBufferSize
+-            let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: bufferLength, alignment: MemoryLayout<UInt8>.alignment)
+-            let baseAddress = buffer.baseAddress!
+-
+-            while true {
+-                let streamReadRequest = Proton_Drive_Sdk_StreamReadRequest.with {
+-                    $0.bufferLength = Int32(buffer.count)
+-                    $0.bufferPointer = Int64(ObjectHandle(rawPointer: UnsafeRawPointer(baseAddress)))
+-                    $0.streamHandle = httpRequestData.sdkContentHandle
+-                }
+-                let read: Int32 = try await SDKRequestHandler.send(streamReadRequest, logger: client.logger)
+-                let dataFromThisRead = Data(bytes: baseAddress, count: Int(read))
+-                contentData.append(dataFromThisRead)
+-                if read == 0 {
+-                    break
+-                }
+-            }
+-            buffer.deallocate()
+-        }
+-
++        let contentData = try await readBody(
++            request: httpRequestData,
++            bufferLength: client.configuration.httpTransferBufferSize,
++            read: { try await SDKRequestHandler.send($0, logger: client.logger) }
++        )
+@@ -190,2 +171,20 @@ enum HttpClientRequestProcessor {
+-        let maximumBodySize = 16 * 1024 * 1024
+-        guard bufferLength > 0 else {
++        let content = try await readBody(
++            request: request, bufferLength: bufferLength, maximumBodySize: 16 * 1024 * 1024, read: read
++        )
++        return try await httpClient.requestSmallUpload(
++            method: request.method,
++            url: request.url,
++            content: content,
++            metadata: request.firstMultipartJsonContent,
++            headers: request.headers.map { ($0.name, $0.values) }
++        ).get()
++    }
++
++    static func readBody(
++        request: Proton_Drive_Sdk_HttpRequest,
++        bufferLength: Int,
++        maximumBodySize: Int = .max,
++        read: (Proton_Drive_Sdk_StreamReadRequest) async throws -> Int32
++    ) async throws -> Data {
++        guard request.hasSdkContentHandle else { return Data() }
++        guard request.sdkContentHandle != 0, bufferLength > 0, maximumBodySize > 0 else {
+@@ -194 +193 @@ enum HttpClientRequestProcessor {
+-        let bufferLength = min(bufferLength, maximumBodySize)
++        let bufferLength = min(bufferLength, maximumBodySize, Int(Int32.max))
+@@ -216,7 +215 @@ enum HttpClientRequestProcessor {
+-        return try await httpClient.requestSmallUpload(
+-            method: request.method,
+-            url: request.url,
+-            content: content,
+-            metadata: request.firstMultipartJsonContent,
+-            headers: request.headers.map { ($0.name, $0.values) }
+-        ).get()
++        return content
+@@ -267,23 +260,5 @@ enum HttpClientRequestProcessor {
+-        var contentData = Data()
+-        if httpRequestData.hasSdkContentHandle {
+-            // We expect that request data to be small, we need to fetch them whole
+-            let bufferLength = client.configuration.httpTransferBufferSize
+-            let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: bufferLength, alignment: MemoryLayout<UInt8>.alignment)
+-            let baseAddress = buffer.baseAddress!
+-            
+-            while true {
+-                let streamReadRequest = Proton_Drive_Sdk_StreamReadRequest.with {
+-                    $0.bufferLength = Int32(buffer.count)
+-                    $0.bufferPointer = Int64(ObjectHandle(rawPointer: UnsafeRawPointer(baseAddress)))
+-                    $0.streamHandle = httpRequestData.sdkContentHandle
+-                }
+-                let read: Int32 = try await SDKRequestHandler.send(streamReadRequest, logger: client.logger)
+-                let dataFromThisRead = Data(bytes: baseAddress, count: Int(read))
+-                contentData.append(dataFromThisRead)
+-                if read == 0 {
+-                    break
+-                }
+-            }
+-            buffer.deallocate()
+-        }
+-        
++        let contentData = try await readBody(
++            request: httpRequestData,
++            bufferLength: client.configuration.httpTransferBufferSize,
++            read: { try await SDKRequestHandler.send($0, logger: client.logger) }
++        )
+diff --git a/Tests/BufferedRequestTests.swift b/Tests/BufferedRequestTests.swift
+new file mode 100644
+index 000000000..4fc524d1a
+--- /dev/null
++++ b/Tests/BufferedRequestTests.swift
+@@ -0,0 +1,54 @@
++import Foundation
++import Testing
++
++@testable import ProtonDriveSDK
++
++@Suite struct BufferedRequestTests {
++    @Test func noBodyAndShortNativeReads() async throws {
++        var request = Proton_Drive_Sdk_HttpRequest()
++        let noBody = try await HttpClientRequestProcessor.readBody(request: request, bufferLength: 4) { _ in
++            Issue.record("read without a content handle")
++            return 0
++        }
++        #expect(noBody.isEmpty)
++        request.sdkContentHandle = 123
++        var chunks = [[UInt8](arrayLiteral: 1), [2, 3, 4, 5], []]
++        let result = try await HttpClientRequestProcessor.readBody(request: request, bufferLength: 4) { page in
++            #expect(page.streamHandle == 123 && page.bufferLength == 4)
++            let bytes = chunks.removeFirst()
++            let output = try #require(UnsafeMutablePointer<UInt8>(bitPattern: Int(page.bufferPointer)))
++            for (offset, byte) in bytes.enumerated() { output[offset] = byte }
++            return Int32(bytes.count)
++        }
++        #expect(result == Data([1, 2, 3, 4, 5]))
++
++        // The small upload keeps its independent size limit across multiple successful reads.
++        var calls = 0
++        await #expect(throws: ProtonDriveSDKError.self) {
++            try await HttpClientRequestProcessor.readBody(request: request, bufferLength: 4, maximumBodySize: 1) { page in
++                calls += 1
++                UnsafeMutablePointer<UInt8>(bitPattern: Int(page.bufferPointer))?.pointee = 1
++                return calls <= 2 ? 1 : 0
++            }
++        }
++        #expect(calls == 2)
++    }
++
++    @Test(arguments: [Int32(-1), 5, 0])
++    func aBadCountOrReadFailureRefusesTheWholeBody(failure: Int32) async {
++        let request = Proton_Drive_Sdk_HttpRequest.with { $0.sdkContentHandle = 123 }
++        var first = true
++        await #expect(throws: (any Error).self) {
++            try await HttpClientRequestProcessor.readBody(request: request, bufferLength: 4) { page in
++                if first {
++                    first = false
++                    UnsafeMutablePointer<UInt8>(bitPattern: Int(page.bufferPointer))?.pointee = 1
++                    return 1
++                }
++                if failure == 0 { throw URLError(.networkConnectionLost) }
++                return failure
++            }
++        }
++        #expect(!first)
++    }
++}
