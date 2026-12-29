@@ -346,7 +346,7 @@ actor PhotoVideoStreamSource {
     // MARK: - Key chain
 
     private func nodeKey(for link: LinkBody) async throws -> UnlockableKey {
-        if let cached = nodeKeyCache[link.linkID] { return cached }
+        if let cached = nodeKeyCache[link.linkID], cached.armored == link.nodeKey { return cached }
         let parent: UnlockableKey
         if let parentID = link.parentLinkID, !parentID.isEmpty {
             let parentLink = try await fetchLink(parentID)

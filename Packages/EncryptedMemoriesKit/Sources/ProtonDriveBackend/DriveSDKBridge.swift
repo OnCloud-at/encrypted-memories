@@ -2950,7 +2950,17 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         checkedSeriesRestoreCandidates = nil
         try await seriesRestoreReplay.forget(Set(uids))
         try Task.checkCancellation()
-        try await driveSession.trash(volumeID: root.volumeID, linkIDs: uids.map(\.nodeID), beforeSend: beforeSend)
+        do {
+            try await driveSession.trash(volumeID: root.volumeID, linkIDs: uids.map(\.nodeID), beforeSend: beforeSend)
+        } catch let error as DriveBatchActionError {
+            let moved = uids.filter { error.failure(for: [$0.nodeID]) == nil }
+            if !moved.isEmpty { await recordTrashed(moved, volumeID: root.volumeID) }
+            throw error
+        }
+        await recordTrashed(uids, volumeID: root.volumeID)
+    }
+
+    private func recordTrashed(_ uids: [PhotoUID], volumeID: String) async {
         // The next library refresh drops these photos; they keep their thumbnails in Recently Deleted. They
         // join the stored listing at once, so a relaunch before the next listing keeps them too.
         let known = (timelineStore?.items(for: uids) ?? []).map {
@@ -2968,7 +2978,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         // stayed empty). Costs one extra listing round-trip, only when the debug log is on.
         if DebugLog.isEnabled {
             let trashed = Set(
-                (try? await driveSession.listTrash(volumeID: root.volumeID))?.compactMap(\.linkID) ?? []
+                (try? await driveSession.listTrash(volumeID: volumeID))?.compactMap(\.linkID) ?? []
             )
             let missing = uids.map(\.nodeID).filter { !trashed.contains($0) }
             DebugLog.log(
@@ -3950,6 +3960,12 @@ extension DriveSDKBridge: EditedOriginalRevertRemote {
 }
 
 extension DriveSDKBridge: ExactDuplicateRemote {
+    nonisolated func requestFailure(_ error: any Error) -> FailureCause? {
+        if ProtonFailureClassifier.containsSDKCancellation(error) { return .cancelled }
+        if case .cancelled? = error as? ProtonAuthError { return .cancelled }
+        return ProtonFailureClassifier.requestFailure(error)
+    }
+
     func downloadRelatedFile(
         _ uid: PhotoUID, to destination: URL, allowsExpensiveNetwork: Bool
     ) async throws -> SeriesMemberSource {
@@ -4008,12 +4024,23 @@ extension DriveSDKBridge: ExactDuplicateRemote {
     /// Reads the node of each photo, so only the members of the groups that the screen ranks or merges cost a read.
     func nodeFacts(of uids: [PhotoUID]) async throws -> [PhotoUID: ExactDuplicateNodeFacts] {
         guard !uids.isEmpty else { return [:] }
+        return try await duplicateRead { try await $0.nodeFacts(of: uids) }
+    }
+
+    func rankingFacts(of uids: [PhotoUID]) async throws -> DuplicateRankingFacts {
+        try await duplicateRead { try await $0.rankingFacts(of: uids) }
+    }
+
+    func duplicateRead<T: Sendable>(
+        _ read: @Sendable (SDKAlbumCatalogBackend) async throws -> T
+    ) async throws -> T {
         do {
             return try await requestGovernor.causes.run(.duplicatesRead) {
-                try await makeAlbumCatalogBackend().nodeFacts(of: uids)
+                try await read(makeAlbumCatalogBackend())
             }
         } catch {
             // The duplicates code knows a lost connection only as a URL error.
+            if ProtonFailureClassifier.containsSDKCancellation(error) { throw CancellationError() }
             throw ProtonFailureClassifier.relatedTransferSignal(error) ?? error
         }
     }

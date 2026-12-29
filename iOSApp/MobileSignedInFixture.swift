@@ -234,7 +234,7 @@ import os
                             "-EncryptedMemoriesDuplicatesPermanentMergeFailure")
                             ? .userAuthenticationRequired
                             : ProcessInfo.processInfo.arguments.contains(
-                                "-EncryptedMemoriesDuplicatesMergeFailure") ? .timedOut : nil,
+                                "-EncryptedMemoriesDuplicatesMergeFailure") ? .notConnectedToInternet : nil,
                         refusesKeep: ProcessInfo.processInfo.arguments.contains(
                             "-EncryptedMemoriesDuplicatesKeepRefused"),
                         fingerprints: Dictionary(
@@ -790,6 +790,9 @@ import os
                     return .success(.merged(kept: request.kept, trashed: [], keptDuplicates: kept))
                 }
                 if let failure, request.group.id == requests.first?.group.id {
+                    if failure == .notConnectedToInternet {
+                        run.noteUnchangedFailures([request.group.id], network: .init(isReachable: false))
+                    }
                     return .failure(URLError(failure))
                 }
                 return .success(

@@ -40,7 +40,7 @@ public struct PossibleDuplicatePolicy: Sendable, Equatable {
     /// The longest distance between two photos of the same moment, in meters.
     static let momentMeters = 200.0
     /// The most photos in one candidate group of the same moment. It bounds the comparisons, one read, and the group.
-    static let momentGroupSize = 50
+    static let momentGroupSize = PhotoUID.nodeBatchSize
 
     /// The rule of the apps on every platform: the same shape, so a smaller copy counts, and videos too.
     public static let standard = PossibleDuplicatePolicy(rule: .sameShape, includesVideos: true)
@@ -70,31 +70,70 @@ public struct PossibleDuplicatePolicy: Sendable, Equatable {
         of candidates: [[PhotoUID]], fingerprints: [PhotoUID: ExactDuplicateFingerprint],
         pictures: [PhotoUID: PictureSignature]? = nil
     ) -> [PossibleDuplicateGroup] {
-        candidates.flatMap { candidate in
-            var rest = candidate.compactMap { uid in
-                fingerprints[uid].flatMap { isComparable($0) ? (uid: uid, details: $0) : nil }
-            }
-            var groups: [PossibleDuplicateGroup] = []
-            while let first = rest.first {
-                let others = rest.dropFirst()
-                let picture = pictures?[first.uid]
-                let matching = others.filter { other in
-                    guard matches(first.details, other.details) else { return false }
-                    guard let pictures else { return true }
-                    guard let picture, let otherPicture = pictures[other.uid] else { return false }
-                    return picture.isSamePicture(as: otherPicture)
-                }
-                let matched = Set(matching.map(\.uid))
-                rest = others.filter { !matched.contains($0.uid) }
-                guard !matching.isEmpty else { continue }
-                let differences = ExactDuplicateDetail.allCases.filter { detail in
-                    matching.contains { !first.details.equals($0.details, in: detail) }
-                }
-                groups.append(
-                    PossibleDuplicateGroup(members: [first.uid] + matching.map(\.uid), differences: differences))
-            }
-            return groups
+        comparedGroups(of: candidates, fingerprints: fingerprints, pictures: pictures) { true } ?? []
+    }
+
+    /// The anchor order matters. Only exact requirements can split a bucket. Tolerances
+    /// (distance, aspect ratio and time for moments) are still measured from its first remaining photo.
+    func comparedGroups(
+        of candidates: [[PhotoUID]], fingerprints: [PhotoUID: ExactDuplicateFingerprint],
+        pictures: [PhotoUID: PictureSignature]?, canContinue: () -> Bool
+    ) -> [PossibleDuplicateGroup]? {
+        struct Key: Hashable {
+            let video: Bool
+            let camera: String?
+            let time: Date?
         }
+        let slice = 256
+        var groups: [PossibleDuplicateGroup] = []
+        var comparisons = 0
+        for candidate in candidates {
+            var buckets: [Key: [Int]] = [:]
+            for (index, uid) in candidate.enumerated() {
+                if Task.isCancelled { return nil }
+                guard pictures == nil || pictures?[uid] != nil,
+                    let details = fingerprints[uid], isComparable(details)
+                else { continue }
+                let key = Key(
+                    video: Self.isVideo(details) == true, camera: rule == .sameSecond ? nil : details.device,
+                    time: rule == .sameMoment ? nil : details.captureTime)
+                buckets[key, default: []].append(index)
+            }
+            var ordered: [(Int, PossibleDuplicateGroup)] = []
+            for indices in buckets.values where indices.count > 1 {
+                var used = Set<Int>()
+                for (offset, start) in indices.enumerated() where !used.contains(start) {
+                    let anchor = candidate[start]
+                    guard let first = fingerprints[anchor] else { continue }
+                    let left = pictures?[anchor]
+                    var members = [anchor]
+                    var differences = Set<ExactDuplicateDetail>()
+                    for index in indices.dropFirst(offset + 1) where !used.contains(index) {
+                        if comparisons.isMultiple(of: slice) && (Task.isCancelled || !canContinue()) { return nil }
+                        comparisons += 1
+                        let uid = candidate[index]
+                        guard let other = fingerprints[uid], matches(first, other) else { continue }
+                        if let pictures {
+                            guard let left, let right = pictures[uid], left.isSamePicture(as: right) else { continue }
+                        }
+                        members.append(uid)
+                        used.insert(index)
+                        differences.formUnion(ExactDuplicateDetail.allCases.filter { !first.equals(other, in: $0) })
+                    }
+                    if members.count > 1 {
+                        ordered.append(
+                            (
+                                start,
+                                PossibleDuplicateGroup(
+                                    members: members,
+                                    differences: ExactDuplicateDetail.allCases.filter(differences.contains))
+                            ))
+                    }
+                }
+            }
+            groups += ordered.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+        return groups
     }
 
     /// The details that every comparison needs are known.
@@ -216,6 +255,7 @@ public enum PossibleDuplicateCheck: Sendable, Equatable {
     case checked(PossibleDuplicateScan)
     case deferred
     case failed
+    case interrupted(FailureCause)
 
     var scan: PossibleDuplicateScan? {
         if case .checked(let scan) = self { return scan }

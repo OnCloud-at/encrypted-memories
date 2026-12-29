@@ -54,6 +54,8 @@ public protocol ExactDuplicateMerging: Sendable {
     func currentKeepSuggestionItems() async -> [PhotoItem]?
     /// Checks the current server and local facts of a refused suggestion without writing.
     func canRetryKeepSuggestion(_ request: ExactDuplicateMergeRequest) async -> Bool
+    /// Checks that both lists still belong to the same content index snapshot.
+    func possibleCheckValidity() async -> @Sendable () -> Bool
     /// Different files of the library that belong together by `policy`. The copies of each group in `known` after their
     /// first copy count as one file. A deferred check keeps the prior list without offering Retry.
     func possibleDuplicates(
@@ -78,6 +80,8 @@ extension ExactDuplicateMerging {
     }
 
     public func activeCopiesAfterFailedMerge(_ members: [PhotoUID]) async -> Set<PhotoUID>? { nil }
+
+    public func possibleCheckValidity() async -> @Sendable () -> Bool { { true } }
 
     /// Mergers without a library read know nothing about different files.
     public func possibleDuplicates(
@@ -453,7 +457,7 @@ public final class ExactDuplicatesModel {
     /// The result of the last merge run: the number of merged copies, and what it left undone. Nil while a run goes on,
     /// before the first one, and after the person closed it.
     public var mergeResult: ExactDuplicateMergeResult? {
-        guard !isMerging && !isReconciling else { return nil }
+        guard !isMerging else { return nil }
         if counts.merged < counts.total && (counts.merged > 0 || mergedCopies == 0) {
             return ExactDuplicateMergeResult(
                 title: ExactDuplicateMergeNotice.summary(merged: counts.merged, total: counts.total), message: "")
@@ -502,14 +506,15 @@ public final class ExactDuplicatesModel {
     /// What the last merge of identical copies left undone.
     private(set) var notice: ExactDuplicateMergeNotice?
     private var retryEntries: [Entry] = []
+    @ObservationIgnored var runtimeState = LibraryRuntimeState.shared
 
-    public func canRetryFailedMerges(item: (PhotoUID) -> PhotoItem?) -> Bool {
-        guard canConfirmKeepSuggestions else { return false }
+    public func canRetryFailedMerges(online: Bool, item: (PhotoUID) -> PhotoItem?) -> Bool {
+        guard canConfirmKeepSuggestions, online else { return false }
         return retryEntries.contains { stillEligible($0, item: item) }
     }
 
     public func retryFailedMerges(item: (PhotoUID) -> PhotoItem?) async {
-        guard canConfirmKeepSuggestions else { return }
+        guard canConfirmKeepSuggestions, runtimeState.snapshot().network.isReachable else { return }
         let eligible = retryEntries.filter { stillEligible($0, item: item) }
         guard !eligible.isEmpty else { return }
         await perform(eligible, bulk: true, item: item, retrying: true)
@@ -520,7 +525,7 @@ public final class ExactDuplicatesModel {
     /// The finished part of Merge All, with the files that the running group has copied.
     private(set) var mergeAllFraction = 0.0
     private var mergeAllBytes: (copied: Int64, total: Int64)?
-    /// Merge All runs through reconciliation of the last batch.
+    /// Merge All ends when the last batch has an outcome, before the list refreshes.
     public private(set) var isMergingAll = false {
         didSet {
             if isMergingAll, !oldValue {
@@ -558,10 +563,14 @@ public final class ExactDuplicatesModel {
     private var hasInvalidatedGroups = false
     /// The last build failed, or it finished without an index.
     private var buildFailed = false
+    private var rankingInterrupted = false
     public private(set) var canRetryRead = true
 
     private func recordReadFailure(_ error: any Error) {
-        let cause = (error as? any FailureClassifiable)?.failureCause ?? .unknown
+        recordReadFailure((error as? any FailureClassifiable)?.failureCause ?? .unknown)
+    }
+
+    private func recordReadFailure(_ cause: FailureCause) {
         canRetryRead =
             canRetryRead
             && FailurePolicy.resolve(
@@ -1458,12 +1467,14 @@ public final class ExactDuplicatesModel {
 
     /// Publish one snapshot. If a read failed, keep only groups that still agree with the newer exclusions.
     func checkSimilar() async {
+        guard !isRetired, !Task.isCancelled else { return }
+        let current = await finder.possibleCheckValidity()
         var next = checkedLists
         var known = scannedGroups.map(\.members)
         var failed = false
         for list in [ExactDuplicateReviewList.possible, .moments] {
-            guard let policy = list.policy, !isRetired, !Task.isCancelled else { return }
-            let check = await finder.possibleDuplicates(excluding: known, policy: policy)
+            guard let policy = list.policy, !isRetired, !Task.isCancelled, current() else { return }
+            let check = failed ? .deferred : await finder.possibleDuplicates(excluding: known, policy: policy)
             if var scan = check.scan {
                 if list == .possible, let picture {
                     scan = PossibleDuplicateScan(
@@ -1472,13 +1483,19 @@ public final class ExactDuplicatesModel {
                 }
                 next[list] = CheckedReviewList(scan: scan, policy: policy)
             } else {
-                if case .failed = check { failed = true }
+                if check != .deferred {
+                    guard !Task.isCancelled, !isRetired else { return }
+                    if case .interrupted(let cause) = check { recordReadFailure(cause) }
+                    failed = true
+                    // A newer index invalidates the lists, but the read still failed.
+                    possibleCheckFailed = true
+                }
                 let excluded = Set(known.flatMap { $0.dropFirst() })
                 if let left = next[list]?.without(excluded, needsPicture: picture != nil) { next[list] = left }
             }
             if list == .possible { known += next[list]?.groups.map(\.members) ?? [] }
         }
-        guard !isRetired, !Task.isCancelled else { return }
+        guard !isRetired, !Task.isCancelled, current() else { return }
         possibleCheckFailed = failed
         checkedLists = next.mapValues { $0.without(trashedSinceLoad, needsPicture: picture != nil) ?? $0 }
     }
@@ -1503,6 +1520,7 @@ public final class ExactDuplicatesModel {
         guard !isMerging else { return }
         rankingFailed = false
         canRetryRead = true
+        rankingInterrupted = false
 
         stopDifferentFileChecks()
         loadGeneration += 1
@@ -1539,7 +1557,9 @@ public final class ExactDuplicatesModel {
             check.cancel()
         }
         // An open screen checks for different files once the identical copies are known.
-        guard checksAllGroups, checksDifferentFiles, generation == loadGeneration, !Task.isCancelled else { return }
+        guard !rankingInterrupted, checksAllGroups, checksDifferentFiles, generation == loadGeneration,
+            !Task.isCancelled
+        else { return }
         differentFileChecks = Task(priority: .utility) { [weak self] in
             await self?.checkSimilar()
         }
@@ -1558,6 +1578,14 @@ public final class ExactDuplicatesModel {
         return freshlyRankedGroups[group.id] != group.members
             && (refusals[group.id] != nil || lacksStoredFields(group)
                 || group.members.contains { sharedReviewMembers.contains($0) || checkedRawTagMembers.contains($0) })
+    }
+
+    /// A newer scan invalidates the photographs on a page, but the same worker still has to stop on an outage.
+    private func takeInterruption(_ page: ExactDuplicateRankingPage) {
+        guard let cause = page.interruption else { return }
+        recordReadFailure(cause)
+        rankingInterrupted = true
+        rankingFailed = true
     }
 
     private func canPublishCheck(_ generation: Int, _ revision: UInt64) -> Bool {
@@ -1587,7 +1615,7 @@ public final class ExactDuplicatesModel {
     }
 
     private func refreshKeepRefusals(_ rechecking: inout Set<String>?, generation: Int, revision: UInt64) async {
-        guard canPublishCheck(generation, revision) else { return }
+        guard !rankingInterrupted, canPublishCheck(generation, revision) else { return }
         let refusedIDs = rechecking?.filter { refusals[$0] != nil } ?? []
         let requested: [ExactDuplicateGroup]
         if rechecking != nil {
@@ -1611,6 +1639,7 @@ public final class ExactDuplicatesModel {
         // A refused group cannot be in the active plan. Its own check may finish during an unrelated merge.
         guard !refusedIDs.isEmpty, canPublishCheck(generation, revision) else { return }
         var byID: [PhotoUID: PhotoItem] = [:]
+        guard !rankingInterrupted else { return }
         if refusedIDs.contains(where: { differingByHash[$0] != nil }),
             let items = await finder.currentKeepSuggestionItems()
         {
@@ -1645,10 +1674,15 @@ public final class ExactDuplicatesModel {
         await waitWhile { isMerging }
         if generation == loadGeneration, let progress = reviewProgress {
             reviewProgress = ExactDuplicateScanProgress(
-                completed: min(progress.completed + page.groupCount, progress.total), total: progress.total)
+                completed: min(
+                    progress.completed + (page.interruption != nil ? page.members.count : page.groupCount),
+                    progress.total),
+                total: progress.total)
             rankingFraction = max(rankingFraction, checkedFraction ?? 0)
         }
-        guard canPublishCheck(generation, revision) else { return }
+        guard !isRetired, !hasInvalidatedGroups, !Task.isCancelled, generation == loadGeneration else { return }
+        takeInterruption(page)
+        guard revision == scanRevision else { return }
         takeFreshFingerprints(page, revision: revision)
     }
 
@@ -1824,7 +1858,7 @@ public final class ExactDuplicatesModel {
     }
 
     private func requestRanking() -> Task<Void, Never>? {
-        guard !isRetired, !hasOpenedScreen || checksAllGroups else { return nil }
+        guard !rankingInterrupted, !isRetired, !hasOpenedScreen || checksAllGroups else { return nil }
         let limit = checksAllGroups ? groupTotals.groups : 2 * Self.rankingPageSize
         let wanted = groups.prefix(limit).filter {
             !$0.isRanked && !rankingRequested.contains($0.id)
@@ -1869,7 +1903,7 @@ public final class ExactDuplicatesModel {
     /// Ranks the queued groups page by page until the queue is empty or the ranking is cancelled.
     private func drainRankingQueue(token: UUID) async {
         let finder = finder
-        while !Task.isCancelled, !rankingQueue.isEmpty {
+        while !Task.isCancelled, !rankingInterrupted, !rankingQueue.isEmpty {
             let ids = Array(rankingQueue.prefix(Self.rankingPageSize))
             rankingQueue.removeFirst(ids.count)
             let page = ids.compactMap { id -> ExactDuplicateGroup? in
@@ -1888,7 +1922,7 @@ public final class ExactDuplicatesModel {
                 await self?.apply(ranked, token: token, revision: revision)
             }
             await finder.rankMembers(of: page, ranked: apply)
-            if revision != scanRevision, rankingPublication.owns(token) {
+            if !rankingInterrupted, revision != scanRevision, rankingPublication.owns(token) {
                 let queued = Set(rankingQueue)
                 for id in ids where !queued.contains(id) {
                     guard let position = groupPositions[id], !group(at: position).isRanked else { continue }
@@ -1898,13 +1932,13 @@ public final class ExactDuplicatesModel {
             }
         }
         guard rankingTaskToken == token else { return }
-        if Task.isCancelled {
+        if Task.isCancelled || rankingInterrupted {
             // A closed screen stops the ranking. Groups that it did not rank can be requested again.
             let ranked = Set(groups.filter(\.isRanked).map(\.id))
             rankingRequested.formIntersection(ranked)
         }
         if !Task.isCancelled {
-            rankingFailed = groups.contains { !$0.isRanked && rankingRequested.contains($0.id) }
+            rankingFailed = rankingInterrupted || groups.contains { !$0.isRanked && rankingRequested.contains($0.id) }
         }
         ranking = nil
         rankingQueue = []
@@ -1912,7 +1946,7 @@ public final class ExactDuplicatesModel {
         rankingTaskToken = nil
         isCheckingGroups = false
         if rankingToken == token {
-            rankedGroups = rankingProgress?.total ?? 0
+            rankedGroups = (rankingInterrupted ? rankingProgress?.completed : rankingProgress?.total) ?? 0
             rankingProgress = nil
         }
     }
@@ -1934,11 +1968,16 @@ public final class ExactDuplicatesModel {
     /// stay one group: a group splits in place, and leaves when no two copies match. The part with the photo shown
     /// as kept keeps the group's ID. Only active rankings can publish a page.
     private func apply(_ page: ExactDuplicateRankingPage, token: UUID, revision: UInt64) {
-        guard rankingPublication.owns(token), revision == scanRevision else { return }
+        guard rankingPublication.owns(token), !Task.isCancelled else { return }
+        takeInterruption(page)
+        guard revision == scanRevision else { return }
         rememberReviewTags(page)
         if token == rankingToken, let progress = rankingProgress {
             rankingProgress = ExactDuplicateScanProgress(
-                completed: min(progress.completed + page.groupCount, progress.total), total: progress.total)
+                completed: min(
+                    progress.completed + (page.interruption != nil ? page.members.count : page.groupCount),
+                    progress.total),
+                total: progress.total)
             // An index rescan can add work to this worker; hold its displayed percentage until it catches up.
             rankingFraction = max(rankingFraction, checkedFraction ?? 0)
         }
@@ -1977,10 +2016,11 @@ public final class ExactDuplicatesModel {
     }
 
     private func rememberReviewTags(_ page: ExactDuplicateRankingPage) {
-        guard !page.checkedRawTagMembers.isEmpty else { return }
-        invalidateKeepSuggestions(for: Set(page.checkedRawTagMembers.flatMap { scannedHashesByMember[$0] ?? [] }))
-        checkedRawTagMembers.formUnion(page.checkedRawTagMembers)
-        for member in page.checkedRawTagMembers { rawReviewTags[member] = page.rawTags[member] }
+        let members = page.interruption != nil ? Set(page.members.values.joined()) : page.checkedRawTagMembers
+        guard !members.isEmpty else { return }
+        invalidateKeepSuggestions(for: Set(members.flatMap { scannedHashesByMember[$0] ?? [] }))
+        checkedRawTagMembers.formUnion(members)
+        for member in members { rawReviewTags[member] = page.rawTags[member] }
     }
 
     private func remember(
@@ -2151,7 +2191,7 @@ public final class ExactDuplicatesModel {
             failBuild()
             return
         }
-        guard generation == loadGeneration else { return }
+        guard generation == loadGeneration, !rankingInterrupted else { return }
         if changed {
             guard !isMerging, await scan(generation: generation) else {
                 // A merge holds the list; the groups are read again after it.
@@ -2259,7 +2299,7 @@ public final class ExactDuplicatesModel {
         stopMergeAll()
     }
 
-    /// Stops owned copies. The running group finishes; no further group starts.
+    /// Stops owned copies. Up to four groups already merging can finish.
     public func stopMergeAll() {
         guard canStopMergeAll else { return }
         mergeRun?.stopCopies()
@@ -2273,6 +2313,7 @@ public final class ExactDuplicatesModel {
     public func pauseMerging() {
         guard isMergingAll, !continuesInBackground else { return }
         isMergePaused = true
+        mergeRun?.setPaused(true)
         if isMergeBatchRunning { batchOverlappedPause = true }
     }
 
@@ -2286,6 +2327,7 @@ public final class ExactDuplicatesModel {
 
     /// Continues a paused Merge All.
     public func resumeMerging() {
+        mergeRun?.setPaused(false)
         isMergePaused = false
         wakeMergeResumers()
     }
@@ -2320,7 +2362,7 @@ public final class ExactDuplicatesModel {
         }
     }
 
-    /// A single confirmation, Merge All and its retry share one run and publish one result after reconciliation.
+    /// A single confirmation, Merge All and its retry share one run and publish the result before refreshing the list.
     @discardableResult
     private func perform(
         _ entries: [Entry], bulk: Bool, item: (PhotoUID) -> PhotoItem?, skipped: MergeTally = .init(),
@@ -2358,29 +2400,30 @@ public final class ExactDuplicatesModel {
             }
         }
         var pending = entries[...]
-        while !pending.isEmpty {
+        var deferred: [Entry] = []
+        var secondPass = false
+        while !pending.isEmpty || !deferred.isEmpty {
             if reportsProgress { await waitWhileMergePaused() }
             guard !isStoppingMergeAll, !Task.isCancelled, !isRetired else { break }
+            if pending.isEmpty {
+                pending = deferred[...]
+                deferred = []
+                secondPass = true
+            }
+            if secondPass && runtimeState.snapshot().network.isOffline { break }
             let batch = pending.prefix(Self.mergeBatchSize)
             let requests = batch.filter { stillEligible($0, bulk: bulk, item: item) }.map(\.request)
             let submitted = Set(requests.map(\.group.id))
-            let offset = entries.count - pending.count
+            let offset = entries.count - pending.count - deferred.count
             batchOverlappedPause = false
-            var results = requests.isEmpty ? [] : await mergeBatch(requests, offset: offset, in: run)
+            let results = requests.isEmpty ? [] : await mergeBatch(requests, offset: offset, in: run)
             let interrupted = reportsProgress && batchOverlappedPause
-            if interrupted { results = await retryInterruptedGroups(of: requests, results: results, in: run) }
             let received = Dictionary(uniqueKeysWithValues: results.map { ($0.id, $0.result) })
             let missing = batch.filter { submitted.contains($0.id) && received[$0.id] == nil }
             pending = pending.dropFirst(batch.count)
-            tally.connectionLost = results.endsWithLostConnection
-            let halt =
-                tally.connectionLost || (!missing.isEmpty && (!interrupted || results.isEmpty))
-                || (!results.isEmpty && results.allSatisfy { (try? $0.result.get()) == nil })
-            if !missing.isEmpty, !halt && !isStoppingMergeAll {
-                pending = (missing + pending)[...]
-            } else {
-                for entry in missing { tally.wait(entry) }
-            }
+            let network = runtimeState.snapshot().network
+            let pausedRead = interrupted && !network.isOffline
+            let previousDeferred = deferred.count
             var trashed: [PhotoUID] = []
             for entry in batch {
                 let id = entry.id
@@ -2427,12 +2470,32 @@ public final class ExactDuplicatesModel {
                         tally.wait(entry)
                         continue
                     }
+                    let transient = UploadError.isTransientReadFailure(error)
+                    let beforeWrite = run.networkBeforeWriteFailure(id)
+                    let disconnected = ConnectionLossWait.isConnectionFailure(error)
+                    let interruptedRead: Bool
+                    if case UploadError.backend = error {
+                        interruptedRead = pausedRead
+                    } else {
+                        interruptedRead = false
+                    }
+                    if bulk, let beforeWrite, !UploadError.isCancellation(error) {
+                        if !secondPass && !network.isOffline
+                            && (interruptedRead || (transient && (!disconnected || pausedRead)))
+                        {
+                            deferred.append(entry)
+                            continue
+                        }
+                        if (network.isOffline || beforeWrite.isOffline) && BackupSyncRunner.isTransientNetwork(error) {
+                            retry.append(entry)
+                        }
+                    }
+                    if disconnected { tally.connectionLost = true }
                     tally.groups.failed += 1
                     tally.failed = true
                     if entry.suggested != nil { unsettled.append(entry) }
-                    let transient = Self.canRetryMerge(after: error)
                     // A failed server read before any write is no refusal of the group.
-                    if case UploadError.backend = error, !interrupted, run.failedBeforeWriting(id) {
+                    if case UploadError.backend = error, !interrupted, beforeWrite != nil {
                         pendingReasons[hash] = ExactDuplicateMergeNotice.failed.message
                         continue
                     }
@@ -2446,15 +2509,27 @@ public final class ExactDuplicatesModel {
                             BackupSyncRunner.isTransientNetwork(error)
                                 ? L10n.string("backup.issue_network") : ExactDuplicateMergeNotice.failed.message
                         }
-                    if bulk && transient { retry.append(entry) }
                 }
+            }
+            let deferredCount = deferred.count - previousDeferred
+            // Stop an outage before starting more groups. The last batch can still take its one
+            // retry, and suspension can interrupt a whole batch of reads even on a healthy server.
+            let failedBatch = !results.isEmpty && results.allSatisfy { (try? $0.result.get()) == nil }
+            let resumeReads = interrupted && deferredCount > 0
+            let halt =
+                tally.connectionLost || (!missing.isEmpty && !interrupted)
+                || (!pending.isEmpty && failedBatch && !resumeReads)
+            if !missing.isEmpty, !halt && !isStoppingMergeAll {
+                pending = (missing + pending)[...]
+            } else {
+                for entry in missing { tally.wait(entry) }
             }
             invalidateKeepSuggestions(for: Set(batch.map(\.request.group.contentHash)))
             if reportsProgress {
-                let processed = offset + batch.count - missing.count
+                let processed = offset + batch.count - missing.count - deferredCount
                 advanceMergeAll(to: (processed, 0, nil), in: run)
             }
-            if halt || pending.isEmpty { mergeRun = nil }
+            if halt || (pending.isEmpty && deferred.isEmpty) { mergeRun = nil }
             if !trashed.isEmpty {
                 didTrashElsewhere(trashed)
                 await didTrash(trashed)
@@ -2463,22 +2538,9 @@ public final class ExactDuplicatesModel {
         }
         mergeRun = nil
         for entry in pending { tally.wait(entry) }
-        isReconciling = true
-        isMerging = false
-        if !tally.moved.isEmpty { await refreshFavorites?() }
-        if !isRetired, !staleGroups.isEmpty { await readFreshFingerprints(of: staleGroups.map(\.request.group)) }
-        if !isRetired, !reload, !staleGroups.isEmpty || !unsettled.isEmpty,
-            await scan(generation: loadGeneration)
-        {
-            await rank()
-        }
-        await refreshAfterMergeRun(reload: reload)
-        for entry in staleGroups where stillEligible(entry, bulk: bulk, item: item) {
-            refusals[entry.id] = .refused(nil)
-            invalidateKeepSuggestions(for: [entry.id])
-        }
+        for entry in deferred { tally.wait(entry) }
         var stayed: [PhotoUID]? = tally.stayed
-        if !unsettled.isEmpty {
+        if !bulk, !unsettled.isEmpty {
             let present =
                 isRetired ? nil : await finder.activeCopiesAfterFailedMerge(unsettled.flatMap(\.request.group.members))
             for entry in unsettled {
@@ -2507,8 +2569,22 @@ public final class ExactDuplicatesModel {
                     kept: tally.kept, keptPhotoUnreadable: tally.keptPhotoUnreadable, failed: tally.failed)
         }
         mergeAllReachedItsEnd = !stopped && complete
+        isReconciling = true
         endMergeRun()
+        if !tally.moved.isEmpty { await refreshFavorites?() }
+        if !isRetired, !staleGroups.isEmpty { await readFreshFingerprints(of: staleGroups.map(\.request.group)) }
+        if !isRetired, !reload, !staleGroups.isEmpty || !unsettled.isEmpty,
+            await scan(generation: loadGeneration)
+        {
+            await rank()
+        }
+        await refreshAfterMergeRun(reload: reload)
+        for entry in staleGroups where stillEligible(entry, bulk: bulk, item: item) {
+            refusals[entry.id] = .refused(nil)
+            invalidateKeepSuggestions(for: [entry.id])
+        }
         isReconciling = false
+        wakeMergeResumers()
         return outcome
     }
 
@@ -2627,25 +2703,6 @@ public final class ExactDuplicatesModel {
         return results
     }
 
-    /// Retry after a pause only when the finder knows that the request failed before it wrote anything.
-    private func retryInterruptedGroups(
-        of batch: [ExactDuplicateMergeRequest], results: [ExactDuplicateMergeAnswer], in run: ExactDuplicateMergeRun
-    ) async -> [ExactDuplicateMergeAnswer] {
-        let ids = Set(
-            results.compactMap { answer -> String? in
-                guard case .failure(let error) = answer.result, !UploadError.isCancellation(error),
-                    run.failedBeforeWriting(answer.id)
-                else { return nil }
-                return answer.id
-            })
-        guard !ids.isEmpty else { return results }
-        await waitWhileMergePaused()
-        guard !isStoppingMergeAll, !Task.isCancelled else { return results }
-        let retried = await mergeBatch(batch.filter { ids.contains($0.group.id) }, offset: 0, in: run)
-        let updated = Set(retried.map { $0.id })
-        return results.filter { !updated.contains($0.id) } + retried
-    }
-
     /// A page that read the metadata before the merge can still publish while the merge reports its trash, before
     /// the reload stops the ranking. Its publication ends first, so no old metadata come back. The worker keeps running;
     /// its pages no longer publish until the reload stops it, or until it ends on its own.
@@ -2658,12 +2715,6 @@ public final class ExactDuplicatesModel {
             knownFingerprints[member] = nil
             knownStoredDetails[member] = nil
         }
-    }
-
-    /// Unknown failures and permanent rejections need a new decision, not a blanket retry.
-    private static func canRetryMerge(after error: any Error) -> Bool {
-        if case UploadError.retryableBackend = error { return true }
-        return BackupSyncRunner.isTransientNetwork(error)
     }
 
     /// One reason only: a failure first, then the unreadable photo to keep, then the kept duplicates.

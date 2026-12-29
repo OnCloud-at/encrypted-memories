@@ -169,13 +169,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
 
     func findDuplicates(nameHashes: [String]) async throws -> [RemotePhotoDuplicate] {
         let context = try await resolveMaterial().context
-        let entries: [PhotoDuplicateEntry]
-        do {
-            entries = try await session.findPhotoDuplicates(volumeID: context.volumeID, nameHashes: nameHashes)
-        } catch ProtonAuthError.apiError(let code, let message)
-            where ProtonFailureClassifier.httpStatus(code) == .temporary
-        {
-            throw UploadError.retryableBackend(code: code, message: message)
+        let entries = try await readFromProton {
+            try await session.findPhotoDuplicates(volumeID: context.volumeID, nameHashes: nameHashes)
         }
         DebugLog.log("[Dedupe] duplicates query hashes=\(nameHashes.count) matches=\(entries.count)")
         return entries.map(Self.remoteDuplicate)
@@ -307,80 +302,114 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
     }
 
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
-        try await readCompounds([linkID]).compounds[linkID]
+        try await compounds(of: [linkID], trashed: [], strict: false)[linkID]?.compound
     }
 
     func editCompounds(earlier: String, replacement: String, own: Bool) async throws -> [String: UploadRemoteCompound] {
         let pair = [earlier, replacement]
-        return try await readCompounds(pair, library: own ? pair : [replacement]).compounds
+        let read = try await readCompounds(pair, trashed: [], strict: false, library: own ? pair : [replacement])
+        let files = read.compactMapValues(\.compound)
+        return files.count == pair.count ? files : [:]
     }
 
     func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound? {
-        try await readCompounds([linkID], trashed: true).compounds[linkID]
+        try await compounds(of: [linkID], trashed: [linkID], strict: false)[linkID]?.compound
     }
 
-    func mergeCompound(ofMainLink linkID: String, trashed: Bool) async throws -> UploadRemoteCompound? {
-        try await mergeCompoundSnapshot(ofMainLink: linkID, trashed: trashed).compound
+    func compounds(
+        of mains: [String], trashed: Set<String>, strict: Bool
+    ) async throws -> [String: UploadCompoundSnapshot] {
+        try await readCompounds(mains, trashed: trashed, strict: strict)
     }
 
-    func mergeCompoundSnapshot(
-        ofMainLink linkID: String, trashed: Bool
-    ) async throws -> (compound: UploadRemoteCompound?, named: Set<String>) {
-        let snapshot = try await readCompounds([linkID], trashed: trashed, strict: true)
-        return (snapshot.compounds[linkID], snapshot.named)
-    }
-
-    /// One edit asks for both mains together. A merge asks for one and keeps even incomplete evidence.
+    /// Keep observations even from rejected rows. Each resource belongs to exactly one requested main.
     private func readCompounds(
-        _ mains: [String], library: [String] = [], trashed: Bool = false, strict: Bool = false
-    ) async throws -> (compounds: [String: UploadRemoteCompound], named: Set<String>) {
+        _ mains: [String], trashed: Set<String>, strict: Bool, library: [String] = []
+    ) async throws -> [String: UploadCompoundSnapshot] {
+        guard !mains.isEmpty else { return [:] }
         let material = try await resolveMaterial()
-        let state = trashed ? 2 : 1
-        let response = try await session.readAlbumPhotoMetadata(volumeID: material.context.volumeID, linkIDs: mains)
-        let rows = response.links ?? []
-        var named = Set(rows.filter { mains.contains($0.link.linkID ?? "") }.flatMap(\.relatedPhotoLinkIDs))
-        named.subtract(mains)
-        guard let photos = response.mainPhotos(mains, state: state),
-            !strict || rows.allSatisfy({ $0.link.state == state && $0.photo?.carriesMainPhotoLinkID == true })
-        else { return ([:], named) }
-        let ids = named.union(mains)
-        var resources: [AlbumPhotoLinkBody] = []
-        do {
-            for batch in ids.sorted().chunked(by: UploadDedupePipeline.protonDuplicateBatchSize) {
-                let metadata = try await session.readPhotoLinksMetadata(
-                    shareID: material.context.shareID, linkIDs: batch)
-                for row in metadata.links ?? [] where strict {
-                    let revision = row.fileProperties?.activeRevision
-                    if row.linkID == mains.first { named.formUnion(revision?.observedRelatedPhotoLinkIDs ?? []) }
-                    if let child = row.linkID, revision?.photo?.mainPhotoLinkID == mains.first { named.insert(child) }
+        var rows: [AlbumPhotoMetadata] = []
+        var complete = Set(mains).count == mains.count
+        for page in mains.chunked(by: UploadDedupePipeline.protonDuplicateBatchSize) {
+            do {
+                let response = try await session.readAlbumPhotoMetadata(
+                    volumeID: material.context.volumeID, linkIDs: page)
+                let expected = Set(page)
+                let received = response.links ?? []
+                rows += received
+                if !response.isComplete || !received.allSatisfy({ $0.link.linkID.map(expected.contains) == true }) {
+                    complete = false
                 }
-                named.subtract(mains)
-                let page = try metadata.rows(requiringCompleteResponse: true)
-                guard page.matchesRequest(batch) else { return ([:], named) }
-                resources += page
+            } catch {
+                if !strict || rows.isEmpty { throw error }
+                complete = false
+                break
             }
-            var compounds: [String: UploadRemoteCompound] = [:]
-            for (id, photo) in photos {
-                let related = Set(photo.relatedPhotoLinkIDs)
-                var family = resources.filter { $0.linkID == id || related.contains($0.linkID ?? "") }
-                guard !strict || (photo.hasValidCaptureTime && related == named),
-                    family.confirmsMembers(of: id, related: related, state: state)
-                else { return ([:], named) }
-                if library.contains(id) { family.removeAll { $0.state == 2 } }
-                guard
-                    let compound = try decodeCompound(
-                        of: id, resources: family, photo: photo,
-                        related: related.intersection(family.compactMap(\.linkID)),
-                        material: material, expectedState: state, strict: strict)
-                else { return ([:], named) }
-                compounds[id] = compound
-            }
-            return (compounds, named)
-        } catch {
-            try Task.checkCancellation()
-            if !strict { throw error }
-            return ([:], named)
         }
+        var snapshots: [String: UploadCompoundSnapshot] = [:]
+        var owners: [String: Set<String>] = [:]
+        let byMain = Dictionary(grouping: rows, by: \.link.linkID)
+        for link in mains {
+            let named = Set((byMain[link] ?? []).flatMap(\.relatedPhotoLinkIDs)).subtracting([link])
+            snapshots[link] = (nil, named)
+            for id in named.union([link]) { owners[id, default: []].insert(link) }
+        }
+        guard complete else { return snapshots }
+        let related = snapshots.mapValues(\.named)
+        var resources: [String: [AlbumPhotoLinkBody]] = [:]
+        for page in owners.keys.sorted().chunked(by: UploadDedupePipeline.protonDuplicateBatchSize) {
+            let metadata: AlbumMetadataResponse<AlbumPhotoLinkBody>
+            do {
+                metadata = try await session.readPhotoLinksMetadata(shareID: material.context.shareID, linkIDs: page)
+            } catch {
+                try Task.checkCancellation()
+                if !strict { throw error }
+                return snapshots
+            }
+            let expected = Set(page)
+            var unexpected = false
+            for row in metadata.links ?? [] {
+                guard let id = row.linkID else {
+                    unexpected = true
+                    continue
+                }
+                let revision = row.fileProperties?.activeRevision
+                if snapshots[id] != nil {
+                    snapshots[id]?.named.formUnion(revision?.observedRelatedPhotoLinkIDs ?? [])
+                    snapshots[id]?.named.remove(id)
+                }
+                if let parent = revision?.photo?.mainPhotoLinkID, parent != id { snapshots[parent]?.named.insert(id) }
+                if !expected.contains(id) { unexpected = true }
+                resources[id, default: []].append(row)
+            }
+            guard metadata.isComplete, !unexpected else {
+                if !strict { _ = try metadata.rows(requiringCompleteResponse: true) }
+                return snapshots
+            }
+        }
+        for link in mains {
+            let state = trashed.contains(link) ? 2 : 1
+            guard let matches = byMain[link], matches.count == 1, let main = matches.first,
+                let photo = main.mainPhoto(id: link, state: state),
+                let children = related[link],
+                snapshots[link]?.named == children,
+                !strict || (main.link.state == state && photo.carriesMainPhotoLinkID && photo.hasValidCaptureTime)
+            else { continue }
+            let ids = children.union([link])
+            guard ids.allSatisfy({ owners[$0]?.count == 1 && resources[$0]?.count == 1 }) else { continue }
+            let files = ids.sorted().compactMap { resources[$0]?.first }
+            guard files.confirmsMembers(of: link, related: children, state: state) else { continue }
+            let skipped = Set(files.filter { library.contains(link) && $0.state == 2 }.compactMap(\.linkID))
+                .subtracting([link])
+            do {
+                snapshots[link]?.compound = try decodeCompound(
+                    of: link, resources: files.filter { !skipped.contains($0.linkID ?? "") }, photo: photo,
+                    related: children.subtracting(skipped), material: material, expectedState: state, strict: strict)
+            } catch {
+                if !strict { throw error }
+            }
+        }
+        return snapshots
     }
 
     private func decodeCompound(
@@ -398,17 +427,20 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
                 else { return nil }
             }
             var files: [String: UploadRemoteCompound.File] = [:]
+            var mainAttributes: DedupeXAttr?
             for resource in resources {
                 guard let resourceID = resource.linkID, !strict || resource.photoProperties?.hasValidTags != false,
                     resource.state == 1 || (expectedState == 2 && resource.state == 2),
                     let photo = resource.fileProperties?.activeRevision?.photo,
                     let armoredName = resource.name, let mimeType = resource.mimeType, !mimeType.isEmpty,
-                    let sha1 = try attributes(of: resource, parent: parent)?.common?.digests?.sha1,
+                    let attributes = try attributes(of: resource, parent: parent),
+                    let sha1 = attributes.common?.digests?.sha1,
                     UploadContentSHA1.digest(fromHex: sha1) != nil
                 else { return nil }
                 let clearName = try parent.decryptName(armoredName)
                 let correctedName = ProtonPhotoNameCorrection.correctedName(for: clearName)
                 guard !correctedName.isEmpty, files[resourceID] == nil else { return nil }
+                if resourceID == linkID { mainAttributes = attributes }
                 files[resourceID] = UploadRemoteCompound.File(
                     linkID: resourceID,
                     contentHash: ProtonPhotoHMAC.hex(message: sha1.lowercased(), key: material.hashKey),
@@ -419,14 +451,13 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             guard Set(files.keys) == related.union([linkID]), let mainFile = files[linkID],
                 let tags = photosRow.tags
             else { return nil }
-            let attributes = try attributes(of: currentMain, parent: parent)
-            let date = attributes?.iOSPhotos?.modificationTime.flatMap(InternetDateParser().date(from:))
+            let date = mainAttributes?.iOSPhotos?.modificationTime.flatMap(InternetDateParser().date(from:))
             let captureDate = photosRow.captureTime.flatMap { value -> Date? in
                 value.isFinite ? Date(timeIntervalSince1970: value) : nil
             }
             return UploadRemoteCompound(
                 main: mainFile, related: related.sorted().compactMap { files[$0] }, tags: Set(tags),
-                externalIdentifier: attributes?.iOSPhotos?.iCloudID, captureDate: captureDate, modificationDate: date,
+                externalIdentifier: mainAttributes?.iOSPhotos?.iCloudID, captureDate: captureDate, modificationDate: date,
                 allRelatedLinkIDs: Set(photosRow.relatedPhotoLinkIDs))
         }
     }
@@ -453,14 +484,18 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
     ) async throws -> [String: RemoteLinkVisibility] {
         guard !linkIDs.isEmpty else { return [:] }
         let context = try await resolveMaterial().context
-        do {
-            return try await session.fetchLinkVisibility(
+        return try await readFromProton {
+            try await session.fetchLinkVisibility(
                 shareID: context.shareID, linkIDs: linkIDs, requiresCompleteResponse: requiresCompleteResponse,
                 requiresExplicitPhotoRole: requiresExplicitPhotoRole)
-        } catch ProtonAuthError.apiError(let code, let message)
-            where ProtonFailureClassifier.httpStatus(code) == .temporary
-        {
-            throw UploadError.retryableBackend(code: code, message: message)
+        }
+    }
+
+    private func readFromProton<Value: Sendable>(_ read: () async throws -> Value) async throws -> Value {
+        do {
+            return try await read()
+        } catch {
+            throw ProtonFailureClassifier.temporaryAPIError(error) ?? error
         }
     }
 
@@ -1102,7 +1137,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         // Only a completed batch leaves the loop here: pages after a failed lineage save still counted, and a
         // later failure or cancellation still ended the pass through the loop's own error paths.
         if lineageSaveFailed { measurement?.finish(.partial) }
-        if runtime.thermalLevel < .serious, runtime.memoryPressure == .normal {
+        if runtime.allowsDuplicateCheck {
             try await retryFailedContentRows(
                 store: store, eventID: eventID, material: material, session: session, crypto: crypto,
                 measurement: measurement)

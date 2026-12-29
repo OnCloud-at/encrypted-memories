@@ -4,6 +4,9 @@ import Foundation
 
 /// SDK-agnostic photo identifier (mirrors the SDK's volume/node pair).
 public struct PhotoUID: Hashable, Sendable, Codable {
+    /// The number of nodes that one metadata request can read.
+    package static let nodeBatchSize = 50
+
     public let volumeID: String
     public let nodeID: String
     public init(volumeID: String, nodeID: String) {

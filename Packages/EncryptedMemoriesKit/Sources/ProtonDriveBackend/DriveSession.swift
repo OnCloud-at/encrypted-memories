@@ -644,7 +644,7 @@ extension DriveSession {
     ) async throws {
         guard !linkIDs.isEmpty else { return }
         var succeeded = 0
-        var refused = 0
+        var refused = Set<String>()
         var retryable = Set<String>()
         var firstError: String?
         let chunks = linkIDs.chunked(by: Self.batchRequestSize)
@@ -661,7 +661,7 @@ extension DriveSession {
                 // rejection refuses this request's links, and links of a transient failure or of unsent requests retry.
                 guard chunks.count > 1 else { throw error }
                 if ProtonFailureClassifier.isFinal(error) {
-                    refused += chunk.count
+                    refused.formUnion(chunk)
                 } else {
                     retryable.formUnion(chunk)
                 }
@@ -679,13 +679,13 @@ extension DriveSession {
                     continue
                 }
                 if let error = status.error, !error.isEmpty {
-                    refused += 1
+                    refused.insert(linkID)
                     if firstError == nil { firstError = error }
                 } else if let code = status.code {
                     if code == 1000 {
                         succeeded += 1
                     } else {
-                        refused += 1
+                        refused.insert(linkID)
                         if firstError == nil { firstError = "unsuccessful item status \(code)" }
                     }
                 } else {
@@ -694,12 +694,12 @@ extension DriveSession {
                 }
             }
         }
-        let failed = refused + retryable.count
+        let failed = refused.count + retryable.count
         DebugLog.log(
             "\(action): vol=\(volumeID.prefix(8))… n=\(linkIDs.count) ok=\(succeeded) failed=\(failed)"
                 + (firstError.map { " firstError=\($0)" } ?? ""))
         if failed > 0 {
-            throw DriveBatchActionError(failed: failed, retryableLinkIDs: retryable, total: linkIDs.count)
+            throw DriveBatchActionError(refused: refused, retryableLinkIDs: retryable, total: linkIDs.count)
         }
     }
 
@@ -916,8 +916,16 @@ struct AlbumReadIncompleteError: LocalizedError, FailureClassifiable, LibraryLoa
 }
 
 /// A batched link mutation partially or fully failed (per-item multistatus codes).
-struct DriveBatchActionError: LocalizedError {
-    let failed: Int
+struct DriveBatchActionError: LocalizedError, DuplicateTrashFailure {
+    let refused: Set<String>
+    var failed: Int { refused.count + retryableLinkIDs.count }
+
+    func failure(for links: Set<String>) -> (any Error)? {
+        let result = Self(
+            refused: refused.intersection(links), retryableLinkIDs: retryableLinkIDs.intersection(links),
+            total: links.count)
+        return result.failed == 0 ? nil : result
+    }
     /// Failed links without an unambiguous answer, and links of a request that failed for a transient reason or was
     /// never sent. Proton may still apply the change, so only these are worth another attempt; the other failed
     /// links were refused.

@@ -207,19 +207,91 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
         XCTAssertEqual(model.reviewGroups(.moments).first?.members, old)
     }
 
+    @MainActor
     func testAnEventDropsTheSavedFactsOfTheChangedPhotoOnly() async throws {
-        let pair = seedPossiblePair("one")
-        setLibrary([pair])
+        struct PartialPage: EditScenarioDuplicateRemote {
+            let base: EditScenarioServer
+            let missing: PhotoUID
+            var afterPage: @Sendable () throws -> Void = {}
+
+            func rankingFacts(of uids: [PhotoUID]) async throws -> DuplicateRankingFacts {
+                let read = try await base.nodeFacts(of: uids)
+                try afterPage()
+                return DuplicateRankingFacts(read.filter { $0.key != missing })
+            }
+        }
+        let pairs = (0..<24).map { seedPossiblePair("pair \($0)", second: Double($0 * 60)) }
+        let changed = pairs[8][1]
+        setLibrary(pairs)
         publishIndex(eventID: "event-1")
         let cache = try openCache()
-        _ = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape)
+        let remote = PartialPage(base: server, missing: changed)
+        let first = await finder(cache: cache, remote: remote).possibleDuplicates(excluding: [], policy: shape)
+        XCTAssertEqual(first.scan?.groups.map(\.members), pairs)
+        XCTAssertEqual(server.readCounts.nodeCalls, 2, "one page and only the incomplete pair")
+        XCTAssertEqual(nodeReads, 50)
 
         cache.advance(
-            volumeID: "vol", hashKeyEpoch: epoch, from: "event-1", to: "event-2", invalidating: [pair[1].nodeID])
+            volumeID: "vol", hashKeyEpoch: epoch, from: "event-1", to: "event-2", invalidating: [changed.nodeID])
         publishIndex(eventID: "event-2")
-        _ = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape)
+        let moving = PartialPage(base: server, missing: changed) { [epoch] in
+            cache.advance(
+                volumeID: "vol", hashKeyEpoch: epoch, from: "event-2", to: "event-3", invalidating: [changed.nodeID])
+        }
+        let stale = await finder(cache: cache, remote: moving).possibleDuplicates(excluding: [], policy: shape)
+        XCTAssertEqual(stale, .deferred)
+        XCTAssertEqual(nodeReads, 51, "no fallback under another cursor")
+        publishIndex(eventID: "event-3")
+        server.setFingerprint(.matchingOnly(changed), of: changed)
+        let fresh = await finder(cache: cache).possibleDuplicates(excluding: [], policy: shape)
+        XCTAssertEqual(fresh.scan?.groups.map(\.members), pairs.filter { !$0.contains(changed) })
+        XCTAssertEqual(nodeReads, 52, "only the changed photo is read again")
 
-        XCTAssertEqual(nodeReads, 3, "only the changed photo is read again")
+        let bounded = PossibleDuplicatePolicy(rule: .sameShape, includesVideos: true, readLimit: 48)
+        let before = nodeReads
+        let limited = await finder(cache: nil, remote: remote).possibleDuplicates(excluding: [], policy: bounded)
+        XCTAssertEqual(limited.scan?.groups.map(\.members), pairs.filter { !$0.contains(changed) })
+        XCTAssertEqual(nodeReads - before, 48, "a repair also costs photos")
+
+        for status in [nil, 429, 503] {
+            let isolated = try openCache()
+            publishIndex(eventID: "event-4")
+            let switching = PartialPage(base: server, missing: changed) {
+                [epoch, server = server!, manifest = manifest!] in
+                isolated.advance(
+                    volumeID: "vol", hashKeyEpoch: epoch, from: "event-4", to: "event-5", invalidating: [changed.nodeID]
+                )
+                Self.publishIndex(eventID: "event-5", server: server, manifest: manifest, epoch: epoch)
+                if let status { throw UploadError.retryableBackend(code: status, message: "") }
+            }
+            let model = ExactDuplicatesModel(finder: finder(cache: isolated, remote: switching))
+            await model.load()
+            let calls = server.readCounts.nodeCalls
+            await model.checkSimilar()
+            XCTAssertEqual(server.readCounts.nodeCalls - calls, 1, "the second rule cannot use a different cursor")
+            XCTAssertTrue(model.reviewGroups(.possible).isEmpty)
+            XCTAssertEqual(model.checkFailedNote != nil, status != nil, "only a failed read needs a notice")
+            XCTAssertTrue(model.canRetryRead)
+        }
+
+        let runs = (0..<3).map { run in
+            (0..<9).flatMap { seedPossiblePair("run-\(run)-\($0)", second: Double(run * 60)) }
+        }
+        setLibrary(runs)
+        publishIndex(eventID: "event-6")
+        let device = LibraryRuntimeState(initial: LibraryRuntimeSnapshot())
+        let heat = PartialPage(base: server, missing: changed) { device.update { $0.thermalLevel = .serious } }
+        let saved = try openCache()
+        var reader = finder(cache: saved, remote: heat)
+        reader.runtimeState = device
+        let start = nodeReads
+        let paused = await reader.possibleDuplicates(excluding: [], policy: .moments)
+        XCTAssertEqual(paused, .deferred)
+        XCTAssertEqual(nodeReads - start, 36, "two complete runs fit in the first node page")
+        device.update { $0.thermalLevel = .nominal }
+        let resumed = await finder(cache: saved).possibleDuplicates(excluding: [], policy: .moments)
+        XCTAssertNotNil(resumed.scan)
+        XCTAssertEqual(nodeReads - start, 54, "the next pass reuses the first page")
     }
 
     func testAPhotoOfAnotherVolumeDoesNotStopItsGroupFromSaving() async throws {
@@ -241,15 +313,32 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
         XCTAssertEqual(nodeReads, 3, "the photo of the own volume was saved; only the other one is read again")
     }
 
+    @MainActor
     func testALostConnectionEndsThePossibleCheckWithoutAResult() async throws {
         setLibrary((0..<40).map { seedPossiblePair("pair \($0)") })
         publishIndex(eventID: "event-1")
+        struct CancelledInventory: EditScenarioDuplicateRemote {
+            let base: EditScenarioServer
+            func libraryItems() async -> [PhotoItem]? {
+                let items = await base.libraryItems()
+                withUnsafeCurrentTask { $0?.cancel() }
+                return items
+            }
+            func ownPhotosVolumeID() async throws -> String {
+                XCTFail("a cancelled inventory never begins a snapshot")
+                return "vol"
+            }
+        }
+        let cancelled = finder(cache: try openCache(), remote: CancelledInventory(base: server))
+        let stopped = await Task { await cancelled.possibleDuplicates(excluding: [], policy: .standard) }.value
+        XCTAssertEqual(stopped, .deferred)
         server.isOffline = true
 
         let scan = await finder(cache: try openCache()).possibleDuplicates(excluding: [], policy: shape)
 
-        XCTAssertEqual(scan, .failed, "a partial result would hide photos without a word")
-        XCTAssertLessThan(nodeReads, 20, "the check does not try every pair")
+        XCTAssertEqual(scan, .interrupted(.network), "a partial result would hide photos without a word")
+        XCTAssertEqual(nodeReads, 48, "the check stops after the first page")
+        XCTAssertEqual(server.readCounts.nodeCalls, 1)
 
         let groups = (0..<ExactDuplicateFinder.rankingPageSize + 1).map { index in
             ExactDuplicateGroup(
@@ -261,7 +350,16 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
             XCTAssertEqual(page.groupCount, groups.count, "one page ends the ranking")
             XCTAssertTrue(page.connectionLost)
         }
-        XCTAssertLessThan(nodeReads - before, 20)
+        XCTAssertLessThanOrEqual(
+            nodeReads - before, 2 * ExactDuplicateFinder.rankingPageSize, "the check ends with the first page's read")
+
+        server.isOffline = false
+        server.failNextNodeRead(UploadError.retryableBackend(code: 429, message: ""))
+        let model = ExactDuplicatesModel(finder: finder(cache: try openCache()))
+        let calls = server.readCounts.nodeCalls
+        await model.checkSimilar()
+        XCTAssertTrue(model.possibleCheckFailed)
+        XCTAssertEqual(server.readCounts.nodeCalls - calls, 1, "the second rule waits after a rate limit")
     }
 
     func testASavedRowWithoutASizeIsReadAgainForItsSize() async throws {

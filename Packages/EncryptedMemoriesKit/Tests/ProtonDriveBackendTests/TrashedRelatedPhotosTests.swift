@@ -336,7 +336,7 @@ private actor TrashServer {
         let refused = ids.filter(failingRestores.contains)
         for id in ids where !refused.contains(id) { trashTimes[id] = nil }
         if !refused.isEmpty {
-            throw DriveBatchActionError(failed: refused.count, retryableLinkIDs: [], total: ids.count)
+            throw DriveBatchActionError(refused: Set(refused), retryableLinkIDs: [], total: ids.count)
         }
         // A single request keeps its own error, even when Proton applied it.
         if !failsAfterApplying.isDisjoint(with: ids) { throw URLError(.timedOut) }

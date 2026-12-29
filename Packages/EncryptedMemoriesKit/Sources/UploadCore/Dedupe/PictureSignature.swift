@@ -42,6 +42,17 @@ public struct PictureSignature: Sendable {
     }
 }
 
+extension LibraryRuntimeState {
+    func waitForDuplicateCheck(
+        until allowed: @Sendable (LibraryRuntimeSnapshot) -> Bool = { $0.allowsDuplicateCheck },
+        log: (@Sendable (String) -> Void)? = nil
+    ) async {
+        guard !allowed(snapshot()) else { return }
+        log?("[Duplicates] waiting for heat or memory pressure to ease")
+        for await state in updates() where allowed(state) { break }
+    }
+}
+
 extension PossibleDuplicatePolicy {
     /// The photos of one group whose pictures are compared. A camera with a stopped clock can give thousands of photos
     /// one second; the later ones are not listed.
@@ -63,12 +74,23 @@ extension PossibleDuplicatePolicy {
             }
             var pictures: [PhotoUID: PictureSignature] = [:]
             for member in group.members.prefix(Self.maximumComparedPhotos) {
-                for await state in runtime.updates()
-                where state.thermalLevel < .serious && state.memoryPressure == .normal { break }
+                await runtime.waitForDuplicateCheck()
                 guard !Task.isCancelled else { return [] }
                 pictures[member] = await picture(member)
             }
-            groups += self.groups(of: [group.members], fingerprints: scan.fingerprints, pictures: pictures)
+            guard pictures.count > 1 else { continue }
+            let members = group.members.prefix(Self.maximumComparedPhotos).filter { pictures[$0] != nil }
+            while !Task.isCancelled {
+                let compared = comparedGroups(of: [members], fingerprints: scan.fingerprints, pictures: pictures) {
+                    runtime.snapshot().allowsDuplicateCheck
+                }
+                if let compared {
+                    groups += compared
+                    break
+                }
+                await runtime.waitForDuplicateCheck()
+            }
+            guard !Task.isCancelled else { return [] }
         }
         return groups
     }

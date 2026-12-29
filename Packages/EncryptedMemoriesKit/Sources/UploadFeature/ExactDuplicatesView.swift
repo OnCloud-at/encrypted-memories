@@ -298,7 +298,7 @@ private struct ExactDuplicatesMergeBar: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("duplicates.result.message")
             }
-            if model.canRetryFailedMerges(item: item) {
+            if model.canRetryFailedMerges(online: NetworkMonitor.shared.isOnline, item: item) {
                 Button(L10n.string("duplicates.retry_merge")) { Task { await model.retryFailedMerges(item: item) } }
                     .buttonStyle(.bordered)
                     .padding(.top, 4)

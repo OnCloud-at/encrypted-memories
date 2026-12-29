@@ -468,26 +468,32 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
     /// One transaction, so a crash moves every row or none.
     @discardableResult
     public func rebindRemoteLinks(_ moves: [UploadRemoteLinkMove], hashKeyEpoch: String) -> Bool {
-        rebindRemoteLinks(moves, hashKeyEpoch: hashKeyEpoch, expectedOwners: nil)
+        rebindRemoteLinks([moves], hashKeyEpoch: hashKeyEpoch, expectedOwners: nil) != nil
     }
 
     public func rebindVerifiedRemoteLinks(
-        _ moves: [UploadRemoteLinkMove], hashKeyEpoch: String, expectedOwners: [String: [UploadSourceIdentity]]
-    ) -> Bool {
-        rebindRemoteLinks(moves, hashKeyEpoch: hashKeyEpoch, expectedOwners: expectedOwners)
+        _ groups: [[UploadRemoteLinkMove]], hashKeyEpoch: String, expectedOwners: [String: [UploadSourceIdentity]]
+    ) -> Set<Int>? {
+        rebindRemoteLinks(groups, hashKeyEpoch: hashKeyEpoch, expectedOwners: expectedOwners)
     }
 
     private func rebindRemoteLinks(
-        _ moves: [UploadRemoteLinkMove], hashKeyEpoch: String, expectedOwners: [String: [UploadSourceIdentity]]?
-    ) -> Bool {
-        let valid = moves.filter { !$0.from.isEmpty && !$0.to.isEmpty && $0.from != $0.to }
-        guard !valid.isEmpty else { return true }
+        _ groups: [[UploadRemoteLinkMove]], hashKeyEpoch: String, expectedOwners: [String: [UploadSourceIdentity]]?
+    ) -> Set<Int>? {
         let now = Date().timeIntervalSince1970
-        return connection.withLock {
+        var accepted = Set(groups.indices)
+        let committed = connection.withLock {
             SQLiteTransaction.immediate(db) {
-                if let expectedOwners, !verifyOwners(of: valid, hashKeyEpoch: hashKeyEpoch, expected: expectedOwners) {
-                    return false
+                if let expectedOwners {
+                    guard
+                        let vetoes = invalidOwners(
+                            of: groups.flatMap { $0 }, hashKeyEpoch: hashKeyEpoch, expected: expectedOwners)
+                    else { return false }
+                    accepted = accepted.filter { index in groups[index].allSatisfy { !vetoes.contains($0.from) } }
                 }
+                let valid = groups.indices.filter(accepted.contains).flatMap { groups[$0] }
+                    .filter { !$0.from.isEmpty && !$0.to.isEmpty && $0.from != $0.to }
+                guard !valid.isEmpty else { return true }
                 var stmt: OpaquePointer?
                 var didWrite =
                     sqlite3_prepare_v2(
@@ -518,19 +524,25 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                 return didWrite
             }
         }
+        return committed ? accepted : nil
     }
 
-    private func verifyOwners(
+    private func invalidOwners(
         of moves: [UploadRemoteLinkMove], hashKeyEpoch: String, expected: [String: [UploadSourceIdentity]]
-    ) -> Bool {
+    ) -> Set<String>? {
+        var invalid = Set<String>()
         var proofs: [String: (hash: String, remaining: Set<UploadSourceIdentity>)] = [:]
         for move in moves {
-            guard let owners = expected[move.from], proofs[move.from] == nil else { return false }
+            guard proofs[move.from] == nil, !move.from.isEmpty, !move.to.isEmpty, move.from != move.to else {
+                return nil
+            }
+            let owners = expected[move.from] ?? []
+            if expected[move.from] == nil { invalid.insert(move.from) }
             proofs[move.from] = (move.contentHash, Set(owners))
         }
         // Scan once for all source links. An owner with a different hash, epoch, or missing outcome must still veto.
         guard let links = try? String(decoding: JSONEncoder().encode(proofs.keys.sorted()), as: UTF8.self) else {
-            return false
+            return nil
         }
         let sql = """
             SELECT remote_link, source_kind, source_id, resource, content_hash, key_epoch, outcome
@@ -538,24 +550,30 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
               AND (outcome IS NULL OR outcome != 'duplicateTrashed');
             """
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
         defer { sqlite3_finalize(stmt) }
-        do { try connection.bindText(stmt, 1, links) } catch { return false }
+        do { try connection.bindText(stmt, 1, links) } catch { return nil }
         var result = sqlite3_step(stmt)
         while result == SQLITE_ROW {
             let outcome = columnText(stmt, 6)
-            guard let link = columnText(stmt, 0), let hash = proofs[link]?.hash,
+            guard let link = columnText(stmt, 0), let hash = proofs[link]?.hash else { return nil }
+            guard
                 let kind = columnText(stmt, 1).flatMap(UploadSourceIdentity.Kind.init(rawValue:)),
                 let identifier = columnText(stmt, 2), let resource = columnText(stmt, 3),
                 columnText(stmt, 4) == hash, columnText(stmt, 5) == hashKeyEpoch,
                 outcome == Outcome.uploaded.rawValue || outcome == Outcome.duplicateActive.rawValue
-            else { return false }
+            else {
+                invalid.insert(link)
+                result = sqlite3_step(stmt)
+                continue
+            }
             let owner = UploadSourceIdentity(
                 kind: kind, identifier: identifier, resource: .init(rawValue: resource))
-            guard proofs[link]?.remaining.remove(owner) != nil else { return false }
+            if proofs[link]?.remaining.remove(owner) == nil { invalid.insert(link) }
             result = sqlite3_step(stmt)
         }
-        return result == SQLITE_DONE && proofs.values.allSatisfy { $0.remaining.isEmpty }
+        guard result == SQLITE_DONE else { return nil }
+        return invalid.union(proofs.filter { !$0.value.remaining.isEmpty }.keys)
     }
 
     // MARK: UploadRemoteContentIndexStore

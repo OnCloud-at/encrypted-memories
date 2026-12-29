@@ -825,6 +825,13 @@ struct AlbumPhotoMetadata: Decodable, Sendable {
     let link: AlbumPhotoLinkBody
     let photo: Photo?
 
+    func mainPhoto(id: String, state: Int) -> Photo? {
+        guard link.state == nil || link.matches(state: state), let photo, photo.allowsMainRole,
+            photo.hasCompleteRelatedPhotoLinkIDs, photo.relatedPhotoLinkIDs.areChildren(of: id)
+        else { return nil }
+        return photo
+    }
+
     struct Photo: Decodable, Sendable {
         let relatedPhotoLinkIDs: [String]
         let hasCompleteRelatedPhotoLinkIDs: Bool
@@ -956,9 +963,7 @@ struct AlbumMetadataResponse<Row: Decodable>: Decodable {
         var result: [String: AlbumPhotoMetadata.Photo] = [:]
         for main in links {
             guard let id = main.link.linkID, ids.contains(id), result[id] == nil,
-                main.link.state == nil || main.link.matches(state: state),
-                let photo = main.photo, photo.allowsMainRole, photo.hasCompleteRelatedPhotoLinkIDs,
-                photo.relatedPhotoLinkIDs.areChildren(of: id)
+                let photo = main.mainPhoto(id: id, state: state)
             else { return nil }
             result[id] = photo
         }

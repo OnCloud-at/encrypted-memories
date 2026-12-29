@@ -165,6 +165,9 @@ public struct LibraryRuntimeSnapshot: Sendable, Equatable {
     }
 
     public static let initial = LibraryRuntimeSnapshot()
+
+    /// Background duplicate checks and repairs wait when the device is hot or short of memory.
+    public var allowsDuplicateCheck: Bool { thermalLevel < .serious && memoryPressure == .normal }
 }
 
 /// One process-wide state source. Synchronous feature gates read `snapshot()` without an actor hop;

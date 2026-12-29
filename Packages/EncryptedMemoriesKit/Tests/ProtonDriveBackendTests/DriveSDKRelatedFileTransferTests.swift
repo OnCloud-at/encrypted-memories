@@ -539,22 +539,25 @@ struct DriveSDKRelatedFileTransferTests {
         }
         let address = try key()
         let share = try key()
+        let root = try key()
         let node = try key()
         let crypto = DriveCrypto(addressKeys: [address], signers: [])
         var keyError: NSError?
         let sessionKey = try #require(CryptoGo.CryptoGenerateSessionKey(&keyError))
         #expect(keyError == nil)
         defer { _ = sessionKey.clear() }
-        let ring = try crypto.ring([node])
-        defer { ring.clearPrivateParams() }
-        let packet = try ring.encryptSessionKey(sessionKey).base64EncodedString()
         let encrypted = try sessionKey.encrypt(CryptoGo.CryptoNewPlainMessageFromString("abc"))
-        func link(_ id: String, mimeType: String = "video/quicktime") throws -> Data {
-            try JSONSerialization.data(withJSONObject: [
+        func link(_ id: String, mimeType: String = "video/quicktime", replacement: UnlockableKey? = nil) throws -> Data
+        {
+            let node = replacement ?? node
+            let ring = try crypto.ring([node])
+            defer { ring.clearPrivateParams() }
+            let packet = try ring.encryptSessionKey(sessionKey).base64EncodedString()
+            return try JSONSerialization.data(withJSONObject: [
                 "Code": 1000,
                 "Link": [
-                    "LinkID": id, "MIMEType": mimeType, "NodeKey": node.armored,
-                    "NodePassphrase": try crypto.encrypt(text: node.passphrase, to: share),
+                    "LinkID": id, "ParentLinkID": "root", "MIMEType": mimeType, "NodeKey": node.armored,
+                    "NodePassphrase": try crypto.encrypt(text: node.passphrase, to: root),
                     "XAttr": try crypto.encrypt(text: #"{"Common":{"Size":3,"BlockSizes":[3]}}"#, to: node),
                     "FileProperties": ["ContentKeyPacket": packet, "ActiveRevision": ["ID": "revision"]],
                 ],
@@ -567,6 +570,13 @@ struct DriveSDKRelatedFileTransferTests {
             "/drive/shares/fixture": try JSONSerialization.data(withJSONObject: [
                 "Code": 1000, "Key": share.armored,
                 "Passphrase": try crypto.encrypt(text: share.passphrase, to: address),
+            ]),
+            "/drive/shares/fixture/links/root": try JSONSerialization.data(withJSONObject: [
+                "Code": 1000,
+                "Link": [
+                    "LinkID": "root", "NodeKey": root.armored,
+                    "NodePassphrase": try crypto.encrypt(text: root.passphrase, to: share),
+                ],
             ]),
             "/drive/shares/fixture/links/related": try link("related"),
             "/drive/shares/fixture/links/other": try link("other"),
@@ -597,7 +607,7 @@ struct DriveSDKRelatedFileTransferTests {
             #expect(await bytes.data == Data("abc".utf8))
             return RelatedFileBlockHTTP.policies
         }
-        #expect(try await open() == [true, true, true, true])
+        #expect(try await open() == [true, true, true, true, true], "link, parent link, share, block list and block")
         #expect(try await open() == [true, true], "link and block list; the block comes from disk")
         cache.clearAll()
         #expect(try await open() == [true, true, true], "link, block list and block")
@@ -626,6 +636,9 @@ struct DriveSDKRelatedFileTransferTests {
         try await stream.prefetchEncrypted(uid: uid)
         #expect(cache.contains(revision, block: 1))
         let other = PhotoUID(volumeID: "vol", nodeID: "other")
+        RelatedFileBlockHTTP.reset(routes: routes, deniedPath: "/drive/shares/fixture/links/root")
+        await #expect(throws: (any Error).self) { try await stream.prepare(uid: other) }
+        RelatedFileBlockHTTP.reset(routes: routes)
         #expect(try await stream.prepare(uid: other).revision.uid == other)
 
         // A photo is no video, which its link already tells, so the viewer asks for nothing else.
@@ -641,6 +654,14 @@ struct DriveSDKRelatedFileTransferTests {
             uid: uid, allowsExpensiveNetwork: false, keepsBlocks: false, onChunk: { _ in }, onProgress: { _ in })
         #expect(RelatedFileBlockHTTP.policies == [true, true, false])
         #expect(!cache.contains(revision, block: 1), "a copied file is not kept")
+
+        var updated = routes
+        updated["/drive/shares/fixture/links/related"] = try link("related", replacement: key())
+        RelatedFileBlockHTTP.reset(routes: updated)
+        let bytes = RelatedFileStreamBytes()
+        try await stream.streamOriginalBytes(
+            uid: uid, keepsBlocks: false, onChunk: { await bytes.append($0) }, onProgress: { _ in })
+        #expect(await bytes.data == Data("abc".utf8))
     }
 
     @Test func sdkSerializationDiscardsTheReasonAndBridgeDecodesOnlyURLNetworkCodes() async throws {
@@ -648,7 +669,9 @@ struct DriveSDKRelatedFileTransferTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         for wrapped in [false, true] {
-            for code in [URLError.Code.dataNotAllowed, .cancelled, .notConnectedToInternet, .init(rawValue: 123456)] {
+            for code in [
+                URLError.Code.dataNotAllowed, .timedOut, .cancelled, .notConnectedToInternet, .init(rawValue: 123456),
+            ] {
                 for isURLDomain in [false, true] {
                     let raw = URLError(
                         code,
@@ -671,6 +694,15 @@ struct DriveSDKRelatedFileTransferTests {
                         operations: .init(
                             transfer: transfer(directory: directory), uploadTransport: { _, _, _ in throw failure })
                     ) { bridge in
+                        if isURLDomain && code == .timedOut {
+                            let error = await #expect(throws: (any Error).self) {
+                                try await bridge.duplicateRead { _ -> Void in throw failure }
+                            }
+                            if let error {
+                                #expect(BackupSyncRunner.isTransientNetwork(error))
+                                #expect(!ConnectionLossWait.isConnectionFailure(error))
+                            }
+                        }
                         let file = directory.appendingPathComponent("related.partial")
                         try Data("abc".utf8).write(to: file)
                         let upload = try request(file: file, allowsExpensiveNetwork: false)
@@ -831,19 +863,25 @@ private final class RelatedFileBlockHTTP: URLProtocol {
     nonisolated(unsafe) private static var recorded: [Bool] = []
     static var policies: [Bool] { lock.withLock { recorded } }
     nonisolated(unsafe) private static var responses: [String: Data] = [:]
-    static func reset(routes: [String: Data] = [:]) {
+    nonisolated(unsafe) private static var refusedPath: String?
+    static func reset(routes: [String: Data] = [:], deniedPath: String? = nil) {
         lock.withLock {
             recorded = []
             responses = routes
+            refusedPath = deniedPath
         }
     }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        Self.lock.withLock { Self.recorded.append(request.allowsExpensiveNetworkAccess) }
-        let data = Self.lock.withLock { Self.responses[request.url!.path] ?? Data("abc".utf8) }
+        let (data, refused) = Self.lock.withLock {
+            Self.recorded.append(request.allowsExpensiveNetworkAccess)
+            let path = request.url!.path
+            return (Self.responses[path] ?? Data("abc".utf8), Self.refusedPath == path)
+        }
         let response = HTTPURLResponse(
-            url: request.url!, statusCode: data.isEmpty ? 500 : 200, httpVersion: nil, headerFields: nil)!
+            url: request.url!, statusCode: refused ? 403 : (data.isEmpty ? 500 : 200), httpVersion: nil,
+            headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
