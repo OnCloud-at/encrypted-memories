@@ -2754,23 +2754,32 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(pending.recoveryRequirements?[source.nodeID]?.namedRelatedLinks, [child.nodeID])
     }
 
-    func testRecoveryRestoresTheKeepersUniqueChildWhenAPlainSourceReturns() async throws {
-        let base = try XCTUnwrap(server)
-        let kept = base.seedLink(digest: digest("still"))
-        let source = base.seedLink(digest: digest("still"))
-        let child = base.seedLink(digest: digest("only video"), main: kept)
-        indexServer()
-        let group = try await onlyGroup()
-        let remote = AfterTrashRemote(base: base) {
-            base.personTrash(kept)
-            base.personTrash(child)
-        }
-        _ = try? await finder(remote: remote).merge(group, keeping: kept)
+    func testRecoveryRestoresTheKeepersUniqueDetailsOrChildWhenAPlainSourceReturns() async throws {
+        for video in [true, false] {
+            let base = EditScenarioServer()
+            server = base
+            let kept = base.seedLink(digest: digest("still"))
+            let source = base.seedLink(digest: digest("still"))
+            let child = video ? base.seedLink(digest: digest("only video"), main: kept) : nil
+            if !video {
+                let camera = StoredDetail(section: "Camera", field: "Model", value: Data("[6]".utf8))
+                base.setStoredDetails([camera], of: kept)
+            }
+            indexServer()
+            let group = try await onlyGroup()
+            let remote = AfterTrashRemote(base: base) {
+                base.personTrash(kept)
+                if let child { base.personTrash(child) }
+            }
+            _ = try? await finder(remote: remote).merge(group, keeping: kept)
 
-        XCTAssertFalse(trashCalls.isEmpty)
-        XCTAssertEqual(state(of: source), .active)
-        XCTAssertEqual(state(of: kept), .active)
-        XCTAssertEqual(state(of: child), .active)
+            XCTAssertFalse(trashCalls.isEmpty)
+            XCTAssertEqual(state(of: source), .active)
+            XCTAssertEqual(state(of: kept), .active)
+            if let child { XCTAssertEqual(state(of: child), .active) }
+            let canEmpty = await finder.confirmNoPendingMerges()
+            XCTAssertTrue(canEmpty)
+        }
     }
 
     func testAContradictorySharedMemberRefusesEveryOtherSource() async throws {
