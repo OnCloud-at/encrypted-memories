@@ -2460,12 +2460,13 @@ final class ExactDuplicateFinderTests: XCTestCase {
     }
 
     func testRelatedFileDriftAtFinalVisibilityRefusesBeforeTrash() async throws {
-        for changesExistingHash in [false, true] {
+        enum Change: CaseIterable { case hash, beforeRead, lateKeeper, lateSource }
+        for change in Change.allCases {
             let base = EditScenarioServer()
             server = base
             let kept = base.seedLink(digest: digest("still"))
             let source = base.seedLink(digest: digest("still"))
-            if changesExistingHash {
+            if change == .hash {
                 _ = base.seedLink(digest: digest("original file"), main: kept)
                 _ = base.seedLink(digest: digest("changed file"), main: kept)
                 _ = base.seedLink(digest: digest("original file"), main: source)
@@ -2479,6 +2480,13 @@ final class ExactDuplicateFinderTests: XCTestCase {
                 base: base,
                 beforeSuccessors: { await dispatch.arm() },
                 compoundRewrite: { link, copy in
+                    if changed.isSet, change == .lateSource || change == .lateKeeper {
+                        let parent = change == .lateSource ? source : kept
+                        if link == parent.nodeID, copy?.related.isEmpty == true {
+                            _ = base.seedLink(digest: newFile, main: parent)
+                        }
+                        return copy
+                    }
                     guard link == source.nodeID, changed.isSet, let copy, let child = copy.related.first else {
                         return copy
                     }
@@ -2492,15 +2500,16 @@ final class ExactDuplicateFinderTests: XCTestCase {
                 },
                 beforeVisibility: {
                     guard await dispatch.consume() else { return }
-                    if changesExistingHash { changed.set() } else { _ = base.seedLink(digest: newFile, main: source) }
+                    if change == .beforeRead { _ = base.seedLink(digest: newFile, main: source) } else { changed.set() }
                 })
 
             _ = try? await finder(checker: checker).merge(try await onlyGroup(), keeping: kept)
 
             XCTAssertEqual(state(of: source), .active)
-            XCTAssertTrue(base.links.contains { $0.mainLinkID == source.nodeID && $0.state == .active })
+            let parent = change == .lateKeeper ? kept : source
+            XCTAssertTrue(base.links.contains { $0.mainLinkID == parent.nodeID && $0.state == .active }, "\(change)")
             XCTAssertEqual(mergeJournal.pendingMerges(), [])
-            XCTAssertTrue(trashCalls.isEmpty)
+            XCTAssertTrue(trashCalls.isEmpty, "\(change)")
         }
     }
 

@@ -171,6 +171,18 @@ public final class ExactDuplicateMergeJournalFileStore: ExactDuplicateMergeJourn
         Self.lock.withLock { read().intents }
     }
 
+    /// Scope recovery keeps the signed-in account. A temporarily inaccessible file must wait for another read.
+    package func filesToKeepForScopeRecovery() throws -> Set<String> {
+        try Self.lock.withLock {
+            switch read() {
+            case .decoded(let intents) where !intents.isEmpty:
+                return [url.lastPathComponent, evidenceURL.lastPathComponent]
+            case .unavailable: throw UploadError.internalFailure(.duplicateMergeJournalNotUpdated)
+            case .absent, .damaged, .decoded: return []
+            }
+        }
+    }
+
     /// True when the journal cannot be read or decoded.
     public func cannotBeRead() -> Bool {
         Self.lock.withLock { read().intents == nil }

@@ -1989,6 +1989,7 @@ public struct ExactDuplicateFinder: Sendable {
         guard epoch == plan.epoch,
             members.allSatisfy({ member in
                 guard let compound = compounds[member], let node = facts[member],
+                    node.relatedFileCount == compound.related.count,
                     Self.singleValues(for: compound, facts: node) != nil,
                     Self.agreesWithRelatedNames(visibility[member.nodeID], compound: compound),
                     let planned = plan.relatedAtPlanning[member]
