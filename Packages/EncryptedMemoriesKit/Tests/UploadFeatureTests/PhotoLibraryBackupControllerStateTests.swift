@@ -986,6 +986,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                 ))
             await preparation.waitUntilBlocked()
             // Reaching this actor while preparation is blocked also proves UI work remains runnable.
+            fixture.controller.instantWorkRetirementTimeout = .zero
             await fixture.controller.retireInstantWorkForTesting()
             XCTAssertTrue(fixture.controller.isRetiringInstantWorkForTesting)
             await preparation.release()
@@ -1025,17 +1026,17 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await writer.waitUntilStarted()
             await writer.waitUntilBlocked()
 
+            controller.instantWorkRetirementTimeout = .zero
             await controller.finishSyncForTesting(runID: "carried")
             XCTAssertTrue(controller.isRetiringInstantWorkForTesting, "the writer outlasted the bounded wait")
             XCTAssertEqual(
                 controller.activeExecutionRunID, "carried", "the run keeps its lock while its writer retires")
 
             let settled = CompletionLatch()
-            let waiter = Task {
+            let waiter = Task.immediate { @MainActor in
                 await controller.waitUntilRunSettled("carried")
                 await settled.markCompleted()
             }
-            try await Task.sleep(for: PhotoLibraryBackupController.instantWorkRetirementTimeout + .milliseconds(100))
             let settledWhileRetiring = await settled.isCompleted()
             XCTAssertFalse(settledWhileRetiring, "the run has not settled while its writer retires")
 
@@ -1080,12 +1081,13 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await writer.waitUntilStarted()
             await writer.waitUntilBlocked()
 
+            controller.instantWorkRetirementTimeout = .zero
             let expiration = Task { @MainActor in
                 await controller.retireInstantWorkForTesting()
             }
-            while !controller.isRetiringInstantWorkForTesting {
-                await Task.yield()
-            }
+            expiration.cancel()
+            await expiration.value
+            XCTAssertTrue(controller.isRetiringInstantWorkForTesting)
 
             let rejectedWriter = NonCooperativeWriterLatch()
             XCTAssertFalse(
@@ -1098,7 +1100,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let rejectedWriterStarted = await rejectedWriter.isStarted()
             XCTAssertFalse(rejectedWriterStarted)
 
-            await expiration.value
             await writer.release()
             await writerTask.value
             await controller.waitForInstantWorkRetirementForTesting()
@@ -1135,6 +1136,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await second.waitUntilStarted()
             await first.waitUntilBlocked()
             await second.waitUntilBlocked()
+            controller.instantWorkRetirementTimeout = .zero
             await controller.retireInstantWorkForTesting()
             XCTAssertTrue(controller.isRetiringInstantWorkForTesting)
 

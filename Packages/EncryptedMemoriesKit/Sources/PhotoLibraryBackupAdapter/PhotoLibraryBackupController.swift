@@ -27,18 +27,6 @@ enum BackupCatalogReplayPolicy {
     }
 }
 
-private actor InstantWorkCompletion {
-    private var completed = false
-
-    func markCompleted() { completed = true }
-    func isCompleted() -> Bool { completed }
-}
-
-private struct InstantWorkItem: Sendable {
-    let task: Task<Void, Never>
-    let completion: InstantWorkCompletion
-}
-
 private struct StartedBackupRun: Sendable {
     let runID: String
     let task: Task<Void, Never>
@@ -138,7 +126,7 @@ public final class PhotoLibraryBackupController {
     /// crashed/expired owner is recoverable while a healthy owner (heartbeat every 30s) never is.
     private static let lockLease: TimeInterval = BackupExecutionLockManifestStore.defaultLeaseInterval
     private static let liveChangeDebounceNanoseconds: UInt64 = 750_000_000
-    static let instantWorkRetirementTimeout: Duration = .milliseconds(250)
+    @ObservationIgnored var instantWorkRetirementTimeout: Duration = .milliseconds(250)
 
     public private(set) var accessState: PhotoBackupAccessState
     public private(set) var isEnabled: Bool
@@ -246,7 +234,7 @@ public final class PhotoLibraryBackupController {
     /// Every detached catalog sync spawned by `enqueueRecentChangesIntoRunningPass` for the active
     /// pass. The handles remain owned until the pass releases its lock, or until a retained retirement
     /// task joins them after the bounded expiration wait.
-    private var instantWorkItems: [InstantWorkItem] = []
+    private var instantWorkItems: [Task<Void, Never>] = []
     private var instantWorkRetirementTask: Task<Void, Never>?
     private var instantWorkRetirementRunID: String?
     /// Blocks new passes and targeted work while a bounded expiration wait has handed writers to the
@@ -2108,7 +2096,7 @@ public final class PhotoLibraryBackupController {
         autoResumeTask?.cancel()
         autoResumeTask = nil
         instantEnqueueTask?.cancel()
-        instantWorkItems.forEach { $0.task.cancel() }
+        instantWorkItems.forEach { $0.cancel() }
         guard activeRunID != nil else { return }
         requestRunnerStop()
     }
@@ -2405,12 +2393,7 @@ public final class PhotoLibraryBackupController {
         @discardableResult
         internal func installInstantWorkTaskForTesting(_ task: Task<Void, Never>) -> Bool {
             guard !isShuttingDown, !isRetiringInstantWork else { return false }
-            let completion = InstantWorkCompletion()
-            let trackedTask = Task.detached(priority: .utility) {
-                await task.value
-                await completion.markCompleted()
-            }
-            instantWorkItems.append(InstantWorkItem(task: trackedTask, completion: completion))
+            instantWorkItems.append(task)
             return true
         }
 
@@ -2421,12 +2404,7 @@ public final class PhotoLibraryBackupController {
             _ operation: @escaping @Sendable () async -> Void
         ) -> Bool {
             guard !isShuttingDown, !isRetiringInstantWork else { return false }
-            let completion = InstantWorkCompletion()
-            let task = Task.detached(priority: .utility) {
-                await operation()
-                await completion.markCompleted()
-            }
-            instantWorkItems.append(InstantWorkItem(task: task, completion: completion))
+            instantWorkItems.append(Task.detached(priority: .utility, operation: operation))
             return true
         }
 
@@ -3000,7 +2978,6 @@ public final class PhotoLibraryBackupController {
         consume: @escaping @Sendable (Value) async -> Void
     ) -> Bool {
         guard !isShuttingDown, !isRetiringInstantWork, isSyncing, let runID = activeRunID else { return false }
-        let completion = InstantWorkCompletion()
         let task = Task.detached(priority: .utility) { [weak self] in
             if !Task.isCancelled, await self?.acceptsInstantWork(runID: runID) == true {
                 let value = await prepare()
@@ -3008,10 +2985,9 @@ public final class PhotoLibraryBackupController {
                     await consume(value)
                 }
             }
-            await completion.markCompleted()
         }
         // No actor suspension occurs between creating the task and recording its join handle.
-        instantWorkItems.append(InstantWorkItem(task: task, completion: completion))
+        instantWorkItems.append(task)
         return true
     }
 
@@ -3113,33 +3089,16 @@ public final class PhotoLibraryBackupController {
             return
         }
 
-        workItems.forEach { $0.task.cancel() }
-        let deadline = ContinuousClock.now + PhotoLibraryBackupController.instantWorkRetirementTimeout
-        while ContinuousClock.now < deadline {
-            var allCompleted = true
-            for item in workItems {
-                if !(await item.completion.isCompleted()) {
-                    allCompleted = false
-                    break
-                }
-            }
-            if allCompleted { break }
-            // The enclosing pass is commonly cancelled during expiration. Sleep in a detached task
-            // so cancellation does not turn this bounded wait into a busy loop on the main actor.
-            await Task.detached(priority: .utility) { () -> Void in
-                try? await Task.sleep(for: .milliseconds(5))
-            }.value
+        workItems.forEach { $0.cancel() }
+        // Expiration can cancel the pass itself. Only the last writer cancels this independent deadline.
+        let deadline = ContinuousClock.now + instantWorkRetirementTimeout
+        let timer = Task { try await Task.sleep(until: deadline, clock: .continuous) }
+        let writers = Task {
+            for task in workItems { await task.value }
+            timer.cancel()
         }
-
-        var remaining: [InstantWorkItem] = []
-        for item in workItems {
-            if await item.completion.isCompleted() {
-                await item.task.value
-            } else {
-                remaining.append(item)
-            }
-        }
-        guard !remaining.isEmpty else {
+        if case .failure = await timer.result {
+            await writers.value
             isRetiringInstantWork = false
             instantWorkRetirementRunID = nil
             return
@@ -3148,9 +3107,7 @@ public final class PhotoLibraryBackupController {
         // Keep the exact run owner and heartbeat until every writer returns. The task itself is
         // retained by the controller so shutdown can join it before closing account SQLite stores.
         instantWorkRetirementTask = Task { @MainActor [weak self] in
-            for item in remaining {
-                await item.task.value
-            }
+            await writers.value
             guard let self else { return }
             await self.finishInstantWorkRetirement()
         }
@@ -3165,8 +3122,8 @@ public final class PhotoLibraryBackupController {
         let activeItems = instantWorkItems
         instantWorkItems.removeAll(keepingCapacity: false)
         for item in activeItems {
-            item.task.cancel()
-            await item.task.value
+            item.cancel()
+            await item.value
         }
         isRetiringInstantWork = false
         instantWorkRetirementRunID = nil
