@@ -175,10 +175,11 @@ public final class ExactDuplicateMergeJournalFileStore: ExactDuplicateMergeJourn
     package func filesToKeepForScopeRecovery() throws -> Set<String> {
         try Self.lock.withLock {
             switch read() {
-            case .decoded(let intents) where !intents.isEmpty:
-                return [url.lastPathComponent, evidenceURL.lastPathComponent]
+            case .absent: return []
+            case .decoded(let intents) where intents.isEmpty: return []
             case .unavailable: throw UploadError.internalFailure(.duplicateMergeJournalNotUpdated)
-            case .absent, .damaged, .decoded: return []
+            // Damage to one file must never discard recovery evidence in the other.
+            case .decoded, .damaged: return [url.lastPathComponent, evidenceURL.lastPathComponent]
             }
         }
     }

@@ -66,7 +66,12 @@ import Testing
         }
     }
 
-    @Test func aPendingDuplicateMergeSurvivesOnlyItsOwnScopeRecovery() throws {
+    @Test func aPendingDuplicateMergeSurvivesOnlyItsOwnScopeRecovery() async throws {
+        struct Trash: TrashProvider {
+            func trash(_ uids: [PhotoUID]) async throws {}
+            func restore(_ uids: [PhotoUID]) async throws {}
+            func emptyTrash() async throws { Issue.record("The last copies must stay protected") }
+        }
         let world = try World()
         defer { world.cleanUp() }
         let base = world.policy.libraryDatabaseBaseDirectory
@@ -83,11 +88,16 @@ import Testing
         #expect(reopened.pendingMerges() == [intent])
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 2)
         #expect(!FileManager.default.fileExists(atPath: world.databaseURL.path))
-        let other = LibraryDatabaseLocation.prepareAccountDirectory(uid: "other", in: base)
-        #expect(ExactDuplicateMergeJournalFileStore(accountDataDirectory: other).pendingMerges() == [])
         try Data([0]).write(to: directory.appendingPathComponent(ExactDuplicateMergeJournalFileStore.fileName))
         #expect(DriveSDKBridge.purgeMetadataForScopeRecovery(uid: world.uid, policy: world.policy))
-        #expect(reopened.pendingMerges() == [])
+        await #expect(throws: RecentlyDeletedEmptying.PendingMergeCheck.self) {
+            try await RecentlyDeletedEmptying.empty(Trash(), checkingMergesWith: nil, accountDataDirectory: directory)
+        }
+        let other = LibraryDatabaseLocation.prepareAccountDirectory(uid: "other", in: base)
+        #expect(ExactDuplicateMergeJournalFileStore(accountDataDirectory: other).pendingMerges() == [])
+        try FileManager.default.removeItem(
+            at: directory.appendingPathComponent(ExactDuplicateMergeJournalFileStore.fileName))
+        #expect(reopened.pendingMerges() == [intent])
     }
 
     @Test func aBusyEntryFailsThePurgeCountsItAndLeavesItPending() throws {
