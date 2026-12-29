@@ -82,7 +82,7 @@ struct MobileTimelineScreen: View {
     /// Apple-style stacked library refinements. Core evaluates these off-main with AND semantics across
     /// independent groups and OR semantics within the media-kind group.
     @State private var refinement: TimelineRefinement = .all
-    @State private var displayMode: TileContentDisplayMode = .squareFillCrop
+    @State private var displayMode: TileContentDisplayMode = .initial
     @State private var gridProxy = GridProxy<PhotoUID>()
     @State private var searchReturnAnchor: GridScrollAnchor<PhotoUID>?
     @State private var projectionRestoreAnchor: GridScrollAnchor<PhotoUID>?

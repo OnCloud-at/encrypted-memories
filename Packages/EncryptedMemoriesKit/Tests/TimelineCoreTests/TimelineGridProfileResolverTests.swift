@@ -3,8 +3,7 @@ import XCTest
 
 @testable import TimelineCore
 
-/// Locks the production grid-profile selection table: pointer surfaces keep the original ladders
-/// (macOS spacing must not change), touch surfaces resolve dedicated touch ladders with tighter gaps.
+/// Locks the production grid-profile selection table: pointer and touch surfaces resolve their own ladders.
 /// Touch-compact intentionally starts at two columns so iPhone never renders a giant single-thumbnail tile.
 final class TimelineGridProfileResolverTests: XCTestCase {
     private let resolver = TimelineGridProfileConfiguration.production.resolver

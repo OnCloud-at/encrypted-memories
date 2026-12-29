@@ -22,6 +22,7 @@ public enum AppSettingsKey {
     public static let sidebarWidth = "EncryptedMemories.sidebarWidth"
     /// Whether the left sidebar is visible.
     public static let sidebarVisible = "EncryptedMemories.sidebarVisible"
+    public static let sidebarMediaTypesExpanded = "EncryptedMemories.sidebarMediaTypesExpanded"
     /// Saved main-window frame string (NSStringFromRect).
     public static let mainWindowFrame = "EncryptedMemories.mainWindowFrame"
     /// Size of the library map when it was last shown on this device, in points ("width,height"). Its presence

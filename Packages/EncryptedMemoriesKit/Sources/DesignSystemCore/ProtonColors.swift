@@ -10,11 +10,17 @@ import SwiftUI
 ///
 /// Neutrals (backgrounds / text / borders) map to **semantic system colors**, so the whole app adapts to
 /// light/dark appearance, increased-contrast, and material vibrancy automatically - and inherits Apple's
-/// refined Liquid Glass on macOS 27 with no per-token work. Only the brand accent + signal hues stay fixed
-/// (they are brand identity and read correctly in both appearances). Call sites keep using these token names.
+/// refined Liquid Glass on macOS 27 with no per-token work.
 public enum ProtonColor {
-    // Brand accent - legitimately custom (the only fixed brand hue; readable on light + dark).
-    public static let primary = Color(hex: 0x6D4AFF)
+    private static let brandAccentName = "AccentColor"
+    package static let brandAccent = Color(brandAccentName, bundle: .module)
+    #if os(macOS)
+        public static let primary = Color.accentColor
+    #elseif os(iOS)
+        package static let primaryUIColor =
+            UIColor(named: brandAccentName, in: .module, compatibleWith: nil) ?? .systemIndigo
+        public static let primary = Color(uiColor: primaryUIColor)
+    #endif
 
     // Friendly Encrypted Memories mark. Keep interaction accents on `primary`.
     public static let brandMark = Color(hex: 0x4F9FA7)

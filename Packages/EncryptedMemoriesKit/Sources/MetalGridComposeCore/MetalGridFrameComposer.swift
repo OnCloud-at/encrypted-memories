@@ -345,7 +345,7 @@ package enum MetalGridFrameComposer {
                 placeholders.append(
                     MetalGridQuad(
                         rect: cell, radius: r, alpha: placeholderAlpha,
-                        color: SIMD4(1, 1, 1, MetalGridPlaceholderPulse.beamOpacity), mode: .thumbnailPlaceholder,
+                        color: placeholderPulse.colors, mode: .thumbnailPlaceholder,
                         borderWidth: animate ? sharedLight : MetalGridPlaceholderPulse.staticLight
                     ))
             }
@@ -369,6 +369,7 @@ package enum MetalGridFrameComposer {
                     uid: pending.uid,
                     displayed: pending.frame,
                     hasThumbnail: pending.resident,
+                    exposedMarkTint: placeholderPulse.exposedMarkTint,
                     cardRadius: pending.radius,
                     drawAlpha: pending.alpha,
                     neighboringTiles: neighboringTiles,
@@ -416,7 +417,7 @@ package enum MetalGridFrameComposer {
             groups.append(MetalGridRenderGroup(source: .sharedTexture(texture), quads: checkEmptyQuads))
         }
         if !checkFilledQuads.isEmpty, let decorations,
-            let texture = cache.glyphTexture(symbol: "checkmark.circle.fill", color: decorations.accentGlyphColor)
+            let texture = cache.glyphTexture(symbol: "checkmark.circle.fill", color: decorations.accent.glyph)
         {
             groups.append(MetalGridRenderGroup(source: .sharedTexture(texture), quads: checkFilledQuads))
         }
@@ -463,6 +464,7 @@ package enum MetalGridFrameComposer {
         uid: ID,
         displayed: CGRect,
         hasThumbnail: Bool,
+        exposedMarkTint: SIMD4<Float>?,
         cardRadius: Float,
         drawAlpha: Float,
         neighboringTiles: [CGRect],
@@ -487,7 +489,7 @@ package enum MetalGridFrameComposer {
                     rect: displayed,
                     radius: radius,
                     alpha: drawAlpha,
-                    color: decorations.accent,
+                    color: decorations.accent.vector,
                     mode: .border,
                     borderWidth: 3.5
                 ))
@@ -590,9 +592,16 @@ package enum MetalGridFrameComposer {
             }
         }
 
-        // Reserve the bottom-trailing badge area when placing a duration label.
+        func contrastingMark(in rect: CGRect) -> MetalGridQuad {
+            var mark = MetalGridQuad(rect: rect, radius: 0, alpha: drawAlpha)
+            if let exposedMarkTint, !hasThumbnail || !displayed.contains(rect) {
+                mark.color = exposedMarkTint
+            }
+            return mark
+        }
+
         if decorations.favorites.contains(uid), !decorations.selectionMode {
-            favorite.append(MetalGridQuad(rect: homeMark, radius: 0, alpha: drawAlpha))
+            favorite.append(contrastingMark(in: homeMark))
         }
         if decorations.selectionMode, !selectionMark.isNull {
             // Checkmark badge, bottom-right unless a reserved region covers it (filled+accent when selected, empty
@@ -600,19 +609,32 @@ package enum MetalGridFrameComposer {
             if isSelected {
                 checkFilled.append(MetalGridQuad(rect: selectionMark, radius: 0, alpha: drawAlpha))
             } else {
-                checkEmpty.append(MetalGridQuad(rect: selectionMark, radius: 0, alpha: drawAlpha))
+                checkEmpty.append(contrastingMark(in: selectionMark))
             }
         }
     }
 }
 
-/// Production decoration descriptors for `buildGroups`, injected as neutral data. Platform hosts convert their
-/// native accent colour (AppKit/UIKit) into the SIMD/glyph values at their adapter edge; this stays neutral.
+package extension MetalGridGlyphColor {
+    var clearColor: MTLClearColor { MTLClearColor(red: red, green: green, blue: blue, alpha: alpha) }
+}
+
+/// A resolved accent for the outline and checkmark. The host updates it when appearance changes.
+package struct MetalGridAccent {
+    package let vector: SIMD4<Float>
+    package let glyph: MetalGridGlyphColor
+
+    package init(_ glyph: MetalGridGlyphColor) {
+        self.glyph = glyph
+        vector = SIMD4(Float(glyph.red), Float(glyph.green), Float(glyph.blue), Float(glyph.alpha))
+    }
+}
+
+/// Production decoration descriptors for `buildGroups`, injected as neutral data.
 /// Selection/favorite membership is passed as value-type sets; photo-domain metadata has already been mapped
 /// into the shared `GridThumbnailOverlay` value by TimelineCore before reaching this generic composer.
 package struct MetalGridDecorations<ID: Hashable> {
-    package var accent: SIMD4<Float>
-    package var accentGlyphColor: MetalGridGlyphColor
+    package var accent: MetalGridAccent
     package var selectionMode: Bool
     package var selected: Set<ID>
     package var favorites: Set<ID>
@@ -631,8 +653,7 @@ package struct MetalGridDecorations<ID: Hashable> {
         )?
 
     package init(
-        accent: SIMD4<Float>,
-        accentGlyphColor: MetalGridGlyphColor,
+        accent: MetalGridAccent,
         selectionMode: Bool,
         selected: Set<ID>,
         favorites: Set<ID>,
@@ -648,7 +669,6 @@ package struct MetalGridDecorations<ID: Hashable> {
         )? = nil
     ) {
         self.accent = accent
-        self.accentGlyphColor = accentGlyphColor
         self.selectionMode = selectionMode
         self.selected = selected
         self.favorites = favorites

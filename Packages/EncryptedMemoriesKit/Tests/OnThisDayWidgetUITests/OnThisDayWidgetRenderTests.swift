@@ -158,9 +158,11 @@ final class OnThisDayWidgetRenderTests: XCTestCase {
 
     /// The artwork uses the brand colours of the app's design system, which the widget does not link.
     func testTheArtworkUsesTheBrandColoursOfTheDesignSystem() {
-        let environment = EnvironmentValues()
+        var environment = EnvironmentValues()
+        environment.colorScheme = .light
         XCTAssertEqual(
-            OnThisDayWidgetArtworkFill.primary.resolve(in: environment), ProtonColor.primary.resolve(in: environment))
+            OnThisDayWidgetArtworkFill.primary.resolve(in: environment),
+            ProtonColor.brandAccent.resolve(in: environment))
         XCTAssertEqual(
             OnThisDayWidgetArtworkFill.brandMark.resolve(in: environment),
             ProtonColor.brandMark.resolve(in: environment))

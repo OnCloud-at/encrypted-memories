@@ -1,5 +1,6 @@
 #if canImport(UIKit)
     import CoreGraphics
+    import DesignSystemCore
     import GridCore
     import MediaCacheUIKitAdapter
     import MediaFeedCore
@@ -91,7 +92,7 @@
             gridProfile: GridLevelProfile? = nil,
             fillOrder: GridFillOrder = .newestBottomTrailing,
             initialViewportPlacement: TimelineInitialViewportPlacement = .automatic,
-            displayMode: TileContentDisplayMode = .squareFillCrop,
+            displayMode: TileContentDisplayMode = .initial,
             selectionMode: Bool = false,
             selectedUIDs: Set<PhotoUID> = [],
             uploadBadges: PendingUploadBadges = .empty,
@@ -312,8 +313,6 @@
 
     @MainActor
     public final class UIKitTimelineGridHostView: UIView {
-        private static let gridClearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-
         let metalView = UIKitTimelineMetalHostView()
         let scrollView = UIKitTimelineScrollView()
         let contentView = UIView()
@@ -417,7 +416,7 @@
         var pinchOverviewSettleStart: CFTimeInterval = 0
         let pinchOverviewSettleDuration: CFTimeInterval = 0.16
         var overviewDissolve: OverviewLayerDissolvePlan?
-        var displayMode: TileContentDisplayMode = .squareFillCrop
+        var displayMode: TileContentDisplayMode = .initial
         private var fillOrder: GridFillOrder = .newestBottomTrailing
         /// Selection state, mirrored from SwiftUI each `configure`. In selection mode a tap toggles a cell instead of
         /// opening it, and the grid draws the shared selection decorations (blue outline + checkmark badge).
@@ -543,6 +542,7 @@
             firstContentPending = false
         }
         private var placeholderPulse = MetalGridPlaceholderPulse(reduceMotion: UIAccessibility.isReduceMotionEnabled)
+        private var gridAccent = MetalGridAccent(.white)
         private var placeholderScroll = MetalGridPlaceholderScrollTracker<PhotoUID>()
 
         func setPlaceholderReduceMotion(_ enabled: Bool) {
@@ -719,7 +719,7 @@
             gridProfile: GridLevelProfile? = nil,
             fillOrder: GridFillOrder = .newestBottomTrailing,
             initialViewportPlacement: TimelineInitialViewportPlacement = .automatic,
-            displayMode: TileContentDisplayMode = .squareFillCrop,
+            displayMode: TileContentDisplayMode = .initial,
             selectionMode: Bool = false,
             selectedUIDs: Set<PhotoUID> = [],
             isProvisionalPresentation: Bool = false,
@@ -1256,7 +1256,11 @@
         }
 
         private func configureSubviews() {
-            backgroundColor = .black
+            registerForTraitChanges(UITraitCollection.systemTraitsAffectingColorAppearance) {
+                (view: UIKitTimelineGridHostView, _: UITraitCollection) in
+                view.contentReplacementSnapshot?.removeFromSuperview()
+                view.updateGridSurface()
+            }
             isAccessibilityElement = false
             shouldGroupAccessibilityChildren = true
             // Scene lifecycle, filtered to this grid's own window scene. The application-level notifications
@@ -1349,7 +1353,26 @@
             return scene.activationState == .background
         }
 
+        private func updateGridSurface() {
+            let surface = ProtonColor.librarySurfaceColor.resolvedColor(with: traitCollection)
+            let accent = MetalGridGlyphColor(ProtonColor.primaryUIColor.resolvedColor(with: traitCollection))
+            let previousColors = placeholderPulse.colors
+            placeholderPulse.setAppearance(
+                dark: traitCollection.userInterfaceStyle == .dark,
+                highContrast: traitCollection.accessibilityContrast == .high)
+            guard
+                metalView.backgroundColor != surface || previousColors != placeholderPulse.colors
+                    || accent != gridAccent.glyph
+            else { return }
+            gridAccent = MetalGridAccent(accent)
+            backgroundColor = surface
+            metalView.backgroundColor = surface
+            renderer?.clearColor = MetalGridGlyphColor(surface).clearColor
+            requestRender()
+        }
+
         private func configureMetal() {
+            defer { updateGridSurface() }
             guard let device = MTLCreateSystemDefaultDevice() else {
                 isMetal3Capable = false
                 return
@@ -1357,7 +1380,7 @@
             isMetal3Capable = UIKitTimelineMetalCapability.supportsTimelineGrid(device: device)
             guard isMetal3Capable else { return }
             self.device = device
-            renderer = MetalGridRenderer(device: device, clearColor: Self.gridClearColor)
+            renderer = MetalGridRenderer(device: device)
             if renderer?.compositePipelineUnavailable == true {
                 PhotoDiagnostics.shared.emit("MetalGridRenderer", ["compositePipeline": "unavailable"])
             }
@@ -2336,8 +2359,7 @@
             waitMs: Double
         )? {
             let startedAt = CACurrentMediaTime()
-            guard let target = MetalGridDrawableTarget(layer: metalView.metalLayer, clearColor: Self.gridClearColor)
-            else {
+            guard let target = MetalGridDrawableTarget(layer: metalView.metalLayer) else {
                 perf.noteDrawableWait((CACurrentMediaTime() - startedAt) * 1000)
                 return nil
             }
@@ -2433,7 +2455,6 @@
         }
 
         private func productionDecorations(animateSelectionBadges: Bool = true) -> MetalGridDecorations<PhotoUID> {
-            let accent = SIMD4<Float>(Float(0x6D) / 255, Float(0x4A) / 255, Float(0xFF) / 255, 1)
             // One time for the whole frame, so every badge of the frame animates in step.
             let frameTime = CACurrentMediaTime()
             selectionBadgeMotions = selectionBadgeMotions.filter { selectionBadgeSeen.contains($0.key) }
@@ -2444,9 +2465,7 @@
                 selectionBadgeMotions.removeAll(keepingCapacity: true)
             }
             var decorations = MetalGridDecorations<PhotoUID>(
-                accent: accent,
-                accentGlyphColor: MetalGridGlyphColor(
-                    red: Double(accent.x), green: Double(accent.y), blue: Double(accent.z), alpha: 1),
+                accent: gridAccent,
                 selectionMode: selectionMode,
                 // Outlines belong to selection mode only; normal browsing carries an empty set so a bare grid draws
                 // just thumbnails + media overlays.

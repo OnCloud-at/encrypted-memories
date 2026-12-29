@@ -20,8 +20,7 @@ struct OnThisDayWidgetArtworkFill: View {
     let isDark: Bool
     let increasedContrast: Bool
 
-    /// `ProtonColor.primary` and `ProtonColor.brandMark` of the design system, which the widget extension does not
-    /// link; a test keeps the values equal.
+    /// The fixed artwork uses the light brand accent and brand mark from the design system.
     static let primary = Color(.sRGB, red: 0x6D / 255, green: 0x4A / 255, blue: 0xFF / 255)
     static let brandMark = Color(.sRGB, red: 0x4F / 255, green: 0x9F / 255, blue: 0xA7 / 255)
 

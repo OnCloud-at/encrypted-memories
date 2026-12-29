@@ -64,6 +64,6 @@ struct MacDuplicatesView: View {
         }
         .contentMargins(.top, topInset, for: .scrollContent)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(ProtonColor.backgroundNorm)
+        .librarySurfaceBackground()
     }
 }

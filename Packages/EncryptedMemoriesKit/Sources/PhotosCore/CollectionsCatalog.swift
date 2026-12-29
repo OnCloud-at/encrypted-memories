@@ -54,12 +54,14 @@ public struct CollectionsCatalog: Equatable, Sendable {
         }
     }
 
+    public static let mediaTypeRoutes = PhotoTag.allCases.filter { $0 != .favorites }.map(PhotoFilter.tag)
+
     public func routes(in section: CollectionsSection) -> [PhotoFilter] {
         switch section {
         case .top: (showsLibrary ? [.all] : []) + [.tag(.favorites)] + (showsMap ? [.map] : [])
         case .albums, .sharedWithMe: []
         case .smartCollections: smartCollections.map(PhotoFilter.smartCollection)
-        case .mediaTypes: PhotoTag.allCases.filter { $0 != .favorites }.map(PhotoFilter.tag)
+        case .mediaTypes: Self.mediaTypeRoutes
         case .utilities: duplicateCount == nil ? [.trash] : [.duplicates, .trash]
         }
     }

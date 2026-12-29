@@ -1,7 +1,10 @@
 import AppKit
+import DesignSystem
 import GridCore
 import MediaFeedCore
+import MetalGridComposeCore
 import MetalGridTextureAppKitAdapter
+import MetalGridTextureCore
 import MetalKit
 import PhotosCore
 import TimelineCore
@@ -233,9 +236,9 @@ final class MetalGridScrollHost: NSView {
         self.fillOrder = fillOrder
         super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         wantsLayer = true
-        layer?.backgroundColor = MetalGridPalette.background.cgColor  // uniform Apple-like dark surface
         installImageAvailabilityCallback(on: dataSource)
         setUp()
+        updateGridAppearance()
     }
 
     @available(*, unavailable)
@@ -272,9 +275,6 @@ final class MetalGridScrollHost: NSView {
         metalView.framebufferOnly = true
         metalView.isPaused = true
         metalView.enableSetNeedsDisplay = false
-        // Uncovered pixels clear to the grid background (the inter-cell gap + letterbox colour), so a transient
-        // coverage gap during a zoom transition is never a black flash.
-        metalView.clearColor = MetalGridPalette.clearColor
         metalView.delegate = coordinator
         addSubview(metalView)
 
@@ -380,6 +380,10 @@ final class MetalGridScrollHost: NSView {
             self, selector: #selector(userDidEndScroll),
             name: NSScrollView.didEndLiveScrollNotification, object: scrollView
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateGridAppearance),
+            name: NSColor.systemColorsDidChangeNotification, object: nil
+        )
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(accessibilityDisplayOptionsChanged),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
@@ -389,6 +393,7 @@ final class MetalGridScrollHost: NSView {
     @objc private func accessibilityDisplayOptionsChanged() {
         coordinator.setPlaceholderReduceMotion(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         scrollDateLabel?.setReduceMotion(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        updateGridAppearance()
     }
 
     @objc private func userWillScroll() {
@@ -1098,6 +1103,24 @@ final class MetalGridScrollHost: NSView {
         requestFrame()
         onViewportChanged?()
         return true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateGridAppearance()
+    }
+
+    @objc private func updateGridAppearance() {
+        let appearance = effectiveAppearance
+        let (surface, dark) = ProtonColor.libraryAppearance(appearance)
+        layer?.backgroundColor = surface.cgColor
+        metalView.clearColor = MetalGridGlyphColor(surface).clearColor
+        appearance.performAsCurrentDrawingAppearance {
+            coordinator.updateAppearance(
+                clearColor: metalView.clearColor, dark: dark,
+                highContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
+                accent: MetalGridAccent(MetalGridGlyphColor(.controlAccentColor)))
+        }
     }
 
     // Visibility activates the shared pump; attaching to an initially hidden window alone cannot draw.

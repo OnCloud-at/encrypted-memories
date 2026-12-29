@@ -21,7 +21,7 @@ After the browser returns to the app, wait for the initial library load. Large l
 | Area | iPhone and iPad | Mac |
 |---|---|---|
 | Main navigation | Photos, Collections, Map, and Search tabs | Sidebar with library filters, albums, shared albums, Map, Duplicates, and Recently Deleted |
-| Settings | Account button in the Photos toolbar | **Encrypted Memories → Settings…** or the sidebar Settings item |
+| Settings | Account button in the Photos toolbar | **Encrypted Memories → Settings…** |
 | Multi-select | Select button and native bottom actions | Selection controls in the library toolbar |
 | Viewer | Full-screen swipe and native touch gestures | Full-window viewer with keyboard, mouse, trackpad, and toolbar controls |
 

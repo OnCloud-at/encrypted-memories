@@ -42,7 +42,7 @@
 					<key>nominalColumns</key>
 					<integer>3</integer>
 					<key>gap</key>
-					<real>16</real>
+					<real>12</real>
 					<key>monthLabels</key>
 					<false/>
 					<key>supportedContentModes</key>
@@ -59,7 +59,7 @@
 					<key>nominalColumns</key>
 					<integer>5</integer>
 					<key>gap</key>
-					<real>12</real>
+					<real>7</real>
 					<key>monthLabels</key>
 					<false/>
 					<key>supportedContentModes</key>
@@ -76,7 +76,7 @@
 					<key>nominalColumns</key>
 					<integer>7</integer>
 					<key>gap</key>
-					<real>10</real>
+					<real>5</real>
 					<key>monthLabels</key>
 					<false/>
 					<key>supportedContentModes</key>
@@ -93,7 +93,7 @@
 					<key>nominalColumns</key>
 					<integer>9</integer>
 					<key>gap</key>
-					<real>8</real>
+					<real>4</real>
 					<key>monthLabels</key>
 					<false/>
 					<key>supportedContentModes</key>
@@ -168,7 +168,7 @@
 					<key>nominalColumns</key>
 					<integer>2</integer>
 					<key>gap</key>
-					<real>12</real>
+					<real>18</real>
 					<key>monthLabels</key>
 					<false/>
 					<key>supportedContentModes</key>
@@ -185,7 +185,7 @@
 					<key>nominalColumns</key>
 					<integer>3</integer>
 					<key>gap</key>
-					<real>10</real>
+					<real>12</real>
 					<key>monthLabels</key>
 					<false/>
 					<key>supportedContentModes</key>
@@ -202,7 +202,7 @@
 					<key>nominalColumns</key>
 					<integer>5</integer>
 					<key>gap</key>
-					<real>8</real>
+					<real>7</real>
 					<key>monthLabels</key>
 					<false/>
 					<key>supportedContentModes</key>
@@ -219,7 +219,7 @@
 					<key>nominalColumns</key>
 					<integer>12</integer>
 					<key>gap</key>
-					<real>2</real>
+					<real>3</real>
 					<key>monthLabels</key>
 					<true/>
 					<key>supportedContentModes</key>
@@ -235,7 +235,7 @@
 					<key>nominalColumns</key>
 					<integer>20</integer>
 					<key>gap</key>
-					<real>1</real>
+					<real>2</real>
 					<key>monthLabels</key>
 					<true/>
 					<key>supportedContentModes</key>
@@ -369,7 +369,7 @@
 					<key>nominalColumns</key>
 					<integer>2</integer>
 					<key>gap</key>
-					<real>0</real>
+					<real>3</real>
 					<key>monthLabels</key>
 					<false/>
 					<key>supportedContentModes</key>

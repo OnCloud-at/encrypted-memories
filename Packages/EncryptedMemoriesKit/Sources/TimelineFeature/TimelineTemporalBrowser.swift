@@ -53,7 +53,8 @@ public struct TimelineTemporalBrowser: View {
                 }
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .librarySurfaceBackground()
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: projection.status)
     }
 

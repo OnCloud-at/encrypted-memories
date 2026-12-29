@@ -19,6 +19,7 @@ import simd
 @MainActor
 final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     private let renderer: MetalGridRenderer
+    private(set) var gridAccent = MetalGridAccent(.white)
     let cache: MetalGridTextureCache<PhotoUID>
     private var memoryPressureRegistration: MemoryPressureRegistration?
     private var dataSource: MetalGridDataSource
@@ -181,7 +182,7 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     //
     // The toggle changes only thumbnail fitting. It does not change slot geometry, content size, hit testing,
     // anchor state, or phase. Normal levels keep the user's preference; overview levels use square fill.
-    private(set) var preferredNormalLevelContentMode: TileContentDisplayMode = .aspectFitInsideSquare
+    private(set) var preferredNormalLevelContentMode: TileContentDisplayMode = .initial
     private var contentModeTransition:
         (from: TileContentDisplayMode, to: TileContentDisplayMode, startedAt: CFTimeInterval)?
     private let contentModeTransitionDuration: CFTimeInterval = 0.22
@@ -266,7 +267,7 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
         memoryGovernor: MemoryPressureGovernor? = nil
     ) {
         let texturePolicy = AppKitMetalGridTexturePolicies.policy(budget: budget)
-        guard let renderer = MetalGridRenderer(device: device, clearColor: MetalGridPalette.clearColor),
+        guard let renderer = MetalGridRenderer(device: device),
             let cache = AppKitMetalGridTextureCacheFactory.makeCache(
                 device: device,
                 policy: texturePolicy
@@ -932,7 +933,7 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     private var presentationStartLayoutWidth: CGFloat = 1
     /// Settled slots captured at gesture start for height-only and sidebar presentation.
     private var presentationSnapshotSlots: [GridRenderSlot] = []
-    private var presentationSnapshotDisplayMode: TileContentDisplayMode = .aspectFitInsideSquare
+    private var presentationSnapshotDisplayMode: TileContentDisplayMode = .initial
     /// Item pinned to the viewport bottom during a sidebar transition, or -1 when no item was captured.
     private var presentationBottomAnchorIndex = -1
     private var presentationBottomAnchorFracY: CGFloat = 1
@@ -2155,13 +2156,19 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
         placeholderPulse.update(visible: visibleUIDs, now: now, isLoading: isLoadingPlaceholder)
     }
 
+    func updateAppearance(clearColor: MTLClearColor, dark: Bool, highContrast: Bool, accent: MetalGridAccent) {
+        gridAccent = accent
+        placeholderPulse.setAppearance(dark: dark, highContrast: highContrast)
+        renderer.clearColor = clearColor
+        requestRedraw()
+    }
+
     private func productionDecorations() -> MetalGridDecorations<PhotoUID>? {
         guard decorationsEnabled else { return nil }
         // One time for the whole frame, so every badge of the frame animates in step.
         let frameTime = CACurrentMediaTime()
         return MetalGridDecorations(
-            accent: Self.colorVector(.controlAccentColor),
-            accentGlyphColor: MetalGridGlyphColor(.controlAccentColor),
+            accent: gridAccent,
             selectionMode: selectionMode,
             selected: selectedUIDs,
             favorites: favoriteUIDs,
@@ -2170,11 +2177,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
                 uploadBadgeAnimator.frame(for: uid, target: badge, now: frameTime)
             }
         )
-    }
-
-    private static func colorVector(_ color: NSColor) -> SIMD4<Float> {
-        let c = color.usingColorSpace(.sRGB) ?? color
-        return SIMD4(Float(c.redComponent), Float(c.greenComponent), Float(c.blueComponent), Float(c.alphaComponent))
     }
 }
 
