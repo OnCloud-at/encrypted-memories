@@ -76,7 +76,7 @@ struct MLCatalogTrustedKeys: Sendable {
     }()
 
     func isValidSignature(_ signature: Data, algorithm: Algorithm, for document: Data) -> Bool {
-        let digest = SHA256.hash(data: document).lowercaseHexString
+        lazy var digest = SHA256.hash(data: document).lowercaseHexString
         return keys.contains { key in
             // The algorithm id belongs to the signature: a key verifies only signatures of its own algorithm.
             guard key.algorithm == algorithm, key.documents?.contains(digest) ?? true else { return false }
