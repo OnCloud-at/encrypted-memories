@@ -90,7 +90,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             index: store, identities: identities ?? store, journal: journal,
             mergeJournal: mergeJournal ?? self.mergeJournal,
             remote: remote ?? probe, albums: albums ?? server)
-        result.copyNetwork = { BackupThrottleInputs(usesMobileData: false) }
+        result.copyNetwork = { LibraryNetworkState() }
         result.relatedFileStagingParent = directory
         return result
     }
@@ -210,7 +210,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         }
 
         var copyingFinder = finder(remote: remote)
-        copyingFinder.copyNetwork = { BackupThrottleInputs(usesMobileData: false) }
+        copyingFinder.copyNetwork = { LibraryNetworkState() }
         let outcome = try await copyingFinder.merge(group, keeping: kept)
 
         XCTAssertEqual(outcome, .merged(kept: kept, trashed: [source], keptDuplicates: [:]))
@@ -239,7 +239,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
     private func copyingFinder(
         _ remote: CopyingDuplicateRemote, stagingParent: URL? = nil,
-        network: @escaping @Sendable () -> BackupThrottleInputs = { BackupThrottleInputs(usesMobileData: false) }
+        network: @escaping @Sendable () -> LibraryNetworkState = { LibraryNetworkState() }
     ) -> ExactDuplicateFinder {
         var result = finder(remote: remote)
         result.copyNetwork = network
@@ -519,15 +519,14 @@ final class ExactDuplicateFinderTests: XCTestCase {
         }
     }
 
-    func testMobileDataOffKeepsTheSourceWaitingWithoutDownloading() async throws {
+    func testLowDataModeOrAnUnknownPathKeepsTheSourceWaitingWithoutDownloading() async throws {
         for determined in [true, false] {
             server = EditScenarioServer()
             let setup = try copyingScenario(downloads: 0, uploads: 0)
             let outcome = try await copyingFinder(
                 setup.remote,
                 network: {
-                    BackupThrottleInputs(
-                        isNetworkExpensive: determined, usesMobileData: false, isNetworkDetermined: determined)
+                    LibraryNetworkState(isConstrained: determined, isDetermined: determined)
                 }
             ).merge(try await onlyGroup(), keeping: setup.kept)
             XCTAssertEqual(
@@ -539,24 +538,26 @@ final class ExactDuplicateFinderTests: XCTestCase {
         }
     }
 
-    func testEachCopyPhaseSamplesTheCurrentMobileDataSetting() async throws {
-        let setup = try copyingScenario(downloads: 2, uploads: 2)
-        _ = try setup.remote.seed(Data("another original".utf8), under: setup.source, in: directory)
-        indexServer()
-        let settings = CopyPolicySequence([true, false, false, true])
+    func testCellularTransfersRecheckLowDataModeBeforeUploading() async throws {
+        for constrained in [false, true] {
+            server = EditScenarioServer()
+            let setup = try copyingScenario(downloads: 1, uploads: constrained ? 0 : 1)
+            let settings = CopyPolicySequence([false, constrained])
+            let outcome = try await copyingFinder(
+                setup.remote,
+                network: { LibraryNetworkState(isConstrained: settings.next(), isExpensive: true) }
+            ).merge(try await onlyGroup(), keeping: setup.kept)
 
-        let outcome = try await copyingFinder(
-            setup.remote,
-            network: {
-                BackupThrottleInputs(usesMobileData: settings.next())
-            }
-        ).merge(try await onlyGroup(), keeping: setup.kept)
-
-        XCTAssertEqual(outcome, .merged(kept: setup.kept, trashed: [setup.source], keptDuplicates: [:]))
-        XCTAssertEqual(settings.reads, 4)
-        XCTAssertEqual(setup.remote.downloadPolicies, [true, false])
-        XCTAssertEqual(setup.remote.requests.map(\.allowsExpensiveNetwork), [false, true])
-        XCTAssertEqual(violations, [])
+            XCTAssertEqual(settings.reads, 2)
+            XCTAssertEqual(setup.remote.downloadPolicies, [true])
+            XCTAssertEqual(setup.remote.requests.map(\.allowsExpensiveNetwork), constrained ? [] : [true])
+            XCTAssertEqual(
+                outcome,
+                .merged(
+                    kept: setup.kept, trashed: constrained ? [] : [setup.source],
+                    keptDuplicates: constrained ? [setup.source: .waitingForWiFi] : [:]))
+            XCTAssertEqual(violations, [])
+        }
     }
 
     func testARelatedFileMatchingTheOtherMainStillNeedsARelatedTwin() async throws {
@@ -1604,7 +1605,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
                 captureDate: read.captureDate, modificationDate: read.modificationDate)
         }
         var real = finder(remote: setup.remote, checker: checker)
-        real.copyNetwork = { BackupThrottleInputs(usesMobileData: false) }
+        real.copyNetwork = { LibraryNetworkState() }
         return (setup, try await real.merge(try await onlyGroup(), keeping: setup.kept))
     }
 
@@ -7078,14 +7079,13 @@ final class ExactDuplicateFinderTests: XCTestCase {
     func testASuggestionCopiesEveryFileBeforeTheTrashAndAFailedCopyKeepsTheWholeGroup() async throws {
         typealias Failure = ExactDuplicateRelatedFileTransferError
         let offline = LibraryNetworkState(isReachable: false)
-        let mobile = LibraryNetworkState(isReachable: true, isExpensive: true)
         let cases:
             [(
                 name: String, reason: ExactDuplicateKeepReason?, downloads: Int, uploads: Int,
                 network: LibraryNetworkState, prepare: (CopyingDuplicateRemote) -> Void
             )] = [
                 ("offline", nil, 0, 0, offline, { _ in }),
-                ("mobile data off", .waitingForWiFi, 0, 0, mobile, { _ in }),
+                ("low data mode", .waitingForWiFi, 0, 0, .init(isConstrained: true), { _ in }),
                 (
                     "device full", .deviceStorageFull, 1, 0, .init(),
                     { $0.beforeDownload = { _ in throw Failure.copyFailed(.capacity) } }
@@ -7129,12 +7129,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
                     fingerprint: described),
                 suggestedKept: copies[0])
 
-            let result = await copyingFinder(
-                remote,
-                network: {
-                    BackupThrottleInputs(runtime: LibraryRuntimeSnapshot(network: network), usesMobileData: false)
-                }
-            ).merge([request])[0]
+            let result = await copyingFinder(remote, network: { network }).merge([request])[0]
 
             if name == "copied" {
                 XCTAssertEqual(

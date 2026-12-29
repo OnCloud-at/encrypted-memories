@@ -14,8 +14,6 @@ public protocol ExactDuplicateRemote: PhotoCarryOverRemote, PhotoTagAdding {
     ) async throws -> SeriesMemberSource
     /// Uploads staged bytes as a related file of the kept main, with the supplied integrity digest.
     /// The conformer reserves the network using `request.allowsExpensiveNetwork`.
-    /// The caller must set `allowsExpensiveNetwork` explicitly. The finder uses the Use Mobile Data setting,
-    /// never the request's default.
     func uploadRelatedFile(_ request: PhotoUploadRequest) async throws -> PhotoUID
     /// Moves the duplicates to the Proton trash on the path of the person's own trash, so Recently Deleted shows them.
     func trashDuplicates(_ uids: [PhotoUID]) async throws
@@ -293,7 +291,7 @@ public enum ExactDuplicateKeepReason: String, Sendable, Equatable {
     /// The extra file could not be copied safely; its source remains active.
     case copyFailed
     case copyStopped
-    /// The copy follows the saved mobile-data setting and waits for Wi-Fi.
+    /// The copy waits for a known path without Low Data Mode.
     case waitingForWiFi
     /// The device has too little free space to stage the extra file; its source remains active.
     case deviceStorageFull
@@ -507,12 +505,8 @@ public struct ExactDuplicateFinder: Sendable {
     /// The metadata of earlier rankings, valid while the content index stands at the same cursor. Nil: every
     /// launch reads the nodes of all candidate groups again.
     let fingerprintCache: ExactDuplicateFingerprintCache?
-    /// Re-read before each transfer phase; production shares the backup's existing saved preference.
-    var copyNetwork: @Sendable () -> BackupThrottleInputs = {
-        BackupThrottleInputs(
-            runtime: LibraryRuntimeState.shared.snapshot(),
-            usesMobileData: BackupMobileDataPolicy.isEnabled(defaults: .standard))
-    }
+    /// A user-initiated merge checks Low Data Mode before each download and upload.
+    var copyNetwork: @Sendable () -> LibraryNetworkState = { LibraryRuntimeState.shared.snapshot().network }
     /// The heat and the memory pressure of the device; tests set their own.
     var runtimeState = LibraryRuntimeState.shared
     /// The parent of the related-file staging folder; tests give each case its own.
@@ -2034,7 +2028,7 @@ public struct ExactDuplicateFinder: Sendable {
         if error is CancellationError || ConnectionLossWait.isConnectionFailure(error) { throw error }
         // The transfer names no cause, so the network state does.
         if error as? ExactDuplicateRelatedFileTransferError == .copyFailed(.transfer),
-            !copyNetwork().isNetworkAvailable
+            !copyNetwork().isReachable
         {
             throw URLError(.notConnectedToInternet)
         }
@@ -2064,7 +2058,7 @@ public struct ExactDuplicateFinder: Sendable {
             guard Self.missingRelated(copy.source, under: current).contains(where: { $0.linkID == file.linkID }) else {
                 continue
             }
-            let allowsDownload = try await copyNetworkPolicy()
+            try await checkCopyNetwork()
             let folder = BackupLocalDataPurge.relatedFileStagingDirectory(temporaryDirectory: relatedFileStagingParent)
             do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) } catch {
                 throw ExactDuplicateRelatedFileTransferError.copyFailed(.staging)
@@ -2075,7 +2069,7 @@ public struct ExactDuplicateFinder: Sendable {
                 let metadata = try await RelatedFileTransferProgress.$report.withValue(run.transfer(from: 0)) {
                     try await remote.downloadRelatedFile(
                         PhotoUID(volumeID: copy.member.volumeID, nodeID: file.linkID), to: destination,
-                        allowsExpensiveNetwork: allowsDownload)
+                        allowsExpensiveNetwork: true)
                 }
                 ownsCompletedDownload = true
                 try Task.checkCancellation()
@@ -2088,17 +2082,16 @@ public struct ExactDuplicateFinder: Sendable {
                 // The final read follows staging and hashing, so another device's new twin suppresses this upload.
                 let fresh = try await copyContext(copy, under: plan)
                 if Self.missingRelated(copy.source, under: fresh).contains(where: { $0.linkID == file.linkID }) {
-                    var request = PhotoUploadRequest(
+                    let request = PhotoUploadRequest(
                         queueItemID: UUID(), cancellationToken: UUID(), fileURL: destination,
                         name: metadata.filename, mediaType: metadata.mediaType, fileSize: staged.fileSize,
                         captureTime: metadata.captureTime, modificationDate: metadata.modificationDate,
                         tags: tags.sorted(), additionalMetadata: metadata.additionalMetadata, expectedSHA1: staged.sha1,
                         mainPhotoUID: plan.kept)
-                    request.allowsExpensiveNetwork = try await copyNetworkPolicy()
+                    try await checkCopyNetwork()
                     try Task.checkCancellation()
-                    let upload = request
                     _ = try await RelatedFileTransferProgress.$report.withValue(run.transfer(from: 0.5)) {
-                        try await remote.uploadRelatedFile(upload)
+                        try await remote.uploadRelatedFile(request)
                     }
                     try Task.checkCancellation()
                 }
@@ -2151,14 +2144,13 @@ public struct ExactDuplicateFinder: Sendable {
         return kept
     }
 
-    private func copyNetworkPolicy() async throws -> Bool {
+    private func checkCopyNetwork() async throws {
         try await ConnectionLossWait.shared.untilConnected()
         let network = copyNetwork()
-        if network.waitsForWiFi || network.waitsForFirstNetworkPath {
+        if network.isConstrained || !network.isDetermined {
             throw ExactDuplicateRelatedFileTransferError.waitingForWiFi
         }
-        guard network.isNetworkAvailable else { throw URLError(.notConnectedToInternet) }
-        return network.usesMobileData
+        guard network.isReachable else { throw URLError(.notConnectedToInternet) }
     }
 
     private func discardOwnedRelatedFile(_ file: URL) throws {
