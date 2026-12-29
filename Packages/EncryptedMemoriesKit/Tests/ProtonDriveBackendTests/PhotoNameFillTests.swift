@@ -1,8 +1,8 @@
 import Foundation
-import PhotosCore
 import Synchronization
 import Testing
 
+@testable import PhotosCore
 @testable import ProtonDriveBackend
 
 @Suite struct PhotoNameFillTests {
@@ -32,7 +32,7 @@ import Testing
     }
 
     /// An app end keeps every committed batch: the next pass requests only the photos still without a name.
-    @Test func theBackfillResumesWhereItStopped() async throws {
+    @Test(.timeLimit(.minutes(1))) func theBackfillResumesWhereItStopped() async throws {
         let (store, directory) = try makeStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let nodeIDs = (0..<1_000).map { "n\($0)" }
@@ -49,6 +49,42 @@ import Testing
         #expect(second.requests == 4)
         #expect(server.requested.count == 1_000)
         #expect(Set(server.requested).count == 1_000)
+
+        // Heat blocks the initial scan and the next page, but the committed page survives both waits.
+        let runtime = LibraryRuntimeState(
+            initial: LibraryRuntimeSnapshot(thermalLevel: .critical, executionOpportunity: .foregroundActive))
+        let admission = TimelineMetadataReconciliation(runtimeState: runtime)
+        let hot = FakeServer()
+        let task = Task {
+            try await PhotoNameFill.backfill(
+                nodeIDs: (0..<151).map { "hot-\($0)" }, volumeID: "vol", store: store,
+                permits: { await admission.waitUntilAPassMayRun() },
+                nameKey: {
+                    hot.keyReads += 1
+                    return Self.readPage
+                },
+                fetch: { ids in
+                    if hot.requested.isEmpty { runtime.update { $0.thermalLevel = .critical } }
+                    return try await hot.fetch(ids)
+                })
+        }
+        defer { task.cancel() }
+        while admission.heldSnapshotCount < 1 && hot.keyReads == 0 {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        #expect(hot.keyReads == 0)
+        #expect(hot.requested.isEmpty)
+        runtime.update { $0.thermalLevel = .serious }
+        while admission.heldSnapshotCount < 2 && hot.requested.count < 151 {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        #expect(hot.batchSizes == [150])
+        runtime.update { $0.thermalLevel = .nominal }
+        let finished = try await task.value
+        #expect(finished.recorded == 151)
+        #expect(hot.batchSizes == [150, 1])
     }
 
     @Test(arguments: [false, true])

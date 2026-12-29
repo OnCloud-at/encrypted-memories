@@ -43,29 +43,34 @@ enum PhotoNameFill {
 
     /// Reads the names of the given photos that have no stored name. It stops without an error when `permits`
     /// turns false and continues in a later pass. `nameKey` is asked once, before the first request, and only when
-    /// a name is missing; nil (the key is unavailable) ends the backfill for this pass.
+    /// a name is missing.
     static func backfill(
         nodeIDs: [String],
         volumeID: String,
         store: PhotoNameStore,
-        permits: () -> Bool,
-        nameKey: () async throws -> PageReader?,
+        permits: () async -> Bool,
+        nameKey: () async throws -> PageReader,
         fetch: ([String]) async throws -> [AlbumPhotoLinkBody],
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> Outcome {
         var outcome = Outcome()
+        guard await permits() else {
+            outcome.deferred = true
+            return outcome
+        }
         guard let recorded = store.recordedNodeIDs(volumeID: volumeID) else { return outcome }
         let missing = Array(Set(nodeIDs).subtracting(recorded)).sorted()
+        guard !missing.isEmpty else { return outcome }
+        try Task.checkCancellation()
+        guard await permits() else {
+            outcome.deferred = true
+            return outcome
+        }
+        let readPage = try await nameKey()
         let size = UploadDedupePipeline.protonDuplicateBatchSize
-        var readPage: PageReader?
         for start in stride(from: 0, to: missing.count, by: size) {
             try Task.checkCancellation()
-            guard permits() else {
-                outcome.deferred = true
-                return outcome
-            }
-            if readPage == nil { readPage = try await nameKey() }
-            guard let readPage, permits() else {
+            guard await permits() else {
                 outcome.deferred = true
                 return outcome
             }

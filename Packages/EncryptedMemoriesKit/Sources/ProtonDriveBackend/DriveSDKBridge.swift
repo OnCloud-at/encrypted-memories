@@ -2491,14 +2491,16 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     }
 
     private func backfillPhotoNames(items: [PhotoItem], store: PhotoNameStore) async {
+        func admitted() async -> Bool {
+            await metadataReconciliation.waitUntilAPassMayRun() && !isShutDown
+        }
         do {
+            guard await admitted() else { return }
             let context = try await photosShareContextImpl()
             let outcome = try await PhotoNameFill.backfill(
                 nodeIDs: items.compactMap { $0.uid.volumeID == context.volumeID ? $0.uid.nodeID : nil },
                 volumeID: context.volumeID, store: store,
-                permits: {
-                    !self.isShutDown && LibraryRuntimeState.shared.snapshot().executionOpportunity.permitsLibraryStep
-                },
+                permits: admitted,
                 nameKey: {
                     // The stream source keeps the root key for the session, so a key read after a pass sends no
                     // request.
@@ -2509,11 +2511,21 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     return PhotoNameFill.reader(crypto: self.crypto, parent: key)
                 },
                 fetch: { linkIDs in
-                    try await LibraryBackgroundWindowPermit.step(.timeline, LibraryBackgroundWorkTuning.metadataRequest)
-                    {
-                        try await self.driveSession.fetchPhotoLinksMetadata(
-                            shareID: context.shareID, linkIDs: linkIDs)
-                    }
+                    repeat {
+                        let page: [AlbumPhotoLinkBody]? = try await LibraryBackgroundWindowPermit.step(
+                            .timeline, LibraryBackgroundWorkTuning.metadataRequest
+                        ) {
+                            // Heat can change while waiting for the background turn. Give back the permit before waiting.
+                            guard
+                                LibraryResourcePolicy.lanes(
+                                    for: .timelineOrderPass, LibraryRuntimeState.shared.snapshot()) > 0
+                            else { return nil }
+                            return try await self.driveSession.fetchPhotoLinksMetadata(
+                                shareID: context.shareID, linkIDs: linkIDs)
+                        }
+                        if let page { return page }
+                    } while await admitted()
+                    throw CancellationError()
                 })
             if outcome.requests > 0 {
                 DebugLog.log(
