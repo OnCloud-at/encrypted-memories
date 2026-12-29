@@ -69,11 +69,13 @@ enum IntroductionLaunch {
 
 struct PhotoBackupAccessNote: View {
     let access: PhotoBackupAccessState
+    var backupEnabled = true
     var offersSettings = false
 
     var body: some View {
         if access == .limited {
-            Text(L10n.string("settings.photos_backup_limited")).foregroundStyle(.secondary)
+            Text(L10n.string(backupEnabled ? "settings.photos_backup_limited" : "intro.backup_limited"))
+                .foregroundStyle(.secondary)
         } else if access.isDenied {
             #if os(macOS)
                 Text("settings.photos_backup_denied_macos").foregroundStyle(.orange)
@@ -96,6 +98,10 @@ struct PhotoBackupAccessNote: View {
 }
 
 extension PhotoLibraryBackupController {
+    func enableFromUserAction() async {
+        await enableBackup()
+    }
+
     func disableFromUserAction() {
         #if os(iOS)
             PhotoBackupBackgroundCoordinator.shared.backupStopped()

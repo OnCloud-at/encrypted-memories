@@ -607,7 +607,7 @@ private struct PhotoLibraryBackupSection: View {
                     }
                     Spacer()
                     Button(L10n.string("settings.photos_backup_enable")) {
-                        Task { await controller.enableBackup() }
+                        Task { await controller.enableFromUserAction() }
                     }
                 }
             } else {

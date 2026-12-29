@@ -8440,6 +8440,13 @@
         "de": { "stringUnit": { "state": "translated", "value": "Sichert deine Fotos und Videos verschlüsselt in Proton Drive." } }
       }
     },
+    "intro.backup_limited": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Only the photos you selected can be backed up." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Nur die von dir ausgewählten Fotos können gesichert werden." } }
+      }
+    },
     "intro.next": {
       "extractionState": "manual",
       "localizations": {

@@ -503,7 +503,7 @@ private struct IntroductionBackupToggle: View {
                 !controller.isAvailable || (!controller.isEnabled && (enabling || controller.accessState.isDenied))
             )
             .accessibilityIdentifier("introduction.backup")
-        PhotoBackupAccessNote(access: controller.accessState, offersSettings: true)
+        PhotoBackupAccessNote(access: controller.accessState, backupEnabled: controller.isEnabled, offersSettings: true)
     }
 
     private func setBackup(_ enabled: Bool) {
@@ -512,7 +512,7 @@ private struct IntroductionBackupToggle: View {
             guard !enabling else { return }
             enabling = true
             Task {
-                await controller.enableBackup()
+                await controller.enableFromUserAction()
                 enabling = false
             }
         } else {

@@ -135,7 +135,7 @@ private struct MobilePhotoBackupSections: View {
                 } else {
                     Button(L10n.string("settings.photos_backup_enable")) {
                         Task {
-                            await controller.enableBackup()
+                            await controller.enableFromUserAction()
                         }
                     }
                     .foregroundStyle(ProtonColor.primary)
