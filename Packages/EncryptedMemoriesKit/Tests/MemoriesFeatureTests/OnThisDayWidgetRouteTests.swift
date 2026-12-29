@@ -5,9 +5,9 @@ import KeychainTestSupport
 import OnThisDayWidgetCore
 import PhotosCore
 import Testing
-import TimelineCore
 
 @testable import MemoriesFeature
+@testable import TimelineCore
 
 /// A widget link to a photo: the photo of the token goes through "Show in Library", also when its day has passed. A
 /// complete library without that photo shows the notice; a link that cannot be resolved keeps the On This Day area open.
@@ -22,11 +22,13 @@ import TimelineCore
     }()
 
     private let clock = LinkClock()
+    private let waits = AsyncStream<Void>.makeStream()
 
     /// The links' monotonic clock: the start of the test plus what a test advances it by.
     private final class LinkClock {
         let start = ContinuousClock.now
         var advanced: Duration = .zero
+        var expired = false
         var now: ContinuousClock.Instant { start.advanced(by: advanced) }
     }
 
@@ -48,8 +50,18 @@ import TimelineCore
             seenStore: OnThisDaySealedSeenStore(accountDirectory: root, accountID: "account", keyPassword: "pw"),
             hiddenStore: OnThisDaySealedHiddenStore(accountDirectory: root, accountID: "account", keyPassword: "pw"),
             now: { now }, calendar: { calendar }, observesSystemChanges: false, linkClock: { clock.now })
+        model.waitUntilLinkDeadline = { [waits] _ in
+            if clock.expired { return }
+            waits.continuation.yield()
+            let timer = AsyncStream<Void>.makeStream()
+            for await _ in timer.stream { break }
+        }
         model.update(library: OnThisDayLibrary(snapshot: TimelineSnapshot(orderedItems: items), authority: authority))
         return model
+    }
+
+    private func waitForReader() async {
+        for await _ in waits.stream { break }
     }
 
     private func folder(withKey: Bool = true, url: URL? = nil) throws -> (OnThisDayWidgetFolder, SymmetricKey) {
@@ -181,7 +193,9 @@ import TimelineCore
         let photo = item("a", 2025)
         let model = model([photo], authority: .hydrating)
         let (folder, key) = try folder()
-        #expect(await open(photo.uid, in: model, key: key, folder: folder, timeout: .milliseconds(50)) == nil)
+        clock.expired = true
+        #expect(await open(photo.uid, in: model, key: key, folder: folder, timeout: .seconds(10)) == nil)
+        #expect(model.pendingLink() == nil)
         #expect(!model.showsTargetUnavailable)
     }
 
@@ -191,7 +205,7 @@ import TimelineCore
         let model = model([item("a", 2025)], authority: .hydrating)
         let (folder, key) = try folder()
         let missing = PhotoUID(volumeID: "v", nodeID: "elsewhere")
-        #expect(await open(missing, in: model, key: key, folder: folder, timeout: .milliseconds(50)) == nil)
+        #expect(await open(missing, in: model, key: key, folder: folder, timeout: .zero) == nil)
         #expect(!model.showsTargetUnavailable)
     }
 
@@ -202,9 +216,8 @@ import TimelineCore
         let (folder, key) = try folder()
         let reads = keychain.reads.count
         let waiting = Task { await open(photo.uid, in: model, key: key, folder: folder, timeout: .seconds(5)) }
-        for _ in 0..<500 where keychain.reads.count == reads { try await Task.sleep(for: .milliseconds(10)) }
+        await waitForReader()
         #expect(keychain.reads.count > reads, "the link read the widget key")
-        try await Task.sleep(for: .milliseconds(150))
         model.update(
             library: OnThisDayLibrary(snapshot: TimelineSnapshot(orderedItems: [photo]), authority: .authoritative))
         #expect(await waiting.value == photo.uid)
@@ -232,7 +245,7 @@ import TimelineCore
         let waiting = Task {
             await OnThisDayWidgetRoute.takePendingPhoto(in: model, folder: folder, timeout: .seconds(5))
         }
-        try await Task.sleep(for: .milliseconds(150))
+        await waitForReader()
         clock.advanced = .seconds(33)
         model.update(
             library: OnThisDayLibrary(snapshot: TimelineSnapshot(orderedItems: [photo]), authority: .authoritative))
@@ -246,11 +259,11 @@ import TimelineCore
         let model = model([photo], authority: .hydrating)
         let (folder, key) = try folder()
         let first = Task { await open(photo.uid, in: model, key: key, folder: folder, timeout: .seconds(5)) }
-        try await Task.sleep(for: .milliseconds(150))
+        await waitForReader()
         let second = Task {
             await OnThisDayWidgetRoute.takePendingPhoto(in: model, folder: folder, timeout: .seconds(5))
         }
-        try await Task.sleep(for: .milliseconds(150))
+        await waitForReader()
         first.cancel()
         #expect(await first.value == nil)
         model.update(
@@ -266,12 +279,12 @@ import TimelineCore
         let model = model([photo], authority: .hydrating)
         let (folder, key) = try folder()
         let first = Task { await open(photo.uid, in: model, key: key, folder: folder, timeout: .seconds(5)) }
-        try await Task.sleep(for: .milliseconds(150))
+        await waitForReader()
         clock.advanced = OnThisDayModel.linkRequestLifetime + .seconds(1)
         let second = Task {
             await OnThisDayWidgetRoute.takePendingPhoto(in: model, folder: folder, timeout: .seconds(5))
         }
-        try await Task.sleep(for: .milliseconds(150))
+        await waitForReader()
         first.cancel()
         #expect(await first.value == nil)
         model.update(
@@ -286,7 +299,7 @@ import TimelineCore
         let model = model([photo], authority: .hydrating)
         let (folder, key) = try folder()
         let waiting = Task { await open(photo.uid, in: model, key: key, folder: folder, timeout: .seconds(5)) }
-        try await Task.sleep(for: .milliseconds(150))
+        await waitForReader()
         waiting.cancel()
         #expect(await waiting.value == nil)
         model.update(
@@ -323,7 +336,7 @@ import TimelineCore
         let model = model([first, second], authority: .hydrating)
         let (folder, key) = try folder()
         let older = Task { await open(first.uid, in: model, key: key, folder: folder, timeout: .seconds(5)) }
-        try await Task.sleep(for: .milliseconds(150))
+        await waitForReader()
         model.open(for: link(to: second.uid, key: key))
         older.cancel()
         #expect(await older.value == nil)
@@ -374,7 +387,7 @@ import TimelineCore
         let model = model([first, second], authority: .hydrating)
         let (folder, key) = try folder()
         let older = Task { await open(first.uid, in: model, key: key, folder: folder, timeout: .seconds(5)) }
-        try await Task.sleep(for: .milliseconds(150))
+        await waitForReader()
         model.open(for: link(to: second.uid, key: key))
         older.cancel()
         #expect(await older.value == nil)
@@ -391,7 +404,7 @@ import TimelineCore
         let (folder, key) = try folder()
         model.open()
         let waiting = Task { await open(photo.uid, in: model, key: key, folder: folder, timeout: .seconds(5)) }
-        try await Task.sleep(for: .milliseconds(150))
+        await waitForReader()
         model.close()
         model.update(
             library: OnThisDayLibrary(snapshot: TimelineSnapshot(orderedItems: [photo]), authority: .authoritative))
@@ -406,7 +419,7 @@ import TimelineCore
         let model = model([first, second], authority: .hydrating)
         let (folder, key) = try folder()
         let older = Task { await open(first.uid, in: model, key: key, folder: folder, timeout: .seconds(5)) }
-        try await Task.sleep(for: .milliseconds(150))
+        await waitForReader()
         model.open(for: link(to: second.uid, key: key))
         model.update(
             library: OnThisDayLibrary(
