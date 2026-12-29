@@ -64,6 +64,9 @@ final class LibraryResourceCoordinatorTests: XCTestCase {
             snapshot = LibraryRuntimeSnapshot(
                 isOnExternalPower: isCharging, network: LibraryNetworkState(usedInterfaces: [.wifi]),
                 executionOpportunity: .backgroundPermitted, backgroundTurns: [.searchIndex, .suggestions])
+            snapshot.network.isDetermined = false
+            XCTAssertEqual(LibraryResourcePolicy.lanes(for: .modelDownload, snapshot), 0)
+            snapshot.network.isDetermined = true
             for work in [LibraryLaneWork.searchIndex, .modelDownload, .searchSuggestions] {
                 XCTAssertEqual(LibraryResourcePolicy.lanes(for: work, snapshot), isCharging ? 1 : 0, "\(work)")
             }

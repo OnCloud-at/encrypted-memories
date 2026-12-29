@@ -1,4 +1,8 @@
-import Foundation
+extension LibraryNetworkState {
+    package var permitsAutomaticModelTransfer: Bool {
+        isDetermined && isReachable && !isConstrained && !isExpensive
+    }
+}
 
 /// Platform-neutral pressure level used by shared background-work policy. Platform adapters map
 /// ProcessInfo / OS signals into this value; Core policy stays independent from UIKit/AppKit.
@@ -106,11 +110,5 @@ extension LibraryResourcePolicy {
     private static func isInUse(_ snapshot: LibraryRuntimeSnapshot) -> Bool {
         snapshot.hasVisibleMediaDemand || snapshot.activeVideoPlaybackCount > 0 || snapshot.activeSearchCount > 0
             || snapshot.activeUserTransferCount > 0
-    }
-}
-
-extension LibraryNetworkState {
-    package var permitsAutomaticModelTransfer: Bool {
-        isDetermined && isReachable && !isConstrained && !isExpensive
     }
 }
