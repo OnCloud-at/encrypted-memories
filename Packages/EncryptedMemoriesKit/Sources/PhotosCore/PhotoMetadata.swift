@@ -14,6 +14,8 @@ public struct PhotoMetadata: Sendable, Equatable {
     public var modificationTime: Date?
     public var latitude: Double?
     public var longitude: Double?
+    /// An unreadable location must stay eligible for a later scan.
+    package var hasUnreadableLocation = false
 
     public init(
         filename: String? = nil,

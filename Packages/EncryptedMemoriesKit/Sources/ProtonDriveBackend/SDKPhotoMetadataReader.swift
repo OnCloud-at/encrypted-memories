@@ -30,9 +30,11 @@ enum SDKPhotoMetadataReader {
             let result: ReadResult
             switch node {
             case .photo(let photo):
-                result = read(name: photo.name, mimeType: photo.mediaType, revision: photo.activeRevision)
+                result = read(
+                    name: photo.name, mimeType: photo.mediaType, revision: photo.activeRevision, errors: photo.errors)
             case .file(let file):
-                result = read(name: file.name, mimeType: file.mediaType, revision: file.activeRevision)
+                result = read(
+                    name: file.name, mimeType: file.mediaType, revision: file.activeRevision, errors: file.errors)
             default:
                 throw CocoaError(.fileReadUnknown)
             }
@@ -42,14 +44,18 @@ enum SDKPhotoMetadataReader {
     }
 
     private static func read(
-        name: Result<String, ProtonDriveSDKDriveError>, mimeType: String, revision: FileRevision
+        name: Result<String, ProtonDriveSDKDriveError>, mimeType: String, revision: FileRevision,
+        errors: [ProtonDriveSDKDriveError]
     ) -> ReadResult {
         let order = revision.claimedAdditionalMetadata.map { additional in
             TimelineOrderMetadataDecoder().decode(
                 camera: additional.first { $0.name == "Camera" }?.utf8JsonValue,
                 source: additional.first { $0.name == "iOS.photos" }?.utf8JsonValue)
         }
-        return ReadResult(metadata: metadata(name: name, mimeType: mimeType, revision: revision), timelineOrder: order)
+        var details = metadata(name: name, mimeType: mimeType, revision: revision)
+        details.hasUnreadableLocation = isUnreadable(
+            "Location", of: revision, nodeErrors: errors, decoded: details.hasLocation)
+        return ReadResult(metadata: details, timelineOrder: order)
     }
 
     /// What a standalone copy of a series member keeps. The node must be a photo: only a photo node carries
@@ -135,10 +141,12 @@ enum SDKPhotoMetadataReader {
     /// a failed decryption of the extended attributes, which hold every section, is one of them, so any node error
     /// counts.
     static func hasUnreadableDetails(_ revision: FileRevision, nodeErrors: [ProtonDriveSDKDriveError]) -> Bool {
-        !nodeErrors.isEmpty
-            || isUnreadable(Media.self, named: "Media", of: revision)
-            || isUnreadable(Camera.self, named: "Camera", of: revision)
-            || isUnreadable(Location.self, named: "Location", of: revision)
+        func unreadable<T: Decodable>(_ type: T.Type, _ name: String) -> Bool {
+            isUnreadable(
+                name, of: revision, nodeErrors: nodeErrors, decoded: section(type, named: name, of: revision) != nil)
+        }
+        return unreadable(Media.self, "Media") || unreadable(Camera.self, "Camera")
+            || unreadable(Location.self, "Location")
     }
 
     /// Every field of every metadata section of `revision`, with its value as canonical JSON. A section that is no
@@ -221,10 +229,11 @@ enum SDKPhotoMetadataReader {
         return try? JSONDecoder().decode(type, from: data)
     }
 
-    private static func isUnreadable<T: Decodable>(
-        _ type: T.Type, named name: String, of revision: FileRevision
+    private static func isUnreadable(
+        _ name: String, of revision: FileRevision, nodeErrors: [ProtonDriveSDKDriveError],
+        decoded: @autoclosure () -> Bool
     ) -> Bool {
-        sectionData(named: name, of: revision) != nil && section(type, named: name, of: revision) == nil
+        !nodeErrors.isEmpty || (sectionData(named: name, of: revision) != nil && !decoded())
     }
 
     private static func sectionData(named name: String, of revision: FileRevision) -> Data? {

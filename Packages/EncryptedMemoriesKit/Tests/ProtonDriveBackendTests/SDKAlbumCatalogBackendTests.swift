@@ -1,5 +1,6 @@
 import AlbumCore
 import Foundation
+import MediaLocationCore
 import PhotosCore
 import ProtonDriveSDK
 import Testing
@@ -132,6 +133,74 @@ struct SDKAlbumCatalogBackendTests {
         #expect(metadata.device == nil)
         #expect(metadata.latitude == nil)
         #expect(await client.getNodeCalls == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor func unreadableLocationsStayEligibleForAnotherCrawl() async {
+        let client = FakeSDKPhotoCatalogClient()
+        let photos = [
+            photoNode(id: "absent", albumIDs: []),
+            photoNode(
+                id: "located", albumIDs: [],
+                additionalMetadata: [
+                    AdditionalMetadata(name: "Location", utf8JsonValue: Data(#"{"Latitude":48,"Longitude":16}"#.utf8))
+                ], errors: [ProtonDriveSDKDriveError(message: "unreadable name")]),
+            photoNode(id: "unreadable", albumIDs: [], errors: [ProtonDriveSDKDriveError(message: "unreadable")]),
+            photoNode(
+                id: "broken", albumIDs: [],
+                additionalMetadata: [
+                    AdditionalMetadata(name: "Location", utf8JsonValue: Data("invalid".utf8))
+                ]),
+            photoNode(
+                id: "partial", albumIDs: [],
+                additionalMetadata: [
+                    AdditionalMetadata(name: "Location", utf8JsonValue: Data(#"{"Latitude":48}"#.utf8))
+                ]),
+        ]
+        await client.configureNodes(
+            Dictionary(uniqueKeysWithValues: photos.map { ($0.uid.sdkCompatibleIdentifier, .photo($0)) }))
+        let uids = photos.map { PhotoUID(volumeID: $0.uid.volumeID, nodeID: $0.uid.nodeID) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PhotoLocationStore(directory: directory)
+        store.configure(accountUID: "account", key: .init(size: .bits256))
+        let crawl = LocationCrawl(sleep: { _ in })
+        let probe = LocationCrawl.metadataProbe(client)
+        let unavailable = PhotoUID(volumeID: "volume", nodeID: "unavailable")
+        func scan(_ candidates: [PhotoUID]) async -> PhotoLocationIndex {
+            let index = PhotoLocationIndex()
+            await crawl.start(
+                uids: candidates, captureDates: [:],
+                location: { uid in
+                    if uid == unavailable { return .failed(category: "http-503") }
+                    return await probe(uid)
+                }, index: index, store: store)
+            for await phase in Observations({ index.scanProgress.phase }) where phase == .completed || phase == .failed
+            {
+                break
+            }
+            return index
+        }
+
+        let unreadable = Array(uids.dropFirst(2))
+        let permanent = await scan(unreadable)
+        #expect(permanent.scanProgress.phase == .completed)
+        #expect(!MapEmptyState(isOnline: true, progress: permanent.scanProgress).offersRetry)
+        #expect(permanent.scanProgress.failed == unreadable.count)
+        #expect(permanent.indexedUIDs().isEmpty)
+        let mixed = await scan(unreadable + [unavailable])
+        #expect(mixed.scanProgress.phase == .failed)
+        #expect(MapEmptyState(isOnline: true, progress: mixed.scanProgress).offersRetry)
+        #expect(mixed.indexedUIDs().isEmpty)
+
+        let index = await scan(uids)
+        #expect(index.scanProgress.failed == 3)
+        #expect(index.scanProgress.noLocation == 1)
+        #expect(index.indexedUIDs() == [uids[0], uids[1]])
+        let snapshot = store.loadSnapshot()
+        #expect(snapshot.noLocationUIDs == [uids[0]])
+        #expect(
+            snapshot.coordinates == [PhotoCoordinate(uid: uids[1], latitude: 48, longitude: 16, date: .distantPast)])
     }
 
     @Test func photoMetadataPreservesIndependentSDKSectionsAndOriginalSize() {
@@ -1162,7 +1231,11 @@ struct SDKNodeBatchReadTests {
     }
 }
 
-private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient {
+private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient, PhotoMetadataProvider {
+    func metadata(for uid: PhotoUID) async throws -> PhotoMetadata {
+        try await SDKPhotoMetadataReader.metadata(for: uid, client: self)
+    }
+
     private var ownedUIDs: [SDKNodeUid] = []
     private var sharedUIDs: [SDKNodeUid] = []
     private var nodes: [String: DriveNode] = [:]
@@ -1425,7 +1498,8 @@ private func fileNode(id: String) -> FileNode {
 /// A photo node for the tests of this module. `revisionID` names its active revision.
 func photoNode(
     id: String, albumIDs: [SDKNodeUid], volumeID: String = "volume", captureTime: TimeInterval = 1,
-    additionalMetadata: [AdditionalMetadata]? = nil, claimedSize: Int64? = 1, revisionID: String = "revision"
+    additionalMetadata: [AdditionalMetadata]? = nil, claimedSize: Int64? = 1, revisionID: String = "revision",
+    errors: [ProtonDriveSDKDriveError] = []
 ) -> PhotoNode {
     let uid = SDKNodeUid(volumeID: volumeID, nodeID: id)
     let revision = FileRevision(
@@ -1456,7 +1530,7 @@ func photoNode(
         isSharedByUrl: false,
         directRole: .inherited,
         membership: nil,
-        errors: [],
+        errors: errors,
         captureTime: captureTime,
         albumUids: albumIDs
     )

@@ -160,7 +160,7 @@ let package = Package(
             name: "ProtonDriveBackendTests",
             dependencies: [
                 "ProtonDriveBackend", "ProtonAuth", "PhotosCore", "AlbumSyncCore", "DeviceRootCore", "UploadCore",
-                "UploadTestSupport", "KeychainTestSupport",
+                "UploadTestSupport", "KeychainTestSupport", "MediaLocationCore",
                 "SQLiteTestSupport",
                 .product(name: "ProtonDriveSDK", package: "ProtonDriveSDK"),
                 .product(name: "ProtonCoreCryptoGoInterface", package: "protoncore_ios"),

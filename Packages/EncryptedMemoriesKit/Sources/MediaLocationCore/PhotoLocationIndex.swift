@@ -495,9 +495,9 @@ public struct PhotoLocationScanProgress: Equatable, Sendable {
         case idle
         /// Crawl running - the map should say "scanning", not "no places".
         case scanning
-        /// Crawl finished this session. Zero `found` now honestly means "no geotagged photos".
+        /// The scan finished. Unreadable locations alone do not warrant an immediate retry.
         case completed
-        /// Crawl finished but every probe failed (metadata unreachable) - a real failure, not "no GPS".
+        /// The scan or its checkpoint failed and the map can offer a retry.
         case failed
     }
 

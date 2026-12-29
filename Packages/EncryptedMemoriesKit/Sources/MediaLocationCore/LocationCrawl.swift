@@ -56,6 +56,7 @@ public actor LocationCrawl {
     private let mergeEvery: Int
     private let saveEvery: Int
     private let logEvery: Int
+    private static let unreadableCategory = "unreadable"
     /// The pause between two photos is this many times longer while the device is at serious heat.
     static let heatThrottleFactor = 5
 
@@ -309,14 +310,16 @@ public actor LocationCrawl {
 
             guard await current() else { return }
             progress.found = await index.coordinates.count
-            let allFailed = progress.scanned > 0 && progress.failed == progress.scanned && progress.found == 0
-            progress.phase = allFailed ? .failed : .completed
+            let scanFailed =
+                progress.failed == progress.scanned && progress.found == 0
+                && failureCategories.keys.contains { $0 != Self.unreadableCategory }
+            progress.phase = scanFailed ? .failed : .completed
             guard await current() else { return }
             await index.updateScanProgress(progress)
             guard await current() else { return }
             let categories = failureCategories.map { "\($0.key)×\($0.value)" }.sorted().joined(separator: " ")
             log(
-                "[LocationCrawl] \(allFailed ? "FAILED" : "completed") scanned=\(progress.scanned)/\(progress.total) found=\(progress.found) noLocation=\(progress.noLocation) failed=\(progress.failed)"
+                "[LocationCrawl] \(scanFailed ? "FAILED" : "completed") scanned=\(progress.scanned)/\(progress.total) found=\(progress.found) noLocation=\(progress.noLocation) failed=\(progress.failed)"
                     + (categories.isEmpty ? "" : " categories: \(categories)"))
         }
     }
@@ -354,7 +357,7 @@ public extension LocationCrawl {
                 if m.hasLocation, let latitude = m.latitude, let longitude = m.longitude {
                     return .found(latitude: latitude, longitude: longitude)
                 }
-                return .noLocation
+                return m.hasUnreadableLocation ? .failed(category: Self.unreadableCategory) : .noLocation
             } catch is CancellationError {
                 return .failed(category: "cancelled")
             } catch {
