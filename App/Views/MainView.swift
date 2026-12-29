@@ -482,10 +482,6 @@ struct MainView: View {
             ReleaseIntroductionSheet(
                 ready: windowAppearsActive,
                 smartSearch: { model.smartSearch },
-                openSearch: {
-                    model.selectedSettingsTab = .smartSearch
-                    openSettings()
-                },
                 backup: model.photoBackupController)
         )
         .task(id: AppRoutes.inbox.pending) { await openPendingRoute() }

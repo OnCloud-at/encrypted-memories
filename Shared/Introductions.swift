@@ -104,18 +104,16 @@ extension PhotoLibraryBackupController {
     }
 }
 
-/// The release belongs to the window, so a link can open any tab after the sheet closes.
+/// The release belongs to the window that claimed it.
 struct ReleaseIntroductionSheet: ViewModifier {
     let ready: Bool
     let smartSearch: () -> MLSmartSearchController?
-    let openSearch: () -> Void
     let backup: PhotoLibraryBackupController?
     @Environment(\.scenePhase) private var phase
     @State private var window = UUID()
     @State private var isPresented = false
     @State private var presentingHistory: Introductions?
     @State private var pictures: [ReleasePage.Picture] = []
-    @State private var requestedSearch = false
     #if os(macOS)
         @State private var quittingWindow: NSWindow?
     #endif
@@ -129,10 +127,9 @@ struct ReleaseIntroductionSheet: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(isPresented: $isPresented, onDismiss: dismissed) {
+            .sheet(isPresented: $isPresented, onDismiss: releaseClaim) {
                 ReleasePage(
                     pictures: pictures,
-                    openTarget: ReleaseIntroduction.canOpenSearch(smartSearch()) ? requestSearch : nil,
                     backup: backup,
                     close: { isPresented = false }
                 )
@@ -176,23 +173,9 @@ struct ReleaseIntroductionSheet: ViewModifier {
             #endif
     }
 
-    private func requestSearch() {
-        requestedSearch = true
-        isPresented = false
-    }
-
     private func releaseClaim() {
         presentingHistory?.closeRelease(for: window)
         presentingHistory = nil
-    }
-
-    private func dismissed() {
-        defer { requestedSearch = false }
-        guard presentingHistory != nil else { return }
-        releaseClaim()
-        if requestedSearch, IntroductionLaunch.admitted, ReleaseIntroduction.canOpenSearch(smartSearch()) {
-            openSearch()
-        }
     }
 }
 

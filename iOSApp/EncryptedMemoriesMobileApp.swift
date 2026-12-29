@@ -515,10 +515,6 @@ private struct MobileMainTabView: View {
                 ReleaseIntroductionSheet(
                     ready: libraryModel.backend != nil && !libraryModel.isRecoveringScope,
                     smartSearch: { libraryModel.smartSearch },
-                    openSearch: {
-                        sceneContext.settingsPath = [.smartSearch]
-                        sceneContext.settingsPresented = true
-                    },
                     backup: libraryModel.photoBackup)
             )
             // The continued backup question, asked only while nothing covers the root (#1108).

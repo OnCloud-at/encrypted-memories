@@ -274,8 +274,8 @@ enum ReleaseIntroduction {
         let searchPicture: ReleasePage.Picture? =
             search?.snapshot.smartCollections.isEmpty == false && search?.snapshot.hasUsableCatalog == true
             ? .init(searchScene(enabled: true), "smartcollections.section", "intro.smart \(pets) \(documents)")
-            : canOpenSearch(search)
-                ? .init(searchScene(enabled: false), "intro.off", "intro.recognition", action: "action.open_settings")
+            : offersSearchSetup(search)
+                ? .init(searchScene(enabled: false), "intro.off", "intro.recognition")
                 : nil
         let duplicates = ReleasePage.Picture(duplicatesScene, "duplicates.title", "intro.duplicates")
         let backup = ReleasePage.Picture(backupScene, "intro.backup", "intro.backup_summary", offersBackup: true)
@@ -355,7 +355,7 @@ enum ReleaseIntroduction {
             steps: [.grid], ambient: "lake")
     }
 
-    static func canOpenSearch(_ search: MLSmartSearchController?) -> Bool {
+    private static func offersSearchSetup(_ search: MLSmartSearchController?) -> Bool {
         guard let search, search.snapshot.isOff else { return false }
         let starting = search.startSwitch.isStarting(search.snapshot)
         return !starting && !search.snapshot.settingsSwitchDisabled(isStarting: starting)
@@ -368,23 +368,20 @@ struct ReleasePage: View {
         let title: String.LocalizationValue
         let detail: String.LocalizationValue
 
-        let action: String.LocalizationValue?
         let offersBackup: Bool
 
         fileprivate init(
             _ scene: IntroductionScene, _ title: String.LocalizationValue, _ detail: String.LocalizationValue,
-            action: String.LocalizationValue? = nil, offersBackup: Bool = false
+            offersBackup: Bool = false
         ) {
             self.scene = scene
             self.title = title
             self.detail = detail
-            self.action = action
             self.offersBackup = offersBackup
         }
     }
 
     let pictures: [Picture]
-    let openTarget: (() -> Void)?
     let backup: PhotoLibraryBackupController?
     let close: () -> Void
     @Environment(\.dynamicTypeSize) private var type
@@ -475,12 +472,6 @@ struct ReleasePage: View {
                     Text(L10n.string(picture.title)).font(.title.bold()).accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("introduction.title.\(position)")
                     Text(L10n.string(picture.detail)).foregroundStyle(.secondary)
-                    if let action = picture.action, let openTarget {
-                        Button(L10n.string(action)) {
-                            openTarget()
-                        }
-                        .frame(minHeight: 44)
-                    }
                     if picture.offersBackup, let backup {
                         IntroductionBackupToggle(controller: backup)
                     }

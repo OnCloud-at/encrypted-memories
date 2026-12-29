@@ -8506,8 +8506,8 @@
     "intro.recognition": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "With Smart Search, the app recognizes people, cats, dogs and documents." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Mit der intelligenten Suche erkennt die App Menschen, Katzen, Hunde und Dokumente." } }
+        "en": { "stringUnit": { "state": "translated", "value": "With Smart Search, the app recognizes people, cats, dogs and documents. You can turn it on under Smart Search in Settings." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Mit der intelligenten Suche erkennt die App Menschen, Katzen, Hunde und Dokumente. Du kannst sie in den Einstellungen unter „Intelligente Suche“ einschalten." } }
       }
     },
     "action.open_settings": {
