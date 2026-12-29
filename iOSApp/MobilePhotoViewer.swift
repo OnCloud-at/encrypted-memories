@@ -355,7 +355,9 @@ struct MobilePhotoViewer: View {
         }
         .mobileSharePresentation(selection: selection)
         .mobileSelectionAlerts(
-            selection: selection, shown: { { mutations?.moveToTrashItem?.uid == $0 } }, onConfirmTrash: confirmMoveToTrash
+            selection: selection,
+            shown: { { mutations?.moveToTrashItem?.uid == $0 } },
+            onConfirmTrash: confirmMoveToTrash
         )
         .alert(String(localized: "viewer.restore_failed_title"), isPresented: $showRestoreError) {
             Button(L10n.string("action.ok"), role: .cancel) {}
