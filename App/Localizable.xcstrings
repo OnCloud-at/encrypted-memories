@@ -1309,7 +1309,7 @@
     },
     "sidebar.settings": {
       "extractionState": "manual",
-      "comment": "Opens the macOS app settings from the bottom of the library sidebar.",
+      "comment": "Title of the macOS Settings window.",
       "localizations": {
         "en": {
           "stringUnit": {

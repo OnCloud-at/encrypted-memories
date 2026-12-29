@@ -28,14 +28,7 @@ final class MonthLabelView: NSView {
         blur.translatesAutoresizingMaskIntoConstraints = false
         addSubview(blur)
         label.font = .systemFont(ofSize: 22, weight: .bold)
-        label.textColor = .white
-        label.shadow = {
-            let shadow = NSShadow()
-            shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
-            shadow.shadowBlurRadius = 2
-            shadow.shadowOffset = CGSize(width: 0, height: -1)
-            return shadow
-        }()
+        label.textColor = .labelColor
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
