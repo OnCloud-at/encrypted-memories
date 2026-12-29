@@ -2,7 +2,6 @@ import AppKit
 import CryptoKit
 import Foundation
 import MediaByteCache
-import MediaFeedCore
 import PhotosCore
 import Testing
 
@@ -66,7 +65,7 @@ struct ThumbnailCrawlYieldTests {
         let next = PhotoUID(volumeID: "v", nodeID: "next")
         cache.storeToDisk(Self.bytes(), for: next)
         let cost = try #require(feed.feedCore.memoryDecoded(for: uid)?.decodedCostBytes)
-        let budget = ThumbnailFeedCoreConfiguration.desktopDecodedMemoryBudgetBytes
+        let budget = min(ThumbnailFeed.decodedRAMBudgetBytes(), 1_536 * 1024 * 1024)
         feed.applyMemoryPressure(scale: 1.5 * Double(cost) / Double(budget), purge: false)
         #expect(feed.memoryCGImage(for: uid) != nil)
         _ = await feed.warmDecoded([next], limit: 1)
