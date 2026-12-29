@@ -2517,7 +2517,7 @@ struct MainView: View {
 
     private func isShownForDeletion(_ request: TrashRequest, _ uid: PhotoUID) -> Bool {
         guard request.route == selection else { return false }
-        if request.closeViewer { return viewerModel?.mutations.trashItem?.uid == uid }
+        if request.closeViewer { return viewerModel?.mutations.moveToTrashItem?.uid == uid }
         let showsGrid =
             selection == .map ? mapClusterPresentation != nil : selection.hasTimeline && !showsTemporalBrowser
         let proxy = selection == .map ? mapClusterGridProxy : gridProxy
