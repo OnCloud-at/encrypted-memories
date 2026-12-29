@@ -815,7 +815,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             }
             try Self.checkMergeCancellation(progress)
         }
-        progress?.completedUnitCount += 1
+        if let progress { progress.completedUnitCount = progress.totalUnitCount }
         return correction
     }
 

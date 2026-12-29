@@ -164,7 +164,7 @@ public enum LibraryDatabaseLocation {
             guard fileManager.fileExists(atPath: directory.path) else { return false }
             return (try? fileManager.removeItem(at: directory)) != nil
         }
-        return LocalFileRemoval.removeContents(of: directory, keeping: kept)
+        return (try? LocalFileRemoval.removeContents(of: directory, keeping: kept)) != nil
     }
 }
 

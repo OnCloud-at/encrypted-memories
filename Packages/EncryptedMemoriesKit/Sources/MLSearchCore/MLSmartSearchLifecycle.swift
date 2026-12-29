@@ -2646,9 +2646,11 @@ public actor MLSmartSearchLifecycle {
         peopleRevision = MLNameRevision()
         persistent.pendingOperation = .purge
         persistent.isEnabled = false
+        let root = deps.layout.rootDirectory
         let journal = Result {
             if operation != .purge(saved: true) {
                 operation = .purge(saved: false)
+                try LocalFileRemoval.requireDirectoryIfPresent(at: root)
                 try deps.stateStore.save(persistent)
                 operation = .purge(saved: true)
             }
@@ -2666,13 +2668,8 @@ public actor MLSmartSearchLifecycle {
         // Delete the marker last so an interrupted purge always resumes.
         do {
             try journal.get()
-            let root = deps.layout.rootDirectory
-            for item in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-            where item.lastPathComponent != MLModelInstallLayout.stateFileName {
-                try FileManager.default.removeItem(at: item)
-            }
-            try FileManager.default.removeItem(at: root)
-            guard !FileManager.default.fileExists(atPath: root.path) else { throw CocoaError(.fileWriteUnknown) }
+            try LocalFileRemoval.removeContents(of: root, keeping: [MLModelInstallLayout.stateFileName])
+            try LocalFileRemoval.removeItemIfPresent(root)
         } catch {
             phase = .failed(
                 MLSmartSearchFailure(

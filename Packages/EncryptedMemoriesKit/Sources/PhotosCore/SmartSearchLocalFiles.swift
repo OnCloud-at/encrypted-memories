@@ -16,7 +16,7 @@ package enum SmartSearchLocalFiles {
         var success = true
         for name in roots {
             let directory = accountDirectory.appendingPathComponent(name, isDirectory: true)
-            if !LocalFileRemoval.removeContents(of: directory, keeping: retained) { success = false }
+            if (try? LocalFileRemoval.removeContents(of: directory, keeping: retained)) == nil { success = false }
         }
         return success
     }

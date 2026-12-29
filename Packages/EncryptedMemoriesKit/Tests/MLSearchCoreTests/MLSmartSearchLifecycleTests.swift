@@ -4513,8 +4513,39 @@ import Testing
         full.setFailing(true, error: CocoaError(.fileWriteOutOfSpace))
         let next = try makeHarness(
             catalog: .init(entries: []), payloads: [:], assets: [], root: root, stateStoreOverride: full)
+        let fresh = try makeHarness(
+            catalog: .init(entries: []), payloads: [:], assets: [], root: root, stateStoreOverride: full)
+        await harness.lifecycle.shutdown()
+        let files = FileManager.default
+        let target = root.appendingPathExtension("target")
+        defer { try? files.removeItem(at: target) }
+        try files.moveItem(at: root, to: target)
+        try files.createSymbolicLink(at: root, withDestinationURL: target)
+        let writes = CommitCounter()
+        full.setFailing(false)
+        full.setFailing { _ in
+            writes.increment()
+            return true
+        }
+        await fresh.lifecycle.disableAndPurge()
+        #expect(writes.value == 0)
+        await fresh.lifecycle.shutdown()
+        full.setFailing(where: nil)
+        full.setFailing(true, error: CocoaError(.fileWriteOutOfSpace))
         await next.lifecycle.start()
-        #expect(!FileManager.default.fileExists(atPath: root.path))
+        let targetFace = target.appendingPathComponent("blocked/faces")
+        try #require(files.fileExists(atPath: targetFace.path))
+        #expect(try next.stateStore.load()?.pendingOperation == .purge)
+        let refused = await next.lifecycle.currentSnapshot()
+        #expect(refused.removal == .pending && !MLSmartSearchPresentation(snapshot: refused).canRetry)
+        await next.lifecycle.retry()
+        #expect(await next.lifecycle.currentSnapshot() == refused)
+
+        try files.removeItem(at: root)
+        try files.moveItem(at: target, to: root)
+        await next.lifecycle.noteSettingsVisible()
+        #expect(await next.lifecycle.currentSnapshot().phase == .disabled)
+        #expect(!files.fileExists(atPath: root.path))
     }
 
     @Test(arguments: [true, false]) func crashBetweenInstallAndActivationRecoversWithoutRedownload(

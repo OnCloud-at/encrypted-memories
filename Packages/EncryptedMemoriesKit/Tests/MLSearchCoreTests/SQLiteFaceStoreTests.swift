@@ -424,7 +424,9 @@ extension SQLiteFaceStore {
                 CREATE TABLE preserved_face AS SELECT payload FROM faces WHERE node_id='b1';
                 UPDATE faces SET payload=x'00' WHERE node_id='b1';
                 """, at: url)
-            let changed = try store.merge(shown, winner: winner, choices: nil, in: library)
+            let progress = Progress(totalUnitCount: -1)
+            let changed = try store.merge(shown, winner: winner, choices: nil, in: library, progress: progress)
+            #expect(progress.isFinished)
             #expect(try store.faces(in: uid("b1")).isEmpty)
             #expect(try store.faces(in: uid("b2")).first?.person == winner)
             let directory = try PeopleDirectory(store.persons(in: library), progress: nil)
