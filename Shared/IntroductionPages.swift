@@ -386,17 +386,57 @@ struct ReleasePage: View {
     let close: () -> Void
     @Environment(\.dynamicTypeSize) private var type
     @State private var index = 0
+    @State private var explainsBackupAccess = false
+    @State private var enablingBackup = false
 
     var body: some View {
         #if os(macOS)
-            page.frame(width: 480, height: 488).onExitCommand(perform: close)
+            sheetContents.frame(width: 480, height: 488).onExitCommand {
+                if !explainsBackupAccess { close() }
+            }
         #else
             if #available(iOS 27, *), UIDevice.current.userInterfaceIdiom == .phone {
-                page.presentationPlacement(.leading).presentationDragIndicator(.visible)
+                sheetContents
+                    .presentationPlacement(.leading)
+                    .presentationDragIndicator(explainsBackupAccess ? .hidden : .visible)
+                    .interactiveDismissDisabled(explainsBackupAccess)
             } else {
-                page.presentationSizing(.form)
+                sheetContents.presentationSizing(.form).interactiveDismissDisabled(explainsBackupAccess)
             }
         #endif
+    }
+
+    @ViewBuilder private var sheetContents: some View {
+        if explainsBackupAccess, let backup {
+            VStack(spacing: 16) {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        Image(systemName: "photo.on.rectangle.angled")
+                            .font(.system(size: 44))
+                            .foregroundStyle(ProtonColor.primary)
+                            .accessibilityHidden(true)
+                        Text(L10n.string("intro.backup_access"))
+                            .font(.title2.weight(.semibold))
+                            .multilineTextAlignment(.center)
+                            .accessibilityIdentifier("introduction.backup.access")
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+                }
+                .defaultScrollAnchor(.center)
+                Button(L10n.string("intro.backup_access_continue")) {
+                    explainsBackupAccess = false
+                    enableBackup(backup)
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("introduction.backup.continue")
+            }
+            .padding(24)
+            .tint(ProtonColor.primary)
+        } else {
+            page
+        }
     }
 
     private var page: some View {
@@ -473,7 +513,7 @@ struct ReleasePage: View {
                         .accessibilityIdentifier("introduction.title.\(position)")
                     Text(L10n.string(picture.detail)).foregroundStyle(.secondary)
                     if picture.offersBackup, let backup {
-                        IntroductionBackupToggle(controller: backup)
+                        backupToggle(backup)
                     }
                 }
                 .multilineTextAlignment(leading ? .leading : .center)
@@ -490,33 +530,40 @@ struct ReleasePage: View {
             type.isAccessibilitySize ? 180 : max(180, min(470, available - 155))
         #endif
     }
-}
 
-private struct IntroductionBackupToggle: View {
-    let controller: PhotoLibraryBackupController
-    @State private var enabling = false
-
-    var body: some View {
-        Toggle(L10n.string("intro.photos_backup"), isOn: Binding(get: { controller.isEnabled }, set: setBackup))
-            .toggleStyle(.switch)
-            .disabled(
-                !controller.isAvailable || (!controller.isEnabled && (enabling || controller.accessState.isDenied))
-            )
-            .accessibilityIdentifier("introduction.backup")
+    @ViewBuilder private func backupToggle(_ controller: PhotoLibraryBackupController) -> some View {
+        Toggle(
+            L10n.string("intro.photos_backup"),
+            isOn: Binding(get: { controller.isEnabled }, set: { setBackup($0, controller: controller) })
+        )
+        .toggleStyle(.switch)
+        .disabled(
+            !controller.isAvailable || (!controller.isEnabled && (enablingBackup || controller.accessState.isDenied))
+        )
+        .accessibilityIdentifier("introduction.backup")
         PhotoBackupAccessNote(access: controller.accessState, backupEnabled: controller.isEnabled, offersSettings: true)
     }
 
-    private func setBackup(_ enabled: Bool) {
+    private func setBackup(_ enabled: Bool, controller: PhotoLibraryBackupController) {
         guard IntroductionLaunch.admitted else { return }
         if enabled {
-            guard !enabling else { return }
-            enabling = true
-            Task {
-                await controller.enableFromUserAction()
-                enabling = false
+            controller.refreshAccessState()
+            if controller.accessState == .notDetermined {
+                explainsBackupAccess = true
+            } else {
+                enableBackup(controller)
             }
         } else {
             controller.disableFromUserAction()
+        }
+    }
+
+    private func enableBackup(_ controller: PhotoLibraryBackupController) {
+        guard !enablingBackup, IntroductionLaunch.admitted else { return }
+        enablingBackup = true
+        Task {
+            await controller.enableFromUserAction()
+            enablingBackup = false
         }
     }
 }

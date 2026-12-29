@@ -136,10 +136,15 @@ final class MobileLibraryUITests: XCTestCase {
         screenshot.lifetime = .keepAlways
         add(screenshot)
 
-        let done = app.buttons["introduction.done"]
-        done.tap()
-        XCTAssertTrue(done.waitForHostedDisappearance())
-        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        backup.tap()
+        let explanation = app.staticTexts["introduction.backup.access"]
+        XCTAssertTrue(explanation.waitForHostedExistence())
+        XCTAssertTrue(app.buttons["introduction.backup.continue"].exists)
+        XCTAssertFalse(app.buttons["introduction.done"].exists)
+        let accessScreenshot = XCTAttachment(screenshot: app.screenshot())
+        accessScreenshot.name = "Photos backup access explanation"
+        accessScreenshot.lifetime = .keepAlways
+        add(accessScreenshot)
     }
 
     /// A slow inspection drag shows no date label. A brisk drag shows the month and year beside the scroll indicator,

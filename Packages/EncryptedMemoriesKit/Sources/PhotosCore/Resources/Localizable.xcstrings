@@ -8433,6 +8433,20 @@
         "de": { "stringUnit": { "state": "translated", "value": "Findet Fotos nach Ort, Zeit und Inhalt." } }
       }
     },
+    "intro.backup_access": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "To back up every photo, the app needs access to your entire photo library." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Damit alle Fotos gesichert werden, braucht die App Zugriff auf deine gesamte Mediathek." } }
+      }
+    },
+    "intro.backup_access_continue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Continue" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Weiter" } }
+      }
+    },
     "intro.backup_summary": {
       "extractionState": "manual",
       "localizations": {
