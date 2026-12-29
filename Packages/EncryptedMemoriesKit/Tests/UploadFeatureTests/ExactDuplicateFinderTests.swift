@@ -2814,7 +2814,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
                     reads.record(ids)
                     if reads.calls.count == (video ? 1 : 2) {
                         base.personRestore(kept)
-                        base.serverTime += ExactDuplicateFinder.deviceClockTrashWindow + 1
+                        base.serverTime += 7200
                         base.personTrash(kept)
                     }
                 })

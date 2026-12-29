@@ -2598,7 +2598,8 @@ public struct ExactDuplicateFinder: Sendable {
     ) async throws -> MergeResolution {
         let sources = intent.members.map(\.link)
         let links = [intent.kept] + sources
-        var laterDeletion = isLaterDeletion(of: intent, in: visibility)
+        var timing = DeletionTiming()
+        timing.observe(intent, in: visibility)
         let mains: [String: RemoteLinkVisibility] = Dictionary(
             uniqueKeysWithValues: links.compactMap { link in
                 guard let state = visibility[link], Self.isExplicitMain(state) else { return nil }
@@ -2607,33 +2608,34 @@ public struct ExactDuplicateFinder: Sendable {
         do {
             if let resolution = try await checkRecovery(
                 &intent, mains: mains, visibility: visibility, interruptedRead: interruptedRead,
-                laterDeletion: laterDeletion)
+                laterDeletion: timing.laterDeletion)
             {
-                return laterDeletion && copiesRestored(resolution) ? .laterDeletion : resolution
+                return timing.laterDeletion && copiesRestored(resolution) ? .laterDeletion : resolution
             }
         } catch RecoveryEvidenceFailure.unsafeToRestore {
             throw RecoveryEvidenceFailure.unsafeToRestore
         } catch {
             try Task.checkCancellation()
-            try await restoreRecoverableFiles(&intent, laterDeletion: &laterDeletion, restored: &restored)
+            try await restoreRecoverableFiles(&intent, timing: &timing, restored: &restored)
             throw error
         }
-        let deferred = try await restoreRecoverableFiles(&intent, laterDeletion: &laterDeletion, restored: &restored)
+        let deferred = try await restoreRecoverableFiles(&intent, timing: &timing, restored: &restored)
         // If the keeper was in the trash, recheck after the restore. An active keeper with incomplete evidence
         // leaves its intent for the next recovery pass.
         if mains[intent.kept]?.isActive == false {
             let current = try await readAfterTrash(links)
-            laterDeletion = laterDeletion || isLaterDeletion(of: intent, in: current)
+            timing.observe(intent, in: current)
             if let resolution = try await checkRecovery(
                 &intent, mains: current, visibility: current, interruptedRead: interruptedRead,
-                laterDeletion: laterDeletion)
+                laterDeletion: timing.laterDeletion)
             {
-                return laterDeletion && copiesRestored(resolution) ? .laterDeletion : resolution
+                return timing.laterDeletion && copiesRestored(resolution) ? .laterDeletion : resolution
             }
             // The restored source could not stand in for the keeper. Verify both on the next pass.
-            if let deferred, !laterDeletion, current[deferred]?.isActive == false {
+            if let deferred, !timing.laterDeletion, current[deferred]?.isActive == false {
                 let latest = try await readAfterTrash(links)
-                if latest[deferred]?.isActive == false, !isLaterDeletion(of: intent, in: latest) {
+                timing.observe(intent, in: latest)
+                if latest[deferred]?.isActive == false, !timing.laterDeletion {
                     restored = true
                     try await restore([deferred], volumeID: intent.volumeID)
                 }
@@ -2904,10 +2906,12 @@ public struct ExactDuplicateFinder: Sendable {
         let sources = intent.members.map(\.link)
         let links = [keeper] + sources
         // Only server times can establish a later deletion of the whole group. Read every trashed copy twice.
+        var timing = DeletionTiming()
+        timing.observe(intent, in: mains)
         let deleted =
             allowsHolder && active.isEmpty && mains.count == links.count
             && mains.values.allSatisfy { $0.trashTime != nil }
-            && isLaterDeletion(of: keeper, in: mains, after: sources, trashedAt: nil)
+            && timing.laterDeletion
         func preservesDeletedGroup(_ copies: [String: RecoveryCopy], _ snapshot: ExactDuplicateMergeIntent) -> Bool {
             guard let copy = copies[keeper], copy.compound.main.contentHash == snapshot.contentHash,
                 sources.allSatisfy({ copies[$0]?.hasCompleteDetails == true })
@@ -3000,12 +3004,12 @@ public struct ExactDuplicateFinder: Sendable {
     /// Return the keeper left in the trash pending proof that an active source preserves its details.
     @discardableResult
     private func restoreRecoverableFiles(
-        _ intent: inout ExactDuplicateMergeIntent, laterDeletion: inout Bool, restored: inout Bool
+        _ intent: inout ExactDuplicateMergeIntent, timing: inout DeletionTiming, restored: inout Bool
     ) async throws -> String? {
         let sources = intent.members.map(\.link)
         let links = [intent.kept] + sources
         var mains = try await readAfterTrash(links, validatingRoles: false)
-        laterDeletion = laterDeletion || isLaterDeletion(of: intent, in: mains)
+        timing.observe(intent, in: mains)
         try recordRecoveryRequirements(&intent, copies: [:], named: Self.relatedNames(in: mains))
         let trashed = sources.filter { link in
             guard let state = mains[link] else { return false }
@@ -3015,12 +3019,12 @@ public struct ExactDuplicateFinder: Sendable {
         try await restore(trashed, volumeID: intent.volumeID)
         if !trashed.isEmpty {
             mains = try await readAfterTrash(links, validatingRoles: false)
-            laterDeletion = laterDeletion || isLaterDeletion(of: intent, in: mains)
+            timing.observe(intent, in: mains)
             try recordRecoveryRequirements(&intent, copies: [:], named: Self.relatedNames(in: mains))
         }
         let keeperChildren = intent.recoveryRequirements?[intent.kept]?.namedRelatedLinks ?? []
         var deferred: String?
-        if !laterDeletion, let keeper = mains[intent.kept], Self.isExplicitMain(keeper), !keeper.isActive {
+        if !timing.laterDeletion, let keeper = mains[intent.kept], Self.isExplicitMain(keeper), !keeper.isActive {
             if keeperChildren.isEmpty && sources.contains(where: { mains[$0]?.rootCopyAnswer == .activeMain }) {
                 deferred = intent.kept
             } else {
@@ -3134,26 +3138,30 @@ public struct ExactDuplicateFinder: Sendable {
         }
     }
 
-    private func isLaterDeletion(
-        of intent: ExactDuplicateMergeIntent, in visibility: [String: RemoteLinkVisibility]
-    ) -> Bool {
-        isLaterDeletion(of: intent.kept, in: visibility, after: intent.members.map(\.link), trashedAt: intent.trashedAt)
-    }
+    /// Keep server times across a restore within this pass. An already active copy can report an unrelated
+    /// earlier trash, so only a copy observed in the trash can date the merge.
+    private struct DeletionTiming {
+        private var latestSourceTrash: Int64?
+        private(set) var laterDeletion = false
 
-    /// True when the server trashed `kept` more than `concurrentTrashWindow` after the latest trash time of the members
-    /// in the trash, or more than `deviceClockTrashWindow` after `trashedAt` when no member is in the trash. A member in
-    /// the library can carry the time of an earlier trash, so it dates nothing. Without both times, the merge cannot
-    /// tell and restores a copy.
-    private func isLaterDeletion(
-        of kept: String, in visibility: [String: RemoteLinkVisibility], after trashed: [String], trashedAt: Int64?
-    ) -> Bool {
-        guard let keeper = visibility[kept], keeper.hasExplicitPhotoState, !keeper.isActive,
-            let keptTrash = keeper.trashTime
-        else { return false }
-        let memberTrash = trashed.compactMap { visibility[$0].flatMap { $0.isActive ? nil : $0.trashTime } }.max()
-        if let memberTrash { return keptTrash > memberTrash + Self.concurrentTrashWindow }
-        guard let trashedAt else { return false }
-        return keptTrash > trashedAt + Self.deviceClockTrashWindow
+        mutating func observe(_ intent: ExactDuplicateMergeIntent, in visibility: [String: RemoteLinkVisibility]) {
+            for member in intent.members {
+                guard let source = visibility[member.link], source.hasExplicitPhotoState, !source.isActive,
+                    let time = source.trashTime
+                else {
+                    continue
+                }
+                latestSourceTrash = max(latestSourceTrash ?? time, time)
+            }
+            guard !laterDeletion, let keeper = visibility[intent.kept], keeper.hasExplicitPhotoState,
+                !keeper.isActive, let keptTrash = keeper.trashTime
+            else { return }
+            if let latestSourceTrash {
+                laterDeletion = keptTrash > latestSourceTrash + ExactDuplicateFinder.concurrentTrashWindow
+            } else if let deviceTime = intent.trashedAt {
+                laterDeletion = keptTrash > deviceTime + ExactDuplicateFinder.deviceClockTrashWindow
+            }
+        }
     }
 
     /// The active main photos whose lineage names `kept` as replaced. Nil when the read failed or the lineage index is
