@@ -140,6 +140,18 @@ public enum LibraryDatabaseLocation {
     /// marker shows once more.
     public static let scopeRecoveryKeptFileNames: Set<String> = [OnThisDayHiddenSet.sealedFileName]
 
+    /// Preserve user choices during recovery of the signed-in account. Sign-out uses the full purge below.
+    package static func purgeScopeRecoveryAccountData(
+        uid: String, in base: URL, keeping additional: Set<String> = []
+    ) -> Bool {
+        let directory = accountDirectory(uid: uid, in: base)
+        let searches = SmartSearchLocalFiles.purgeDerivedData(in: directory)
+        let remaining = purgeAccountData(
+            uid: uid, in: base, keeping: scopeRecoveryKeptFileNames.union(additional).union(SmartSearchLocalFiles.roots)
+        )
+        return searches && remaining
+    }
+
     /// Removes the per-account library directory (database, WAL sidecars, and anything a future feature parked next
     /// to them). Returns whether the directory existed and was removed. With `kept` file names, only the other entries
     /// of the directory are removed and the directory stays; it then returns whether no other entry is left. A

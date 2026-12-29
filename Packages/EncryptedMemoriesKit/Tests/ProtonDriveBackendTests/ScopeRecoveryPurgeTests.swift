@@ -23,9 +23,19 @@ import UploadCore
         }
         let base = policy.libraryDatabaseBaseDirectory
         let directory = LibraryDatabaseLocation.prepareAccountDirectory(uid: uid, in: base)
+        let search = directory.appendingPathComponent(SmartSearchLocalFiles.productionDirectory, isDirectory: true)
+        try FileManager.default.createDirectory(at: search, withIntermediateDirectories: true)
+        let faceDatabase = SmartSearchLocalFiles.faceDatabase
+        let retainedSearchFiles = [
+            SmartSearchLocalFiles.stateFile, faceDatabase, faceDatabase + "-wal", faceDatabase + "-shm",
+            faceDatabase + "-journal",
+        ].map { search.appendingPathComponent($0) }
+        for file in retainedSearchFiles { try Data([7]).write(to: file) }
         let discarded = [
             LibraryDatabaseLocation.databaseURL(uid: uid, in: base),
             directory.appendingPathComponent(AlbumSyncMappingStore.databaseFileName),
+            search.appendingPathComponent("ml-search-index-v1.sqlite"),
+            search.appendingPathComponent("ml-derived-index-v1.sqlite"),
         ]
         for url in discarded { try Data([1]).write(to: url) }
         let hiddenStore = OnThisDaySealedHiddenStore(accountDirectory: directory, accountID: uid, keyPassword: "key")
@@ -88,6 +98,7 @@ import UploadCore
         #expect(hiddenStore.record(forAccount: uid) == .found(hidden))
         #expect(seenStore.record(forAccount: uid) == .absent)
         for url in discarded { #expect(!FileManager.default.fileExists(atPath: url.path)) }
+        for file in retainedSearchFiles { #expect(try Data(contentsOf: file) == Data([7])) }
         #expect(try FileManager.default.contentsOfDirectory(atPath: policy.sdkCacheDirectory.path).isEmpty)
         let recoveredPending = try #require(PendingBackupManifestStore(url: pendingURL))
         let choice = try #require(recoveredPending.sourceState(for: excluded))

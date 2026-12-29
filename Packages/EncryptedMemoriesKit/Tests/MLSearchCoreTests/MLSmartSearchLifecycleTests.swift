@@ -1625,43 +1625,65 @@ import Testing
         let payload = Data("model".utf8)
         let (search, searchURL) = downloadableEntry(id: "search", payload: payload)
         let (face, faceURL) = faceEntry(payload: payload)
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let account = LibraryDatabaseLocation.prepareAccountDirectory(uid: "fixture", in: base)
+        let root = account.appendingPathComponent(SmartSearchLocalFiles.productionDirectory)
+        defer { try? FileManager.default.removeItem(at: base) }
         let flaky = FlakyStateStore(layout: .init(rootDirectory: root))
-        let harness = try makeHarness(
+        let beforeRecovery = try makeHarness(
             catalog: .init(entries: [face, search]), payloads: [searchURL: payload, faceURL: payload],
             assets: [uid("a"), uid("b")], root: root, stateStoreOverride: flaky,
             makeFaceAnalyzer: { OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) })
-        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
-        let faces = try #require(harness.faces)
-        harness.assets.setSnapshot(
+        let startingFaces = try #require(beforeRecovery.faces)
+        beforeRecovery.assets.setSnapshot(
             .init(uids: [uid("a"), uid("b"), uid("other")], uidsWithoutFaces: [uid("other")], isAuthoritative: true))
-        await harness.lifecycle.start()
-        #expect(!FileManager.default.fileExists(atPath: harness.layout.faceDatabaseURL.path))
+        await beforeRecovery.lifecycle.start()
+        #expect(!FileManager.default.fileExists(atPath: beforeRecovery.layout.faceDatabaseURL.path))
 
-        harness.governor.set(false)
-        await harness.lifecycle.enable(with: search.id)
-        #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
-        #expect(harness.transport.downloadCount == 1)
-        harness.governor.set(true)
-        await harness.lifecycle.noteConditionsChanged()
-        #expect(await waitUntil { (try? await faces.read { try $0.analyzedPhotos().count }) == 2 })
-        #expect(try await faces.read { try $0.analyzedPhotos() } == [uid("a"), uid("b")])
-        let detected = try #require(try await harness.lifecycle.people(in: uid("a")).first)
-        let person = try #require(try await harness.lifecycle.person(detected.person))
-        #expect(person.photoCount == 2 && !person.areDetailsUnreadable)
-        #expect(await waitUntil { (try? await harness.lifecycle.peopleDirectory().progress) == 1 })
+        beforeRecovery.governor.set(false)
+        await beforeRecovery.lifecycle.enable(with: search.id)
+        #expect(await beforeRecovery.lifecycle.performBackgroundCatchUp() == .deferred)
+        #expect(beforeRecovery.transport.downloadCount == 1)
+        beforeRecovery.governor.set(true)
+        await beforeRecovery.lifecycle.noteConditionsChanged()
+        #expect(await waitUntil { (try? await startingFaces.read { try $0.analyzedPhotos().count }) == 2 })
+        #expect(try await startingFaces.read { try $0.analyzedPhotos() } == [uid("a"), uid("b")])
+        let detected = try #require(try await beforeRecovery.lifecycle.people(in: uid("a")).first)
+        let originalPerson = try #require(try await beforeRecovery.lifecycle.person(detected.person))
+        #expect(originalPerson.photoCount == 2 && !originalPerson.areDetailsUnreadable)
+        #expect(await waitUntil { (try? await beforeRecovery.lifecycle.peopleDirectory().progress) == 1 })
         let details = FacePersonDetails(
             name: "Anna", birthDate: .init(year: 2000, month: 3, day: 1), contactIdentifier: "entry",
-            coverID: person.cover?.id)
-        #expect(try await harness.lifecycle.peopleDirectory().visible.isEmpty)
-        try await harness.lifecycle.editPerson(
+            coverID: originalPerson.cover?.id)
+        #expect(try await beforeRecovery.lifecycle.peopleDirectory().visible.isEmpty)
+        try await beforeRecovery.lifecycle.editPerson(
             .update(
-                person,
+                originalPerson,
                 [
                     .name(details.name), .birthday(details.birthDate), .contact(details.contactIdentifier),
                     .cover(details.coverID),
                 ]))
-        #expect(try await harness.lifecycle.peopleDirectory().visible.first?.details == details)
+        #expect(try await beforeRecovery.lifecycle.peopleDirectory().visible.first?.details == details)
+        await beforeRecovery.lifecycle.shutdown()
+        try #require(LibraryDatabaseLocation.purgeScopeRecoveryAccountData(uid: "fixture", in: base))
+
+        let harness = try makeHarness(
+            catalog: .init(entries: [face, search]), payloads: [searchURL: payload, faceURL: payload],
+            assets: [], root: root, stateStoreOverride: flaky,
+            makeFaceAnalyzer: { OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) })
+        let faces = try #require(harness.faces)
+        harness.assets.setHydrating([])
+        await harness.lifecycle.start()
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
+        #expect(try await harness.lifecycle.peopleDirectory().visible.isEmpty)
+        #expect(try await faces.read { try $0.analyzedPhotos() } == [uid("a"), uid("b")])
+        _ = try await MLModelInstaller(layout: harness.layout, transport: harness.transport).install(face) { _ in }
+        harness.assets.setSnapshot(
+            .init(uids: [uid("a"), uid("b"), uid("other")], uidsWithoutFaces: [uid("other")], isAuthoritative: true))
+        await harness.lifecycle.noteLibraryChanged()
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
+        let person = try #require(try await harness.lifecycle.person(originalPerson.id))
+        #expect(person.details == details && person.photoCount == 2)
         for hide in [true, false] {
             let reading = ContinuationGate()
             let count = CommitCounter()
@@ -1739,8 +1761,8 @@ import Testing
         harness.assets.setHydrating([uid("a")])
         await harness.lifecycle.noteLibraryChanged()
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
-        harness.assets.setSnapshot(.init(uids: [uid("a")], isAuthoritative: false, isAuthoritativeForFaces: true))
         #expect(try await faces.read { try $0.analyzedPhotos().count } == 2)
+        harness.assets.setSnapshot(.init(uids: [uid("a")], isAuthoritative: false, isAuthoritativeForFaces: true))
         await harness.lifecycle.noteLibraryChanged()
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
         #expect(try await faces.read { try $0.analyzedPhotos() } == [uid("a")])

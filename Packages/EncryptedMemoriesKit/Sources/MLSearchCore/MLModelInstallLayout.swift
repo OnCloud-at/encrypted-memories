@@ -1,4 +1,5 @@
 import Foundation
+import PhotosCore
 
 /// On-disk layout of all Smart Search state for one account.
 ///
@@ -19,7 +20,7 @@ import Foundation
 /// and nothing inside it is shared with any other subsystem.
 public struct MLModelInstallLayout: Sendable, Equatable {
     public static let installRecordFileName = "install.json"
-    public static let stateFileName = "state.json"
+    public static let stateFileName = SmartSearchLocalFiles.stateFile
 
     public let rootDirectory: URL
 

@@ -1,4 +1,5 @@
 import Foundation
+import PhotosCore
 
 /// Catalog channel selected by the Apple composition layer.
 public enum AppleSmartSearchCatalogChannel: String, Sendable, Equatable {
@@ -27,7 +28,7 @@ public struct AppleSmartSearchCatalogEndpoint: Sendable, Equatable {
         case .production:
             return AppleSmartSearchBootstrap.rootDirectoryName
         case .preview:
-            return "SmartSearch-MLPreview"
+            return SmartSearchLocalFiles.previewDirectory
         }
     }
 

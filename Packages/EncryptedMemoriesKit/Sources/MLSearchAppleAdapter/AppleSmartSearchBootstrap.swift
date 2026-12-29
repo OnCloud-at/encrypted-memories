@@ -12,7 +12,7 @@ import PhotosCore
 public enum AppleSmartSearchBootstrap {
     /// Directory name of the Smart Search root inside an account's data directory. Everything
     /// Smart Search persists lives under it; purge deletes it recursively.
-    public static let rootDirectoryName = "SmartSearch"
+    public static let rootDirectoryName = SmartSearchLocalFiles.productionDirectory
 
     public static func smartSearchRoot(
         accountDirectory: URL,
