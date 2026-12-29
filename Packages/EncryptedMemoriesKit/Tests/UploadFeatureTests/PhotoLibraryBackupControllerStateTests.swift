@@ -3493,7 +3493,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                         originalFilename: "waiting-photo.jpg", state: .completed, updatedAt: .now)))
             XCTAssertTrue(controller.installSyncRunForTesting(runID: "unscanned", task: Task {}))
             await controller.finishSyncForTesting(runID: "unscanned")
-            XCTAssertTrue(fixture.fixture.defaults.bool(forKey: legacyAnswer), "a queue read alone does not prove drainage")
+            XCTAssertTrue(fixture.fixture.defaults.bool(forKey: legacyAnswer), "a completed scan is required")
 
             fixture.scan.open.value = true
             let scan = await controller.backgroundRefreshScan()
