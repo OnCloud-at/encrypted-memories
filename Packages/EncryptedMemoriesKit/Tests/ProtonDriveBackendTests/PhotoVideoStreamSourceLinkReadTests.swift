@@ -1,4 +1,5 @@
 import Foundation
+import PhotosCore
 import ProtonAuth
 import Testing
 
@@ -62,7 +63,10 @@ import Testing
         }
 
         @Test func aRefusalReachesEveryCallerThatJoined() async throws {
-            let source = makeSource()
+            let runtime = LibraryRuntimeState()
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let source = makeSource(cache: VideoByteRangeCache(rootDirectory: root, runtimeState: runtime))
             LinkGateHTTP.reset(status: 403)
 
             let reads = (0..<2).map { _ in Task { try await source.fetchLink("link") } }
@@ -71,6 +75,11 @@ import Testing
 
             for read in reads { await #expect(throws: (any Error).self) { _ = try await read.value } }
             #expect(LinkGateHTTP.requestCount == 1)
+
+            runtime.update { $0.storagePressure = .low }
+            let uid = PhotoUID(volumeID: "volume", nodeID: "link")
+            try await source.prefetchEncrypted(uid: uid)
+            await #expect(throws: (any Error).self) { _ = try await source.prepare(uid: uid) }
         }
 
         @Test func aCallerThatStopsWaitingDoesNotCancelTheReadOfTheOthers() async throws {
@@ -103,13 +112,13 @@ import Testing
             #expect(throws: (any Error).self) { try result.get() }
         }
 
-        private func makeSource() -> PhotoVideoStreamSource {
+        private func makeSource(cache: VideoByteRangeCache = .shared) -> PhotoVideoStreamSource {
             let session = DriveSession(
                 session: ProtonSession(uid: "test", accessToken: "", refreshToken: "", keyPassword: ""),
                 store: SessionKeychainStore(service: "tests.link-read.unused"),
                 accountCacheDirectory: FileManager.default.temporaryDirectory, urlProtocolClasses: [LinkGateHTTP.self])
             return PhotoVideoStreamSource(
-                session: session, crypto: DriveCrypto(addressKeys: [], signers: []), shareID: "share")
+                session: session, crypto: DriveCrypto(addressKeys: [], signers: []), shareID: "share", cache: cache)
         }
     }
 

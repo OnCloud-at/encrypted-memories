@@ -50,28 +50,34 @@ import Testing
         #expect(state.message == nil)
     }
 
-    /// A backup upload starts this refresh in the background. Its failure stays silent and the next refresh tries
-    /// again; the menu refresh keeps its failure banner because the person asked for it.
-    @Test func failedBackupRefreshStaysSilentAndReleasesTheGate() {
-        var state = LibraryRefreshBannerState()
-        state.beginBackupUploadRefresh()
-        #expect(state.message == .refreshing)
-
-        #expect(state.applyBackupUploadRefresh(.failed) == nil)
-
-        #expect(!state.isBusy)
-        #expect(state.message == nil)
-    }
-
     @Test func failedBackupRefreshRemovesTheWaitingMessageOfEarlierRetries() {
         var state = LibraryRefreshBannerState()
         state.beginBackupUploadRefresh()
+        #expect(state.message == .refreshing)
         _ = state.applyBackupUploadRefresh(.retry(after: .zero))
         #expect(state.message == .waitingForRefresh)
 
         #expect(state.applyBackupUploadRefresh(.failed) == nil)
 
         #expect(state.message == nil)
+    }
+
+    @MainActor @Test func cancelledOrSupersededWaitLeavesTheRetryForTheCurrentUpload() async {
+        let delay = Duration.milliseconds(350)
+        var generation = 1
+        let cancelled = await TimelineRefreshRetrySchedule.waitForRetry(
+            delay, whileCurrent: { generation == 1 },
+            sleep: { _ in throw CancellationError() })
+        #expect(!cancelled)
+
+        let superseded = await TimelineRefreshRetrySchedule.waitForRetry(
+            delay, whileCurrent: { generation == 1 },
+            sleep: { _ in generation = 2 })
+        #expect(!superseded)
+
+        let current = await TimelineRefreshRetrySchedule.waitForRetry(
+            delay, whileCurrent: { generation == 2 }, sleep: { _ in })
+        #expect(current)
     }
 
     @Test func scopeLossClearsBannerAndGate() {

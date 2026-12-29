@@ -243,8 +243,9 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
                 XCTAssertEqual(model?.selectPage(uid: next.uid), true)
             case .close:
                 let closed = model.map(Weak.init)
+                let load = model?.loadTask
                 model?.stop()
-                await model?.loadTask?.value
+                await load?.value
                 model = nil
                 XCTAssertNil(closed?.value, "The suspended read must release a closed viewer")
             case .fail, .frameMissing:

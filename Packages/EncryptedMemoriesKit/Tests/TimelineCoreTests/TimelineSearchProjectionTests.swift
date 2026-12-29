@@ -1,5 +1,6 @@
 import Foundation
 import PhotosCore
+import SQLiteTestSupport
 import Testing
 
 @testable import TimelineCore
@@ -77,11 +78,57 @@ import Testing
         #expect(!TimelineRawMediaType.matches("image/jpeg"))
     }
 
-    @Test func thumbnailBadgeShowsRAWForAnUntaggedCR2AndNotForJPEG() {
+    @MainActor @Test func thumbnailBadgesResolveDurationForTheCurrentViewport() async throws {
         let cr2 = item("cr2", seconds: 1, mediaType: "image/x-canon-cr2")
         let jpeg = item("jpeg", seconds: 2)
-        #expect(TimelineThumbnailOverlayPolicy.overlay(for: cr2).showsRAW)
-        #expect(!TimelineThumbnailOverlayPolicy.overlay(for: jpeg).showsRAW)
+        let videos = ["first", "second", "left", "current"].map {
+            item($0, seconds: 3, mediaType: "video/quicktime")
+        }
+        let resolver = TimelineThumbnailOverlayResolver(items: [cr2, jpeg] + videos, settleDelay: .zero)
+        #expect(resolver.overlay(for: cr2.uid).showsRAW)
+        #expect(!resolver.overlay(for: jpeg.uid).showsRAW)
+
+        let first = AsyncTestSignal()
+        let second = AsyncTestSignal()
+        let releaseFirst = AsyncTestSignal()
+        let releaseSecond = AsyncTestSignal()
+        let current = AsyncTestSignal()
+        let revisited = AsyncTestSignal()
+        let metadata = ViewportMetadata { uid in
+            switch uid.nodeID {
+            case "first":
+                first.fire()
+                await releaseFirst.wait()
+            case "second":
+                second.fire()
+                await releaseSecond.wait()
+            default: return PhotoMetadata(durationSeconds: 30)
+            }
+            return PhotoMetadata(durationSeconds: 10)
+        }
+        defer {
+            releaseFirst.fire()
+            releaseSecond.fire()
+        }
+        resolver.onChange = {
+            if resolver.overlay(for: videos[3].uid).durationText != nil { current.fire() }
+            if resolver.overlay(for: videos[2].uid).durationText != nil { revisited.fire() }
+        }
+        defer { resolver.onChange = nil }
+        resolver.noteVisible(videos.prefix(3).map(\.uid), metadataProvider: metadata)
+        try #require(await first.wait(limit: AsyncTestSignal.hangLimit))
+        try #require(await second.wait(limit: AsyncTestSignal.hangLimit))
+        resolver.noteVisible([], metadataProvider: metadata)
+        releaseFirst.fire()
+
+        resolver.noteVisible([videos[3].uid], metadataProvider: metadata)
+        try #require(await current.wait(limit: AsyncTestSignal.hangLimit))
+        #expect(resolver.overlay(for: videos[3].uid).durationText == "0:30")
+        #expect(resolver.overlay(for: videos[2].uid).durationText == nil)
+
+        resolver.noteVisible([videos[2].uid], metadataProvider: metadata)
+        try #require(await revisited.wait(limit: AsyncTestSignal.hangLimit))
+        #expect(resolver.overlay(for: videos[2].uid).durationText == "0:30")
     }
 
     @Test func refinementStacksFavoritesAndVideoWithAndSemantics() {
@@ -121,4 +168,10 @@ import Testing
     private func section(_ items: [PhotoItem]) -> TimelineSection {
         TimelineSection(id: "library", date: .distantPast, title: "", items: items)
     }
+}
+
+private struct ViewportMetadata: PhotoMetadataProvider {
+    let response: @Sendable (PhotoUID) async -> PhotoMetadata
+
+    func metadata(for uid: PhotoUID) async throws -> PhotoMetadata { await response(uid) }
 }

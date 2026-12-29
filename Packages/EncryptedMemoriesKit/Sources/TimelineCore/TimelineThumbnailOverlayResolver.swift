@@ -19,7 +19,6 @@ package final class TimelineThumbnailOverlayResolver {
     private var latestVisible: [PhotoUID] = []
     private var settleTask: Task<Void, Never>?
     private var pending: [PhotoUID] = []
-    private var pendingSet = Set<PhotoUID>()
     private var inFlight = Set<PhotoUID>()
     private let settleDelay: Duration
     private let maxConcurrentLoads: Int
@@ -51,7 +50,6 @@ package final class TimelineThumbnailOverlayResolver {
         videoUIDs = nextVideos
         attempted.formIntersection(nextVideos)
         pending.removeAll { !nextVideos.contains($0) }
-        pendingSet = Set(pending)
         latestVisible = []
         settleTask?.cancel()
         settleTask = nil
@@ -82,6 +80,11 @@ package final class TimelineThumbnailOverlayResolver {
                 && overlays[uid]?.durationText == nil
                 && !attempted.contains(uid)
         }
+        pending.removeAll { uid in
+            guard !seen.contains(uid) else { return false }
+            attempted.remove(uid)
+            return true
+        }
         guard unresolved != latestVisible else { return }
         latestVisible = unresolved
         settleTask?.cancel()
@@ -106,7 +109,6 @@ package final class TimelineThumbnailOverlayResolver {
         metadataProvider: any PhotoMetadataProvider
     ) {
         for uid in uids where attempted.insert(uid).inserted {
-            guard pendingSet.insert(uid).inserted else { continue }
             pending.append(uid)
         }
         pump(metadataProvider: metadataProvider)
@@ -115,7 +117,6 @@ package final class TimelineThumbnailOverlayResolver {
     private func pump(metadataProvider: any PhotoMetadataProvider) {
         while inFlight.count < maxConcurrentLoads, !pending.isEmpty {
             let uid = pending.removeFirst()
-            pendingSet.remove(uid)
             guard videoUIDs.contains(uid), overlays[uid]?.durationText == nil else { continue }
             inFlight.insert(uid)
             Task { @MainActor [weak self] in
