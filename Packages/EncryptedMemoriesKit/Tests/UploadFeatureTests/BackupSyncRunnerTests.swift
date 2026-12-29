@@ -836,9 +836,13 @@ final class SpyQueueStore: UploadBackupSyncQueueStore, @unchecked Sendable {
         try healthy { try inner.decisionEarliestEntry(in: state) }
     }
 
+    func deferGraceVideo(_ source: UploadSourceIdentity, pass: UUID) -> Bool {
+        inner.deferGraceVideo(source, pass: pass)
+    }
+
     func decisionNextRunnableDate(
         excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
-        deferringGraceVideos videoIDs: Set<String>
+        deferringGraceVideos pass: UUID?
     ) throws -> Date? {
         if failsRunnableDateRead {
             lock.withLock { readFailed = true }
@@ -846,18 +850,18 @@ final class SpyQueueStore: UploadBackupSyncQueueStore, @unchecked Sendable {
         }
         return try healthy {
             try inner.decisionNextRunnableDate(
-                excludingSourcesOf: excludedSources, admittingFiles: files, deferringGraceVideos: videoIDs)
+                excludingSourcesOf: excludedSources, admittingFiles: files, deferringGraceVideos: pass)
         }
     }
 
     func claimRunnable(
         limit: Int, claimedAt: Date, excludingSourcesOf excludedSources: [UploadSourceIdentity],
-        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos videoIDs: Set<String>
+        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos pass: UUID?
     ) -> [UploadBackupSyncQueueEntry]? {
         log.append("queue.claimRunnable")
         return inner.claimRunnable(
             limit: limit, claimedAt: claimedAt, excludingSourcesOf: excludedSources, admittingFiles: files,
-            deferringGraceVideos: videoIDs)
+            deferringGraceVideos: pass)
     }
 
     func addLocalReadFailureHints(_ sources: [UploadSourceIdentity]) -> Bool { acceptsLocalReadFailureHints }
@@ -865,13 +869,13 @@ final class SpyQueueStore: UploadBackupSyncQueueStore, @unchecked Sendable {
     func decisionEntries(
         in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int,
         excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
-        deferringGraceVideos videoIDs: Set<String>
+        deferringGraceVideos pass: UUID?
     ) throws -> [UploadBackupSyncQueueEntry] {
         if unknownRowReadStates.contains(state) { throw SQLiteStoreUnknownReadError() }
         return try healthy {
             try inner.decisionEntries(
                 in: state, updatedBefore: updatedBefore, limit: limit, excludingSourcesOf: excludedSources,
-                admittingFiles: files, deferringGraceVideos: videoIDs)
+                admittingFiles: files, deferringGraceVideos: pass)
         }
     }
 
@@ -1001,29 +1005,33 @@ final class ReenqueueOnFirstRetryQueueStore: UploadBackupSyncQueueStore, @unchec
     func decisionEarliestEntry(in state: UploadBackupSyncQueueState) throws -> UploadBackupSyncQueueEntry? {
         try inner.decisionEarliestEntry(in: state)
     }
+    func deferGraceVideo(_ source: UploadSourceIdentity, pass: UUID) -> Bool {
+        inner.deferGraceVideo(source, pass: pass)
+    }
+
     func decisionNextRunnableDate(
         excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
-        deferringGraceVideos videoIDs: Set<String>
+        deferringGraceVideos pass: UUID?
     ) throws -> Date? {
         try inner.decisionNextRunnableDate(
-            excludingSourcesOf: excludedSources, admittingFiles: files, deferringGraceVideos: videoIDs)
+            excludingSourcesOf: excludedSources, admittingFiles: files, deferringGraceVideos: pass)
     }
     func claimRunnable(
         limit: Int, claimedAt: Date, excludingSourcesOf excludedSources: [UploadSourceIdentity],
-        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos videoIDs: Set<String>
+        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos pass: UUID?
     ) -> [UploadBackupSyncQueueEntry]? {
         inner.claimRunnable(
             limit: limit, claimedAt: claimedAt, excludingSourcesOf: excludedSources, admittingFiles: files,
-            deferringGraceVideos: videoIDs)
+            deferringGraceVideos: pass)
     }
     func decisionEntries(
         in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int,
         excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
-        deferringGraceVideos videoIDs: Set<String>
+        deferringGraceVideos pass: UUID?
     ) throws -> [UploadBackupSyncQueueEntry] {
         try inner.decisionEntries(
             in: state, updatedBefore: updatedBefore, limit: limit, excludingSourcesOf: excludedSources,
-            admittingFiles: files, deferringGraceVideos: videoIDs)
+            admittingFiles: files, deferringGraceVideos: pass)
     }
     func requeueStaleActive(before cutoff: Date, updatedAt: Date) -> Int? {
         inner.requeueStaleActive(before: cutoff, updatedAt: updatedAt)
@@ -10149,6 +10157,14 @@ extension BackupSyncRunnerTests {
                 updatedAt: committed.updatedAt))
         let laterRevision = seedEntry(
             "saved-again.mov", ageSeconds: 100, revisionOffset: 1, source: committed.source)
+        let pass = UUID()
+        XCTAssertTrue(queueStore.deferGraceVideo(committed.source, pass: pass))
+        XCTAssertTrue(queueStore.deferGraceVideo(videos[0].source, pass: pass))
+        let receipts = try queueStore.decisionEntries(
+            in: .needsRemoteReconciliation, updatedBefore: .distantFuture, limit: 1,
+            excludingSourcesOf: [], admittingFiles: nil, deferringGraceVideos: pass)
+        XCTAssertEqual(receipts.map(\.source), [committed.source])
+
         let videoSources = Set((videos + [committed]).map(\.source))
         let livePhoto = seedEntry(
             "live.heic", source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "live"))
@@ -10173,6 +10189,9 @@ extension BackupSyncRunnerTests {
         XCTAssertEqual(videosOnly.waiting, 66)
         XCTAssertFalse(videosOnly.leavesNoUploadWork)
         let deferredVideos = await runner.videosDeferredInCurrentGrace()
+        XCTAssertThrowsError(
+            try queueStore.decisionNextRunnableDate(
+                excludingSourcesOf: [], admittingFiles: nil, deferringGraceVideos: pass))
         XCTAssertNil(
             PhotoLibraryBackupController.nextDueDelay(
                 in: queueStore, now: clock.now, deferringGraceVideos: deferredVideos))

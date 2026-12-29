@@ -378,15 +378,17 @@ public protocol UploadBackupSyncQueueStore: Sendable {
     /// row that the filter does not admit stays unclaimed and unchanged (#1583).
     func claimRunnable(
         limit: Int, claimedAt: Date, excludingSourcesOf excludedSources: [UploadSourceIdentity],
-        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos videoIDs: Set<String>
+        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos pass: UUID?
     ) -> [UploadBackupSyncQueueEntry]?
     /// The same claim for a background pass (#274): rows of photos in the loaded local read failure list come after all
     /// other runnable rows, and each claimed row says whether its photo is in that list. Without a loaded list the order
     /// is the one of `claimRunnable`, and every answer is `unknown`.
     func claimRunnableOrderingLocalReadFailuresLast(
         limit: Int, claimedAt: Date, excludingSourcesOf excludedSources: [UploadSourceIdentity],
-        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos videoIDs: Set<String>
+        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos pass: UUID?
     ) -> [UploadBackupClaimedEntry]?
+    /// Adds one video to the connection's temporary list for this pass. A new pass replaces the previous list.
+    func deferGraceVideo(_ source: UploadSourceIdentity, pass: UUID) -> Bool
     /// Replaces the local read failure list that only background claims read. The list lives with this connection,
     /// never in the queue file. False leaves no list: the claims then keep the normal order.
     func loadLocalReadFailureHints(_ sources: [UploadSourceIdentity]) -> Bool
@@ -472,7 +474,7 @@ public protocol UploadBackupSyncQueueStore: Sendable {
     /// instead of declaring the queue drained. With `files`, only rows that a claim with the same filter can take count.
     func decisionNextRunnableDate(
         excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
-        deferringGraceVideos videoIDs: Set<String>
+        deferringGraceVideos pass: UUID?
     ) throws -> Date?
     /// Earliest eligible or backoff row for status and scheduling. Unlike `claimRunnable`, this is ordered by
     /// eligibility rather than newest-photo execution priority.
@@ -488,7 +490,7 @@ public protocol UploadBackupSyncQueueStore: Sendable {
     func decisionEntries(
         in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int,
         excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
-        deferringGraceVideos videoIDs: Set<String>
+        deferringGraceVideos pass: UUID?
     ) throws -> [UploadBackupSyncQueueEntry]
     func decisionRuntimeIssue(for key: BackupRuntimeIssueKey) throws -> BackupIssueRecord?
     /// Streams the rows that keep the backup incomplete until `body` returns false; the store names the rows.
@@ -530,7 +532,7 @@ public extension UploadBackupSyncQueueStore {
     ) -> [UploadBackupSyncQueueEntry]? {
         claimRunnable(
             limit: limit, claimedAt: claimedAt, excludingSourcesOf: excludedSources, admittingFiles: files,
-            deferringGraceVideos: [])
+            deferringGraceVideos: nil)
     }
 
     func claimRunnableOrderingLocalReadFailuresLast(
@@ -539,14 +541,14 @@ public extension UploadBackupSyncQueueStore {
     ) -> [UploadBackupClaimedEntry]? {
         claimRunnableOrderingLocalReadFailuresLast(
             limit: limit, claimedAt: claimedAt, excludingSourcesOf: excludedSources, admittingFiles: files,
-            deferringGraceVideos: [])
+            deferringGraceVideos: nil)
     }
 
     func decisionNextRunnableDate(
         excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
     ) throws -> Date? {
         try decisionNextRunnableDate(
-            excludingSourcesOf: excludedSources, admittingFiles: files, deferringGraceVideos: [])
+            excludingSourcesOf: excludedSources, admittingFiles: files, deferringGraceVideos: nil)
     }
 
     func claimRunnable(
@@ -576,7 +578,7 @@ public extension UploadBackupSyncQueueStore {
     ) throws -> [UploadBackupSyncQueueEntry] {
         try decisionEntries(
             in: state, updatedBefore: updatedBefore, limit: limit, excludingSourcesOf: excludedSources,
-            admittingFiles: files, deferringGraceVideos: [])
+            admittingFiles: files, deferringGraceVideos: nil)
     }
 
     func decisionEntries(

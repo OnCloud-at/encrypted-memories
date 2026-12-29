@@ -145,7 +145,7 @@ public actor BackupSyncRunner {
     /// An interrupted source waits for the next drain, even when a concurrent scan makes it due again.
     private var deferredSources: [String: UploadSourceIdentity] = [:]
     /// Metadata-only deferrals during one controller pass, across its drains while discovery is still running.
-    private var graceVideoIDs: Set<String> = []
+    private var graceVideoPass: UUID?
     private var isInShortGrace: @Sendable () async -> Bool = { false }
     /// Whether this pass already took a row whose last Photos request stalled (#1674).
     private var tookStalledRow = false
@@ -472,7 +472,7 @@ public actor BackupSyncRunner {
                 // The draft read is typed, so an unreadable queue answers unknown. Unknown never reads as absent:
                 // it refuses the claim that no upload work is left. `nil` marks the read that found no draft row.
                 progress.leavesNoUploadWork =
-                    deferredVideos.isEmpty
+                    deferredVideos == nil
                     && StoreLookup(catching: { try queue.containsAny(in: [.blockedByDraft]) ? true : nil })
                         == .absent
                     && isQueueOperational()
@@ -807,7 +807,7 @@ public actor BackupSyncRunner {
     /// `files`: a folder file whose folder the app cannot reach now stays unclaimed and unchanged (#1583).
     private func claimEligible(
         limit: Int, workIntent: LibraryWorkIntent, files: BackupFileClaimFilter?,
-        deferringGraceVideos videoIDs: Set<String>
+        deferringGraceVideos pass: UUID?
     ) -> [UploadBackupClaimedEntry]? {
         let claimLimit = min(configuration.batchSize, max(1, limit))
         let excluded = sourcesAClaimLeavesOut
@@ -821,11 +821,11 @@ public actor BackupSyncRunner {
             }
             return queue.claimRunnableOrderingLocalReadFailuresLast(
                 limit: claimLimit, claimedAt: now(), excludingSourcesOf: excluded, admittingFiles: files,
-                deferringGraceVideos: videoIDs)
+                deferringGraceVideos: pass)
         }
         return queue.claimRunnable(
             limit: claimLimit, claimedAt: now(), excludingSourcesOf: excluded, admittingFiles: files,
-            deferringGraceVideos: videoIDs
+            deferringGraceVideos: pass
         )?.map {
             UploadBackupClaimedEntry(entry: $0, localReadFailure: .unknown)
         }
@@ -2731,20 +2731,25 @@ public actor BackupSyncRunner {
     private struct BackupGraceVideoDeferred: Error {}
 
     /// Starts a new controller pass. An ordinary window may take over the same pass without inheriting its exclusions.
-    package func resetGraceVideoDeferrals() { graceVideoIDs.removeAll() }
+    package func resetGraceVideoDeferrals() { graceVideoPass = nil }
 
     package func backgroundOpportunityChanged() { wakeScheduler() }
 
-    package func videosDeferredInCurrentGrace() async -> Set<String> {
-        guard !graceVideoIDs.isEmpty, await isInShortGrace() else { return [] }
-        return graceVideoIDs
+    package func videosDeferredInCurrentGrace() async -> UUID? {
+        guard graceVideoPass != nil, await isInShortGrace() else { return nil }
+        return graceVideoPass
     }
 
     private func deferVideoInGrace(_ source: UploadSourceIdentity) async -> Bool {
         guard source.kind == .photoLibraryAsset, throttleInputs().isAppInBackground,
             await isInShortGrace(), isStandaloneVideo(source)
         else { return false }
-        graceVideoIDs.insert(source.identifier)
+        let pass = graceVideoPass ?? UUID()
+        if queue.deferGraceVideo(source, pass: pass) {
+            graceVideoPass = pass
+        } else {
+            queueReadUnknown = true
+        }
         return true
     }
     /// A background pass lets a photo whose local read failed wait behind the photos on the device (#274).

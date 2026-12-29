@@ -44,6 +44,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     /// True while `temp.backup_local_read_failure` holds the list that background claims read (#274). The list lives
     /// with this connection only; the queue file and its schema never contain it. Read and write under the lock.
     private var localReadFailureHintsLoaded = false
+    private var graceVideoPass: UUID?
 
     public init?(
         url: URL, policy: LibraryDatabasePolicy = .conservative, supportTrail: SupportEventTrail = .shared
@@ -358,9 +359,9 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
 
     public func decisionNextRunnableDate(
         excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
-        deferringGraceVideos videoIDs: Set<String>
+        deferringGraceVideos pass: UUID?
     ) throws -> Date? {
-        let exclusion = SourceExclusion(excludedSources, admittingFiles: files, deferringGraceVideos: videoIDs)
+        let exclusion = SourceExclusion(excludedSources, admittingFiles: files, deferringGraceVideos: pass)
         return try connection.withLock {
             try beginReadLocked()
             var stmt: OpaquePointer?
@@ -1504,10 +1505,10 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     public func decisionEntries(
         in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int,
         excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
-        deferringGraceVideos videoIDs: Set<String>
+        deferringGraceVideos pass: UUID?
     ) throws -> [UploadBackupSyncQueueEntry] {
         let clampedLimit = max(1, limit)
-        let exclusion = SourceExclusion(excludedSources, admittingFiles: files, deferringGraceVideos: videoIDs)
+        let exclusion = SourceExclusion(excludedSources, admittingFiles: files, deferringGraceVideos: pass)
         return try connection.withLock {
             try beginReadLocked()
             var stmt: OpaquePointer?
@@ -2814,17 +2815,17 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
 
     public func claimRunnable(
         limit: Int, claimedAt: Date, excludingSourcesOf excludedSources: [UploadSourceIdentity],
-        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos videoIDs: Set<String>
+        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos pass: UUID?
     ) -> [UploadBackupSyncQueueEntry]? {
-        let exclusion = SourceExclusion(excludedSources, admittingFiles: files, deferringGraceVideos: videoIDs)
+        let exclusion = SourceExclusion(excludedSources, admittingFiles: files, deferringGraceVideos: pass)
         return claimNotifying(limit: limit, claimedAt: claimedAt, exclusion: exclusion)?.map(\.entry)
     }
 
     public func claimRunnableOrderingLocalReadFailuresLast(
         limit: Int, claimedAt: Date, excludingSourcesOf excludedSources: [UploadSourceIdentity],
-        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos videoIDs: Set<String>
+        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos pass: UUID?
     ) -> [UploadBackupClaimedEntry]? {
-        let exclusion = SourceExclusion(excludedSources, admittingFiles: files, deferringGraceVideos: videoIDs)
+        let exclusion = SourceExclusion(excludedSources, admittingFiles: files, deferringGraceVideos: pass)
         return claimNotifying(
             limit: limit, claimedAt: claimedAt, exclusion: exclusion, ordersLocalReadFailuresLast: true)
     }
@@ -2839,22 +2840,42 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         return claimed
     }
 
+    public func deferGraceVideo(_ source: UploadSourceIdentity, pass: UUID) -> Bool {
+        connection.withLock {
+            guard let db else { return false }
+            if graceVideoPass != pass {
+                graceVideoPass = nil
+                guard resetSourceList(.videos, db: db) else { return false }
+                graceVideoPass = pass
+            }
+            return insertSources([source], into: .videos, db: db)
+        }
+    }
+
+    private enum SourceList: String {
+        case videos = "backup_grace_video"
+        case failures = "backup_local_read_failure"
+    }
+
+    /// The lists live only on this connection. The queue file and its schema stay untouched.
+    private func resetSourceList(_ list: SourceList, db: OpaquePointer) -> Bool {
+        sqlite3_exec(
+            db,
+            """
+            CREATE TEMP TABLE IF NOT EXISTS \(list.rawValue)(
+              source_kind TEXT NOT NULL, source_id TEXT NOT NULL, PRIMARY KEY(source_kind, source_id)
+            ) WITHOUT ROWID;
+            DELETE FROM temp.\(list.rawValue);
+            """, nil, nil, nil) == SQLITE_OK
+    }
+
     /// Replaces the list in one write on this connection's temporary database. A failure drops the list and leaves the
     /// queue state untouched: the list is only a cache of the hint file, so it never marks the queue failed.
     public func loadLocalReadFailureHints(_ sources: [UploadSourceIdentity]) -> Bool {
         connection.withLock {
             localReadFailureHintsLoaded = false
-            guard let db,
-                sqlite3_exec(
-                    db,
-                    """
-                    CREATE TEMP TABLE IF NOT EXISTS backup_local_read_failure(
-                      source_kind TEXT NOT NULL, source_id TEXT NOT NULL, PRIMARY KEY(source_kind, source_id)
-                    ) WITHOUT ROWID;
-                    DELETE FROM temp.backup_local_read_failure;
-                    """, nil, nil, nil) == SQLITE_OK
-            else { return false }
-            guard insertLocalReadFailureHintsLocked(sources, db: db) else {
+            guard let db, resetSourceList(.failures, db: db) else { return false }
+            guard insertSources(sources, into: .failures, db: db) else {
                 sqlite3_exec(db, "DELETE FROM temp.backup_local_read_failure;", nil, nil, nil)
                 return false
             }
@@ -2866,7 +2887,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     public func addLocalReadFailureHints(_ sources: [UploadSourceIdentity]) -> Bool {
         connection.withLock {
             guard localReadFailureHintsLoaded, let db else { return false }
-            guard insertLocalReadFailureHintsLocked(sources, db: db) else {
+            guard insertSources(sources, into: .failures, db: db) else {
                 localReadFailureHintsLoaded = false
                 return false
             }
@@ -2883,11 +2904,11 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
 
     /// Inserts photo keys into the temporary list. Binds with `SQLiteBinding`, not `connection.bindText`, because a
     /// failure here must not count as a queue failure. Call under the lock.
-    private func insertLocalReadFailureHintsLocked(_ sources: [UploadSourceIdentity], db: OpaquePointer) -> Bool {
+    private func insertSources(_ sources: [UploadSourceIdentity], into list: SourceList, db: OpaquePointer) -> Bool {
         var stmt: OpaquePointer?
         guard
             sqlite3_prepare_v2(
-                db, "INSERT OR IGNORE INTO temp.backup_local_read_failure(source_kind, source_id) VALUES(?, ?);", -1,
+                db, "INSERT OR IGNORE INTO temp.\(list.rawValue)(source_kind, source_id) VALUES(?, ?);", -1,
                 &stmt, nil) == SQLITE_OK
         else {
             sqlite3_finalize(stmt)
@@ -3058,13 +3079,13 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         var keys: [(kind: String, identifier: String)] = []
         /// Nil admits every folder row.
         var files: BackupFileClaimFilter?
-        let graceVideoIDs: Set<String>
+        let graceVideoPass: UUID?
 
         init(
             _ sources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter? = nil,
-            deferringGraceVideos videoIDs: Set<String> = []
+            deferringGraceVideos pass: UUID? = nil
         ) {
-            graceVideoIDs = videoIDs
+            graceVideoPass = pass
             var seen: Set<String> = []
             for source in sources where seen.insert(source.kind.rawValue + "|" + source.identifier).inserted {
                 keys.append((source.kind.rawValue, source.identifier))
@@ -3077,14 +3098,14 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                 + graceVideoClause + fileClause
         }
 
-        // A saved receipt remains runnable, regardless of the media kind. One JSON parameter keeps the
-        // exclusion bounded by SQLite's data limit instead of the number of bind parameters.
+        // A saved receipt stays runnable even when another revision of this video is deferred.
         private var graceVideoClause: String {
-            guard !graceVideoIDs.isEmpty else { return "" }
+            guard graceVideoPass != nil else { return "" }
             return """
 
-                  AND (source_kind<>? OR remote_commit_reconciliation IS NOT NULL
-                       OR source_id NOT IN (SELECT value FROM json_each(?)))
+                  AND (remote_commit_reconciliation IS NOT NULL OR NOT EXISTS(
+                    SELECT 1 FROM temp.backup_grace_video v
+                    WHERE v.source_kind = backup_sync_queue.source_kind AND v.source_id = backup_sync_queue.source_id))
                 """
         }
 
@@ -3121,12 +3142,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
             try connection.bindText(stmt, parameter + 1, key.identifier)
             parameter += 2
         }
-        if !exclusion.graceVideoIDs.isEmpty {
-            let videoIDs = String(decoding: try JSONEncoder().encode(exclusion.graceVideoIDs), as: UTF8.self)
-            try connection.bindText(stmt, parameter, UploadSourceIdentity.Kind.photoLibraryAsset.rawValue)
-            try connection.bindText(stmt, parameter + 1, videoIDs)
-            parameter += 2
-        }
+        if let pass = exclusion.graceVideoPass, pass != graceVideoPass { throw SQLiteStoreUnknownReadError() }
         guard exclusion.files != nil else { return parameter }
         try connection.bindText(stmt, parameter, UploadSourceIdentity.Kind.fileURL.rawValue)
         parameter += 1

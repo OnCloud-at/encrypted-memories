@@ -375,11 +375,11 @@ extension UploadBackupSyncQueueStore {
     /// A store without a local read failure list claims in the normal order and knows nothing about the rows.
     func claimRunnableOrderingLocalReadFailuresLast(
         limit: Int, claimedAt: Date, excludingSourcesOf excludedSources: [UploadSourceIdentity],
-        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos videoIDs: Set<String>
+        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos pass: UUID?
     ) -> [UploadBackupClaimedEntry]? {
         claimRunnable(
             limit: limit, claimedAt: claimedAt, excludingSourcesOf: excludedSources, admittingFiles: files,
-            deferringGraceVideos: videoIDs
+            deferringGraceVideos: pass
         )?.map {
             UploadBackupClaimedEntry(entry: $0, localReadFailure: .unknown)
         }

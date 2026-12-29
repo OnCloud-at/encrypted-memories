@@ -1812,7 +1812,7 @@ public final class PhotoLibraryBackupController {
         isQueueOperational: @escaping @Sendable () async -> Bool,
         scanDone: BackupScanSignal,
         queue: UploadBackupSyncQueueManifestStore,
-        deferringGraceVideos: @escaping @Sendable () async -> Set<String> = { [] },
+        deferringGraceVideos: @escaping @Sendable () async -> UUID? = { nil },
         coalescing: TimeInterval,
         clock: any BackupSchedulerClock,
         now: @escaping @Sendable () -> Date
@@ -1870,14 +1870,14 @@ public final class PhotoLibraryBackupController {
     /// Seconds until the earliest persisted retry date or draft re-check, 0 when one is already due, or nil when
     /// nothing waits for a date. A due date counts: as the minimum it would otherwise hide every later date.
     nonisolated static func nextDueDelay(
-        in queue: UploadBackupSyncQueueManifestStore, now: Date, deferringGraceVideos videoIDs: Set<String> = []
+        in queue: UploadBackupSyncQueueManifestStore, now: Date, deferringGraceVideos pass: UUID? = nil
     ) -> TimeInterval? {
         // A blocked draft stores its re-check date as `updatedAt`, as the runner's own wait reads it.
         let dates: [Date?]
         do {
             dates = [
                 try queue.decisionNextRunnableDate(
-                    excludingSourcesOf: [], admittingFiles: nil, deferringGraceVideos: videoIDs),
+                    excludingSourcesOf: [], admittingFiles: nil, deferringGraceVideos: pass),
                 try queue.decisionEarliestEntry(in: .blockedByDraft)?.updatedAt,
             ]
         } catch {
