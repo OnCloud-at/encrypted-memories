@@ -1692,16 +1692,16 @@ import Testing
         }
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
         harness.governor.set(false)
-        let calls = CommitCounter()
-        _ = try await MutableAssets.$beforeRead.withValue(
-            { calls.increment() }, operation: { try await harness.lifecycle.searchUIDs("anna", limit: 1) })
-        func holdSearch(_ gate: ContinuationGate) async -> Task<[PhotoUID], any Error> {
+        func holdSearch(_ gate: ContinuationGate, limit: Int = 50) async throws -> Task<[PhotoUID], any Error> {
+            let calls = CommitCounter()
+            _ = try await MutableAssets.$beforeRead.withValue(
+                { calls.increment() }, operation: { try await harness.lifecycle.searchUIDs("anna", limit: limit) })
             let count = CommitCounter()
             let pending = Task {
                 try await MutableAssets.$beforeRead.withValue({
                     count.increment()
                     if count.value == calls.value { await gate.wait() }
-                }) { try await harness.lifecycle.searchUIDs("anna", limit: 1) }
+                }) { try await harness.lifecycle.searchUIDs("anna", limit: limit) }
             }
             await gate.waitForEntry()
             return pending
@@ -1711,7 +1711,7 @@ import Testing
         let nameOnly = Set([uid("a"), uid("b")]).subtracting(ranking)
         try #require(!nameOnly.isEmpty)
         let adding = ContinuationGate()
-        let beforeLibraryChange = await holdSearch(adding)
+        let beforeLibraryChange = try await holdSearch(adding, limit: 1)
         harness.assets.setSnapshot(
             .init(
                 uids: [uid("a"), uid("b"), uid("other"), uid("added")],
@@ -1773,7 +1773,7 @@ import Testing
         let ordinarySearch = try await harness.lifecycle.searchUIDs("anna", scope: .semantic)
         try #require(ordinarySearch == [uid("a")])
         let hiding = ContinuationGate()
-        let beforeEdit = await holdSearch(hiding)
+        let beforeEdit = try await holdSearch(hiding)
         let hidden = try #require(try await harness.lifecycle.editPerson(.hide(person, true)))
         hiding.release()
         #expect(await query.matches(forCommittedQuery: "anna")?.all == [])
@@ -1781,7 +1781,7 @@ import Testing
         try await harness.lifecycle.editPerson(.undo(hidden))
         try await resolveName()
         let searching = ContinuationGate()
-        let pendingSearch = await holdSearch(searching)
+        let pendingSearch = try await holdSearch(searching)
         let editing = ContinuationGate()
         let pendingEdit = Task {
             try await MutableAssets.$beforeRead.withValue({ await editing.wait() }) {
