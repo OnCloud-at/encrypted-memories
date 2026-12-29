@@ -144,12 +144,9 @@ public enum LibraryDatabaseLocation {
     package static func purgeScopeRecoveryAccountData(
         uid: String, in base: URL, keeping additional: Set<String> = []
     ) -> Bool {
-        let directory = accountDirectory(uid: uid, in: base)
-        let searches = SmartSearchLocalFiles.purgeDerivedData(in: directory)
-        let remaining = purgeAccountData(
-            uid: uid, in: base, keeping: scopeRecoveryKeptFileNames.union(additional).union(SmartSearchLocalFiles.roots)
-        )
-        return searches && remaining
+        let kept = scopeRecoveryKeptFileNames.union(additional).union(SmartSearchLocalFiles.roots)
+        guard purgeAccountData(uid: uid, in: base, keeping: kept) else { return false }
+        return SmartSearchLocalFiles.purgeDerivedData(in: accountDirectory(uid: uid, in: base))
     }
 
     /// Removes the per-account library directory (database, WAL sidecars, and anything a future feature parked next
@@ -167,19 +164,7 @@ public enum LibraryDatabaseLocation {
             guard fileManager.fileExists(atPath: directory.path) else { return false }
             return (try? fileManager.removeItem(at: directory)) != nil
         }
-        let entries: [URL]
-        do {
-            entries = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
-            return true
-        } catch {
-            return false
-        }
-        var removedAll = true
-        for entry in entries where !kept.contains(entry.lastPathComponent) {
-            if !LocalFileRemoval.removeIfPresent(entry, fileManager: fileManager) { removedAll = false }
-        }
-        return removedAll
+        return LocalFileRemoval.removeContents(of: directory, keeping: kept)
     }
 }
 

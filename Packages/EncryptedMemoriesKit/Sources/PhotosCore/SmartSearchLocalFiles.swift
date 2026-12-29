@@ -13,27 +13,10 @@ package enum SmartSearchLocalFiles {
 
     /// Keep the closed People store and the existing Smart Search journal in place.
     static func purgeDerivedData(in accountDirectory: URL) -> Bool {
-        let files = FileManager.default
         var success = true
         for name in roots {
-            let root = accountDirectory.appendingPathComponent(name, isDirectory: true)
-            let entries: [URL]
-            do {
-                let info = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-                guard info.isDirectory == true, info.isSymbolicLink != true else {
-                    success = false
-                    continue
-                }
-                entries = try files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-            } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
-                continue
-            } catch {
-                success = false
-                continue
-            }
-            for entry in entries where !retained.contains(entry.lastPathComponent) {
-                if !LocalFileRemoval.removeIfPresent(entry, fileManager: files) { success = false }
-            }
+            let directory = accountDirectory.appendingPathComponent(name, isDirectory: true)
+            if !LocalFileRemoval.removeContents(of: directory, keeping: retained) { success = false }
         }
         return success
     }

@@ -278,24 +278,7 @@ extension SQLiteFaceStore {
     }
 
     @Test func mergeAndSeparateMoveFacesAndKeepOneName() throws {
-        #expect(throws: Never.self) {
-            try withStore { store, url in
-                let photos = try ["a1", "a2", "b1"].map {
-                    FaceAnalysis(uid: uid($0), faces: [try face($0.hasPrefix("a") ? anna : ben)])
-                }
-                try store.replaceFaces(photos, version: version)
-                let library = Set(photos.map(\.uid))
-                let shown = try store.persons(minimumPhotos: 1)
-                let winner = try #require(shown.first).id
-                try execute("UPDATE faces SET person_id=person_id || 'x' WHERE node_id='b1'", at: url)
-                let change = try store.merge(shown, winner: winner, choices: nil, in: library)
-                #expect(try store.faces(in: uid("b1")).first?.person == winner)
-                try store.apply(.undo(change), in: library)
-                #expect(try store.persons(minimumPhotos: 1) == shown)
-            }
-        }
-
-        try withStore { store, _ in
+        try withStore { store, url in
             let inputs = try ["a1", "a2", "b1"].map {
                 FaceAnalysis(uid: uid($0), faces: [try face($0.hasPrefix("a") ? anna : ben)])
             }
@@ -303,6 +286,12 @@ extension SQLiteFaceStore {
             let library = Set(inputs.map(\.uid))
             let shown = try store.persons(minimumPhotos: 1)
             let winner = try #require(shown.first).id
+            try execute("UPDATE faces SET person_id=person_id || 'x' WHERE node_id='b1'", at: url)
+            let repaired = try store.merge(shown, winner: winner, choices: nil, in: library)
+            #expect(try store.faces(in: uid("b1")).first?.person == winner)
+            try store.apply(.undo(repaired), in: library)
+            #expect(try store.persons(minimumPhotos: 1) == shown)
+
             let progress = Progress(totalUnitCount: -1)
             let b1 = uid("b1")
             #expect(throws: CancellationError.self) {
@@ -313,15 +302,7 @@ extension SQLiteFaceStore {
                 }
             }
             #expect(try store.persons(minimumPhotos: 1) == shown)
-        }
 
-        try withStore { store, _ in
-            let inputs = try ["a1", "a2", "b1"].map {
-                FaceAnalysis(uid: uid($0), faces: [try face($0.hasPrefix("a") ? anna : ben)])
-            }
-            try store.replaceFaces(inputs, version: version)
-            let shown = try store.persons(minimumPhotos: 1)
-            let winner = try #require(shown.first).id
             try store.replaceFaces([FaceAnalysis(uid: uid("b2"), faces: [try face(ben)])], version: version)
             try store.removePhotos([uid("b1")])
             let current = try store.persons(minimumPhotos: 1)
@@ -437,12 +418,12 @@ extension SQLiteFaceStore {
             let winner = try #require(try store.faces(in: uid("a1")).first?.person)
             let source = try #require(try store.faces(in: uid("b1")).first?.person)
             try name("Other", source, in: store)
+            let shown = try [group(winner, in: store), group(source, in: store)]
             try execute(
                 """
                 CREATE TABLE preserved_face AS SELECT payload FROM faces WHERE node_id='b1';
                 UPDATE faces SET payload=x'00' WHERE node_id='b1';
                 """, at: url)
-            let shown = try store.persons(minimumPhotos: 1, in: library)
             let changed = try store.merge(shown, winner: winner, choices: nil, in: library)
             #expect(try store.faces(in: uid("b1")).isEmpty)
             #expect(try store.faces(in: uid("b2")).first?.person == winner)

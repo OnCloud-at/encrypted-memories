@@ -736,17 +736,13 @@ package final class SQLiteFaceStore: @unchecked Sendable {
 
     /// The immutable cursor advances before each page is written. Every sealed face opens once.
     private func mergeAssignments(
-        _ people: [FacePerson], participants: Set<FacePersonID>, in library: Set<PhotoUID>,
-        progress: Progress?, change: inout PersonCorrection
+        _ people: [FacePerson], in library: Set<PhotoUID>, progress: Progress?, change: inout PersonCorrection
     ) throws -> Bool {
-        var expected: [FaceID: (person: FacePersonID, uid: PhotoUID)] = [:]
-        for person in people {
-            guard !person.members.isEmpty else { throw FaceStoreError.changed }
-            for (id, uid) in person.members {
-                guard expected.updateValue((person.id, uid), forKey: id) == nil else { throw FaceStoreError.changed }
-            }
-        }
-        progress?.totalUnitCount = Int64(expected.count) + 1
+        let selections = Dictionary(uniqueKeysWithValues: people.map { ($0.id, $0.members) })
+        let selectedCount = people.reduce(0) { $0 + $1.members.count }
+        progress?.totalUnitCount = Int64(selectedCount) + 1
+        var encountered = 0
+        var confirmed = Set<FacePersonID>()
         var hasUnreadable = false
         var cursor: Int64?
         var count = 0
@@ -758,17 +754,21 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             count = 0
             try run("SELECT \(Self.columns) FROM faces\(condition) ORDER BY face_id LIMIT ?", parameters) { statement in
                 count += 1
-                cursor = sqlite3_column_int64(statement, 0)
+                let id = sqlite3_column_int64(statement, 0)
+                cursor = id
                 guard let row = member(statement, requireIndex: false) else {
                     hasUnreadable = true
+                    let uid = Self.uid(statement, 2)
+                    if library.contains(uid), people.contains(where: { $0.members[FaceID(rawValue: id)] == uid }) {
+                        encountered += 1
+                    }
                     return
                 }
-                guard participants.contains(row.person) else { return }
-                if let shown = expected[row.face.id] {
-                    guard shown.person == row.person, shown.uid == row.face.uid, library.contains(shown.uid) else {
-                        throw FaceStoreError.changed
-                    }
-                    expected[row.face.id] = nil
+                guard let shown = selections[row.person] else { return }
+                if let uid = shown[row.face.id] {
+                    guard uid == row.face.uid, library.contains(uid) else { throw FaceStoreError.changed }
+                    encountered += 1
+                    confirmed.insert(row.person)
                 }
                 page.append((row, !Self.index(statement, agreesWith: row.person)))
             }
@@ -781,7 +781,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
             }
             progress?.completedUnitCount += Int64(page.count)
         } while count == Self.facesPerPage
-        guard expected.isEmpty else { throw FaceStoreError.changed }
+        guard encountered == selectedCount, confirmed.count == people.count else { throw FaceStoreError.changed }
         return hasUnreadable
     }
 
@@ -789,8 +789,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
         _ people: [FacePerson], winner: FacePersonID, choices: FacePersonDetails?, in library: Set<PhotoUID>,
         progress: Progress? = nil
     ) throws -> PersonCorrection {
-        let participants = Set(people.map(\.id))
-        guard people.count > 1, participants.count == people.count else { throw FaceStoreError.invalidFace }
+        guard people.count > 1, Set(people.map(\.id)).count == people.count else { throw FaceStoreError.invalidFace }
         let correction = try correct(winner) { change in
             var result = try Record(nil)
             guard people.max(by: { $0.photoCount < $1.photoCount })?.id == winner else { throw FaceStoreError.changed }
@@ -808,8 +807,7 @@ package final class SQLiteFaceStore: @unchecked Sendable {
                 birthDate: Self.resolve(values.map(\.birthDate), choice: choices?.birthDate),
                 contactIdentifier: Self.resolve(values.map(\.contactIdentifier), choice: choices?.contactIdentifier),
                 coverID: Self.resolve(values.map(\.coverID), choice: choices?.coverID))
-            let hasUnreadable = try mergeAssignments(
-                people, participants: participants, in: library, progress: progress, change: &change)
+            let hasUnreadable = try mergeAssignments(people, in: library, progress: progress, change: &change)
             try write(result, of: winner)
             change.restoresCachedMembers = true
             if !hasUnreadable {
