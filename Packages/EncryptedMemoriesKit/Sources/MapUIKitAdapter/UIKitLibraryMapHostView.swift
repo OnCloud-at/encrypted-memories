@@ -24,6 +24,7 @@
         public init(
             index: PhotoLocationIndex,
             visibleCoordinatePolicy: PhotoLocationVisibleCoordinatePolicy,
+            openingViewResetSignal: Int,
             thumbnail: @escaping (PhotoUID) -> UIImage?,
             loadThumbnail: @escaping (PhotoUID) async -> UIImage?,
             onSelectPhoto: @escaping (PhotoUID) -> Void,
@@ -46,7 +47,7 @@
             configureMap()
             // The loader computes the dense-core frame off-main, then loads its first pins.
             // The index warms the shared coordinate evidence before the map opens.
-            loader.attach(mapView)
+            loader.attach(mapView, openingViewResetSignal: openingViewResetSignal)
         }
 
         @available(*, unavailable)
@@ -79,8 +80,9 @@
             // available thumbnail closure is picked up lazily by the next `viewFor`/thumbnail request.
         }
 
-        public func refreshIfChanged() {
+        public func refreshIfChanged(openingViewResetSignal: Int) {
             loader.refreshIfChanged(revision: index.revision)
+            loader.resetToOpeningView(on: openingViewResetSignal)
         }
 
         private func configureMap() {

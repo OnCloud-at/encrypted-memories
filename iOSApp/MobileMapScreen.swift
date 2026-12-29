@@ -10,12 +10,13 @@ import UIKit
 /// Presents the shared map host over the library's GPS index. Empty states distinguish scanning, no places,
 /// and scan failures. Pins open the viewer; clusters open `MobileMapClusterSeriesScreen`.
 struct MobileMapScreen: View {
+    let openingViewResetSignal: Int
+    @Binding var clusterPresentation: MobileMapClusterPresentation?
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(MobileSceneContext.self) private var sceneContext
     @Environment(MobileLibraryModel.self) private var model
     @Environment(MobileViewerRouter.self) private var viewerRouter
     @State private var networkMonitor = NetworkMonitor.shared
-    @State private var clusterPresentation: MobileMapClusterPresentation?
     /// Cached frosted-bar height. Reading the key window during `body` would trigger layout cycles.
     @State private var topFrostHeight: CGFloat = mobileTopBarFrostHeightDefault
 
@@ -38,6 +39,7 @@ struct MobileMapScreen: View {
                     MobileLibraryMap(
                         index: model.locationIndex,
                         revision: revision,
+                        openingViewResetSignal: openingViewResetSignal,
                         thumbnail: { model.thumbnailFeed?.memoryImage(for: $0) },
                         loadThumbnail: { await model.thumbnailFeed?.cachedImage(for: $0) },
                         onSelectPhoto: openPhoto,
@@ -83,7 +85,7 @@ struct MobileMapScreen: View {
 
 /// Identifiable payload for pushing the cluster series screen: the member UIDs and the cluster's center
 /// coordinate (used for reverse-geocoding the title).
-private struct MobileMapClusterPresentation: Identifiable, Hashable {
+struct MobileMapClusterPresentation: Identifiable, Hashable {
     let id = UUID()
     let pager: PhotoLocationClusterPager
     let coordinate: CLLocationCoordinate2D
@@ -102,6 +104,7 @@ private struct MobileMapClusterPresentation: Identifiable, Hashable {
 private struct MobileLibraryMap: UIViewRepresentable {
     let index: PhotoLocationIndex
     let revision: Int
+    let openingViewResetSignal: Int
     let thumbnail: (PhotoUID) -> UIImage?
     let loadThumbnail: (PhotoUID) async -> UIImage?
     let onSelectPhoto: (PhotoUID) -> Void
@@ -111,6 +114,7 @@ private struct MobileLibraryMap: UIViewRepresentable {
         return UIKitLibraryMapHostView(
             index: index,
             visibleCoordinatePolicy: .standard,
+            openingViewResetSignal: openingViewResetSignal,
             thumbnail: thumbnail,
             loadThumbnail: loadThumbnail,
             onSelectPhoto: onSelectPhoto,
@@ -125,6 +129,6 @@ private struct MobileLibraryMap: UIViewRepresentable {
             onSelectPhoto: onSelectPhoto,
             onSelectCluster: onSelectCluster
         )
-        view.refreshIfChanged()
+        view.refreshIfChanged(openingViewResetSignal: openingViewResetSignal)
     }
 }

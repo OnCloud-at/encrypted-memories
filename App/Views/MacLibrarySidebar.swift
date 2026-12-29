@@ -25,6 +25,7 @@ struct SidebarView: View {
     let sourceAnalysisRevision: UInt64
     @Binding var selection: PhotoFilter
     @Binding var mediaTypesExpanded: Bool
+    let onReselectMap: () -> Void
     let onRetryAlbums: () -> Void
     let onCreateAlbum: () -> Void
     let onOpenSmartSearchSettings: () -> Void
@@ -102,10 +103,20 @@ struct SidebarView: View {
     }
 
     private func routeRow(_ route: PhotoFilter) -> some View {
-        Label(route.title, systemImage: route.systemImage)
-            .badge(catalog.badge(for: route))
-            .tag(route)
-            .accessibilityIdentifier(route.entryIdentifier)
+        let label = Label(route.title, systemImage: route.systemImage)
+        return Group {
+            if route == .map {
+                label
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(TapGesture().onEnded { onReselectMap() }, isEnabled: selection == .map)
+            } else {
+                label
+            }
+        }
+        .badge(catalog.badge(for: route))
+        .tag(route)
+        .accessibilityIdentifier(route.entryIdentifier)
     }
 
     /// The Albums header holds the button that creates an album, next to the albums.

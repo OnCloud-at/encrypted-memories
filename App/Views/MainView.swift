@@ -83,6 +83,7 @@ struct MainView: View {
     /// The height of the open On This Day area and the photo that "Show in Library" asks the grid for.
     @State private var onThisDayPlacement = OnThisDayLibraryPlacement()
     @State private var mapClusterPresentation: MapClusterPresentation?
+    @State private var mapResetSignal = 0
     /// The Duplicates route of this account. Nil while the account cannot merge duplicates.
     @State private var duplicates: ExactDuplicatesModel?
     @State private var confirmsDuplicateMergeAll = false
@@ -294,6 +295,10 @@ struct MainView: View {
                         sourceAnalysisRevision: model.sourceAnalysisRevision,
                         selection: $selection,
                         mediaTypesExpanded: $mediaTypesExpanded,
+                        onReselectMap: {
+                            guard viewerModel == nil, zoom == nil, mapClusterPresentation == nil else { return }
+                            mapResetSignal &+= 1
+                        },
                         onRetryAlbums: { Task { await loadAlbums() } },
                         onCreateAlbum: { presentCreateAlbum() },
                         onOpenSmartSearchSettings: {
@@ -469,6 +474,7 @@ struct MainView: View {
                         LibraryMapScreen(
                             LibraryMapView(
                                 index: locationIndex,
+                                openingViewResetSignal: mapResetSignal,
                                 thumbnail: { feed.memoryImage(for: $0) },
                                 loadThumbnail: { await feed.cachedImage(for: $0) },
                                 onSelectPhoto: { openPhotoByUID($0) },

@@ -339,6 +339,7 @@ private struct MobileMainTabView: View {
     @State private var selection: MobileTab = .photos
     /// The routes pushed in the Collections tab, so a link can open one.
     @State private var collectionsPath: [PhotoFilter] = []
+    @State private var mapClusterPresentation: MobileMapClusterPresentation?
     @Environment(\.scenePhase) private var scenePhase
     @State private var searchText = ""
     @State private var searchHold = LibraryRuntimeActivityHold(.search)
@@ -434,6 +435,7 @@ private struct MobileMainTabView: View {
         @Bindable var sceneContext = sceneContext
         let shell = MobileAdaptiveTabShell(
             selection: $selection, collectionsPath: $collectionsPath, searchText: $searchText,
+            mapClusterPresentation: $mapClusterPresentation,
             mapAndPlacesEnabled: mapAndPlacesEnabled
         )
         shell.environment(viewerRouter)
@@ -464,6 +466,7 @@ private struct MobileMainTabView: View {
                     libraryModel.resumeMapAndPlaces()
                 } else {
                     if selection == .map { selection = .photos }
+                    mapClusterPresentation = nil
                     libraryModel.pauseMapAndPlaces()
                     Task { await NativePlaceNameResolver.shared.cancelPending() }
                 }
@@ -550,22 +553,28 @@ private struct MobileAdaptiveTabShell: View {
     @Binding var selection: MobileTab
     @Binding var collectionsPath: [PhotoFilter]
     @Binding var searchText: String
+    @Binding var mapClusterPresentation: MobileMapClusterPresentation?
     let mapAndPlacesEnabled: Bool
     /// Bumped when the already-active Photos tab is retapped, so the timeline scrolls to the newest photos.
     @State private var photosScrollSignal = 0
+    @State private var mapResetSignal = 0
     @State private var searchScope: MLSearchScope = .all
 
-    /// A custom selection binding makes a retap of the active tab observable. In Photos, the route and grid
-    /// remain mounted; only the newest-photo scroll signal changes.
+    /// A custom selection binding makes a retap of the active tab observable.
     private var tabSelection: Binding<MobileTab> {
         Binding {
             selection
         } set: { newValue in
-            if newValue == .photos, selection == .photos {
-                photosScrollSignal &+= 1
+            if newValue == selection {
+                switch newValue {
+                case .photos: photosScrollSignal &+= 1
+                case .map where mapClusterPresentation == nil: mapResetSignal &+= 1
+                case .collections:
+                    // The system closes the pages of a retapped tab. With the old path they can come back at once.
+                    collectionsPath = []
+                default: break
+                }
             }
-            // The system closes the pages of a retapped tab. With the old path they can come back at once.
-            if newValue == .collections, selection == .collections { collectionsPath = [] }
             selection = newValue
         }
     }
@@ -587,7 +596,8 @@ private struct MobileAdaptiveTabShell: View {
             }
             if mapAndPlacesEnabled {
                 Tab(MobileTab.map.title, systemImage: MobileTab.map.systemImage, value: MobileTab.map) {
-                    MobileMapScreen()
+                    MobileMapScreen(
+                        openingViewResetSignal: mapResetSignal, clusterPresentation: $mapClusterPresentation)
                 }
             }
             Tab(value: MobileTab.search, role: .search) {
