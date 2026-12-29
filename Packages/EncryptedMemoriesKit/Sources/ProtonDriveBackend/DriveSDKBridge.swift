@@ -2225,11 +2225,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     changed = true
                 }
                 if let photoNames, let nameKey = try await passRootKey(context) {
-                    let names = crypto.withParentRing(nameKey) { ring in
-                        PhotoNameFill.names(
-                            in: links, requested: Set(candidates.map(\.uid.nodeID)), volumeID: context.volumeID,
-                            decrypt: { try? ring.decryptName($0) })
-                    }
+                    let read = PhotoNameFill.reader(crypto: crypto, parent: nameKey)
+                    let names = read(links, Set(candidates.map(\.uid.nodeID)), context.volumeID)
                     // A failed or superseded write leaves the photos without rows; the name backfill reads them.
                     if photoNames.record(names, unlessForgottenSince: nameToken) == .failed {
                         DebugLog.log("timeline: file names not saved count=\(names.count); backfill retries")
@@ -2509,8 +2506,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     let key = try await ProtonRequestContext.$priority.withValue(.maintenance) {
                         try await source.nodeKey(ofLinkID: context.rootLinkID)
                     }
-                    let crypto = self.crypto
-                    return { try? crypto.decryptName($0, parent: key) }
+                    return PhotoNameFill.reader(crypto: self.crypto, parent: key)
                 },
                 fetch: { linkIDs in
                     try await LibraryBackgroundWindowPermit.step(.timeline, LibraryBackgroundWorkTuning.metadataRequest)

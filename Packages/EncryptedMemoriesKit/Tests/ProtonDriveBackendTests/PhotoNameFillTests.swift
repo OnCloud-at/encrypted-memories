@@ -41,7 +41,7 @@ import Testing
         let first = try await PhotoNameFill.backfill(
             nodeIDs: nodeIDs, volumeID: "vol", store: store,
             permits: { server.requested.count < 450 },
-            nameKey: { Self.decrypt }, fetch: { try await server.fetch($0) })
+            nameKey: { Self.readPage }, fetch: { try await server.fetch($0) })
         #expect(first.requests == 3)
         #expect(first.deferred)
 
@@ -62,7 +62,7 @@ import Testing
             permits: { initiallyAllowed && server.keyReads == 0 },
             nameKey: {
                 server.keyReads += 1
-                return Self.decrypt
+                return Self.readPage
             },
             fetch: { try await server.fetch($0) })
 
@@ -79,7 +79,7 @@ import Testing
 
         let outcome = try await PhotoNameFill.backfill(
             nodeIDs: ["ok", "bad", "gone"], volumeID: "vol", store: store, permits: { true },
-            nameKey: { { $0.contains("bad") ? nil : Self.decrypt($0) } },
+            nameKey: { Self.readPage },
             fetch: { try await server.fetch($0) })
 
         #expect(outcome.requests == 1)
@@ -100,7 +100,7 @@ import Testing
 
         let first = try await PhotoNameFill.backfill(
             nodeIDs: ["n1", "n2"], volumeID: "vol", store: store, permits: { true },
-            nameKey: { Self.decrypt },
+            nameKey: { Self.readPage },
             fetch: { ids in
                 #expect(store.forget([renamed]))
                 return try await server.fetch(ids)
@@ -132,7 +132,7 @@ import Testing
             nodeIDs: nodeIDs, volumeID: "vol", store: store, permits: { true },
             nameKey: {
                 server.keyReads += 1
-                return Self.decrypt
+                return Self.readPage
             },
             fetch: { try await server.fetch($0) })
     }
@@ -143,6 +143,14 @@ import Testing
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let store = try #require(PhotoNameStore(directory: directory, accountUID: "account", keyPassword: "secret"))
         return (store, directory)
+    }
+
+    private static func readPage(
+        _ links: [AlbumPhotoLinkBody], _ requested: Set<String>, _ volumeID: String
+    ) -> [PhotoUID: String] {
+        PhotoNameFill.names(in: links, requested: requested, volumeID: volumeID) {
+            $0.contains("bad") ? nil : decrypt($0)
+        }
     }
 
     /// The fake armors a name as `sealed:<name>`.

@@ -1,4 +1,5 @@
 import Foundation
+import PhotosCore
 import ProtonCoreCryptoDrivePatchedGoImplementation
 import ProtonCoreCryptoGoInterface
 import Testing
@@ -101,6 +102,23 @@ struct DriveParentKeyRingTests {
                 let actual = Answer { try ring.decryptName(name) }
                 #expect(actual == expected, "name \(index)")
             }
+        }
+
+        let page = PhotoNameFill.reader(crypto: crypto, parent: fixture.root)
+        let nodes = ["first", "broken", "last"]
+        let body = zip(nodes, [fixture.names[0], "invalid", fixture.names[1]]).map { ["LinkID": $0, "Name": $1] }
+        let links = try JSONDecoder().decode(
+            [AlbumPhotoLinkBody].self, from: JSONSerialization.data(withJSONObject: body))
+        let before = fixture.probe.builds
+        #expect(page(links, [], "vol").isEmpty)
+        #expect(fixture.probe.builds == before)
+        for pass in 1...2 {
+            let names = page(links, Set(nodes), "vol")
+            #expect(names[PhotoUID(volumeID: "vol", nodeID: "first")] == "IMG_0.HEIC")
+            #expect(names[PhotoUID(volumeID: "vol", nodeID: "broken")] == "")
+            #expect(names[PhotoUID(volumeID: "vol", nodeID: "last")] == "IMG_1.HEIC")
+            #expect(fixture.probe.builds == before + pass)
+            #expect(fixture.probe.clears == before + pass)
         }
     }
 

@@ -17,6 +17,17 @@ enum PhotoNameFill {
         var deferred = false
     }
 
+    typealias PageReader = ([AlbumPhotoLinkBody], Set<String>, String) -> [PhotoUID: String]
+
+    /// Each fetched page unlocks the parent lazily and clears it before the store write or another request.
+    static func reader(crypto: DriveCrypto, parent: UnlockableKey) -> PageReader {
+        { links, requested, volumeID in
+            crypto.withParentRing(parent) { ring in
+                names(in: links, requested: requested, volumeID: volumeID, decrypt: { try? ring.decryptName($0) })
+            }
+        }
+    }
+
     /// The names of the requested links of one response, by photo. A name that does not decrypt is recorded empty,
     /// so that photo is not requested again until an event changes it.
     static func names(
@@ -38,7 +49,7 @@ enum PhotoNameFill {
         volumeID: String,
         store: PhotoNameStore,
         permits: () -> Bool,
-        nameKey: () async throws -> ((String) -> String?)?,
+        nameKey: () async throws -> PageReader?,
         fetch: ([String]) async throws -> [AlbumPhotoLinkBody],
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> Outcome {
@@ -46,15 +57,15 @@ enum PhotoNameFill {
         guard let recorded = store.recordedNodeIDs(volumeID: volumeID) else { return outcome }
         let missing = Array(Set(nodeIDs).subtracting(recorded)).sorted()
         let size = UploadDedupePipeline.protonDuplicateBatchSize
-        var decrypt: ((String) -> String?)?
+        var readPage: PageReader?
         for start in stride(from: 0, to: missing.count, by: size) {
             try Task.checkCancellation()
             guard permits() else {
                 outcome.deferred = true
                 return outcome
             }
-            if decrypt == nil { decrypt = try await nameKey() }
-            guard let decrypt, permits() else {
+            if readPage == nil { readPage = try await nameKey() }
+            guard let readPage, permits() else {
                 outcome.deferred = true
                 return outcome
             }
@@ -65,7 +76,7 @@ enum PhotoNameFill {
             }
             outcome.requests += 1
             try Task.checkCancellation()
-            var names = Self.names(in: links, requested: Set(batch), volumeID: volumeID, decrypt: decrypt)
+            var names = readPage(links, Set(batch), volumeID)
             // A photo that the response lacks has no readable name now; an event or rename brings it back.
             for nodeID in batch where names[PhotoUID(volumeID: volumeID, nodeID: nodeID)] == nil {
                 names[PhotoUID(volumeID: volumeID, nodeID: nodeID)] = ""
