@@ -2817,6 +2817,27 @@ final class ExactDuplicateFinderTests: XCTestCase {
             XCTAssertEqual(state(of: kept), .active)
             let verified = await finder.confirmNoPendingMerges()
             XCTAssertTrue(verified)
+
+            // Both are active until the last file read loses the only original with the camera details.
+            XCTAssertTrue(mergeJournal.record([legacy]))
+            let read = CopyEvidenceSwitch()
+            let disappearing = CopyBoundaryChecker(
+                base: base,
+                compoundRewrite: { link, copy in
+                    guard link == kept.nodeID else { return copy }
+                    if read.isSet {
+                        base.personTrash(kept)
+                        return nil
+                    }
+                    read.set()
+                    return copy
+                })
+            let allowed = await finder(checker: disappearing).confirmNoPendingMerges()
+            XCTAssertFalse(allowed)
+            XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
+            base.personRestore(kept)
+            let afterRestore = await finder.confirmNoPendingMerges()
+            XCTAssertTrue(afterRestore)
         }
     }
 
@@ -2928,7 +2949,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
     }
 
     func testRecoveryRechecksTheKeepersVideoAfterReadingTheSource() async throws {
-        enum Change: CaseIterable { case removedVideo, trashedKeeper, addedSourceVideo, emptyList }
+        enum Change: CaseIterable { case removedVideo, trashedKeeper, addedSourceVideo, emptyList, wrongParent }
         for change in Change.allCases {
             server = EditScenarioServer()
             let base = try XCTUnwrap(server)
@@ -2961,6 +2982,11 @@ final class ExactDuplicateFinderTests: XCTestCase {
                 })
             let remote = LastHolderFactsRemote(base: base, holder: kept, children: [keptVideo]) {
                 if change == .trashedKeeper { base.personTrash(kept) }
+                if change == .wrongParent {
+                    base.setVisibility(
+                        .init(isActive: true, mainPhotoLinkID: source.nodeID, hasExplicitState: true),
+                        for: keptVideo.nodeID)
+                }
                 if change == .emptyList {
                     base.setVisibility(
                         .init(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, relatedPhotoLinkIDs: []),

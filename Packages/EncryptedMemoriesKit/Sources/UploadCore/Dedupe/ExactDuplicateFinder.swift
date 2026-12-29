@@ -2895,15 +2895,16 @@ public struct ExactDuplicateFinder: Sendable {
                 return coversSources(copy, requirements: requirements, intent: intent)
             } : []
         let holder = holders.contains(intent.kept) ? intent.kept : (holders.count == 1 ? holders.first : nil)
-        var successor: String?
+        var edit: RecoveryCopy?
         if allowsHolder, !allRestored, holder == nil, mains[intent.kept]?.isActive != true {
             let candidates = try await editSuccessors(of: intent)
             let (snapshots, _) = try await recoveryCopies(
                 of: candidates.keys.sorted(), visibility: candidates, volumeID: intent.volumeID)
             try Task.checkCancellation()
             let proved = snapshots.filter { coversSources($0.value, requirements: requirements, intent: intent) }
-            if proved.count == 1 { successor = proved.keys.first }
+            if proved.count == 1 { edit = proved.values.first }
         }
+        let successor = edit?.compound.main.linkID
         let sources = intent.members.map(\.link)
         let links = [keeper] + sources
         // Only server times can establish a later deletion of the whole group. Read every trashed copy twice.
@@ -2919,21 +2920,46 @@ public struct ExactDuplicateFinder: Sendable {
         }
         let checkDeletion = deleted && successor == nil && preservesDeletedGroup(copies, intent)
         guard allRestored || holder != nil || successor != nil || checkDeletion else { return nil }
-        let fresh = try await readAfterTrash(links + (successor.map { [$0] } ?? []))
+        let edits = successor.map { [$0] } ?? []
+        let expected = active + edits
+        let fresh = try await readAfterTrash(links + edits)
         try recordRecoveryRequirements(&intent, copies: [:], named: Self.relatedNames(in: fresh))
         if let successor, fresh[successor]?.isActiveMain != true { return nil }
         guard fresh.filter({ $0.key != successor }) == mains else { return nil }
         let recovered = successor ?? holder
         let (current, named) = try await recoveryCopies(
-            of: checkDeletion ? links : recovered.map { [$0] } ?? active, visibility: fresh, volumeID: intent.volumeID)
+            of: checkDeletion ? links : expected, visibility: fresh, volumeID: intent.volumeID)
         let finalEpochMatches = (try? await checker.hashKeyEpoch()) == intent.hashKeyEpoch
         try recordRecoveryRequirements(&intent, copies: finalEpochMatches && sameEpoch ? current : [:], named: named)
         try Task.checkCancellation()
         if checkDeletion {
             return finalEpochMatches && preservesDeletedGroup(current, intent) ? .laterDeletion : nil
         }
+        // A missing file read must not shrink the set that the final visibility answer has to prove.
+        var compounds: [UploadRemoteCompound] = []
+        var files = expected
+        for link in expected {
+            guard let before = link == successor ? edit : copies[link], let copy = current[link],
+                copy.provesOriginal(before.requirements, sameEpoch: sameEpoch && finalEpochMatches),
+                copy.compound.allRelatedLinkIDs == copy.requirements.namedRelatedLinks,
+                named[link] == copy.requirements.namedRelatedLinks
+            else { return nil }
+            files += copy.compound.related.map(\.linkID)
+            compounds.append(copy.compound)
+        }
+        let last = try await readAfterTrash(files, validatingRoles: false)
+        try recordRecoveryRequirements(&intent, copies: [:], named: Self.relatedNames(in: last))
+        for compound in compounds {
+            let main = compound.main.linkID
+            guard last[main]?.rootCopyAnswer == .activeMain,
+                Self.agreesWithRelatedNames(last[main], compound: compound),
+                compound.related.allSatisfy({ child in
+                    let role = last[child.linkID]
+                    return role?.rootCopyAnswer == .elsewhere && role?.mainPhotoLinkID == main
+                })
+            else { return nil }
+        }
         let finalRequirements = sourceRequirements(intent)
-        let compounds: [UploadRemoteCompound]
         if let recovered {
             guard finalEpochMatches, let holder = current[recovered],
                 coversSources(holder, requirements: finalRequirements, intent: intent)
@@ -2944,15 +2970,6 @@ public struct ExactDuplicateFinder: Sendable {
                 finalRequirements.allSatisfy({ source, required in
                     current[source]?.provesOriginal(required, sameEpoch: finalEpochMatches) == true
                 }), preservesKeeper(intent, in: current, sameEpoch: finalEpochMatches)
-            else { return nil }
-            compounds = active.compactMap { current[$0]?.compound }
-        }
-        // Another device can trash a restored original or change a holder's attachments during the node read.
-        let last = try await readAfterTrash(compounds.map { $0.main.linkID }, validatingRoles: false)
-        try recordRecoveryRequirements(&intent, copies: [:], named: Self.relatedNames(in: last))
-        for compound in compounds {
-            let state = last[compound.main.linkID]
-            guard state?.rootCopyAnswer == .activeMain, Self.agreesWithRelatedNames(state, compound: compound)
             else { return nil }
         }
         if successor != nil {
