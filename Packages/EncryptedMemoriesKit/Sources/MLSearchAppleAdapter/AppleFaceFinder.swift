@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreVideo
 import Foundation
 import MLSearchCore
 import Vision
@@ -10,7 +11,7 @@ enum AppleFaceFinder {
         let box: MLNormalizedRect
         let quality: Float
         /// `cropSide` x `cropSide` pixels, eyes level.
-        let crop: CGImage
+        let crop: CVReadOnlyPixelBuffer
     }
 
     /// Smaller or worse faces give wrong matches.
@@ -56,8 +57,7 @@ enum AppleFaceFinder {
                 let transform = similarity(from: points, to: targets),
                 let box = clipped(observation.boundingBox)
             else { continue }
-            guard let crop = crop(image, transform) else { throw FaceStoreError.unavailable }
-            results.append(Face(box: box, quality: quality, crop: crop))
+            results.append(Face(box: box, quality: quality, crop: try crop(image, transform)))
         }
         return results
     }
@@ -118,15 +118,27 @@ enum AppleFaceFinder {
             tx: to.x - cosine * from.x + sine * from.y, ty: to.y - sine * from.x - cosine * from.y)
     }
 
-    private static func crop(_ image: CGImage, _ transform: CGAffineTransform) -> CGImage? {
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-            let context = CGContext(
-                data: nil, width: cropSide, height: cropSide, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-        else { return nil }
-        context.interpolationQuality = .high
-        context.concatenate(transform)
-        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        return context.makeImage()
+    /// Draw straight into the model input. Converting a new CGImage per face retains Metal programs in Core Image.
+    private static func crop(_ image: CGImage, _ transform: CGAffineTransform) throws -> CVReadOnlyPixelBuffer {
+        var buffer = try CVMutablePixelBuffer(
+            .init(
+                pixelFormatType: .init(rawValue: kCVPixelFormatType_32BGRA),
+                size: .init(width: cropSide, height: cropSide), compatibility: .cgBitmapContext))
+        try buffer.accessUnsafeMutableRawPlaneBytes { planes in
+            guard let plane = planes.first, let data = plane.bytes.baseAddress,
+                let space = CGColorSpace(name: CGColorSpace.sRGB),
+                let context = CGContext(
+                    data: data, width: cropSide, height: cropSide, bitsPerComponent: 8,
+                    bytesPerRow: plane.properties.bytesPerRow, space: space,
+                    bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+            else { throw FaceStoreError.unavailable }
+            // Transparent pixels and areas beyond the photo must be opaque black in the model input.
+            context.setFillColor(gray: 0, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: cropSide, height: cropSide))
+            context.interpolationQuality = .high
+            context.concatenate(transform)
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+        return CVReadOnlyPixelBuffer(buffer)
     }
 }
