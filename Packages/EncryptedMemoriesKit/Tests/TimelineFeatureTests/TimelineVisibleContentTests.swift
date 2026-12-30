@@ -105,7 +105,8 @@ import Testing
 
                 await model.select(album)
                 root.rootView = TimelineView(
-                    model: model, feed: feed, proxy: proxy, searchText: "beach", semanticMatches: [excluded])
+                    model: model, feed: feed, proxy: proxy, searchText: "beach",
+                    semanticMatches: PhotoSearchMatches(rankedUIDs: [excluded]))
                 try await waitUntil { isShown(excluded) && !isShown(target) }
                 #expect(PhotoDeletionPolicy.allows([excluded], shown: isShown))
                 #expect(!PhotoDeletionPolicy.allows([target, excluded], shown: isShown))
