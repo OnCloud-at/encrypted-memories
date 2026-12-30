@@ -23,7 +23,7 @@ protocol MetalGridDataSource: AnyObject {
     func warm(_ requests: [ThumbnailRequest])
     /// Decode the given UIDs into RAM as a prefetch independent of moving-viewport demand. Lets a pinch's target
     /// level be warmed at segment-build time. Default: no-op.
-    func prefetchWarm(_ uids: [PhotoUID])
+    func prefetchWarm(_ requests: [ThumbnailRequest])
     /// Main-actor notification after an async warm pass may have made new RAM images visible.
     var onImagesAvailable: (() -> Void)? { get set }
     /// Shared duration/RAW metadata already mapped into GridCore's platform-neutral overlay value.
@@ -49,7 +49,7 @@ extension MetalGridDataSource {
     func retireLocalDemand() {}
     func resolveOverlays(for uids: [PhotoUID]) {}
     func canRetryThumbnail(for uid: PhotoUID) -> Bool { true }
-    func prefetchWarm(_ uids: [PhotoUID]) {}  // only the real source decodes; test sources opt out
+    func prefetchWarm(_ requests: [ThumbnailRequest]) {}  // only the real source decodes; test sources opt out
     func setUserInteractionActive(_ active: Bool, owner: ThumbnailInteractionOwner) {}
 }
 
@@ -139,11 +139,12 @@ final class RealMetalGridDataSource: MetalGridDataSource {
 
     /// Anticipatory decode of an entire target set into RAM, independent of moving-viewport demand. Used to warm
     /// a pinch's target level at segment-build time. Idempotent; rapid level-chaining cancels the superseded ask.
-    func prefetchWarm(_ uids: [PhotoUID]) {
-        guard !uids.isEmpty else { return }
+    func prefetchWarm(_ requests: [ThumbnailRequest]) {
         prefetchTask?.cancel()
+        guard !requests.isEmpty else { return }
         prefetchTask = Task { [weak self, feed] in
-            _ = await feed.warmDecoded(uids, limit: uids.count)
+            _ = await feed.feedCore.warmDecoded(
+                requests, priority: .zoomAnchorAndFocusRow, limit: requests.count, useRequestedPixels: true)
             if Task.isCancelled { return }
             await MainActor.run { self?.onImagesAvailable?() }
         }

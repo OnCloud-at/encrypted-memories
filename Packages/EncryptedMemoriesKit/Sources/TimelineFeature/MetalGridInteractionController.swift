@@ -22,7 +22,7 @@ final class MetalGridInteractionController {
     /// Activate a cell programmatically (VoiceOver press): routes through the CURRENT selection mode,
     /// unlike a raw pointer single click which only ever selects. Stale UIDs fail without side effects.
     func activate(uid: PhotoUID) -> Bool {
-        guard let coordinator else { return false }
+        guard let coordinator, !coordinator.blocksPhotoPress() else { return false }
         guard let flatIndex = coordinator.orderedUIDs.firstIndex(of: uid) else {
             logInteraction(event: "activateRejected", uid: uid, openViewer: false)
             return false
@@ -42,7 +42,7 @@ final class MetalGridInteractionController {
 
     /// Handle a mouse-down at a content-space point with its click count + modifiers.
     func handleClick(contentPoint: CGPoint, clickCount: Int, modifiers: GridClickModifiers) {
-        guard let coordinator else { return }
+        guard let coordinator, !coordinator.zoomActions.isBlocked else { return }
         let hit = coordinator.hitTestCell(contentPoint: contentPoint)
         if clickCount >= 2 {
             guard let hit else { return }
@@ -63,9 +63,12 @@ final class MetalGridInteractionController {
 
     /// Marquee (drag-rectangle) selection - drag the mouse to draw a selection rectangle instead of ⇧-clicking
     /// each item. `additive` (⇧ at drag start) adds to the existing selection; otherwise the rectangle replaces it.
-    func handleMarqueeBegan(additive: Bool) { selection.marqueeBegan(additive: additive) }
+    func handleMarqueeBegan(additive: Bool) {
+        guard coordinator?.zoomActions.isBlocked == false else { return }
+        selection.marqueeBegan(additive: additive)
+    }
     func handleMarqueeChanged(contentRect: CGRect) {
-        guard let coordinator else { return }
+        guard let coordinator, !coordinator.zoomActions.isBlocked else { return }
         selection.marqueeChanged(coordinator.uids(intersecting: contentRect))
     }
     func handleMarqueeEnded() {}

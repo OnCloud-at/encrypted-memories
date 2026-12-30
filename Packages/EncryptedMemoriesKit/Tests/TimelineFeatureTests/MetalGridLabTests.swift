@@ -7,6 +7,7 @@ import MetalGridTextureCore
 import MetalGridTextureUIKitAdapter
 import MetalRenderingCore
 import PhotosCore
+import QuartzCore
 import Testing
 
 @testable import TimelineFeature
@@ -31,7 +32,52 @@ private func uid(_ s: String) -> PhotoUID { PhotoUID(volumeID: "v", nodeID: s) }
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
     func rendererBuildsAndShaderCompiles() throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
-        let renderer = try #require(MetalGridRenderer(device: device))
-        #expect(renderer.hasAuxiliaryPipelines)
+        _ = try #require(MetalGridRenderer(device: device))
+    }
+
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    @MainActor func failedGrowthKeepsTheLastFrameAndTheSmallerBuffers() throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        var available = true
+        let renderer = try #require(
+            MetalGridRenderer(device: device) { bytes in
+                available ? device.makeBuffer(length: bytes, options: .storageModeShared) : nil
+            })
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: 16, height: 16, mipmapped: false)
+        descriptor.usage = [.renderTarget, .shaderRead]
+        let surface = try #require(device.makeTexture(descriptor: descriptor))
+        let image = try #require(device.makeTexture(descriptor: descriptor))
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = surface
+        let drawable = TestDrawable(texture: surface)
+        let target = MetalGridDrawableTarget(
+            drawable: drawable, renderPassDescriptor: pass, presentsWithTransaction: true)
+        let size = CGSize(width: 16, height: 16)
+        let quad = MetalGridQuad(rect: CGRect(origin: .zero, size: size), radius: 0)
+        func draw(_ count: Int) -> Bool {
+            let group = MetalGridRenderGroup(source: .sharedTexture(image), quads: Array(repeating: quad, count: count))
+            return renderer.render(to: target, viewportSize: size, groups: [group])
+        }
+        for _ in 0..<3 { try #require(draw(1)) }
+        available = false
+        drawable.presented = false
+        #expect(!draw(32))
+        #expect(!drawable.presented)
+        for _ in 0..<3 { #expect(draw(1)) }
+        #expect(draw(0))
+    }
+
+    private final class TestDrawable: NSObject, CAMetalDrawable {
+        let texture: MTLTexture
+        let layer = CAMetalLayer()
+        var presented = false
+        init(texture: MTLTexture) { self.texture = texture }
+        func present() { presented = true }
+        func present(at presentationTime: CFTimeInterval) { present() }
+        func present(afterMinimumDuration duration: CFTimeInterval) { present() }
+        func addPresentedHandler(_ block: @escaping MTLDrawablePresentedHandler) {}
+        var presentedTime: CFTimeInterval { 0 }
+        var drawableID: Int { 0 }
     }
 }

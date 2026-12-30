@@ -8,7 +8,7 @@
     import UIKit
 
     /// The grid host's decode/warm pipeline: the feed's arrival wake, the visible warm pass, and the
-    /// direction-biased scroll-ahead prefetch. The render loop schedules it only from settled frames.
+    /// direction-biased scroll-ahead prefetch. Visible work takes priority over both kinds of prefetch.
     extension UIKitTimelineGridHostView {
         /// Arrival wake from the shared feed (a background download landed thumbnails on disk while this viewport is
         /// live). Re-warm still-missing visible cells from disk and request a redraw. The arrival wake lets the
@@ -45,11 +45,32 @@
         /// UIDs the composer requested (upgrade re-decode sources), de-duplicated. A no-op-ish superset when settled
         /// is off (the composer's warm list is then just the missing tiles).
         func warmUnion(_ missing: [PhotoUID], _ streamWarm: [PhotoUID]) -> [PhotoUID] {
-            guard !streamWarm.isEmpty else { return missing }
-            var out = missing
-            var seen = Set(missing)
+            var seen = Set<PhotoUID>()
+            var out = missing.filter { seen.insert($0).inserted }
             for uid in streamWarm where seen.insert(uid).inserted { out.append(uid) }
             return out
+        }
+
+        /// A pair arrives once. Keep only the latest one until the ahead queue accepts it.
+        func scheduleZoomWarm(pair: [Int], missing: [PhotoUID], pixelSize: Int) {
+            if !pair.isEmpty { pendingZoomWarm = pair }
+            scheduleWarmIfNeeded(missing, pixelSize: pixelSize)
+            guard !pendingZoomWarm.isEmpty, canWarmAhead, let thumbnailFeed else { return }
+            let candidates = pendingZoomWarm.compactMap { itemUIDs.indices.contains($0) ? itemUIDs[$0] : nil }
+            pendingZoomWarm = []
+            let next = candidates.filter {
+                textureCache?.isResident($0) != true && thumbnailFeed.memoryCGImage(for: $0) == nil
+                    && !thumbnailFeed.isKnownUnfetchable($0)
+            }
+            warmAhead(newestFirst(next), pixelSize: pixelSize, feed: thumbnailFeed)
+        }
+
+        private var canWarmAhead: Bool {
+            !aheadWarmInFlight && canContinueAheadWarm
+        }
+
+        private var canContinueAheadWarm: Bool {
+            framePump.isActive && !warmInFlight && (textureCache?.residencyPressureScale ?? 1) > 0
         }
 
         /// Pre-decode the rows just beyond the streamed window in the user's travel direction, from disk to RAM, at
@@ -60,9 +81,8 @@
         func scheduleScrollAheadWarmIfIdle(plan: GridFramePlan) {
             // Never pre-warm ahead for an inactive or hidden grid; that would decode disk to RAM off-screen while the
             // user is in another tab/menu. (renderNow only runs when active, so this is defense-in-depth.)
-            guard framePump.isActive else { return }
+            guard canWarmAhead else { return }
             guard let thumbnailFeed, let down = scrollDirectionDown, !itemUIDs.isEmpty else { return }
-            guard !warmInFlight, !aheadWarmInFlight else { return }
             let indices = plan.visibleSlots.map(\.index)
             guard let minIndex = indices.min(), let maxIndex = indices.max() else { return }
             let range = GridScrollAheadPolicy.aheadRange(
@@ -93,23 +113,25 @@
                         || thumbnailFeed.decodedNeedsSharperSource(uid, forPixels: pixelSize))
                         && !thumbnailFeed.isKnownUnfetchable(uid)
                 }
+            warmAhead(missing, pixelSize: pixelSize, feed: thumbnailFeed)
+        }
+
+        private func warmAhead(_ missing: [PhotoUID], pixelSize: Int, feed: UIKitThumbnailFeed) {
             guard !missing.isEmpty else { return }
             let requests = missing.map {
                 ThumbnailRequest(uid: $0, pixelSize: pixelSize, cropMode: displayMode.rawValue)
             }
             aheadWarmInFlight = true
-            aheadWarmTask = Task { [weak self, thumbnailFeed] in
-                // Small chunks so a visible warm pass (which takes strict priority) never waits behind a long
-                // ahead batch on the serial feed actor; abort the remainder the moment visible work starts.
-                for chunk in stride(from: 0, to: requests.count, by: 12).map({
-                    Array(requests[$0..<min($0 + 12, requests.count)])
-                }) {
-                    if Task.isCancelled { break }
-                    let visibleBusy = await MainActor.run { [weak self] in self?.warmInFlight ?? true }
-                    if visibleBusy { break }
-                    _ = await thumbnailFeed.warmDecoded(chunk, priority: .nearViewportScrollAhead, limit: chunk.count)
+            aheadWarmTask = Task { [weak self] in
+                // Let visible work or a newer pair take over between small batches.
+                for start in stride(from: 0, to: requests.count, by: 12) {
+                    guard !Task.isCancelled, let self, canContinueAheadWarm, pendingZoomWarm.isEmpty else { break }
+                    let chunk = Array(requests[start..<min(start + 12, requests.count)])
+                    _ = await feed.warmDecoded(chunk, priority: .nearViewportScrollAhead, limit: chunk.count)
                 }
-                await MainActor.run { [weak self] in self?.aheadWarmInFlight = false }
+                guard !Task.isCancelled, let self else { return }
+                aheadWarmInFlight = false
+                if !pendingZoomWarm.isEmpty { requestRender() }
             }
         }
 
@@ -119,9 +141,8 @@
         /// `warmNeedsRepass` is raised by a feed arrival or demand move. A static viewport can therefore decode
         /// newly-arrived disk bytes into the RAM tier. On completion it redraws;
         /// if cells are still missing the next frame re-invokes this, so the fill continues to convergence.
-        func scheduleWarmIfNeeded(_ uids: [PhotoUID], pixelSize: Int) {
+        func scheduleWarmIfNeeded(_ unique: [PhotoUID], pixelSize: Int) {
             guard let thumbnailFeed else { return }
-            let unique = uniqueUIDs(uids)
             guard !unique.isEmpty else {
                 // The viewport needs nothing more; loads it asked for earlier may stop.
                 if !lastWarmIDs.isEmpty {

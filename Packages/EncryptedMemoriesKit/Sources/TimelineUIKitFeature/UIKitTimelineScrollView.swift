@@ -27,6 +27,11 @@
             return minimum...max(minimum, contentSize.height - bounds.height + adjustedContentInset.bottom)
         }
 
+        func clampedVerticalOffset(_ y: CGFloat) -> CGFloat {
+            let range = verticalOffsetRange
+            return min(max(y, range.lowerBound), range.upperBound)
+        }
+
         var clampedVerticalEnds: (top: Bool, bottom: Bool) {
             // UIKit can round a fractional endpoint to the nearest device pixel.
             TimelineScrollDateLabelGeometry.clampedEnds(

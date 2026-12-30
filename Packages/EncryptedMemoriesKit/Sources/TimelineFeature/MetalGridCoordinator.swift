@@ -74,89 +74,49 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     //
     // `SquareTileGridEngine` owns slot geometry, metrics, content size, visible queries, hit testing, and
     // anchor-preserving zoom plans. The coordinator converts its frame plans into Metal draw groups.
-    private(set) var engine: SquareTileGridEngine
-
-    // MARK: - Live zoom transaction
-    //
-    // A live pinch captures one `GridZoomTransaction` at gesture start. Its anchor-relative layout keeps the
-    // row under the cursor stable while the host moves through the continuous level range.
-    private var zoomTransaction: GridZoomTransaction?
-    private var zoomTransactionLevel: CGFloat = 0
-    /// True while a live focus-row zoom is in flight (the host freezes scroll while this holds).
-    var isZoomingLive: Bool { zoomTransaction != nil }
-    /// The live continuous level position (for the host's snap-on-release).
-    var liveZoomLevel: CGFloat { zoomTransactionLevel }
-
-    // MARK: - Single-presentation-lattice transition
-    //
-    // The transition layer consumes frame plans without changing geometry, fitting, or resize state. It is
-    // attempted for eligible normal-level clicks and pinches; invalid geometry uses the stable fallback.
-    let gridTransition = GridTransitionController(telemetrySink: { event in
-        PhotoDiagnostics.shared.emit(event.name, event.fields)
-    })
-    private var transitionPrevNow: CFTimeInterval = 0
-
-    // Live pinch: each adjacent segment is a `.pinch` plan driven by the host's scrub driver. Nothing is
-    // committed until release; segments rebuild when the gesture crosses a detent.
-    //
-    // The start detent uses the current on-screen state. Other detents use cursor-aligned phase and anchored
-    // scroll so the item under the cursor remains stable across the chain.
-    private var pinchStartLevel: Int = 0
-    private var pinchStartPhase: Int?
-    private var pinchStartScrollY: CGFloat = 0
-    /// The segment currently built into `gridTransition` (source = denser end, target = larger-tile end).
-    private(set) var pinchSegmentSource: Int?
-    private(set) var pinchSegmentTarget: Int?
-
-    // Overview dissolves blend two complete settled grids in the offscreen compositor. They are separate from
-    // the per-cell transition and are used at overview boundaries and for discrete +/- clicks.
-    private(set) var overviewDissolve: OverviewLayerDissolvePlan?
-    var isOverviewClickDissolving: Bool { overviewClickDissolveActive }
-    private var overviewClickDissolveActive = false
-    private var overviewClickDissolveStart: CFTimeInterval = 0
-    private let overviewClickDissolveDuration: CFTimeInterval = 0.18
-
-    // Settled timelines use bottom-right anchoring. The live transaction can use a cursor-aligned phase, but
-    // the settled engine restores its canonical fill order after the commit.
-
-    // MARK: - Commit bridge
-    //
-    // The live transaction and settled grid may use different column phases. The short geometry-only bridge
-    // interpolates visible item rectangles between those plans, preserving identity without a snap or crossfade.
-    private var bridgeTransaction: GridZoomTransaction?
-    private var bridgeLevel = 0
-    private var bridgeScrollY: CGFloat = 0
-    /// Normalized commit progress advanced by the display link.
-    var commitBridgeProgress: CGFloat = 0
-    /// Measured at release for diagnostics + the `end` log.
-    private var bridgeDelta: GridZoomCommitDelta?
-    var isCommitBridging: Bool { bridgeTransaction != nil }
-
-    // MARK: - Scroll rebase bridge
-    //
-    // A commit or content-shrinking zoom-out can leave the camera outside the legal scroll range. The settled
-    // render interpolates the engine-derived Y values and ends at the clamped value.
-    private var rebaseActive = false
-    private var rebaseFromY: CGFloat = 0
-    private var rebaseToY: CGFloat = 0
-    private var rebaseStart: CFTimeInterval = 0
-    var isScrollRebasing: Bool { rebaseActive }
-
-    /// Arm a scroll-rebase: the settled grid slides from `fromY` (gesture/anchored) to `toY` (legal clamped).
-    /// No-op (returns false) when the delta is imperceptible - the caller then settles instantly.
-    @discardableResult
-    func beginScrollRebase(fromY: CGFloat, toY: CGFloat) -> Bool {
-        guard GridScrollRebase.shouldArm(fromY: fromY, toY: toY) else {
-            rebaseActive = false
-            return false
-        }
-        rebaseFromY = fromY
-        rebaseToY = toY
-        rebaseStart = CACurrentMediaTime()
-        rebaseActive = true
-        requestRedraw()
-        return true
+    private(set) var engine: SquareTileGridEngine {
+        didSet { if engine != oldValue { endZoom(.layoutChanged) } }
     }
+
+    // MARK: - Level change
+
+    /// A layout change invalidates the origin but does not stop the trackpad sending momentum.
+    enum ZoomEnd { case settled, layoutChanged, interrupted }
+
+    /// One Mac level change owns both its motion and the trackpad input.
+    private struct Zoom {
+        var session: GridZoomSession?
+        var cursor: CGPoint = .zero
+        var pinchBase = 0.0
+        var magnification: CGFloat = 0
+        var lock: (origin: CGPoint?, releasedAt: CFTimeInterval?)?
+    }
+
+    private var zoom = Zoom()
+    var isZoomActive: Bool { zoom.session != nil }
+    var gestureAnchorIndex: Int? { zoom.session?.heldIndex }
+    var pinchActive: Bool { isZoomActive && zoom.lock != nil && zoom.lock?.releasedAt == nil }
+
+    func pinchScrollOrigin(at time: CFTimeInterval = CACurrentMediaTime()) -> CGPoint? {
+        guard let lock = zoom.lock else { return nil }
+        if !isZoomActive, let release = lock.releasedAt, time - release >= 0.6 { return nil }
+        return lock.origin
+    }
+
+    func blocksPinchMomentum(at time: CFTimeInterval = CACurrentMediaTime()) -> Bool {
+        guard let release = zoom.lock?.releasedAt else { return false }
+        return time - release < 1.5
+    }
+
+    /// The committed geometry becomes actionable only when its first settled frame succeeds.
+    private(set) var zoomActions = GridZoomActionGate()
+
+    func blocksPhotoPress() -> Bool { zoomActions.blocksPress(requestFrame: requestRedraw) }
+
+    /// True while the level change moves without input.
+    var zoomIsAnimating: Bool { zoom.session?.isAnimating ?? false }
+    /// Called when a level change settles or is interrupted.
+    var onZoomSettled: (() -> Void)?
 
     // MARK: - Camera column phase
     //
@@ -164,17 +124,12 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     // queries. A nil phase selects the canonical bottom-right fill order.
     private var committedPhase: Int?
     func currentPhase() -> Int? { committedPhase }
-    /// Reset to the canonical bottom-right phase (newest in the corner). Called on bottom-pin / data rebuild.
-    func resetCommittedPhase() {
+    /// Explicit navigation starts from the canonical phase and accepts fresh scroll input.
+    func resetForNavigation() {
+        endZoom()
         committedPhase = nil
         requestRedraw()
     }
-
-    // The current gesture's anchor identity, for the `[GridZoomAnchor]` trace (pinch = cursor item; +/- = the
-    // viewport-centre item). Used to assert the item under the anchor survives the whole zoom.
-    private var gestureTrigger: GridZoomTrigger = .pinch
-    private var gestureCursorVP: CGPoint = .zero
-    private var gestureAnchorIndex: Int?
 
     // MARK: - Content display mode
     //
@@ -215,7 +170,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     #if DEBUG
         private var lastPerfDiagnosticsLog: CFTimeInterval = 0
     #endif
-    private var lastCommitFrameLog: CFTimeInterval = 0
 
     /// True when some visible cell still lacks a real texture - the host keeps ticking redraws while this
     /// holds (so placeholders swap to thumbnails without needing a scroll), and goes idle once false.
@@ -240,11 +194,11 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     /// Never upload a thumbnail below this, even for a physically tiny dense-overview slot - a crispness floor.
     private static let uploadPixelsFloor = 96
 
-    /// The effective upload cap for the current settled level: native slot pixels clamped to the adapter cap.
-    private func effectiveUploadPixels() -> Int {
-        let (_, slotSide, _, _) = engine.resolvedMetrics(level: level, width: layoutWidth)
+    /// Native slot pixels clamped to the adapter cap. A moving grid supplies the slot it is drawing.
+    private func effectiveUploadPixels(slotSide: CGFloat? = nil) -> Int {
+        let side = slotSide ?? engine.resolvedMetrics(level: level, width: layoutWidth).slotSide
         return GridTextureUploadSizing.uploadPixels(
-            slotSidePoints: slotSide,
+            slotSidePoints: side,
             backingScale: backingScale,
             headroom: Self.uploadPixelsHeadroom,
             floor: Self.uploadPixelsFloor,
@@ -271,9 +225,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
                 policy: texturePolicy
             ) as MetalGridTextureCache<PhotoUID>?
         else { return nil }
-        if renderer.compositePipelineUnavailable {
-            PhotoDiagnostics.shared.emit("MetalGridRenderer", ["compositePipeline": "unavailable"])
-        }
         self.renderer = renderer
         self.cache = cache
         self.dataSource = dataSource
@@ -304,9 +255,15 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     func setDataSource(_ newSource: MetalGridDataSource, preservingColumnPhase: Bool = false) {
         invalidateContentReadiness()
         if dataSource !== newSource { placeholderScroll.reset() }
+        let sameOrder = dataSource.sectionCounts == newSource.sectionCounts && dataSource.flatUIDs == newSource.flatUIDs
         dataSource = newSource
         newSource.updateUploadBadges(uploadBadges)
-        rebuildIndex(preservingColumnPhase: preservingColumnPhase)
+        // A metadata refresh keeps the exact engine, index and phase. A reorder can change the held
+        // photo even when the new grid has the same number of rows and columns.
+        if !sameOrder {
+            endZoom(.layoutChanged)
+            rebuildIndex(preservingColumnPhase: preservingColumnPhase)
+        }
         onContentSizeChange?(contentSize())
         requestRedraw()
     }
@@ -393,10 +350,10 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
         for (i, uid) in dataSource.flatUIDs.enumerated() { map[uid] = i }
         indexByUID = map
         // Rebuild the canonical engine from the new section structure.
-        engine = SquareTileGridEngine(
-            sectionCounts: dataSource.sectionCounts, profile: gridProfile,
-            fillOrder: fillOrder)
-        engine.topInset = topBarInset  // A new engine starts without the toolbar inset.
+        var next = SquareTileGridEngine(
+            sectionCounts: dataSource.sectionCounts, profile: gridProfile, fillOrder: fillOrder)
+        next.topInset = topBarInset
+        engine = next
         if !preservingColumnPhase { committedPhase = nil }  // A prior phase may not fit changed membership.
     }
 
@@ -409,7 +366,7 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     /// The photo cell + its flat index under a content-space point (for click/selection).
     func hitTestCell(contentPoint: CGPoint) -> (flatIndex: Int, uid: PhotoUID)? {
         let width = layoutWidth
-        guard width > 1,
+        guard !zoomActions.isBlocked, width > 1,
             let slot = engine.hitTest(
                 contentPoint: contentPoint, level: level, width: width, columnPhase: currentPhase()),
             let uid = uid(atFlatIndex: slot.index)
@@ -454,139 +411,105 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     var levelCount: Int { engine.levelCount }
     func clampLevel(_ l: Int) -> Int { engine.clampLevel(l) }
 
-    // MARK: - Live focus-row zoom transaction (driven by the host's trackpad pinch)
+    // MARK: - Level change (driven by the host)
 
-    /// Begin a live zoom anchored at the item under (or nearest to) the cursor. `viewportPoint` is where to
-    /// hold it (the cursor in viewport coords). The engine captures the transaction; the row under the cursor
-    /// is then preserved as the level position changes.
-    func beginLiveZoom(cursorContentPoint: CGPoint, viewportPoint: CGPoint) {
-        let width = layoutWidth
-        // Resolve the item shown under the cursor in the current phased grid.
-        let hovered = engine.hitTest(
-            contentPoint: cursorContentPoint, level: level, width: width, columnPhase: currentPhase())?.index
-        zoomTransaction = engine.beginZoomTransaction(
-            cursorContentPoint: cursorContentPoint,
-            viewportPoint: viewportPoint, level: level, width: width,
-            columnPhase: currentPhase())
-        zoomTransactionLevel = CGFloat(level)
-        // Capture the gesture-start state; the start detent uses this frame in every segment.
-        pinchStartLevel = level
-        pinchStartPhase = currentPhase()
-        pinchStartScrollY = clipView?.bounds.origin.y ?? 0
-        pinchSegmentSource = nil
-        pinchSegmentTarget = nil
-        gestureTrigger = .pinch
-        gestureCursorVP = viewportPoint
-        gestureAnchorIndex = zoomTransaction?.anchorGlobalIndex
-        GridZoomAnchorLog.begin(
-            trigger: .pinch, cursorViewportPoint: viewportPoint, cursorContentPoint: cursorContentPoint,
-            hoveredIndexAtBegin: hovered, transactionAnchorIndex: gestureAnchorIndex, level: level)
-        if let tx = zoomTransaction {
-            GridZoomCommitLog.begin(
-                sourceLevel: level, anchorGlobalIndex: tx.anchorGlobalIndex,
-                anchorViewportPoint: tx.anchorViewportPoint,
-                focusRow: tx.frame(continuousLevel: CGFloat(level), viewportSize: layoutViewportSize, overscan: 0)
-                    .focusRow)
+    /// Commands keep the anchor. A new pinch elsewhere starts from the committed grid.
+    @discardableResult
+    func beginZoom(holding point: CGPoint, trigger: GridZoomTrigger) -> Bool {
+        if trigger == .pinch, let session = zoom.session, !session.holdsPhoto(at: point) { endZoom() }
+        if !isZoomActive, !startZoom(holding: point, trigger: trigger) { return false }
+        if trigger == .pinch, let session = zoom.session, let clipView {
+            zoom.lock = (clipView.bounds.origin, nil)
+            zoom.pinchBase = session.scrubOrigin
+            zoom.magnification = 0
+            scrubZoom(toLevel: session.scrubOrigin)
         }
-        requestRedraw()
+        return true
     }
 
-    /// Returns the item under a viewport point in the current settled grid.
+    private func startZoom(holding point: CGPoint, trigger: GridZoomTrigger) -> Bool {
+        guard let clip = clipView, clip.bounds.width > 1, clip.bounds.height > 1 else { return false }
+        let scrollY = clip.bounds.origin.y
+        guard
+            let session = GridZoomSession(
+                engine: engine, bounds: renderBounds(forLevel:), viewportHeight: clip.bounds.height,
+                start: GridZoomState(level: level, columnPhase: currentPhase(), scrollY: scrollY), anchor: point,
+                preferredMode: preferredNormalLevelContentMode, reduceMotion: placeholderPulse.reduceMotion)
+        else { return false }
+        zoomActions.isBlocked = true
+        zoom = Zoom(session: session, cursor: point)
+        GridZoomAnchorLog.begin(
+            trigger: trigger, cursorViewportPoint: point,
+            cursorContentPoint: CGPoint(x: point.x - leadingObstructionInset, y: point.y + scrollY),
+            hoveredIndexAtBegin: indexUnderCursorViewport(point), transactionAnchorIndex: session.heldIndex,
+            level: level)
+        return true
+    }
+
+    /// Returns the item under a point of the viewport (render space) in the current settled grid.
     func indexUnderCursorViewport(_ vp: CGPoint) -> Int? {
         let width = layoutWidth
         guard width > 1 else { return nil }
         let scrollY = clipView?.bounds.origin.y ?? 0
         return engine.hitTest(
-            contentPoint: CGPoint(x: vp.x, y: vp.y + scrollY), level: level, width: width, columnPhase: currentPhase())?
+            contentPoint: CGPoint(x: vp.x - leadingObstructionInset, y: vp.y + scrollY), level: level, width: width,
+            columnPhase: currentPhase())?
             .index
     }
 
-    /// Update the live continuous level position (fractional = mid-pinch) from a raw pinch level. Past the
-    /// largest detent (raw level < 0) the visual level carries a bounded elastic overshoot - the rubber-band -
-    /// instead of being hard-clamped to 0. The committed level stays clamped to valid detents separately.
-    func updateLiveZoom(continuousLevel x: CGFloat) {
-        guard zoomTransaction != nil else { return }
-        zoomTransactionLevel = GridLiveZoomBounds.visualLevel(rawLevel: x, levelCount: engine.levelCount)
+    func magnify(by delta: CGFloat) {
+        guard pinchActive else { return }
+        zoom.magnification += delta
+        let steps = GridPinchDensityPolicy.continuousLevelDelta(magnification: zoom.magnification)
+        scrubZoom(toLevel: zoom.pinchBase - Double(steps))
+    }
+
+    /// A pinch moves the level. `raw` may lie outside the ladder.
+    func scrubZoom(toLevel raw: Double) {
+        zoom.session?.scrub(toLevel: raw, at: CACurrentMediaTime())
         requestRedraw()
     }
 
-    /// Set the live visual level directly (already resolved, e.g. by the release spring-back), clamped to the
-    /// safe live range `[-maxOverZoom, densest]`. Distinct from `updateLiveZoom`, which resists a raw level.
-    func setLiveVisualLevel(_ v: CGFloat) {
-        guard zoomTransaction != nil else { return }
-        zoomTransactionLevel = GridLiveZoomBounds.clampVisual(v, levelCount: engine.levelCount)
-        requestRedraw()
+    /// The pinch ends. Commits the level it settles on and returns the scroll offset of that level.
+    func releaseZoom(cancelled: Bool, at time: CFTimeInterval = CACurrentMediaTime()) -> CGFloat? {
+        guard pinchActive, let target = zoom.session?.release(at: time, cancelled: cancelled) else { return nil }
+        zoom.lock?.releasedAt = time
+        return commitZoom(toLevel: target)
     }
 
-    /// Begin the commit bridge: capture the live transaction as the bridge's source, rebase the scroll offset
-    /// from the anchor (clamped to content), commit the settled `finalLevel`, and clear the live transaction.
-    /// Returns the clamped target scroll position for the bridge.
-    /// nil only if no live transaction. Logs the `[GridZoomCommit] release` seam measurement.
-    func beginCommitBridge(finalLevel: Int) -> CGFloat? {
-        guard let tx = zoomTransaction else { return nil }
-        let width = layoutWidth
-        let lv = engine.clampLevel(finalLevel)
-        // Place the anchor in the cursor's target column. The committed phase is used by the first post-commit
-        // frame and by subsequent settled queries.
-        let metrics = engine.resolvedMetrics(level: lv, width: width)
-        let desiredColumn = engine.cursorColumn(viewportX: tx.anchorViewportPoint.x, level: lv, width: width)
-        let phase = engine.columnPhase(
-            forItem: tx.anchorGlobalIndex, targetColumn: desiredColumn, level: lv, width: width)
-        committedPhase = phase
-        let rawY = engine.anchoredScrollOffset(
-            flatIndex: tx.anchorGlobalIndex, localFraction: tx.anchorLocalFraction,
-            viewportPoint: tx.anchorViewportPoint, level: lv, width: width, columnPhase: phase
-        ).y
-        let content = engine.contentSize(level: lv, width: width, columnPhase: phase)
-        let clipH = clipView?.bounds.height ?? metalView?.bounds.height ?? 0
-        let clampedY = min(max(0, rawY), max(0, content.height - clipH))
-        let overscan = budget.overscanFraction * viewportSize.height
-        let delta = engine.commitDelta(
-            transaction: tx, targetLevel: lv, viewportSize: layoutViewportSize, columnPhase: phase)
-        // The maximum horizontal move any matched index would undergo (with the phase, a uniform sub-cell residual).
-        let maxMove = GridZoomCommitBridge.maxMatchedIndexMoveX(
-            transaction: tx, engine: engine, targetLevel: lv,
-            viewportSize: layoutViewportSize, scrollY: clampedY, overscan: overscan, columnPhase: phase)
-        let tolerance = GridZoomCommitBridge.tolerance(targetPitch: metrics.pitch)
-        let bridgeIt = maxMove <= tolerance  // bridge only a tiny sub-cell residual; else commit instantly
+    /// A button, a key or a menu command. Commits the level and returns its scroll offset; nil while a pinch
+    /// holds the grid.
+    func stepZoom(to newLevel: Int) -> CGFloat? {
+        zoom.session?.step(to: newLevel, at: CACurrentMediaTime())
+        guard let target = zoom.session?.targetLevel else { return nil }
+        return commitZoom(toLevel: target)
+    }
 
-        // Diagnostics.
-        let selectedIdx = selectedUIDs.count == 1 ? selectedUIDs.first.flatMap { indexByUID[$0] } : nil
-        let anchorDeltaColumns = metrics.pitch > 0 ? Int((delta.anchorDelta.width / metrics.pitch).rounded()) : 0
-        GridZoomCommitLog.release(
-            anchorGlobalIndex: tx.anchorGlobalIndex, hoveredGlobalIndex: tx.anchorGlobalIndex,
-            selectedGlobalIndex: selectedIdx, targetLevel: lv, targetColumns: metrics.columns,
-            desiredCursorColumn: desiredColumn, computedColumnPhase: phase, delta: delta,
-            anchorDeltaColumns: anchorDeltaColumns)
-        GridZoomCommitLog.bridge(
-            maxMatchedIndexMovePx: maxMove,
-            maxMatchedIndexMoveColumns: metrics.pitch > 0 ? Double(maxMove / metrics.pitch) : 0,
-            largeMoveRejected: !bridgeIt)
-        // The transaction pins the anchor at the cursor, so the item under the cursor before commit IS the anchor.
-        GridZoomAnchorLog.release(
-            targetLevel: lv, cursorViewportPoint: tx.anchorViewportPoint,
-            indexUnderCursorBeforeCommit: tx.anchorGlobalIndex, transactionAnchorIndex: tx.anchorGlobalIndex,
-            committedPhase: phase, targetScrollY: clampedY, bridgeWillRun: bridgeIt)
-
-        level = lv  // settled metrics/content for the target (didSet recomputes content size)
-        zoomTransaction = nil
-        if bridgeIt {
-            bridgeTransaction = tx
-            bridgeLevel = lv
-            bridgeScrollY = clampedY
-            bridgeDelta = delta
-            commitBridgeProgress = 0
-        } else {
-            // Large residuals commit directly to the phased plan.
-            bridgeTransaction = nil
-            GridZoomCommitLog.end(settledUsesCommittedPhase: committedPhase == phase)
+    /// Never restart the suppression interval. Only a natural settle keeps the old position.
+    func endZoom(_ reason: ZoomEnd = .interrupted) {
+        let previous = zoom
+        zoom = Zoom()
+        if reason != .interrupted, let release = previous.lock?.releasedAt {
+            zoom.lock = (reason == .settled ? previous.lock?.origin : nil, release)
         }
-        requestRedraw()
-        return clampedY
+        guard let session = previous.session else { return }
+        GridZoomAnchorLog.postCommit(
+            cursorViewportPoint: previous.cursor,
+            indexUnderCursorAfterCommit: indexUnderCursorViewport(previous.cursor),
+            transactionAnchorIndex: session.heldIndex,
+            scrollY: clipView?.bounds.origin.y ?? 0, phase: currentPhase())
+        onZoomSettled?()
     }
 
-    /// Override the bridge's settled scroll Y (e.g. when the host pins to the bottom instead of the rebased Y).
-    func setCommitBridgeScrollY(_ y: CGFloat) { bridgeScrollY = y }
+    private func commitZoom(toLevel target: Int) -> CGFloat? {
+        guard let state = zoom.session?.state(forLevel: target) else { return nil }
+        committedPhase = state.columnPhase
+        zoom.lock?.origin = CGPoint(x: 0, y: state.scrollY)
+        level = state.level
+        if zoom.session?.isSettled == true { endZoom(.settled) }
+        requestRedraw()
+        return state.scrollY
+    }
 
     #if DEBUG
         private var lastResizeDiagTime: Date = .distantPast
@@ -694,57 +617,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
         return 0
     }
 
-    /// Ends the bridge and resumes settled rendering at the committed level.
-    func endCommitBridge() {
-        GridZoomCommitLog.end(settledUsesCommittedPhase: committedPhase != nil)
-        bridgeTransaction = nil
-        bridgeDelta = nil
-        logPostCommitAnchor()
-        requestRedraw()
-    }
-
-    /// `[GridZoomAnchor] postCommit`: probe the item under the gesture cursor in the now-settled grid (current
-    /// scroll and committed phase). Call after applying the commit scroll.
-    func logPostCommitAnchor() {
-        GridZoomAnchorLog.postCommit(
-            cursorViewportPoint: gestureCursorVP,
-            indexUnderCursorAfterCommit: indexUnderCursorViewport(gestureCursorVP),
-            transactionAnchorIndex: gestureAnchorIndex ?? -1,
-            scrollY: clipView?.bounds.origin.y ?? 0, phase: currentPhase())
-    }
-
-    /// A discrete +/- (or programmatic) level change that keeps the item under `anchorContentPoint` at the
-    /// same viewport point (zoom toward the cursor) and lands it in the cursor's column (cursor-aligned phase),
-    /// so +/- zoom is also fly-free. Returns the scroll Y to apply; nil if no item resolvable.
-    func settleScrollOffsetY(
-        toLevel newLevel: Int, anchorContentPoint: CGPoint, viewportPoint: CGPoint,
-        trigger: GridZoomTrigger = .toolbarPlus
-    ) -> CGFloat? {
-        let width = layoutWidth
-        guard
-            let a = engine.anchorItem(
-                nearContentPoint: anchorContentPoint, level: level, width: width, columnPhase: currentPhase())
-        else {
-            level = engine.clampLevel(newLevel)
-            return nil
-        }
-        // +/- anchors at the viewport centre (passed by the host); record it for the anchor trace.
-        gestureTrigger = trigger
-        gestureCursorVP = viewportPoint
-        gestureAnchorIndex = a.flatIndex
-        GridZoomAnchorLog.begin(
-            trigger: trigger, cursorViewportPoint: viewportPoint, cursorContentPoint: anchorContentPoint,
-            hoveredIndexAtBegin: a.flatIndex, transactionAnchorIndex: a.flatIndex, level: level)
-        let lv = engine.clampLevel(newLevel)
-        let desiredColumn = engine.cursorColumn(viewportX: viewportPoint.x, level: lv, width: width)
-        committedPhase = engine.columnPhase(forItem: a.flatIndex, targetColumn: desiredColumn, level: lv, width: width)
-        level = lv
-        return engine.anchoredScrollOffset(
-            flatIndex: a.flatIndex, localFraction: a.localFraction,
-            viewportPoint: viewportPoint, level: lv, width: width, columnPhase: committedPhase
-        ).y
-    }
-
     /// A photo's cell rect in content coordinates at the current level/width (nil if unknown).
     func cellContentRect(forUID uid: PhotoUID) -> CGRect? {
         guard let index = indexByUID[uid] else { return nil }
@@ -845,23 +717,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
         renderBounds(forLevel: level).translate(slots)
     }
 
-    /// Maps a dissolve target layer into its settled render bounds without scaling it again.
-    private func mapDissolveTargetLayer(_ slots: [GridRenderSlot], targetBounds: GridRenderBounds) -> [GridRenderSlot] {
-        targetBounds.translate(slots)
-    }
-
-    /// How many of `slots` currently have a resident (real, non-placeholder) texture. Used by the overview
-    /// dissolve to detect when a layer's content changed (a wanted thumbnail streamed in) so only that layer is
-    /// re-rasterized - a cheap `isResident` dict lookup per slot, far below re-running `buildRealGroups` + a
-    /// full offscreen pass every frame.
-    private func residentSlotCount(_ slots: [GridRenderSlot], flatUIDs: [PhotoUID]) -> Int {
-        var count = 0
-        for slot in slots where slot.index < flatUIDs.count {
-            if cache.isResident(flatUIDs[slot.index]) { count += 1 }
-        }
-        return count
-    }
-
     /// Visible cells (flat index + content rect) for the accessibility provider / header positioning.
     func visibleCells() -> [(flatIndex: Int, rect: CGRect)] {
         guard let clip = clipView, metalView != nil, layoutWidth > 1 else { return [] }
@@ -906,7 +761,7 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
 
     /// True only when the presentation can run (no zoom / transition / dissolve / commit in flight).
     var canPresentResize: Bool {
-        zoomTransaction == nil && !gridTransition.isActive && overviewDissolve == nil && !isCommitBridging
+        !isZoomActive
     }
 
     /// Captures the settled grid geometry used during live resize.
@@ -1133,451 +988,50 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
             drawPresentationResize(to: target, viewportSize: viewportSize, now: now)
             return
         }
-        // Overview boundaries use an offscreen two-layer dissolve.
-        if let plan = overviewDissolve {
-            if overviewClickDissolveActive {
-                let q = advanceClickOverviewDissolve(now: now)
-                if q >= 1 {
-                    finishClickOverviewDissolve()
-                } else if let updated = overviewDissolve {
-                    drawOverviewDissolve(to: target, plan: updated, viewportSize: viewportSize, now: now)
-                    requestRedraw()
-                    return
-                }
-            } else {
-                drawOverviewDissolve(to: target, plan: plan, viewportSize: viewportSize, now: now)
+        if let frame = zoom.session?.frame(at: now) {
+            guard frame.isSettled else {
+                drawZoomFrame(frame, to: target, viewportSize: viewportSize, now: now)
                 return
             }
-        }
-        // The host advances click progress from the display tick. Component progress remains a pure function of q.
-        if gridTransition.isActive {
-            // Live pinch progress comes from the host's scrub driver. Render the current progress and let the
-            // host decide when to request the next frame.
-            if gridTransition.activeKind == .pinch {
-                drawTransition(to: target, viewportSize: viewportSize, now: now)
-                return
-            }
-            // Click: q is the host-clock trapezoidal profile advanced per display tick.
-            let dt = transitionPrevNow == 0 ? 1.0 / 60.0 : max(0, now - transitionPrevNow)
-            transitionPrevNow = now
-            if gridTransition.advanceClick(bySeconds: dt) {
-                drawTransition(to: target, viewportSize: viewportSize, now: now)
-                requestRedraw()  // keep ticking while the transition runs
-                return
-            }
-            // Continue with settled rendering when the controller finishes this tick.
-        }
-        // Commit bridge (post-release geometry settle) takes precedence over the settled render.
-        if isCommitBridging {
-            drawCommitBridge(to: target, viewportSize: viewportSize, now: now)
-            return
+            endZoom(.settled)
         }
         // Settled rendering draws the engine's frame plan.
         drawEngineFrame(to: target, clip: clip, viewportSize: viewportSize, now: now)
     }
 
-    // MARK: - Single-lattice transition render
+    // MARK: - Level change render
 
-    /// Try to start a click transition
-    /// for a toolbar +/- to `newLevel`, pinning `anchorIndex` at `viewportPoint`. Commits the
-    /// settled level/phase (so the post-settle frame is the target) and overlays the crossfade for the
-    /// duration. Returns the target scroll position or `nil` when the caller must snap.
-    func tryBeginClickTransition(
-        toLevel newLevel: Int, anchorContentPoint: CGPoint,
-        viewportPoint: CGPoint, viewportSize: CGSize
-    ) -> CGFloat? {
-        let lv = engine.clampLevel(newLevel)
-        guard abs(lv - level) == 1 else { return nil }  // single-level steps only
-        let lo = min(lv, level)
-        guard engine.metrics(level: lo).transitionKindToNext == .focusRowRelayout else { return nil }
-        let width = layoutWidth
-        let lvp = layoutViewportSize
-        guard
-            let a = engine.anchorItem(
-                nearContentPoint: anchorContentPoint, level: level, width: width,
-                columnPhase: currentPhase())
-        else { return nil }
-        let overscan = budget.overscanFraction * viewportSize.height
-        let srcScroll = clipView?.bounds.origin ?? .zero
-        let src = engine.framePlan(
-            level: level, viewportSize: lvp, scrollOffset: srcScroll,
-            overscan: overscan, columnPhase: currentPhase())
-        let desiredColumn = engine.cursorColumn(viewportX: viewportPoint.x, level: lv, width: width)
-        let tgtPhase = engine.columnPhase(forItem: a.flatIndex, targetColumn: desiredColumn, level: lv, width: width)
-        let tgtScroll = engine.anchoredScrollOffset(
-            flatIndex: a.flatIndex, localFraction: a.localFraction,
-            viewportPoint: viewportPoint, level: lv, width: width, columnPhase: tgtPhase)
-        let tgt = engine.framePlan(
-            level: lv, viewportSize: lvp, scrollOffset: CGPoint(x: 0, y: tgtScroll.y),
-            overscan: overscan, columnPhase: tgtPhase)
-        let began = PhotoPerformanceSignposts.grid.interval("transition.planBuild") {
-            gridTransition.beginClick(
-                source: src, target: tgt, anchorIndex: a.flatIndex,
-                viewportSize: lvp)
-        }
-        guard began else { return nil }
-        committedPhase = tgtPhase  // commit settled target state (post-transition frame is the target)
-        level = lv
-        transitionPrevNow = 0
-        requestRedraw()
-        return tgtScroll.y
-    }
-
-    /// Discrete transition for overview boundaries: a fast dissolve between two complete
-    /// grid layers. This intentionally does not use the per-photo relocation lattice.
-    func tryBeginClickOverviewDissolve(
-        toLevel newLevel: Int, anchorContentPoint: CGPoint,
-        viewportPoint: CGPoint, viewportSize: CGSize
-    ) -> CGFloat? {
-        let sourceLevel = level
-        let targetLevel = engine.clampLevel(newLevel)
-        guard abs(sourceLevel - targetLevel) == 1,
-            engine.isOverviewBoundary(sourceLevel, targetLevel)
-        else { return nil }
-        let sourceScrollY = clipView?.bounds.origin.y ?? 0
-        let overscan = budget.overscanFraction * viewportSize.height
-        let targetViewportSize = CGSize(width: layoutWidth(forLevel: targetLevel), height: layoutViewportSize.height)
-        guard
-            let plan = engine.overviewLayerDissolvePlan(
-                from: sourceLevel, to: targetLevel,
-                viewportSize: layoutViewportSize, targetViewportSize: targetViewportSize,
-                sourceScrollY: sourceScrollY, sourceColumnPhase: currentPhase(),
-                preferredNormalMode: preferredNormalLevelContentMode,
-                anchorContentPoint: anchorContentPoint, anchorViewportPoint: viewportPoint, overscan: overscan)
-        else { return nil }
-        overviewDissolve = plan
-        renderer.invalidateDissolveLayers()  // A new plan requires fresh layer textures.
-        overviewClickDissolveActive = true
-        overviewClickDissolveStart = 0
-        committedPhase = plan.targetColumnPhase
-        level = targetLevel
-        requestRedraw()
-        return plan.targetScrollY
-    }
-
-    private func advanceClickOverviewDissolve(now: CFTimeInterval) -> Double {
-        if overviewClickDissolveStart == 0 { overviewClickDissolveStart = now }
-        let elapsed = max(0, now - overviewClickDissolveStart)
-        let q = overviewClickDissolveDuration > 0 ? min(1, elapsed / overviewClickDissolveDuration) : 1
-        if let plan = overviewDissolve { overviewDissolve = plan.withProgress(q) }
-        return q
-    }
-
-    private func finishClickOverviewDissolve() {
-        overviewDissolve = nil
-        renderer.endLayerDissolve()  // free the two offscreen dissolve textures; settled render doesn't use them
-        overviewClickDissolveActive = false
-        overviewClickDissolveStart = 0
-        requestRedraw()
-    }
-
-    // MARK: - Live pinch single-lattice transition
-
-    /// The lattice-eligible band around the coordinator's current level (shared `GridPinchRoutePolicy`;
-    /// for the normal production levels this is `[0, 3]`, an overview start degenerates to `lo == hi`).
-    func eligiblePinchChainBand() -> (lo: Int, hi: Int) {
-        GridPinchRoutePolicy.chainBand(around: level, engine: engine)
-    }
-
-    /// The presentation frame parameters for one detent in the current gesture: the gesture-start detent keeps
-    /// the actual on-screen (phase, scroll) - so q matches the live screen there and a return lands exactly -
-    /// while every other detent is cursor-aligned (anchor pinned under the cursor). Because these are a pure
-    /// function of the (fixed) anchor + the detent, any two adjacent segments sharing a detent get the identical
-    /// frame for it, which keeps adjacent segment boundaries identical.
-    private func pinchDetentParams(level lv: Int, viewportSize: CGSize) -> GridPinchDetentFrame {
-        if lv == pinchStartLevel { return GridPinchDetentFrame(phase: pinchStartPhase, scrollY: pinchStartScrollY) }
-        guard let tx = zoomTransaction else {
-            return GridPinchDetentFrame(phase: currentPhase(), scrollY: pinchStartScrollY)
-        }
-        return GridPinchDetentGeometry.cursorAlignedFrame(
-            level: lv, transaction: tx, engine: engine, width: layoutWidth, viewportHeight: viewportSize.height)
-    }
-
-    /// Builds the pinch plan for one adjacent source and target segment.
-    /// Both detents resolve through `pinchDetentParams`, so a rebuild at a detent crossing is seam-continuous
-    /// with the previous segment. Nothing is committed (level/phase/scroll stay at the gesture-start state; the
-    /// actual scroll view stays frozen). Returns false when the host must use transaction reflow.
-    func tryBuildPinchSegment(source: Int, target: Int, viewportSize: CGSize) -> Bool {
-        guard zoomTransaction != nil else { return false }
-        let s = engine.clampLevel(source)
-        let t = engine.clampLevel(target)
-        guard abs(s - t) == 1 else { return false }
-        guard engine.metrics(level: min(s, t)).transitionKindToNext == .focusRowRelayout else { return false }
-        let overscan = budget.overscanFraction * viewportSize.height
-        let lvp = layoutViewportSize  // engine + transition plan are layout-space
-        let sp = pinchDetentParams(level: s, viewportSize: lvp)
-        let tp = pinchDetentParams(level: t, viewportSize: lvp)
-        let srcPlan = engine.framePlan(
-            level: s, viewportSize: lvp, scrollOffset: CGPoint(x: 0, y: sp.scrollY),
-            overscan: overscan, columnPhase: sp.phase)
-        let tgtPlan = engine.framePlan(
-            level: t, viewportSize: lvp, scrollOffset: CGPoint(x: 0, y: tp.scrollY),
-            overscan: overscan, columnPhase: tp.phase)
-        guard let tx = zoomTransaction else { return false }
-        let began = PhotoPerformanceSignposts.grid.interval("transition.planBuild") {
-            gridTransition.beginPinch(
-                source: srcPlan, target: tgtPlan, anchorIndex: tx.anchorGlobalIndex,
-                viewportSize: lvp)
-        }
-        guard began else { return false }
-        pinchSegmentSource = s
-        pinchSegmentTarget = t
-        // Anticipatory prefetch: decode the full target-level visible set now, at segment build - the decode
-        // pipeline then has the entire gesture as head-start, so the target tiles are RAM-resident by commit
-        // instead of popping in black afterward (the banded fill). Independent of the per-frame warm pump, which
-        // only streams the live crossfade subset of the committed viewport.
-        let targetUIDs = tgtPlan.visibleSlots.compactMap { slot -> PhotoUID? in
-            let i = slot.index
-            return (i >= 0 && i < dataSource.flatUIDs.count) ? dataSource.flatUIDs[i] : nil
-        }
-        dataSource.prefetchWarm(targetUIDs)
-        requestRedraw()
-        return true
-    }
-
-    /// Drive the active segment's progress (the scrub driver's `segmentQ`). q is authoritative; the plan's
-    /// per-component crossfade is a pure function of it (reversible).
-    func setPinchProgress(_ q: Double) {
-        guard gridTransition.activeKind == .pinch else { return }
-        gridTransition.setProgress(q)
-        requestRedraw()
-    }
-
-    /// Commit the chain to the settled detent `finalLevel` (the level the gesture landed on): adopt that
-    /// detent's (phase, scroll), end the plan, clear the transaction. Returns the scroll-Y the host scrolls to
-    /// - the settled frame then matches the plan's `finalLevel` endpoint exactly (no seam). For the gesture
-    /// start detent this is the actual scroll (a no-op return-to-start). `logPostCommitAnchor` after scrolling.
-    @discardableResult
-    func commitPinchChain(toLevel finalLevel: Int, viewportSize: CGSize) -> CGFloat {
-        let lv = engine.clampLevel(finalLevel)
-        let p = pinchDetentParams(level: lv, viewportSize: viewportSize)
-        if lv != pinchStartLevel {
-            committedPhase = p.phase
-            level = lv
-        }
-        gridTransition.end()
-        zoomTransaction = nil
-        endPinchTransition()
-        requestRedraw()
-        return p.scrollY
-    }
-
-    /// Ends the active pinch plan without committing a level change.
-    /// The host can reuse the live transaction for its reflow fallback.
-    func abortPinchPlan() {
-        gridTransition.end()
-        endPinchTransition()
-        requestRedraw()
-    }
-
-    private func endPinchTransition() {
-        pinchSegmentSource = nil
-        pinchSegmentTarget = nil
-        transitionPrevNow = 0
-    }
-
-    // MARK: - Overview layer dissolve
-
-    /// Builds a cursor-anchored dissolve between adjacent overview levels.
-    /// Returns `false` without committing state when the caller must use the reflow fallback.
-    func beginOverviewDissolve(sourceLevel s: Int, targetLevel t: Int, viewportSize: CGSize) -> Bool {
-        guard let tx = zoomTransaction,
-            engine.isOverviewBoundary(s, t)
-        else { return false }
-        let srcScrollY = clipView?.bounds.origin.y ?? 0
-        let overscan = budget.overscanFraction * viewportSize.height
-        let cursorContent = CGPoint(x: tx.anchorViewportPoint.x, y: tx.anchorViewportPoint.y + srcScrollY)
-        let targetViewportSize = CGSize(width: layoutWidth(forLevel: t), height: layoutViewportSize.height)
-        guard
-            let plan = engine.overviewLayerDissolvePlan(
-                from: s, to: t, viewportSize: layoutViewportSize, targetViewportSize: targetViewportSize,
-                sourceScrollY: srcScrollY, sourceColumnPhase: currentPhase(),
-                preferredNormalMode: preferredNormalLevelContentMode,
-                anchorContentPoint: cursorContent, anchorViewportPoint: tx.anchorViewportPoint, overscan: overscan)
-        else { return false }
-        overviewDissolve = plan
-        renderer.invalidateDissolveLayers()  // A new plan requires fresh layer textures.
-        requestRedraw()
-        return true
-    }
-
-    /// Update the dissolve progress (0 = source, 1 = target). Rebuilds nothing - only the blend moves.
-    func setOverviewDissolveProgress(_ q: Double) {
-        guard let d = overviewDissolve else { return }
-        overviewDissolve = d.withProgress(q)
-        requestRedraw()
-    }
-
-    /// Commit the dissolve to source (no change) or target (adopt the target level/phase + anchored scroll).
-    /// Returns the scroll-Y to settle at; the settled render then matches the chosen endpoint exactly.
-    @discardableResult
-    func commitOverviewDissolve(toTarget: Bool, viewportSize: CGSize) -> CGFloat {
-        let srcScrollY = clipView?.bounds.origin.y ?? 0
-        guard let d = overviewDissolve else { return srcScrollY }
-        let scrollY: CGFloat
-        if toTarget {
-            committedPhase = d.targetColumnPhase
-            level = d.targetLevel
-            scrollY = d.targetScrollY
-        } else {
-            scrollY = srcScrollY
-        }
-        overviewDissolve = nil
-        renderer.endLayerDissolve()  // free the two offscreen dissolve textures; settled render doesn't use them
-        overviewClickDissolveActive = false
-        overviewClickDissolveStart = 0
-        zoomTransaction = nil
-        requestRedraw()
-        return scrollY
-    }
-
-    /// Render the active dissolve: build each layer's settled groups (source keeps its mode; target square),
-    /// stream both layers' textures, and hand them to the offscreen compositor as `mix(source, target, ease(q))`.
-    private func drawOverviewDissolve(
-        to target: MetalGridDrawableTarget, plan: OverviewLayerDissolvePlan, viewportSize: CGSize, now: CFTimeInterval
+    private func drawZoomFrame(
+        _ frame: GridZoomFrame, to target: MetalGridDrawableTarget, viewportSize: CGSize, now: CFTimeInterval
     ) {
         let flatUIDs = dataSource.flatUIDs
-        let srcSlots = renderTranslate(
-            plan.source.visibleSlots.map {
-                GridRenderSlot(index: $0.index, column: $0.column, row: $0.row, rect: $0.viewportRect)
-            })
-        // Use the target layer's settled bounds to keep the overview boundary continuous.
-        let tgtSlots = mapDissolveTargetLayer(
-            plan.target.visibleSlots.map {
-                GridRenderSlot(index: $0.index, column: $0.column, row: $0.row, rect: $0.viewportRect)
-            },
-            targetBounds: renderBounds(forLevel: plan.targetLevel)
-        )
-        var uids: [PhotoUID] = []
-        for s in srcSlots where s.index < flatUIDs.count { uids.append(flatUIDs[s.index]) }
-        for s in tgtSlots where s.index < flatUIDs.count { uids.append(flatUIDs[s.index]) }
-        // Rebuild a frozen layer only when one of its required thumbnails becomes resident.
-        let srcResidentBefore = residentSlotCount(srcSlots, flatUIDs: flatUIDs)
-        let tgtResidentBefore = residentSlotCount(tgtSlots, flatUIDs: flatUIDs)
-        streamTextures(visibleUIDs: uids, overscanUIDs: [], now: now)
-        placeholderPulse.update(
-            loadingCount: MetalGridFrameComposer.visibleLoadingCount(
-                source: srcSlots, target: tgtSlots, targetOpacity: plan.targetOpacity,
-                flatUIDs: flatUIDs, viewportSize: viewportSize, isLoading: isLoadingPlaceholder),
-            now: now)
-        let srcResidentAfter = residentSlotCount(srcSlots, flatUIDs: flatUIDs)
-        let tgtResidentAfter = residentSlotCount(tgtSlots, flatUIDs: flatUIDs)
-        let activeReveal = hasActiveAnimation(in: uids, now: now)
-        evictTexturesToBudget()
-        PhotoPerformanceSignposts.grid.interval("dissolve.layerPass") {
-            renderer.renderLayerDissolve(
-                to: target, viewportSize: viewportSize,
-                redrawSource: srcResidentAfter != srcResidentBefore || activeReveal
-                    || placeholderPulse.needsLayerRedraw,
-                redrawTarget: tgtResidentAfter != tgtResidentBefore || activeReveal
-                    || placeholderPulse.needsLayerRedraw,
-                sourceGroups: {
-                    PhotoPerformanceSignposts.grid.interval("buildRealGroups") {
-                        buildRealGroups(
-                            slots: srcSlots, flatUIDs: flatUIDs, viewportSize: viewportSize,
-                            displayMode: plan.sourceDisplayMode, now: now
-                        ).0
-                    }
-                },
-                targetGroups: {
-                    PhotoPerformanceSignposts.grid.interval("buildRealGroups") {
-                        buildRealGroups(
-                            slots: tgtSlots, flatUIDs: flatUIDs, viewportSize: viewportSize,
-                            displayMode: plan.targetDisplayMode, now: now
-                        ).0
-                    }
-                },
-                t: Float(plan.targetOpacity))
+        let pixels = effectiveUploadPixels(slotSide: frame.draws.first?.rect.width)
+        if !frame.warm.isEmpty, cache.residencyPressureScale > 0 {
+            // Only the visible exchange below needs to load at critical pressure.
+            let mode = effectiveDisplayMode.rawValue
+            let requests = frame.warm.compactMap { index -> ThumbnailRequest? in
+                guard flatUIDs.indices.contains(index), !cache.isResident(flatUIDs[index]) else { return nil }
+                return ThumbnailRequest(uid: flatUIDs[index], pixelSize: pixels, cropMode: mode)
+            }
+            dataSource.prefetchWarm(requests)
         }
-        hasPendingVisibleThumbnails = activeReveal
-        publishLightDiagnostics(
-            phase: "overviewDissolve", visibleCount: uids.count, overscanCount: 0,
-            realCount: srcResidentAfter + tgtResidentAfter,
-            cellCount: srcSlots.count + tgtSlots.count, now: now)
-    }
-
-    private func drawTransition(to target: MetalGridDrawableTarget, viewportSize: CGSize, now: CFTimeInterval) {
-        let draws = gridTransition.currentDraws()
-        let flatUIDs = dataSource.flatUIDs
-        // stream textures for the union of source+target occupants currently drawn
-        var uids: [PhotoUID] = []
-        for d in draws where d.index < flatUIDs.count { uids.append(flatUIDs[d.index]) }
-        streamTextures(visibleUIDs: uids, overscanUIDs: [], now: now)
-        placeholderPulse.update(
-            loadingCount: MetalGridFrameComposer.visibleLoadingCount(
-                draws: draws, flatUIDs: flatUIDs, viewportSize: viewportSize,
-                inset: leadingObstructionInset, isLoading: isLoadingPlaceholder),
-            now: now)
-        let realCount = renderTransitionDraws(
-            to: target, draws: draws, flatUIDs: flatUIDs, viewportSize: viewportSize, now: now)
+        let uids = MetalGridFrameComposer.visibleIDs(draws: frame.draws, flatUIDs: flatUIDs)
+        streamTextures(visibleUIDs: uids, overscanUIDs: [], uploadPixels: pixels, now: now)
+        updatePlaceholderPulse(visibleUIDs: uids, now: now)
+        let output = MetalGridFrameComposer.buildZoomGroups(
+            frame: frame, flatUIDs: flatUIDs, cache: cache,
+            cornerRadius: GridVisualConstants.thumbnailCornerRadius, decorations: productionDecorations(), now: now,
+            placeholderPulse: placeholderPulse, canRetryPlaceholder: dataSource.canRetryThumbnail)
+        evictTexturesToBudget()
+        if renderer.render(to: target, viewportSize: viewportSize, groups: output.groups) {
+            didRenderVisible(uids)
+        } else {
+            frameEncodingFailed = true
+        }
         hasPendingVisibleThumbnails = hasActiveAnimation(in: uids, now: now)
         publishLightDiagnostics(
-            phase: "transition", visibleCount: uids.count, overscanCount: 0,
-            realCount: realCount, cellCount: draws.count, now: now)
-    }
-
-    /// Renders transition draws with the premultiplied source-over blend. Mixed draws use an opaque source
-    /// followed by the target at local progress. All draws use the renderer's uniform clear surface.
-    @discardableResult
-    private func renderTransitionDraws(
-        to target: MetalGridDrawableTarget, draws: [GridTransitionDraw], flatUIDs: [PhotoUID],
-        viewportSize: CGSize, now: TimeInterval
-    ) -> Int {
-        let output = MetalGridFrameComposer.buildTransitionGroups(
-            draws: draws,
-            flatUIDs: flatUIDs,
-            cache: cache,
-            displayMode: effectiveDisplayMode,
-            cornerRadius: GridVisualConstants.thumbnailCornerRadius,
-            decorations: productionDecorations(),
-            rectTransform: { [leadingObstructionInset] in
-                $0.offsetBy(dx: leadingObstructionInset, dy: 0)
-            },
-            now: now,
-            placeholderPulse: placeholderPulse,
-            canRetryPlaceholder: dataSource.canRetryThumbnail
-        )
-        evictTexturesToBudget()
-        guard renderer.render(to: target, viewportSize: viewportSize, groups: output.groups) else {
-            frameEncodingFailed = true
-            return output.realCount
-        }
-        if !contentReadyReported {
-            didRenderVisible(
-                MetalGridFrameComposer.visibleIDs(
-                    draws: draws, flatUIDs: flatUIDs, viewportSize: viewportSize, inset: leadingObstructionInset))
-        }
-        return output.realCount
-    }
-
-    /// The geometry-only commit bridge: smooth only the sub-cell residual between the transaction-final frame
-    /// and the cursor-aligned phased settled plan (the multi-column phase mismatch is removed structurally by
-    /// `committedPhase`, so nothing flies across columns). At p=0 this equals the live transaction's final
-    /// frame; at p=1 it equals the settled (phased) `GridFramePlan`. No crossfade, no photo replacement.
-    private func drawCommitBridge(to target: MetalGridDrawableTarget, viewportSize: CGSize, now: CFTimeInterval) {
-        guard let tx = bridgeTransaction else { return }
-        let overscan = budget.overscanFraction * viewportSize.height
-        // One source of truth for the bridge geometry (also what the tests assert against): per-globalIndex
-        // viewport rects eased from the transaction-final frame to the settled (phased) `GridFramePlan`.
-        // Built in layout space (engine), then translated +inset to render space (the bridge draw chokepoint).
-        let slots = renderTranslate(
-            GridZoomCommitBridge.frame(
-                transaction: tx, engine: engine, targetLevel: bridgeLevel,
-                viewportSize: layoutViewportSize, scrollY: bridgeScrollY,
-                overscan: overscan, progress: commitBridgeProgress, columnPhase: currentPhase()))
-        let flatUIDs = dataSource.flatUIDs
-        let (visibleUIDs, overscanUIDs) = MetalGridFrameComposer.classifyVisibility(
-            slots: slots, flatUIDs: flatUIDs, viewportSize: viewportSize)
-        streamTextures(visibleUIDs: visibleUIDs, overscanUIDs: overscanUIDs, now: now)
-        updatePlaceholderPulse(visibleUIDs: visibleUIDs, now: now)
-        let realCount = renderRealSlots(
-            to: target, slots: Self.viewportDrawSlots(slots, viewportSize: viewportSize),
-            visibleUIDs: visibleUIDs, flatUIDs: flatUIDs, viewportSize: viewportSize, now: now)
-        let activeReveal = hasActiveAnimation(in: visibleUIDs, now: now)
-        hasPendingVisibleThumbnails = activeReveal
-        publishLightDiagnostics(
-            phase: "commitBridge", visibleCount: visibleUIDs.count,
-            overscanCount: overscanUIDs.count, realCount: realCount, cellCount: slots.count, now: now)
+            phase: "zoom", visibleCount: uids.count, overscanCount: 0, realCount: output.realCount,
+            cellCount: frame.draws.count, now: now)
     }
 
     /// Receives the flat index of the photo that anchors the visible area (the first photo row below the toolbar)
@@ -1602,73 +1056,42 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
 
     // MARK: - Engine render
 
-    /// Resolves a `GridFramePlan` and draws its square slots. The engine owns settled and live geometry.
+    /// Resolves a `GridFramePlan` and draws its square slots at the native scroll origin, including AppKit's
+    /// temporary elastic range.
     private func drawEngineFrame(
         to target: MetalGridDrawableTarget, clip: NSClipView, viewportSize: CGSize, now: CFTimeInterval
     ) {
         let overscan = budget.overscanFraction * viewportSize.height
-        // Render in viewport space. Both paths produce `GridRenderSlot` (viewport-space); the engine's
-        // content-space `GridSlot.slotRect` is mapped to a viewport rect here, never reused with a live rect.
-        let slots: [GridRenderSlot]
-        if let tx = zoomTransaction {
-            // Live zoom uses the engine-owned transaction so the focus row stays stable while the level changes.
-            let frame = tx.frame(
-                continuousLevel: zoomTransactionLevel, viewportSize: layoutViewportSize, overscan: overscan)
-            slots = renderTranslate(frame.visibleSlots)  // Translate layout once at the render boundary.
-            #if DEBUG
-                if now - lastCommitFrameLog > 0.1 {  // ~10 Hz: trace the live focus row + anchor rect (DEBUG only;
-                    lastCommitFrameLog = now  // the diagnostic builds a payload string, so keep it out of release)
-                    let anchorRect = frame.visibleSlots.first { $0.index == tx.anchorGlobalIndex }?.rect ?? .zero
-                    GridZoomCommitLog.frame(
-                        progress: zoomTransactionLevel, anchorViewportRect: anchorRect,
-                        focusRow: frame.focusRow, focusRowStable: frame.focusRow.contains(tx.anchorGlobalIndex))
-                }
-            #endif
-        } else {
-            // Settled rendering follows the native scroll origin, including AppKit's temporary elastic range.
-            // Zoom and overview commits arm `rebaseActive` when a content-size change needs camera correction.
-            let phase = currentPhase()
-            let rawOrigin = clip.bounds.origin
-            // The Y the grid actually renders at: normally the native clip origin (including elastic
-            // overscroll), or an explicitly-armed rebase interpolation after a zoom/overview commit.
-            let renderY: CGFloat
-            if rebaseActive {
-                let p = GridScrollRebase.progress(start: rebaseStart, now: now)
-                renderY = GridScrollRebase.scrollY(fromY: rebaseFromY, toY: rebaseToY, progress: p)
-                if p >= 1 { rebaseActive = false }  // settled exactly at toY this frame
-            } else {
-                renderY = rawOrigin.y
-            }
-            let plan = PhotoPerformanceSignposts.grid.interval("framePlan") {
-                engine.framePlan(
-                    level: level, viewportSize: layoutViewportSize,
-                    scrollOffset: CGPoint(x: rawOrigin.x, y: renderY), overscan: overscan, columnPhase: phase)
-            }
-            reportTopVisibleIndex(in: plan.visibleSlots, viewportHeight: viewportSize.height)
-            slots = renderTranslate(
-                plan.visibleSlots.map {
-                    GridRenderSlot(index: $0.index, column: $0.column, row: $0.row, rect: $0.viewportRect)
-                })
+        // Render in viewport space: the engine's content-space `GridSlot.slotRect` is mapped to a viewport rect.
+        let plan = PhotoPerformanceSignposts.grid.interval("framePlan") {
+            engine.framePlan(
+                level: level, viewportSize: layoutViewportSize, scrollOffset: clip.bounds.origin, overscan: overscan,
+                columnPhase: currentPhase())
         }
+        reportTopVisibleIndex(in: plan.visibleSlots, viewportHeight: viewportSize.height)
+        let slots = renderTranslate(
+            plan.visibleSlots.map {
+                GridRenderSlot(index: $0.index, column: $0.column, row: $0.row, rect: $0.viewportRect)
+            })
 
         let flatUIDs = dataSource.flatUIDs
         let (visibleUIDs, overscanUIDs) = MetalGridFrameComposer.classifyVisibility(
             slots: slots, flatUIDs: flatUIDs, viewportSize: viewportSize)
         // Settled frames can upgrade carried-over textures.
         let pendingVisibleQualityUpgrade = streamTextures(
-            visibleUIDs: visibleUIDs, overscanUIDs: overscanUIDs,
-            allowUpgrade: zoomTransaction == nil, now: now)
+            visibleUIDs: visibleUIDs, overscanUIDs: overscanUIDs, allowUpgrade: true, now: now)
         updatePlaceholderPulse(visibleUIDs: visibleUIDs, now: now)
         let realCount = renderRealSlots(
             to: target, slots: Self.viewportDrawSlots(slots, viewportSize: viewportSize),
             visibleUIDs: visibleUIDs, flatUIDs: flatUIDs, viewportSize: viewportSize, now: now)
+        if !frameEncodingFailed { zoomActions.isBlocked = false }
         // Missing images wake the host when they arrive. Quality upgrades can still need a later frame.
         let activeReveal = hasActiveAnimation(in: visibleUIDs, now: now)
         hasPendingVisibleThumbnails =
             activeReveal
             || (!cache.residencySaturatedThisFrame && pendingVisibleQualityUpgrade)
         publishLightDiagnostics(
-            phase: zoomTransaction == nil ? "settled" : "liveZoom",
+            phase: "settled",
             visibleCount: visibleUIDs.count, overscanCount: overscanUIDs.count,
             realCount: realCount, cellCount: slots.count, now: now)
     }
@@ -1689,9 +1112,11 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     ) -> Int {
         let transition = activeContentModeTransition()
         let (groups, realCount) = PhotoPerformanceSignposts.grid.interval("buildRealGroups") {
-            buildRealGroups(
-                slots: slots, flatUIDs: flatUIDs, viewportSize: viewportSize,
-                displayMode: effectiveDisplayMode, contentTransition: transition, now: now)
+            MetalGridFrameComposer.buildGroups(
+                slots: slots, flatUIDs: flatUIDs, cache: cache, displayMode: effectiveDisplayMode,
+                cornerRadius: GridVisualConstants.thumbnailCornerRadius, decorations: productionDecorations(),
+                contentTransition: transition, now: now, placeholderPulse: placeholderPulse,
+                canRetryPlaceholder: dataSource.canRetryThumbnail)
         }
         evictTexturesToBudget()
         guard renderer.render(to: target, viewportSize: viewportSize, groups: groups) else {
@@ -1715,23 +1140,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
             from: transition.from,
             to: transition.to,
             progress: CGFloat(progress)
-        )
-    }
-
-    /// Builds settled-grid render groups for an explicit display mode. The caller owns eviction and drawing.
-    private func buildRealGroups(
-        slots: [GridRenderSlot], flatUIDs: [PhotoUID], viewportSize: CGSize,
-        displayMode: TileContentDisplayMode,
-        contentTransition: TileContentDisplayTransition? = nil,
-        now: TimeInterval = CACurrentMediaTime()
-    ) -> (groups: [MetalGridRenderGroup], realCount: Int) {
-        // The shared composer supplies geometry, textures, and platform-neutral decorations.
-        return MetalGridFrameComposer.buildGroups(
-            slots: slots, flatUIDs: flatUIDs, cache: cache,
-            displayMode: displayMode, cornerRadius: GridVisualConstants.thumbnailCornerRadius,
-            decorations: productionDecorations(), contentTransition: contentTransition, now: now,
-            placeholderPulse: placeholderPulse,
-            canRetryPlaceholder: dataSource.canRetryThumbnail
         )
     }
 
@@ -1761,6 +1169,7 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
 
     /// The grid is hidden or detached: pending readiness is void and the next loading tile starts a new sweep.
     func presentationSuspended() {
+        cache.evictToBudget(visibleOnly: true)
         invalidateContentReadiness()
         placeholderScroll.reset()
         placeholderPulse.restart()
@@ -1848,11 +1257,12 @@ extension MetalGridCoordinator {
         visibleUIDs: [PhotoUID],
         overscanUIDs: [PhotoUID],
         allowUpgrade: Bool = false,
+        uploadPixels: Int? = nil,
         now: TimeInterval = CACurrentMediaTime()
     ) -> Bool {
         // Streaming policy is shared with the iOS host. This adapter supplies upload sizing, warm requests, and
         // cache state.
-        let uploadPixels = effectiveUploadPixels()
+        let uploadPixels = uploadPixels ?? effectiveUploadPixels()
         let result = MetalGridFrameComposer.stream(
             cache: cache,
             visibleIDs: visibleUIDs,

@@ -1,3 +1,4 @@
+import GridCore
 import MediaByteCache
 import MediaCacheUIKitAdapter
 import MediaFeedCore
@@ -27,9 +28,147 @@ final class MobileGridRotationTests: XCTestCase {
         defer { UserDefaults.standard.removeObject(forKey: AppSettingsKey.gridLevels) }
         try await assertRotationRoundTripKeepsPlace(level: nil, expectedColumns: 5) { grid in
             grid.zoomInOneStep()
+            // The command commits the larger size at once; the motion runs on the committed grid.
+            XCTAssertEqual(grid.currentGridContext()?.level, 1)
+            XCTAssertTrue(grid.isZoomActive)
+            let plan = try XCTUnwrap(grid.accessibilityFramePlan())
+            let slot = try XCTUnwrap(
+                plan.visibleSlots.first {
+                    $0.viewportRect.minY > grid.safeAreaInsets.top && $0.viewportRect.maxY < grid.bounds.midY
+                })
+            let point = CGPoint(x: slot.slotRect.midX, y: slot.slotRect.midY)
+            XCTAssertNil(grid.item(at: point))
+            var opened: PhotoUID?
+            var toggled: PhotoUID?
+            grid.onOpenPhoto = { opened = $0.uid }
+            grid.onToggleSelection = { toggled = $0.uid }
+            for _ in 0...GridFramePump.maximumEncodingRetries {
+                XCTAssertTrue(grid.framePump.beginTick())
+                grid.framePump.completeTick(.encodingFailed)
+            }
+            XCTAssertFalse(grid.framePump.shouldTick)
+            grid.tapPhoto(at: point)
+            XCTAssertTrue(grid.framePump.shouldTick)
+            XCTAssertNil(opened)
+            grid.selectionMode = true
+            grid.tapPhoto(at: point)
+            XCTAssertNil(toggled)
+            grid.onSelectionChanged = { _ in XCTFail("The moving grid must not select a range") }
+            grid.swipeSelection.begin(anchorPoint: point, fingerLocation: grid.convert(point, from: grid.contentView))
+            XCTAssertFalse(grid.swipeSelection.isActive)
             let stored = try await pollUntil { TimelineGridLevelPreference.storedLevel(for: profile) == 1 }
             XCTAssertTrue(stored)
+
+            let anchor = grid.convert(point, from: grid.contentView)
+            let before = grid.scrollView.contentOffset
+            XCTAssertTrue(grid.beginPinch(at: anchor))
+            grid.scrubPinch(scale: 1)
+            grid.scrubPinch(scale: 2)
+            grid.finishPinch(cancelled: false)
+            let larger = try XCTUnwrap(grid.accessibilityFramePlan())
+            XCTAssertEqual(larger.visibleSlots.first { $0.viewportRect.contains(anchor) }?.index, slot.index)
+            XCTAssertTrue(grid.beginPinch(at: anchor))
+            let beforeCancel = grid.scrollView.contentOffset
+            grid.scrubPinch(scale: 0.5)
+            grid.finishPinch(cancelled: true)
+            XCTAssertEqual(grid.currentGridContext()?.level, 0)
+            XCTAssertEqual(grid.scrollView.contentOffset, beforeCancel)
+            grid.zoomOutOneStep()
+            XCTAssertEqual(grid.currentGridContext()?.level, 1)
+            XCTAssertEqual(grid.scrollView.contentOffset, before)
+            let ready = try await pollUntil { grid.item(at: point) != nil }
+            XCTAssertTrue(ready)
+            grid.tapPhoto(at: point)
+            XCTAssertEqual(toggled, grid.itemUIDs[slot.index])
+            grid.selectionMode = false
+            grid.tapPhoto(at: point)
+            XCTAssertEqual(opened, grid.itemUIDs[slot.index])
+
+            for (scale, target) in [(CGFloat(32), 0), (1 / 32, 5), (32, 0)] {
+                XCTAssertTrue(grid.beginPinch(at: anchor))
+                grid.scrubPinch(scale: 1)
+                grid.scrubPinch(scale: scale)
+                grid.finishPinch(cancelled: false)
+                XCTAssertEqual(grid.currentGridContext()?.level, target)
+            }
+            grid.zoomOutOneStep()
+            grid.zoomOutOneStep()
+            grid.endZoom()
+            try assertZoomAtTop(grid)
         }
+    }
+
+    @MainActor private func assertZoomAtTop(_ grid: UIKitTimelineGridHostView) throws {
+        grid.scrollToTop()
+        let plan = try XCTUnwrap(grid.accessibilityFramePlan())
+        XCTAssertEqual(plan.columns, 5)
+        let top = grid.scrollView.contentOffset.y
+        XCTAssertLessThan(top, 0)
+        let slot = try XCTUnwrap(
+            plan.visibleSlots.first {
+                $0.viewportRect.midY >= grid.bounds.midY && $0.viewportRect.minX < grid.bounds.midX
+                    && $0.viewportRect.maxX > grid.bounds.midX
+            })
+        let point = CGPoint(x: slot.viewportRect.midX, y: slot.viewportRect.midY)
+        let original = grid.itemUIDs[slot.index]
+        for cancel in [true, false] {
+            XCTAssertTrue(grid.beginPinch(at: point))
+            grid.scrubPinch(scale: 1)
+            grid.scrollView.contentOffset.y = top + 20
+            XCTAssertEqual(grid.scrollView.contentOffset.y, top, accuracy: 0.5)
+            grid.scrubPinch(scale: 1.01)
+            grid.finishPinch(cancelled: cancel)
+            let after = try XCTUnwrap(grid.accessibilityFramePlan())
+            XCTAssertEqual(after.columns, cancel ? 5 : 3)
+            let held = try XCTUnwrap(after.visibleSlots.first { $0.viewportRect.contains(point) })
+            XCTAssertEqual(grid.itemUIDs[held.index], original)
+            if cancel {
+                XCTAssertEqual(grid.scrollView.contentOffset.y, top, accuracy: 0.5)
+                grid.endZoom()
+                grid.scrollToTop()
+            }
+        }
+        let restore = try XCTUnwrap(grid.currentScrollAnchor())
+        grid.scrollToItem(grid.itemUIDs[2_000])
+        XCTAssertFalse(grid.isZoomActive)
+        grid.zoomOutOneStep()
+        grid.scrollToTop()
+        XCTAssertFalse(grid.isZoomActive)
+        XCTAssertEqual(grid.scrollView.contentOffset.y, top, accuracy: 0.5)
+        grid.endZoom()
+        grid.scrollToTop()
+        grid.zoomOutOneStep()
+        XCTAssertEqual(grid.scrollView.contentOffset.y, top, accuracy: 0.5)
+        grid.restoreScrollAnchor(restore)
+        XCTAssertFalse(grid.isZoomActive)
+        grid.zoomInOneStep()
+        XCTAssertTrue(grid.scrollViewShouldScrollToTop(grid.scrollView))
+        XCTAssertFalse(grid.isZoomActive)
+    }
+
+    @MainActor func testZoomPreparesTheNextPhotosAfterVisibleWorkFinishes() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = ThumbnailCache(rootDirectory: directory)
+        let feed = UIKitThumbnailFeed(cache: cache, loader: ChromeProbeLoader())
+        let target = PhotoUID(volumeID: "zoom", nodeID: "target")
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { context in
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        await cache.store(try XCTUnwrap(image.pngData()), for: target)
+        let grid = UIKitTimelineGridHostView()
+        grid.thumbnailFeed = feed
+        grid.itemUIDs = [target]
+        let other = PhotoUID(volumeID: "zoom", nodeID: "other")
+        XCTAssertEqual(grid.warmUnion([target, target], [other, target, other]), [target, other])
+        grid.warmInFlight = true
+        grid.scheduleZoomWarm(pair: [0], missing: [], pixelSize: 64)
+        XCTAssertFalse(grid.aheadWarmInFlight)
+        grid.warmInFlight = false
+        grid.scheduleZoomWarm(pair: [], missing: [], pixelSize: 64)
+        await grid.aheadWarmTask?.value
+        XCTAssertTrue(grid.lastWarmIDs.isEmpty)
+        XCTAssertNotNil(feed.memoryCGImage(for: target))
     }
 
     /// In landscape the large top row can sit almost completely under the bar. The photo just below the bar is the

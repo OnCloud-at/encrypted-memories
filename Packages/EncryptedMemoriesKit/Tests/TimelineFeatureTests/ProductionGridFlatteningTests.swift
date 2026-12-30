@@ -103,19 +103,10 @@ import TimelineCore
         #expect(years.first?.text == "2026")
     }
 
-    @Test func productionBeginZoomTransactionIsAvailable() {
-        // An engine built from production-style single-section counts can capture the live transaction.
-        let e = SquareTileGridEngine.testRegular(sectionCounts: [16])
-        let tx = e.beginZoomTransaction(
-            cursorContentPoint: CGPoint(x: 200, y: 300),
-            viewportPoint: CGPoint(x: 200, y: 300), level: 3, width: 1400)
-        #expect(tx != nil, "production single-section engine must be able to begin a live zoom transaction")
-    }
-
-    @Test func productionGridTransactionNotDisabledByTimelineSections() {
-        // Many date-grouped TimelineSections feed the data source, but it flattens them before passing them to the engine that the
-        // coordinator builds from `dataSource.sectionCounts` + its injected grid profile is single-section,
-        // so the live transaction is not disabled by having multiple timeline sections.
+    @Test func timelineSectionsDoNotDisableTheLevelChange() {
+        // Many date-grouped TimelineSections feed the data source, but it flattens them before passing them to the
+        // engine. The coordinator builds a single-section engine from `dataSource.sectionCounts`, so a level
+        // change can hold a photo.
         let manySections = (0..<40).map { s in
             TimelineSection(
                 id: "2026-\(s)", date: day(2026, 1, 1), title: "S\(s)",
@@ -126,10 +117,11 @@ import TimelineCore
         #expect(ds.sectionCounts == [40 * 25])
 
         let engine = SquareTileGridEngine.testRegular(sectionCounts: ds.sectionCounts)
-        let tx = engine.beginZoomTransaction(
-            cursorContentPoint: CGPoint(x: 200, y: 500),
-            viewportPoint: CGPoint(x: 200, y: 300), level: 3, width: 1400)
-        #expect(tx != nil, "timeline sections must NOT disable the production live transaction")
+        let session = GridZoomSession(
+            engine: engine, bounds: { _ in GridRenderBounds(fullWidth: 1_400) }, viewportHeight: 900,
+            start: GridZoomState(level: 3, columnPhase: nil, scrollY: 200), anchor: CGPoint(x: 200, y: 300),
+            preferredMode: .squareFillCrop, reduceMotion: false)
+        #expect(session != nil, "timeline sections must NOT disable the level change")
     }
 }
 

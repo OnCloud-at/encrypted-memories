@@ -16,11 +16,4 @@ public enum GridLiveZoomBounds {
         let over = -x
         return -maxOverZoom * (1 - 1 / (1 + over))
     }
-
-    /// Clamp an already-resolved visual level to the safe live range `[-maxOverZoom, densest]` (used by the
-    /// release spring-back, which works directly in visual-level space rather than raw pinch space).
-    public static func clampVisual(_ v: CGFloat, levelCount: Int) -> CGFloat {
-        let densest = CGFloat(max(0, levelCount - 1))
-        return min(max(v, -maxOverZoom), densest)
-    }
 }

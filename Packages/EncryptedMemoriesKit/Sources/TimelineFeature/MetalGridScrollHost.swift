@@ -71,9 +71,7 @@ final class MetalGridScrollHost: NSView {
             guard abs(topBarInset - oldValue) > 0.5 else { return }
             coordinator.topBarInset = topBarInset + topAccessoryClearance
             scrollDateLabel?.setTopInset(topBarInset)
-            guard !coordinator.presentationResizeActive,
-                !coordinator.isZoomingLive, !coordinator.isCommitBridging
-            else { return }
+            guard !coordinator.presentationResizeActive, !coordinator.isZoomActive else { return }
             applyContentSize(coordinator.contentSize())
         }
     }
@@ -140,12 +138,8 @@ final class MetalGridScrollHost: NSView {
     /// layout geometry is valid, then returns to `.preserve` so the user can scroll freely.
     private var pendingInitialViewport: GridInitialViewport = .preserve
 
-    /// The viewport size at the previous `layout()`. Resize handling uses it to rebase the
-    /// scroll so the same logical region stays visible after slotSide
-    /// changes). `.zero` until the first layout.
-    /// The grid viewport's frame in screen coordinates at the previous `layout()`. It lets the engine detect
-    /// which edge moved so the stationary edge holds the anchor and the moving edge
-    /// clips/reveals. `.zero` until the first layout with a window.
+    /// The layout viewport after the last layout or zoom commit. A change of level can move the leading edge
+    /// without a window resize. Only an actual resize needs to rebase the scroll.
     private var lastViewportScreenFrame: NSRect = .zero
 
     /// The viewport screen frame captured at the start of the current live window resize. Used for the single
@@ -164,8 +158,6 @@ final class MetalGridScrollHost: NSView {
     /// every second tick, and a stalled main thread holds back layout and ticks alike, so no deadline is needed.
     nonisolated static let quietTicksBeforeSidebarSettle = 4
 
-    // Live focus-row pinch gesture state (engine-owned GridZoomTransaction).
-    private var pinchActive = false
     private var liveScrollInputActive = false
     private var marqueeInputActive = false
     /// The transient month and year label; installed by the production grid only.
@@ -179,40 +171,6 @@ final class MetalGridScrollHost: NSView {
     private var reportedFeedInteractionActive = false
     /// This host's identity in the shared feed's interaction aggregate (one owner per grid host).
     private let interactionOwner = ThumbnailInteractionOwner()
-    private var pinchBaseLevel = 0
-    private var pinchCumulativeMagnification: CGFloat = 0
-
-    // The driver keeps eligible in-band pinch segments continuous across detents.
-    private var pinchDriver = PinchLiveZoomDriver()
-    // The first resolved direction selects one route for the complete gesture.
-    private enum PinchMode { case undecided, lattice, reflow, overviewDissolve }
-    private var pinchMode: PinchMode = .undecided
-    private var pinchSettling = false
-    private var pinchBuiltSegment: (Int, Int)?
-    private var pinchChainBand: (lo: Int, hi: Int) = (0, 0)
-    private var pinchPrevMagnifyTime: CFTimeInterval = 0
-    private var pinchAdvancePrevTime: CFTimeInterval = 0
-
-    // Overview dissolve state.
-    private var pinchOverviewSource = 0
-    private var pinchOverviewTarget = 0
-    private var pinchOverviewQ: Double = 0
-    private var pinchOverviewSettleFrom: Double = 0
-    private var pinchOverviewSettleTo: Double = 0
-    private var pinchOverviewSettleStart: CFTimeInterval = 0
-    private let pinchOverviewSettleDuration: CFTimeInterval = 0.16
-    // Reflow returns an over-zoomed presentation to level 0 after release.
-    private var pinchReflowSettleFrom: CGFloat = 0
-    private var pinchReflowSettleStart: CFTimeInterval = 0
-    private let pinchReflowSettleDuration: CFTimeInterval = 0.18
-    /// Time of the last magnify event, used to suppress residual scroll input.
-    private var lastMagnifyEventTime: CFTimeInterval = 0
-    /// Scroll origin held during a pinch and its suppression window.
-    private var scrollLockOrigin: CGPoint?
-    /// Start time for the post-release geometry bridge.
-    private var bridgeStart: CFTimeInterval = 0
-    private let bridgeDuration: CFTimeInterval = GridZoomCommitBridge.duration
-
     init?(
         device: MTLDevice, dataSource: MetalGridDataSource, budget: MetalGridBudget = .default,
         gridProfile: GridLevelProfile,
@@ -311,6 +269,7 @@ final class MetalGridScrollHost: NSView {
             self.applyContentSize(size)
         }
 
+        spacer.blocksPhotoActions = { [weak coordinator] in coordinator?.blocksPhotoPress() ?? true }
         spacer.onClick = { [weak self] point, clickCount, modifiers in
             guard let self else { return }
             // Convert render coordinates to layout coordinates.
@@ -346,21 +305,14 @@ final class MetalGridScrollHost: NSView {
             return onDragOut(event, contentPoint)
         }
         spacer.onMagnify = { [weak self] event in self?.handleMagnify(event) }
-        // Swallow scroll whenever a pinch could leak into one. Wired on both the document spacer and the
-        // scroll view itself (two interception points) so trackpad scroll/inertia that bypasses the spacer
-        // is still caught. Blocks: the live pinch (`pinchActive` / the engine's live-zoom transaction), a
-        // grace window after the last magnify OR the commit, and post-pinch MOMENTUM (the inertia that
-        // keeps scrolling the committed grid wildly when you push past the largest/densest stage).
+        coordinator.onZoomSettled = { [weak self] in self?.zoomDidSettle() }
+        // A trackpad can send the pan accompanying a pinch to either scroll surface.
         let block: (NSEvent) -> Bool = { [weak self] event in
             guard let self else { return false }
-            if pinchActive || pinchSettling || coordinator.isZoomingLive || coordinator.isCommitBridging
-                || followsSidebar
-            {
-                return true
-            }
-            let sinceMagnify = CACurrentMediaTime() - lastMagnifyEventTime
-            if sinceMagnify < 0.6 { return true }  // grace after a pinch/commit
-            return event.momentumPhase != [] && sinceMagnify < 1.5  // post-pinch inertia
+            if isScrollBlocking { return true }
+            if event.momentumPhase != [] { return coordinator.isZoomActive || coordinator.blocksPinchMomentum() }
+            if coordinator.isZoomActive || event.phase.contains(.began) { coordinator.endZoom() }
+            return false
         }
         spacer.shouldBlockScroll = block
         scrollView.shouldBlockScroll = block
@@ -395,9 +347,14 @@ final class MetalGridScrollHost: NSView {
         updateGridAppearance()
     }
 
-    @objc private func userWillScroll() {
+    private func detachBottomPin() {
         stickToBottom = false
         if stickToBottomBeforeAccessory != nil { stickToBottomBeforeAccessory = false }
+    }
+
+    @objc private func userWillScroll() {
+        if coordinator.isZoomActive, coordinator.pinchScrollOrigin() == nil { coordinator.endZoom() }
+        detachBottomPin()
         coordinator.beginPlaceholderScroll()
         liveScrollInputActive = true
         updateFeedInteractionState()
@@ -418,6 +375,7 @@ final class MetalGridScrollHost: NSView {
     /// Initial layout keeps the one-shot newest policy. The observer is wired in `viewDidMoveToWindow`.
     @objc private func windowWillLiveResize() {
         settleSidebarPresentation()
+        coordinator.endZoom()
         stickToBottom = false
         scrollDateLabel?.updateHost(scrollDateLabelHostState(liveResizing: true))
         liveResizeStartFrame = viewportScreenFrame()
@@ -460,6 +418,7 @@ final class MetalGridScrollHost: NSView {
 
     /// Ends the resize presentation on the settled layout of the current width, with the anchored photo in place.
     private func settlePresentation(atScrollY finalScrollY: CGFloat) {
+        coordinator.endZoom(.layoutChanged)
         stickToBottom = false
         applyContentSize(coordinator.contentSize())
         let settledY = clampedScrollY(finalScrollY)
@@ -467,382 +426,72 @@ final class MetalGridScrollHost: NSView {
         if abs(settledY - scrollView.contentView.bounds.origin.y) > 0.5 { scrollClip(toY: settledY) }
     }
 
-    // MARK: - Live focus-row pinch zoom (engine-owned GridZoomTransaction)
+    // MARK: - Level change
 
-    /// A trackpad pinch drives an engine-owned `GridZoomTransaction`: the item under the cursor is the anchor,
-    /// the focus row keeps its photos while the level glides, and release snaps to the nearest level.
-    ///
-    /// The transaction is single-section only (see `GridZoomTransaction`). Production uses one physical layout
-    /// section by design (the flattened photo wall), so the pinch drives the transaction normally. If a grid
-    /// ever had multiple physical sections, `beginLiveZoom` would start no transaction and the pinch would stay
-    /// inert here (zoom via the +/- controls instead) - a safety fallback, not a production path.
+    /// A trackpad pinch moves the level of the grid. The photo under the pointer keeps its place, and the
+    /// release settles on a level. A grid without a photo to hold stays as it is.
     private func handleMagnify(_ event: NSEvent) {
         switch event.phase {
         case .began:
-            // A quick re-pinch must not strand the previous frozen plan on screen.
-            finishInFlightPinchSettle()
-            finishInFlightGridPresentationForGestureStart()
-            let cursorContent = cursorContentPoint(for: event)
-            let viewportPoint = CGPoint(x: cursorContent.x, y: cursorContent.y - scrollView.contentView.bounds.origin.y)
-            coordinator.beginLiveZoom(cursorContentPoint: cursorContent, viewportPoint: viewportPoint)
-            guard coordinator.isZoomingLive else { return }
-            stickToBottom = false
-            pinchActive = true
+            guard !spacer.hasPendingPress else { return }
+            settleSidebarPresentation()  // the pinch starts from one committed geometry
+            guard coordinator.beginZoom(holding: pointerViewportPoint(for: event), trigger: .pinch) else { return }
+            detachBottomPin()
+            onViewportChanged?()
             updateFeedInteractionState()
             updateScrollDateLabelGate()
-            pinchSettling = false
-            pinchBaseLevel = coordinator.level
-            pinchCumulativeMagnification = 0
-            // Live-pinch scrub driver: routing is decided on the first resolved direction (the eligible band is
-            // captured now); the driver is begun then. Tuning mirrors the central surface.
-            pinchMode = .undecided
-            pinchBuiltSegment = nil
-            pinchChainBand = coordinator.eligiblePinchChainBand()
-            pinchDriver = PinchLiveZoomDriver(tuning: coordinator.gridTransition.tuning)
-            pinchPrevMagnifyTime = CACurrentMediaTime()
-            scrollLockOrigin = scrollView.contentView.bounds.origin  // freeze scroll for the gesture
-            lastMagnifyEventTime = CACurrentMediaTime()  // arm the post-pinch scroll grace
         case .changed, .mayBegin:
-            guard pinchActive else { return }
-            lastMagnifyEventTime = CACurrentMediaTime()
-            pinchCumulativeMagnification += event.magnification
-            let pos =
-                CGFloat(pinchBaseLevel)
-                - GridPinchDensityPolicy.continuousLevelDelta(magnification: pinchCumulativeMagnification)
-            driveLivePinch(continuousLevel: pos)
+            coordinator.magnify(by: event.magnification)
+        case .ended, .cancelled:
+            guard coordinator.pinchActive else { return }
+            if event.phase == .ended, event.magnification != 0 { coordinator.magnify(by: event.magnification) }
+            let previousLevel = coordinator.level
+            if let scrollY = coordinator.releaseZoom(cancelled: event.phase == .cancelled) {
+                applyCommittedZoomScroll(scrollY)
+            }
+            updateFeedInteractionState()
+            commitLevelToBinding(previousLevel: previousLevel)  // sync the SwiftUI level binding (+ arm echo guard)
             requestFrame()
-        case .ended:
-            guard pinchActive else { return }
-            if event.magnification != 0 { pinchCumulativeMagnification += event.magnification }
-            endLivePinch(cancelled: false)
-        case .cancelled:
-            guard pinchActive else { return }
-            endLivePinch(cancelled: true)
         default:
             break
         }
     }
 
-    /// Route a live pinch sample. On the first resolved direction, choose the mode: an in-band adjacent step
-    /// Uses the lattice for a continuous multi-level scrub; otherwise uses the
-    /// `GridZoomTransaction` reflow (`transactionReflow`). Once decided, the mode holds for the gesture.
-    private func driveLivePinch(continuousLevel pos: CGFloat) {
-        let now = CACurrentMediaTime()
-        let dt = pinchPrevMagnifyTime == 0 ? 1.0 / 60.0 : max(0, now - pinchPrevMagnifyTime)
-        pinchPrevMagnifyTime = now
-        switch pinchMode {
-        case .reflow:
-            coordinator.updateLiveZoom(continuousLevel: pos)
-        case .overviewDissolve:
-            driveOverviewDissolve(continuousLevel: pos)
-        case .lattice:
-            _ = applyLatticeSegment(pinchDriver.update(continuousLevel: Double(pos), dt: dt))
-            if pinchMode == .reflow { coordinator.updateLiveZoom(continuousLevel: pos) }
-        case .undecided:
-            let start = pinchBaseLevel
-            guard abs(Double(pos) - Double(start)) >= pinchDriver.tuning.pinchDirectionResolveQ else { return }
-            switch GridPinchRoutePolicy.candidate(
-                startLevel: start,
-                direction: pos < CGFloat(start) ? -1 : 1,
-                chainBand: pinchChainBand,
-                engine: coordinator.engine
-            ) {
-            case .lattice:
-                pinchMode = .lattice  // The eligible step starts a continuous chain.
-                pinchDriver.begin(startLevel: start, chainLo: pinchChainBand.lo, chainHi: pinchChainBand.hi)
-                _ = applyLatticeSegment(pinchDriver.update(continuousLevel: Double(pos), dt: dt))
-            case .overviewDissolve(let target):
-                if coordinator.beginOverviewDissolve(
-                    sourceLevel: start, targetLevel: target, viewportSize: metalView.bounds.size)
-                {
-                    pinchMode = .overviewDissolve  // Overview boundaries use two-layer compositing.
-                    pinchOverviewSource = start
-                    pinchOverviewTarget = target
-                    driveOverviewDissolve(continuousLevel: pos)
-                } else {
-                    pinchMode = .reflow
-                    coordinator.updateLiveZoom(continuousLevel: pos)
-                }
-            case .reflow:
-                pinchMode = .reflow  // Out-of-band gestures use transaction reflow.
-                coordinator.updateLiveZoom(continuousLevel: pos)
-            }
-        }
-    }
-
-    /// Apply one lattice sample: (re)build the segment plan when the active interval changes (each detent
-    /// crossing - seam-continuous), then scrub it to `segmentQ`.
-    @discardableResult
-    private func applyLatticeSegment(_ out: PinchLiveZoomDriver.Update) -> Bool {
-        guard out.hasSegment else { return false }  // Keep the start detent inside the dead band.
-        let seg = (out.segmentSource, out.segmentTarget)
-        if pinchBuiltSegment == nil || pinchBuiltSegment! != seg {
-            if coordinator.tryBuildPinchSegment(
-                source: out.segmentSource, target: out.segmentTarget, viewportSize: metalView.bounds.size)
-            {
-                pinchBuiltSegment = seg
-            } else {
-                coordinator.abortPinchPlan()  // tear down any active plan (no stranded frozen frame)
-                pinchMode = .reflow
-                pinchBuiltSegment = nil  // Fall back for an ineligible segment.
-                return false
-            }
-        }
-        coordinator.setPinchProgress(out.segmentQ)
-        return true
-    }
-
-    /// Settles the active gesture to its nearest valid level.
-    private func endLivePinch(cancelled: Bool) {
-        pinchActive = false
-        updateFeedInteractionState()
-        switch pinchMode {
-        case .lattice:
-            pinchDriver.release(cancelled: cancelled)
-            pinchSettling = true
-            pinchAdvancePrevTime = 0  // fresh dt for the first settle tick
-            lastMagnifyEventTime = CACurrentMediaTime()
-            requestFrame()
-        case .reflow:
-            if coordinator.liveZoomLevel < 0 {
-                // Spring over-zoom back to level 0, then commit without a snap.
-                pinchReflowSettleFrom = coordinator.liveZoomLevel
-                pinchReflowSettleStart = CACurrentMediaTime()
-                pinchSettling = true
-                lastMagnifyEventTime = CACurrentMediaTime()
-                requestFrame()
-            } else {
-                finishLiveZoom(target: cancelled ? pinchBaseLevel : Int(coordinator.liveZoomLevel.rounded()))
-            }
-        case .overviewDissolve:
-            // Settle the dissolve to the nearer endpoint over a short linear ramp.
-            pinchOverviewSettleFrom = pinchOverviewQ
-            pinchOverviewSettleTo = (!cancelled && pinchOverviewQ >= 0.5) ? 1.0 : 0.0
-            pinchOverviewSettleStart = CACurrentMediaTime()
-            pinchSettling = true
-            lastMagnifyEventTime = CACurrentMediaTime()
-            requestFrame()
-        case .undecided:
-            if !beginShortPinchStep(cancelled: cancelled) {
-                finishLiveZoom(target: pinchBaseLevel)  // Keep the start level without directional input.
-            }
-        }
-    }
-
-    /// A very short directional pinch may never clear the live-scrub dead-band, but Apple Photos still treats it
-    /// like a normal adjacent zoom command. Use the gesture direction to seed one segment and let it complete at
-    /// the click speed; no hard snap, and no need to lift/re-pinch.
-    private func beginShortPinchStep(cancelled: Bool) -> Bool {
-        guard !cancelled, abs(pinchCumulativeMagnification) > 1e-6 else { return false }
-        let direction = pinchCumulativeMagnification > 0 ? -1 : 1  // positive magnification = pinch-in = lower level
-
-        switch GridPinchRoutePolicy.candidate(
-            startLevel: pinchBaseLevel, direction: direction, chainBand: pinchChainBand, engine: coordinator.engine
-        ) {
-        case .lattice:
-            pinchMode = .lattice
-            pinchDriver.begin(startLevel: pinchBaseLevel, chainLo: pinchChainBand.lo, chainHi: pinchChainBand.hi)
-            let out = pinchDriver.releaseTowardAdjacent(direction: direction)
-            guard applyLatticeSegment(out) else { return false }
-            pinchSettling = true
-            pinchAdvancePrevTime = 0
-            lastMagnifyEventTime = CACurrentMediaTime()
-            requestFrame()
-            return true
-        case .overviewDissolve(let target):
-            guard
-                coordinator.beginOverviewDissolve(
-                    sourceLevel: pinchBaseLevel, targetLevel: target, viewportSize: metalView.bounds.size)
-            else { return false }
-            pinchMode = .overviewDissolve
-            pinchOverviewSource = pinchBaseLevel
-            pinchOverviewTarget = target
-            pinchOverviewQ = 0
-            coordinator.setOverviewDissolveProgress(0)
-            pinchOverviewSettleFrom = 0
-            pinchOverviewSettleTo = 1
-            pinchOverviewSettleStart = CACurrentMediaTime()
-            pinchSettling = true
-            lastMagnifyEventTime = CACurrentMediaTime()
-            requestFrame()
-            return true
-        case .reflow:
-            return false
-        }
-    }
-
-    /// If a previous lattice pinch is still running its post-release settle (the settle spans multiple display
-    /// ticks), a new pinch's `.began` could leave an active plan frozen on screen. Complete the in-flight
-    /// settle and commit its chosen detent before the new gesture starts.
-    private func finishInFlightPinchSettle() {
-        guard pinchSettling else { return }
-        if pinchMode == .overviewDissolve {
-            commitOverviewDissolve()
-            return
-        }  // Complete the dissolve.
-        if pinchMode == .reflow {  // over-zoom spring-back in flight
-            pinchSettling = false
-            finishLiveZoom(target: 0)
-            pinchMode = .undecided
-            return
-        }
-        pinchDriver.advance(dt: 10)  // jump the velocity-aware ramp straight to its settle detent
-        if pinchDriver.isCommitted { commitLivePinch() }
-    }
-
-    /// A new pinch must capture cursor/anchor/layout from one committed geometry state. Sidebar and bridge
-    /// presentations are visual-only in-flight states; finish them before the next `GridZoomTransaction` begins.
-    private func finishInFlightGridPresentationForGestureStart() {
-        var didFinishPresentation = followsSidebar
-        settleSidebarPresentation()
-        if coordinator.isCommitBridging {
-            coordinator.endCommitBridge()
-            didFinishPresentation = true
-        }
-        guard didFinishPresentation else { return }
-        lastViewportScreenFrame = viewportScreenFrame()
-        requestFrame()
-    }
-
-    /// Advance the post-release settle on the display tick; push the new segmentQ into the plan; commit the
-    /// chain's final detent on a terminal state.
-    private func advanceLivePinch() {
-        let now = CACurrentMediaTime()
-        let dt = pinchAdvancePrevTime == 0 ? 1.0 / 60.0 : max(0, now - pinchAdvancePrevTime)
-        pinchAdvancePrevTime = now
-        pinchDriver.advance(dt: dt)
-        coordinator.setPinchProgress(pinchDriver.segmentQ)
-        requestFrame()
-        if pinchDriver.isCommitted { commitLivePinch() }
-    }
-
-    /// The settle reached a terminal state. Commit the chain to its final detent: apply that detent's anchored
-    /// scroll (a no-op when it's the gesture-start detent). The settled frame matches the plan's final-detent
-    /// endpoint exactly - no hard snap, no flash.
-    private func commitLivePinch() {
-        pinchSettling = false
-        let previousLevel = coordinator.level
-        let anchoredY = coordinator.commitPinchChain(
-            toLevel: pinchDriver.finalLevel, viewportSize: metalView.bounds.size)
-        applyCommittedAnchorScroll(anchoredY: anchoredY)
-        pinchMode = .undecided
-        pinchBuiltSegment = nil
-        pinchAdvancePrevTime = 0
-        pinchDriver.reset()
-        commitLevelToBinding(previousLevel: previousLevel)  // sync the SwiftUI level binding (+ arm echo guard)
-        requestFrame()
-    }
-
-    /// Advance the reflow over-zoom spring-back: ramp the live VISUAL level from the released over-zoom value
-    /// back to 0 (smoothstep), then commit at level 0. The grid elastically returns to the largest detent with
-    /// no hard snap; the commit at 0 is seamless because there the live frame equals the settled frame.
-    private func advanceReflowOverZoomSettle() {
-        let elapsed = CACurrentMediaTime() - pinchReflowSettleStart
-        let f = pinchReflowSettleDuration > 0 ? min(1, elapsed / pinchReflowSettleDuration) : 1
-        let eased = f * f * (3 - 2 * f)  // smoothstep
-        coordinator.setLiveVisualLevel(pinchReflowSettleFrom * CGFloat(1 - eased))  // Ends at level 0.
-        requestFrame()
-        if f >= 1 {
-            pinchSettling = false
-            finishLiveZoom(target: 0)  // commit at the largest detent
-            pinchMode = .undecided
-        }
-    }
-
-    // MARK: - Live overview layer dissolve (offscreen two-layer cross-dissolve)
-
-    /// Map the pinch magnitude straight to dissolve progress (q=0 at the source level, q=1 at the adjacent
-    /// overview level). One boundary step - no detent hysteresis / chaining.
-    private func driveOverviewDissolve(continuousLevel pos: CGFloat) {
-        let s = CGFloat(pinchOverviewSource)
-        let t = CGFloat(pinchOverviewTarget)
-        let raw = t > s ? (pos - s) : (s - pos)
-        pinchOverviewQ = Double(min(1, max(0, raw)))
-        coordinator.setOverviewDissolveProgress(pinchOverviewQ)
-    }
-
-    /// Advance the post-release linear settle; commit on completion.
-    private func advanceOverviewDissolveSettle() {
-        let elapsed = CACurrentMediaTime() - pinchOverviewSettleStart
-        let f = pinchOverviewSettleDuration > 0 ? min(1, elapsed / pinchOverviewSettleDuration) : 1
-        pinchOverviewQ = pinchOverviewSettleFrom + (pinchOverviewSettleTo - pinchOverviewSettleFrom) * f
-        coordinator.setOverviewDissolveProgress(pinchOverviewQ)
-        requestFrame()
-        if f >= 1 { commitOverviewDissolve() }
-    }
-
-    /// Commit the dissolve to its settled endpoint (source if it settled toward 0, else target). The coordinator
-    /// adopts the target level/phase + anchored scroll; the settled frame matches the dissolve endpoint exactly.
-    private func commitOverviewDissolve() {
-        pinchSettling = false
-        let previousLevel = coordinator.level
-        let toTarget = pinchOverviewSettleTo >= 0.5
-        let anchoredY = coordinator.commitOverviewDissolve(toTarget: toTarget, viewportSize: metalView.bounds.size)
-        applyCommittedAnchorScroll(anchoredY: anchoredY)
-        pinchMode = .undecided
-        pinchOverviewQ = 0
-        commitLevelToBinding(previousLevel: previousLevel)  // sync the SwiftUI level binding (+ arm echo guard)
-        requestFrame()
-    }
-
-    /// Commit the live zoom: rebase scroll from the anchor, then run a short geometry-only BRIDGE that slides
-    /// the transaction-final frame to the settled frame (so the column-phase reflow is smooth, not a snap).
-    private func finishLiveZoom(target: Int) {
-        let previousLevel = coordinator.level
-        let clamped = max(0, min(target, coordinator.levelCount - 1))
-        let newY = coordinator.beginCommitBridge(finalLevel: clamped)  // rebase + capture tx + set level + start bridge
-        let clipH = scrollView.contentView.bounds.height
-        let content = coordinator.contentSize()
-        let targetY =
-            (!stickToBottom && newY != nil)
-            ? min(max(0, newY!), max(0, content.height - clipH))
-            : scrollView.contentView.bounds.origin.y
-        // Set the scroll lock before changing the scroll position. The post-magnify grace window uses it to reject
-        // residual scroll events from the pinch.
-        lastMagnifyEventTime = CACurrentMediaTime()
-        scrollLockOrigin = CGPoint(x: 0, y: targetY)
-        coordinator.setCommitBridgeScrollY(targetY)
-        bridgeStart = CACurrentMediaTime()
-        applyContentSize(content)
-        if !stickToBottom, newY != nil {
-            scrollClip(toY: targetY)
-        }
-        if !coordinator.isCommitBridging { coordinator.logPostCommitAnchor() }
-        requestFrame()
-        commitLevelToBinding(previousLevel: previousLevel)
-    }
-
-    /// The cursor's current content-space point from a gesture event (fresh, not the stale last
-    /// mouse-moved position), clamped into the current viewport so a centroid just outside still anchors
-    /// sensibly (falls back to the viewport centre).
-    private func cursorContentPoint(for event: NSEvent) -> CGPoint {
+    /// The pointer of a gesture event in the viewport (fresh, not the stale last mouse-moved position). A
+    /// pointer outside the grid gives the centre of the grid.
+    private func pointerViewportPoint(for event: NSEvent) -> CGPoint {
         let raw = spacer.convert(event.locationInWindow, from: nil)
+        let clip = scrollView.contentView.bounds
+        let point = CGPoint(x: raw.x, y: raw.y - clip.origin.y)
         let inset = coordinator.leadingObstructionInset  // sidebar + (normal-level) gap
-        let p = CGPoint(x: raw.x - inset, y: raw.y)  // Render-to-layout X coordinate.
-        let origin = scrollView.contentView.bounds.origin
-        let vh = scrollView.contentView.bounds.height
-        let layoutW = max(1, bounds.width - inset)  // the unobscured layout width
-        if p.y >= origin.y, p.y <= origin.y + vh, p.x >= 0, p.x <= layoutW { return p }
-        return CGPoint(x: layoutW / 2, y: origin.y + vh / 2)  // layout-space viewport centre
+        if point.y >= 0, point.y <= clip.height, point.x >= inset, point.x <= bounds.width { return point }
+        return gridCentre
     }
 
-    /// A button-driven level change. The discrete +/- path re-anchors scroll at the viewport centre (the
-    /// live trackpad pinch is the continuous path, handled in `handleMagnify`).
-    func animateToLevel(_ target: Int) {
-        setLevel(target)
+    /// The centre of the unobscured grid in the viewport.
+    private var gridCentre: CGPoint {
+        let inset = coordinator.leadingObstructionInset
+        return CGPoint(x: inset + max(1, bounds.width - inset) / 2, y: scrollView.contentView.bounds.height / 2)
     }
 
-    /// Toolbar command entry point. Start the renderer-owned click transition immediately,
-    /// then mirror its committed level back to SwiftUI; waiting for an updateNSView round-trip could
-    /// expose a settled target frame before the transition was armed.
+    /// Toolbar command entry point. Start the level change immediately, then mirror its committed level back
+    /// to SwiftUI; waiting for an updateNSView round-trip could expose a settled target frame before the
+    /// motion started.
     func performDiscreteZoom(to target: Int) {
         let previousLevel = coordinator.level
         setLevel(target)
         commitLevelToBinding(previousLevel: previousLevel)
     }
 
+    private func zoomDidSettle() {
+        updateFeedInteractionState()
+        updateScrollDateLabelGate()
+        needsLayout = true  // the layout pass places the month labels again
+        requestFrame()
+    }
+
     /// Reconcile a SwiftUI `level`-binding value delivered to `updateNSView` against the host's authoritative
-    /// `coordinator.level`. Drives `animateToLevel` for a genuine external (+/- / programmatic)
+    /// `coordinator.level`. Drives `setLevel` for a genuine external (+/- / programmatic)
     /// change; IGNORES a stale echo of a host-led pinch commit (which would otherwise re-issue a viewport-centre
     /// zoom and jump a different photo under the cursor). Pure decision in `LevelBindingReconciler`.
     func reconcileLevelBinding(_ bindingLevel: Int) {
@@ -861,7 +510,7 @@ final class MetalGridScrollHost: NSView {
             pendingLevelEcho = nil
             GridLevelSyncLog.decision(
                 binding: bindingLevel, hostLevel: coordinator.level, staleEcho: nil, action: "reDrive")
-            animateToLevel(target)
+            setLevel(target)
         }
     }
 
@@ -891,19 +540,14 @@ final class MetalGridScrollHost: NSView {
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
-    /// Applies the anchored scroll of a committed pinch or overview dissolve: the clamped scroll becomes the
-    /// scroll lock of the post-commit grace, and a clamped anchor rebases instead of snapping.
-    private func applyCommittedAnchorScroll(anchoredY: CGFloat) {
-        let clipH = scrollView.contentView.bounds.height
+    /// Applies the scroll offset of the level that a level change settles on. After a pinch it stays the scroll
+    /// lock while the motion runs.
+    private func applyCommittedZoomScroll(_ scrollY: CGFloat) {
+        lastViewportScreenFrame = viewportScreenFrame()
         let content = coordinator.contentSize()
-        let committedY = min(max(0, anchoredY), max(0, content.height - clipH))
-        lastMagnifyEventTime = CACurrentMediaTime()  // arm the post-commit scroll grace
-        scrollLockOrigin = CGPoint(x: 0, y: committedY)
+        let legalY = min(max(0, scrollY), max(0, content.height - scrollView.contentView.bounds.height))
         applyContentSize(content)
-        scrollClip(toY: committedY)
-        // Edge/corner clamp: if the anchored scroll was out of bounds, slide there instead of snapping.
-        coordinator.beginScrollRebase(fromY: anchoredY, toY: committedY)
-        coordinator.logPostCommitAnchor()
+        scrollClip(toY: legalY)
     }
 
     private func pinToBottom() {
@@ -917,26 +561,20 @@ final class MetalGridScrollHost: NSView {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
-    /// True while scroll must be frozen: the live pinch (scrub or settle), the commit bridge, or a short
-    /// grace after the magnify.
-    private func isScrollBlocking() -> Bool {
-        pinchActive || pinchSettling || coordinator.isZoomingLive || coordinator.isCommitBridging
-            || coordinator.isScrollRebasing || followsSidebar
-            || CACurrentMediaTime() - lastMagnifyEventTime < 0.6
-    }
+    private var isScrollBlocking: Bool { followsSidebar || coordinator.pinchScrollOrigin() != nil }
 
     @objc private func scrolled() {
-        // SCROLL LOCK backstop: if anything scrolled the grid during a zoom (a leaked scrollWheel / inertia),
-        // snap it straight back to the frozen origin so the grid can't drift. Once the zoom is fully done,
-        // release the lock and scroll normally.
-        if isScrollBlocking(), let locked = scrollLockOrigin {
+        // AppKit can move the clip even when the concurrent scroll event was swallowed.
+        if let locked = coordinator.pinchScrollOrigin() {
             let cur = scrollView.contentView.bounds.origin
             if abs(cur.x - locked.x) > 0.5 || abs(cur.y - locked.y) > 0.5 {
                 scrollView.contentView.scroll(to: locked)
                 scrollView.reflectScrolledClipView(scrollView.contentView)
             }
-        } else {
-            scrollLockOrigin = nil
+        } else if coordinator.isZoomActive {
+            // Native navigation can move the clip without a wheel event or a live scroll.
+            let movement = scrollDateLabelMovement
+            if !movement.isHostDriven && !movement.isLayout { coordinator.endZoom() }
         }
         requestFrame()
         forwardScrollToDateLabel()
@@ -954,7 +592,7 @@ final class MetalGridScrollHost: NSView {
     }
 
     private func updateFeedInteractionState() {
-        let active = liveScrollInputActive || pinchActive || marqueeInputActive
+        let active = liveScrollInputActive || coordinator.pinchActive || marqueeInputActive
         guard active != reportedFeedInteractionActive else { return }
         reportedFeedInteractionActive = active
         coordinator.setUserInteractionActive(active, owner: interactionOwner)
@@ -982,16 +620,10 @@ final class MetalGridScrollHost: NSView {
     private func displayLinkHasActiveWork() -> Bool {
         framePump.shouldTick
             || topAccessory.isMoving
-            || coordinator.isCommitBridging
             || followsSidebar
             || sidebarMoveWaits
-            || coordinator.isScrollRebasing
-            || coordinator.gridTransition.activeKind == .click
-            || coordinator.isOverviewClickDissolving
+            || coordinator.zoomIsAnimating
             || coordinator.hasPendingVisibleThumbnails
-            || (pinchMode == .lattice && pinchDriver.isSelfAdvancing)
-            || (pinchMode == .overviewDissolve && pinchSettling)
-            || (pinchMode == .reflow && pinchSettling)
     }
 
     private func updateDisplayLinkIdleState() {
@@ -1043,15 +675,13 @@ final class MetalGridScrollHost: NSView {
                 self, selector: #selector(windowVisibilityChanged),
                 name: NSWindow.didChangeOcclusionStateNotification, object: window)
         }
-        framePump.setActive(window?.occlusionState.contains(.visible) == true)
-        updateScrollDateLabelGate()
+        updateWindowActivity()
         if window != nil {
             ensureDisplayLink()
             requestFrame()
         } else {
             coordinator.presentationSuspended()
             liveScrollInputActive = false
-            pinchActive = false
             marqueeInputActive = false
             updateFeedInteractionState()
             streamingTick?.invalidate()
@@ -1060,10 +690,15 @@ final class MetalGridScrollHost: NSView {
         }
     }
 
-    @objc private func windowVisibilityChanged() {
-        let wasActive = framePump.isActive
+    private func updateWindowActivity() {
         framePump.setActive(window?.occlusionState.contains(.visible) == true)
         updateScrollDateLabelGate()
+        if !framePump.isActive { coordinator.endZoom() }
+    }
+
+    @objc private func windowVisibilityChanged() {
+        let wasActive = framePump.isActive
+        updateWindowActivity()
         if framePump.isActive { requestFrame() }
         if wasActive, !framePump.isActive {
             coordinator.presentationSuspended()
@@ -1079,34 +714,15 @@ final class MetalGridScrollHost: NSView {
         }
         // A zoom, a pinch or a moving sidebar can start without a clip change; a visible label leaves at once.
         if scrollDateLabel?.isShown == true { updateScrollDateLabelGate() }
-        if coordinator.isCommitBridging { advanceCommitBridge() }
         if topAccessory.isMoving { applyTopAccessoryClearance(topAccessory.advance(to: CACurrentMediaTime())) }
         advanceSidebarPresentation()
-        if coordinator.gridTransition.activeKind == .click { requestFrame() }
-        if coordinator.isOverviewClickDissolving { requestFrame() }
-        // Live-pinch post-release settle. Gated on lattice mode so the driver never drives the reflow fallback;
-        // reset the tick dt whenever it isn't running.
-        if pinchMode == .lattice, pinchDriver.isSelfAdvancing { advanceLivePinch() } else { pinchAdvancePrevTime = 0 }
-        if pinchMode == .overviewDissolve, pinchSettling { advanceOverviewDissolveSettle() }  // release settle
-        if pinchMode == .reflow, pinchSettling { advanceReflowOverZoomSettle() }  // over-zoom spring-back
-        if coordinator.isScrollRebasing { requestFrame() }  // edge/corner rebase slide
+        if coordinator.zoomIsAnimating { requestFrame() }
         if coordinator.hasPendingVisibleThumbnails { requestFrame() }
         if framePump.beginTick() {
             metalView.draw()
             framePump.completeTick(coordinator.lastRenderOutcome)
         }
         updateDisplayLinkIdleState()
-    }
-
-    /// Advance the post-release commit bridge. End it when geometry settles; scrolling stays locked throughout.
-    private func advanceCommitBridge() {
-        let t = bridgeDuration > 0 ? min(1, (CACurrentMediaTime() - bridgeStart) / bridgeDuration) : 1
-        coordinator.commitBridgeProgress = CGFloat(t)
-        requestFrame()
-        if t >= 1 {
-            coordinator.endCommitBridge()
-            requestFrame()
-        }
     }
 
     /// Counts the display ticks in which the sidebar rests and settles the presentation after
@@ -1248,6 +864,7 @@ final class MetalGridScrollHost: NSView {
     /// The stationary edge holds the anchor, and the moving edge clips or reveals content. Bottom-pinned
     /// views remain pinned.
     private func rebaseForResize(oldFrame: NSRect, newFrame: NSRect) {
+        coordinator.endZoom()
         let placingInitial = pendingInitialViewport != .preserve
         let oldScrollY = scrollView.contentView.bounds.origin.y
         // At or beyond the newest edge, pin to the new content bottom. This avoids resolving an anchor in
@@ -1262,7 +879,6 @@ final class MetalGridScrollHost: NSView {
         guard !stickToBottom, let r = result else { return }  // Sticky placement is already bottom-pinned.
         let maxY = max(0, spacer.frame.height - scrollView.contentView.bounds.height)
         let y = min(max(0, r.newScrollY), maxY)
-        scrollLockOrigin = nil  // a resize must NOT restore a pre-resize origin
         if abs(y - oldScrollY) > 0.5 {  // skip a no-op scroll (e.g. top-anchored width change)
             scrollClip(toY: y)
         }
@@ -1317,9 +933,8 @@ final class MetalGridScrollHost: NSView {
         case .preserve:
             return
         }
-        stickToBottom = false
-        scrollLockOrigin = nil  // no stale zoom lock may override the placement
-        lastMagnifyEventTime = 0  // clear any post-magnify scroll-suppression grace
+        detachBottomPin()
+        coordinator.endZoom(.layoutChanged)
         scrollClip(toY: targetY)
     }
 
@@ -1330,7 +945,7 @@ final class MetalGridScrollHost: NSView {
     func requestInitialViewport(_ policy: GridInitialViewport) {
         guard policy != .preserve else { return }
         pendingInitialViewport = policy
-        coordinator.resetCommittedPhase()
+        coordinator.resetForNavigation()
         applyContentSize(coordinator.contentSize())  // consume now if geometry is valid; else it stays pending
     }
 
@@ -1384,7 +999,7 @@ final class MetalGridScrollHost: NSView {
     var scrollDateLabelMovement: TimelineScrollDateLabelMovement {
         let isJump = scrollDateLabelJumpDepth > 0
         return TimelineScrollDateLabelMovement.observed(
-            isApplyingProgrammaticScroll: programmaticScrollDepth > 0 || isScrollBlocking(),
+            isApplyingProgrammaticScroll: programmaticScrollDepth > 0 || isScrollBlocking,
             hostAnimationActive: false, systemJumpActive: false,
             isLayout: !isJump && (scrollDateLabelLayoutDepth > 0 || scrollView.tileDepth > 0 || inLiveResize),
             isTracking: liveScrollInputActive, isDragging: false, isDecelerating: false, isScrollAnimating: false,
@@ -1397,9 +1012,8 @@ final class MetalGridScrollHost: NSView {
             hasWindow: window != nil,
             isActive: framePump.isActive,
             isBackgrounded: false,  // A hidden or occluded window stops the frame pump instead.
-            isTransforming: liveResizing || inLiveResize || isScrollBlocking()
-                || coordinator.presentationResizeActive || coordinator.gridTransition.isActive
-                || coordinator.isOverviewClickDissolving || coordinator.overviewDissolve != nil,
+            isTransforming: liveResizing || inLiveResize || isScrollBlocking
+                || coordinator.presentationResizeActive || coordinator.isZoomActive,
             hasItems: coordinator.totalItems > 0,
             isScrollable: maxScrollY > 0.5)
     }
@@ -1419,52 +1033,22 @@ final class MetalGridScrollHost: NSView {
 
     // MARK: - Public controls
 
-    /// Change zoom level while holding an explicit anchor point under the same viewport position (zoom directed
-    /// toward that point - the Apple rule). `anchorContentPoint` is the cursor's content point for a trackpad
-    /// pinch; for +/- it is nil and the viewport centre is used. The top-visible item is not used. Pinned-to-bottom
-    /// (newest) stays pinned.
-    func setLevel(_ newLevel: Int, anchorContentPoint: CGPoint? = nil) {
-        guard newLevel != coordinator.level else { return }
-        let vh = scrollView.contentView.bounds.height
-        let origin = scrollView.contentView.bounds.origin
-        // +/- anchors at the grid viewport centre (never the toolbar-button mouse point, a stale hover, or the
-        // top). The pinch path supplies an explicit cursor point instead.
-        // Layout-space viewport centre (the engine works in layout space; never add the inset back here - the
-        // render translation happens once at the coordinator's draw chokepoint).
-        let anchorPoint =
-            anchorContentPoint
-            ?? CGPoint(x: max(1, bounds.width - coordinator.leadingObstructionInset) / 2, y: origin.y + vh / 2)
-        let viewportPoint = CGPoint(x: anchorPoint.x, y: anchorPoint.y - origin.y)
+    /// A level change by a button, a key or a menu command. It holds the photo at the centre of the grid. A
+    /// running level change keeps its photo and only gets the new target.
+    func setLevel(_ newLevel: Int) {
+        guard !spacer.hasPendingPress, newLevel != coordinator.level else { return }
         let trigger: GridZoomTrigger = newLevel < coordinator.level ? .toolbarPlus : .toolbarMinus  // plus = zoom in
-        // Try the single-lattice transition first, then the overview dissolve, including when the grid is freshly
-        // bottom-pinned (`stickToBottom`). Otherwise the early-return below would bypass them. The transition
-        // commits the settled target: apply its anchored scroll and skip the fallback snap.
-        if let tY = coordinator.tryBeginClickTransition(
-            toLevel: newLevel, anchorContentPoint: anchorPoint,
-            viewportPoint: viewportPoint, viewportSize: metalView.bounds.size)
-            ?? coordinator.tryBeginClickOverviewDissolve(
-                toLevel: newLevel, anchorContentPoint: anchorPoint,
-                viewportPoint: viewportPoint, viewportSize: metalView.bounds.size)
+        // The stored level arrives before the first window layout. Keep the initial placement until then.
+        if window != nil, lastViewportScreenFrame != .zero, coordinator.beginZoom(holding: gridCentre, trigger: trigger)
         {
-            stickToBottom = false  // an anchored zoom ends bottom-pinning (like a scroll)
-            applyContentSize(coordinator.contentSize())
-            scrollClip(toY: clampedScrollY(tY))
-            coordinator.logPostCommitAnchor()
-            requestFrame()
-            return
-        }
-        if stickToBottom {
+            guard let scrollY = coordinator.stepZoom(to: newLevel) else { return }  // a pinch holds the grid
+            detachBottomPin()
+            applyCommittedZoomScroll(scrollY)
+        } else {
             coordinator.level = newLevel
-            applyContentSize(coordinator.contentSize())  // pins to bottom (newest)
-            requestFrame()
-            return
+            applyContentSize(coordinator.contentSize())
         }
-        // Latches the committed column phase so the settled grid keeps the anchor's column (no fly).
-        let newY = coordinator.settleScrollOffsetY(
-            toLevel: newLevel, anchorContentPoint: anchorPoint, viewportPoint: viewportPoint, trigger: trigger)
-        applyContentSize(coordinator.contentSize())
-        if let newY { scrollClip(toY: clampedScrollY(newY)) }
-        coordinator.logPostCommitAnchor()
+        onViewportChanged?()
         requestFrame()
     }
 
@@ -1496,7 +1080,7 @@ final class MetalGridScrollHost: NSView {
         if initialViewport != .preserve {
             pendingInitialViewport = initialViewport
             if !preservingColumnPhase {
-                coordinator.resetCommittedPhase()  // canonical bottom-right phase, BEFORE the size callback
+                coordinator.resetForNavigation()  // canonical bottom-right phase, BEFORE the size callback
             }
         }
         coordinator.setUserInteractionActive(false, owner: interactionOwner)
@@ -1514,7 +1098,7 @@ final class MetalGridScrollHost: NSView {
         defer { scrollDateLabelJumpDepth -= 1 }
         coordinator.beginPlaceholderScroll()
         stickToBottom = true
-        coordinator.resetCommittedPhase()
+        coordinator.resetForNavigation()
         applyContentSize(coordinator.contentSize())  // resize for the canonical phase, then pin to bottom
         endPlaceholderScroll()
     }
@@ -1523,8 +1107,7 @@ final class MetalGridScrollHost: NSView {
     func scrollToItem(_ uid: PhotoUID) {
         scrollDateLabelJumpDepth += 1
         defer { scrollDateLabelJumpDepth -= 1 }
-        stickToBottom = false
-        if stickToBottomBeforeAccessory != nil { stickToBottomBeforeAccessory = false }
+        detachBottomPin()
         // A jump replaces the viewport, so a closing area settles first and the photo lands in the centre.
         finishTopAccessoryMotion()
         guard let rect = coordinator.cellContentRect(forUID: uid) else { return }
@@ -1536,7 +1119,7 @@ final class MetalGridScrollHost: NSView {
     func scrollToFlatIndex(_ index: Int) {
         scrollDateLabelJumpDepth += 1
         defer { scrollDateLabelJumpDepth -= 1 }
-        stickToBottom = false
+        detachBottomPin()
         guard let rect = coordinator.cellContentRect(forFlatIndex: index) else { return }
         scrollWithPlaceholder(toY: rect.minY - 24)
         onViewportChanged?()
@@ -1545,6 +1128,7 @@ final class MetalGridScrollHost: NSView {
     /// Scrolls to `y` (clamped into the content) as a programmatic jump: the coordinator treats the scroll as a
     /// placeholder scroll while it runs.
     private func scrollWithPlaceholder(toY y: CGFloat) {
+        coordinator.endZoom()
         coordinator.beginPlaceholderScroll()
         scrollClip(toY: clampedScrollY(y))
         endPlaceholderScroll()

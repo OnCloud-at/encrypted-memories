@@ -1267,7 +1267,8 @@ public actor ThumbnailFeedCore {
     public func warmDecoded(
         _ requests: [ThumbnailRequest],
         priority requestedPriority: ThumbnailPriority,
-        limit: Int
+        limit: Int,
+        useRequestedPixels: Bool = false
     ) async -> WarmDecodedResult {
         let targets = Array(
             requests.lazy
@@ -1306,7 +1307,7 @@ public actor ThumbnailFeedCore {
             // for this request (shared `ThumbnailDecodeUpgradePolicy` hysteresis). A materially larger ask
             // re-decodes the same UID sharper, in place - this is what lets a zoomed-in grid level sharpen
             // tiles that were first decoded for a denser level.
-            let pixels = effectiveDecodePixels(for: request)
+            let pixels = useRequestedPixels ? visibleDecodePixels(for: request) : effectiveDecodePixels(for: request)
             if decoded.hasAdequateEntry(for: request.uid, requestedPixels: Int(pixels)) {
                 diagnostics.increment("thumb.ramDecodedHit")
                 alreadyDecoded += 1

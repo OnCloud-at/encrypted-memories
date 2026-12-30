@@ -8,16 +8,10 @@ public enum GridPinchDensityPolicy {
     /// Finger-scale ratio worth one density step.
     public static let scaleRatioPerStep: CGFloat = 2.0
 
-    /// Recognizer scales are clamped into this range so a degenerate reading (0, ∞) cannot produce a
-    /// runaway step count; ±4 steps is already beyond any production ladder.
-    public static let clampedScaleRange: ClosedRange<CGFloat> = 1.0 / 16.0...16.0
-
-    /// Continuous ladder displacement for live pinch rendering. Positive means zoom IN (toward lower level ids),
-    /// negative means zoom OUT. Hosts feed this into the shared `GridZoomTransaction`.
+    /// Positive displacement zooms in. The session bounds the result against the active ladder.
     public static func continuousLevelDelta(pinchScale: CGFloat) -> CGFloat {
         guard pinchScale.isFinite, pinchScale > 0 else { return 0 }
-        let clamped = min(max(pinchScale, clampedScaleRange.lowerBound), clampedScaleRange.upperBound)
-        return log2(clamped) / log2(scaleRatioPerStep)
+        return log2(pinchScale) / log2(scaleRatioPerStep)
     }
 
     /// AppKit trackpad input: `NSEvent.magnification` accumulates additively (a running sum of per-event

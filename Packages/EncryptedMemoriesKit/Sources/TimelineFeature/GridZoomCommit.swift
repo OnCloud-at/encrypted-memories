@@ -2,6 +2,16 @@ import CoreGraphics
 import GridCore
 import PhotosCore
 
+/// What started a level change. A pinch holds the photo under the pointer; a toolbar command holds the photo
+/// at the centre of the grid, never at a toolbar button, a stale hover point or the top of the viewport.
+enum GridZoomTrigger: String {
+    case pinch
+    case toolbarPlus
+    case toolbarMinus
+
+    var anchorMode: String { self == .pinch ? "cursor" : "viewportCenter" }
+}
+
 // MARK: - Zoom anchor-identity diagnostics
 //
 // `[GridZoomAnchor]` records the item under the gesture anchor at each stage.
@@ -14,24 +24,10 @@ enum GridZoomAnchorLog {
         PhotoDiagnostics.shared.emit(
             "GridZoomAnchor",
             [
-                "phase": "begin", "trigger": trigger.rawValue, "anchorMode": trigger.anchorMode.rawValue,
+                "phase": "begin", "trigger": trigger.rawValue, "anchorMode": trigger.anchorMode,
                 "cursorViewportPoint": pt(cursorViewportPoint), "cursorContentPoint": pt(cursorContentPoint),
                 "hoveredIndexAtBegin": idx(hoveredIndexAtBegin), "transactionAnchorIndex": idx(transactionAnchorIndex),
                 "level": "\(level)",
-            ])
-    }
-
-    static func release(
-        targetLevel: Int, cursorViewportPoint: CGPoint, indexUnderCursorBeforeCommit: Int?,
-        transactionAnchorIndex: Int, committedPhase: Int, targetScrollY: CGFloat, bridgeWillRun: Bool
-    ) {
-        PhotoDiagnostics.shared.emit(
-            "GridZoomAnchor",
-            [
-                "phase": "release", "targetLevel": "\(targetLevel)", "cursorViewportPoint": pt(cursorViewportPoint),
-                "indexUnderCursorBeforeCommit": idx(indexUnderCursorBeforeCommit),
-                "transactionAnchorIndex": "\(transactionAnchorIndex)", "committedPhase": "\(committedPhase)",
-                "targetScrollY": "\(Int(targetScrollY))", "bridgeWillRun": "\(bridgeWillRun)",
             ])
     }
 
@@ -150,72 +146,3 @@ enum GridLevelSyncLog {
         }
     }
 #endif
-
-// MARK: - Commit seam diagnostics
-//
-// `[GridZoomCommit]` records the live-to-settled commit phases.
-@MainActor
-enum GridZoomCommitLog {
-    static func begin(sourceLevel: Int, anchorGlobalIndex: Int, anchorViewportPoint: CGPoint, focusRow: [Int]) {
-        PhotoDiagnostics.shared.emit(
-            "GridZoomCommit",
-            [
-                "phase": "begin", "sourceLevel": "\(sourceLevel)",
-                "anchorGlobalIndex": "\(anchorGlobalIndex)",
-                "anchorViewportPoint": "(\(Int(anchorViewportPoint.x)),\(Int(anchorViewportPoint.y)))",
-                "focusRowIndices": "\(focusRow)",
-            ])
-    }
-
-    static func frame(progress: CGFloat, anchorViewportRect: CGRect, focusRow: [Int], focusRowStable: Bool) {
-        PhotoDiagnostics.shared.emit(
-            "GridZoomCommit",
-            [
-                "phase": "frame", "progress": String(format: "%.2f", progress),
-                "anchorViewportRect": rect(anchorViewportRect),
-                "focusRowVisibleIndices": "\(focusRow)", "focusRowStable": "\(focusRowStable)",
-            ])
-    }
-
-    static func release(
-        anchorGlobalIndex: Int, hoveredGlobalIndex: Int, selectedGlobalIndex: Int?,
-        targetLevel: Int, targetColumns: Int, desiredCursorColumn: Int, computedColumnPhase: Int,
-        delta: GridZoomCommitDelta, anchorDeltaColumns: Int
-    ) {
-        PhotoDiagnostics.shared.emit(
-            "GridZoomCommit",
-            [
-                "phase": "release", "anchorGlobalIndex": "\(anchorGlobalIndex)",
-                "hoveredGlobalIndex": "\(hoveredGlobalIndex)",
-                "selectedGlobalIndex": selectedGlobalIndex.map { "\($0)" } ?? "none",
-                "anchorIsHovered": "\(anchorGlobalIndex == hoveredGlobalIndex)",
-                "targetLevel": "\(targetLevel)", "targetColumns": "\(targetColumns)",
-                "desiredCursorColumn": "\(desiredCursorColumn)", "computedColumnPhase": "\(computedColumnPhase)",
-                "transactionAnchorX": "\(Int(delta.transactionAnchorRect.midX))",
-                "settledAnchorX": "\(Int(delta.settledAnchorRect.midX))",
-                "anchorDeltaX": "\(Int(delta.anchorDelta.width))", "anchorDeltaColumns": "\(anchorDeltaColumns)",
-            ])
-    }
-
-    static func bridge(maxMatchedIndexMovePx: CGFloat, maxMatchedIndexMoveColumns: Double, largeMoveRejected: Bool) {
-        PhotoDiagnostics.shared.emit(
-            "GridZoomCommit",
-            [
-                "phase": "bridge", "maxMatchedIndexMovePx": "\(Int(maxMatchedIndexMovePx))",
-                "maxMatchedIndexMoveColumns": String(format: "%.2f", maxMatchedIndexMoveColumns),
-                "largeMoveRejected": "\(largeMoveRejected)",
-            ])
-    }
-
-    static func end(settledUsesCommittedPhase: Bool) {
-        PhotoDiagnostics.shared.emit(
-            "GridZoomCommit",
-            [
-                "phase": "end", "settledUsesCommittedPhase": "\(settledUsesCommittedPhase)",
-            ])
-    }
-
-    private static func rect(_ r: CGRect) -> String {
-        "(\(Int(r.minX)),\(Int(r.minY)),\(Int(r.width)),\(Int(r.height)))"
-    }
-}

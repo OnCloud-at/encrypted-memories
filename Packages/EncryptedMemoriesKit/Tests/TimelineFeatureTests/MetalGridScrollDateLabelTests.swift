@@ -66,6 +66,39 @@ struct MetalGridScrollDateLabelTests {
         // continuous movement. A classic mouse wheel scrolls this way: AppKit animates its steps after the event.
         let plain = try #require(recorder.record("plain move") { fixture.scrollClip(by: 300) }.last)
         #expect(!plain.isHostDriven && !plain.isTracking && !plain.isDragging && !plain.isLayout && !plain.isJump)
+
+        // The second command must follow the month chosen between two opposite zoom steps.
+        host.setLevel(4)
+        host.coordinator.endZoom()
+        host.scrollToBottom()
+        host.setLevel(5)
+        host.scrollToFlatIndex(300)
+        let grid = host.coordinator
+        let chosen = try #require(
+            grid.engine.anchorItem(
+                nearContentPoint: CGPoint(x: host.bounds.midX, y: fixture.clipView.bounds.midY),
+                level: 5, width: grid.layoutWidth, columnPhase: grid.currentPhase()))
+        host.setLevel(4)
+        #expect(grid.gestureAnchorIndex == chosen.flatIndex)
+        #expect(grid.visibleCells().contains { $0.flatIndex == chosen.flatIndex })
+
+        let placements: [(String, () -> Void)] = [
+            ("route", { host.requestInitialViewport(.restore(restore)) }),
+            ("native scroll", { fixture.scrollClip(by: 100) }),
+            (
+                "sidebar",
+                {
+                    host.setDataSource(
+                        StubMetalGridDataSource(count: Self.count, volumeID: Fixture.volume), initialViewport: .oldest)
+                }
+            ),
+        ]
+        for (name, jump) in jumps + placements {
+            host.setLevel(grid.level == 4 ? 3 : 4)
+            try #require(grid.isZoomActive)
+            jump()
+            #expect(!grid.isZoomActive, "\(name) ends the old motion")
+        }
     }
 
     /// A classic mouse wheel starts no live scroll, and AppKit animates its steps after the event. Its continuous
@@ -208,27 +241,219 @@ struct MetalGridScrollDateLabelTests {
         let label = try await fixture.enabledLabel()
         try await fixture.flick()
         #expect(label.controller.presentation.isVisible, "SETUP: the label shows")
+        // The step holds the photo at the centre of the grid: its column and its line stay there at the new size.
+        let coordinator = fixture.host.coordinator
+        let clip = fixture.clipView.bounds
+        let inset = coordinator.leadingObstructionInset
+        let centre = CGPoint(x: inset + (fixture.host.bounds.width - inset) / 2, y: clip.height / 2)
+        let held = try #require(
+            coordinator.engine.anchorItem(
+                nearContentPoint: CGPoint(x: centre.x - inset, y: centre.y + clip.origin.y),
+                level: coordinator.level, width: coordinator.layoutWidth, columnPhase: coordinator.currentPhase()))
         fixture.host.performDiscreteZoom(to: 2)
+        let engine = coordinator.engine
+        let width = coordinator.layoutWidth(forLevel: 2)
+        let point = CGPoint(x: centre.x - coordinator.renderBounds(forLevel: 2).leadingInset, y: centre.y)
+        let phase = engine.columnPhase(
+            forItem: held.flatIndex, targetColumn: engine.cursorColumn(viewportX: point.x, level: 2, width: width),
+            level: 2, width: width)
+        let scrollY = engine.clampScrollOffsetY(
+            engine.anchoredScrollOffset(
+                flatIndex: held.flatIndex, localFraction: held.localFraction, viewportPoint: point, level: 2,
+                width: width, columnPhase: phase
+            ).y, level: 2, width: width, viewportHeight: clip.height, columnPhase: phase)
+        #expect(coordinator.level == 2 && coordinator.currentPhase() == phase, "the level is committed at the command")
+        #expect(abs(fixture.clipView.bounds.origin.y - scrollY) < 0.5)
         #expect(TimelineGridLevelPreference.storedLevel(for: .testRegularTimeline, in: defaults) == 2)
         #expect(!label.controller.presentation.isVisible)
         #expect(label.view.isHidden, "no fade during a zoom")
-        #expect(fixture.host.scrollDateLabelHostState().isTransforming)
+        #expect(coordinator.isZoomActive && fixture.host.scrollDateLabelHostState().isTransforming)
+        let rect = try #require(coordinator.cellRect(flatIndex: held.flatIndex))
+        let hit = CGPoint(x: rect.midX, y: rect.midY)
+        #expect(coordinator.hitTestCell(contentPoint: hit) == nil)
+        #expect(coordinator.hitTestDragOut(contentPoint: hit) == nil)
+        let other = CGPoint(x: inset + 60, y: 120)
+        let expected = try #require(coordinator.indexUnderCursorViewport(other))
+        try #require(expected != held.flatIndex)
+        try #require(coordinator.beginZoom(holding: other, trigger: .pinch))
+        #expect(coordinator.gestureAnchorIndex == expected)
+        coordinator.scrubZoom(toLevel: 2)
+        coordinator.scrubZoom(toLevel: 1)
+        let restored = try #require(coordinator.releaseZoom(cancelled: true))
+        #expect(coordinator.level == 2 && abs(restored - scrollY) < 0.5)
+        coordinator.endZoom()
+        #expect(!fixture.host.scrollDateLabelHostState().isTransforming, "the grid is free when the motion has ended")
+        let spacer = try #require(fixture.host.documentSpacer as? MetalGridDocumentSpacer)
+        try checkNavigationAfterPinch(fixture)
+        try checkZoomWithTopArea(fixture)
+        // After a natural settle only the accompanying pan and its momentum are suppressed.
+        coordinator.setPlaceholderReduceMotion(true)
+        try #require(coordinator.beginZoom(holding: centre, trigger: .pinch))
+        try #require(coordinator.releaseZoom(cancelled: true, at: 100) != nil)
+        #expect(!coordinator.isZoomActive && !coordinator.pinchActive)
+        #expect(coordinator.pinchScrollOrigin(at: 100.59) != nil)
+        #expect(coordinator.pinchScrollOrigin(at: 100.61) == nil)
+        coordinator.setDataSource(StubMetalGridDataSource(uids: Array(coordinator.orderedUIDs.dropLast())))
+        #expect(coordinator.pinchScrollOrigin(at: 100.1) == nil)
+        #expect(coordinator.blocksPinchMomentum(at: 101.49))
+        #expect(!coordinator.blocksPinchMomentum(at: 101.51))
+        try #require(coordinator.beginZoom(holding: centre, trigger: .toolbarMinus))
+        #expect(!coordinator.blocksPinchMomentum(at: 100.1))
+        coordinator.endZoom()
+        var requested = false
+        coordinator.onRequestRedraw = { requested = true }
+        #expect(spacer.blocksPhotoActions?() == true)
+        #expect(requested, "a blocked press asks for the missing settled frame")
+    }
+
+    private func checkNavigationAfterPinch(_ fixture: Fixture) throws {
+        let coordinator = fixture.host.coordinator
+        let spacer = fixture.host.documentSpacer
+        func wheelEvent(_ field: CGEventField, _ value: UInt32) throws -> NSEvent {
+            let wheel = try #require(
+                CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -80, wheel2: 0, wheel3: 0))
+            wheel.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            wheel.setIntegerValueField(field, value: Int64(value))
+            return try #require(NSEvent(cgEvent: wheel))
+        }
+        let began = try wheelEvent(.scrollWheelEventScrollPhase, CGScrollPhase.began.rawValue)
+        let momentum = try wheelEvent(.scrollWheelEventMomentumPhase, CGMomentumScrollPhase.begin.rawValue)
+        try #require(began.phase == .began && began.momentumPhase == [])
+        try #require(momentum.momentumPhase == .began && momentum.scrollingDeltaY != 0)
+        let filter = try #require(fixture.scrollView.shouldBlockScroll)
+        defer { fixture.scrollView.shouldBlockScroll = filter }
+        var blocked: Bool?
+        fixture.scrollView.shouldBlockScroll = { event in
+            let result = filter(event)
+            blocked = result
+            return result
+        }
+        func isBlocked(_ event: NSEvent) -> Bool? {
+            blocked = nil
+            fixture.scrollView.scrollWheel(with: event)
+            return blocked
+        }
+        // Exercise the direct jump as well as a jump after an automatic update.
+        for (immediate, refresh) in [(false, false), (true, false), (false, true), (true, true)] {
+            coordinator.setPlaceholderReduceMotion(immediate)
+            let pinch = MagnifyEvent()
+            spacer.magnify(with: pinch)
+            let locked = fixture.clipView.bounds.origin
+            fixture.scrollClip(by: 100)
+            #expect(fixture.clipView.bounds.origin == locked)
+            pinch.eventPhase = .ended
+            spacer.magnify(with: pinch)
+            #expect(fixture.host.scrollDateLabelMovement.isHostDriven, "the release still suppresses pan")
+            coordinator.setPlaceholderReduceMotion(false)
+            if refresh {
+                #expect(isBlocked(began) == true, "the concurrent pan cannot start a new scroll")
+                var photos = coordinator.orderedUIDs
+                if immediate { photos.swapAt(0, 1) } else { photos.removeLast() }
+                fixture.host.setDataSource(StubMetalGridDataSource(uids: photos))
+                #expect(!coordinator.isZoomActive && coordinator.gestureAnchorIndex == nil)
+                let refreshed = fixture.clipView.bounds.origin
+                #expect(isBlocked(momentum) == true)
+                #expect(fixture.clipView.bounds.origin == refreshed)
+                let anchor = try #require(fixture.host.currentScrollAnchor())
+                fixture.host.setDataSource(
+                    StubMetalGridDataSource(uids: photos), initialViewport: .restore(anchor),
+                    preservingColumnPhase: true)
+                #expect(isBlocked(momentum) == true, "automatic order correction also keeps the original deadline")
+                #expect(isBlocked(began) == false)
+                #expect(isBlocked(momentum) == false, "an accepted scroll owns its momentum")
+            }
+            fixture.host.scrollToFlatIndex(300)
+            #expect(isBlocked(momentum) == false, "an explicit jump accepts the same event")
+            fixture.host.setLevel(3)
+            try #require(coordinator.isZoomActive)
+            #expect(!fixture.host.scrollDateLabelMovement.isHostDriven)
+            fixture.scrollClip(by: 900)
+            #expect(!coordinator.isZoomActive, "native scrolling takes over from the new command")
+            let moved = fixture.clipView.bounds
+            let chosen = try #require(
+                coordinator.engine.anchorItem(
+                    nearContentPoint: CGPoint(x: coordinator.layoutWidth / 2, y: moved.midY),
+                    level: 3, width: coordinator.layoutWidth, columnPhase: coordinator.currentPhase()))
+            fixture.host.setLevel(2)
+            #expect(coordinator.gestureAnchorIndex == chosen.flatIndex)
+            coordinator.endZoom()
+        }
+    }
+
+    private func checkZoomWithTopArea(_ fixture: Fixture) throws {
+        let coordinator = fixture.host.coordinator
+        let spacer = fixture.host.documentSpacer
+        // A zoom chooses a new place even if the area above the first row saved a newest-edge pin.
+        for usePinch in [false, true] {
+            fixture.host.setLevel(3)
+            fixture.host.scrollToBottom()
+            fixture.host.setTopAccessoryHeight(120, animationDuration: 0)
+            if usePinch {
+                let pinch = MagnifyEvent()
+                spacer.magnify(with: pinch)
+                pinch.eventPhase = .changed
+                spacer.magnify(with: pinch)
+                pinch.eventPhase = .ended
+                spacer.magnify(with: pinch)
+            } else {
+                fixture.host.setLevel(2)
+            }
+            try #require(coordinator.level == 2)
+            coordinator.endZoom()
+            let chosenY = fixture.clipView.bounds.minY
+            fixture.host.setTopAccessoryHeight(0, animationDuration: 0)
+            try #require(chosenY < fixture.maxScrollY - 1)
+            #expect(abs(fixture.clipView.bounds.minY - chosenY) < 1)
+        }
+    }
+
+    private final class MagnifyEvent: NSEvent {
+        var eventPhase: NSEvent.Phase = .began
+        override var phase: NSEvent.Phase { eventPhase }
+        override var magnification: CGFloat { eventPhase == .changed ? 0.0042 : 0 }
+        override var locationInWindow: NSPoint { NSPoint(x: 240, y: 240) }
     }
 
     @Test func aPinchHidesTheLabelAtOnce() async throws {
-        let fixture = try Fixture()
+        let fixture = try Fixture(toolbar: 48)
         let host = fixture.host
+        let grid = host.coordinator
+        host.setLevel(2)
+        grid.endZoom()
+        let phase = try #require(grid.currentPhase())
         let label = try await fixture.enabledLabel()
         try await fixture.flick()
         #expect(label.controller.presentation.isVisible, "SETUP: the label shows")
         let clip = fixture.clipView.bounds
-        host.coordinator.beginLiveZoom(
-            cursorContentPoint: CGPoint(x: clip.midX, y: clip.midY), viewportPoint: CGPoint(x: clip.midX, y: 300))
-        try #require(host.coordinator.isZoomingLive, "SETUP: the live zoom of a pinch runs")
+        try #require(
+            host.coordinator.beginZoom(holding: CGPoint(x: clip.midX, y: 300), trigger: .pinch),
+            "SETUP: the level change of a pinch runs")
         host.step()  // The next display tick sees the pinch.
         #expect(host.scrollDateLabelHostState().isTransforming)
         #expect(!label.controller.presentation.isVisible)
         #expect(label.view.isHidden, "no fade during a pinch")
+
+        // A metadata refresh in a filtered list keeps the same ordered photos under a visible toolbar.
+        let list = fixture.productionCoordinator(listID: "filtered")
+        grid.scrubZoom(toLevel: 2)
+        let anchor = try #require(grid.gestureAnchorIndex)
+        var items = fixture.items
+        items[anchor] = PhotoItem(
+            uid: items[anchor].uid, captureTime: items[anchor].captureTime, mediaType: "image/heic")
+        list.receiveContent(
+            items: items, revision: 2, routeGeneration: 0, listID: "filtered", initialViewport: .preserve,
+            markers: [], makeSource: { StubMetalGridDataSource(uids: fixture.items.map(\.uid)) })
+        #expect(grid.isZoomActive)
+        #expect(grid.currentPhase() == phase)
+        #expect(grid.gestureAnchorIndex == anchor)
+        grid.scrubZoom(toLevel: 1.99)
+        #expect(grid.releaseZoom(cancelled: false) != nil)
+        #expect(grid.level == 1, "the same gesture can still change the level")
+        var reordered = grid.orderedUIDs
+        reordered.swapAt(anchor, anchor + 1)
+        host.setDataSource(StubMetalGridDataSource(uids: reordered))
+        #expect(!grid.isZoomActive && grid.currentPhase() == nil)
+        #expect(!grid.pinchActive && grid.pinchScrollOrigin() == nil)
     }
 
     @Test func aLiveWindowResizeHidesTheLabelAtOnce() async throws {

@@ -42,20 +42,85 @@ struct MetalGridWindowVisibilityTests {
     }
 
     @Test func becomingVisibleRequestsFrameWithoutScrolling() throws {
-        let fixture = try Fixture()
+        let fixture = try Fixture(count: 500)
         defer { fixture.detach() }
-        let origin = fixture.host.coordinator.clipView?.bounds.origin
+        fixture.host.layoutSubtreeIfNeeded()
+        let grid = fixture.host.coordinator
+        let origin = grid.clipView?.bounds.origin
+        let id = try #require(fixture.source.flatUIDs.first)
+        let offscreen = try #require(fixture.source.flatUIDs.last)
+        fixture.window.testOcclusionState = [.visible]
+        fixture.notifyVisibility()
+        loadThumbnail(id, into: grid, source: fixture.source)
 
         for _ in 0..<3 {
+            loadThumbnail(id, into: grid, source: fixture.source, overscan: [offscreen])
+            try #require(grid.cache.isResident(offscreen))
             fixture.window.testOcclusionState = []
             fixture.notifyVisibility()
             #expect(!fixture.host.framePump.shouldTick)
+            #expect(!grid.cache.isResident(offscreen), "A hidden window releases preloaded tiles before a warning")
+            grid.cache.setResidencyPressureScale(0)
 
             fixture.window.testOcclusionState = [.visible]
             fixture.notifyVisibility()
             #expect(fixture.host.framePump.shouldTick)
-            #expect(fixture.host.coordinator.clipView?.bounds.origin == origin)
+            #expect(grid.clipView?.bounds.origin == origin)
+            loadThumbnail(id, into: grid, source: fixture.source, now: 1)
+            let frame = MetalGridFrameComposer.buildGroups(
+                slots: [GridRenderSlot(index: 0, column: 0, row: 0, rect: CGRect(x: 0, y: 0, width: 64, height: 64))],
+                flatUIDs: [id], cache: grid.cache, displayMode: .squareFillCrop, cornerRadius: 0,
+                decorations: nil, now: 1)
+            let quads = frame.groups.flatMap(\.quads)
+            #expect(grid.cache.uploadsThisFrame == 0)
+            #expect(quads.map(\.mode) == [.textured])
+            #expect(quads.last?.alpha == 1)
+            grid.cache.setResidencyPressureScale(1)
         }
+        try #require(grid.beginZoom(holding: CGPoint(x: 400, y: 300), trigger: .pinch))
+        grid.cache.setResidencyPressureScale(0)
+        grid.scrubZoom(toLevel: 2.5)
+        fixture.host.step()
+        #expect(grid.cache.residentCount > 1, "the visible zoom tiles still load")
+        #expect(fixture.source.prefetchedRequests.isEmpty, "the rest of the zoom pair waits under pressure")
+        // Give the next zoom pair real work even when its photos all appeared in the previous frame.
+        grid.cache.beginFrame(pinned: [], visibleIDs: [])
+        grid.cache.evictToBudget(visibleOnly: true)
+        grid.cache.setResidencyPressureScale(1)
+        grid.scrubZoom(toLevel: 0.5)
+        fixture.host.step()
+        #expect(!fixture.source.prefetchedRequests.isEmpty, "the next pair can warm again")
+        fixture.window.testOcclusionState = []
+        fixture.notifyVisibility()
+        #expect(!grid.isZoomActive)
+    }
+
+    @Test func aDenseZoomWarmsOnlyMissingTexturesAtGridSize() throws {
+        let fixture = try Fixture(count: 500)
+        defer { fixture.detach() }
+        fixture.window.testOcclusionState = [.visible]
+        fixture.notifyVisibility()
+        fixture.host.layoutSubtreeIfNeeded()
+        let grid = fixture.host.coordinator
+        grid.level = 0
+        let denseLevel = Double(grid.levelCount - 1)
+        let anchor = CGPoint(x: 400, y: 300)
+        try #require(grid.beginZoom(holding: anchor, trigger: .pinch))
+        grid.scrubZoom(toLevel: denseLevel - 0.1)
+        fixture.host.step()
+        let first = fixture.source.prefetchedRequests
+        #expect(!first.isEmpty)
+        #expect(first.allSatisfy { $0.pixelSize > 0 && $0.pixelSize < 320 })
+        #expect(first.contains { grid.cache.isResident($0.uid) }, "visible photos are uploaded during the first frame")
+
+        grid.scrubZoom(toLevel: denseLevel - 1.5)
+        fixture.host.step()
+        let resident = Set(fixture.source.flatUIDs.filter { grid.cache.isResident($0) })
+        let before = fixture.source.prefetchedRequests.count
+        grid.scrubZoom(toLevel: denseLevel - 0.1)
+        fixture.host.step()
+        let next = fixture.source.prefetchedRequests.dropFirst(before)
+        #expect(next.allSatisfy { !resident.contains($0.uid) })
     }
 
     @Test func unrelatedAndDetachedWindowsDoNotRequestFrames() throws {
@@ -279,10 +344,13 @@ struct MetalGridWindowVisibilityTests {
     }
 
     /// Uploads the tile's thumbnail through the coordinator's own texture cache, as a streamed frame does.
-    private func loadThumbnail(_ id: PhotoUID, into coordinator: MetalGridCoordinator, source: ReadyGridDataSource) {
+    private func loadThumbnail(
+        _ id: PhotoUID, into coordinator: MetalGridCoordinator, source: ReadyGridDataSource,
+        overscan: [PhotoUID] = [], now: Double = 0
+    ) {
         _ = MetalGridFrameComposer.stream(
-            cache: coordinator.cache, visibleIDs: [id], overscanIDs: [], effectiveUploadPixels: 64,
-            allowUpgrade: false, hasImage: { _ in true }, canRetry: { _ in true },
+            cache: coordinator.cache, visibleIDs: [id], overscanIDs: overscan, effectiveUploadPixels: 64,
+            allowUpgrade: false, now: now, hasImage: { _ in true }, canRetry: { _ in true },
             provideImage: { source.image(for: $0) })
     }
 
@@ -444,6 +512,7 @@ private final class ReadyGridDataSource: MetalGridDataSource {
     let flatUIDs: [PhotoUID]
     private let thumbnail: CGImage
     private(set) var imageReads = 0
+    private(set) var prefetchedRequests: [ThumbnailRequest] = []
     var retryable = true
     var unavailableUIDs: Set<PhotoUID> = []
     var onImagesAvailable: (() -> Void)?
@@ -469,6 +538,7 @@ private final class ReadyGridDataSource: MetalGridDataSource {
         return thumbnail
     }
     func warm(_ requests: [ThumbnailRequest]) {}
+    func prefetchWarm(_ requests: [ThumbnailRequest]) { prefetchedRequests.append(contentsOf: requests) }
 }
 
 @MainActor

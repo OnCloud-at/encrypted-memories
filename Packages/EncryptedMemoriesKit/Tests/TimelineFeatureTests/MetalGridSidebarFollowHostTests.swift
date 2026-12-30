@@ -51,6 +51,24 @@ struct MetalGridSidebarFollowHostTests {
                 MetalGridCoordinator.maxIndexedRectDelta(source: presented, target: fixture.settledSlots()) < 0.001,
                 "the settled grid is the last frame the presentation showed")
         }
+
+        fixture.move(through: Self.openingEdges)
+        host.scrollToFlatIndex(10_000)
+        coordinator.setPlaceholderReduceMotion(true)
+        try #require(fixture.beginZoom())
+        try #require(coordinator.releaseZoom(cancelled: false) != nil)
+        let before = coordinator.scrollOriginY
+        fixture.setSidebar(0)
+        try #require(host.followsSidebar)
+        let presented = coordinator.resizePresentationSlots(viewportSize: host.bounds.size)
+        host.settleSidebarPresentation()
+        let centre = CGPoint(x: host.bounds.midX, y: host.bounds.midY)
+        let expected = try #require(presented.first { $0.rect.contains(centre) })
+        let actual = try #require(fixture.settledSlots().first { $0.rect.contains(centre) })
+        #expect(coordinator.blocksPinchMomentum())
+        #expect(coordinator.scrollOriginY > before + 1)
+        #expect(actual.index == expected.index)
+        #expect(abs(actual.rect.midY - expected.rect.midY) < 0.001)
     }
 
     /// A second toggle during the first: the system puts the sidebar back at once. The grid must show the photos it
@@ -75,31 +93,65 @@ struct MetalGridSidebarFollowHostTests {
         #expect(MetalGridCoordinator.maxIndexedRectDelta(source: before, target: fixture.settledSlots()) < 0.001)
     }
 
+    @Test func theFirstLayoutAtAStoredSizeShowsTheNewestPhotos() throws {
+        for level in [0, 1, 2, 4, 5] {
+            let fixture = try SafeAreaHostFixture(sidebar: Self.open, storedLevel: level)
+            let grid = fixture.host.coordinator
+            #expect(grid.level == level)
+            #expect(!grid.isZoomActive)
+            #expect(grid.currentPhase() == nil)
+            #expect(abs(grid.scrollOriginY - (grid.contentSize().height - fixture.host.bounds.height)) < 1)
+        }
+    }
+
+    @Test func crossingTheOverviewBoundaryKeepsTheCommittedScrollThroughLayout() throws {
+        for edge in [0, Self.open] {
+            let fixture = try SafeAreaHostFixture(sidebar: edge)
+            let host = fixture.host
+            host.scrollToFlatIndex(10_000)
+            for level in [4, 3] {
+                host.setLevel(level)
+                let grid = host.coordinator
+                try #require(grid.level == level)
+                let committed = grid.scrollOriginY
+                grid.endZoom()
+                host.needsLayout = true
+                fixture.layout()
+                #expect(grid.scrollOriginY == committed, "level \(level), sidebar \(edge)")
+            }
+        }
+    }
+
     @Test func aSidebarThatMovesDuringAZoomWaitsForItsEnd() throws {
         let fixture = try SafeAreaHostFixture(sidebar: Self.open)
         let host = fixture.host
         let coordinator = host.coordinator
-        fixture.beginZoom()
-        try #require(coordinator.isZoomingLive)
+        try #require(fixture.beginZoom())
 
         fixture.setSidebar(0)
         #expect(!host.followsSidebar)
         #expect(coordinator.sidebarObstructionInset == Self.open, "the zoom keeps the width it began with")
 
-        coordinator.commitPinchChain(toLevel: coordinator.level, viewportSize: host.bounds.size)
+        coordinator.endZoom()
         host.step()
         fixture.layout()
         #expect(host.followsSidebar, "the grid takes the edge when the zoom has ended")
+        for _ in 0..<MetalGridScrollHost.quietTicksBeforeSidebarSettle { host.step() }
+        try #require(fixture.beginZoom())
+        coordinator.scrubZoom(toLevel: 2.5)
+        host.removeFromSuperview()
+        #expect(!coordinator.isZoomActive)
     }
 
-    /// A window resize that begins during a zoom shows no presentation. A sidebar that moves meanwhile must not be lost.
-    @Test func aSidebarThatMovesDuringAWindowResizeWithoutAPresentationIsTakenAtItsEnd() throws {
+    /// The window takes over from the zoom and still tracks the new sidebar edge.
+    @Test func aWindowResizeTakesOverFromZoomAndAppliesTheSidebarEdge() throws {
         let fixture = try SafeAreaHostFixture(sidebar: Self.open)
         let host = fixture.host
         let coordinator = host.coordinator
-        fixture.beginZoom()
+        try #require(fixture.beginZoom())
         NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: fixture.window)
-        coordinator.commitPinchChain(toLevel: coordinator.level, viewportSize: host.bounds.size)
+        #expect(!coordinator.isZoomActive)
+        #expect(coordinator.presentationResizeActive)
         fixture.setSidebar(0)
         #expect(coordinator.sidebarObstructionInset == Self.open, "the window's resize keeps the grid from following")
 
@@ -133,12 +185,13 @@ private final class SafeAreaHostFixture {
     let host: MetalGridScrollHost
     private let container = NSView()
 
-    init(sidebar: CGFloat) throws {
+    init(sidebar: CGFloat, storedLevel: Int? = nil) throws {
         _ = NSApplication.shared
         let device = try #require(MTLCreateSystemDefaultDevice())
         host = try #require(
             MetalGridScrollHost(
                 device: device, dataSource: StubMetalGridDataSource(count: 20_000), gridProfile: .testRegularTimeline))
+        if let storedLevel { host.setLevel(storedLevel) }
         let frame = NSRect(x: 0, y: 0, width: 1_080, height: 720)
         window = UnseenWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
         container.frame = frame
@@ -156,10 +209,8 @@ private final class SafeAreaHostFixture {
 
     func layout() { container.layoutSubtreeIfNeeded() }
 
-    func beginZoom() {
-        let centre = CGPoint(x: host.bounds.midX, y: host.bounds.midY)
-        let content = CGPoint(x: centre.x, y: host.coordinator.scrollOriginY + centre.y)
-        host.coordinator.beginLiveZoom(cursorContentPoint: content, viewportPoint: centre)
+    func beginZoom() -> Bool {
+        host.coordinator.beginZoom(holding: CGPoint(x: host.bounds.midX, y: host.bounds.midY), trigger: .pinch)
     }
 
     /// Moves the sidebar through `edges` and lets it rest until the grid has settled.

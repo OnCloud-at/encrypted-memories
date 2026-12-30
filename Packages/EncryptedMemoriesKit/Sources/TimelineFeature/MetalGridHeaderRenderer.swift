@@ -20,7 +20,8 @@ final class MetalGridHeaderRenderer {
     }
 
     func reposition() {
-        guard let coordinator, coordinator.showsMonthLabels, !markers.isEmpty else {
+        // The labels belong to a settled grid: while the photos change their size, no place is a month's place.
+        guard let coordinator, coordinator.showsMonthLabels, !coordinator.isZoomActive, !markers.isEmpty else {
             hideAll()
             return
         }

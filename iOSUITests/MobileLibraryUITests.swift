@@ -344,9 +344,21 @@ final class MobileLibraryUITests: XCTestCase {
             "the last row rests at the bottom of the visible grid (\(visibleBottom)), got \(lastElement.frame)")
     }
 
+    private func zoomOut() throws {
+        let width = try app.visiblePhoto(beside: app.verticalTabColumn()).frame.width
+        for title in ["Library Options", "View Options", "Zoom Out"] {
+            let button = app.buttons[title].firstMatch
+            XCTAssertTrue(button.waitForHostedExistence())
+            button.tap()
+        }
+        let smaller = try app.visiblePhoto(beside: app.verticalTabColumn())
+        XCTAssertLessThan(smaller.frame.width, width)
+    }
+
     func testAPhotoOpensInTheViewerAndClosesAgain() throws {
         launch()
         XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        try zoomOut()
         try app.visiblePhoto(beside: app.verticalTabColumn()).tap()
 
         let close = app.buttons["Close"]
@@ -709,6 +721,7 @@ final class MobileLibraryUITests: XCTestCase {
     func testSelectingPhotosShowsTheirActionsAndDoneEndsTheSelection() throws {
         launch()
         XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        try zoomOut()
         let column = try app.verticalTabColumn()
         app.buttons["Select"].tap()
         let selectedPhoto = try app.visiblePhoto(beside: column)
