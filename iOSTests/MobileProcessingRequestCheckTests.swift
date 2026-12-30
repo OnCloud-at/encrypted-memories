@@ -54,9 +54,9 @@ import Testing
         configuration.requestAccess = { .full }
         // Match the stubbed authorization with an isolated Photos change observer.
         configuration.makeChangeMonitor = { url in
-            PhotoLibraryChangeMonitor(
-                tokenURL: url, operations: .init(fetch: { PHFetchResult<PHAsset>() },
-                                                  register: { _ in }, unregister: { _ in }))
+            let operations = PhotoLibraryChangeMonitor.Operations(
+                fetch: { PHFetchResult<PHAsset>() }, register: { _ in }, unregister: { _ in })
+            return PhotoLibraryChangeMonitor(tokenURL: url, operations: operations)
         }
         let backend = StalledUploadBackend(canUpload: true)
         let controller = PhotoLibraryBackupController(
