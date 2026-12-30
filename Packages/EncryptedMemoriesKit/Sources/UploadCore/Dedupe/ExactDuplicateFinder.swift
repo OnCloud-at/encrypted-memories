@@ -3033,8 +3033,8 @@ public struct ExactDuplicateFinder: Sendable {
             return link != intent.kept || (mains == initial && !later && !covered)
         }
         restored = restored || !trashed.isEmpty
-        // Include the keeper in the first request. Leave excess sources for the next check.
-        try await restore(Array(trashed.suffix(Self.maximumTrashRequestSize)), volumeID: intent.volumeID)
+        // A full request takes all sources. Check the keeper again before a separate restore.
+        try await restore(Array(trashed.prefix(Self.maximumTrashRequestSize)), volumeID: intent.volumeID)
         guard trashed.count <= Self.maximumTrashRequestSize else {
             throw UploadError.internalFailure(.mergedDuplicateLibraryCopyMissing)
         }

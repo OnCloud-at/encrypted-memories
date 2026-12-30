@@ -2885,10 +2885,19 @@ final class ExactDuplicateFinderTests: XCTestCase {
             }, trashedAt: server.serverTime)
         XCTAssertTrue(mergeJournal.record([intent]))
         for uid in sources + [kept] { server.personTrash(uid) }
+        server.refusedRestores = Set(sources.dropFirst().map(\.nodeID) + [kept.nodeID])
+        await finder.resolvePendingMerges()
+        XCTAssertEqual(state(of: sources[0]), .active)
+        XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
+
+        server.refusedRestores = []
+        server.personTrash(sources[0])
+        await finder.resolvePendingMerges()
+        XCTAssertEqual(sources.filter { state(of: $0) == .active }.count, limit)
+        XCTAssertEqual(state(of: kept), .trashed)
+        XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
         await finder.resolvePendingMerges()
         XCTAssertEqual(state(of: kept), .active)
-        XCTAssertEqual(sources.filter { state(of: $0) == .active }.count, limit - 1)
-        XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
         let complete = await finder.confirmNoPendingMerges()
         XCTAssertTrue(complete)
     }
