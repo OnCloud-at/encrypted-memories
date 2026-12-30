@@ -47,6 +47,14 @@ import Testing
         #expect(await script.run() == [Self.nothingYet, Self.nothingYet, Self.found, Self.found])
         #expect(script.answers.isEmpty)
         #expect(script.model.collection(.documents).content == .loading, "never the photos of another collection")
+
+        let running = ShownSmartCollection(id: .pets, content: Self.nothingYet)
+        let paused = ShownSmartCollection(id: .pets, content: Self.nothingYet, isPaused: true)
+        let finished = ShownSmartCollection(id: .pets, content: .photos([], isComplete: true))
+        #expect(finished.emptyStateCopy == PhotoFilter.smartCollection(.pets).emptyStateCopy)
+        #expect(running.emptyStateCopy != finished.emptyStateCopy)
+        #expect(script.model.collection(.pets).hint != nil && finished.hint == nil)
+        #expect(paused.emptyStateCopy.title != running.emptyStateCopy.title)
     }
 
     @Test func aReadWithoutAnAnswerIsRepeatedAndNeverLooksEmptyOrRemovesPhotos() async {
@@ -77,15 +85,5 @@ import Testing
         #expect(script.model.collection(.pets).content == Self.found, "photos on screen survive a failed read")
         await script.model.follow(nil, in: .init(revision: { 1 }, isPaused: { false }, read: { _ in .loading }))
         #expect(script.model.collection(.pets).content == .loading, "a closed collection is forgotten")
-    }
-
-    @Test func aRunningAnalysisIsNeverDescribedAsNoPhotos() {
-        func shown(_ content: SmartCollectionContent) -> ShownSmartCollection { .init(id: .pets, content: content) }
-        let finished = shown(.photos([], isComplete: true))
-        #expect(finished.emptyStateCopy == PhotoFilter.smartCollection(.pets).emptyStateCopy)
-        #expect(shown(Self.nothingYet).emptyStateCopy != finished.emptyStateCopy)
-        #expect(shown(Self.found).hint != nil && finished.hint == nil)
-        let paused = ShownSmartCollection(id: .pets, content: Self.nothingYet, isPaused: true)
-        #expect(paused.emptyStateCopy.title != shown(Self.nothingYet).emptyStateCopy.title)
     }
 }

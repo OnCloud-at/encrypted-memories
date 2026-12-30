@@ -21,6 +21,7 @@ struct MobileViewerInfoSheet<SimilarPhotos: View>: View {
     let placeName: String?
     let onRetry: () -> Void
     let onClose: () -> Void
+    var extraInfo: AnyView = AnyView(EmptyView())
     @ViewBuilder let similarPhotos: SimilarPhotos
 
     private var metadata: PhotoMetadata? {
@@ -31,7 +32,10 @@ struct MobileViewerInfoSheet<SimilarPhotos: View>: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 24) {
-                    ViewerInfoCaptureSection(item, metadata: metadata)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ViewerInfoCaptureSection(item, metadata: metadata)
+                        extraInfo
+                    }
                     fileSection
                     locationSection
                     albumsSection

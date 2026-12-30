@@ -28,7 +28,10 @@ public extension View {
         recentSearches: [String] = [],
         suggestions: [SmartSearchSuggestionItem] = [],
         isUpdatingSuggestions: Bool = false,
-        onClearRecentSearches: @escaping () -> Void = {}
+        onClearRecentSearches: @escaping () -> Void = {},
+        peopleTokens: Binding<[PeopleSearchToken]> = .constant([]),
+        peopleSearch: MLSmartSearchController? = nil,
+        peopleThumbnail: @escaping PeopleThumbnail = { _ in nil }
     ) -> some View {
         modifier(
             SmartSearchToolbarModifier(
@@ -42,7 +45,8 @@ public extension View {
                 recentSearches: recentSearches,
                 suggestions: suggestions,
                 isUpdatingSuggestions: isUpdatingSuggestions,
-                onClearRecentSearches: onClearRecentSearches
+                onClearRecentSearches: onClearRecentSearches,
+                peopleTokens: peopleTokens, peopleSearch: peopleSearch, peopleThumbnail: peopleThumbnail
             ))
     }
 
@@ -73,6 +77,10 @@ private struct SmartSearchToolbarModifier: ViewModifier {
     let suggestions: [SmartSearchSuggestionItem]
     let isUpdatingSuggestions: Bool
     let onClearRecentSearches: () -> Void
+    @Binding var peopleTokens: [PeopleSearchToken]
+    let peopleSearch: MLSmartSearchController?
+    let peopleThumbnail: PeopleThumbnail
+    @State private var peopleSuggestions = PeopleSearchSuggestions()
 
     func body(content: Content) -> some View {
         #if os(iOS)
@@ -89,33 +97,44 @@ private struct SmartSearchToolbarModifier: ViewModifier {
         content
             .searchable(
                 text: $text,
+                tokens: $peopleTokens,
                 isPresented: $isPresented,
                 placement: placement,
                 prompt: prompt
-            )
+            ) { person in
+                Text(person.name)
+            }
+            .task(id: peopleRequest) { await peopleSuggestions.follow(peopleRequest, search: peopleSearch) }
             .smartSearchScopes(
                 scope: $scope,
                 availableScopes: availableScopes,
                 isEnabled: isEnabled
             )
             .searchSuggestions {
-                if isUpdatingSuggestions {
-                    Text(L10n.string("search.suggestions_loading"))
-                }
-                if !recentSearches.isEmpty {
-                    Section(L10n.string("search.recent")) {
-                        ForEach(recentSearches, id: \.self) { query in
-                            Label(query, systemImage: "clock.arrow.circlepath")
-                                .searchCompletion(query)
-                        }
-                        Button(L10n.string("search.clear"), action: onClearRecentSearches)
+                if peopleTokens.isEmpty {
+                    PeopleSearchChoices(
+                        peopleSuggestions.matching(text, search: peopleSearch), thumbnail: peopleThumbnail
+                    ) { person in
+                        peopleTokens = [person]
+                        text = ""
                     }
-                }
-                if !suggestions.isEmpty {
-                    Section(L10n.string("search.suggestions")) {
-                        ForEach(suggestions) { suggestion in
-                            Label(suggestion.title, systemImage: "magnifyingglass")
-                                .searchCompletion(suggestion.query)
+                    if isUpdatingSuggestions {
+                        Text(L10n.string("search.suggestions_loading"))
+                    }
+                    if !recentSearches.isEmpty {
+                        Section(L10n.string("search.recent")) {
+                            ForEach(recentSearches, id: \.self) { query in
+                                Label(query, systemImage: "clock.arrow.circlepath").searchCompletion(query)
+                            }
+                            Button(L10n.string("search.clear"), action: onClearRecentSearches)
+                        }
+                    }
+                    if !suggestions.isEmpty {
+                        Section(L10n.string("search.suggestions")) {
+                            ForEach(suggestions) { suggestion in
+                                Label(suggestion.title, systemImage: "magnifyingglass")
+                                    .searchCompletion(suggestion.query)
+                            }
                         }
                     }
                 }
@@ -125,7 +144,12 @@ private struct SmartSearchToolbarModifier: ViewModifier {
             }
     }
 
+    private var peopleRequest: PeopleSearchSuggestions.Request? {
+        .init(text, search: isPresented && peopleTokens.isEmpty ? peopleSearch : nil)
+    }
+
     private func reconcileSearchQueryChange(from oldQuery: String, to newQuery: String) {
+        guard peopleTokens.isEmpty else { return }
         apply(
             SmartSearchToolbarPresentationPolicy.queryChangeAction(
                 oldQuery: oldQuery,

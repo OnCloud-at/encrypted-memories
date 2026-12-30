@@ -4,6 +4,8 @@ import AlbumCore
 import AlbumsFeature
 import Combine
 import DesignSystemCore
+import MLSearchCore
+import MLSearchFeature
 import MapUIKitAdapter
 import MediaByteCache
 import MediaCacheUIKitAdapter
@@ -40,6 +42,7 @@ struct MobilePhotoViewer: View {
     @State private var pages: TimelineSnapshot
 
     @Environment(\.dismiss) private var dismiss
+    private let openPerson: (FacePersonID) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -107,7 +110,8 @@ struct MobilePhotoViewer: View {
         viewerRouter: MobileViewerRouter,
         showsInfoInitially: Bool = false,
         followsLibraryReplacements: Bool = false, replaceMatches: ((MobileViewerPresentation) -> Void)? = nil,
-        duplicateGroup: ExactDuplicatesModel.ViewerGroup? = nil
+        duplicateGroup: ExactDuplicatesModel.ViewerGroup? = nil,
+        openPerson: @escaping (FacePersonID) -> Void = { _ in }
     ) {
         _showInfo = State(initialValue: showsInfoInitially)
         _infoReshow = State(
@@ -119,6 +123,7 @@ struct MobilePhotoViewer: View {
         self.viewerRouter = viewerRouter
         self.followsLibraryReplacements = followsLibraryReplacements
         self.duplicateGroup = duplicateGroup
+        self.openPerson = openPerson
         let pages = TimelineSnapshot(trustingOrderOf: items)
         _pages = State(initialValue: pages)
         let start = min(max(startIndex, 0), max(items.count - 1, 0))
@@ -173,7 +178,8 @@ struct MobilePhotoViewer: View {
                 if let matches {
                     MobilePhotoViewer(
                         items: matches.items, startIndex: matches.index, context: matches.context,
-                        libraryModel: libraryModel, viewerRouter: viewerRouter, replaceMatches: { self.matches = $0 }
+                        libraryModel: libraryModel, viewerRouter: viewerRouter,
+                        replaceMatches: { self.matches = $0 }, openPerson: openPerson
                     )
                     .id(matches.id)
                 }
@@ -329,7 +335,12 @@ struct MobilePhotoViewer: View {
                     albumMembershipsLoadFailed: albumMembershipsLoadFailed,
                     placeName: mapAndPlacesEnabled ? titleMetadataState.resolution?.placeName : nil,
                     onRetry: retryCurrentMetadata,
-                    onClose: { showInfo = false }
+                    onClose: { showInfo = false },
+                    extraInfo: AnyView(
+                        PeoplePhotoSection(
+                            item: editedOriginal.displayed(item), search: libraryModel.smartSearch,
+                            thumbnail: libraryModel.peopleThumbnail, picker: PersonContactPicker.present,
+                            open: openPerson))
                 ) {
                     if showInfo,
                         context.allowsSimilarPhotos(

@@ -50,11 +50,12 @@ extension XCUIElementSnapshot {
     }
 }
 
+/// The grid offers both a context menu and drag-out. A longer hold can begin a drag instead.
+let gridPhotoMenuPressDuration: TimeInterval = 0.65
+
 extension XCUIElement {
-    /// The grid offers both a context menu and drag-out. A 1.2 s hold left XCTest waiting
-    /// for animation completion twice. The caller still checks the menu and its result.
     func pressForGridPhotoMenu() {
-        press(forDuration: 0.65)
+        press(forDuration: gridPhotoMenuPressDuration)
     }
 
     /// XCTest can wait a second before it first checks a positive expectation.

@@ -17,6 +17,7 @@ struct MobileFilterGridScreen: View {
     @Environment(MobileLibraryModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let filter: PhotoFilter
+    var people: PeopleModel? = nil
 
     @Environment(MobileViewerRouter.self) private var viewerRouter
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -29,6 +30,9 @@ struct MobileFilterGridScreen: View {
     }
     private var isRouteEmpty: Bool { snapshot.isEmpty && pendingTrash.isEmpty }
     @State private var phase: Phase = .loading
+    private var personGridIsCurrent: Bool {
+        filter.personID == nil || people?.shouldCloseDetail == false
+    }
     @State private var smartCollections = SmartCollectionModel()
     @State private var selection = MobileGridSelectionController()
     @State private var contextMenu = MobileGridContextMenuController()
@@ -53,11 +57,14 @@ struct MobileFilterGridScreen: View {
     }
 
     /// The open smart collection; nil on every other route.
-    private var collection: ShownSmartCollection? { filter.smartCollection.map(smartCollections.collection) }
+    private var collection: ShownSmartCollection? {
+        if let id = filter.personID { return people?.collection(for: id) ?? .init(route: filter, content: .loading) }
+        return filter.smartCollection.map(smartCollections.collection)
+    }
 
     /// What the grid needs to rebuild. Analysis hints update independently in the navigation chrome and empty copy.
     private struct CollectionSource: Equatable {
-        let id: SmartCollectionID
+        let route: PhotoFilter
         let photos: Set<PhotoUID>?
         let failed: Bool
         let libraryRevision: UInt64
@@ -67,7 +74,7 @@ struct MobileFilterGridScreen: View {
     private var collectionSource: CollectionSource? {
         collection.map {
             CollectionSource(
-                id: $0.id,
+                route: $0.route,
                 photos: $0.photos,
                 failed: $0.content == .failed,
                 libraryRevision: model.timelineRevision,
@@ -81,6 +88,7 @@ struct MobileFilterGridScreen: View {
                 contextMenu, model: model, shown: { isShownForDeletion }, onRemoved: removeContextItems
             )
             .task(id: filter) {
+                if filter.personID != nil { return await load() }
                 guard let id = filter.smartCollection else {
                     snapshotReconciler.reset()
                     return await load()
@@ -112,7 +120,9 @@ struct MobileFilterGridScreen: View {
             ProtonColor.backgroundNorm.ignoresSafeArea()
             gridContent
         }
-        .mobileNavigationTitle(selection.barTitle(default: filter.title))
+        .mobileNavigationTitle(
+            selection.barTitle(default: filter.title), isVisible: people == nil || selection.isSelecting
+        )
         .navigationSubtitle(selection.isSelecting ? "" : collection?.hint ?? "")
         .mobileSelectionBars(isSelecting: selection.isSelecting)
         .toolbar(content: routeToolbarContent)
@@ -145,9 +155,14 @@ struct MobileFilterGridScreen: View {
         case .loading:
             GridLoadingMark()
         case .collectionFailed:
-            LibraryLoadErrorView {
-                guard let id = filter.smartCollection else { return }
-                Task { await smartCollections.refresh(id, in: model.smartSearch) }
+            if let id = filter.smartCollection {
+                LibraryLoadErrorView {
+                    Task { await smartCollections.refresh(id, in: model.smartSearch) }
+                }
+            } else {
+                ContentUnavailableView {
+                    Label(L10n.string("people.unavailable"), systemImage: "person.2")
+                }
             }
         case .failed(let message, let retryable):
             LibraryLoadErrorView(
@@ -155,7 +170,9 @@ struct MobileFilterGridScreen: View {
             ) { Task { await load() } }
             .remoteFailure(.prominent, retryable: retryable)
         case .loaded:
-            if isRouteEmpty {
+            if !personGridIsCurrent {
+                GridLoadingMark()
+            } else if isRouteEmpty {
                 LibraryEmptyView(copy: emptyCopy)
             } else if let feed = model.thumbnailFeed {
                 UIKitTimelineGrid(
@@ -173,6 +190,17 @@ struct MobileFilterGridScreen: View {
                         actionErrorTitle = L10n.string("dragout.error.title")
                         actionError = $0.localizedMessage
                     },
+                    additionalActions: people == nil
+                        ? nil
+                        : { items in
+                            guard let people else { return [] }
+                            return people.actions(for: Set(items.map(\.uid)), stillShown: stillShowsPersonPhotos).map {
+                                action in
+                                UIAction(title: action.title, image: UIImage(systemName: action.systemImage)) { _ in
+                                    Task { _ = await action.perform() }
+                                }
+                            }
+                        },
                     // Shared albums offer only reading actions and Save to Library; the shared policy decides.
                     contextMenuActions: {
                         contextMenu.actions(
@@ -280,6 +308,21 @@ struct MobileFilterGridScreen: View {
     }
 
     @ToolbarContentBuilder private func routeToolbarContent() -> some ToolbarContent {
+        if let people {
+            if !selection.isSelecting {
+                ToolbarItem(placement: .principal) { PersonTitle(model: people) }
+            }
+            ToolbarItem(placement: .bottomBar) {
+                PersonPhotoActions(
+                    model: people, selection: personGridIsCurrent ? selection.selected : [],
+                    stillShown: stillShowsPersonPhotos
+                ) {
+                    selection.finish()
+                }
+                .mobileControlVisibility(selection.isSelecting)
+            }
+            .sharedBackgroundVisibility(selection.isSelecting ? .automatic : .hidden)
+        }
         ProminentToolbarItem(placement: .topBarTrailing, isProminent: selection.isSelecting) {
             topTrailingToolbarAction
         }
@@ -338,6 +381,15 @@ struct MobileFilterGridScreen: View {
                 selection.finish()
             } label: {
                 MobileSelectionModeLabel(isSelecting: true)
+            }
+        } else if filter.personID != nil {
+            if personGridIsCurrent && phase == .loaded && !isRouteEmpty {
+                Button {
+                    selection.toggleMode()
+                } label: {
+                    MobileSelectionModeLabel(isSelecting: false)
+                }
+                .accessibilityIdentifier("people.selectPhotos")
             }
         } else if case .album = filter {
             albumActionsMenu
@@ -427,6 +479,11 @@ struct MobileFilterGridScreen: View {
     /// Shows the photos of the collection that the library holds. Without the library nothing is known yet.
     private func show(_ collection: ShownSmartCollection) async {
         guard !Task.isCancelled else { return }
+        if filter.personID != nil && !personGridIsCurrent {
+            snapshotReconciler.reset()
+            selection.finish()
+            return
+        }
         guard collection.content != .failed else {
             phase = .collectionFailed
             return
@@ -435,25 +492,39 @@ struct MobileFilterGridScreen: View {
             if phase == .collectionFailed { phase = .loading }
             return
         }
+        let collectionID = collection.route.smartCollection
         await snapshotReconciler.prepareAndPublish {
             let library = model.snapshot
             let worker = Task.detached(priority: .userInitiated) { () -> TimelineSnapshot? in
                 guard !Task.isCancelled else { return nil }
                 let items = library.items(withUIDs: photos)
                 guard !Task.isCancelled else { return nil }
-                return TimelineSnapshot(trustingOrderOf: items.filter(collection.id.allowsMember))
+                let members = collectionID.map { id in items.filter(id.allowsMember) } ?? items
+                return TimelineSnapshot(trustingOrderOf: members)
             }
-            return await withTaskCancellationHandler {
+            let shown = await withTaskCancellationHandler {
                 await worker.value
             } onCancel: {
                 worker.cancel()
             }
+            guard filter.personID == nil || (personGridIsCurrent && self.collection?.photos == photos) else {
+                return nil
+            }
+            return shown
         } onPublish: {
+            if filter.personID != nil {
+                selection.selected = TimelineSnapshot.retainedSelection(selection.selected, in: snapshot)
+            }
             phase = .loaded
         }
     }
 
+    private func stillShowsPersonPhotos(_ photos: Set<PhotoUID>) -> Bool {
+        personGridIsCurrent && photos.allSatisfy { snapshot.index(of: $0) != nil }
+    }
+
     private func open(_ item: PhotoItem) {
+        guard personGridIsCurrent else { return }
         let items = displayedItems
         let index: Int?
         if pendingTrash.isEmpty {

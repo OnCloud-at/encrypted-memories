@@ -27,11 +27,12 @@ public struct CollectionsCatalog: Equatable, Sendable {
     private let duplicateCount: Int?
     private let showsLibrary: Bool
     private let showsMap: Bool
+    private let showsPeople: Bool
 
     /// A host without tabs passes `showsLibrary`, and `showsMap` while the map is on, so that both have a place here.
     public init(
         showsAlbums: Bool, showsSharedAlbums: Bool, smartCollections: [SmartCollectionID], offersSmartSearch: Bool,
-        duplicateCount: Int?, showsLibrary: Bool = false, showsMap: Bool = false
+        duplicateCount: Int?, showsPeople: Bool = false, showsLibrary: Bool = false, showsMap: Bool = false
     ) {
         self.showsAlbums = showsAlbums
         self.showsSharedAlbums = showsSharedAlbums
@@ -40,6 +41,7 @@ public struct CollectionsCatalog: Equatable, Sendable {
         self.duplicateCount = duplicateCount
         self.showsLibrary = showsLibrary
         self.showsMap = showsMap
+        self.showsPeople = showsPeople
     }
 
     /// The sections that hold something to open or use. The fixed routes always exist, so the list is never empty.
@@ -58,7 +60,9 @@ public struct CollectionsCatalog: Equatable, Sendable {
 
     public func routes(in section: CollectionsSection) -> [PhotoFilter] {
         switch section {
-        case .top: (showsLibrary ? [.all] : []) + [.tag(.favorites)] + (showsMap ? [.map] : [])
+        case .top:
+            (showsLibrary ? [.all] : []) + [.tag(.favorites)] + (showsPeople ? [.people] : [])
+                + (showsMap ? [.map] : [])
         case .albums, .sharedWithMe: []
         case .smartCollections: smartCollections.map(PhotoFilter.smartCollection)
         case .mediaTypes: Self.mediaTypeRoutes

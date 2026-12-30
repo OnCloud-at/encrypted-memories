@@ -1656,14 +1656,14 @@ import Testing
         #expect(originalPerson.photoCount == 2 && !originalPerson.areDetailsUnreadable)
         #expect(await waitUntil { (try? await beforeRecovery.lifecycle.peopleDirectory().progress) == 1 })
         let details = FacePersonDetails(
-            name: "Anna", birthDate: .init(year: 2000, month: 3, day: 1), contactIdentifier: "entry",
+            name: "Anna", birthDate: .init(year: 2000, month: 3, day: 1), contact: .init(name: "Anna"),
             coverID: originalPerson.cover?.id)
         #expect(try await beforeRecovery.lifecycle.peopleDirectory().visible.isEmpty)
         try await beforeRecovery.lifecycle.editPerson(
             .update(
                 originalPerson,
                 [
-                    .name(details.name), .birthday(details.birthDate), .contact(details.contactIdentifier),
+                    .name(details.name), .birthday(details.birthDate), .contact(details.contact),
                     .cover(details.coverID),
                 ]))
         #expect(try await beforeRecovery.lifecycle.peopleDirectory().visible.first?.details == details)
@@ -1687,6 +1687,20 @@ import Testing
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
         let person = try #require(try await harness.lifecycle.person(originalPerson.id))
         #expect(person.details == details && person.photoCount == 2)
+        let named = try #require(try await harness.lifecycle.person(person.id))
+        try await harness.lifecycle.editPerson(.update(named, [.name("Änna Muster")]))
+        let reversed = try await harness.lifecycle.queryMatches("must ann", scope: .all, limit: 1)
+        #expect(reversed.current.all.isSuperset(of: [uid("a"), uid("b")]))
+        let renamed = try #require(try await harness.lifecycle.person(person.id))
+        try await harness.lifecycle.editPerson(.update(renamed, [.name(details.name)]))
+        let visibleDetail = try await harness.lifecycle.personDetail(person.id)
+        let visibleDirectory = try await harness.lifecycle.peopleDirectory()
+        let visibleInfo = try await harness.lifecycle.photoPeople(uid("a"))
+        await harness.lifecycle.noteLibraryChanged()
+        #expect(visibleDetail.current == nil)
+        #expect(visibleDetail.presented?.photos == [uid("a"), uid("b")])
+        #expect(visibleDirectory.visible.map(\.id) == [person.id])
+        #expect(visibleInfo.retainedMembers(identifiedBy: \.person).map(\.person) == [person.id])
         for hide in [true, false] {
             let reading = ContinuationGate()
             let count = CommitCounter()
@@ -1700,6 +1714,9 @@ import Testing
             if hide {
                 let change = try #require(try await harness.lifecycle.editPerson(.hide(person, true)))
                 #expect(try await harness.lifecycle.person(person.id) == nil)
+                #expect(visibleDetail.isRevoked && visibleDetail.presented == nil)
+                #expect(!visibleDirectory.admitsMerge(person.id) && visibleDirectory.visible.isEmpty)
+                #expect(visibleInfo.retainedMembers(identifiedBy: \.person).isEmpty)
                 try await harness.lifecycle.editPerson(.undo(change))
             } else {
                 await harness.lifecycle.noteLibraryChanged()
@@ -1709,6 +1726,84 @@ import Testing
         }
         // The limit is for the ranked candidates of the picture search. A name finds every photo of its person.
         #expect(Set(try await harness.lifecycle.searchUIDs("anna", limit: 1)).isSuperset(of: [uid("a"), uid("b")]))
+        let typed = try await harness.lifecycle.queryMatches("Anna", scope: .all, limit: 1)
+        #expect(typed.person == nil, "Typing a name does not pick a person")
+        let picked = await MLSmartSearchQueryCoordinator(
+            lifecycle: harness.lifecycle, initialScope: .semantic, debounce: .zero)
+        @MainActor func finishPick(words: String) async {
+            picked.update(query: words, person: person.id)
+            await withCheckedContinuation { done in
+                withObservationTracking {
+                    _ = picked.isSearching
+                } onChange: {
+                    done.resume()
+                }
+            }
+        }
+        @MainActor func waitForPickedPhotos(
+            _ photos: Set<PhotoUID>, using coordinator: MLSmartSearchQueryCoordinator
+        ) async {
+            let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            defer { continuation.finish() }
+            var iterator = events.makeAsyncIterator()
+            repeat {
+                let current = withObservationTracking {
+                    let filter = coordinator.personFilter(for: person.id)
+                    return filter?.isCurrent == true ? filter?.photos : nil
+                } onChange: {
+                    continuation.yield()
+                }
+                if current == photos { return }
+            } while await iterator.next() != nil
+        }
+
+        await finishPick(words: "")
+        #expect(await picked.personFilter(for: person.id)?.photos == [uid("a"), uid("b")])
+        await FixedTextEncoder.$unavailable.withValue(true) { await finishPick(words: "receipt") }
+        #expect(await picked.personFilter(for: person.id)?.terms == "receipt")
+        #expect(await picked.personFilter(for: person.id)?.photos == [uid("a"), uid("b")])
+        #expect(await picked.matches(forCommittedQuery: "receipt", person: person.id)?.all.isEmpty == true)
+        do {
+            harness.governor.set(false)
+            defer { harness.governor.set(true) }
+            var database: OpaquePointer?
+            try #require(sqlite3_open(harness.layout.faceDatabaseURL.path, &database) == SQLITE_OK)
+            defer { sqlite3_close(database) }
+            let damage =
+                "CREATE TEMP TABLE saved_face AS SELECT payload FROM faces WHERE node_id='b';"
+                + "UPDATE faces SET payload=x'00' WHERE node_id='b';"
+            try #require(sqlite3_exec(database, damage, nil, nil, nil) == SQLITE_OK)
+            await #expect(throws: FaceStoreError.unavailable) {
+                try await harness.lifecycle.pickedPersonMatches(person.id, words: "", scope: .all, limit: 1)
+            }
+            let reads = CommitCounter()
+            let changeLibraryOnRecheck: @Sendable () async -> Void = {
+                reads.increment()
+                if reads.value == 3 { await harness.lifecycle.noteLibraryChanged() }
+            }
+            await #expect(throws: MLPeopleMembershipPending.self) {
+                try await MutableAssets.$beforeRead.withValue(changeLibraryOnRecheck) {
+                    try await harness.lifecycle.pickedPersonMatches(person.id, words: "", scope: .all, limit: 1)
+                }
+            }
+            let restore = "UPDATE faces SET payload=(SELECT payload FROM saved_face) WHERE node_id='b'"
+            try #require(sqlite3_exec(database, restore, nil, nil, nil) == SQLITE_OK)
+
+            await finishPick(words: "receipt")
+            let ordinary = try #require(await picked.matches(forCommittedQuery: "receipt", person: person.id))
+            try #require(!ordinary.all.isEmpty)
+            let original = try #require(await picked.personFilter(for: person.id))
+            let anchor = try #require(try await harness.lifecycle.people(in: uid("b")).first)
+            let source = try #require(try await harness.lifecycle.person(person.id))
+            let removed = try #require(try await harness.lifecycle.editPerson(.separateFace(source, anchor)))
+            try #require(!original.photos.contains(uid("b")))
+
+            await waitForPickedPhotos([uid("a")], using: picked)
+            #expect(await picked.matches(forCommittedQuery: "receipt", person: person.id) == ordinary)
+            try await harness.lifecycle.editPerson(.undo(removed))
+            await waitForPickedPhotos([uid("a"), uid("b")], using: picked)
+            #expect(await picked.matches(forCommittedQuery: "receipt", person: person.id) == ordinary)
+        }
         try await FixedTextEncoder.$unavailable.withValue(true) { () async throws -> Void in
             #expect(Set(try await harness.lifecycle.searchUIDs("anna")) == [uid("a"), uid("b")])
             await #expect(throws: FaceStoreError.unavailable) {
@@ -1747,6 +1842,9 @@ import Testing
         #expect(afterLibraryChange == ranking && nameOnly.isDisjoint(with: afterLibraryChange))
 
         harness.assets.setHydrating([uid("a"), uid("b")])
+        await #expect(throws: MLPeopleMembershipPending.self) {
+            try await harness.lifecycle.pickedPersonMatches(person.id, words: "", scope: .all, limit: 1)
+        }
         #expect(try await harness.lifecycle.searchUIDs("anna", limit: 1).count <= 1)
         #expect(try await harness.lifecycle.people(in: uid("a")).isEmpty)
         // Photos that only another source still lists belong to no person, also before their faces are gone.
@@ -1754,6 +1852,7 @@ import Testing
             .init(uids: [uid("a"), uid("b")], uidsWithoutFaces: [uid("a"), uid("b")], isAuthoritative: false))
         #expect(try await harness.lifecycle.searchUIDs("anna", limit: 1).count <= 1)
         let directory = try await harness.lifecycle.peopleDirectory()
+        #expect(directory.availability == .pending && directory.progress == nil)
         #expect(directory.visible.isEmpty && directory.named.isEmpty)
         #expect(try await harness.lifecycle.personPhotos(person.id).isEmpty)
         #expect(try await harness.lifecycle.person(person.id) == nil)
@@ -1797,12 +1896,48 @@ import Testing
         try await resolveName()
         let ordinarySearch = try await harness.lifecycle.searchUIDs("anna", scope: .semantic)
         try #require(ordinarySearch == [uid("a")])
+        let currentPerson = try #require(try await harness.lifecycle.person(person.id))
+        let selection = await MLSmartSearchQueryCoordinator(lifecycle: harness.lifecycle, debounce: .zero)
+        @MainActor func selectPerson() async throws -> MLPeopleQueryFilter {
+            selection.update(query: "", person: person.id)
+            await withCheckedContinuation { done in
+                withObservationTracking {
+                    _ = selection.isSearching
+                } onChange: {
+                    done.resume()
+                }
+            }
+            return try #require(selection.personFilter(for: person.id))
+        }
+        let previous = try await selectPerson()
+        let lastFace = try #require(try await harness.lifecycle.people(in: uid("a")).first)
+        let lastRemoval = try #require(try await harness.lifecycle.editPerson(.separateFace(currentPerson, lastFace)))
+        let empty = try await harness.lifecycle.pickedPersonMatches(
+            person.id, words: "anna", scope: .all, limit: 1, retaining: previous)
+        if empty?.person?.photos.isEmpty == true {
+            await waitForPickedPhotos([], using: selection)
+            #expect(await !selection.isMissingPickedPerson(person.id))
+        } else {
+            Issue.record("The chosen person must stay selected with no matching photos")
+        }
+        try await harness.lifecycle.editPerson(.undo(lastRemoval))
+        if empty != nil { await waitForPickedPhotos([uid("a")], using: selection) }
+
+        let retainedPick = try await selectPerson()
+        #expect(retainedPick.photos == [uid("a")])
         let hiding = ContinuationGate()
         let beforeEdit = try await holdSearch(hiding)
-        let hidden = try #require(try await harness.lifecycle.editPerson(.hide(person, true)))
+        let hidden = try #require(try await harness.lifecycle.editPerson(.hide(currentPerson, true)))
+        #expect(retainedPick.photos.isEmpty)
+        #expect(await selection.personFilter(for: person.id) == nil)
+        #expect(await selection.matches(forCommittedQuery: "", person: person.id) == nil)
+        #expect(await selection.isMissingPickedPerson(person.id))
+        #expect(try await harness.lifecycle.pickedPersonMatches(person.id, words: "", scope: .all, limit: 1) == nil)
         hiding.release()
         #expect(await query.matches(forCommittedQuery: "anna")?.all == [])
         #expect(try await beforeEdit.value == ordinarySearch)
+        await harness.lifecycle.noteLibraryChanged()
+        #expect(hidden.canUndo)
         try await harness.lifecycle.editPerson(.undo(hidden))
         try await resolveName()
         let searching = ContinuationGate()
@@ -1810,7 +1945,7 @@ import Testing
         let editing = ContinuationGate()
         let pendingEdit = Task {
             try await MutableAssets.$beforeRead.withValue({ await editing.wait() }) {
-                try await harness.lifecycle.editPerson(.hide(person, true))
+                try await harness.lifecycle.editPerson(.hide(currentPerson, true))
             }
         }
         await editing.waitForEntry()
@@ -1824,6 +1959,7 @@ import Testing
         let failed = await harness.lifecycle.currentSnapshot()
         #expect(!failed.isEnabled && failed.removal == .pending)
         #expect(!failed.isOff && !failed.canBeTurnedOn)
+        #expect(failed.settingsSwitchDisabled(isStarting: false))
         #expect(MLSmartSearchPresentation(snapshot: failed).canRetry)
         if case .failed(let reason) = failed.phase {
             #expect(reason.kind == .storage && reason.isRetryable)
@@ -4903,6 +5039,7 @@ import Testing
         let status = MLSmartSearchPresentation(snapshot: snapshot)
         #expect(status.statusText == L10n.string("mlsearch.purge_incomplete"))
         #expect(snapshot.needsRemovalConfirmation && snapshot.removal == .unknown)
+        #expect(!snapshot.hasUsableCatalog)
         #expect(!snapshot.settingsSwitchDisabled(isStarting: false), "The switch can open removal confirmation")
         #expect(!status.canRetry && !snapshot.isSearchAvailable)
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)

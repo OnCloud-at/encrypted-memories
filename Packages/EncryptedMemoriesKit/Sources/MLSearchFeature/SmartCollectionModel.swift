@@ -33,7 +33,7 @@ public final class SmartCollectionModel {
 
     /// The open collection. One that was not read yet is loading; it never shows the photos of another collection.
     public func collection(_ id: SmartCollectionID) -> ShownSmartCollection {
-        if let shown, shown.id == id { return shown }
+        if let shown, shown.route.smartCollection == id { return shown }
         return ShownSmartCollection(id: id, content: .loading)
     }
 
@@ -49,7 +49,9 @@ public final class SmartCollectionModel {
     public func refresh(
         _ id: SmartCollectionID, in search: @autoclosure @escaping @MainActor () -> MLSmartSearchController?
     ) async {
-        if shown?.id == id, shown?.content == .failed { shown = ShownSmartCollection(id: id, content: .loading) }
+        if shown?.route.smartCollection == id, shown?.content == .failed {
+            shown = ShownSmartCollection(id: id, content: .loading)
+        }
         await refresh(id, in: Self.source(search))
     }
 
@@ -83,7 +85,7 @@ public final class SmartCollectionModel {
             answer = .failed
         }
         // A read that a switch or a close overtook says nothing about the collection on screen.
-        guard !Task.isCancelled, shown?.id == id else { return }
+        guard !Task.isCancelled, shown?.route.smartCollection == id else { return }
         let current = collection(id)
         let next: SmartCollectionContent
         switch answer {

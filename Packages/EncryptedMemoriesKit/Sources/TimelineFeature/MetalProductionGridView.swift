@@ -73,6 +73,8 @@ struct MetalProductionGridView: NSViewRepresentable {
     var initialViewportPlacement: TimelineInitialViewportPlacement = .automatic
     let onOpen: (PhotoItem, [PhotoItem]) -> Void
     var proxy: GridProxy<PhotoUID>?
+    var contextMenuForPhotos: ((Set<PhotoUID>) -> NSMenu?)?
+    var personResultID: Int64? = nil
     var selectionMode: Bool = false
     var allowsPhotoActions: Bool = true
     var isProvisionalPresentation: Bool = false
@@ -124,7 +126,9 @@ struct MetalProductionGridView: NSViewRepresentable {
         coord.lastRevealSignal = topAccessory.revealSignal
         coord.host = host
         coord.allItems = allItems
+        coord.previousPersonResultID = personResultID
         coord.onOpen = allowsPhotoActions ? onOpen : nil
+        coord.contextMenuForPhotos = allowsPhotoActions ? contextMenuForPhotos : nil
         coord.onSelectionChange = allowsPhotoActions ? onSelectionChange : nil
         coord.onDragOutFailed = onDragOutFailed
         coord.dataRevision = dataRevision
@@ -151,6 +155,13 @@ struct MetalProductionGridView: NSViewRepresentable {
             coord?.onSelectionChange?(set)
         }
         coord.selection = selection
+        host.setPhotoContextMenu(
+            available: { [weak coord] in coord?.contextMenuForPhotos != nil },
+            makeMenu: { [weak coord] uid in
+                guard let coord else { return nil }
+                let selected = coord.selection?.selected ?? []
+                return coord.contextMenuForPhotos?(selected.contains(uid) ? selected : [uid])
+            })
         coord.interaction = interaction
         // Drag-out: a threshold-crossing press on a tile starts a native NSFilePromiseProvider
         // dragging session; background presses fall through and the marquee behaves unchanged.
@@ -219,6 +230,7 @@ struct MetalProductionGridView: NSViewRepresentable {
         host.updateFillOrder(gridFillOrder)
         let coord = context.coordinator
         coord.onOpen = allowsPhotoActions ? onOpen : nil
+        coord.contextMenuForPhotos = allowsPhotoActions ? contextMenuForPhotos : nil
         coord.onSelectionChange = allowsPhotoActions ? onSelectionChange : nil
         coord.onDragOutFailed = onDragOutFailed
         coord.interaction?.selectionMode = selectionMode
@@ -232,10 +244,12 @@ struct MetalProductionGridView: NSViewRepresentable {
             listID: scrollDateLabelListID, initialViewport: routeInitialViewport,
             markers: MetalGridProductionAdapter.monthMarkers(sections: sections),
             isProvisionalPresentation: isProvisionalPresentation,
+            personResultID: personResultID,
             makeSource: {
                 MetalGridProductionAdapter.makeDataSource(
                     sections: sections, feed: feed, metadataProvider: metadataProvider)
             })
+        if personResultID != nil, host.coordinator.selectionMode && !selectionMode { coord.selection?.clear() }
         host.coordinator.setSelectionMode(selectionMode)
         host.coordinator.setFavorites(favoriteUIDs)
         let previousBadges = host.coordinator.uploadBadges
@@ -347,9 +361,11 @@ struct MetalProductionGridView: NSViewRepresentable {
         var lastRevealSignal = 0
         var selection: MetalGridSelectionController?
         var interaction: MetalGridInteractionController?
+        var contextMenuForPhotos: ((Set<PhotoUID>) -> NSMenu?)?
         var header: MetalGridHeaderRenderer?
         var a11y: MetalGridAccessibilityProvider?
         var allItems: [PhotoItem] = []
+        var previousPersonResultID: Int64?
         var onOpen: ((PhotoItem, [PhotoItem]) -> Void)?
         var onSelectionChange: ((Set<PhotoUID>) -> Void)?
         var onDragOutFailed: ((DragOutFailureKind) -> Void)?
@@ -368,6 +384,7 @@ struct MetalProductionGridView: NSViewRepresentable {
             let revision: Int
             /// Another list (route or list identity), not a refresh of the shown one.
             let replacesList: Bool
+            let personResultID: Int64?
             let markers: [(index: Int, text: String)]
             let makeSource: () -> MetalGridDataSource
         }
@@ -377,6 +394,7 @@ struct MetalProductionGridView: NSViewRepresentable {
             items: [PhotoItem], revision: Int, routeGeneration: Int, listID: AnyHashable? = nil,
             initialViewport: GridInitialViewport, markers: @autoclosure () -> [(index: Int, text: String)],
             isProvisionalPresentation: Bool = false,
+            personResultID: Int64? = nil,
             makeSource: @escaping () -> MetalGridDataSource
         ) {
             guard let host else { return }
@@ -397,7 +415,8 @@ struct MetalProductionGridView: NSViewRepresentable {
             scrollDateLabelListID = listID
             let update = OrderUpdate(
                 preservesVisibleAnchor: provisionalUpdate && !routePending,
-                items: items, revision: revision, replacesList: replacesList, markers: markers(),
+                items: items, revision: revision, replacesList: replacesList, personResultID: personResultID,
+                markers: markers(),
                 makeSource: makeSource)
             let visible = Set(host.coordinator.visibleCells().map(\.flatIndex))
             let decision: TimelineOrderRefinementPolicy.Decision =
@@ -447,10 +466,17 @@ struct MetalProductionGridView: NSViewRepresentable {
         }
 
         private func apply(_ update: OrderUpdate, viewport: GridInitialViewport, preservesPhase: Bool) {
+            let anchor = selection?.anchorIndex.flatMap { allItems.indices.contains($0) ? allItems[$0].uid : nil }
             allItems = update.items
             dataRevision = update.revision
             a11y?.items = update.items
             host?.setDataSource(update.makeSource(), initialViewport: viewport, preservingColumnPhase: preservesPhase)
+            if previousPersonResultID != update.personResultID {
+                selection?.clear()
+            } else if update.personResultID != nil, let coordinator = host?.coordinator {
+                selection?.retain(anchor: anchor) { coordinator.flatIndex(forUID: $0) }
+            }
+            previousPersonResultID = update.personResultID
             host?.scrollDateLabel?.contentChanged(update.items, replacesList: update.replacesList)
             header?.markers = update.markers
         }

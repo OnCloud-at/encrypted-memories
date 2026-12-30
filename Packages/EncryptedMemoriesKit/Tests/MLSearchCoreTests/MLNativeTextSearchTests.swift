@@ -28,22 +28,6 @@ import Testing
         #expect(MLSearchScopePolicy.availableScopes(for: []).isEmpty)
     }
 
-    @Test func defaultConfigurationSchedulesOnlyStagesThatTheAppUses() throws {
-        let configuration = try MLNativeSearchConfiguration(
-            accountIdentifier: "account",
-            capabilitySnapshot: capabilitySnapshot(kinds: Set(MLNativeAnalysisKind.allCases))
-        )
-
-        #expect(configuration.executionKey.artifacts.count == 5)
-        #expect(
-            configuration.availableBackends == [
-                .recognizedText,
-                .documentText,
-                .barcodePayload,
-            ])
-        #expect(configuration.smartCollections == SmartCollectionID.allCases)
-    }
-
     @Test func structuredDocumentsActivateOnlyWhenTheRuntimeSupportsThem() throws {
         let configuration = try MLNativeSearchConfiguration(
             accountIdentifier: "account",
@@ -73,6 +57,13 @@ import Testing
             accountIdentifier: "account",
             capabilitySnapshot: capabilitySnapshot(kinds: [.documentRecognition]))
         #expect(withoutClassification.smartCollections.isEmpty, "text alone is not enough")
+
+        let fullRuntime = try MLNativeSearchConfiguration(
+            accountIdentifier: "account",
+            capabilitySnapshot: capabilitySnapshot(kinds: Set(MLNativeAnalysisKind.allCases)))
+        #expect(fullRuntime.executionKey.artifacts.count == 5)
+        #expect(fullRuntime.availableBackends == [.recognizedText, .documentText, .barcodePayload])
+        #expect(fullRuntime.smartCollections == SmartCollectionID.allCases)
     }
 
     @Test func activeConfigurationExcludesAvailableNonIndexedCapabilities() throws {

@@ -48,6 +48,8 @@ struct MobileTimelineScreen: View {
     /// Whether the Photos tab is the active surface. Threaded into the grid so a hidden grid stops its
     /// render loop; defaults to true so previews/other embeds keep the grid live.
     var isActive: Bool = true
+    private let searchPerson: FacePersonID?
+    private let clearSearchPerson: () -> Void
     /// Extra points reserved between the safe-area top and the first grid row while the search scope
     /// picker is presented (issue #944). Passed straight through to `UIKitTimelineGrid.scopeBarGap`;
     /// zero on every surface without a scope picker.
@@ -114,7 +116,9 @@ struct MobileTimelineScreen: View {
         searchText: Binding<String> = .constant(""),
         searchScope: Binding<MLSearchScope> = .constant(.all),
         searchLanding: MobileSearchLandingContent = MobileSearchLandingContent(),
-        activeSearchSuggestion: TimelineSearchSuggestion? = nil
+        activeSearchSuggestion: TimelineSearchSuggestion? = nil,
+        searchPerson: FacePersonID? = nil,
+        clearSearchPerson: @escaping () -> Void = {}
     ) {
         self.surface = surface
         self.isActive = isActive
@@ -124,6 +128,8 @@ struct MobileTimelineScreen: View {
         _searchScope = searchScope
         self.searchLanding = searchLanding
         self.activeSearchSuggestion = activeSearchSuggestion
+        self.searchPerson = searchPerson
+        self.clearSearchPerson = clearSearchPerson
     }
 
     /// Indicates that a selection action is running, so the other toolbar buttons disable together.
@@ -191,6 +197,10 @@ struct MobileTimelineScreen: View {
                     if outcome.recommit { scheduleSearchCommit(searchText) }
                 }
                 .onChange(of: searchText) { _, value in scheduleSearchCommit(value) }
+                .onChange(of: searchPerson) { _, _ in scheduleSearchCommit(searchText) }
+                .onChange(of: semanticQuery?.isMissingPickedPerson(searchPerson) == true) { _, missing in
+                    if missing { clearSearchPerson() }
+                }
                 .onChange(of: selection.isSelecting || refinement.isActive) { _, hidesArea in
                     // Only the library screen owns the area; the search screen's own selection leaves it alone.
                     if hidesArea, surface == .library { sceneContext.onThisDay.model?.close() }
@@ -504,7 +514,8 @@ struct MobileTimelineScreen: View {
     /// filter/flatten work runs once in TimelineCore, never synchronously from `body`.
     private var visibleItems: [PhotoItem] {
         guard hasProjectionCriteria else { return model.gridItems }
-        return searchProjection?.retained(for: searchKey).presentationItems ?? model.items
+        return searchProjection?.retained(for: searchKey).presentationItems
+            ?? (searchPerson == nil ? model.items : [])
     }
 
     private var usesTopLeadingProjection: Bool {
@@ -528,7 +539,7 @@ struct MobileTimelineScreen: View {
     }
 
     private var showsSearchLanding: Bool {
-        surface == .search && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        surface == .search && searchPerson == nil && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Whether the system scope picker is presented above this grid. Mirrors `SmartSearchScopesModifier`:
@@ -806,7 +817,8 @@ struct MobileTimelineScreen: View {
     }
 
     private var hasSearchQuery: Bool {
-        committedSuggestionMatches != nil || !TimelineSearchQuery(normalizedCommittedSearchText).isEmpty
+        return searchPerson != nil || committedSuggestionMatches != nil
+            || !TimelineSearchQuery(normalizedCommittedSearchText).isEmpty
     }
 
     private var hasProjectionCriteria: Bool {
@@ -814,17 +826,22 @@ struct MobileTimelineScreen: View {
     }
 
     private var isCommittedSemanticSearchPending: Bool {
-        committedSuggestionMatches == nil
-            && semanticQuery?.isResolving(committedQuery: normalizedCommittedSearchText) == true
+        MLSmartSearchQueryCoordinator.isProjectionPending(
+            semanticQuery, query: normalizedCommittedSearchText, person: searchPerson,
+            hasCommittedSuggestion: committedSuggestionMatches != nil)
     }
 
     /// The text query that file names can match; a structured suggestion has none.
     private var nameQuery: String {
-        committedSuggestionMatches == nil ? normalizedCommittedSearchText : ""
+        committedPeopleFilter?.terms ?? (committedSuggestionMatches == nil ? normalizedCommittedSearchText : "")
+    }
+
+    private var committedPeopleFilter: MLPeopleQueryFilter? {
+        semanticQuery?.personFilter(for: searchPerson)
     }
 
     private var searchKey: TimelineSearchProjectionKey {
-        if let committedSuggestionMatches {
+        if searchPerson == nil, let committedSuggestionMatches {
             // A structured suggestion replaces the text query: its title is display text, not search terms.
             return TimelineSearchProjectionKey(
                 sourceRevision: model.timelineRevision,
@@ -837,10 +854,13 @@ struct MobileTimelineScreen: View {
         }
         return TimelineSearchProjectionKey(
             sourceRevision: model.timelineRevision,
-            query: normalizedCommittedSearchText,
+            query: nameQuery,
             context: TimelineSearchContext(favoriteUIDs: model.favoriteUIDs, photoNames: photoNames),
-            semanticMatches: semanticQuery?.matches(forCommittedQuery: normalizedCommittedSearchText),
-            refinement: refinement
+            semanticMatches: semanticQuery?.matches(
+                forCommittedQuery: normalizedCommittedSearchText, person: searchPerson),
+            refinement: refinement,
+            requiredUIDs: committedPeopleFilter?.photos,
+            personID: searchPerson?.rawValue
         )
     }
 
@@ -882,6 +902,9 @@ struct MobileTimelineScreen: View {
         else { return }
         withAnimation(.easeInOut(duration: 0.18)) {
             searchProjection = projection
+            if key.personID != nil {
+                selection.selected = TimelineSnapshot.retainedSelection(selection.selected, in: projection.snapshot)
+            }
             contentTransitionSignal &+= 1
             if refinementTopPlacementPending, key.refinement == refinement {
                 refinementTopPlacementPending = false
@@ -896,7 +919,7 @@ struct MobileTimelineScreen: View {
     private func scheduleSearchCommit(_ value: String) {
         searchDebounce.cancel()
         let normalizedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if normalizedValue.isEmpty {
+        if normalizedValue.isEmpty && searchPerson == nil {
             if searchSessionActive {
                 searchSessionActive = false
                 projectionRestoreAnchor = searchReturnAnchor
@@ -922,8 +945,9 @@ struct MobileTimelineScreen: View {
             semanticQuery = nil
             semanticQueryLifecycle = nil
         }
-        if case .structured(let suggestion) = SmartSearchDiscoveryModel.commitDecision(
-            selected: activeSearchSuggestion, for: normalizedValue, scope: searchScope)
+        if searchPerson == nil,
+            case .structured(let suggestion) = SmartSearchDiscoveryModel.commitDecision(
+                selected: activeSearchSuggestion, for: normalizedValue, scope: searchScope)
         {
             // A selected suggestion already carries its result set. Commit it in the same update, without the
             // typing debounce, so the grid never shows the full library in between; a semantic query for its
@@ -933,8 +957,8 @@ struct MobileTimelineScreen: View {
             committedSearchText = value
             return
         }
-        semanticQuery?.update(query: value)
-        if normalizedValue.isEmpty {
+        semanticQuery?.update(query: value, person: searchPerson)
+        if normalizedValue.isEmpty && searchPerson == nil {
             committedSuggestion = nil
             committedSearchText = ""
             return

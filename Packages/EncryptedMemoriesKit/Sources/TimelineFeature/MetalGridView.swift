@@ -16,6 +16,11 @@ final class MetalGridView: MTKView {
 final class MetalGridDocumentSpacer: NSView {
     /// Reports a click in content coordinates with its click count + modifier keys.
     var onClick: ((CGPoint, Int, GridClickModifiers) -> Void)?
+    var contextMenuAt: ((CGPoint) -> NSMenu?)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        contextMenuAt?(convert(event.locationInWindow, from: nil)) ?? super.menu(for: event)
+    }
     /// Raw trackpad magnify events (for the continuous live-pinch lattice scrub; see `handleMagnify`).
     var onMagnify: ((NSEvent) -> Void)?
     /// While this returns true (a pinch / its settle / post-pinch grace is in flight) scrollWheel events are

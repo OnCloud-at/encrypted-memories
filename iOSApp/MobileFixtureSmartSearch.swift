@@ -28,18 +28,27 @@ import PhotosCore
                 total: 1, completed: 1, skipped: 0, permanentFailure: 0, retryPending: 0, generation: 1)
         }
 
-        @MainActor static func makeController(directory: URL, pets: [PhotoItem]) -> MLSmartSearchController {
+        @MainActor static func makeController(
+            directory: URL, pets: [PhotoItem], portraits: [PhotoUID]
+        ) -> MLSmartSearchController {
             let search = MobileFixtureSmartSearch(pets: Set(pets.map(\.uid)))
             let layout = MLModelInstallLayout(rootDirectory: directory.appendingPathComponent("smart-search"))
+            let installer = MLModelInstaller(layout: layout, transport: URLSessionMLModelArtifactTransport())
+            let count = FixturePortrait.count
+            let groups = (0..<count).map { offset in
+                stride(from: offset, to: portraits.count, by: count).map { portraits[$0] }
+            }
+            let faces: FaceIndex? =
+                portraits.isEmpty ? nil : .fixture(layout: layout, installer: installer, groups: groups)
             return MLSmartSearchController(
                 lifecycle: MLSmartSearchLifecycle(
                     dependencies: .init(
                         catalog: .init(entries: []), layout: layout, stateStore: State(),
-                        installer: MLModelInstaller(layout: layout, transport: URLSessionMLModelArtifactTransport()),
+                        installer: installer,
                         storeProvider: NoSemanticSearch(), runtimeProvider: NoSemanticSearch(),
-                        assetsProvider: { .authoritative([]) },
+                        assetsProvider: { .authoritative(portraits) },
                         nativeSearchFactory: { search },
-                        governor: MLAlwaysPermitsIndexing(), allowsDeveloperModels: false)))
+                        governor: MLAlwaysPermitsIndexing(), allowsDeveloperModels: false, faces: faces)))
         }
 
         func availableBackends() -> Set<MLSearchBackend> { [] }

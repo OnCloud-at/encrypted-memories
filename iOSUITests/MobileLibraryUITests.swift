@@ -843,7 +843,29 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(keyboardExists, "Search tab must focus the keyboard")
         guard keyboardExists else { return }
         if UIDevice.current.userInterfaceIdiom == .phone {
-            field.typeText("Spring")
+            XCTAssertTrue(field.typeHostedText("alpha"))
+            // Alpha is the January fixture section. The previous library grid stays mounted while search resolves.
+            let matchingPhoto = app.buttons.matching(
+                NSPredicate(format: "label BEGINSWITH %@", "Photo, Jan 12, 2026")
+            ).firstMatch
+            let showsMatchingPhoto = matchingPhoto.waitForHostedExistence()
+            XCTAssertTrue(showsMatchingPhoto, "Search must show matching photos")
+            guard showsMatchingPhoto else { return }
+            app.pressOnScreen(matchingPhoto, forDuration: gridPhotoMenuPressDuration)
+            let addToAlbum = app.buttons["Add to Album"].firstMatch
+            XCTAssertTrue(addToAlbum.waitForHostedExistence(), "Holding a search result must open the photo menu")
+            let viewerClose = app.buttons["viewer.originalAvailable"]
+            XCTAssertFalse(viewerClose.exists, "Holding a search result must leave the viewer closed")
+            addToAlbum.tap()
+            let cancel = app.barButton(titled: "Cancel")
+            XCTAssertTrue(cancel.waitForHostedExistence())
+            cancel.tap()
+            XCTAssertTrue(cancel.waitForHostedDisappearance())
+            XCTAssertTrue(matchingPhoto.waitForHostedExistence())
+            app.tapOnScreen(matchingPhoto)
+            XCTAssertTrue(viewerClose.waitForHostedExistence(), "A short tap must open the viewer")
+            viewerClose.tap()
+            XCTAssertTrue(field.waitForHostedExistence())
         }
         if UIDevice.current.userInterfaceIdiom == .pad {
             let openScreenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())

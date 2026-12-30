@@ -25,10 +25,18 @@ public actor FaceIndex {
     }
 
     /// The state of the pass after a step.
-    struct Step: Sendable {
+    struct Step: Equatable, Sendable {
         let photos: Int
         let remaining: Int
         let deferred: Int
+
+        /// Publish the first discoveries promptly, then coalesce background changes by completed progress.
+        var directoryCheckpoint: Int? {
+            guard photos > 0, remaining > deferred else { return nil }
+            let done = photos - remaining
+            let earlyPhotos = 20
+            return min(done, earlyPhotos) + max(0, done - earlyPhotos) / max(1, photos / 100)
+        }
     }
 
     /// Nil until the first sweep. Unavailable thumbnails still count as unfinished.
@@ -39,6 +47,26 @@ public actor FaceIndex {
             inventory.isAuthoritativeForFaces
         else { return nil }
         return fraction
+    }
+
+    private struct UnavailableInstallation: Equatable {
+        let model: MLModelCatalogEntry
+        var availability: PeopleDirectory.Availability
+    }
+
+    private var unavailableInstallation: UnavailableInstallation? {
+        didSet { if unavailableInstallation != oldValue { notifyObservers() } }
+    }
+
+    private var unavailableAnalysis: UnavailableInstallation? {
+        didSet { if unavailableAnalysis != oldValue { notifyObservers() } }
+    }
+
+    func availability(for model: MLModelCatalogEntry) -> PeopleDirectory.Availability {
+        guard model.downloadPlan != nil else { return .unavailable }
+        if let status = unavailableAnalysis, status.model == model { return status.availability }
+        if let status = unavailableInstallation, status.model == model { return status.availability }
+        return .pending
     }
 
     private let layout: MLModelInstallLayout
@@ -135,6 +163,8 @@ public actor FaceIndex {
         await releaseMemory()
         active = nil
         verified = nil
+        unavailableInstallation = nil
+        unavailableAnalysis = nil
         prepared = nil
         stopped = nil
         retryAt = nil
@@ -147,7 +177,13 @@ public actor FaceIndex {
         notifyObservers()
     }
 
-    func releaseMemory() async { await active?.pass.releaseMemory() }
+    func releaseMemory() async {
+        if let active {
+            await active.pass.releaseMemory()
+        } else {
+            store?.releaseMemory()
+        }
+    }
 
     // MARK: - Pass
 
@@ -182,11 +218,15 @@ public actor FaceIndex {
             guard let record = installer.installedRecord(for: entry, revision: plan.revision) else {
                 active = nil
                 prepared = nil
+                if unavailableInstallation?.model != entry {
+                    unavailableInstallation = .init(model: entry, availability: .awaitingDownload)
+                }
                 if allowsInstallation, permitsDownload() {
                     install(entry, revision: plan.revision, admitted: admitted, installed)
                 }
                 return .rest(retry)
             }
+            unavailableInstallation = nil
             verified = (entry, record)
         }
         return .analysis
@@ -240,6 +280,7 @@ public actor FaceIndex {
             do {
                 let record = try await installer.install(entry) { _ in }
                 try Task.checkCancellation()
+                unavailableInstallation = nil
                 verified = (entry, record)
                 nextInstallation = nil
                 await installer.removeInstalledRevisions(of: entry.id, keeping: revision)
@@ -247,6 +288,15 @@ public actor FaceIndex {
                 if Task.isCancelled || MLModelInstallError.isCancellation(error) {
                     nextInstallation = nil
                 } else {
+                    if case .insufficientStorage(let required, _) = error as? MLModelInstallError {
+                        unavailableInstallation = .init(
+                            model: entry, availability: .insufficientStorage(requiredBytes: required))
+                    } else if DeviceStorage.isOutOfSpace(error) {
+                        unavailableInstallation = .init(
+                            model: entry, availability: .insufficientStorage(requiredBytes: nil))
+                    } else {
+                        unavailableInstallation = .init(model: entry, availability: .awaitingDownload)
+                    }
                     PhotoDiagnostics.shared.increment("ml.faces.modelInstallFailed")
                 }
             }
@@ -264,7 +314,7 @@ public actor FaceIndex {
         var earlierFailures = 0
         do {
             let pass = try await pass(for: entry)
-            var before = await pass.remaining
+            let before = await pass.remaining
             // A failed commit leaves its queue in place.
             if prepared != work {
                 let library = inventory.uidsForFaces
@@ -272,10 +322,8 @@ public actor FaceIndex {
                 fraction = nil
                 prepared = work
                 photos = library.count
-                before = photos
-            } else if let stopped, before == 0 {
+            } else if stopped != nil, before == 0 {
                 await pass.retryDeferred()
-                before = stopped.deferred
             }
             stopped = nil
             earlierFailures = await pass.deferredPhotos
@@ -285,7 +333,7 @@ public actor FaceIndex {
             let deferred = await pass.deferredPhotos
             let done = photos - remaining - deferred
             fraction = photos == 0 ? 1 : Double(done) / Double(photos)
-            if remaining != before || !hasMore { notifyObservers() }
+            unavailableAnalysis = nil
             let step = Step(photos: photos, remaining: remaining + deferred, deferred: deferred)
             if !hasMore {
                 stopped = step
@@ -302,7 +350,11 @@ public actor FaceIndex {
             if prepared == work, photos > 0, remaining + deferred > 0 {
                 fraction = Double(photos - remaining - deferred) / Double(photos)
             }
-            notifyObservers()
+            if DeviceStorage.isOutOfSpace(error) {
+                unavailableAnalysis = .init(model: entry, availability: .insufficientStorage(requiredBytes: nil))
+            } else if prepared != work || deferred <= earlierFailures {
+                unavailableAnalysis = .init(model: entry, availability: .unavailable)
+            }
             PhotoDiagnostics.shared.increment("ml.faces.stepFailed")
             let step = Step(photos: photos, remaining: remaining + deferred, deferred: deferred)
             // An input error advanced the queue. A storage or load failure did not and must back off.

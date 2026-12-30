@@ -17,6 +17,7 @@ struct InfoPanelView<SimilarPhotos: View>: View {
     let isLoadingAlbumMemberships: Bool
     let albumMembershipsLoadFailed: Bool
     let onRetry: () -> Void
+    let extraInfo: AnyView
     @ViewBuilder let similarPhotos: SimilarPhotos
 
     private var metadata: PhotoMetadata? { metadataLoadState.metadata }
@@ -24,7 +25,10 @@ struct InfoPanelView<SimilarPhotos: View>: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                ViewerInfoCaptureSection(item, metadata: metadata)
+                VStack(alignment: .leading, spacing: 0) {
+                    ViewerInfoCaptureSection(item, metadata: metadata)
+                    extraInfo
+                }
                 locationSection
                 fileSection
                 if canLoadAlbumMemberships {

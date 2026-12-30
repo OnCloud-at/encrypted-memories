@@ -14,7 +14,8 @@ public extension CollectionsCatalog {
             showsAlbums: albums?.showsAlbumsSection == true,
             showsSharedAlbums: albums?.showsSharedAlbumsSection == true,
             smartCollections: search?.smartCollections ?? [], offersSmartSearch: search?.canBeTurnedOn == true,
-            duplicateCount: duplicates?.collectionBadge, showsLibrary: showsLibrary, showsMap: showsMap)
+            duplicateCount: duplicates?.collectionBadge, showsPeople: search?.isEnabled == true,
+            showsLibrary: showsLibrary, showsMap: showsMap)
     }
 }
 

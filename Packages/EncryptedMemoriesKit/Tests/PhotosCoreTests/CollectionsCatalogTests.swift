@@ -10,12 +10,14 @@ struct CollectionsCatalogTests {
         }
         var catalog = CollectionsCatalog(
             showsAlbums: true, showsSharedAlbums: true, smartCollections: SmartCollectionID.allCases,
-            offersSmartSearch: false, duplicateCount: 3, showsLibrary: true, showsMap: true)
+            offersSmartSearch: false, duplicateCount: 3, showsPeople: true, showsLibrary: true, showsMap: true)
         #expect(catalog.sections == CollectionsSection.allCases)
         #expect(
-            catalog.sections.flatMap(catalog.routes) == [.all, .tag(.favorites), .map]
+            catalog.sections.flatMap(catalog.routes) == [.all, .tag(.favorites), .people, .map]
                 + SmartCollectionID.allCases.map(PhotoFilter.smartCollection)
                 + PhotoTag.allCases.filter { $0 != .favorites }.map(PhotoFilter.tag) + [.duplicates, .trash])
+        #expect(!PhotoFilter.people.hasTimeline && PhotoFilter.person(1).hasTimeline)
+        #expect(PhotoFilter.people.needsSmartSearch && PhotoFilter.person(1).needsSmartSearch)
         #expect(catalog.badge(for: .duplicates) == 3)
 
         catalog = sparse(offersSmartSearch: false)

@@ -8,6 +8,8 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
     public let refinement: TimelineRefinement
     /// Resolved result set of a selected structured suggestion; `nil` for ordinary text search.
     public let requiredUIDs: Set<PhotoUID>?
+    public let personID: Int64?
+    public let personRevoked: Bool
     /// The photos of the open smart collection; `nil` outside one.
     public let collectionUIDs: Set<PhotoUID>?
     public let collectionID: SmartCollectionID?
@@ -19,6 +21,8 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
         semanticMatches: PhotoSearchMatches?,
         refinement: TimelineRefinement = .all,
         requiredUIDs: Set<PhotoUID>? = nil,
+        personID: Int64? = nil,
+        personRevoked: Bool = false,
         collectionUIDs: Set<PhotoUID>? = nil,
         collectionID: SmartCollectionID? = nil
     ) {
@@ -28,6 +32,8 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
         self.semanticMatches = semanticMatches
         self.refinement = refinement
         self.requiredUIDs = requiredUIDs
+        self.personID = personID
+        self.personRevoked = personRevoked
         self.collectionUIDs = collectionUIDs
         self.collectionID = collectionID
     }
@@ -38,6 +44,11 @@ public struct TimelineSearchProjectionKey: Hashable, Sendable {
 public final class TimelineSearchProjection: Sendable {
     /// A grid awaiting its replacement may keep an ordinary result, never a revoked name match.
     public func retained(for request: TimelineSearchProjectionKey) -> TimelineSearchProjection {
+        if key.personID != nil || request.personID != nil {
+            guard key.personID == request.personID, !request.personRevoked
+            else { return TimelineSearchProjection(key: request, sections: [], revision: revision &+ 4) }
+            return self
+        }
         guard let ordinary else { return self }
         return key.semanticMatches === request.semanticMatches ? self : ordinary
     }
@@ -79,12 +90,13 @@ public final class TimelineSearchProjection: Sendable {
             isDateOrdered = true
         }
         self.revision = revision
-        if let matches = key.semanticMatches, matches.hasNameOnly {
+        if key.personID == nil, let matches = key.semanticMatches, matches.hasNameOnly {
             // Keep lexical and independently ranked matches ready while a changed name is resolved.
             let plain = TimelineSearchProjectionKey(
                 sourceRevision: key.sourceRevision, query: key.query, context: key.context,
                 semanticMatches: matches.ordinary,
-                refinement: key.refinement, requiredUIDs: key.requiredUIDs)
+                refinement: key.refinement, requiredUIDs: key.requiredUIDs,
+                collectionUIDs: key.collectionUIDs)
             ordinary = TimelineSearchProjection(key: plain, sections: filtered, revision: revision &+ 4)
         } else {
             ordinary = nil

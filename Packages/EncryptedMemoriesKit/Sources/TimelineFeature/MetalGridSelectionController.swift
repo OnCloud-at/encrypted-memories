@@ -21,6 +21,11 @@ final class MetalGridSelectionController {
         onChange?(selected)
     }
 
+    func retain(anchor: PhotoUID?, index: (PhotoUID) -> Int?) {
+        guard core.retain(anchorIndex: anchor.flatMap(index), contains: { index($0) != nil }) else { return }
+        onChange?(selected)
+    }
+
     /// Apply a single click on the item at `flatIndex` (`uid`), using the modifier-driven decision.
     func click(
         flatIndex: Int, uid: PhotoUID, orderedUIDs: [PhotoUID], modifiers: GridClickModifiers, selectionMode: Bool

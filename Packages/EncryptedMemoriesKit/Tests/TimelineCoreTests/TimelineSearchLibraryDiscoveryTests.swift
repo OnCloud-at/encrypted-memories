@@ -142,6 +142,15 @@ import Testing
                 collectionUIDs: members, collectionID: .pets),
             sections: [section])
         #expect(Set(pets.snapshot.items.map(\.uid)) == members)
+
+        let person = ShownSmartCollection(route: .person(1), content: .photos(members, isComplete: true))
+        let peoplePhotos = TimelineSearchProjection(
+            key: .init(
+                sourceRevision: 0, query: "", context: context, semanticMatches: nil,
+                personID: person.route.personID, collectionUIDs: person.photos,
+                collectionID: person.route.smartCollection),
+            sections: [section])
+        #expect(Set(peoplePhotos.snapshot.items.map(\.uid)) == members)
     }
 
     // MARK: Fixtures

@@ -12,6 +12,31 @@ import Testing
 
 @MainActor
 @Suite(.serialized) struct TimelineVisibleContentTests {
+    @Test func aCoveredTimelineCannotChangeTheVisibleGridSelection() {
+        let feed = makeVisibleContentFeed()
+        let model = TimelineViewModel(repository: VisibleContentRepository(timelines: []), feed: feed.feedCore)
+        let mapPhoto = photo("map", month: 1).uid
+        let libraryPhoto = photo("library", month: 2).uid
+        var route = PhotoFilter.map
+        var selected: Set = [mapPhoto]
+        let view = TimelineView(
+            model: model, feed: feed,
+            allowsSelectionUpdates: { route.hasTimeline },
+            onSelectionChange: { selected = $0 },
+            onPersonProjection: { selected = TimelineSnapshot.retainedSelection(selected, in: $0) })
+
+        view.onPersonProjection(TimelineSnapshot())
+        #expect(selected == [mapPhoto])
+        view.onSelectionChange([libraryPhoto])
+        #expect(selected == [mapPhoto])
+
+        route = .all
+        view.onSelectionChange([libraryPhoto])
+        #expect(selected == [libraryPhoto])
+        view.onPersonProjection(TimelineSnapshot())
+        #expect(selected.isEmpty)
+    }
+
     #if DEBUG
         @Test(.timeLimit(.minutes(1)))
         func aLaterPageFailureReplacesTheNativeGridAndRetryStartsWithOnlyNewRows() async throws {
