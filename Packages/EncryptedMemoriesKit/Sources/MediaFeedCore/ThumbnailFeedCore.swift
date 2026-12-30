@@ -345,6 +345,9 @@ public actor ThumbnailFeedCore {
     /// Advances when the feed stops, so a waiting direct caller never starts a load after teardown.
     private var localGeneration: UInt64 = 0
     private nonisolated let configuration: ThumbnailFeedCoreConfiguration
+
+    /// The pixel cap used when a consumer reads the existing default thumbnail.
+    public nonisolated var defaultThumbnailPixels: CGFloat { configuration.targetPixels }
     private nonisolated let coverageStore: (any ThumbnailCoverageCheckpointStore)?
     private nonisolated let diagnostics: PhotoDiagnostics
     private nonisolated let crawlGate: ThumbnailCrawlGate

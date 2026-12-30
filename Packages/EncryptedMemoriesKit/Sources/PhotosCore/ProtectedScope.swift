@@ -191,6 +191,16 @@ public final class AccessGate {
     /// The entry check for a route, a command or a view.
     public func admits(_ scope: ProtectedScope) -> Bool { state(of: scope) == .unlocked }
 
+    /// A handoff started in the open area expires if that area relocks, even if it is opened again before handoff.
+    public func continuedAdmission(of scope: ProtectedScope) -> (@MainActor () -> Bool)? {
+        guard admits(scope) else { return nil }
+        let epoch = epochs[scope.id] ?? 0
+        return { [weak self] in
+            guard let self else { return false }
+            return (epochs[scope.id] ?? 0) == epoch && admits(scope)
+        }
+    }
+
     /// Returns once `scope` is open, at once when it is open already, or when the task is cancelled. The wait follows
     /// the gate's own admission changes instead of asking again on a timer.
     public func waitUntilAdmitted(_ scope: ProtectedScope) async {

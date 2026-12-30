@@ -482,7 +482,7 @@ public final class OnThisDayWidgetExporter {
             hasMemories: !stacks.isEmpty,
             // The same answer as the On This Day area: a library without a photo from an earlier year.
             hasEarlierPhotos: model.nextMemory != .noEarlierPhotos,
-            cards: Self.cards(of: stacks).map { ExportRequest.Card(yearsAgo: $0.yearsAgo, uid: $0.uid) })
+            cards: Self.cards(of: stacks))
         guard request != lastRequest else { return }
         lastRequest = request
         exportedHiddenUIDs = hidden.hiddenUIDs
@@ -583,11 +583,13 @@ public final class OnThisDayWidgetExporter {
 
     // MARK: Selection
 
-    /// The photos the widget shows: the first card of each of the newest year stacks, newest year first, at most
-    /// `OnThisDayWidgetLimits.maxPhotos`. The export and the widget link use this one selection.
-    public nonisolated static func cards(of stacks: [OnThisDayStack]) -> [(yearsAgo: Int, uid: PhotoUID)] {
-        stacks.sorted { $0.yearsAgo < $1.yearsAgo }.prefix(OnThisDayWidgetLimits.maxPhotos).compactMap { stack in
-            stack.items.first.map { (stack.yearsAgo, $0.uid) }
+    /// The first card of each year, in the model's newest-first order, at most `OnThisDayWidgetLimits.maxPhotos`.
+    /// The export and the widget link use this one selection.
+    nonisolated static func cards(of stacks: [OnThisDayStack]) -> [WidgetStackCard] {
+        stacks.prefix(OnThisDayWidgetLimits.maxPhotos).compactMap { stack in
+            stack.items.first.map {
+                WidgetStackCard(yearsAgo: stack.yearsAgo, uid: $0.uid, photoCount: stack.items.count)
+            }
         }
     }
 
@@ -668,7 +670,7 @@ private final class Worker: @unchecked Sendable {
         for (card, data, identity) in sources {
             guard !Task.isCancelled else { return ExportResult(changed: false, missing: false, failed: false) }
             guard let jpeg = OnThisDayWidgetImage.jpeg(fromThumbnail: data) else { continue }
-            photos.append(.init(yearsAgo: card.yearsAgo, uid: card.uid, jpeg: jpeg))
+            photos.append(.init(yearsAgo: card.yearsAgo, uid: card.uid, jpeg: jpeg, photoCount: card.photoCount))
             stored.append(identity)
         }
         let missing = stored.count < request.cards.count
@@ -692,19 +694,21 @@ private final class Worker: @unchecked Sendable {
     }
 }
 
+/// The first photo and count of a shown year.
+struct WidgetStackCard: Equatable, Sendable {
+    let yearsAgo: Int
+    let uid: PhotoUID
+    let photoCount: Int
+}
+
 /// One export: the account, the day and the first card of each of the newest year stacks.
 private struct ExportRequest: Equatable, Sendable {
-    struct Card: Equatable, Sendable {
-        let yearsAgo: Int
-        let uid: PhotoUID
-    }
-
     let ownerID: String
     let day: DateInterval
     let timeZone: TimeZone
     let hasMemories: Bool
     let hasEarlierPhotos: Bool
-    let cards: [Card]
+    let cards: [WidgetStackCard]
 }
 
 /// What one export put into the folder: the request, and each stored card with a digest of its cached thumbnail, so a

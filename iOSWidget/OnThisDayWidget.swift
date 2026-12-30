@@ -50,7 +50,7 @@ struct OnThisDayWidget: Widget {
             }
             .configurationDisplayName(OnThisDayCopy.title)
             .description(L10n.string("widget.onthisday.description"))
-            .supportedFamilies([.accessoryRectangular, .accessoryCircular])
+            .supportedFamilies([.accessoryRectangular, .accessoryCircular, .accessoryInline])
         }
     }
 #endif

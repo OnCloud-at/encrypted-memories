@@ -9,13 +9,16 @@ public struct OnThisDayWidgetManifest: Codable, Equatable, Sendable {
     public struct Photo: Codable, Equatable, Sendable {
         /// Calendar years between the photo's day and the manifest's day. Always at least 1.
         public let yearsAgo: Int
+        /// The number of visible memories in this year. Older entries omit it.
+        public let photoCount: Int?
         /// The opaque name of the sealed photo file in the widget folder.
         public let fileName: String
         /// The token of the photo's link (`OnThisDayWidgetLink`), never its identity.
         public let linkToken: String
 
-        public init(yearsAgo: Int, fileName: String, linkToken: String) {
+        public init(yearsAgo: Int, fileName: String, linkToken: String, photoCount: Int? = nil) {
             self.yearsAgo = yearsAgo
+            self.photoCount = photoCount
             self.fileName = fileName
             self.linkToken = linkToken
         }
@@ -105,6 +108,7 @@ public enum OnThisDayWidgetContent: Equatable, Sendable {
 /// of at most `OnThisDayWidgetLimits.maxPixelSize` on its longest side.
 public struct OnThisDayWidgetPhoto: Equatable, Sendable {
     public let yearsAgo: Int
+    public let photoCount: Int?
     /// Nil when the photo file was not read, as for the Lock Screen families, which never draw a photo.
     public let jpeg: Data?
     /// The token that a tap on the photo opens; nil where the widget links to the On This Day area only.
@@ -118,9 +122,10 @@ public struct OnThisDayWidgetPhoto: Equatable, Sendable {
 
     public init(
         yearsAgo: Int, jpeg: Data?, linkToken: String? = nil, captureDay: OnThisDayWidgetCaptureDay? = nil,
-        decoded: CGImage? = nil
+        decoded: CGImage? = nil, photoCount: Int? = nil
     ) {
         self.yearsAgo = yearsAgo
+        self.photoCount = photoCount
         self.jpeg = jpeg
         self.linkToken = linkToken
         self.captureDay = captureDay
@@ -131,12 +136,13 @@ public struct OnThisDayWidgetPhoto: Equatable, Sendable {
     func decoding(with decoder: OnThisDayWidgetPhotoDecoder) -> OnThisDayWidgetPhoto {
         guard let jpeg else { return self }
         return OnThisDayWidgetPhoto(
-            yearsAgo: yearsAgo, jpeg: jpeg, linkToken: linkToken, captureDay: captureDay, decoded: decoder.decode(jpeg))
+            yearsAgo: yearsAgo, jpeg: jpeg, linkToken: linkToken, captureDay: captureDay,
+            decoded: decoder.decode(jpeg), photoCount: photoCount)
     }
 
     public static func == (lhs: OnThisDayWidgetPhoto, rhs: OnThisDayWidgetPhoto) -> Bool {
         lhs.yearsAgo == rhs.yearsAgo && lhs.jpeg == rhs.jpeg && lhs.linkToken == rhs.linkToken
-            && lhs.captureDay == rhs.captureDay
+            && lhs.captureDay == rhs.captureDay && lhs.photoCount == rhs.photoCount
     }
 }
 
@@ -198,18 +204,23 @@ public struct OnThisDayWidgetCaptureDay: Equatable, Sendable {
     /// The capture date for `locale`, for example "Dec 4, 2023"; the month and the year only, for example "February
     /// 2024", when the day is not certain.
     public func label(locale: Locale) -> String {
-        knowsDay
-            ? start.formatted(style(locale).day().month(.abbreviated).year())
-            : start.formatted(style(locale).month(.wide).year())
+        let style = Self.style(calendar: calendar, locale: locale)
+        return knowsDay
+            ? start.formatted(style.day().month(.abbreviated).year())
+            : start.formatted(style.month(.wide).year())
     }
 
     /// The capture year for `locale`, as its calendar writes it: "2023", or "令和5年" in the Japanese calendar, never a
     /// bare number that could read as a number of years.
     public func yearLabel(locale: Locale) -> String {
-        start.formatted(style(locale).year())
+        Self.yearLabel(for: start, calendar: calendar, locale: locale)
     }
 
-    private func style(_ locale: Locale) -> Date.FormatStyle {
+    public static func yearLabel(for date: Date, calendar: Calendar, locale: Locale) -> String {
+        date.formatted(style(calendar: calendar, locale: locale).year())
+    }
+
+    private static func style(calendar: Calendar, locale: Locale) -> Date.FormatStyle {
         Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
     }
 }

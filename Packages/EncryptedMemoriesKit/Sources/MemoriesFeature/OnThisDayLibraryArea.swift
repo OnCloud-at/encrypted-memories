@@ -13,6 +13,7 @@ import TimelineCore
 /// and "Show in Library" asks the grid behind `gridProxy` for the photo. Without library data it takes no space at all.
 public struct OnThisDayLibraryArea: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
     /// The app lock or the privacy cover hides the library.
     @Environment(\.protectedContentIsCovered) private var isProtectedCoverShown
     private let model: OnThisDayModel
@@ -23,6 +24,7 @@ public struct OnThisDayLibraryArea: View {
     private let placement: OnThisDayLibraryPlacement
     private let gridProxy: GridProxy<PhotoUID>
     private let onOpen: (PhotoItem, [PhotoItem]) -> Void
+    private let onShare: OnThisDayCardShare?
     private let onHaptic: (OnThisDayHaptic) -> Void
     private let onHidden: (UndoNoticeContent) -> Void
     /// The area's own height; the visible height is this height up to the cap.
@@ -46,6 +48,7 @@ public struct OnThisDayLibraryArea: View {
         placement: OnThisDayLibraryPlacement,
         gridProxy: GridProxy<PhotoUID>,
         onOpen: @escaping (PhotoItem, [PhotoItem]) -> Void,
+        onShare: OnThisDayCardShare? = nil,
         onHaptic: @escaping (OnThisDayHaptic) -> Void = { _ in },
         onHidden: @escaping (UndoNoticeContent) -> Void
     ) {
@@ -57,6 +60,7 @@ public struct OnThisDayLibraryArea: View {
         self.placement = placement
         self.gridProxy = gridProxy
         self.onOpen = onOpen
+        self.onShare = onShare
         self.onHaptic = onHaptic
         self.onHidden = onHidden
     }
@@ -124,6 +128,12 @@ public struct OnThisDayLibraryArea: View {
             max(OnThisDayMotion.cardSideFloor, maxHeight * OnThisDayMotion.cardShareOfArea))
         return ScrollView(.vertical) {
             area.environment(\.onThisDayCardLimit, cardLimit)
+                .environment(
+                    \.onThisDayCardSize,
+                    OnThisDayMotion.cardSide(
+                        availableWidth: frame?.width ?? 0, displayScale: displayScale,
+                        thumbnailPixels: thumbnails.defaultThumbnailPixels)
+                )
                 .environment(\.onThisDayRowInsets, frame?.rowInsets ?? OnThisDayRowInsets())
                 .environment(\.onThisDayAreaScrolls, contentHeight > maxHeight)
                 .onGeometryChange(for: CGFloat.self) {
@@ -145,6 +155,7 @@ public struct OnThisDayLibraryArea: View {
             gridHoldsItem: gridHoldsItem,
             onOpen: onOpen,
             onReveal: revealInGrid,
+            onShare: onShare,
             onHaptic: onHaptic,
             cardMenuCover: cardMenuCover,
             onHidden: onHidden)
@@ -173,6 +184,7 @@ struct OnThisDayAreaFrame: Equatable {
     let top: CGFloat
     /// What covers the year row at its leading and trailing edges.
     let rowInsets: OnThisDayRowInsets
+    let width: CGFloat
     /// The tallest the area may be: a share of the library between its bars, and on iPhone Duo in tabletop never past
     /// the top of the fold, so its cards and controls stay above it (Apple's `ReservedRegion`: with a horizontal
     /// division, content stacks above and below the fold). Taller content scrolls inside the area.
@@ -184,6 +196,7 @@ struct OnThisDayAreaFrame: Equatable {
     ///   - foldTop: the top of an active horizontal fold, in the coordinates of the unobstructed library, or nil.
     init(unobstructed: CGSize, safeArea: EdgeInsets, foldTop: CGFloat?) {
         top = safeArea.top
+        width = max(0, unobstructed.width - safeArea.leading - safeArea.trailing)
         rowInsets = OnThisDayRowInsets(leading: safeArea.leading, trailing: safeArea.trailing)
         let share = max(0, unobstructed.height) * OnThisDayMotion.areaMaxHeightFraction
         if let foldTop {

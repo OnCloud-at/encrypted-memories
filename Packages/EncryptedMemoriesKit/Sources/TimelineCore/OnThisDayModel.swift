@@ -74,7 +74,7 @@ public enum OnThisDayReveal: Equatable, Sendable {
     case notPlaceable
 }
 
-/// The photo the existing viewer opens on, and the photos of its year that the viewer pages through.
+/// The photo the viewer opens on, and the photos it can page through across the shown years.
 public struct OnThisDayViewerRequest: Equatable, Sendable {
     public let item: PhotoItem
     public let items: [PhotoItem]
@@ -117,6 +117,10 @@ public struct OnThisDayHostState: Equatable, Sendable {
 public struct OnThisDayLinkablePhotos: Sendable {
     let snapshot: TimelineSnapshot
     let hidden: Set<PhotoUID>
+
+    public func contains(_ uid: PhotoUID) -> Bool {
+        !hidden.contains(uid) && snapshot.index(of: uid) != nil
+    }
 
     /// Every photo of the library in its order, without the hidden memories.
     public var uids: some Sequence<PhotoUID> {
@@ -278,6 +282,7 @@ public final class OnThisDayModel {
     @ObservationIgnored private var referenceChangeIsPending = false
     /// The shown card of each stack, by stack identity.
     private var shownUIDs: [String: PhotoUID] = [:]
+    @ObservationIgnored private var cardShares: [String: CardShareAdmission] = [:]
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     /// The memories this account hid. They never show in the area, in the unseen marker or as the next memory.
     @ObservationIgnored public let hiddenMemories: OnThisDayHiddenMemories
@@ -319,6 +324,7 @@ public final class OnThisDayModel {
     /// Follows the account's library model from now on: every new whole-library snapshot, a change of its
     /// completeness, and a first load that failed with nothing to show. Both platforms call this once per account.
     public func follow(_ timeline: TimelineViewModel) {
+        revokeCardShares()
         followedTimeline = timeline
         followGeneration &+= 1
         observeFollowedTimeline(generation: followGeneration)
@@ -410,6 +416,7 @@ public final class OnThisDayModel {
     /// while a Drive scope recovery rebuilds it. The hidden memories then keep what this window chose, also a change
     /// that is not saved yet, and read the record again; only the end of the account forgets them.
     func reset(keepingHiddenMemories: Bool) {
+        revokeCardShares()
         followedTimeline = nil
         followGeneration &+= 1
         library = nil
@@ -465,6 +472,7 @@ public final class OnThisDayModel {
     }
 
     public func close() {
+        revokeCardShares()
         // A link that still waits, also one that the area still resolves, does nothing after the area closed.
         waitingLink = nil
         linkResolutions = 0
@@ -607,12 +615,18 @@ public final class OnThisDayModel {
         showsTargetUnavailable = false
     }
 
-    /// The existing viewer opens on the shown card of a stack. Inline playback stops first, so two players never
-    /// run at once.
+    /// Opens the shown card and continues through every stack in its displayed order. Inline playback stops first.
     public func viewerRequest(for uid: PhotoUID, in stackID: String) -> OnThisDayViewerRequest? {
         guard let stack = stack(stackID), let item = stack.items.first(where: { $0.uid == uid }) else { return nil }
         stopPlayback()
-        return OnThisDayViewerRequest(item: item, items: stack.items)
+        return OnThisDayViewerRequest(item: item, items: content.stacks.flatMap(\.items))
+    }
+
+    /// The pages a running viewer may still show after another window changes the hidden set.
+    public func visibleViewerItems(in items: [PhotoItem]) -> [PhotoItem] {
+        guard !hiddenMemories.isUnknown else { return [] }
+        let hidden = hiddenMemories.hiddenUIDs
+        return hidden.isEmpty ? items : items.filter { !hidden.contains($0.uid) }
     }
 
     // MARK: Hiding
@@ -633,6 +647,7 @@ public final class OnThisDayModel {
         } else if stack.items.count > 1 {
             shownUIDs[stackID] = stack.items[index + 1 < stack.items.count ? index + 1 : index - 1].uid
         }
+        if cardShares[stackID]?.uid == uid { cardShares.removeValue(forKey: stackID)?.isValid = false }
         hiddenMemories.hide(stack.items[index])
         return OnThisDayHiddenMemory(uid: uid, stackID: stackID)
     }
@@ -642,6 +657,7 @@ public final class OnThisDayModel {
         hiddenMemories.showAgain(memory.uid)
         guard let stack = stack(memory.stackID), stack.items.contains(where: { $0.uid == memory.uid }) else { return }
         shownUIDs[memory.stackID] = memory.uid
+        revalidateCardShares()
     }
 
     // MARK: Cards
@@ -656,11 +672,53 @@ public final class OnThisDayModel {
         return stack.items[shownIndex(in: stack)]
     }
 
+    /// A menu may outlive its card. Never replace the captured photo with whichever one is now showing.
+    public func canShareShownItem(_ uid: PhotoUID, in stackID: String) -> Bool {
+        guard isExpanded, !hiddenMemories.isUnknown, !hiddenMemories.hiddenUIDs.contains(uid),
+            currentItem(in: stackID)?.uid == uid
+        else { return false }
+        // The followed library can change before its scheduled card refresh runs.
+        return (followedTimeline?.wholeLibraryTimeline ?? library?.snapshot)?.item(for: uid) != nil
+    }
+
+    @MainActor
+    @Observable
+    public final class CardShareAdmission {
+        fileprivate let uid: PhotoUID
+        public fileprivate(set) var isValid = true
+
+        fileprivate init(uid: PhotoUID) { self.uid = uid }
+    }
+
+    /// The card's admission is issued when the menu opens. A card returning later needs a fresh menu action.
+    public func beginCardShare(_ uid: PhotoUID, in stackID: String) -> CardShareAdmission? {
+        guard canShareShownItem(uid, in: stackID) else { return nil }
+        if let prior = cardShares[stackID], prior.uid == uid { return prior }
+        cardShares.removeValue(forKey: stackID)?.isValid = false
+        let admission = CardShareAdmission(uid: uid)
+        cardShares[stackID] = admission
+        return admission
+    }
+
+    private func revalidateCardShares() {
+        for (stackID, admission) in cardShares where !canShareShownItem(admission.uid, in: stackID) {
+            admission.isValid = false
+            cardShares.removeValue(forKey: stackID)
+        }
+    }
+
+    private func revokeCardShares() {
+        for admission in cardShares.values { admission.isValid = false }
+        cardShares.removeAll()
+    }
+
     public func select(index: Int, in stackID: String) {
         guard let stack = stack(stackID), stack.items.indices.contains(index) else { return }
         let uid = stack.items[index].uid
         guard shownUIDs[stackID] != uid else { return }
-        if playingUID == shownUID(in: stack) { playingUID = nil }
+        let previouslyShown = shownUID(in: stack)
+        if playingUID == previouslyShown { playingUID = nil }
+        if previouslyShown != uid { cardShares.removeValue(forKey: stackID)?.isValid = false }
         shownUIDs[stackID] = uid
     }
 
@@ -711,6 +769,7 @@ public final class OnThisDayModel {
 
     private func recompute() {
         guard let library, library.isAvailable else {
+            revokeCardShares()
             endNextMemorySearch()
             nextMemory = nil
             nextMemoryDayID = nil
@@ -744,6 +803,7 @@ public final class OnThisDayModel {
         }
         searchNextMemory(in: library.snapshot, after: reference, calendar: calendar, excluding: hidden)
         keepShownCards(in: stacks)
+        revalidateCardShares()
         if let playingUID, !stacks.contains(where: { shownUID(in: $0) == playingUID }) {
             self.playingUID = nil
         }
@@ -796,17 +856,18 @@ public final class OnThisDayModel {
     /// Keeps each stack's shown photo. A deleted photo hands over to the photo that now sits at its old position.
     private func keepShownCards(in stacks: [OnThisDayStack]) {
         let previous = shownUIDs
+        let oldStacks = Dictionary(uniqueKeysWithValues: lastStacks.lazy.map { ($0.id, $0) })
         var next: [String: PhotoUID] = [:]
         for stack in stacks {
             guard let uid = previous[stack.id] else { continue }
             if stack.items.contains(where: { $0.uid == uid }) {
                 next[stack.id] = uid
-            } else if let oldStack = lastStacks.first(where: { $0.id == stack.id }),
+            } else if let oldStack = oldStacks[stack.id],
                 let oldIndex = oldStack.items.firstIndex(where: { $0.uid == uid })
             {
-                let survivors = oldStack.items[..<oldIndex].filter { item in stack.items.contains { $0.uid == item.uid }
-                }
-                next[stack.id] = stack.items[min(survivors.count, stack.items.count - 1)].uid
+                let remaining = Set(stack.items.lazy.map(\.uid))
+                let survivors = oldStack.items[..<oldIndex].lazy.filter { remaining.contains($0.uid) }.count
+                next[stack.id] = stack.items[min(survivors, stack.items.count - 1)].uid
             }
         }
         shownUIDs = next

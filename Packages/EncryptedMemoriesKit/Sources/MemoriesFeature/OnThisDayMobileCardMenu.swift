@@ -1,4 +1,5 @@
 #if os(iOS)
+    import PhotosCore
     import SwiftUI
     import UIKit
 
@@ -7,6 +8,7 @@
         let media: Media
         let cover: OnThisDayCardMenuCover
         let onReveal: () -> Void
+        let onShare: (@MainActor () -> (@MainActor () -> Void)?)?
         let onHide: () -> Void
 
         func makeUIViewController(context: Context) -> UIHostingController<Media> {
@@ -21,6 +23,7 @@
         func updateUIViewController(_ host: UIHostingController<Media>, context: Context) {
             host.rootView = media
             context.coordinator.onReveal = onReveal
+            context.coordinator.onShare = onShare
             context.coordinator.onHide = onHide
         }
 
@@ -29,18 +32,24 @@
         }
 
         func makeCoordinator() -> Coordinator {
-            Coordinator(cover: cover, onReveal: onReveal, onHide: onHide)
+            Coordinator(cover: cover, onReveal: onReveal, onShare: onShare, onHide: onHide)
         }
 
         final class Coordinator: NSObject, UIContextMenuInteractionDelegate {
             let cardID = UUID()
             let cover: OnThisDayCardMenuCover
             var onReveal: () -> Void
+            var onShare: (@MainActor () -> (@MainActor () -> Void)?)?
             var onHide: () -> Void
 
-            init(cover: OnThisDayCardMenuCover, onReveal: @escaping () -> Void, onHide: @escaping () -> Void) {
+            init(
+                cover: OnThisDayCardMenuCover, onReveal: @escaping () -> Void,
+                onShare: (@MainActor () -> (@MainActor () -> Void)?)?,
+                onHide: @escaping () -> Void
+            ) {
                 self.cover = cover
                 self.onReveal = onReveal
+                self.onShare = onShare
                 self.onHide = onHide
             }
 
@@ -51,15 +60,25 @@
                 else { return nil }
                 let reveal = onReveal
                 let hide = onHide
+                let share = onShare?()
                 return UIContextMenuConfiguration(identifier: NSUUID(), previewProvider: nil) { _ in
-                    UIMenu(children: [
+                    var actions = [
                         UIAction(title: OnThisDayText.showInLibrary, image: UIImage(systemName: "photo.on.rectangle")) {
                             _ in reveal()
-                        },
+                        }
+                    ]
+                    if let share {
+                        let action = PhotoContextMenuAction.share
+                        actions.append(
+                            UIAction(title: action.title, image: UIImage(systemName: action.systemImage)) {
+                                _ in share()
+                            })
+                    }
+                    actions.append(
                         UIAction(title: OnThisDayText.hideMemory, image: UIImage(systemName: "eye.slash")) {
                             _ in hide()
-                        },
-                    ])
+                        })
+                    return UIMenu(children: actions)
                 }
             }
 

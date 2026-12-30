@@ -37,7 +37,7 @@ struct OnThisDayWidgetBackdrop: View {
             .dynamicTypeSize(...scene.cardTextSizeLimit)
         case .circular:
             AccessoryWidgetBackground()
-        case .rectangular:
+        case .rectangular, .inline:
             Color.clear
         }
     }
@@ -62,13 +62,14 @@ struct OnThisDayWidgetScrim: View {
 /// text, which gives way to the text; on the Lock Screen the calendar symbol, which is never redacted, with the number
 /// of years or the state's text.
 struct OnThisDayWidgetSceneContent: View {
+    @Environment(\.redactionReasons) private var redactionReasons
     let scene: OnThisDayWidgetScene
 
     var body: some View {
         switch scene.layout {
         case .card: card.dynamicTypeSize(...scene.cardTextSizeLimit)
         case .circular: circular
-        case .rectangular: rectangular
+        case .rectangular, .inline: accessoryText
         }
     }
 
@@ -163,16 +164,16 @@ struct OnThisDayWidgetSceneContent: View {
         }
     }
 
-    @ViewBuilder private var rectangular: some View {
+    @ViewBuilder private var accessoryText: some View {
+        let inline = scene.layout == .inline
+        let lineLimit = inline ? 1 : 3
         switch scene.kind {
-        case .photoLabel(_, let long), .photo(_, let long):
-            Self.label(long)
-        case .sample(_, let label):
-            Self.label(label)
+        case .photoLabel(_, let text):
+            label(text, lineLimit: lineLimit, isSensitive: inline)
+        case .photo(_, let text), .sample(_, let text), .message(let text):
+            label(text, lineLimit: lineLimit)
         case .title(let text):
-            Self.label(text).unredacted()
-        case .message(let text):
-            Self.label(text)
+            label(text, lineLimit: lineLimit).unredacted()
         }
     }
 
@@ -197,18 +198,19 @@ struct OnThisDayWidgetSceneContent: View {
     /// longer fits one line of the rectangle.
     static let accessoryTextSizeLimit = DynamicTypeSize.xxxLarge
 
-    private static func label(_ text: String) -> some View {
+    private func label(_ text: String, lineLimit: Int, isSensitive: Bool = false) -> some View {
         Label {
-            Text(text).lineLimit(3)
+            Text(text).lineLimit(lineLimit)
+                .privacySensitive(isSensitive)
                 .anchorPreference(key: OnThisDayWidgetPartFrames.self, value: .bounds) { [.text: $0] }
         } icon: {
-            symbol
+            Self.symbol
         }
         .font(Self.accessoryFont)
-        .dynamicTypeSize(...accessoryTextSizeLimit)
+        .dynamicTypeSize(...Self.accessoryTextSizeLimit)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(text)
+        .accessibilityLabel(isSensitive && redactionReasons.contains(.privacy) ? OnThisDayCopy.title : text)
     }
 
     /// The calendar symbol of the On This Day area; the system never redacts it into a bar.

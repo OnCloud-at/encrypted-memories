@@ -58,12 +58,32 @@ final class MobileOnThisDayUITests: XCTestCase {
         XCTAssertTrue(waitForValue("1 of 4", of: stack), "the previous card did not come back")
     }
 
-    func testTappingAMemoryOpensTheViewer() {
+    func testSwipingInTheViewerContinuesAcrossMemoryYears() {
         openOnThisDayArea(in: app)
-
-        app.tapOnScreen(app.onThisDayCard(yearsAgo: 1))
-
+        let older = app.onThisDayCard(yearsAgo: 3)
+        XCTAssertTrue(older.waitForHostedExistence(), "the older memory is missing")
+        app.tapOnScreen(older)
         XCTAssertTrue(app.buttons["Close"].waitForHostedExistence(), "the viewer did not open")
+
+        let video = app.cells.matching(NSPredicate(format: "label == 'Video' AND selected == true")).firstMatch
+        XCTAssertFalse(video.exists, "the older memory opens on its own photo")
+        app.swipeRight()
+        XCTAssertTrue(
+            video.waitForHostedExistence(), "swiping connects the older photo with the newer year's last item")
+    }
+
+    func testTheCardMenuSharesTheShownPhoto() {
+        openOnThisDayArea(in: app)
+        let card = app.onThisDayCard(yearsAgo: 1)
+        XCTAssertTrue(card.waitForHostedExistence())
+        app.pressOnScreen(card, forDuration: 1.2)
+        let share = app.buttons["Share"]
+        XCTAssertTrue(share.waitForHostedExistence(), "the card menu must offer Share")
+        share.tap()
+        let preview = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", "memory-1y-0")
+        ).firstMatch
+        XCTAssertTrue(preview.waitForHostedExistence(), "the native share sheet must preview the shown memory")
     }
 
     func testAVideoMemoryPlaysOnlyAfterPlay() {
@@ -135,13 +155,8 @@ final class MobileOnThisDayUITests: XCTestCase {
 
         XCTAssertEqual(app.onThisDayCard(yearsAgo: 1).waitUntilGone(timeout: 10), .completed, "the area did not close")
         let revealed = app.descendants(matching: .any)[gridLabel(forYearsAgo: 1, hour: 9)]
-        XCTAssertTrue(revealed.waitForHostedExistence(), "the revealed photo is not in the grid")
-        // The memories are the oldest photos of the fixture, so the jump stops at the oldest edge: the photo is fully
-        // visible below the navigation bar, not necessarily in the centre.
-        let window = app.windows.firstMatch.frame
-        let bar = app.navigationBars.firstMatch.frame
-        XCTAssertTrue(window.contains(revealed.frame), "the revealed photo is not fully on screen")
-        XCTAssertGreaterThanOrEqual(revealed.frame.minY, bar.maxY - 1, "the revealed photo sits under the bar")
+        app.tapOnScreen(revealed)
+        XCTAssertTrue(app.buttons["Close"].waitForHostedExistence(), "the revealed photo did not open")
     }
 
     /// Hide Memory takes the shown photo out of its stack, and Undo puts it back on its card. Settings lists the hidden

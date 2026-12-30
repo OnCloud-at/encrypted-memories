@@ -264,6 +264,28 @@ final class OnThisDayWidgetAccessoryRenderTests: XCTestCase {
         return bundle.localizedString(forKey: key, value: nil, table: nil)
     }
 
+    func testPrivacyRedactionHidesTheInlineMemoryCountAndKeepsTheSymbol() throws {
+        let photo = OnThisDayWidgetPhoto(yearsAgo: 3, jpeg: nil, photoCount: 4)
+        let entry = Self.entry(.photos([photo]), photoIndex: 0)
+        let size = CGSize(width: 240, height: 40)
+        let content = OnThisDayWidgetSceneContent(
+            scene: OnThisDayWidgetScene(entry: entry, family: .accessoryInline)
+        )
+        .frame(width: size.width, height: size.height)
+        .environment(\.colorScheme, .dark)
+        let recorder = AnchorFrameRecorder<OnThisDayWidgetPart>()
+        let plain = try WidgetPixelStats.render(
+            recorder.recording(content, key: OnThisDayWidgetPartFrames.self), size: size)
+        let redacted = try WidgetPixelStats.render(content.redacted(reason: .privacy), size: size)
+        XCTAssertGreaterThan(plain.differingShare(from: redacted), 0, "The private memory line is redacted")
+
+        let symbol = try XCTUnwrap(recorder.frames[.symbol]).integral
+        let plainSymbol = try WidgetPixelStats.render(content, size: size, region: symbol)
+        let redactedSymbol = try WidgetPixelStats.render(content.redacted(reason: .privacy), size: size, region: symbol)
+        XCTAssertGreaterThan(plainSymbol.drawnShare, 0)
+        XCTAssertEqual(plainSymbol.differingShare(from: redactedSymbol), 0, "The calendar stays visible")
+    }
+
     /// Preparing and locked show the symbol and the title, and the symbol alone in the circular family: the
     /// placeholder redaction changes no pixel of them, and neither of the symbol of a circular state's text.
     func testThePlaceholderRedactionKeepsTheSymbolAndTheTitle() throws {

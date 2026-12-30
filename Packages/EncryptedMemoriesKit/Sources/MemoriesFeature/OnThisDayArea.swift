@@ -1,6 +1,7 @@
 import DesignSystemCore
 import GridCore
 import MediaFeedCore
+import OnThisDayWidgetCore
 import PhotosCore
 import SwiftUI
 import TimelineCore
@@ -21,6 +22,7 @@ public struct OnThisDayArea: View {
     private let gridHoldsItem: (PhotoUID) -> Bool
     private let onOpen: (PhotoItem, [PhotoItem]) -> Void
     private let onReveal: (PhotoUID) -> Void
+    private let onShare: OnThisDayCardShare?
     private let onHaptic: (OnThisDayHaptic) -> Void
     private let cardMenuCover: OnThisDayCardMenuCover
     private let onHidden: (UndoNoticeContent) -> Void
@@ -49,6 +51,7 @@ public struct OnThisDayArea: View {
         gridHoldsItem: @escaping (PhotoUID) -> Bool,
         onOpen: @escaping (PhotoItem, [PhotoItem]) -> Void,
         onReveal: @escaping (PhotoUID) -> Void,
+        onShare: OnThisDayCardShare? = nil,
         onHaptic: @escaping (OnThisDayHaptic) -> Void = { _ in },
         cardMenuCover: OnThisDayCardMenuCover,
         onHidden: @escaping (UndoNoticeContent) -> Void = { _ in }
@@ -59,6 +62,7 @@ public struct OnThisDayArea: View {
         self.gridHoldsItem = gridHoldsItem
         self.onOpen = onOpen
         self.onReveal = onReveal
+        self.onShare = onShare
         self.onHaptic = onHaptic
         self.cardMenuCover = cardMenuCover
         self.onHidden = onHidden
@@ -125,7 +129,7 @@ public struct OnThisDayArea: View {
                     ForEach(stacks) { stack in
                         OnThisDayStackView(
                             stack: stack, model: model, thumbnails: thumbnails, player: player,
-                            onOpen: openViewer, onReveal: reveal, onHide: hide, onHaptic: onHaptic,
+                            onOpen: openViewer, onReveal: reveal, onShare: onShare, onHide: hide, onHaptic: onHaptic,
                             cardMenuCover: cardMenuCover
                         )
                         .environment(\.onThisDayStackWidthLimit, row.stackWidthLimit)
@@ -207,6 +211,7 @@ public struct OnThisDayArea: View {
 
 /// One year: its offset card stack, its title that shows the photo in the library, and its pager.
 struct OnThisDayStackView: View {
+    @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let stack: OnThisDayStack
     let model: OnThisDayModel
@@ -214,14 +219,16 @@ struct OnThisDayStackView: View {
     let player: OnThisDayInlinePlayer?
     let onOpen: (PhotoUID, String) -> Void
     let onReveal: (PhotoUID) -> Void
+    let onShare: OnThisDayCardShare?
     let onHide: (PhotoUID, String) -> Void
     let onHaptic: (OnThisDayHaptic) -> Void
     let cardMenuCover: OnThisDayCardMenuCover
     #if os(macOS)
-        @State private var menu = OnThisDayCardMenuCover.Menu(card: UUID(), configuration: NSUUID())
+        @State private var macMenu = OnThisDayMacCardMenuAnchor()
     #endif
     @Environment(\.onThisDayRowInsets) private var rowInsets
     @Environment(\.onThisDayCardLimit) private var cardLimit
+    @Environment(\.onThisDayCardSize) private var baseSide
     /// How far the shown card follows the finger while a horizontal drag on it lasts.
     @State private var dragOffset: CGFloat = 0
     /// The card's zone from the share of it that the year row shows (OnThisDayCardVisibility).
@@ -231,7 +238,11 @@ struct OnThisDayStackView: View {
     @ScaledMetric(relativeTo: .body) private var scaledSide = OnThisDayMotion.cardSide
     /// The width the title and the pager need at the current text size.
     @ScaledMetric(relativeTo: .headline) private var textWidth = OnThisDayMotion.stackTextWidth
-    private var side: CGFloat { min(scaledSide, cardLimit) }
+    private var side: CGFloat {
+        min(
+            scaledSide * (baseSide / OnThisDayMotion.cardSide), cardLimit,
+            OnThisDayRowLayout.cardSideLimit(in: stackWidthLimit))
+    }
     private var stackWidth: CGFloat {
         OnThisDayRowLayout.stackWidth(side: side, textWidth: textWidth, limit: stackWidthLimit)
     }
@@ -331,17 +342,8 @@ struct OnThisDayStackView: View {
                     isThumbnailZone: cardZone == .thumbnail, cardSide: side, allowsVertical: !areaScrolls,
                     onChanged: follow, onEnded: finishSwipe)
             )
-        #if os(macOS)
-            let targetWithMenu = target.contextMenu {
-                Button(OnThisDayText.showInLibrary, systemImage: "photo.on.rectangle") { onReveal(current.uid) }
-                    .onAppear { cardMenuCover.menuDidOpen(menu) }
-                    .onDisappear { cardMenuCover.menuWillEnd(menu) }
-                Button(OnThisDayText.hideMemory, systemImage: "eye.slash") { onHide(current.uid, stack.id) }
-            }
-        #else
-            let targetWithMenu = target
-        #endif
-        targetWithMenu
+        let share = shareSelection
+        target
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilityLabel)
             .accessibilityValue(OnThisDayText.position(position))
@@ -358,19 +360,46 @@ struct OnThisDayStackView: View {
             }
             .accessibilityAction(named: OnThisDayText.showInLibrary) { onReveal(current.uid) }
             .accessibilityAction(named: OnThisDayText.hideMemory) { onHide(current.uid, stack.id) }
+            .accessibilityActions {
+                if let onShare {
+                    Button(PhotoContextMenuAction.share.title) {
+                        #if os(macOS)
+                            macMenu.showShare()
+                        #else
+                            if let admitted = share.admitted() { onShare(admitted)?() }
+                        #endif
+                    }
+                }
+            }
+    }
+
+    private var shareSelection: OnThisDayShareSelection {
+        OnThisDayShareSelection(item: current, stackID: stack.id, model: model)
     }
 
     @ViewBuilder private func cardMenuHitArea(isPlaying: Bool) -> some View {
+        let hitSide = side + 2 * OnThisDayMotion.cardTouchSlop
+        let share = shareSelection
+        let stackID = stack.id
         #if os(iOS)
-            let hitSide = side + 2 * OnThisDayMotion.cardTouchSlop
             OnThisDayMobileCardMenu(
                 media: cardMedia(isPlaying: isPlaying), cover: cardMenuCover,
-                onReveal: { onReveal(current.uid) }, onHide: { onHide(current.uid, stack.id) }
+                onReveal: { onReveal(share.item.uid) },
+                onShare: {
+                    guard let onShare, let admitted = share.admitted() else { return nil }
+                    return onShare(admitted)
+                },
+                onHide: { onHide(share.item.uid, stackID) }
             )
             .frame(width: hitSide, height: hitSide)
         #else
-            cardMedia(isPlaying: isPlaying)
-                .padding(OnThisDayMotion.cardTouchSlop)
+            OnThisDayMacCardMenu(
+                media: cardMedia(isPlaying: isPlaying), anchor: macMenu, cover: cardMenuCover,
+                onReveal: { onReveal(share.item.uid) },
+                onShare: onShare.map { action in { view in share.admitted().flatMap { action($0, view) } } },
+                onHide: { onHide(share.item.uid, stackID) }
+            )
+            .frame(width: hitSide, height: hitSide)
         #endif
     }
 
@@ -441,36 +470,36 @@ struct OnThisDayStackView: View {
     }
 
     private var pager: some View {
-        HStack(spacing: 4) {
-            Button {
-                change(by: -1)
-            } label: {
-                Label(OnThisDayText.previous, systemImage: "chevron.backward")
-                    .labelStyle(.iconOnly)
-            }
-            .accessibilityLabel(OnThisDayText.control(OnThisDayText.previous, of: stack))
-            .disabled(position.index == 0)
-            .accessibilityIdentifier("onThisDay.previous.\(stack.yearsAgo)")
-            // The card reads the position as its value.
-            Text(OnThisDayText.position(position))
+        let showsPosition = position.count > 1
+        let year = OnThisDayWidgetCaptureDay.yearLabel(
+            for: current.captureTime, calendar: model.displayCalendar, locale: locale)
+        return HStack(spacing: 4) {
+            if showsPosition { pageButton(step: -1) }
+            // The card reads the capture date and the position in its own VoiceOver description.
+            Text(showsPosition ? "\(year) · \(OnThisDayText.position(position))" : year)
                 .font(.subheadline.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .contentTransition(.numericText())
+                .multilineTextAlignment(.center)
                 .accessibilityHidden(true)
-            Button {
-                change(by: 1)
-            } label: {
-                Label(OnThisDayText.next, systemImage: "chevron.forward")
-                    .labelStyle(.iconOnly)
-            }
-            .accessibilityLabel(OnThisDayText.control(OnThisDayText.next, of: stack))
-            .disabled(position.index + 1 >= position.count)
-            .accessibilityIdentifier("onThisDay.next.\(stack.yearsAgo)")
+            if showsPosition { pageButton(step: 1) }
         }
         .buttonStyle(.borderless)
         .focusEffectDisabled(false)
-        .opacity(stack.items.count > 1 ? 1 : 0)
-        .accessibilityHidden(stack.items.count <= 1)
+    }
+
+    private func pageButton(step: Int) -> some View {
+        let previous = step < 0
+        let title = previous ? OnThisDayText.previous : OnThisDayText.next
+        return Button {
+            change(by: step)
+        } label: {
+            Label(title, systemImage: previous ? "chevron.backward" : "chevron.forward")
+                .labelStyle(.iconOnly)
+        }
+        .accessibilityLabel(OnThisDayText.control(title, of: stack))
+        .disabled(previous ? position.index == 0 : position.index + 1 >= position.count)
+        .accessibilityIdentifier("onThisDay.\(previous ? "previous" : "next").\(stack.yearsAgo)")
     }
 
     // MARK: Actions
@@ -537,6 +566,7 @@ struct OnThisDayNotice: View {
 extension EnvironmentValues {
     /// The largest card side that fits the area where a host shows it.
     @Entry var onThisDayCardLimit: CGFloat = OnThisDayMotion.cardSideLimit
+    @Entry var onThisDayCardSize: CGFloat = OnThisDayMotion.cardSide
     /// The area is taller than its cap and scrolls vertically.
     @Entry var onThisDayAreaScrolls = false
     /// The widest a year stack may be, for example one half of the inner display of iPhone Duo.
@@ -610,10 +640,17 @@ struct OnThisDayRowLayout: Equatable {
         }
     }
 
+    private static let cardOverhang =
+        2 * abs(OnThisDayMotion.cardBehindOffset.width) * CGFloat(OnThisDayMotion.visibleCardsBehind)
+
+    static func cardSideLimit(in stackWidth: CGFloat?) -> CGFloat {
+        guard let stackWidth else { return .infinity }
+        return max(0, stackWidth - cardOverhang - 2 * OnThisDayMotion.cardTouchSlop)
+    }
+
     /// The stack's width: the card with the cards behind it, or the room its texts need at the current text size,
     /// never wider than `limit`. Texts wrap inside.
     static func stackWidth(side: CGFloat, textWidth: CGFloat, limit: CGFloat?) -> CGFloat {
-        let cards = side + 2 * abs(OnThisDayMotion.cardBehindOffset.width) * CGFloat(OnThisDayMotion.visibleCardsBehind)
-        return min(max(cards, textWidth), limit ?? .infinity)
+        min(max(side + cardOverhang, textWidth), limit ?? .infinity)
     }
 }

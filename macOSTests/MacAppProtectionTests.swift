@@ -256,9 +256,18 @@ final class MacAppProtectionTests: XCTestCase {
         let fixture = try Fixture()
         defer { fixture.close() }
         _ = await fixture.gate.unlock(.app, reason: "Unlock")
+        let willSuspend = Activity(active: false)
+        let observer = NotificationCenter.default.addObserver(
+            forName: MacAppProtection.willSuspendWindow, object: fixture.window, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { willSuspend.isActive = true }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
         fixture.controller.prepareToHide(window: fixture.window)
         XCTAssertTrue(fixture.presentation.snapshot)
         fixture.controller.prepareToShow(window: fixture.window)
+        XCTAssertTrue(
+            willSuspend.isActive, "Window clients must learn about the suspension even if the app stays unlocked")
         XCTAssertFalse(fixture.presentation.snapshot)
         XCTAssertNil(fixture.cover)
     }

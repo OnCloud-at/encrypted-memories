@@ -134,7 +134,10 @@ import Testing
         let model = model([photo, item("b", 2022)])
         let (folder, key) = try folder()
         let stack = try #require(model.content.stacks.first { $0.items.contains { $0.uid == photo.uid } })
+        let beforeHide = try #require(model.linkablePhotos)
+        #expect(beforeHide.uids.contains(photo.uid))
         try #require(model.hide(photo.uid, in: stack.id) != nil)
+        #expect(OnThisDayWidgetRoute.acceptResolvedPhoto(photo.uid, in: model) == nil)
         #expect(await open(photo.uid, in: model, key: key, folder: folder) == nil)
         #expect(model.showsTargetUnavailable)
     }

@@ -42,13 +42,23 @@ public enum OnThisDayWidgetRoute {
         guard model.finishLink(request) else { return nil }
         switch resolution {
         case .photo(let uid):
-            return uid
+            return acceptResolvedPhoto(uid, in: model)
         case .gone:
             model.showTargetUnavailable()
             return nil
         case .unknown:
             return nil
         }
+    }
+
+    /// Recheck the live library after the asynchronous token lookup used its earlier snapshot.
+    static func acceptResolvedPhoto(_ uid: PhotoUID, in model: OnThisDayModel) -> PhotoUID? {
+        guard let current = model.linkablePhotos else { return nil }
+        guard current.contains(uid) else {
+            model.showTargetUnavailable()
+            return nil
+        }
+        return uid
     }
 
     private static func resolve(

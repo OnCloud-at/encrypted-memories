@@ -1014,7 +1014,11 @@ import os
         )
             async throws
         {
-            throw MobileFixtureError.unavailable
+            guard uid.nodeID == MobileSignedInFixture.onThisDayMemories.first?.nodeID else {
+                throw MobileFixtureError.unavailable
+            }
+            try await thumbnail(for: uid).write(to: destination)
+            onProgress(1)
         }
         /// Without the scenario argument the video never prepares and fails in a changeable way, as before. With
         /// `-EncryptedMemoriesVideoFailureScenario` the first preparation hits a rate limit, which the viewer retries

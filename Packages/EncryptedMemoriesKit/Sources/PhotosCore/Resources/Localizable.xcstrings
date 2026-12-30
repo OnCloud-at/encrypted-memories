@@ -5869,6 +5869,88 @@
         }
       }
     },
+    "selection.share_failed_space": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "There isn't enough free space to prepare the selection for sharing." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Es ist nicht genug freier Speicher da, um die Auswahl zum Teilen vorzubereiten." } }
+      }
+    },
+    "selection.share_failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die ausgewählten Objekte konnten nicht zum Teilen vorbereitet werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t prepare the selected items for sharing."
+          }
+        }
+      }
+    },
+    "selection.share_partial_space %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "There isn't enough free space for %lld item(s); they will be left out." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Für %lld Objekt(e) ist nicht genug freier Speicher da; sie werden ausgelassen." } }
+      }
+    },
+    "selection.share_partial_message %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld Objekt(e) konnten nicht heruntergeladen werden und werden ausgelassen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld item(s) couldn’t be downloaded and will be left out."
+          }
+        }
+      }
+    },
+    "selection.share_partial_proceed": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verfügbare Objekte teilen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share Available Items"
+          }
+        }
+      }
+    },
+    "selection.share_partial_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Einige Objekte konnten nicht vorbereitet werden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some items couldn’t be prepared"
+          }
+        }
+      }
+    },
     "selection.count_selected %lld": {
       "extractionState": "manual",
       "localizations": {

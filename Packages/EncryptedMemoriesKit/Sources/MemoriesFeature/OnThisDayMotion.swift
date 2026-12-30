@@ -36,6 +36,13 @@ public enum OnThisDayMotion {
     /// The largest card side at the largest text sizes, so the open area leaves room for the library on the short
     /// outer display of iPhone Duo. The labels below the card keep growing.
     public static let cardSideLimit: CGFloat = 210
+    /// At the standard scales the card grows with the row. At higher scales further growth requires enough pixels.
+    static func cardSide(availableWidth: CGFloat, displayScale: CGFloat, thumbnailPixels: CGFloat) -> CGFloat {
+        let target = min(cardSideLimit, max(cardSide, availableWidth / 4.5))
+        guard displayScale > 2 else { return target }
+        return min(target, max(cardSide, thumbnailPixels / displayScale))
+    }
+
     /// The share of the area's largest height that a card may take, so a short area (landscape, the outer display of
     /// iPhone Duo, large text) still shows the card with its label and controls.
     public static let cardShareOfArea: CGFloat = 0.5

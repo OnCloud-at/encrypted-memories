@@ -42,6 +42,7 @@ struct MobilePhotoViewer: View {
     let viewerRouter: MobileViewerRouter
     /// True for a library viewer: it follows a photo that the backup replaced, such as an edit in Apple Photos.
     let followsLibraryReplacements: Bool
+    let memorySource: OnThisDayModel?
     /// A group of duplicates: the bottom bar keeps a copy and merges the group instead of the library actions.
     let duplicateGroup: ExactDuplicatesModel.ViewerGroup?
     @State private var pages: TimelineSnapshot
@@ -115,6 +116,7 @@ struct MobilePhotoViewer: View {
         viewerRouter: MobileViewerRouter,
         showsInfoInitially: Bool = false,
         followsLibraryReplacements: Bool = false, source: SimilarPhotoSource? = nil,
+        memorySource: OnThisDayModel? = nil,
         duplicateGroup: ExactDuplicatesModel.ViewerGroup? = nil,
         openPerson: @escaping (FacePersonID) -> Void
     ) {
@@ -127,6 +129,7 @@ struct MobilePhotoViewer: View {
         self.libraryModel = libraryModel
         self.viewerRouter = viewerRouter
         self.followsLibraryReplacements = followsLibraryReplacements
+        self.memorySource = memorySource
         self.duplicateGroup = duplicateGroup
         self.openPerson = openPerson
         let pages = TimelineSnapshot(trustingOrderOf: items)
@@ -328,6 +331,8 @@ struct MobilePhotoViewer: View {
             titleMetadataCoordinator.cancelAll()
             metadataRequestGeneration &+= 1
         }
+        .onChange(of: memorySource?.hiddenMemories.hiddenUIDs, initial: true) { _, _ in removeHiddenMemories() }
+        .onChange(of: memorySource?.hiddenMemories.isUnknown) { _, _ in removeHiddenMemories() }
         // A native inspector: a trailing column beside the media in regular iPad windows, the familiar sheet in
         // compact widths. The immersive viewer, its pager and its gestures stay mounted in both cases.
         .inspector(isPresented: $showInfo) {
@@ -1184,6 +1189,19 @@ struct MobilePhotoViewer: View {
         pages = followed.pages
         itemsRevision &+= 1
         index = followed.current
+        removeHiddenMemories()
+    }
+
+    private func removeHiddenMemories() {
+        guard let memorySource else { return }
+        let visible = memorySource.visibleViewerItems(in: items)
+        guard visible.count < items.count else { return }
+        let currentUID = currentBaseItem?.uid
+        let fallback = min(index, visible.count - 1)
+        pages = TimelineSnapshot(trustingOrderOf: visible)
+        itemsRevision &+= 1
+        index = currentUID.flatMap { pages.index(of: $0) } ?? max(0, fallback)
+        if visible.isEmpty { dismiss() }
     }
 
     /// Hardware-keyboard parity with the macOS viewer: arrow keys page, Escape closes. The buttons render

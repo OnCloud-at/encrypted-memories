@@ -1231,7 +1231,8 @@ private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async 
         #expect(fileManager.fileExists(atPath: outside.path))
     }
 
-    @Test func cancellingMultiItemShareClearsPayloadAndPlaintextAfterUIKitDismissal() throws {
+    @Test(arguments: [false, true])
+    func cancellingMultiItemShareClearsPayloadAndPlaintextAfterUIKitDismissal(guarded: Bool) throws {
         let fileManager = FileManager.default
         let shareDirectory = fileManager.temporaryDirectory
             .appendingPathComponent("ShareExports", isDirectory: true)
@@ -1243,7 +1244,8 @@ private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async 
         for url in urls { try Data([1]).write(to: url) }
         defer { try? fileManager.removeItem(at: shareDirectory) }
 
-        var payload: MobileSharePayload? = MobileSharePayload(urls: urls)
+        let canShare: @MainActor () -> Bool = { true }
+        var payload: MobileSharePayload? = MobileSharePayload(urls: urls, canShare: guarded ? canShare : nil)
         let binding = Binding<MobileSharePayload?>(
             get: { payload },
             set: { payload = $0 }
@@ -1253,6 +1255,11 @@ private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async 
         coordinator.begin(payload: originalPayload, binding: binding)
         let completion = coordinator.completionHandler(for: originalPayload.id)
 
+        if guarded {
+            payload = nil
+            coordinator.update(payload: nil, binding: binding, presenter: MobileActivityPresenter.HostController())
+            #expect(urls.allSatisfy { fileManager.fileExists(atPath: $0.path) })
+        }
         completion(nil, false, nil, nil)
 
         #expect(payload == nil)

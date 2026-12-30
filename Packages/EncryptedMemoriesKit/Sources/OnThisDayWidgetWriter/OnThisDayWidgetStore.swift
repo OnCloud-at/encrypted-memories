@@ -22,11 +22,13 @@ public final class OnThisDayWidgetStore: @unchecked Sendable {
         public let yearsAgo: Int
         public let uid: PhotoUID
         public let jpeg: Data
+        public let photoCount: Int?
 
-        public init(yearsAgo: Int, uid: PhotoUID, jpeg: Data) {
+        public init(yearsAgo: Int, uid: PhotoUID, jpeg: Data, photoCount: Int? = nil) {
             self.yearsAgo = yearsAgo
             self.uid = uid
             self.jpeg = jpeg
+            self.photoCount = photoCount
         }
     }
 
@@ -78,7 +80,7 @@ public final class OnThisDayWidgetStore: @unchecked Sendable {
                 entries.append(
                     .init(
                         yearsAgo: photo.yearsAgo, fileName: name,
-                        linkToken: OnThisDayWidgetLink.token(for: photo.uid, keys: keys)))
+                        linkToken: OnThisDayWidgetLink.token(for: photo.uid, keys: keys), photoCount: photo.photoCount))
             }
             return OnThisDayWidgetManifest(
                 day: day, timeZoneIdentifier: timeZone.identifier, hasMemories: hasMemories,
