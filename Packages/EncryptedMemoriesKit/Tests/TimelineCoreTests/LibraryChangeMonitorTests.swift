@@ -122,12 +122,18 @@ import Testing
             let provider = TokenProvider("a")
             let timeline = MonitorRefreshTimeline()
             let monitor = LibraryChangeMonitor(clock: clock.dependency)
+            await monitor.setWindowInFront(true)
             await monitor.start(provider: provider, initialToken: "a") {
                 let token = await provider.currentToken()
                 await timeline.record(clock.now - origin, token: token)
                 switch await timeline.times.count {
-                case 2, 3: return .retry
-                case 4: return .refreshed(token: nil)
+                case 2: return .retry
+                case 3:
+                    await monitor.setWindowInFront(false)
+                    return .retry
+                case 4:
+                    await monitor.setWindowInFront(true)
+                    return .refreshed(token: nil)
                 default: return .refreshed(token: token)
                 }
             }
@@ -143,6 +149,11 @@ import Testing
             clock.advance(by: .seconds(5))
             #expect(await clock.waitForSleepCount(10))
             #expect(await monitor.testingBaseline() == "b")
+            guard clock.requestedSleeps.last == .seconds(10) else {
+                Issue.record("The background interval must not replace a retry")
+                await monitor.stop()
+                return
+            }
             clock.advance(by: .seconds(10))
             #expect(await clock.waitForSleepCount(11))
             #expect(await monitor.testingBaseline() == "b")
@@ -216,13 +227,17 @@ import Testing
             clock.advance(by: .seconds(60))
             #expect(await timeline.times == [.seconds(5)])
             #expect(await monitor.testingBaseline() == "b")
-            await monitor.start(provider: provider, initialToken: "a", onChange: refresh)
-            #expect(await clock.waitForSleepCount(4))
-            clock.advance(by: .seconds(5))
+            // The interval has passed since the last probe, so the restart probes before the clock moves.
+            await monitor.restart(provider: provider, initialToken: "a", onChange: refresh)
             #expect(await clock.waitForSleepCount(5))
             let observedTimes = await timeline.times
-            #expect(observedTimes == [.seconds(5), .seconds(75)])
+            #expect(observedTimes == [.seconds(5), .seconds(70)])
             #expect(await monitor.testingBaseline() == "c")
+            // A quick second restart waits only for the rest of the interval.
+            clock.advance(by: .seconds(2))
+            await monitor.restart(provider: provider, initialToken: "a", onChange: refresh)
+            #expect(await clock.waitForSleepCount(6))
+            #expect(clock.requestedSleeps.last == .seconds(3))
             await monitor.stop()
         }
     #endif
@@ -464,32 +479,6 @@ import Testing
         #expect(await counter.value == 0)
 
         await provider.set("b")
-        let deadline = ContinuousClock.now + .seconds(2)
-        while await counter.value == 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(await counter.value == 1)
-        await monitor.stop()
-    }
-
-    @Test func stopAndRestartPreservesBaselineForChangesWhileSuspended() async throws {
-        let provider = TokenProvider("a")
-        let counter = Counter()
-        let monitor = LibraryChangeMonitor()
-        let policy = LibraryChangePollingPolicy(
-            interval: .milliseconds(5), failureInterval: .milliseconds(5))
-        await monitor.start(provider: provider, policy: policy) {
-            await counter.increment()
-            return .refreshed(token: "b")
-        }
-        try await Task.sleep(for: .milliseconds(12))
-        await monitor.stop()
-
-        await provider.set("b")
-        await monitor.restart(provider: provider, policy: policy) {
-            await counter.increment()
-            return .refreshed(token: "b")
-        }
         let deadline = ContinuousClock.now + .seconds(2)
         while await counter.value == 0, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
@@ -896,11 +885,19 @@ import Testing
         let provider = TokenProvider("a")
         let timeline = MonitorRefreshTimeline()
         let monitor = LibraryChangeMonitor(clock: clock.dependency)
-        await monitor.start(provider: provider, initialToken: "a") {
-            let token = await provider.currentToken()
-            await timeline.record(clock.now - origin, token: token)
-            return .refreshed(token: token)
-        }
+        await monitor.setWindowInFront(true)
+        await monitor.start(
+            provider: provider, initialToken: "a",
+            holdRefresh: {
+                if clock.now - origin == .seconds(30) { await monitor.setWindowInFront(false) }
+                return false
+            },
+            onChange: {
+                let token = await provider.currentToken()
+                await timeline.record(clock.now - origin, token: token)
+                return .refreshed(token: token)
+            }
+        )
         #expect(await clock.waitForSleepCount(1))
         for tick in 1...7 {
             switch tick {
@@ -911,6 +908,7 @@ import Testing
             }
             clock.advance(by: .seconds(5))
             #expect(await clock.waitForSleepCount(tick + 1))
+            if tick == 6 { #expect(clock.requestedSleeps.last == .seconds(5)) }
         }
         #expect(
             await timeline.times == [.seconds(5), .seconds(35)],

@@ -29,23 +29,15 @@ enum TimelineLocalRebuild {
         /// The raw server event cursor of this load.
         let currentEventToken: String
         let currentRevisions: TimelineLocalRevisions
-        let hasPendingLocalUploads: Bool
-        let hasUnmaterializedLocalEvidence: Bool
-        let hasPhotosAwaitingLibrary: Bool
-        /// A photo restored here keeps its thumbnail until authoritative admission.
-        let hasRestoredPhotos: Bool
-        let continuityRecoveryRequired: Bool
+        let local: TimelineEventDelta.Conditions
     }
 
     /// The facts that need no store read. All of these must hold:
     /// - the last persisted load of this backend ran for the same server event cursor;
     /// - only a local revision differs from that load (a load with nothing changed keeps the existing source);
-    /// - no upload, local evidence, trash wait, restore or continuity recovery needs a listing.
+    /// - no upload, local evidence, restore or continuity recovery needs a listing.
     static func passesConditions(_ conditions: Conditions) -> Bool {
-        guard !conditions.hasPendingLocalUploads, !conditions.hasUnmaterializedLocalEvidence,
-            !conditions.hasPhotosAwaitingLibrary, !conditions.hasRestoredPhotos,
-            !conditions.continuityRecoveryRequired,
-            let basis = conditions.basis,
+        guard conditions.local.fallback == nil, let basis = conditions.basis,
             basis.eventToken == conditions.currentEventToken,
             basis.revisions != conditions.currentRevisions
         else { return false }
@@ -57,11 +49,13 @@ enum TimelineLocalRebuild {
         storedValidationToken == TimelineInventoryValidationTokenPolicy.persistedToken(remoteEventToken: eventToken)
     }
 
-    /// Whether the stored inventory may be used, from the facts alone.
-    static func isEligible(_ conditions: Conditions, storedValidationToken: String?) -> Bool {
-        passesConditions(conditions)
-            && storedInventoryIsOf(
-                eventToken: conditions.currentEventToken, storedValidationToken: storedValidationToken)
+    /// The saved library, or nil for a failed read and for a library that holds a photo of another volume. Events and
+    /// media-type evidence name a photo by its link ID, which says nothing outside `volumeID`.
+    static func savedItems(in store: TimelineMetadataStore?, volumeID: String) -> [PhotoItem]? {
+        guard let items = try? store?.cachedTimelineSnapshot()?.sections.flatMap(\.items),
+            items.allSatisfy({ $0.uid.volumeID == volumeID })
+        else { return nil }
+        return items
     }
 
     /// A Live Photo whose motion is not read: it shows the Live control but names no video. A listing reads the
@@ -72,8 +66,8 @@ enum TimelineLocalRebuild {
 
     /// The sections to publish, or nil when the existing sources must run. The reads happen in order and only as far
     /// as needed: first the conditions, then the stored token, then the motion rule mark, then the stored items. A
-    /// failed or empty read, a stored copy that the current motion rule did not choose and a Live Photo with an
-    /// unread motion all give nil, so a damaged or incomplete store never replaces a listing.
+    /// failed or empty read, a stored copy that the current motion rule did not choose, a Live Photo with an unread
+    /// motion and a photo that left the library all give nil, so a damaged or incomplete store never replaces a listing.
     static func plan(
         _ conditions: Conditions,
         storedValidationToken: () -> String?,
@@ -86,7 +80,9 @@ enum TimelineLocalRebuild {
                 eventToken: conditions.currentEventToken, storedValidationToken: storedValidationToken()),
             motionRuleIsCurrent()
         else { return nil }
-        guard let stored = try? storedItems(), !stored.isEmpty, !hasUnreadLiveMotion(stored) else { return nil }
+        guard let stored = try? storedItems(), !stored.isEmpty, !hasUnreadLiveMotion(stored),
+            !conditions.local.bringsBackPhoto(in: stored)
+        else { return nil }
         return sections(from: stored, mediaTypeEvidence: mediaTypeEvidence())
     }
 

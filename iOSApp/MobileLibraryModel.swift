@@ -324,8 +324,7 @@ final class MobileLibraryModel {
     private(set) var thumbnailFeed: UIKitThumbnailFeed?
     /// Keep the launch activity pill until known missing thumbnails finish, as well as later new-asset batches.
     var isBackgroundLoading: Bool { isThumbnailPrefetchLoading || isNewAssetThumbnailLoading }
-    /// The library on screen is not confirmed as current yet; the shared timeline model decides it.
-    var isRefreshingAtLaunch: Bool { timeline?.isRefreshingAtLaunch == true }
+    var showsRefreshActivity: Bool { timeline?.showsRefreshActivity == true }
     private var isThumbnailPrefetchLoading = false
     private var isNewAssetThumbnailLoading = false
     /// Automatic suggestion scans must wait for the library's startup and thumbnail work.
@@ -1161,9 +1160,7 @@ final class MobileLibraryModel {
     func setApplicationActive(_ active: Bool, returnsFromBackground: Bool = false) {
         applicationIsActive = active
         if active, initialLibraryLoadSettled {
-            // The first check comes seconds after the restart, so it meets this request.
-            if returnsFromBackground { Task { [backend] in await backend?.personAwaitsLibrary() } }
-            startLibraryChangeMonitorIfPossible()
+            startLibraryChangeMonitorIfPossible(personAwaitsLibrary: returnsFromBackground)
         } else {
             Task { await libraryChangeMonitor.stop() }
         }
@@ -1916,7 +1913,8 @@ final class MobileLibraryModel {
 
     private func startLibraryChangeMonitorIfPossible(
         resetBaseline: Bool = false,
-        initialToken: String? = nil
+        initialToken: String? = nil,
+        personAwaitsLibrary: Bool = false
     ) {
         guard initialLibraryLoadSettled,
             let provider = backend as? any LibraryChangeTokenProvider,
@@ -1927,6 +1925,8 @@ final class MobileLibraryModel {
         // start; otherwise that start would silently establish a baseline without ever loading the inventory.
         let initialToken = initialToken ?? (loadState.failure?.retryable == true ? "" : nil)
         Task { [weak self] in
+            // The first check can run at once, so it must meet this request. The guard comes after this wait.
+            if personAwaitsLibrary { await self?.backend?.personAwaitsLibrary() }
             guard let self,
                 !self.isRecoveringScope,
                 refreshLease.isCurrent(loadToken: self.loadToken, sessionUID: self.session?.uid)
@@ -1934,6 +1934,7 @@ final class MobileLibraryModel {
             await self.libraryChangeMonitor.restart(
                 provider: provider,
                 isActive: self.applicationIsActive,
+                returningFromBackground: personAwaitsLibrary,
                 resetBaseline: resetBaseline,
                 initialToken: initialToken,
                 holdRefresh: { [weak self] in await self?.isRunningOwnBulkLibraryWrite ?? false },
@@ -1946,7 +1947,10 @@ final class MobileLibraryModel {
                 onChange: { [weak self] in
                     guard let self else { return .retry }
                     return await self.libraryRefreshCoalescer.request { [weak self] in
-                        await self?.performLibraryRefresh(lease: refreshLease).outcome ?? .retry
+                        guard let self else { return .retry }
+                        return await self.performLibraryRefresh(
+                            lease: refreshLease, afterChangeFrom: self.libraryChangeMonitor
+                        ).outcome
                     }
                 }
             )
@@ -1954,7 +1958,7 @@ final class MobileLibraryModel {
     }
 
     private func performLibraryRefresh(
-        lease refreshLease: MobileLibraryMutationLease
+        lease refreshLease: MobileLibraryMutationLease, afterChangeFrom monitor: LibraryChangeMonitor? = nil
     ) async -> MobileLibraryRefreshResult {
         guard !isRecoveringScope,
             refreshLease.isCurrent(loadToken: loadToken, sessionUID: session?.uid),
@@ -1962,7 +1966,7 @@ final class MobileLibraryModel {
         else { return .init(outcome: .retry, failureReason: .cancelled) }
         isRefreshingLibrary = true
         defer { isRefreshingLibrary = false }
-        let result = await timeline.refreshLibraryInBackground()
+        let result = await timeline.refreshLibraryInBackground(afterChangeFrom: monitor)
         // A refresh that ends after sign-out, a retry or a scope recovery belongs to a retired runtime.
         guard refreshLease.isCurrent(loadToken: loadToken, sessionUID: session?.uid), self.timeline === timeline else {
             return .init(outcome: .retry, failureReason: .cancelled)
