@@ -20,7 +20,6 @@ struct BackupProblemSectionTests {
         #expect(
             sections.map(\.title)
                 == [BackupIssueSection.actionNeeded, .continuesByItself, .notPossible].map(\.localizedTitle))
-        #expect(items.offersUserRetry)
     }
 
     /// A stored deletion decision is a calm choice in its own section, never "Action needed" (#1706).
@@ -52,7 +51,6 @@ struct BackupProblemSectionTests {
     @Test func noRowsGiveNoSections() {
         let items: [BackupFailedItem] = []
         #expect(BackupProblemSection.grouped(items, section: { $0.category.section }).isEmpty)
-        #expect(!items.offersUserRetry)
     }
 
     private func item(_ id: String, issue: BackupIssueKind) -> BackupFailedItem {

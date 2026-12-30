@@ -63,7 +63,7 @@ final class BackupFirstBackupGuideTests: XCTestCase {
         groups.backedUp = 1_199
         groups.notAvailable = 1
         finished.photoGroups = groups
-        XCTAssertEqual(BackupStatusPresentation(finished).headlineKey, "backup.phase_completed")
+        XCTAssertEqual(BackupStatusPresentation(finished).headlineKey, "backup.phase_completed_with_omissions")
     }
 
     /// A status that asks the person shows no hint about speed: photos that need the person, or a full Proton storage.
@@ -254,7 +254,8 @@ final class BackupFirstBackupGuideTests: XCTestCase {
         XCTAssertNil(seen.localizedSubtitle, "a finished backup compares no numbers")
         let omitted = BackupStatusPresentation(
             status(.completed, total: 1_200, uploaded: 1_100, dismissedFailures: 1, guide: .completedUnseen))
-        XCTAssertEqual(omitted.headlineKey, "backup.phase_completed", "no \"all files\" claim with a hidden photo")
+        XCTAssertEqual(
+            omitted.headlineKey, "backup.phase_completed_with_omissions", "no \"all files\" claim with a hidden photo")
     }
 
     /// With the photo progress: a pass that runs without a known total reads "Checking", never the completion. After a
@@ -271,12 +272,15 @@ final class BackupFirstBackupGuideTests: XCTestCase {
         relaunched.photoDisplayProgress = BackupPhotoDisplayProgress(
             isTotalKnown: false, isChecking: false, fraction: nil)
         let unseen = BackupStatusPresentation(relaunched)
-        XCTAssertEqual(unseen.headlineKey, "backup.phase_first_completed")
+        XCTAssertEqual(unseen.headlineKey, "backup.phase_completed_with_omissions")
         XCTAssertNil(unseen.localizedSubtitle, "no count while the total is unknown")
         XCTAssertNil(unseen.progressFraction)
 
         var scanned = status(.completed, total: 1_200, uploaded: 1_200, guide: .completedUnseen)
         scanned.photoDisplayProgress = BackupPhotoDisplayProgress(isTotalKnown: true, isChecking: false, fraction: nil)
+        var counts = BackupPhotoGroupCounts()
+        counts.backedUp = 1_200
+        scanned.photoGroups = counts
         let known = BackupStatusPresentation(scanned)
         XCTAssertEqual(known.headlineKey, "backup.phase_first_completed")
         XCTAssertEqual(known.localizedSubtitle, L10n.string("backup.detail_first_completed \(1_200)"))

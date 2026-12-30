@@ -143,16 +143,18 @@ public enum FolderEnumerator {
             }
         }
 
+        let skippedFiles: FolderBackupSkippedFiles?
         private let folder: URL
         private let includeHidden: Bool
         private let fileManager: FileManager
 
         fileprivate init(
             folder: URL,
-            includeHidden: Bool,
+            includeHidden: Bool, skippedFiles: FolderBackupSkippedFiles?,
             fileManager: FileManager
         ) {
             self.folder = folder
+            self.skippedFiles = skippedFiles
             self.includeHidden = includeHidden
             self.fileManager = fileManager
         }
@@ -161,7 +163,7 @@ public enum FolderEnumerator {
             AsyncIterator(
                 traversal: Traversal(
                     folder: folder,
-                    includeHidden: includeHidden,
+                    includeHidden: includeHidden, skippedFiles: skippedFiles,
                     fileManager: fileManager
                 )
             )
@@ -170,10 +172,10 @@ public enum FolderEnumerator {
 
     static func stream(
         _ folder: URL,
-        includeHidden: Bool = false,
+        includeHidden: Bool = false, skippedFiles: FolderBackupSkippedFiles? = nil,
         fileManager: FileManager = .default
     ) -> Stream {
-        Stream(folder: folder, includeHidden: includeHidden, fileManager: fileManager)
+        Stream(folder: folder, includeHidden: includeHidden, skippedFiles: skippedFiles, fileManager: fileManager)
     }
 
     fileprivate final class Traversal: @unchecked Sendable {
@@ -196,7 +198,9 @@ public enum FolderEnumerator {
         private var nextDirectory: URL?
         private var frames: [DirectoryFrame] = []
 
-        init(folder: URL, includeHidden: Bool, fileManager: FileManager) {
+        private let skippedFiles: FolderBackupSkippedFiles?
+        init(folder: URL, includeHidden: Bool, skippedFiles: FolderBackupSkippedFiles?, fileManager: FileManager) {
+            self.skippedFiles = skippedFiles
             self.fileManager = fileManager
             self.options = includeHidden ? [] : [.skipsHiddenFiles]
             self.nextDirectory = folder
@@ -234,7 +238,10 @@ public enum FolderEnumerator {
                         url: url,
                         error: error
                     )
-                    if try skipUnreadableEntry(failure, in: parent) { continue }
+                    if try skipUnreadableEntry(failure, in: parent) {
+                        skippedFiles?.markUnreadable()
+                        continue
+                    }
                     throw failure
                 }
 

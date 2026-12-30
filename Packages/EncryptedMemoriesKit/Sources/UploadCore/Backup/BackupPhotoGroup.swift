@@ -20,9 +20,7 @@ public enum BackupPhotoGroup: String, CaseIterable, Sendable, Equatable {
     /// backed up, and nothing the person can fix causes it. Calm and listed with its reason; Back Up Now checks it
     /// again.
     case incompleteInProton
-    /// No further automatic attempt: hidden or held by the person, or ended after several tries or a refusal. A final
-    /// failure of a photo that is still on the device is not backed up, so it ends the status as "Backup finished"
-    /// (#1766); hidden, held and gone photos keep the all-clear, and so do photos deleted in Proton.
+    /// Hidden, held or final. These photos are outside the automatic retry set, but are still missing.
     case other
 
     /// Causes that only the person can fix. A failure of the app's own state is not one of them: a restart does not
@@ -94,6 +92,8 @@ public struct BackupPhotoGroupCounts: Sendable, Equatable {
     public var needsPerson = 0
     public var notAvailable = 0
     public var deletedInProton = 0
+    /// The resolved part of the deletion group. An outstanding question still counts as a gap.
+    public var keptDeleted = 0
     public var incompleteInProton = 0
     public var other = 0
 
@@ -125,5 +125,6 @@ public struct BackupPhotoGroupCounts: Sendable, Equatable {
     }
 
     /// Photos that are neither backed up nor still worked on: the gap that the info explains.
+    public var listed: Int { excluded + needsPerson + waiting }
     public var excluded: Int { notAvailable + deletedInProton + incompleteInProton + other }
 }

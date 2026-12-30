@@ -70,26 +70,21 @@ public struct BackupStatusInfoButton: View {
             Text(BackupStatusPresentation.localizedInfoTitle)
                 .font(.headline)
             ForEach(lines) { line in
-                if line.opensList {
-                    Button {
-                        opensListAfterClose = true
-                        isPresented = false
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(line.text)
-                            Spacer(minLength: 8)
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .contentShape(Rectangle())
+                Button {
+                    opensListAfterClose = true
+                    isPresented = false
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(line.text)
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("backup.info.\(line.group.rawValue)")
-                } else {
-                    Text(line.text)
-                        .accessibilityIdentifier("backup.info.\(line.group.rawValue)")
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("backup.info.\(line.group.rawValue)")
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -137,5 +132,100 @@ public struct BackupStatusInfoButton: View {
                 }
             }
         }
+    }
+}
+
+/// The hosts place the progress bar differently and share its labels and reserved count lines.
+public struct BackupStatusDetails: View {
+    private let display: BackupStatusPresentation
+    private let openList: () -> Void
+
+    public init(_ display: BackupStatusPresentation, openList: @escaping () -> Void) {
+        self.display = display
+        self.openList = openList
+    }
+
+    public var body: some View {
+        if display.detailLayout == .progress {
+            let line = display.reservedSubtitle
+            Text(verbatim: line.displayText)
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(ProtonColor.textWeak)
+                .contentTransition(.numericText())
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(line.isEmpty ? 0 : 1)
+                .accessibilityHidden(line.isEmpty)
+        } else if display.localizedSubtitle != nil || !display.infoLines.isEmpty {
+            // The info stays reachable also when no photo is backed up and the count line is empty.
+            HStack(spacing: 4) {
+                if let subtitle = display.localizedSubtitle {
+                    Text(subtitle)
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(ProtonColor.textWeak)
+                        .contentTransition(.numericText())
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                BackupStatusInfoButton(lines: display.infoLines, openList: openList)
+                    .font(.footnote)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if display.detailLayout == .progress {
+            let line = display.reservedLeftLine
+            Text(verbatim: line.displayText)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(ProtonColor.textWeak)
+                .contentTransition(.numericText())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityLabel(display.localizedLeftAccessibilityLabel ?? "")
+                .accessibilityAddTraits(.updatesFrequently)
+                .accessibilityHidden(line.isEmpty)
+                .accessibilityIdentifier("backup.left")
+        }
+    }
+
+    @ViewBuilder public var progress: some View {
+        if let fraction = display.progressBarFraction {
+            ActivityProgressBar(
+                fraction: fraction, accessibilityLabel: display.localizedHeadline,
+                accessibilityValue: display.localizedSubtitle ?? ""
+            )
+            .accessibilityIdentifier("backup.progress")
+            .frame(height: 4)
+        } else {
+            Color.clear.frame(height: 4)
+        }
+    }
+
+    @ViewBuilder public var warning: some View {
+        if let issue = display.localizedSystemIssue {
+            Text(issue).font(.caption).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+    }
+
+    @ViewBuilder public var links: some View {
+        if let review = display.localizedReviewAction {
+            link(review, color: .orange, id: "backup.failedItems")
+                .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+        if let wait = display.localizedWaitingDetail {
+            link(wait, color: ProtonColor.textWeak, id: "backup.waitingItems")
+        }
+    }
+
+    private func link(_ title: String, color: Color, id: String) -> some View {
+        Button(action: openList) {
+            HStack(spacing: 4) {
+                Text(title).font(.caption).fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.right").font(.caption2)
+            }
+            .foregroundStyle(color)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
     }
 }

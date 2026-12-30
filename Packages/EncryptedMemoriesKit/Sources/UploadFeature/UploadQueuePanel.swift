@@ -3,6 +3,37 @@ import PhotosCore
 import SwiftUI
 import UploadCore
 
+/// Manual checks end before the upload. The queue stays accessible for the actual result.
+public struct ManualUploadSection: View {
+    private let coordinator: UploadCoordinator
+    @State private var showsQueue = false
+
+    public init(_ coordinator: UploadCoordinator) { self.coordinator = coordinator }
+
+    public var body: some View {
+        let status = BackupStatus(manualUploadCheck: coordinator.preparationStatus)
+        if !coordinator.items.isEmpty || coordinator.stats.persistenceUnavailable
+            || coordinator.latestFolderEnumerationError != nil
+        {
+            Section {
+                if let fraction = status.fractionCompleted {
+                    ActivityProgressRow(
+                        title: status.localizedTitle, detail: status.localizedDetail, fraction: fraction,
+                        accessibilityName: status.localizedTitle)
+                    if status.alreadyBackedUp > 0 {
+                        Text(L10n.string("settings.upload_check_duplicates \(status.alreadyBackedUp)"))
+                    }
+                    if status.needsAttentionCount > 0 {
+                        Text(L10n.string("settings.upload_check_attention \(status.needsAttentionCount)"))
+                    }
+                }
+                Button(L10n.string("upload.queue_title")) { showsQueue = true }
+                    .popover(isPresented: $showsQueue) { UploadQueuePanel(coordinator: coordinator) }
+            }
+        }
+    }
+}
+
 /// Compact upload-queue panel: total progress, per-item status, and per-item retry/cancel/pause.
 public struct UploadQueuePanel: View {
     @Environment(\.scenePhase) private var scenePhase
@@ -129,7 +160,7 @@ public struct UploadQueuePanel: View {
                 title: nil, detail: L10n.string("upload.state_uploading \(Int(p * 100))"), fraction: p,
                 accessibilityName: item.displayName)
         } else {
-            Text(item.state.label)
+            Text(item.statusLabel)
                 .remoteFailure(.compact, retryable: item.offersRemoteRetry && item.state != .cancelled)
                 .font(.caption)
                 .foregroundStyle(color(for: item.state))

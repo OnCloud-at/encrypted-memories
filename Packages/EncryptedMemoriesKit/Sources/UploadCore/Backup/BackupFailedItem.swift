@@ -20,21 +20,34 @@ public struct BackupFailedItem: Identifiable, Sendable, Equatable {
     public let source: UploadSourceIdentity?
     public let revision: UploadBackupRevision?
 
-    /// The person can dismiss the item: retrying cannot help, and it is no deletion decision, which asks the person.
-    public var isDismissable: Bool { isPermanent && issue != .deletedElsewhere }
+    /// Only the list distinguishes a hidden note from an actionable failure. Retry policy stays with the queue.
+    public var isHidden: Bool { listReason == .hidden }
+    private(set) var listReason: BackupProblemSnapshot.Reason?
+    private var canRestoreNotice = true
+    private var deletionAction = true
+    public var isDismissable: Bool {
+        canRestoreNotice && isPermanent && issue != .deletedElsewhere
+            && (listReason == nil || (listReason == .other && issue != .unknown && issue != .remoteDeletion))
+    }
 
     /// The list shows the row's symbol in the warning color: a row that a retry can help. A copy at Proton that never
     /// became final is no cause that the person can fix, so its row stays calm, in the color of its reason (#1733).
     public var showsWarningColor: Bool {
-        !isPermanent && section != .incompleteInProton && section != .deletedInProton
+        if let listReason { return listReason == .actionNeeded }
+        return !isPermanent && section != .incompleteInProton && section != .deletedInProton
     }
 
-    /// The backup list offers Keep Deleted for a photo that still waits for the question.
-    public var offersKeepDeleted: Bool { issue == .deletedElsewhere }
+    /// Only an open question offers Keep Deleted.
+    public var offersKeepDeleted: Bool {
+        deletionAction && (listReason == nil || listReason == .deletedInProton) && issue == .deletedElsewhere
+    }
 
     /// The backup list offers Back Up Again for a photo that waits for the question and for a photo that ended deleted
     /// in Proton (`remoteDeletion`). The album list also uses `remoteDeletion`; it offers Restore there instead.
-    public var offersBackUpAgain: Bool { issue == .deletedElsewhere || issue == .remoteDeletion }
+    public var offersBackUpAgain: Bool {
+        deletionAction && (listReason == nil || listReason == .deletedInProton)
+            && (issue == .deletedElsewhere || issue == .remoteDeletion)
+    }
 
     /// Shared localized retry copy used by both native settings shells.
     public var retryDescription: String? {
@@ -72,9 +85,21 @@ public struct BackupFailedItem: Identifiable, Sendable, Equatable {
     }
 
     /// `now` decides whether a wait already lasted a week; tests that run on their own clock pass it.
-    public init(entry: UploadBackupSyncQueueEntry, now: Date = Date()) {
-        let record = BackupIssueRecord.decode(entry.lastError)
-        let outcome = BackupItemOutcome(state: entry.state, record: record, now: now)
+    public init(entry: UploadBackupSyncQueueEntry, now: Date = Date(), forList: Bool = false) {
+        self.init(entry: entry, record: BackupIssueRecord.decode(entry.lastError), now: now, forList: forList)
+    }
+
+    init(entry: UploadBackupSyncQueueEntry, record: BackupIssueRecord?, now: Date, forList: Bool, receipt: Bool = false)
+    {
+        let restored = Self.noticeState(record)
+        let hidden = forList && entry.state == .dismissedFailure
+        let unproven = hidden && restored == nil
+        let reconciling = forList && (receipt || entry.remoteCommitReconciliation != nil)
+        let state = reconciling ? .needsRemoteReconciliation : hidden ? restored ?? entry.state : entry.state
+        let outcome =
+            unproven && !reconciling
+            ? BackupItemOutcome(issue: .unknown)
+            : BackupItemOutcome(state: state, record: reconciling ? nil : record, now: now)
         self.init(
             id: "\(entry.source.kind.rawValue)/\(entry.source.identifier)/\(entry.source.resource.rawValue)"
                 + "#\(entry.revision.rawValue)",
@@ -82,6 +107,18 @@ public struct BackupFailedItem: Identifiable, Sendable, Equatable {
             issue: outcome.issue, nextAttemptAt: Self.effectiveNextAttempt(record, entry: entry),
             isRetryable: outcome.isRetryable, source: entry.source, revision: entry.revision,
             category: outcome.category, technicalDetail: record?.detail ?? entry.lastError, section: outcome.section)
+        if forList {
+            deletionAction = entry.acceptsDeletionChoice(.backUpAgain) && !reconciling
+            if reconciling || unproven {
+                listReason = reconciling ? .waiting : .other
+                canRestoreNotice = false
+                return
+            }
+            canRestoreNotice = restored != nil && entry.state == .failedPermanent
+            listReason = .init(
+                BackupPhotoGroup.of(state: entry.state, record: record, sourceKind: entry.source.kind),
+                state: entry.state)
+        }
     }
 
     /// A manual retry makes a row due before the date that its reason names; the row's own date then wins.
@@ -90,6 +127,14 @@ public struct BackupFailedItem: Identifiable, Sendable, Equatable {
         guard entry.state == .discovered || entry.state == .queuedForUpload || entry.state == .blockedByDraft
         else { return next }
         return min(next, entry.updatedAt)
+    }
+
+    /// An obsolete edit also uses dismissedFailure, without a notice. Never turn it back into work.
+    static func noticeState(_ record: BackupIssueRecord?) -> UploadBackupSyncQueueState? {
+        guard let kind = record?.kind,
+            kind != .unknown, kind != .remoteDeletion, kind != .deletedElsewhere
+        else { return nil }
+        return kind == .sourceMissing ? .sourceMissing : .failedPermanent
     }
 }
 
@@ -103,9 +148,4 @@ extension BackupIssueSection {
         case .notPossible: L10n.string("backup.section_not_possible")
         }
     }
-}
-
-extension Collection where Element == BackupFailedItem {
-    /// The list offers Try again while it shows a photo that a retry can help.
-    public var offersUserRetry: Bool { contains { $0.category == .userResolvable } }
 }

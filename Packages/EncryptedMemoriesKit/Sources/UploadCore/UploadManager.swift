@@ -30,7 +30,7 @@ public actor UploadManager {
         /// The record reached its durable terminal state.
         case settled(UploadManualSettlementRecord)
         /// The settlement failed; the item must stay visibly failed.
-        case failed(UploadManualSettlementRecord, message: String)
+        case failed(UploadManualSettlementRecord, message: String, album: Bool = false)
     }
 
     // MARK: Injected backends + config
@@ -422,8 +422,8 @@ public actor UploadManager {
             return
         case .settled(let record):
             applyDurableTerminal(record)
-        case .failed(let record, let message):
-            recordSettlementFailure(record, message: message)
+        case .failed(let record, let message, let album):
+            recordSettlementFailure(record, message: message, album: album)
         }
     }
 
@@ -509,10 +509,7 @@ public actor UploadManager {
                 cover: record.destination.cover.destinationCover
             )
         } catch {
-            return .failed(
-                record,
-                message: Self.message(error)
-            )
+            return .failed(record, message: Self.message(error), album: true)
         }
 
         return settleCompleted(failure: "Manual album settlement could not be persisted.")
@@ -528,7 +525,7 @@ public actor UploadManager {
         notify()
     }
 
-    private func recordSettlementFailure(_ record: UploadManualSettlementRecord, message: String) {
+    private func recordSettlementFailure(_ record: UploadManualSettlementRecord, message: String, album: Bool = false) {
         guard let settlementStore else { return }
         var failed = record
         failed.lastError = message
@@ -547,22 +544,23 @@ public actor UploadManager {
             failed.stage = failed.resolvedAlbumID != nil ? .albumPending : .manifestPending
             guard settlementStore.upsert(failed) else {
                 failed.stage = .terminal
-                adoptSettlementFailure(failed, message: message)
+                adoptSettlementFailure(failed, message: message, album: album)
                 return
             }
         } else {
             _ = settlementStore.upsert(failed)
         }
-        adoptSettlementFailure(failed, message: message)
+        adoptSettlementFailure(failed, message: message, album: album)
     }
 
     private func adoptSettlementFailure(
-        _ failed: UploadManualSettlementRecord, message: String
+        _ failed: UploadManualSettlementRecord, message: String, album: Bool
     ) {
         jobs[failed.queueItemID]?.settlementRecord = failed
         jobs[failed.queueItemID]?.remoteCommitReceipt = failed.receipt
         jobs[failed.queueItemID]?.retryRequested = false
         restoreJobIfNeeded(for: failed)
+        jobs[failed.queueItemID]?.item.albumAttachmentFailed = album
         jobs[failed.queueItemID]?.item.uploadedUID = failed.uploadedUID
         if failed.resolvedAlbumID != nil {
             jobs[failed.queueItemID]?.item.partialSuccess = true
@@ -1145,13 +1143,14 @@ public actor UploadManager {
     /// photo is not uploaded again; any other item fails.
     private func failKeepingUpload(_ id: UploadQueueItemID, message: String) {
         if jobs[id]?.resolvedAlbumID != nil {
-            markPartialFailure(id, message: message)
+            markPartialFailure(id, message: message, album: false)
         } else {
             transition(id, to: .failed(message: message))
         }
     }
 
-    private func markPartialFailure(_ id: UploadQueueItemID, message: String) {
+    private func markPartialFailure(_ id: UploadQueueItemID, message: String, album: Bool = true) {
+        jobs[id]?.item.albumAttachmentFailed = album
         jobs[id]?.item.partialSuccess = true
         jobs[id]?.item.state = .failed(message: UploadError.albumStep(message).errorDescription!)
         notify()

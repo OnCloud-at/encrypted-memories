@@ -58,11 +58,11 @@ final class BackupStatusPresentationTests: XCTestCase {
         let context = BackupStatusProjectionContext(
             isRunning: true, photoDisplay: .init(cycleID: UUID()))
         let reasons: [(BackupIssueKind, String)] = [
-            (.network, "backup.phase_waiting_network"),
-            (.remoteService, "backup.phase_waiting_proton"),
+            (.network, "backup.summary_waiting"),
+            (.remoteService, "backup.summary_waiting"),
             (.deviceStorage, "backup.phase_waiting_storage"),
             (.accountStorage, "backup.phase_waiting_account_storage"),
-            (.remoteDraft, "backup.phase_waiting_draft"),
+            (.remoteDraft, "backup.summary_waiting"),
         ]
         for (issue, headlineKey) in reasons {
             var status = BackupStatus()
@@ -242,15 +242,15 @@ final class BackupStatusPresentationTests: XCTestCase {
         XCTAssertEqual(s.phase, .completed)
         XCTAssertEqual(s.backedUp, 9)
         XCTAssertEqual(s.totalConsidered, 10)
-        XCTAssertEqual(p.headlineKey, "backup.phase_completed")
-        XCTAssertEqual(p.accessory, .success)
+        XCTAssertEqual(p.headlineKey, "backup.phase_completed_with_omissions")
+        XCTAssertEqual(p.accessory, .notice)
         XCTAssertNil(p.localizedSubtitle, "never \"9 of 10\" once the backup is finished")
         XCTAssertNil(p.localizedReviewAction)
     }
 
     /// #1766: a photo that is still on the device and ended with a final failure - a final row of the "Other"
     /// group - ends the status as "Backup finished", not "All backed up": no warning, and the one "Other" info
-    /// opens the list. Without such a final row, the same calm rows keep the all-clear.
+    /// opens the list.
     func testAFinalRowOfAnOnDevicePhotoEndsInABackupFinishedWithoutAWarning() {
         var groups = BackupPhotoGroupCounts()
         groups.backedUp = 7
@@ -267,20 +267,19 @@ final class BackupStatusPresentationTests: XCTestCase {
         XCTAssertEqual(display.headlineKey, "backup.phase_completed_with_omissions")
         XCTAssertEqual(
             display.localizedHeadline, PhotosCore.L10n.string("backup.phase_completed_with_omissions"))
-        XCTAssertEqual(display.accessory, .success, "no warning triangle")
+        XCTAssertEqual(display.accessory, .notice, "no warning triangle")
         XCTAssertNil(display.localizedReviewAction)
         XCTAssertEqual(display.localizedSubtitle, PhotosCore.L10n.string("backup.detail_photos \(7)"))
         XCTAssertEqual(display.infoLines.map(\.group), [.other])
-        XCTAssertEqual(display.infoLines.map(\.opensList), [true], "the final row opens the list with its reason")
 
         var calm = progress(total: 10, uploaded: 7, failed: 1)
         calm.listedParked = 1
         var calmStatus = BackupStatus(progress: calm, isScanning: false)
         calmStatus.photoGroups = groups
         let calmDisplay = BackupStatusPresentation(calmStatus)
-        XCTAssertEqual(calmDisplay.headlineKey, "backup.phase_completed", "no final row: the all-clear stays")
-        XCTAssertEqual(calmDisplay.accessory, .success)
-        XCTAssertEqual(calmDisplay.infoLines.map(\.opensList), [false])
+        XCTAssertEqual(calmDisplay.headlineKey, "backup.phase_completed_with_omissions")
+        XCTAssertEqual(calmDisplay.accessory, .notice)
+        XCTAssertEqual(calmDisplay.infoLines.map(\.group), [.other])
     }
 
     func testAttentionLineAppearsOnlyWhenSomethingNeedsTheUser() {
@@ -316,11 +315,16 @@ final class BackupStatusPresentationTests: XCTestCase {
             detail: "temporary service interruption",
             nextAttemptAt: Date(timeIntervalSince1970: 1_000)
         )
+        var withoutPhotos = progress(total: 0)
+        withoutPhotos.remoteIndexPreparationIssue = raw.remoteIndexPreparationIssue
+        let index = status(withoutPhotos)
+        XCTAssertFalse(index.hasPhotosNotBackedUp)
+        XCTAssertNil(BackupStatusPresentation(index).localizedWaitingDetail)
         let s = status(raw)
         let p = BackupStatusPresentation(s)
 
         XCTAssertEqual(s.phase, .waiting)
-        XCTAssertEqual(p.headlineKey, "backup.phase_waiting_proton")
+        XCTAssertEqual(p.headlineKey, "backup.summary_waiting")
         XCTAssertEqual(p.accessory, .waiting)
         XCTAssertEqual(s.totalConsidered, 1_481, "the backlog remains truthfully unfinished")
         XCTAssertEqual(s.backedUp, 0)
@@ -340,7 +344,7 @@ final class BackupStatusPresentationTests: XCTestCase {
         let presentation = BackupStatusPresentation(status)
 
         XCTAssertEqual(presentation.accessory, .waiting)
-        XCTAssertEqual(presentation.headlineKey, "backup.phase_waiting")
+        XCTAssertEqual(presentation.headlineKey, "backup.summary_waiting")
         XCTAssertNil(presentation.localizedReviewAction, "scheduler failures do not belong in the per-photo sheet")
         XCTAssertEqual(
             try XCTUnwrap(presentation.localizedSystemIssue),
@@ -409,14 +413,19 @@ final class BackupStatusPresentationTests: XCTestCase {
         XCTAssertTrue(byPerson.isUserPaused, "the person's own pause carries through to the row")
     }
 
-    func testWaitingDraftNamesTheBlockerAndShowsExactRetry() {
+    func testWaitingDraftNamesTheBlockerAndShowsExactRetry() throws {
         let retryAt = Date(timeIntervalSince1970: 1_000)
         var raw = progress(total: 10, alreadyBackedUp: 9, blocked: 1)
         raw.outstanding = BackupOutstandingSnapshot(count: 1, issue: .remoteDraft, nextAttemptAt: retryAt)
 
         let presentation = BackupStatusPresentation(status(raw))
 
-        XCTAssertEqual(presentation.headlineKey, "backup.phase_waiting_draft")
+        XCTAssertEqual(presentation.headlineKey, "backup.summary_waiting")
+        XCTAssertTrue(
+            presentation.localizedWaitExplanation?.contains(PhotosCore.L10n.string("backup.phase_waiting_draft"))
+                == true)
+        let retry = try XCTUnwrap(BackupRetryPresentation.localizedDescription(for: retryAt))
+        XCTAssertTrue(presentation.localizedWaitExplanation?.contains(retry) == true)
         XCTAssertEqual(presentation.nextAttemptAt, retryAt)
         XCTAssertEqual(presentation.accessory, .waiting)
         XCTAssertEqual(presentation.attentionCount, 0)
@@ -429,7 +438,7 @@ final class BackupStatusPresentationTests: XCTestCase {
         var raw = progress(total: 1, waiting: 1)
         raw.outstanding = .init(count: 1, issue: .remoteService, nextAttemptAt: retryAt)
         let presentation = BackupStatusPresentation(status(raw))
-        XCTAssertEqual(presentation.headlineKey, "backup.phase_waiting_proton")
+        XCTAssertEqual(presentation.headlineKey, "backup.summary_waiting")
         XCTAssertEqual(presentation.nextAttemptAt, retryAt)
         XCTAssertEqual(presentation.accessory, .waiting)
         XCTAssertNil(presentation.localizedReviewAction)
@@ -514,9 +523,8 @@ final class BackupStatusPresentationTests: XCTestCase {
             XCTAssertTrue(presentation(key).isBackgroundStep, "\(key) is a background step")
         }
         for key in [
-            "backup.phase_uploading", "backup.phase_paused", "backup.phase_waiting", "backup.phase_waiting_wifi",
-            "backup.phase_waiting_photos", "backup.phase_waiting_network", "backup.phase_waiting_proton",
-            "backup.phase_waiting_storage", "backup.phase_waiting_account_storage", "backup.phase_waiting_draft",
+            "backup.phase_uploading", "backup.phase_paused", "backup.summary_waiting", "backup.phase_waiting_wifi",
+            "backup.phase_waiting_storage", "backup.phase_waiting_account_storage",
             "backup.phase_photo_access", "backup.phase_completed", "backup.phase_completed_with_omissions",
             "backup.phase_first_completed", "backup.phase_attention", "backup.section_action_needed",
             "backup.phase_idle",

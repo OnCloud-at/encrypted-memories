@@ -124,7 +124,9 @@ final class FolderEnumerationTests: XCTestCase {
         defer { try? fileManager.removeItem(at: root) }
 
         let skippedMissing = PhotoDiagnostics.shared.counter("folderScan.unreadableEntrySkips.missing")
-        let iterator = FolderEnumerator.stream(root, fileManager: fileManager).makeAsyncIterator()
+        let skipped = FolderBackupSkippedFiles()
+        let iterator = FolderEnumerator.stream(root, skippedFiles: skipped, fileManager: fileManager)
+            .makeAsyncIterator()
         let first = try await iterator.next()
         XCTAssertEqual(first?.url.lastPathComponent, "a.jpg")
 
@@ -137,6 +139,7 @@ final class FolderEnumerationTests: XCTestCase {
             later.append(entry.url.lastPathComponent)
         }
 
+        XCTAssertEqual(skipped.unreadableCount, 1)
         XCTAssertEqual(later, ["z.jpg"], "one unreadable entry must be skipped and never end the scan")
         XCTAssertEqual(
             PhotoDiagnostics.shared.counter("folderScan.unreadableEntrySkips.missing"),

@@ -10,15 +10,208 @@ import XCTest
 final class PhotoBackupBulkActionTests: XCTestCase {
     private let date = Date(timeIntervalSince1970: 200)
 
+    func testChangedWinningResourceRefusesSelectedAndAllDecisions() async throws {
+        for selected in [true, false] {
+            let fixture = try makeFixture(ScriptedBackupResolver(defaultModified: date))
+            defer { fixture.cleanup() }
+            try fixture.park("live", at: date)
+            let controller = fixture.controller
+            let snapshot = try XCTUnwrap(BackupProblemSnapshot.listed(in: photoBackupQueueStore(controller)))
+            let scope = try XCTUnwrap(
+                snapshot.targets(.keepDeleted, selected: selected ? Set(snapshot.rows.compactMap(\.key)) : nil))
+            let request = try XCTUnwrap(controller.bulkPhotoActions.prepare(scope, action: .keepDeleted))
+            XCTAssertTrue(
+                fixture.queue.upsert(
+                    .init(
+                        source: .init(kind: .photoLibraryAsset, identifier: "live", resource: .livePairedVideo),
+                        revision: .init(date: date), originalFilename: "live.mov", state: .failed,
+                        lastError: BackupIssueRecord(kind: .permission, detail: "Denied").persistedValue,
+                        updatedAt: date)))
+            XCTAssertTrue(controller.startProblemAction(request))
+            await controller.bulkPhotoActions.waitUntilFinished()
+            XCTAssertEqual(fixture.entry("live", at: date)?.state, .failedPermanent)
+            XCTAssertTrue(fixture.journal.entry(for: fixture.source("live")).isEmpty)
+            await controller.shutdown()
+        }
+    }
+
+    func testAQuestionReplacedDuringSourceReadNeedsFreshConsent() async throws {
+        let gate = BulkSourceReadGate()
+        let fixture = try makeFixture(
+            HeldBulkSourceResolver(inner: ScriptedBackupResolver(defaultModified: date), gate: gate))
+        defer { fixture.cleanup() }
+        let source = fixture.source("held")
+        XCTAssertTrue(
+            fixture.queue.upsert(
+                .init(
+                    source: source, revision: .init(date: date), originalFilename: "held.heic",
+                    state: .skippedRemoteDeletion,
+                    lastError: BackupIssueRecord(kind: .remoteDeletion, detail: "Kept").persistedValue, updatedAt: date)
+            ))
+        let confirmation = try await fixture.requirePrepared()
+        XCTAssertTrue(fixture.controller.startProblemAction(confirmation))
+        while !(await gate.hasStarted), fixture.controller.bulkPhotoActions.isRunning { await Task.yield() }
+        let started = await gate.hasStarted
+        XCTAssertTrue(started)
+        try fixture.park("held", at: date)
+        await gate.release()
+        await fixture.controller.bulkPhotoActions.waitUntilFinished()
+        XCTAssertEqual(fixture.entry("held", at: date)?.state, .failedPermanent)
+        XCTAssertTrue(fixture.journal.entry(for: source).isEmpty)
+        await fixture.controller.shutdown()
+    }
+
+    func testOnlySelectedNoticesReturnAndChangedRowsStayUntouched() async throws {
+        let fixture = try makeFixture(ScriptedBackupResolver(defaultModified: date))
+        defer { fixture.cleanup() }
+        let controller = fixture.controller
+        let runner = controller.bulkPhotoActions
+        let error = BackupIssueRecord(kind: .remoteDraftStale, detail: "Reason").persistedValue
+        for id in ["a", "b", "c"] {
+            XCTAssertTrue(
+                fixture.queue.upsert(
+                    .init(
+                        source: fixture.source(id), revision: .init(date: date), originalFilename: id,
+                        state: .failedPermanent, attempts: 4, lastError: error, updatedAt: date)))
+        }
+        let queue = try photoBackupQueueStore(controller)
+        XCTAssertTrue(
+            queue.upsert(
+                .init(
+                    source: fixture.source("legacy"), revision: .init(date: date), originalFilename: "legacy",
+                    state: .failedPermanent, updatedAt: date)))
+        let snapshot = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue))
+        XCTAssertEqual(snapshot.targets(.hide)?.total, 3, "A notice without a readable reason cannot be restored")
+        let foreign = try XCTUnwrap(BackupProblemSnapshot.listed(in: fixture.queue)?.targets(.hide))
+        let wrongOwner = try XCTUnwrap(runner.prepare(foreign, action: .hide))
+        XCTAssertFalse(controller.startProblemAction(wrongOwner))
+        runner.dismissConfirmation()
+        let all = try XCTUnwrap(snapshot.targets(.hide))
+        let hide = try XCTUnwrap(runner.prepare(all, action: .hide))
+        XCTAssertTrue(controller.startProblemAction(hide))
+        await runner.waitUntilFinished()
+        XCTAssertEqual(runner.summary?.completed, 3)
+        let hidden = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue))
+        XCTAssertEqual(hidden.counts, [.hidden: 3, .other: 1])
+        XCTAssertNil(hidden.targets(.backUpAgain))
+        XCTAssertNil(hidden.targets(.show, selected: []), "An empty explicit selection is never all")
+        let selected = Set(hidden.rows.filter { $0.item.isHidden }.prefix(2).compactMap(\.key))
+        XCTAssertEqual(selected.count, 2)
+        let selection = try XCTUnwrap(hidden.targets(.show, selected: selected))
+        let show = try XCTUnwrap(runner.prepare(selection, action: .show))
+        XCTAssertEqual(show.count, 2)
+        XCTAssertTrue(
+            fixture.queue.updateState(
+                source: fixture.source("b"), revision: .init(date: date), state: .completed,
+                attempts: nil, lastError: nil, updatedAt: date))
+        XCTAssertTrue(controller.startProblemAction(show))
+        await runner.waitUntilFinished()
+        XCTAssertEqual(runner.summary?.completed, 1)
+        XCTAssertEqual(fixture.entry("a", at: date)?.state, .failedPermanent)
+        XCTAssertEqual(fixture.entry("a", at: date)?.attempts, 4)
+        XCTAssertEqual(fixture.entry("a", at: date)?.lastError, error)
+        XCTAssertEqual(fixture.entry("b", at: date)?.state, .completed)
+        XCTAssertEqual(fixture.entry("c", at: date)?.state, .dismissedFailure)
+        XCTAssertFalse(controller.isSyncing)
+        let remaining = try XCTUnwrap(hidden.targets(.show))
+        let request = try XCTUnwrap(runner.prepare(remaining, action: .show))
+        let different = BackupIssueRecord(kind: .remoteDraftStale, detail: "Different").persistedValue
+        XCTAssertTrue(
+            queue.updateState(
+                source: fixture.source("c"), revision: .init(date: date),
+                state: .dismissedFailure, attempts: nil, lastError: different, updatedAt: date))
+        XCTAssertTrue(controller.startProblemAction(request))
+        await runner.waitUntilFinished()
+        XCTAssertEqual(runner.completed, 0)
+        XCTAssertEqual(fixture.entry("c", at: date)?.state, .dismissedFailure)
+        await controller.shutdown()
+    }
+
+    func testFailedNoticeBatchLeavesEarlierNoticesVisible() async throws {
+        let fixture = try makeFixture(ScriptedBackupResolver(defaultModified: date))
+        defer { fixture.cleanup() }
+        let controller = fixture.controller
+        let queue = try photoBackupQueueStore(controller)
+        for id in ["a", "b"] {
+            XCTAssertTrue(
+                queue.upsert(
+                    .init(
+                        source: fixture.source(id), revision: .init(date: date), originalFilename: id,
+                        state: .failedPermanent,
+                        lastError: BackupIssueRecord(kind: .remoteDraftStale, detail: id).persistedValue,
+                        updatedAt: date)))
+        }
+        let scope = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue)?.targets(.hide))
+        let connection = try storeConnection(queue)
+        connection.withLock {
+            XCTAssertEqual(
+                sqlite3_exec(
+                    connection.database,
+                    """
+                    CREATE TEMP TRIGGER fail_second BEFORE UPDATE ON backup_sync_queue WHEN OLD.source_id='b'
+                    BEGIN SELECT RAISE(ABORT, 'second write'); END;
+                    """, nil, nil, nil), SQLITE_OK)
+        }
+        let request = try XCTUnwrap(controller.bulkPhotoActions.prepare(scope, action: .hide))
+        XCTAssertTrue(controller.startProblemAction(request))
+        await controller.bulkPhotoActions.waitUntilFinished()
+        XCTAssertEqual(controller.bulkPhotoActions.completed, 0)
+        XCTAssertEqual(
+            controller.makeProblemListSession().fixedActionMessage, UploadError.InternalFailure.localStateMessage)
+        XCTAssertEqual(fixture.entry("a", at: date)?.state, .failedPermanent)
+        await controller.shutdown()
+    }
+
+    func testOnlyAccessibleMatchingRevisionsCountForBackUpAgain() async throws {
+        let fixture = try makeFixture(ScriptedBackupResolver(defaultModified: date))
+        defer { fixture.cleanup() }
+        let library = EditScenarioLibrary(directory: fixture.directory)
+        library.add("here")
+        library.add("edited")
+        let original = try library.plannedInfo("here")
+        let modified = try XCTUnwrap(original.modificationDate)
+        for id in ["here", "gone", "edited"] { try fixture.park(id, at: modified) }
+        library.changeModificationDate("edited")
+        let queue = try photoBackupQueueStore(fixture.controller)
+        let snapshot = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue))
+        let keys = try await fixture.controller.availablePhotos(in: snapshot, using: library)
+        let waiting = UploadBackupSyncQueueEntry(
+            source: fixture.source("waiting"), revision: .init(date: modified),
+            originalFilename: "waiting.heic", updatedAt: date)
+        XCTAssertTrue(queue.upsert(waiting))
+        let refresh = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue))
+        XCTAssertEqual(refresh.counts[.waiting], 1)
+        XCTAssertEqual(
+            refresh.availabilityID, snapshot.availabilityID, "A waiting photo must not restart the Photos check")
+        XCTAssertEqual(refresh.targets(.backUpAgain, selected: keys)?.total, 1)
+        try fixture.park("another", at: modified)
+        let changed = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue))
+        XCTAssertNotEqual(changed.availabilityID, refresh.availabilityID)
+        XCTAssertEqual(snapshot.targets(.backUpAgain, selected: keys)?.total, 1)
+        XCTAssertEqual(keys.first, snapshot.rows.first { $0.item.source?.identifier == "here" }?.key)
+        for issue in [BackupIssueKind.accountStorage, .deviceStorage, .permission] {
+            let error = BackupIssueRecord(kind: issue, detail: "Blocked").persistedValue
+            XCTAssertTrue(
+                queue.updateState(
+                    source: waiting.source, revision: waiting.revision, state: .discovered, attempts: nil,
+                    lastError: error, updatedAt: date))
+            let mixed = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue))
+            let offered = try await fixture.controller.availablePhotos(in: mixed, using: library)
+            XCTAssertEqual(offered, issue == .permission ? keys : [], "\(issue)")
+        }
+        XCTAssertTrue(library.resolutions.isEmpty)
+        await fixture.controller.shutdown()
+    }
+
     func testMergedSnapshotPreservesAllSiblingRevisionsBeforeConsent() async throws {
         let fixture = try makeFixture(ScriptedBackupResolver(defaultModified: date.addingTimeInterval(1)))
         defer { fixture.cleanup() }
         try fixture.park("siblings", at: date)
         try fixture.park("siblings", at: date.addingTimeInterval(1))
-        let snapshot = try XCTUnwrap(BackupProblemSnapshot.backup(in: fixture.queue))
+        let snapshot = try XCTUnwrap(BackupProblemSnapshot.listed(in: fixture.queue))
         XCTAssertEqual(snapshot.rows.count, 1)
         XCTAssertEqual(
-            snapshot.revisionsBySource[fixture.source("siblings")],
+            Set(try XCTUnwrap(snapshot.proof(for: XCTUnwrap(snapshot.rows.first))).keys),
             Set([UploadBackupRevision(date: date), UploadBackupRevision(date: date.addingTimeInterval(1))]),
             "A merged list row must not discard the complete confirmed revision set")
         await fixture.controller.shutdown()
@@ -49,15 +242,28 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         XCTAssertEqual(session.rows.count, 200)
         XCTAssertEqual(session.total, 1_002)
         XCTAssertEqual(session.decisionCount, 1_001, "The footer uses the complete exact target group")
-        let captured = await fixture.controller.prepareBackUpAgain()
+        let captured = session.prepare(.backUpAgain, selected: nil, with: fixture.controller.bulkPhotoActions)
         let confirmation = try XCTUnwrap(captured)
         XCTAssertEqual(confirmation.count, 1_001)
-        XCTAssertEqual(Set(confirmation.items.compactMap(\.source)).count, 1_001)
+        XCTAssertTrue(confirmation.items.isEmpty, "All keeps a rule over the index")
+        let scope = try XCTUnwrap(confirmation.scope)
+        var sources = Set<UploadSourceIdentity>()
+        var cursor: BackupProblemSnapshot.Cursor?
+        repeat {
+            let page = try XCTUnwrap(scope.page(after: cursor))
+            sources.formUnion(page.rows.compactMap(\.item.source))
+            cursor = page.next
+        } while cursor != nil
+        XCTAssertEqual(sources.count, 1_001)
         XCTAssertEqual(session.rows.count, 200, "Preparing consent must not replace the visible list")
         fixture.controller.bulkPhotoActions.dismissConfirmation()
-        let item = try XCTUnwrap(session.rows.first { $0.item.issue == .deletedElsewhere }?.item)
-        XCTAssertTrue(session.resolveDecision(item) { fixture.controller.keepDeleted(item) })
-        XCTAssertEqual(session.decisionCount, 1_000, "A committed per-photo choice updates the footer immediately")
+        let key = try XCTUnwrap(session.rows.first { $0.item.issue == .deletedElsewhere }?.key)
+        let keep = try XCTUnwrap(
+            session.prepare(.keepDeleted, selected: [key], with: fixture.controller.bulkPhotoActions))
+        XCTAssertTrue(fixture.controller.startProblemAction(keep))
+        await fixture.controller.bulkPhotoActions.waitUntilFinished()
+        let refreshed = await fixture.controller.problemSnapshot()
+        XCTAssertEqual(refreshed?.decisionCount, 1_000)
         await session.shutdown()
         await fixture.controller.shutdown()
     }
@@ -68,7 +274,7 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         try fixture.park("photo", at: date)
         let item = BackupFailedItem(entry: try XCTUnwrap(fixture.entry("photo", at: date)))
         let confirmation = try XCTUnwrap(fixture.controller.bulkPhotoActions.prepare([item], action: .restore))
-        XCTAssertFalse(fixture.controller.startBackUpAgain(confirmation))
+        XCTAssertFalse(fixture.controller.startProblemAction(confirmation))
         await fixture.controller.bulkPhotoActions.waitUntilFinished()
         XCTAssertEqual(fixture.entry("photo", at: date)?.state, .failedPermanent)
         XCTAssertTrue(fixture.journal.entry(for: fixture.source("photo")).isEmpty)
@@ -79,9 +285,8 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         let fixture = try makeFixture(SwappedBulkSourceResolver(inner: ScriptedBackupResolver(defaultModified: date)))
         defer { fixture.cleanup() }
         try fixture.park("photo", at: date)
-        let captured = await fixture.controller.prepareBackUpAgain()
-        let confirmation = try XCTUnwrap(captured)
-        XCTAssertTrue(fixture.controller.startBackUpAgain(confirmation))
+        let confirmation = try await fixture.requirePrepared()
+        XCTAssertTrue(fixture.controller.startProblemAction(confirmation))
         await fixture.controller.bulkPhotoActions.waitUntilFinished()
         XCTAssertEqual(fixture.entry("photo", at: date)?.state, .failedPermanent)
         XCTAssertTrue(fixture.journal.entry(for: fixture.source("photo")).isEmpty)
@@ -99,9 +304,8 @@ final class PhotoBackupBulkActionTests: XCTestCase {
             await fixture.controller.waitForLaunchDeletionReplayForTesting()
             try fixture.journal.recordDeletionDecision(
                 .keptDeleted, revisions: [.init(date: date)], for: fixture.source("photo"))
-            let captured = await fixture.controller.prepareBackUpAgain()
-            let confirmation = try XCTUnwrap(captured)
-            XCTAssertTrue(fixture.controller.startBackUpAgain(confirmation))
+            let confirmation = try await fixture.requirePrepared()
+            XCTAssertTrue(fixture.controller.startProblemAction(confirmation))
             await fixture.controller.bulkPhotoActions.waitUntilFinished()
             XCTAssertEqual(fixture.controller.bulkPhotoActions.summary?.completed, 1)
             XCTAssertEqual(fixture.entry("photo", at: date)?.state, .discovered)
@@ -121,15 +325,24 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         let fixture = try makeFixture(resolver, signals: .mobileDataOff(runtime))
         defer { fixture.cleanup() }
         try fixture.park("photo", at: date)
-        let captured = await fixture.controller.prepareBackUpAgain()
-        let confirmation = try XCTUnwrap(captured)
+        let confirmation = try await fixture.requirePrepared()
+        XCTAssertFalse(try fixture.controller.canOfferBackUpAgain(in: XCTUnwrap(confirmation.scope)))
         XCTAssertFalse(fixture.controller.isBulkBackUpAgainAvailable)
-        XCTAssertFalse(fixture.controller.startBackUpAgain(confirmation))
+        XCTAssertFalse(fixture.controller.startProblemAction(confirmation))
         await fixture.controller.bulkPhotoActions.waitUntilFinished()
         XCTAssertEqual(resolver.resolveCount(for: "photo"), 0)
         XCTAssertEqual(fixture.entry("photo", at: date)?.state, .failedPermanent)
         XCTAssertTrue(fixture.journal.entry(for: fixture.source("photo")).isEmpty)
         XCTAssertNil(fixture.controller.bulkPhotoActions.summary, "a policy pause never starts a misleading run")
+        let scope = try XCTUnwrap(confirmation.scope?.targets(.keepDeleted))
+        let keep = try XCTUnwrap(fixture.controller.bulkPhotoActions.prepare(scope, action: .keepDeleted))
+        XCTAssertTrue(fixture.controller.startProblemAction(keep))
+        await fixture.controller.bulkPhotoActions.waitUntilFinished()
+        XCTAssertEqual(fixture.entry("photo", at: date)?.state, .skippedRemoteDeletion)
+        XCTAssertEqual(resolver.resolveCount(for: "photo"), 0)
+        let kept = try XCTUnwrap(BackupProblemSnapshot.listed(in: fixture.queue))
+        XCTAssertNil(kept.targets(.keepDeleted))
+        XCTAssertEqual(kept.targets(.backUpAgain)?.total, 1)
         await fixture.controller.shutdown()
     }
 
@@ -141,9 +354,8 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         defer { fixture.cleanup() }
         try fixture.park("photo", at: date)
         try fixture.park("untouched", at: date)
-        let captured = await fixture.controller.prepareBackUpAgain()
-        let confirmation = try XCTUnwrap(captured)
-        XCTAssertTrue(fixture.controller.startBackUpAgain(confirmation))
+        let confirmation = try await fixture.requirePrepared()
+        XCTAssertTrue(fixture.controller.startProblemAction(confirmation))
         await fixture.controller.bulkPhotoActions.waitUntilFinished()
         XCTAssertEqual(inner.resolveCount(for: "photo"), 0)
         XCTAssertEqual(fixture.entry("photo", at: date)?.state, .failedPermanent)
@@ -161,9 +373,8 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         defer { fixture.cleanup() }
         try fixture.park("first", at: date)
         try fixture.park("second", at: date)
-        let captured = await fixture.controller.prepareBackUpAgain()
-        let confirmation = try XCTUnwrap(captured)
-        XCTAssertTrue(fixture.controller.startBackUpAgain(confirmation))
+        let confirmation = try await fixture.requirePrepared()
+        XCTAssertTrue(fixture.controller.startProblemAction(confirmation))
         let readDeadline = ContinuousClock.now + .seconds(5)
         while !(await gate.hasStarted), ContinuousClock.now < readDeadline {
             try await Task.sleep(for: .milliseconds(5))
@@ -206,9 +417,8 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         let fixture = try makeFixture(resolver, coordinator: coordinator)
         defer { fixture.cleanup() }
         try fixture.park("photo", at: date)
-        let captured = await fixture.controller.prepareBackUpAgain()
-        let confirmation = try XCTUnwrap(captured)
-        XCTAssertTrue(fixture.controller.startBackUpAgain(confirmation))
+        let confirmation = try await fixture.requirePrepared()
+        XCTAssertTrue(fixture.controller.startProblemAction(confirmation))
         let waitDeadline = ContinuousClock.now + .seconds(5)
         while await coordinator.waitingPermitCount == 0, fixture.controller.bulkPhotoActions.summary == nil,
             ContinuousClock.now < waitDeadline
@@ -235,14 +445,14 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         let fixture = try makeFixture(resolver)
         defer { fixture.cleanup() }
         for id in ["good", "missing", "unreadable", "changed", "handled"] { try fixture.park(id, at: date) }
-        let captured = await fixture.controller.prepareBackUpAgain()
-        let confirmation = try XCTUnwrap(captured)
+        let confirmation = try await fixture.requirePrepared()
         XCTAssertEqual(confirmation.count, 5)
-        let handled = try XCTUnwrap(confirmation.items.first { $0.source?.identifier == "handled" })
-        fixture.controller.keepDeleted(handled)
+        let handled = try XCTUnwrap(
+            confirmation.scope?.page()?.rows.first { $0.item.source?.identifier == "handled" }?.item)
+        XCTAssertTrue(choose(fixture.controller, .keepDeleted, handled))
         let unchanged = ["missing", "unreadable", "changed"].map { fixture.entry($0, at: date) }
 
-        XCTAssertTrue(fixture.controller.startBackUpAgain(confirmation))
+        XCTAssertTrue(fixture.controller.startProblemAction(confirmation))
         await fixture.controller.bulkPhotoActions.waitUntilFinished()
 
         XCTAssertEqual(fixture.entry("good", at: date)?.state, .discovered)
@@ -258,6 +468,7 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         XCTAssertEqual(fixture.journal.entry(for: fixture.source("handled")).keptDeleted, true)
         XCTAssertEqual(fixture.controller.bulkPhotoActions.summary?.completed, 1)
         XCTAssertEqual(fixture.controller.bulkPhotoActions.summary?.stayed, 4)
+        XCTAssertNil(fixture.controller.makeProblemListSession().fixedActionMessage)
         XCTAssertFalse(fixture.controller.isSyncing, "backup is off; queuing never claims an upload completed")
         await fixture.controller.shutdown()
     }
@@ -266,10 +477,9 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         let fixture = try makeFixture(ScriptedBackupResolver(defaultModified: date))
         defer { fixture.cleanup() }
         try fixture.park("edited", at: date)
-        let captured = await fixture.controller.prepareBackUpAgain()
-        let confirmation = try XCTUnwrap(captured)
+        let confirmation = try await fixture.requirePrepared()
         try fixture.park("edited", at: date.addingTimeInterval(1))
-        XCTAssertTrue(fixture.controller.startBackUpAgain(confirmation))
+        XCTAssertTrue(fixture.controller.startProblemAction(confirmation))
         await fixture.controller.bulkPhotoActions.waitUntilFinished()
         XCTAssertEqual(fixture.entry("edited", at: date)?.state, .failedPermanent)
         XCTAssertEqual(fixture.entry("edited", at: date.addingTimeInterval(1))?.state, .failedPermanent)
@@ -283,10 +493,9 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         let fixture = try makeFixture(ScriptedBackupResolver(defaultModified: date))
         defer { fixture.cleanup() }
         try fixture.park("edited", at: date)
-        let captured = await fixture.controller.prepareBackUpAgain()
-        let confirmation = try XCTUnwrap(captured)
+        let confirmation = try await fixture.requirePrepared()
         try fixture.park("edited", at: date.addingTimeInterval(-1))
-        XCTAssertTrue(fixture.controller.startBackUpAgain(confirmation))
+        XCTAssertTrue(fixture.controller.startProblemAction(confirmation))
         await fixture.controller.bulkPhotoActions.waitUntilFinished()
         XCTAssertEqual(fixture.entry("edited", at: date)?.state, .failedPermanent)
         XCTAssertEqual(fixture.entry("edited", at: date.addingTimeInterval(-1))?.state, .failedPermanent)
@@ -301,30 +510,25 @@ final class PhotoBackupBulkActionTests: XCTestCase {
             HeldBulkSourceResolver(inner: ScriptedBackupResolver(defaultModified: date), gate: gate))
         defer { fixture.cleanup() }
         try fixture.park("held", at: date)
-        let captured = await fixture.controller.prepareBackUpAgain()
-        let confirmation = try XCTUnwrap(captured)
+        let confirmation = try await fixture.requirePrepared()
         let queue = try photoBackupQueueStore(fixture.controller)
-        XCTAssertTrue(fixture.controller.startBackUpAgain(confirmation))
+        XCTAssertTrue(fixture.controller.startProblemAction(confirmation))
         let deadline = ContinuousClock.now + .seconds(3)
         while !(await gate.hasStarted), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
         let entered = await gate.hasStarted
         XCTAssertTrue(entered)
-        // The decision's own read of the revisions fails after the source read, after it returned the whole parked
-        // set: a newer, completed revision follows the parked one. A health check that passes again afterwards
-        // proves nothing about that read.
-        XCTAssertTrue(
-            queue.upsert(
-                UploadBackupSyncQueueEntry(
-                    source: fixture.source("held"), revision: UploadBackupRevision(date: date.addingTimeInterval(60)),
-                    originalFilename: "held.heic", state: .completed, updatedAt: date)))
+        // Fail after the last row, inside the transaction that follows the journal append.
         let fault = try SQLiteReadInterrupt(
-            in: queue, matching: "FROM backup_sync_queue WHERE source_kind=? AND source_id IN (", afterRows: 2)
+            in: queue, matching: "AND source_kind=? AND source_id=?", occurrence: 2, afterRows: 1)
         defer { fault.stop() }
         await gate.release()
         await fixture.controller.bulkPhotoActions.waitUntilFinished()
         XCTAssertTrue(fault.fired, "the decision's revision read failed")
+        XCTAssertEqual(
+            fixture.controller.makeProblemListSession().fixedActionMessage,
+            UploadError.InternalFailure.localStateMessage)
         XCTAssertTrue(queue.isOperational(), "the transient interrupt is forgotten once the database answers")
         XCTAssertEqual(fixture.entry("held", at: date)?.state, .failedPermanent)
         XCTAssertTrue(fixture.journal.entry(for: fixture.source("held")).isEmpty)
@@ -337,10 +541,9 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         defer { fixture.cleanup() }
         try fixture.park("edited", at: date)
         try fixture.park("edited", at: date.addingTimeInterval(1))
-        let captured = await fixture.controller.prepareBackUpAgain()
-        let confirmation = try XCTUnwrap(captured)
+        let confirmation = try await fixture.requirePrepared()
         XCTAssertEqual(confirmation.count, 1)
-        XCTAssertTrue(fixture.controller.startBackUpAgain(confirmation))
+        XCTAssertTrue(fixture.controller.startProblemAction(confirmation))
         await fixture.controller.bulkPhotoActions.waitUntilFinished()
         XCTAssertEqual(fixture.entry("edited", at: date)?.state, .dismissedFailure)
         XCTAssertEqual(fixture.entry("edited", at: date.addingTimeInterval(1))?.state, .discovered)
@@ -358,12 +561,11 @@ final class PhotoBackupBulkActionTests: XCTestCase {
             try fixture.park("edited", at: date)
             try fixture.park("edited", at: date.addingTimeInterval(1))
             let before = [fixture.entry("edited", at: date), fixture.entry("edited", at: date.addingTimeInterval(1))]
-            let captured = await fixture.controller.prepareBackUpAgain()
-            let confirmation = try XCTUnwrap(captured)
+            let confirmation = try await fixture.requirePrepared()
             let queue = try XCTUnwrap(fixture.controller.queueStoreForTesting)
             let fault = try SQLiteReadInterrupt(in: queue, matching: "attempts=COALESCE(?, attempts)", occurrence: 2)
             defer { fault.stop() }
-            XCTAssertTrue(fixture.controller.startBackUpAgain(confirmation))
+            XCTAssertTrue(fixture.controller.startProblemAction(confirmation))
             await fixture.controller.bulkPhotoActions.waitUntilFinished()
             XCTAssertTrue(fault.fired, "the second sibling write must actually fail")
             XCTAssertEqual(
@@ -383,9 +585,8 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         defer { fixture.cleanup() }
         try fixture.park("held", at: date)
         let before = fixture.entry("held", at: date)
-        let captured = await fixture.controller.prepareBackUpAgain()
-        let confirmation = try XCTUnwrap(captured)
-        let started = fixture.controller.startBackUpAgain(confirmation)
+        let confirmation = try await fixture.requirePrepared()
+        let started = fixture.controller.startProblemAction(confirmation)
         XCTAssertTrue(started)
         if started {
             let deadline = ContinuousClock.now + .seconds(3)
@@ -409,33 +610,38 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         let fixture = try makeFixture(ScriptedBackupResolver(defaultModified: date))
         defer { fixture.cleanup() }
         try fixture.park("photo", at: date)
-        let captured = await fixture.controller.prepareBackUpAgain()
-        let confirmation = try XCTUnwrap(captured)
+        let confirmation = try await fixture.requirePrepared()
         await fixture.controller.shutdown()
-        XCTAssertFalse(fixture.controller.startBackUpAgain(confirmation))
+        XCTAssertFalse(fixture.controller.startProblemAction(confirmation))
         XCTAssertNil(fixture.controller.bulkPhotoActions.confirmation)
     }
 
     #if DEBUG
-        func testShutdownJoinsAHeldSourceReadRetiresTheRunnerAndLeavesTheDecisionUnchanged() async throws {
+        private func startHeldRead() async throws -> (
+            Fixture, BulkSourceReadGate, BulkPhotoActionRunner.Confirmation, () -> Int
+        ) {
             let gate = BulkSourceReadGate()
             let fixture = try makeFixture(
                 HeldBulkSourceResolver(inner: ScriptedBackupResolver(defaultModified: date), gate: gate),
                 hasIdentityResolver: true)
-            defer { fixture.cleanup() }
+            var returned = false
+            defer { if !returned { fixture.cleanup() } }
             fixture.controller.setEnabledForTesting()
             fixture.controller.setAccessStateForTesting(.full)
             fixture.controller.replacePassBodyForTesting {}
             var starts = 0
             fixture.controller.idleTimerHook = { if $0 { starts += 1 } }
             try fixture.park("held", at: date)
-            let captured = await fixture.controller.prepareBackUpAgain()
-            let confirmation = try XCTUnwrap(captured)
-            XCTAssertTrue(fixture.controller.startBackUpAgain(confirmation))
-            let deadline = ContinuousClock.now + .seconds(3)
-            while !(await gate.hasStarted), ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(5))
-            }
+            let confirmation = try await fixture.requirePrepared()
+            XCTAssertTrue(fixture.controller.startProblemAction(confirmation))
+            while !(await gate.hasStarted), fixture.controller.bulkPhotoActions.isRunning { await Task.yield() }
+            returned = true
+            return (fixture, gate, confirmation, { starts })
+        }
+
+        func testShutdownJoinsAHeldSourceReadRetiresTheRunnerAndLeavesTheDecisionUnchanged() async throws {
+            let (fixture, gate, confirmation, starts) = try await startHeldRead()
+            defer { fixture.cleanup() }
             let entered = await gate.hasStarted
             XCTAssertTrue(entered)
             var returned = false
@@ -453,8 +659,9 @@ final class PhotoBackupBulkActionTests: XCTestCase {
             XCTAssertEqual(fixture.controller.bulkPhotoActions.summary?.cancelled, true)
             XCTAssertEqual(fixture.entry("held", at: date)?.state, .failedPermanent)
             XCTAssertTrue(fixture.journal.entry(for: fixture.source("held")).isEmpty)
-            XCTAssertEqual(starts, 0)
-            XCTAssertNil(fixture.controller.bulkPhotoActions.prepare(confirmation.items, action: .backUpAgain))
+            XCTAssertEqual(starts(), 0)
+            XCTAssertNil(
+                fixture.controller.bulkPhotoActions.prepare(try XCTUnwrap(confirmation.scope), action: .backUpAgain))
         }
     #endif
 
@@ -463,8 +670,7 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         let fixture = try makeFixture(ScriptedBackupResolver(defaultModified: date), signals: .mobileDataOff(runtime))
         defer { fixture.cleanup() }
         try fixture.park("photo", at: date)
-        let captured = await fixture.controller.prepareBackUpAgain()
-        let confirmation = try XCTUnwrap(captured)
+        let confirmation = try await fixture.requirePrepared()
         runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: true) }
         let deadline = ContinuousClock.now + .seconds(3)
         while fixture.controller.bulkPhotoActions.confirmation != nil, ContinuousClock.now < deadline {
@@ -472,7 +678,7 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         }
         XCTAssertNil(fixture.controller.bulkPhotoActions.confirmation)
         XCTAssertFalse(fixture.controller.isBulkBackUpAgainAvailable)
-        XCTAssertFalse(fixture.controller.startBackUpAgain(confirmation))
+        XCTAssertFalse(fixture.controller.startProblemAction(confirmation))
         await fixture.controller.shutdown()
     }
 
@@ -484,10 +690,9 @@ final class PhotoBackupBulkActionTests: XCTestCase {
             let fixture = try makeFixture(HeldBulkSourceResolver(inner: inner, gate: gate), access: { access })
             defer { fixture.cleanup() }
             try fixture.park("photo", at: date)
-            let captured = await fixture.controller.prepareBackUpAgain()
-            let confirmation = try XCTUnwrap(captured)
+            let confirmation = try await fixture.requirePrepared()
             if !afterRead { access = .denied }
-            XCTAssertTrue(fixture.controller.startBackUpAgain(confirmation))
+            XCTAssertTrue(fixture.controller.startProblemAction(confirmation))
             if afterRead {
                 let deadline = ContinuousClock.now + .seconds(3)
                 while !(await gate.hasStarted), ContinuousClock.now < deadline {
@@ -513,8 +718,7 @@ final class PhotoBackupBulkActionTests: XCTestCase {
             let fixture = try makeFixture(resolver)
             defer { fixture.cleanup() }
             try fixture.park("photo", at: date)
-            let captured = await fixture.controller.prepareBackUpAgain()
-            let confirmation = try XCTUnwrap(captured)
+            let confirmation = try await fixture.requirePrepared()
             XCTAssertTrue(
                 fixture.queue.updateState(
                     source: fixture.source("photo"), revision: .init(date: date),
@@ -523,7 +727,7 @@ final class PhotoBackupBulkActionTests: XCTestCase {
                         kind: changesState ? .deletedElsewhere : .permission, detail: "Changed"
                     ).persistedValue,
                     updatedAt: date))
-            XCTAssertTrue(fixture.controller.startBackUpAgain(confirmation))
+            XCTAssertTrue(fixture.controller.startProblemAction(confirmation))
             await fixture.controller.bulkPhotoActions.waitUntilFinished()
             XCTAssertEqual(resolver.resolveCount(for: "photo"), 0)
             XCTAssertTrue(fixture.journal.entry(for: fixture.source("photo")).isEmpty)
@@ -549,9 +753,8 @@ final class PhotoBackupBulkActionTests: XCTestCase {
                         state: .failedPermanent,
                         lastError: BackupIssueRecord(kind: .deletedElsewhere, detail: "Removed").persistedValue,
                         updatedAt: date)))
-            let captured = await fixture.controller.prepareBackUpAgain()
-            let confirmation = try XCTUnwrap(captured)
-            XCTAssertTrue(fixture.controller.startBackUpAgain(confirmation))
+            let confirmation = try await fixture.requirePrepared()
+            XCTAssertTrue(fixture.controller.startProblemAction(confirmation))
             await fixture.controller.bulkPhotoActions.waitUntilFinished()
             XCTAssertEqual(resolver.resolveCount(for: "photo"), 0)
             XCTAssertEqual(fixture.controller.bulkPhotoActions.summary?.completed, 0)
@@ -560,18 +763,20 @@ final class PhotoBackupBulkActionTests: XCTestCase {
     }
 
     #if DEBUG
-        func testFailedFullCaptureUsesTheExistingFixedActionMessage() async throws {
+        func testFailedRefreshRefusesConsentAndKeepsTheExistingRows() async throws {
             let fixture = try makeFixture(ScriptedBackupResolver(defaultModified: date))
             defer { fixture.cleanup() }
             try fixture.park("photo", at: date)
-            let session = fixture.controller.makeProblemListSession()
+            let session = BackupProblemListSession(
+                now: { 10 }, sleep: { _ in }, read: { await fixture.controller.problemSnapshot() })
             session.requestRefresh()
             await session.waitUntilIdle()
             XCTAssertEqual(session.decisionCount, 1)
             fixture.controller.queueStoreForTesting?.close()
-            let confirmation = await fixture.controller.prepareBackUpAgain()
-            XCTAssertNil(confirmation)
-            XCTAssertEqual(session.fixedActionMessage, L10n.string("backup.error_local_state_unavailable"))
+            session.requestRefresh()
+            await session.waitUntilIdle()
+            XCTAssertTrue(session.isUnavailable)
+            XCTAssertNil(session.prepare(.backUpAgain, selected: nil, with: fixture.controller.bulkPhotoActions))
             XCTAssertEqual(session.decisionCount, 1, "The failed read retains the visible count and rows")
             await session.shutdown()
             await fixture.controller.shutdown()
@@ -580,33 +785,15 @@ final class PhotoBackupBulkActionTests: XCTestCase {
 
     #if DEBUG
         func testCancelledCompletionNeverStartsANormalPassEvenAfterACommittedChoice() async throws {
-            let gate = BulkSourceReadGate()
-            let fixture = try makeFixture(
-                HeldBulkSourceResolver(inner: ScriptedBackupResolver(defaultModified: date), gate: gate),
-                hasIdentityResolver: true)
+            let (fixture, gate, _, starts) = try await startHeldRead()
             defer { fixture.cleanup() }
-            fixture.controller.setEnabledForTesting()
-            fixture.controller.setAccessStateForTesting(.full)
-            fixture.controller.replacePassBodyForTesting {}
-            var starts = 0
-            fixture.controller.idleTimerHook = { if $0 { starts += 1 } }
-            try fixture.park("held", at: date)
-            let captured = await fixture.controller.prepareBackUpAgain()
-            let confirmation = try XCTUnwrap(captured)
-            XCTAssertTrue(fixture.controller.startBackUpAgain(confirmation))
-            let deadline = ContinuousClock.now + .seconds(3)
-            while !(await gate.hasStarted), ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            let owned = try XCTUnwrap(
-                Mirror(reflecting: fixture.controller).children.first { $0.label == "_bulkCompletionTask" })
-            let completion = try XCTUnwrap(Mirror(reflecting: owned.value).children.first?.value as? Task<Void, Never>)
+            let completion = try XCTUnwrap(fixture.controller.bulkCompletionTask)
             completion.cancel()
             await gate.release()
             await fixture.controller.bulkPhotoActions.waitUntilFinished()
             await completion.value
             XCTAssertEqual(fixture.controller.bulkPhotoActions.summary?.completed, 1)
-            XCTAssertEqual(starts, 0, "A cancelled completion must not request a normal pass")
+            XCTAssertEqual(starts(), 0, "A cancelled completion must not request a normal pass")
             await fixture.controller.shutdown()
         }
     #endif
@@ -616,7 +803,7 @@ final class PhotoBackupBulkActionTests: XCTestCase {
             let empty = try makeFixture(ScriptedBackupResolver(defaultModified: date))
             defer { empty.cleanup() }
             let emptySession = empty.controller.makeProblemListSession()
-            let capturedEmpty = await empty.controller.prepareBackUpAgain()
+            let capturedEmpty = await empty.prepare()
             XCTAssertNil(capturedEmpty)
             XCTAssertNil(emptySession.fixedActionMessage)
             await emptySession.shutdown()
@@ -632,7 +819,7 @@ final class PhotoBackupBulkActionTests: XCTestCase {
                 let gate = BulkControllerSnapshotGate()
                 queue.onProblemReadEvent = { if case .willLock = $0 { gate.holdOnce() } }
                 let session = fixture.controller.makeProblemListSession()
-                let capture = Task { await fixture.controller.prepareBackUpAgain() }
+                let capture = Task { await fixture.prepare() }
                 let deadline = ContinuousClock.now + .seconds(3)
                 while !gate.hasStarted, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
                 XCTAssertTrue(gate.hasStarted)
@@ -659,24 +846,28 @@ final class PhotoBackupBulkActionTests: XCTestCase {
     #endif
 
     #if DEBUG
-        func testFreshPreparationClearsThePreviousFixedError() async throws {
+        func testFreshReadClearsThePreviousListError() async throws {
             let fixture = try makeFixture(ScriptedBackupResolver(defaultModified: date))
             defer { fixture.cleanup() }
             try fixture.park("photo", at: date)
             let queue = try XCTUnwrap(fixture.controller.queueStoreForTesting)
-            let session = fixture.controller.makeProblemListSession()
+            let session = BackupProblemListSession(
+                now: { 10 }, sleep: { _ in }, read: { await fixture.controller.problemSnapshot() })
             // A transaction that stays open refuses the preparation's read and keeps the store stopped while it is open.
             let connection = try storeConnection(queue)
             connection.withLock {
                 XCTAssertEqual(sqlite3_exec(connection.database, "BEGIN IMMEDIATE;", nil, nil, nil), SQLITE_OK)
             }
-            let failed = await fixture.controller.prepareBackUpAgain()
+            session.requestRefresh()
+            await session.waitUntilIdle()
             connection.withLock {
                 XCTAssertEqual(sqlite3_exec(connection.database, "ROLLBACK;", nil, nil, nil), SQLITE_OK)
             }
-            XCTAssertNil(failed)
-            XCTAssertEqual(session.fixedActionMessage, L10n.string("backup.error_local_state_unavailable"))
-            let fresh = await fixture.controller.prepareBackUpAgain()
+            XCTAssertTrue(session.isUnavailable)
+            session.requestRefresh()
+            await session.waitUntilIdle()
+            XCTAssertFalse(session.isUnavailable)
+            let fresh = session.prepare(.backUpAgain, selected: nil, with: fixture.controller.bulkPhotoActions)
             XCTAssertEqual(fresh?.count, 1)
             XCTAssertNil(session.fixedActionMessage)
             await session.shutdown()
@@ -691,6 +882,17 @@ final class PhotoBackupBulkActionTests: XCTestCase {
         let controller: PhotoLibraryBackupController
         let journal: EditReplacementJournalFileStore
         let queue: UploadBackupSyncQueueManifestStore
+
+        @MainActor func requirePrepared() async throws -> BulkPhotoActionRunner.Confirmation {
+            let captured = await prepare()
+            return try XCTUnwrap(captured)
+        }
+
+        @MainActor func prepare() async -> BulkPhotoActionRunner.Confirmation? {
+            await controller.problemSnapshot()?.targets(.backUpAgain).flatMap {
+                controller.bulkPhotoActions.prepare($0, action: .backUpAgain)
+            }
+        }
 
         func source(_ id: String) -> UploadSourceIdentity { .init(kind: .photoLibraryAsset, identifier: id) }
         func entry(_ id: String, at date: Date) -> UploadBackupSyncQueueEntry? {

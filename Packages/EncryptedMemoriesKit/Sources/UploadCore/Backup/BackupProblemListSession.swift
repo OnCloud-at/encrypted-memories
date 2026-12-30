@@ -8,6 +8,7 @@ public final class BackupProblemListSession {
     public private(set) var rows: [BackupProblemSnapshot.Row] = []
     public private(set) var isUnavailable = false
     public private(set) var isReading = false
+    public private(set) var counts: [BackupProblemSnapshot.Reason: Int] = [:]
     public private(set) var total = 0
     public private(set) var decisionCount = 0
     public private(set) var hasRead = false
@@ -23,7 +24,7 @@ public final class BackupProblemListSession {
     @ObservationIgnored private let now: @MainActor () -> TimeInterval
     @ObservationIgnored private let sleep: @MainActor (TimeInterval) async throws -> Void
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var snapshot: BackupProblemSnapshot?
+    public private(set) var snapshot: BackupProblemSnapshot?
     @ObservationIgnored private var next: BackupProblemSnapshot.Cursor?
     @ObservationIgnored private var dirty = false
     @ObservationIgnored private var retired = false
@@ -83,7 +84,7 @@ public final class BackupProblemListSession {
                     onPublicationEvent?(.willApply)
                 #endif
                 hasRead = true
-                if let captured, let loaded = captured.page(size: max(pageSize, rows.count)) {
+                if let captured, let loaded = captured.firstPage(size: max(pageSize, rows.count)) {
                     publication = UUID()
                     pageTask?.cancel()
                     pageTask = nil
@@ -91,7 +92,8 @@ public final class BackupProblemListSession {
                     snapshot = captured
                     rows = loaded.rows
                     next = loaded.next
-                    total = captured.rows.count
+                    counts = captured.counts
+                    total = captured.total
                     decisionCount = captured.decisionCount
                     isUnavailable = false
                     continueNearEndRequest()
@@ -123,28 +125,12 @@ public final class BackupProblemListSession {
         requestNextPage()
     }
 
-    /// Every listed revision of the photo that `item` stands for; at least the item's own revision.
-    public func listedRevisions(of item: BackupFailedItem) -> Set<UploadBackupRevision> {
-        let own: Set<UploadBackupRevision> = item.revision.map { [$0] } ?? []
-        guard let source = item.source else { return own }
-        return own.union(snapshot?.problemRevisionsBySource[source] ?? [])
-    }
-
-    public func dismissItem(id: String) {
-        let before = rows.count
-        let removedDecisions = rows.filter { $0.item.id == id && $0.item.issue == snapshot?.decisionIssue }.count
-        rows.removeAll { $0.item.id == id }
-        decisionCount -= removedDecisions
-        total -= before - rows.count
-    }
-
-    @discardableResult
-    public func resolveDecision(_ item: BackupFailedItem, using resolve: () -> Bool) -> Bool {
-        guard !retired else { return false }
-        let committed = resolve()
-        if committed { dismissItem(id: item.id) }
-        requestRefresh()
-        return committed
+    public func prepare(
+        _ action: BulkPhotoActionRunner.Action, selected: Set<BackupProblemSnapshot.Key>?,
+        with runner: BulkPhotoActionRunner
+    ) -> BulkPhotoActionRunner.Confirmation? {
+        guard !retired, !isUnavailable, let scope = snapshot?.targets(action, selected: selected) else { return nil }
+        return runner.prepare(scope, action: action)
     }
 
     @discardableResult
@@ -164,9 +150,12 @@ public final class BackupProblemListSession {
                 #endif
                 rows += page.rows
                 self.next = page.next
+                isUnavailable = false
                 #if DEBUG || ENCRYPTED_MEMORIES_PROBLEM_LIST_BENCHMARK
                     onPublicationEvent?(.didAppend)
                 #endif
+            } else {
+                isUnavailable = true
             }
             pageRequest = nil
             pageTask = nil
@@ -196,6 +185,7 @@ public final class BackupProblemListSession {
         snapshot = nil
         next = nil
         rows = []
+        counts = [:]
         total = 0
         decisionCount = 0
         hasRead = false

@@ -469,7 +469,7 @@ public actor BackupStatusProjector {
         progress.outstanding = outstandingSnapshot(summary: summary, isRunning: context.isRunning, files: files)
         if let issue = progress.remoteIndexPreparationIssue {
             progress.outstanding = BackupOutstandingSnapshot(
-                count: max(1, progress.outstanding.count),
+                count: progress.outstanding.count,
                 issue: issue.kind,
                 nextAttemptAt: issue.nextAttemptAt
             )

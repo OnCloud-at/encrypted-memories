@@ -79,27 +79,36 @@ public enum DeletionDecisionReplay {
     /// takes both intent and choice back and throws the local-state error. When this choice replaced an earlier intent
     /// that was not applied (`prepareLatestChoice`), it stays instead: a take-back would bring the earlier choice back,
     /// and the latest choice is the one that a replay applies.
-    @MainActor
+    @discardableResult
     public static func record(
         _ choice: EditReplacementDeletionChoice, revisions: [UploadBackupRevision], for source: UploadSourceIdentity,
         queue: UploadBackupSyncQueueManifestStore, journal: any EditReplacementJournaling, at date: Date,
-        log: BackgroundWorkLog = .system
-    ) throws {
+        log: BackgroundWorkLog = .system, expected: [UploadBackupRevision: BackupProblemSnapshot.Key]? = nil
+    ) throws -> Bool {
+        if let expected,
+            try queue.decision(source, choice.keptDeleted == true ? .keepDeleted : .backUpAgain) != expected
+        {
+            return false
+        }
+        let replaced = expected == nil ? nil : try prepareLatestChoice(for: source, queue: queue, journal: journal)
         let previous = journal.entry(for: source).deletionChoice
         let intent = try PhotoPerformanceSignposts.database.interval("BackupDecisionJournal") {
             try journal.recordDeletionDecision(choice, revisions: revisions, for: source)
         }
         var written = choice
         written.deletionDecision = intent
+        var stale = false
         do {
             let rows = try journal.pendingDeletionDecision(for: source)
-            guard
-                PhotoPerformanceSignposts.database.interval(
-                    "BackupDecisionQueueWrite", { queue.updateStates(of: source, rows.map(\.update), updatedAt: date) })
-            else { throw UploadError.internalFailure(.localStateUnavailable) }
+            guard rows.first?.decisionID == intent.id else { throw SQLiteStoreUnknownReadError() }
+            stale = try !queue.applyDecision(rows, expected: expected, at: date)
+            if stale { throw SQLiteStoreUnknownReadError() }
         } catch {
-            if previous.deletionDecision == nil {
-                do { try journal.restoreDeletionChoice(previous, ifStill: written, for: source) } catch {
+            if previous.deletionDecision == nil || stale {
+                do {
+                    try journal.restoreDeletionChoice(previous, ifStill: written, for: source)
+                    if stale { return false }
+                } catch {
                     log.notice(
                         .photoBackup, "decision.choiceNotRestored",
                         [(.init("choice"), .word(choice.keptDeleted == true ? "keepDeleted" : "backUpAgain"))])
@@ -114,19 +123,20 @@ public enum DeletionDecisionReplay {
         }
         // A failed settle only costs another idempotent replay; the queue already holds the complete choice.
         try? journal.settleDeletionDecision(id: intent.id, for: source)
+        if let replaced {
+            log.notice(.photoBackup, "decision.replaced", [(.init("reason"), .word(replaced.logWord))])
+        }
+        if expected == nil { queue.notifyDecisions([source]) }
+        return true
     }
 
     /// One intent has no suspension point. Unknown reads or failed writes retain the whole intent for retry.
-    @MainActor
     public static func apply(
         _ rows: [DeletionDecisionRow], queue: UploadBackupSyncQueueManifestStore,
         journal: any DeletionDecisionLog, at date: Date
     ) throws {
         guard let first = rows.first else { return }
-        let updates = try parkedUpdates(rows, queue: queue)
-        guard queue.updateStates(of: first.source, updates, updatedAt: date) else {
-            throw UploadError.internalFailure(.localStateUnavailable)
-        }
+        try queue.replayDecision(rows, at: date)
         try journal.settleDeletionDecision(id: first.decisionID, for: first.source)
     }
 
@@ -143,48 +153,18 @@ public enum DeletionDecisionReplay {
         }
     }
 
-    /// The person's latest choice wins. Call this before a new choice for `source` reads its rows. In order:
-    /// 1. An earlier intent with no row left that waits for the question committed its queue write before its clear
-    ///    failed. It is settled here, without a queue write, so the new choice meets the rows as they are now.
-    /// 2. An earlier intent with a row that still waits, or one that cannot be read, is never applied. The caller's
-    ///    `record` replaces it in the one journal line that records the new choice, so one intent remains at every
-    ///    stop: the earlier one before that line, the new one after it, none after the new choice's clear.
-    /// Returns the reason when step 2 applies, nil otherwise. A queue that cannot answer throws and changes nothing.
-    @MainActor
+    /// Settle an earlier intent only when none of its recorded revisions still waits for the choice.
+    /// A still applicable or unreadable intent is replaced by the new choice on the same journal line.
     public static func prepareLatestChoice(
         for source: UploadSourceIdentity, queue: UploadBackupSyncQueueManifestStore, journal: any DeletionDecisionLog
     ) throws -> ReplacedIntent? {
         let rows: [DeletionDecisionRow]
         do { rows = try journal.pendingDeletionDecision(for: source) } catch { return .unreadable }
         guard let first = rows.first else { return nil }
-        guard try parkedUpdates(rows, queue: queue).isEmpty else { return .notApplied }
+        let pending = try queue.decision(source, first.choice, recorded: Set(rows.map(\.revision)))
+        guard pending.isEmpty else { return .notApplied }
         try journal.settleDeletionDecision(id: first.decisionID, for: source)
         return nil
-    }
-
-    /// The updates for the rows that still wait for the question. A store with a recorded failure still accepts
-    /// writes, but its reads may miss a parked row; an intent would then settle without its queue write, so such a
-    /// store throws. Every row comes from one journal entry, so all share one photo and one intent.
-    @MainActor
-    private static func parkedUpdates(
-        _ rows: [DeletionDecisionRow], queue: UploadBackupSyncQueueManifestStore
-    ) throws -> [UploadBackupSyncQueueManifestStore.StateUpdate] {
-        guard queue.isOperational() else {
-            throw UploadError.internalFailure(.localStateUnavailable)
-        }
-        var updates: [UploadBackupSyncQueueManifestStore.StateUpdate] = []
-        for row in rows {
-            let current: UploadBackupSyncQueueEntry
-            switch try queue.decisionEntry(for: row.source, revision: .init(rawValue: row.revision)) {
-            case .found(let found): current = found
-            case .absent: continue
-            // A row that cannot be read keeps the whole intent for a later start.
-            case .unknown: throw SQLiteStoreUnknownReadError()
-            }
-            guard current.acceptsDeletionChoice(row.choice) else { continue }
-            updates.append(row.update)
-        }
-        return updates
     }
 
     /// Replays each pending key independently, retaining unreadable intents and intents whose apply failed, for example
@@ -201,8 +181,10 @@ public enum DeletionDecisionReplay {
             switch lookup {
             case .found(let source):
                 do {
-                    try apply(
-                        try journal.pendingDeletionDecision(for: source), queue: queue, journal: journal, at: date)
+                    try queue.decisionLock.withLock {
+                        try apply(
+                            try journal.pendingDeletionDecision(for: source), queue: queue, journal: journal, at: date)
+                    }
                 } catch {
                     complete = false
                     log.notice(.photoBackup, "decision.replayKept", [(.init("reason"), .word("notApplied"))])

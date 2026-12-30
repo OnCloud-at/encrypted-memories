@@ -90,7 +90,7 @@ final class BackupStatusStabilizerTests: XCTestCase {
     /// A resting "waiting" state with its detail fields set.
     private func restingWaiting() -> BackupStatusPresentation {
         var p = BackupStatusPresentation(
-            headlineKey: "backup.phase_waiting", isActive: false, accessory: .waiting,
+            headlineKey: "backup.summary_waiting", isActive: false, accessory: .waiting,
             progressFraction: nil, backedUp: 100, total: 200, waitingCount: 7,
             nextAttemptAt: t(600))
         p.photoTotalIsKnown = true
@@ -105,7 +105,6 @@ final class BackupStatusStabilizerTests: XCTestCase {
         p.photoTotalIsKnown = true
         p.photoGroups = BackupPhotoGroupCounts()
         p.photoGroups?.backedUp = 200
-        p.listsFinalRows = true
         return p
     }
 
@@ -262,7 +261,6 @@ final class BackupStatusStabilizerTests: XCTestCase {
             XCTAssertEqual(d.photoGroups, rest.photoGroups, "photo counts kept")
             XCTAssertEqual(d.total, rest.total, "subtitle total kept")
             XCTAssertEqual(d.showsLargeBackupHint, rest.showsLargeBackupHint)
-            XCTAssertEqual(d.listsFinalRows, rest.listsFinalRows)
             XCTAssertEqual(d.backedUp, rest.backedUp, "a resting row keeps its photo count")
             XCTAssertEqual(d.remainingCount, incoming.remainingCount, "the remaining count follows the scan")
             XCTAssertEqual(d.progressFraction, incoming.progressFraction, "the progress fraction follows the scan")
@@ -455,11 +453,11 @@ final class BackupStatusStabilizerTests: XCTestCase {
         _ = s.ingest(rest, now: t(0))
 
         let held = s.ingest(scan(value: 0, fraction: 0, remaining: 5), now: t(5))
-        XCTAssertEqual(held.display.headlineKey, "backup.phase_waiting")
+        XCTAssertEqual(held.display.headlineKey, "backup.summary_waiting")
         XCTAssertEqual(held.wakeAt, t(7.5), "the same rows are no new work: the long delay")
 
         let over = s.ingest(rest, now: t(6.2))
-        XCTAssertEqual(over.display.headlineKey, "backup.phase_waiting", "the scan ended before it showed")
+        XCTAssertEqual(over.display.headlineKey, "backup.summary_waiting", "the scan ended before it showed")
         XCTAssertNil(over.wakeAt)
 
         var s2 = BackupStatusStabilizer(dwell: 1.2)
@@ -653,7 +651,7 @@ final class BackupStatusStabilizerTests: XCTestCase {
     func testARestingRowNeverPicksUpAQueueTotal() {
         var s = BackupStatusStabilizer(dwell: 1.2)
         var rest = BackupStatusPresentation(
-            headlineKey: "backup.phase_waiting", isActive: false, accessory: .waiting,
+            headlineKey: "backup.summary_waiting", isActive: false, accessory: .waiting,
             progressFraction: nil, backedUp: 500, total: 500, waitingCount: 500)
         rest.photoTotalIsKnown = true
         rest.photoGroups = BackupPhotoGroupCounts()
@@ -663,7 +661,7 @@ final class BackupStatusStabilizerTests: XCTestCase {
         var scan3 = scan(value: 1, fraction: 0.01)
         scan3.total = 3
         let h0 = s.ingest(scan3, now: t(0))
-        XCTAssertEqual(h0.display.headlineKey, "backup.phase_waiting")
+        XCTAssertEqual(h0.display.headlineKey, "backup.summary_waiting")
         XCTAssertEqual(h0.display.total, 500)
         XCTAssertEqual(h0.display.backedUp, 500)
         XCTAssertEqual(h0.wakeAt, t(2.5))

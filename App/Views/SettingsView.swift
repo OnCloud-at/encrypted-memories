@@ -191,6 +191,11 @@ private struct BackupSettingsTab: View {
                                 .font(.system(size: 12))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
+                            if backup.skippedCount.showsIncompleteNotice(for: folder) {
+                                Text(L10n.string("backup.folder_incomplete"))
+                                    .font(.footnote)
+                                    .foregroundStyle(.orange)
+                            }
                             if let notice = folder.notice {
                                 Group {
                                     switch notice {
@@ -227,6 +232,12 @@ private struct BackupSettingsTab: View {
                 }
                 Button("settings.backup_add_folder") { beginFolderSelection() }
                     .disabled(backup.isSyncing)
+                if let message = backup.lastMessage {
+                    Text(message)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if !backup.folders.isEmpty {
                     Divider()
                     if !backup.isAvailable {
@@ -264,19 +275,7 @@ private struct BackupSettingsTab: View {
 
             BackupMobileDataSection(onChange: { photoBackup?.mobileDataSettingDidChange() })
 
-            // Show manual-upload status only while it is actionable or contains results.
-            if let uploadCoordinator {
-                let manualStatus = BackupStatus(manualUploadCheck: uploadCoordinator.preparationStatus)
-                if manualStatus.isActive || (manualStatus.totalConsidered ?? 0) > 0
-                    || manualStatus.needsAttentionCount > 0
-                {
-                    Section {
-                        BackupStatusSummaryRow(status: manualStatus)
-                    } header: {
-                        Text(L10n.string("settings.backup_uploads_section"))
-                    }
-                }
-            }
+            if let uploadCoordinator { ManualUploadSection(uploadCoordinator) }
         }
         .formStyle(.grouped)
         .sheet(isPresented: $showsExcludedPhotos) {
@@ -303,15 +302,17 @@ private struct BackupSettingsTab: View {
     @ViewBuilder
     private var folderSyncStatus: some View {
         let status = backup.status
+        let display = BackupStatusPresentation(folder: status)
         HStack(alignment: .firstTextBaseline) {
             if status.phase == .waitingForWiFi {
                 Image(systemName: BackupStatus.waitingForWiFiSymbolName)
                     .foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(status.localizedTitle)
+                Text(display.localizedHeadline)
                     .font(.system(size: 12, weight: .medium))
-                if let detail = status.localizedDetail {
+                BackupWaitExplanation(display)
+                if let detail = display.localizedFolderDetail {
                     Text(detail)
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -339,6 +340,9 @@ private struct BackupSettingsTab: View {
                     .truncationMode(.middle)
             }
         }
+        if let skipped = status.localizedSkippedUnsupportedFiles {
+            Text(skipped).font(.footnote).foregroundStyle(.secondary)
+        }
         if let total = status.totalConsidered, total > 0 {
             VStack(alignment: .leading, spacing: 3) {
                 // A finished backup shows one total: the files it left out never need the person (#1706).
@@ -351,9 +355,6 @@ private struct BackupSettingsTab: View {
                 if status.skippedRemoteDeletions > 0 {
                     Text("settings.backup_row_skipped_deleted \(status.skippedRemoteDeletions)")
                 }
-                if let skipped = status.localizedSkippedUnsupportedFiles {
-                    Text(skipped)
-                }
                 if status.waitingRetry > 0 {
                     Text("settings.backup_row_blocked \(status.waitingRetry)")
                 }
@@ -365,12 +366,6 @@ private struct BackupSettingsTab: View {
             }
             .font(.system(size: 11).monospacedDigit())
             .foregroundStyle(.secondary)
-        }
-        if let message = backup.lastMessage {
-            Text(message)
-                .font(.system(size: 11))
-                .foregroundStyle(.red)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -628,22 +623,10 @@ private struct PhotoLibraryBackupSection: View {
                             .foregroundStyle(ProtonColor.textNorm)
                             .fixedSize(horizontal: false, vertical: true)
                             .contentTransition(.opacity)
-                        subtitleSlot(display)
-                        leftSlot(display)
-                        if let reason = display.localizedWaitingForWiFiDetail {
-                            Text(reason)
-                                .font(.caption)
-                                .foregroundStyle(ProtonColor.textWeak)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .transition(.opacity.combined(with: .move(edge: .top)))
-                        }
-                        if let systemIssue = display.localizedSystemIssue {
-                            Text(systemIssue)
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .transition(.opacity.combined(with: .move(edge: .top)))
-                        }
+                        let details = BackupStatusDetails(display) { showFailedList = true }
+                        details
+                        BackupWaitExplanation(display)
+                        details.warning
                         if let hint = display.localizedLargeBackupHint {
                             // A large first backup runs: what makes it faster on a Mac (#275).
                             Text(hint)
@@ -652,38 +635,9 @@ private struct PhotoLibraryBackupSection: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .transition(.opacity.combined(with: .move(edge: .top)))
                         }
-                        if let review = display.localizedReviewAction {
-                            Button {
-                                showFailedList = true
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(review)
-                                        .font(.caption)
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2)
-                                }
-                                .foregroundStyle(.orange)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("backup.failedItems")
-                            .transition(.opacity.combined(with: .move(edge: .top)))
-                        }
-                        if let waiting = display.localizedWaitingDetail {
-                            Button {
-                                showFailedList = true
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(waiting)
-                                        .font(.caption)
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2)
-                                }
-                                .foregroundStyle(ProtonColor.textWeak)
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        progressSlot(display)
+                        details.links
+                        details.progress.controlSize(.small).padding(.top, 3)
+                            .accessibilityHidden(display.progressFraction == nil)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -722,7 +676,7 @@ private struct PhotoLibraryBackupSection: View {
                         .controlSize(.small)
                 }
                 .sheet(isPresented: $showFailedList) {
-                    MacFailedBackupSheet(controller: controller)
+                    MacFailedBackupSheet(source: .backup(controller))
                 }
             }
         }
@@ -740,63 +694,6 @@ private struct PhotoLibraryBackupSection: View {
         Text("settings.photos_backup_denied_macos")
             .font(.system(size: 11))
             .foregroundStyle(.orange)
-    }
-
-    /// Known-total backup status reserves its count line while work runs.
-    @ViewBuilder private func subtitleSlot(_ display: BackupStatusPresentation) -> some View {
-        if display.detailLayout == .progress {
-            let line = display.reservedSubtitle
-            Text(verbatim: line.displayText)
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(ProtonColor.textWeak)
-                .contentTransition(.numericText())
-                .opacity(line.isEmpty ? 0 : 1)
-                .accessibilityHidden(line.isEmpty)
-        } else if display.localizedSubtitle != nil || !display.infoLines.isEmpty {
-            // The info stays reachable also when no photo is backed up and the count line is empty.
-            HStack(spacing: 4) {
-                if let subtitle = display.localizedSubtitle {
-                    Text(subtitle)
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(ProtonColor.textWeak)
-                        .contentTransition(.numericText())
-                }
-                BackupStatusInfoButton(lines: display.infoLines) { showFailedList = true }
-                    .font(.footnote)
-            }
-        }
-    }
-
-    /// Items left and upload speed. The progress layout reserves the slot, so a changing speed cannot move the bar.
-    @ViewBuilder private func leftSlot(_ display: BackupStatusPresentation) -> some View {
-        if display.detailLayout == .progress {
-            let line = display.reservedLeftLine
-            Text(verbatim: line.displayText)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(ProtonColor.textWeak)
-                .contentTransition(.numericText())
-                .accessibilityLabel(display.localizedLeftAccessibilityLabel ?? "")
-                .accessibilityAddTraits(.updatesFrequently)
-                .accessibilityHidden(line.isEmpty)
-        }
-    }
-
-    @ViewBuilder private func progressSlot(_ display: BackupStatusPresentation) -> some View {
-        Group {
-            if let fraction = display.progressBarFraction {
-                ActivityProgressBar(
-                    fraction: fraction, accessibilityLabel: display.localizedHeadline,
-                    accessibilityValue: display.localizedSubtitle ?? ""
-                )
-                .accessibilityIdentifier("backup.progress")
-                .controlSize(.small)
-            } else {
-                Color.clear
-            }
-        }
-        .frame(height: 4)
-        .padding(.top, 3)
-        .accessibilityHidden(display.progressFraction == nil)
     }
 }
 
@@ -827,171 +724,16 @@ private struct MacExcludedPhotosSheet: View {
     }
 }
 
-/// Native macOS presentation over the same shared failed-item and retry contracts as iOS/iPadOS.
-/// An album row opens the same sheet with its last-run photos and restores a trashed copy through the shared
-/// controller. Sync now on the album row retries the album.
 private struct MacFailedBackupSheet: View {
     let source: BackupProblemSheetSource
-    @Environment(\.dismiss) private var dismiss
-    @State private var pagedList: BackupProblemListSession
-    @State private var sessionSourceID: String
-    @State private var previews = BackupProblemPreviewModel(
-        load: PhotoKitLocalThumbnailLoader.problemListPreviews(
-            request: PhotoKitPlatformImages.request
-        ).listThumbnail(for:))
-    @State private var personReadTask: Task<Void, Never>?
-
-    init(controller: PhotoLibraryBackupController) {
-        self.init(source: .backup(controller))
-    }
-
-    init(albumSync: AlbumSyncController, albumID: String) {
-        self.init(source: .album(albumSync, albumID: albumID))
-    }
-
-    private init(source: BackupProblemSheetSource) {
-        self.source = source
-        _pagedList = State(initialValue: source.makeSession())
-        _sessionSourceID = State(initialValue: source.id)
-    }
-
-    private var controller: PhotoLibraryBackupController? { source.backupController }
-
-    private var sourceID: String { source.id }
-
-    private var items: [BackupFailedItem] { source.items(of: pagedList, madeFor: sessionSourceID) }
-
-    private var presentation: BackupProblemListPresentation {
-        source.presentation(of: pagedList, madeFor: sessionSourceID)
-    }
-
-    private func prepareSession() {
-        guard source.needsNewSession(pagedList, madeFor: sessionSourceID) else { return }
-        let previous = pagedList
-        pagedList = source.makeSession()
-        sessionSourceID = sourceID
-        personReadTask?.cancel()
-        Task { await previous.shutdown() }
-    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text(
-                    controller == nil
-                        ? AlbumSyncController.SelectedAlbum.localizedProblemSheetTitle(for: items)
-                        : L10n.string("backup.failed_sheet_title")
-                )
-                .font(.headline)
-                Spacer()
-                if let controller, items.offersUserRetry {
-                    RetryButton(.system) {
-                        Task {
-                            await controller.retryUserResolvableWork()
-                            dismiss()
-                        }
-                    }
-                    .accessibilityIdentifier("backup.retryUserResolvable.sheet")
-                }
-                Button(L10n.string("backup.failed_sheet_done")) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding()
-
-            Divider()
-
-            switch presentation {
-            case .loading, .unavailable, .empty:
-                BackupProblemListStateView(presentation) {
-                    pagedList.requestRefresh()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .list:
-                List {
-                    BackupProblemSections(rows: pagedList.rows) { item in
-                        BackupProblemRow(item: item, previews: previews) {
-                            if let controller, item.offersBackUpAgain {
-                                if item.offersKeepDeleted {
-                                    Button(L10n.string("backup.keep_deleted")) {
-                                        pagedList.resolveDecision(item) { controller.keepDeleted(item) }
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .help(L10n.string("backup.keep_deleted"))
-                                }
-                                Button(L10n.string("backup.back_up_again")) {
-                                    pagedList.resolveDecision(item) { controller.backUpAgain(item) }
-                                }
-                                .buttonStyle(.borderless)
-                                .help(L10n.string("backup.back_up_again"))
-                            } else if case .album(let albumSync, let albumID) = source, item.issue == .remoteDeletion {
-                                Button(L10n.string("contextmenu.restore")) {
-                                    personReadTask?.cancel()
-                                    personReadTask = Task {
-                                        await albumSync.restorePhotoFromProblemList(item, albumID: albumID)
-                                    }
-                                }
-                                .buttonStyle(.borderless)
-                                .help(L10n.string("contextmenu.restore"))
-                                .disabled(!albumSync.canRestorePhotos(albumID: albumID))
-                                .accessibilityIdentifier("albumsync.restore.\(item.id)")
-                            } else if let controller, item.isPermanent {
-                                Button {
-                                    pagedList.resolveDecision(item) {
-                                        controller.dismissFailedItem(
-                                            item, revisions: pagedList.listedRevisions(of: item))
-                                    }
-                                } label: {
-                                    Image(systemName: "xmark.circle")
-                                }
-                                .buttonStyle(.borderless)
-                                .help(L10n.string("backup.failed_item_dismiss"))
-                            }
-                        }
-                        .onAppear { pagedList.requestNextPage(near: item) }
-                    }
-                }
-                if controller != nil {
-                    Text(L10n.string("backup.failed_sheet_footer"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                }
-            }
-            BackupProblemActionArea(message: source.owns(sessionSourceID) ? pagedList.fixedActionMessage : nil) {
-                if source.owns(sessionSourceID), let controller {
-                    BulkPhotoActionControls(
-                        runner: controller.bulkPhotoActions, count: pagedList.decisionCount,
-                        isAvailable: { controller.isBulkBackUpAgainAvailable },
-                        prepare: { await controller.prepareBackUpAgain() },
-                        start: { controller.startBackUpAgain($0) }
-                    )
-                    .id(ObjectIdentifier(controller))
-                } else if source.owns(sessionSourceID), case .album(let albumSync, let albumID) = source {
-                    BulkPhotoActionControls(
-                        runner: albumSync.bulkPhotoActions, action: .restore, count: pagedList.decisionCount,
-                        isAvailable: { albumSync.isBulkRestoreAvailable(albumID: albumID) },
-                        ownsActivity: { albumSync.bulkRestoreAlbumID == albumID },
-                        prepare: { await albumSync.prepareRestore(albumID: albumID) },
-                        start: { albumSync.startRestore($0, albumID: albumID) }
-                    )
-                    .id(sourceID)
-                }
-            }
-        }
-        .frame(width: 520, height: 380)
-        .task(id: source.followKey(for: pagedList)) {
-            await source.follow(pagedList, madeFor: sessionSourceID)
-        }
-        .onAppear { prepareSession() }
-        .onChange(of: sourceID) { _, _ in prepareSession() }
-        .backupProblemPreviews(previews)
-        .onDisappear {
-            personReadTask?.cancel()
-            let session = pagedList
-            Task { await session.shutdown() }
-        }
+        BackupProblemScreen(
+            source: source,
+            load: PhotoKitLocalThumbnailLoader.problemListPreviews(request: PhotoKitPlatformImages.request)
+                .listThumbnail(for:)
+        )
+        .frame(minWidth: 700, idealWidth: 800, minHeight: 420, idealHeight: 550)
     }
 }
 
@@ -1053,38 +795,16 @@ private struct AlbumSyncSection: View {
                     get: { problemListAlbumID != nil }, set: { if !$0 { problemListAlbumID = nil } })
             ) {
                 if let problemListAlbumID {
-                    MacFailedBackupSheet(albumSync: controller, albumID: problemListAlbumID)
+                    MacFailedBackupSheet(source: .album(controller, albumID: problemListAlbumID))
                 }
             }
-            .alert(
-                L10n.string("settings.albumsync_conflict_title"),
-                isPresented: conflictPresented
-            ) {
-                if let conflict = controller.pendingConflict, conflict.existing.count == 1,
-                    let existing = conflict.existing.first
-                {
-                    Button(L10n.string("settings.albumsync_use_existing")) {
-                        controller.resolveConflict(useExisting: existing.id)
-                    }
-                }
-                Button(L10n.string("action.cancel"), role: .cancel) {
-                    controller.resolveConflict(useExisting: nil)
-                }
-            } message: {
-                if let conflict = controller.pendingConflict {
-                    if conflict.existing.count > 1 {
-                        Text(L10n.string("settings.albumsync_conflict_multiple"))
-                    } else {
-                        Text(L10n.string("settings.albumsync_conflict_message \(conflict.album.title)"))
-                    }
-                }
-            }
+            .albumSyncConflict(controller)
         }
     }
 
     @ViewBuilder
     private func selectedRow(_ album: AlbumSyncController.SelectedAlbum) -> some View {
-        let isActive = controller.isSyncing && controller.progress.localAlbumID == album.id
+        let isActive = controller.isActive(album)
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(album.title)
@@ -1104,13 +824,13 @@ private struct AlbumSyncSection: View {
                                 Text(album.localizedRowStatusDescription)
                                 Image(systemName: "chevron.right").font(.system(size: 9))
                             }
-                            .foregroundStyle(rowStateColor(album, isActive: isActive))
+                            .foregroundStyle(album.statusColor(isActive: isActive))
                         }
                         .buttonStyle(.borderless)
                         .accessibilityIdentifier("albumsync.notInAlbum.\(album.id)")
                     } else {
                         Text(isActive ? controller.progress.localizedTitle : album.localizedRowStatusDescription)
-                            .foregroundStyle(rowStateColor(album, isActive: isActive))
+                            .foregroundStyle(album.statusColor(isActive: isActive))
                     }
                 }
                 .font(.system(size: 11).monospacedDigit())
@@ -1136,15 +856,6 @@ private struct AlbumSyncSection: View {
         }
     }
 
-    private func rowStateColor(_ album: AlbumSyncController.SelectedAlbum, isActive: Bool) -> Color {
-        if isActive { return .secondary }
-        if album.hasNeedsAttention { return .orange }
-        switch album.state {
-        case .missingLocally, .needsDecision: return .orange
-        case .notSynced, .synced: return .secondary
-        }
-    }
-
     private var syncProgress: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let detail = controller.progress.localizedDetail {
@@ -1154,17 +865,6 @@ private struct AlbumSyncSection: View {
             }
             ProgressSpinner()
         }
-    }
-
-    private var conflictPresented: Binding<Bool> {
-        Binding(
-            get: { controller.pendingConflict != nil },
-            set: { presented in
-                if !presented, controller.pendingConflict != nil {
-                    controller.resolveConflict(useExisting: nil)
-                }
-            }
-        )
     }
 }
 
@@ -1252,67 +952,6 @@ private struct AlbumPickerSheet: View {
                 if checked { draft.insert(id) } else { draft.remove(id) }
             }
         )
-    }
-}
-
-/// Compact status row over the shared Core `BackupStatus` model (used for the manual upload
-/// queue's pre-upload check). Idle is explanatory text only; a standalone "Ready" row is not
-/// useful for this section.
-private struct BackupStatusSummaryRow: View {
-    let status: BackupStatus
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if showsStatusHeader {
-                HStack(alignment: .firstTextBaseline) {
-                    Label {
-                        Text(status.localizedTitle)
-                    } icon: {
-                        Image(systemName: status.isActive ? "arrow.trianglehead.2.clockwise" : "checkmark.shield")
-                            .spinsWhileActive(status.isActive)
-                    }
-                    .font(.system(size: 12, weight: .medium))
-                    Spacer()
-                    if total > 0 {
-                        Text(L10n.string("counts.checked \(L10n.ofTotal(status.checked, of: total))"))
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            if let total = status.totalConsidered, total > 0 {
-                if let fraction = status.fractionCompleted {
-                    ActivityProgressBar(fraction: fraction, accessibilityLabel: status.localizedTitle)
-                } else {
-                    ProgressSpinner()
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    if status.alreadyBackedUp > 0 {
-                        Text(L10n.string("settings.upload_check_duplicates \(status.alreadyBackedUp)"))
-                    }
-                    if status.needsAttentionCount > 0 {
-                        Text(L10n.string("settings.upload_check_attention \(status.needsAttentionCount)"))
-                    }
-                }
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-            } else {
-                Text(L10n.string("settings.upload_check_idle_help"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private var total: Int {
-        status.totalConsidered ?? 0
-    }
-
-    private var showsStatusHeader: Bool {
-        status.isActive || total > 0 || status.needsAttentionCount > 0
     }
 }
 

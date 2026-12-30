@@ -1,9 +1,9 @@
-import PhotoLibraryBackupAdapter
 import PhotosCore
 import SQLite3
 import SQLiteTestSupport
 import XCTest
 
+@testable import PhotoLibraryBackupAdapter
 @testable import UploadCore
 
 /// Reads the same complete snapshot as the native backup sheets. An unknown read is a test failure.
@@ -12,7 +12,38 @@ func photoBackupProblemItems(
     _ controller: PhotoLibraryBackupController, file: StaticString = #filePath, line: UInt = #line
 ) async throws -> [BackupFailedItem] {
     let snapshot = await controller.problemSnapshot()
-    return try XCTUnwrap(snapshot, file: file, line: line).rows.map(\.item)
+    let list = try XCTUnwrap(snapshot, file: file, line: line)
+    var page = try XCTUnwrap(list.page())
+    var items = page.rows.map(\.item)
+    while let next = page.next {
+        page = try XCTUnwrap(list.page(after: next))
+        items += page.rows.map(\.item)
+    }
+    return items
+}
+
+/// Exercises the same frozen selection and durable write as a confirmed button, synchronously for replay interleavings.
+@MainActor @discardableResult
+func choose(
+    _ controller: PhotoLibraryBackupController, _ action: BulkPhotoActionRunner.Action, _ item: BackupFailedItem
+) -> Bool {
+    guard let journal = controller.pendingReplacementJournal, let queue = try? photoBackupQueueStore(controller),
+        let list = BackupProblemSnapshot.listed(in: queue),
+        let key = list.rows.first(where: {
+            $0.item.source == item.source && $0.item.revision == item.revision && $0.item.issue == item.issue
+        })?.key, let scope = list.targets(action, selected: [key])
+    else { return false }
+    return scope.decide(0..<1, keep: action == .keepDeleted, journal: journal, log: controller.backgroundLog).changed
+        == 1
+}
+
+@MainActor
+func hideNotice(_ scope: BackupProblemSnapshot, on controller: PhotoLibraryBackupController) async throws -> Bool {
+    let runner = controller.bulkPhotoActions
+    let request = try XCTUnwrap(runner.prepare(scope, action: .hide))
+    XCTAssertTrue(controller.startProblemAction(request))
+    await runner.waitUntilFinished()
+    return runner.completed == 1
 }
 
 /// The SQLite connection of a store, read through reflection, so a fixture can act on the store's own connection.

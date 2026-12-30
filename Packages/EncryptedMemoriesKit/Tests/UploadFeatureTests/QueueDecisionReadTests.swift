@@ -87,7 +87,7 @@ final class QueueDecisionReadTests: XCTestCase {
         XCTAssertTrue(fault.fired)
     }
 
-    /// Dismissing a problem keeps its stored record when the read of that record fails. A missing photo needs the
+    /// Restoring a notice keeps its stored record when the read of that record fails. A missing photo needs the
     /// record to be checked again when its bytes return.
     #if DEBUG
         @MainActor
@@ -101,21 +101,20 @@ final class QueueDecisionReadTests: XCTestCase {
                 identityResolver: nil, uploader: MockUploader())
             let queue = try XCTUnwrap(controller.queueStoreForTesting)
             let missing = row(
-                "missing", state: .sourceMissing,
+                "missing", state: .dismissedFailure,
                 lastError: BackupIssueRecord(kind: .sourceMissing, detail: "gone").persistedValue)
             XCTAssertTrue(queue.upsert(missing))
-            // The problem list no longer shows a missing photo (#1706); the dismissal keeps its guard for any caller.
-            let item = BackupFailedItem(entry: missing)
-            XCTAssertTrue(item.isPermanent)
-            // The dismissal reads the row twice: its own check, then the record that the dismissed row keeps.
-            let fault = try SQLiteReadInterrupt(
-                in: queue, matching: "SELECT original_filename, byte_count, state", occurrence: 2)
-            controller.dismissFailedItem(item)
+            let scope = try XCTUnwrap(BackupProblemSnapshot.listed(in: queue)?.targets(.show))
+            let fault = try SQLiteReadInterrupt(in: queue, matching: "WHERE rowid IN (")
+            XCTAssertNil(scope.changeNotices(0..<1, hide: false))
             fault.stop()
             XCTAssertTrue(fault.fired)
             let observer = try makeQueue(PhotoLibraryBackupController.queueDatabaseFileName)
             defer { observer.close() }
             XCTAssertEqual(try observer.entry(for: missing.source, revision: missing.revision), missing)
+            XCTAssertTrue(queue.isOperational())
+            XCTAssertEqual(scope.changeNotices(0..<1, hide: false), 1)
+            XCTAssertEqual(try observer.entry(for: missing.source, revision: missing.revision)?.state, .sourceMissing)
             await controller.shutdown()
         }
     #endif
@@ -208,7 +207,7 @@ final class QueueDecisionReadTests: XCTestCase {
                 identityResolver: nil, uploader: MockUploader())
             let queue = try XCTUnwrap(controller.queueStoreForTesting)
             XCTAssertTrue(queue.upsert(row("failed", state: .failed)))
-            let faults = try SQLiteStatementFaults(in: queue) { $0.contains(Self.problemSQL) }
+            let faults = try SQLiteStatementFaults(in: queue) { $0.contains("WHERE rowid IN (") }
             defer { faults.stop() }
             controller.problemListExpectationForTesting = { true }
             let clock = BackupTestClock()
@@ -234,10 +233,15 @@ final class QueueDecisionReadTests: XCTestCase {
                         id, state: .failedPermanent, revision: Int64(index + 1),
                         lastError: BackupIssueRecord(kind: .deletedElsewhere, detail: "Removed").persistedValue)))
         }
-        XCTAssertEqual(BackupProblemSnapshot.backup(in: queue)?.rows.count, 3)
-        let fault = try SQLiteReadInterrupt(in: queue, matching: Self.problemSQL, afterRows: 2)
+        XCTAssertEqual(BackupProblemSnapshot.listed(in: queue)?.rows.count, 3)
+        #if DEBUG
+            queue.onIndexRow = { sqlite3_interrupt($0) }
+            XCTAssertNil(BackupProblemSnapshot.listed(in: queue))
+            queue.onIndexRow = nil
+        #endif
+        let fault = try SQLiteReadInterrupt(in: queue, matching: "WHERE rowid IN (", afterRows: 2)
         defer { fault.stop() }
-        XCTAssertNil(BackupProblemSnapshot.backup(in: queue), "a cut-short list must not become a bulk target")
+        XCTAssertNil(BackupProblemSnapshot.listed(in: queue), "a cut-short list must not become a bulk target")
         XCTAssertTrue(fault.fired)
     }
 

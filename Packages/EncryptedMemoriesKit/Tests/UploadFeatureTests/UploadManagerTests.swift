@@ -384,6 +384,7 @@ final class UploadManagerTests: XCTestCase {
         let txt = snap.first { $0.displayName == "note.txt" }
         let jpg = snap.first { $0.displayName == "good.jpg" }
         if case .failed = txt?.state {
+            XCTAssertEqual(txt?.statusLabel, UploadError.unsupportedFile("note.txt").errorDescription)
         } else {
             XCTFail("txt should be failed/unsupported: \(String(describing: txt?.state))")
         }
@@ -546,6 +547,7 @@ final class UploadManagerTests: XCTestCase {
         let snap = await waitForAllTerminal(manager)
         let item = snap.first { $0.id == ids[0] }
         XCTAssertTrue(item?.partialSuccess ?? false, "should be a partial success")
+        XCTAssertEqual(item?.statusLabel, L10n.string("upload.album_update_failed_after_upload"))
         XCTAssertEqual(item?.uploadedUID, testUID("pf.jpg"), "uploaded photo must be preserved")
         if case .failed = item?.state {} else { XCTFail("state should be failed-with-partial") }
     }

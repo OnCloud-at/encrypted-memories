@@ -63,8 +63,7 @@ public struct BackupStatusPresentation: Sendable, Equatable {
     public var nextAttemptAt: Date?
     /// Photos per group while no pass runs. Nil while a pass runs and for surfaces without photo counts.
     public var photoGroups: BackupPhotoGroupCounts?
-    /// Final rows that the problem list shows with their reason, so the "Other" line opens the list.
-    public var listsFinalRows = false
+    private var waitingCause: String?
     /// Rows still to work on (waiting, checking, uploading). See `BackupStatus.remainingCount`.
     public var remainingCount = 0
     private var hasOutstandingWork = false
@@ -104,7 +103,7 @@ public struct BackupStatusPresentation: Sendable, Equatable {
     /// A success row gives way to any outstanding work, including retries and source rechecks.
     /// Other resting rows give way to a checking step with rows left or a scan that finds more rows.
     func hasKnownWork(over current: BackupStatusPresentation) -> Bool {
-        if current.accessory == .success && hasOutstandingWork { return true }
+        if (current.accessory == .success || current.accessory == .notice) && hasOutstandingWork { return true }
         if headlineKey == "backup.phase_checking" { return remainingCount > 0 }
         return isScanning && remainingCount > current.remainingCount
     }
@@ -134,6 +133,15 @@ public struct BackupStatusPresentation: Sendable, Equatable {
     }
 
     // MARK: - Mapping from the shared status
+
+    /// Folders keep the file-specific failure title. The shared wait row already explains a Wi-Fi hold.
+    public init(folder status: BackupStatus) {
+        self.init(status)
+        if status.phase == .needsAttention, status.attentionIssue == nil { headlineKey = status.titleKey }
+        if status.phase != .waitingForWiFi { localizedFolderDetail = status.localizedDetail }
+    }
+
+    public private(set) var localizedFolderDetail: String?
 
     public init(_ status: BackupStatus) {
         let backupTarget = status.backupTargetCount ?? 0
@@ -178,23 +186,14 @@ public struct BackupStatusPresentation: Sendable, Equatable {
             let onlyLongWaits =
                 status.longWaitingCount > 0 && status.longWaitingCount >= waitingCount
                 && status.pendingSourceRechecks == 0 && status.remoteIndexPreparationIssue == nil
-            let headlineKey: String
-            if status.hasOnlyDismissedSourceRechecks {
-                headlineKey = status.titleKey
-            } else if onlyLongWaits {
-                headlineKey = "backup.phase_waiting"
-            } else {
-                headlineKey =
-                    switch status.outstandingIssue {
-                    case .network: "backup.phase_waiting_network"
-                    case .remoteService: "backup.phase_waiting_proton"
-                    case .deviceStorage: "backup.phase_waiting_storage"
-                    case .accountStorage: "backup.phase_waiting_account_storage"
-                    case .permission: "backup.phase_photo_access"
-                    case .remoteDraft: "backup.phase_waiting_draft"
-                    default: "backup.phase_waiting"
-                    }
-            }
+            let issue = onlyLongWaits ? nil : status.outstandingIssue
+            let headlineKey =
+                switch issue {
+                case .deviceStorage: "backup.phase_waiting_storage"
+                case .accountStorage: "backup.phase_waiting_account_storage"
+                case .permission: "backup.phase_photo_access"
+                default: "backup.summary_waiting"
+                }
             // A full Proton storage, a full device or missing Photos access is the person's to fix, so its wait asks the
             // person.
             let asksPerson = Self.personHeadlineKeys.contains(headlineKey)
@@ -206,15 +205,21 @@ public struct BackupStatusPresentation: Sendable, Equatable {
                 waitingCount: waitingCount,
                 nextAttemptAt: onlyLongWaits ? nil : status.nextAttemptAt)
 
+            if status.hasOnlyDismissedSourceRechecks {
+                waitingCause = L10n.string("backup.phase_waiting_photos")
+            } else {
+                waitingCause =
+                    switch issue {
+                    case .network: L10n.string("backup.phase_waiting_network")
+                    case .remoteService: L10n.string("backup.phase_waiting_proton")
+                    case .remoteDraft: L10n.string("backup.phase_waiting_draft")
+                    default: nil
+                    }
+            }
+
         case .completed:
-            // A photo on this device whose copy at Proton never became final is not backed up (#1733), and neither is
-            // a photo on this device that ended with a final failure: a final row of the "Other" group (#1766). The
-            // headline never says that everything is backed up then. The info names the photo; it is no warning,
-            // because the person cannot fix it.
-            let notAllBackedUp = (status.photoGroups?.incompleteInProton ?? 0) > 0 || status.finalParked > 0
             self.init(
-                headlineKey: notAllBackedUp ? "backup.phase_completed_with_omissions" : "backup.phase_completed",
-                isActive: false, accessory: .success,
+                headlineKey: status.titleKey, isActive: false, accessory: status.leftFilesOut ? .notice : .success,
                 progressFraction: nil, backedUp: status.backedUp, total: backupTarget)
 
         case .needsAttention:
@@ -269,7 +274,6 @@ public struct BackupStatusPresentation: Sendable, Equatable {
         // A photo total that no scan has confirmed since launch stays hidden, as above.
         if !isActive && status.phase != .paused && photoTotalIsKnown != false, let groups = status.photoGroups {
             photoGroups = groups
-            listsFinalRows = status.finalParked > 0
             backedUp = groups.backedUp
             total = groups.backedUp + groups.waiting + groups.needsPerson
             // Photos that wait for the person (a full storage, Photos access) stay in the waiting line, the one way in.
@@ -296,13 +300,9 @@ public struct BackupStatusPresentation: Sendable, Equatable {
         case "backup.phase_uploading": return L10n.string("backup.phase_uploading")
         case "backup.phase_paused": return L10n.string("backup.phase_paused")
         case "backup.phase_waiting_wifi": return L10n.string("backup.phase_waiting_wifi")
-        case "backup.phase_waiting": return L10n.string("backup.phase_waiting")
-        case "backup.phase_waiting_photos": return L10n.string("backup.phase_waiting_photos")
-        case "backup.phase_waiting_proton": return L10n.string("backup.phase_waiting_proton")
-        case "backup.phase_waiting_network": return L10n.string("backup.phase_waiting_network")
+        case "backup.summary_waiting": return L10n.string("backup.summary_waiting")
         case "backup.phase_waiting_storage": return L10n.string("backup.phase_waiting_storage")
         case "backup.phase_waiting_account_storage": return L10n.string("backup.phase_waiting_account_storage")
-        case "backup.phase_waiting_draft": return L10n.string("backup.phase_waiting_draft")
         case "backup.phase_completed": return L10n.string("backup.phase_completed")
         case "backup.phase_completed_with_omissions": return L10n.string("backup.phase_completed_with_omissions")
         case "backup.phase_first_completed": return L10n.string("backup.phase_first_completed")
@@ -341,9 +341,6 @@ public struct BackupStatusPresentation: Sendable, Equatable {
     public struct InfoLine: Equatable, Sendable, Identifiable {
         public let group: BackupPhotoGroup
         public let text: String
-        /// The line opens the problem list: there the person can back the photos up again or read why the backup
-        /// ended. The info is the one entry to that list for photos that need nothing from the person.
-        public let opensList: Bool
         public var id: BackupPhotoGroup { group }
     }
 
@@ -355,26 +352,24 @@ public struct BackupStatusPresentation: Sendable, Equatable {
         if groups.notAvailable > 0 {
             lines.append(
                 InfoLine(
-                    group: .notAvailable, text: L10n.string("backup.info_not_available \(groups.notAvailable)"),
-                    opensList: false))
+                    group: .notAvailable, text: L10n.string("backup.info_not_available \(groups.notAvailable)")))
         }
         if groups.deletedInProton > 0 {
             lines.append(
                 InfoLine(
                     group: .deletedInProton,
-                    text: L10n.string("backup.info_deleted_in_proton \(groups.deletedInProton)"), opensList: true))
+                    text: L10n.string("backup.info_deleted_in_proton \(groups.deletedInProton)")))
         }
         if groups.incompleteInProton > 0 {
             lines.append(
                 InfoLine(
                     group: .incompleteInProton,
-                    text: L10n.string("backup.info_incomplete_in_proton \(groups.incompleteInProton)"),
-                    opensList: true))
+                    text: L10n.string("backup.info_incomplete_in_proton \(groups.incompleteInProton)")))
         }
         if groups.other > 0 {
             lines.append(
                 InfoLine(
-                    group: .other, text: L10n.string("backup.info_other \(groups.other)"), opensList: listsFinalRows))
+                    group: .other, text: L10n.string("backup.info_other \(groups.other)")))
         }
         return lines
     }
@@ -386,13 +381,17 @@ public struct BackupStatusPresentation: Sendable, Equatable {
         accessory == .waitingForWiFi ? L10n.string("backup.detail_waiting_wifi") : nil
     }
 
-    /// Names Proton only while the rows wait for a temporary Proton failure to end.
+    public var localizedWaitExplanation: String? {
+        let lines = [
+            localizedWaitingForWiFiDetail, waitingCause,
+            BackupRetryPresentation.localizedDescription(for: nextAttemptAt),
+        ]
+        .compactMap { $0 }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
     public var localizedWaitingDetail: String? {
-        guard waitingCount > 0 else { return nil }
-        guard headlineKey == "backup.phase_waiting_proton" else {
-            return L10n.string("backup.detail_waiting \(waitingCount)")
-        }
-        return L10n.string("backup.progress_waiting \(waitingCount)")
+        waitingCount > 0 ? L10n.string("backup.detail_waiting \(waitingCount)") : nil
     }
 
     /// The one line under the backup status that the person can act on: the two permission cases share one text, and a

@@ -424,6 +424,10 @@ public final class AlbumSyncController {
         finishedProblems[albumID]?.id
     }
 
+    public func isActive(_ album: SelectedAlbum) -> Bool {
+        isSyncing && progress.localAlbumID == album.id
+    }
+
     /// Native Restore controls can announce their disabled state before a tap.
     public func canRestorePhotos(albumID: String) -> Bool {
         !isShuttingDown && !isSyncing && recoveryTask == nil && !isBulkRestoring

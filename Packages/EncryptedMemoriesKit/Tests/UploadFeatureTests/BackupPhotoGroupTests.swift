@@ -113,9 +113,14 @@ final class BackupPhotoGroupTests: XCTestCase {
     func testResourcesOfOnePhotoAtItsNewestRevisionCountOnce() throws {
         seed("live", revisions: [7], state: .completed, kind: nil, resource: .primary)
         seed("live", revisions: [7], state: .failed, kind: .permission, resource: .livePairedVideo)
+        seed("partial", revisions: [7], state: .skippedRemoteDeletion, kind: .remoteDeletion)
+        seed("partial", revisions: [7], state: .sourceMissing, kind: .sourceMissing, resource: .livePairedVideo)
         let counts = try XCTUnwrap(store.photoGroupCounts())
         XCTAssertEqual(counts.needsPerson, 1)
+        XCTAssertEqual(counts.deletedInProton, 1)
+        XCTAssertEqual(counts.keptDeleted, 0, "a missing resource is still a gap")
         XCTAssertEqual(counts.backedUp, 0)
+        XCTAssertEqual(BackupProblemSnapshot.listed(in: store)?.counts, [.actionNeeded: 1, .deletedInProton: 1])
     }
 
     /// #1706: a failed folder file runs again only when the person backs up now, so it never keeps the folder row
@@ -152,16 +157,16 @@ final class BackupPhotoGroupTests: XCTestCase {
         XCTAssertEqual(status.titleKey, "backup.phase_completed_with_omissions")
         XCTAssertEqual(status.listedParked, 1, "the folder row's calm line counts the file")
 
-        // A file that is gone from its folder needs nothing: the finished title stays plain.
+        // A missing file still leaves a gap.
         var gone = status
         gone.listedParked = 0
         gone.sourceMissing = 1
-        XCTAssertEqual(gone.titleKey, "backup.phase_completed")
+        XCTAssertEqual(gone.titleKey, "backup.phase_completed_with_omissions")
 
         // A folder that asks the person counts the final file in its one detail line, not in a second one.
         let unreadable = status.afterFolderEnumerationFailure()
         XCTAssertEqual(unreadable.phase, .needsAttention)
-        XCTAssertEqual(unreadable.localizedDetail, L10n.string("backup.detail_attention \(2)"))
+        XCTAssertEqual(unreadable.localizedDetail, L10n.string("backup.detail_attention \(1)"))
     }
 
     /// #1706: an older failed revision of a photo whose edit is backed up keeps nothing waiting.
@@ -228,8 +233,7 @@ final class BackupPhotoGroupTests: XCTestCase {
 
     // MARK: - The problem list
 
-    /// One row per photo, also for reasons other than a deletion decision; a missing photo is no problem row.
-    func testTheProblemListShowsEachPhotoOnceAndNoMissingPhoto() throws {
+    func testTheProblemListShowsEachPhotoOnceIncludingMissingPhotos() throws {
         seed("deleted", revisions: [1, 2, 3], state: .failedPermanent, kind: .deletedElsewhere)
         seed("final", revisions: [4, 5], state: .failedPermanent, kind: .remoteDraftStale)
         seed("missing", revisions: [1, 2], state: .sourceMissing, kind: .sourceMissing)
@@ -240,21 +244,36 @@ final class BackupPhotoGroupTests: XCTestCase {
         seed("edited", revisions: [1], state: .failedPermanent, kind: .deletedElsewhere)
         seed("edited", revisions: [2], state: .failedPermanent, kind: .remoteDraftStale)
 
-        let snapshot = try XCTUnwrap(BackupProblemSnapshot.backup(in: store))
+        let snapshot = try XCTUnwrap(BackupProblemSnapshot.listed(in: store))
         XCTAssertEqual(
-            snapshot.rows.map(\.item.filename).sorted(), ["decided.heic", "deleted.heic", "edited.heic", "final.heic"])
+            snapshot.rows.map(\.item.filename).sorted(),
+            [
+                "decided.heic", "deleted.heic", "edited.heic", "final.heic",
+                "missing.heic", "unsupported-retry.heic", "unsupported.heic",
+            ])
         XCTAssertEqual(
             snapshot.rows.first { $0.item.filename == "edited.heic" }?.item.issue, .remoteDraftStale,
             "the newest revision stands for the photo; its older decision is no second row")
         XCTAssertEqual(snapshot.decisionCount, 2, "the bottom bar counts photos")
+        XCTAssertEqual(snapshot.counts, [.notAvailable: 3, .other: 2, .deletedInProton: 2])
+        let unavailable = try snapshot.causes.filter { $0.reason == .notAvailable }.flatMap {
+            try XCTUnwrap(snapshot.rows($0, range: 0..<snapshot.count($0)))
+        }
+        XCTAssertEqual(
+            unavailable.map(\.item.filename), ["missing.heic", "unsupported.heic", "unsupported-retry.heic"])
+        XCTAssertTrue(unavailable.allSatisfy { !$0.item.isDismissable })
         XCTAssertEqual(
             snapshot.rows.first { $0.item.filename == "decided.heic" }?.item.issue, .deletedElsewhere,
             "a photo whose newest revision is a decision gets no second row for its older final revision")
         let final = try XCTUnwrap(snapshot.rows.first { $0.item.filename == "final.heic" }?.item)
         XCTAssertEqual(final.revision, UploadBackupRevision(rawValue: 5), "the newest revision stands for the photo")
-        XCTAssertEqual(
-            snapshot.problemRevisionsBySource[try XCTUnwrap(final.source)],
-            [UploadBackupRevision(rawValue: 4), UploadBackupRevision(rawValue: 5)])
+        let key = try XCTUnwrap(snapshot.rows.first { $0.item == final }?.key)
+        XCTAssertEqual(snapshot.targets(.hide, selected: [key])?.changeNotices(0..<1, hide: true), 1)
+        for revision in [4, 5] {
+            XCTAssertEqual(
+                try store.entry(for: XCTUnwrap(final.source), revision: .init(rawValue: Int64(revision)))?.state,
+                .dismissedFailure)
+        }
         XCTAssertEqual(final.section, .notPossible)
         let deleted = try XCTUnwrap(snapshot.rows.first { $0.item.filename == "deleted.heic" }?.item)
         XCTAssertEqual(deleted.section, .deletedInProton, "a calm choice, not an action")
@@ -264,7 +283,7 @@ final class BackupPhotoGroupTests: XCTestCase {
 
     /// #1733: a photo on this device whose copy at Proton never became final is a calm group of its own: the card does
     /// not say that everything is backed up, shows no warning, and names the photo in an info line that opens the list;
-    /// the list shows it with its reason. A photo that left the device shows nowhere.
+    /// the list shows it with its reason. A photo that left the device has its own reason.
     func testAnIncompleteCopyInProtonIsACalmGroupOfItsOwn() throws {
         let marker = BackupIssueRecord(
             kind: .remoteService, detail: "not final",
@@ -303,16 +322,15 @@ final class BackupPhotoGroupTests: XCTestCase {
         let display = BackupStatusPresentation(status)
         XCTAssertNotEqual(display.headlineKey, "backup.phase_completed", "no all-clear while a photo is not backed up")
         XCTAssertEqual(display.localizedHeadline, L10n.string("backup.phase_completed_with_omissions"))
-        XCTAssertEqual(display.accessory, .success, "no orange triangle")
+        XCTAssertEqual(display.accessory, .notice, "no success shield")
         XCTAssertNil(display.localizedReviewAction)
         XCTAssertEqual(display.localizedSubtitle, L10n.string("backup.detail_photos \(1)"))
         XCTAssertEqual(display.infoLines.map(\.group), [.notAvailable, .incompleteInProton])
         let line = try XCTUnwrap(display.infoLines.last)
         XCTAssertEqual(line.text, L10n.string("backup.info_incomplete_in_proton \(1)"))
-        XCTAssertTrue(line.opensList)
 
-        let snapshot = try XCTUnwrap(BackupProblemSnapshot.backup(in: store))
-        XCTAssertEqual(snapshot.rows.map(\.item.filename), ["incomplete.heic"], "the photo that left shows nowhere")
+        let snapshot = try XCTUnwrap(BackupProblemSnapshot.listed(in: store))
+        XCTAssertEqual(snapshot.rows.map(\.item.filename), ["incomplete.heic", "gone.heic"])
         let row = try XCTUnwrap(snapshot.rows.first?.item)
         XCTAssertEqual(row.section, .incompleteInProton)
         XCTAssertEqual(row.reason, L10n.string("backup.issue_incomplete_in_proton"))
@@ -345,7 +363,7 @@ final class BackupPhotoGroupTests: XCTestCase {
         XCTAssertEqual(counts.other, 1, "stopped: its newest revision is a final failure")
         XCTAssertEqual(counts.backedUp, 1, "restored: its newest revision is backed up")
 
-        let snapshot = try XCTUnwrap(BackupProblemSnapshot.backup(in: store))
+        let snapshot = try XCTUnwrap(BackupProblemSnapshot.listed(in: store))
         XCTAssertEqual(snapshot.rows.map(\.item.filename).sorted(), ["asked.heic", "kept.heic", "stopped.heic"])
         let kept = try XCTUnwrap(snapshot.rows.first { $0.item.filename == "kept.heic" }?.item)
         XCTAssertEqual(kept.section, .deletedInProton)
@@ -360,9 +378,16 @@ final class BackupPhotoGroupTests: XCTestCase {
         var status = BackupStatus(
             progress: BackupSyncProgress(summary: try XCTUnwrap(store.summary())), isScanning: false)
         status.photoGroups = counts
+        XCTAssertEqual(counts.keptDeleted, 1)
+        XCTAssertTrue(status.leftFilesOut)
+        var keptOnly = BackupPhotoGroupCounts()
+        keptOnly.deletedInProton = 1
+        keptOnly.keptDeleted = 1
+        var resolved = status
+        resolved.photoGroups = keptOnly
+        XCTAssertEqual(BackupStatusPresentation(resolved).accessory, .success)
         let line = try XCTUnwrap(BackupStatusPresentation(status).infoLines.first { $0.group == .deletedInProton })
         XCTAssertEqual(line.text, L10n.string("backup.info_deleted_in_proton \(2)"))
-        XCTAssertTrue(line.opensList, "the info opens the list with Back Up Again")
     }
 
     private func seed(

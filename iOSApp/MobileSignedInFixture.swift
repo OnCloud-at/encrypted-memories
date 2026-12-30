@@ -402,9 +402,11 @@ import os
                     let defaults = UserDefaults(suiteName: "deleted-backup-fixture")
                 else { return }
                 defaults.removePersistentDomain(forName: "deleted-backup-fixture")
+                var configuration = PhotoLibraryBackupController.Configuration(
+                    accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults)
+                configuration.useProblemListFixture()
                 let controller = PhotoLibraryBackupController(
-                    configuration: .init(
-                        accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults),
+                    configuration: configuration,
                     identityResolver: MobileFixtureBackupBackend(), uploader: MobileFixtureBackupBackend(),
                     replacementJournal: journal)
                 let installed: Bool
@@ -433,7 +435,10 @@ import os
                     let ended = ProcessInfo.processInfo.arguments.contains(
                         "-EncryptedMemoriesEndedDeletedBackupFixture")
                     installed = controller.installDeletedElsewhereFixtureForTesting(
-                        count: large ? 5_000 : 1, ended: ended)
+                        count: large
+                            ? 5_000
+                            : ProcessInfo.processInfo.arguments.contains(
+                                "-EncryptedMemoriesDeletedBackupPair") ? 2 : 1, ended: ended)
                 }
                 guard installed else { return }
                 backupFixture = controller

@@ -7,6 +7,15 @@ public final class FolderBackupSkippedFiles: @unchecked Sendable {
     private let lock = NSLock()
     private var paths: Set<String> = []
     private var isComplete = true
+    private var unreadable = 0
+    var unreadableCount: Int { lock.withLock { unreadable } }
+
+    func markUnreadable() {
+        lock.withLock {
+            isComplete = false
+            unreadable += 1
+        }
+    }
 
     public init() {}
 
@@ -28,6 +37,29 @@ public final class FolderBackupSkippedFiles: @unchecked Sendable {
 /// The skipped-file count that the folder backup shows: the count of its last complete scan.
 public struct FolderBackupSkippedCount: Sendable, Equatable {
     public private(set) var shown = 0
+    private var incomplete = Set<WatchedFolder.ID>()
+    private var unreadable = 0
+
+    public mutating func beginScan() -> FolderBackupSkippedFiles {
+        incomplete.removeAll()
+        unreadable = 0
+        return FolderBackupSkippedFiles()
+    }
+
+    /// Folders are scanned in sequence. Attribute failures belong only to the folder just scanned.
+    public mutating func record(_ id: WatchedFolder.ID, in scan: FolderBackupSkippedFiles, failed: Bool) {
+        let count = scan.unreadableCount
+        defer { unreadable = count }
+        guard failed || count != unreadable else { return }
+        scan.markIncomplete()
+        incomplete.insert(id)
+    }
+
+    public mutating func remove(_ id: WatchedFolder.ID) { incomplete.remove(id) }
+
+    public func showsIncompleteNotice(for folder: WatchedFolder) -> Bool {
+        incomplete.contains(folder.id) && folder.notice == nil
+    }
 
     public init() {}
 
@@ -39,10 +71,10 @@ public struct FolderBackupSkippedCount: Sendable, Equatable {
     }
 
     /// `status` with the shown count.
-    public func applied(to status: BackupStatus) -> BackupStatus {
+    public func applied(to status: BackupStatus, needsAttention: Bool = false) -> BackupStatus {
         var status = status
         status.skippedUnsupportedFiles = shown
-        return status
+        return needsAttention || !incomplete.isEmpty ? status.afterFolderEnumerationFailure() : status
     }
 }
 
@@ -81,7 +113,7 @@ public struct FolderBackupCatalog: UploadBackupAssetCatalog {
         let incompleteScan = self.skippedFiles
         let iterator = FolderEnumerator.stream(
             folder,
-            includeHidden: includeHidden
+            includeHidden: includeHidden, skippedFiles: incompleteScan
         ).makeAsyncIterator()
         return AsyncThrowingStream(unfolding: {
             do {
@@ -94,7 +126,10 @@ public struct FolderBackupCatalog: UploadBackupAssetCatalog {
                     do {
                         return try Self.candidate(for: entry.url, readAttributes: readAttributes)
                     } catch {
-                        if try FolderEnumerator.skipUnreadableEntry(error, in: entry.parent) { continue }
+                        if try FolderEnumerator.skipUnreadableEntry(error, in: entry.parent) {
+                            incompleteScan?.markUnreadable()
+                            continue
+                        }
                         throw error
                     }
                 }

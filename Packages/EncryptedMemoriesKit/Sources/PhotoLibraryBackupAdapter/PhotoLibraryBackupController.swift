@@ -85,6 +85,14 @@ public final class PhotoLibraryBackupController {
         /// The installed build. A new build reopens the photos that Proton refused until the backup stopped.
         var appBuild: String? = AppBuildInfo().build
         var currentAccessState: () -> PhotoBackupAccessState = PhotoLibraryAuthorization.currentState
+        #if DEBUG
+            public mutating func useProblemListFixture() {
+                currentAccessState = { .full }
+                accessiblePhotos = { Set($0) }
+                runtimeSignals = .init(current: { .unconstrained }, updates: { AsyncStream { $0.finish() } })
+                bulkResourceResolver = ProblemFixtureResolver()
+            }
+        #endif
         var accessiblePhotos: @Sendable ([String]) async -> Set<String> = PhotoKitAssetEnumerator.accessibleIdentifiers
         var changeSleep: @Sendable (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
         /// How often a pass renews its execution lock. The lease lets a crashed owner go after 120 s.
@@ -213,8 +221,10 @@ public final class PhotoLibraryBackupController {
     private let bulkResourceResolver: any BackupResourceResolving
     private let bulkResourceCoordinator: LibraryResourceCoordinator
     private var bulkPolicyPaused = false
-    private var bulkPreparationMessage: String?
-    private var bulkCompletionTask: Task<Void, Never>?
+    private var bulkPreparationMessage: String? {
+        bulkPhotoActions.failed ? UploadError.InternalFailure.localStateMessage : nil
+    }
+    private(set) var bulkCompletionTask: Task<Void, Never>?
     private var changeSubscription: PhotoLibraryChangeMonitor.Subscription?
     private let monitor: PhotoLibraryChangeMonitor
     private let currentAccessState: () -> PhotoBackupAccessState
@@ -281,7 +291,7 @@ public final class PhotoLibraryBackupController {
     private var adoptedRunWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     /// The last `startSync` call deferred its pass to the first network path.
     private var lastStartWasDeferred = false
-    private let backgroundLog: BackgroundWorkLog
+    let backgroundLog: BackgroundWorkLog
     /// The device log's view of the active run: when it started, its counts then, and when its stop was requested.
     private var runStartedAt = ContinuousClock.now
     /// The counts at the start of the active run; nil before the first status projection, which gives no baseline.
@@ -952,6 +962,10 @@ public final class PhotoLibraryBackupController {
             _ = queueStore?.makeRetryableWorkEligible(updatedAt: Date())
             _ = queueStore?.setRuntimeIssue(nil, for: .remoteIndexPreparation)
         }
+        startManualPass()
+    }
+
+    func startManualPass() {
         refreshFromQueue()
         if !isSyncing { _ = startSync(owner: .manual) }
     }
@@ -965,9 +979,7 @@ public final class PhotoLibraryBackupController {
         var accepted: BackupProblemSnapshot?
         await readProblemList(
             using: {
-                latest = await Task.detached(priority: .utility) {
-                    BackupProblemSnapshot.backup(in: queueStore)
-                }.value
+                latest = await bulkPhotoActions.capture(in: queueStore)
                 return latest?.rows.map(\.item) ?? []
             }, expectingItems: { summaryCountsProblemItems }, clock: clock,
             { _ in accepted = latest }, { accepted = nil })
@@ -1064,114 +1076,98 @@ public final class PhotoLibraryBackupController {
         problemListChanges &+= 1
     }
 
-    /// Every row the person can resolve, independent of how many rows the list shows. Throws when the list could not
-    /// be read completely: a cut-short list would leave the missing rows parked (#1004 B2).
-    private func userResolvableEntries(
-        in queueStore: UploadBackupSyncQueueManifestStore
-    ) throws
-        -> [UploadBackupSyncQueueEntry]
-    {
-        var entries: [UploadBackupSyncQueueEntry] = []
-        try queueStore.decisionForEachProblemEntry { entry in
-            if BackupFailedItem(entry: entry).category == .userResolvable { entries.append(entry) }
-            return true
-        }
-        return entries
-    }
-
-    /// The row when the read found it. A row that is gone, a read that failed and any other error all refuse the action
-    /// that asks, so no caller acts on a row that it did not see.
-    private static func foundRow(
-        in queueStore: UploadBackupSyncQueueManifestStore, source: UploadSourceIdentity, revision: UploadBackupRevision
-    ) -> UploadBackupSyncQueueEntry? {
-        do {
-            guard case .found(let row) = try queueStore.decisionEntry(for: source, revision: revision) else {
-                return nil
-            }
-            return row
-        } catch {
-            return nil
-        }
-    }
-
-    /// Hides a permanent problem of one photo without ever changing the backup-success count: the row and the other
-    /// listed `revisions` of the same photo, newest first, so no older revision takes the photo's place in the list.
-    /// True when the row of `item` was dismissed. A row that cannot be read is not dismissed: the person sees the
-    /// local-state message that the deletion choice shows. A row that is gone needs no dismissal and stays silent.
-    @discardableResult
-    public func dismissFailedItem(_ item: BackupFailedItem, revisions: Set<UploadBackupRevision> = []) -> Bool {
-        guard let revision = item.revision else { return false }
-        guard dismissFailedRevision(item, revision: revision) else { return false }
-        for older in revisions.subtracting([revision]).sorted(by: >) {
-            // Each revision passes the same checks: an older row that changed or is no longer final stays as it is.
-            _ = dismissFailedRevision(item, revision: older)
-        }
-        return true
-    }
-
-    private func dismissFailedRevision(_ item: BackupFailedItem, revision: UploadBackupRevision) -> Bool {
-        guard item.isDismissable, let source = item.source, let queueStore else { return false }
-        let lookup: StoreLookup<UploadBackupSyncQueueEntry>
-        do { lookup = try queueStore.decisionEntry(for: source, revision: revision) } catch { lookup = .unknown }
-        switch lookup {
-        case .absent:
-            return false
-        case .unknown:
-            lastMessage = UploadError.InternalFailure.localStateMessage
-            refreshFromQueue()
-            return false
-        case .found:
-            // The store dismisses only a stored row that the list would show as dismissable, and only while the row is
-            // unchanged since that read and holds no receipt.
-            guard queueStore.dismissPermanentFailure(source: source, revision: revision, updatedAt: Date()) else {
-                return false
-            }
-            noteProblemListChange()
-            refreshFromQueue()
-            return true
-        }
-    }
-
     public let bulkPhotoActions = BulkPhotoActionRunner()
-    public var isBulkBackUpAgainAvailable: Bool { !isShuttingDown && !bulkPolicyPaused }
+    public var isBulkBackUpAgainAvailable: Bool {
+        let inputs = runtimeSignals.current()
+        return !isShuttingDown && !bulkPolicyPaused && !isUserPaused && inputs.isNetworkDetermined
+            && inputs.canEndWiFiWait && bulkReadPolicyAllowsWork
+    }
+
+    public func canOfferBackUpAgain(in snapshot: BackupProblemSnapshot) -> Bool {
+        guard isBulkBackUpAgainAvailable, currentAccessState().allowsBackup,
+            pendingReplacementJournal != nil, queueStore != nil,
+            status.phase != .paused, status.phase != .waitingForWiFi
+        else { return false }
+        let blockers: Set<BackupIssueKind> = [.accountStorage, .deviceStorage, .localState]
+        return blockers.isDisjoint(with: [status.attentionIssue, status.outstandingIssue].compactMap { $0 })
+            && blockers.isDisjoint(with: snapshot.causes.compactMap(\.attentionIssue))
+    }
+
+    /// One metadata pass for both the buttons and the menus. The actual choice still resolves its original.
+    public func availablePhotos(
+        in snapshot: BackupProblemSnapshot, using library: any PhotoLibraryAssetEnumerator = PhotoKitAssetEnumerator()
+    ) async throws -> Set<BackupProblemSnapshot.Key> {
+        guard canOfferBackUpAgain(in: snapshot), let scope = snapshot.targets(.backUpAgain) else { return [] }
+        return try await Self.matchingPhotos(scope, library: library, resolver: bulkResourceResolver)
+    }
+
+    private nonisolated static func matchingPhotos(
+        _ scope: BackupProblemSnapshot, library: any PhotoLibraryAssetEnumerator, resolver: any BackupResourceResolving
+    ) async throws -> Set<BackupProblemSnapshot.Key> {
+        var result = Set<BackupProblemSnapshot.Key>()
+        var cursor: BackupProblemSnapshot.Cursor?
+        repeat {
+            try Task.checkCancellation()
+            guard let page = scope.page(after: cursor) else {
+                throw SQLiteStoreUnknownReadError()
+            }
+            cursor = page.next
+            #if DEBUG
+                if resolver is ProblemFixtureResolver {
+                    result.formUnion(page.rows.compactMap(\.key))
+                    continue
+                }
+            #endif
+            var candidates: [String: BackupProblemSnapshot.Row] = [:]
+            for row in page.rows {
+                guard let source = row.item.source, source.kind == .photoLibraryAsset, source.resource == .primary
+                else { continue }
+                candidates[source.identifier] = row
+            }
+            guard !candidates.isEmpty else { continue }
+            for try await chunk in library.infoChunks(identifiers: Array(candidates.keys), chunkSize: 200) {
+                for info in chunk {
+                    guard let row = candidates[info.localIdentifier], let key = row.key,
+                        PhotoBackupAssetPlanner.candidate(for: info)?.snapshot.revision == row.item.revision
+                    else { continue }
+                    result.insert(key)
+                }
+            }
+        } while cursor != nil
+        return result
+    }
 
     private var bulkReadPolicyAllowsWork: Bool {
         BackupThrottlePolicy().maxConcurrentItems(for: runtimeSignals.current()) > 0
     }
 
-    public func prepareBackUpAgain() async -> BulkPhotoActionRunner.Confirmation? {
-        guard !isShuttingDown, bulkCompletionTask == nil, let queueStore else { return nil }
-        bulkPreparationMessage = nil
-        let confirmation = await bulkPhotoActions.prepareBackUpAgain(in: queueStore)
-        if confirmation == nil, !Task.isCancelled, !isShuttingDown, !queueStore.isOperational() {
-            bulkPreparationMessage = UploadError.InternalFailure.localStateMessage
-        }
-        return confirmation
-    }
-
     @discardableResult
-    public func startBackUpAgain(_ confirmation: BulkPhotoActionRunner.Confirmation) -> Bool {
-        guard !isShuttingDown, bulkCompletionTask == nil, confirmation.action == .backUpAgain else { return false }
-        guard bulkReadPolicyAllowsWork else {
+    public func startProblemAction(_ confirmation: BulkPhotoActionRunner.Confirmation) -> Bool {
+        guard !isShuttingDown, bulkCompletionTask == nil, confirmation.action != .restore,
+            let scope = confirmation.scope, scope.belongs(to: queueStore)
+        else { return false }
+        guard confirmation.action != .backUpAgain || isBulkBackUpAgainAvailable else {
             if bulkPhotoActions.confirmation == confirmation { bulkPhotoActions.dismissConfirmation() }
             return false
         }
         guard
             bulkPhotoActions.start(
                 confirmation,
-                perform: { [weak self] item in
-                    guard let self, let source = item.source,
-                        let revisions = confirmation.revisionsBySource[source]
-                    else { return false }
-                    return await backUpAgainIfAvailable(item, revisions: revisions)
-                })
+                didChange: { [weak self] in
+                    guard let self, !isShuttingDown else { return }
+                    noteProblemListChange()
+                    refreshFromQueue()
+                },
+                journal: pendingReplacementJournal, log: backgroundLog,
+                perform: { [weak self] item in try await self?.backUpAgainIfAvailable(item) == true })
         else { return false }
+        guard confirmation.action == .backUpAgain else { return true }
         bulkCompletionTask = Task { [weak self, bulkPhotoActions] in
             await bulkPhotoActions.waitUntilFinished()
             guard let self else { return }
             bulkCompletionTask = nil
             guard !Task.isCancelled, !isShuttingDown,
-                (bulkPhotoActions.summary?.completed ?? 0) > 0
+                bulkPhotoActions.completed > 0
             else { return }
             syncNow()
         }
@@ -1180,16 +1176,20 @@ public final class PhotoLibraryBackupController {
 
     /// A failed source read leaves the original decision and its reason intact. Resolving reads photo resources;
     /// the existing decision helper writes consent only after the exact confirmed version is still readable.
-    private func backUpAgainIfAvailable(
-        _ item: BackupFailedItem, revisions: Set<UploadBackupRevision>
-    ) async -> Bool {
+    private func backUpAgainIfAvailable(_ item: BackupFailedItem) async throws -> Bool {
         guard !isShuttingDown, !Task.isCancelled, currentAccessState().allowsBackup,
-            item.issue == .deletedElsewhere, let source = item.source, let revision = item.revision,
+            item.offersBackUpAgain, let source = item.source, let revision = item.revision,
             source.kind == .photoLibraryAsset, source.resource == .primary,
-            pendingReplacementJournal != nil, let queueStore, queueStore.isOperational(),
-            let entry = Self.foundRow(in: queueStore, source: source, revision: revision),
-            entry.state == .failedPermanent,
-            BackupIssueRecord.decode(entry.lastError)?.kind == .deletedElsewhere
+            pendingReplacementJournal != nil, let queueStore
+        else { return false }
+        let entry: UploadBackupSyncQueueEntry
+        switch try queueStore.decisionEntry(for: source, revision: revision) {
+        case .found(let current): entry = current
+        case .absent: return false
+        case .unknown: throw SQLiteStoreUnknownReadError()
+        }
+        guard entry.remoteCommitReconciliation == nil, entry.acceptsDeletionChoice(.backUpAgain),
+            BackupFailedItem(entry: entry, forList: true) == item
         else { return false }
         do {
             let inputs = runtimeSignals.current
@@ -1210,7 +1210,7 @@ public final class PhotoLibraryBackupController {
             guard !isShuttingDown, !Task.isCancelled, currentAccessState().allowsBackup,
                 resource.candidate.snapshot.source == source, resource.candidate.snapshot.revision == revision
             else { return false }
-            return resolveRemoteDeletion(item, keepDeleted: false, expectedRevisions: revisions)
+            return true
         } catch is BulkSourceReadDeferred {
             bulkPhotoActions.stopAfterCurrentPhoto()
             return false
@@ -1221,88 +1221,6 @@ public final class PhotoLibraryBackupController {
     }
 
     private struct BulkSourceReadDeferred: Error {}
-
-    @discardableResult
-    public func keepDeleted(_ item: BackupFailedItem) -> Bool {
-        resolveRemoteDeletion(item, keepDeleted: true)
-    }
-
-    @discardableResult
-    public func backUpAgain(_ item: BackupFailedItem) -> Bool {
-        PhotoPerformanceSignposts.database.interval("BackupBackUpAgain") {
-            guard resolveRemoteDeletion(item, keepDeleted: false) else { return false }
-            syncNow()
-            return true
-        }
-    }
-
-    @discardableResult
-    private func resolveRemoteDeletion(
-        _ item: BackupFailedItem, keepDeleted: Bool, expectedRevisions: Set<UploadBackupRevision>? = nil
-    ) -> Bool {
-        // After shutdown the queue is closed; a late tap is refused silently instead of reporting a local-state error.
-        // A photo that ended deleted in Proton Drive (`remoteDeletion`) offers only Back Up Again: Keep Deleted has
-        // nothing left to keep.
-        guard keepDeleted ? item.offersKeepDeleted : item.offersBackUpAgain, let source = item.source,
-            let revision = item.revision, !isShuttingDown, let queueStore, let journal = pendingReplacementJournal
-        else { return false }
-        let choice: DeletionDecisionRow.Choice = keepDeleted ? .keepDeleted : .backUpAgain
-        // The choice is about the photo, so it settles every revision of it that waits for the same question. The
-        // person's latest choice wins: an earlier intent is settled when its rows already moved, and otherwise
-        // replaced unapplied by this choice's journal line. When a guard below refuses the tap first, the earlier
-        // intent stays recorded and the next replay applies it. Nothing below suspends, so no replay runs in between.
-        do {
-            let replaced = try DeletionDecisionReplay.prepareLatestChoice(
-                for: source, queue: queueStore, journal: journal)
-            let lookup = try PhotoPerformanceSignposts.database.interval(
-                "BackupDecisionEntry", { try queueStore.decisionEntry(for: source, revision: revision) })
-            // A row that cannot be read is no refusal of the tap: it is a failure that the person sees as one.
-            guard case .found(let row) = lookup else {
-                if case .unknown = lookup { throw SQLiteStoreUnknownReadError() }
-                return false
-            }
-            guard row.acceptsDeletionChoice(choice) else { return false }
-            let parked = try PhotoPerformanceSignposts.database.interval("BackupDecisionRows") {
-                try queueStore.decisionRows(kind: source.kind, identifiers: [source.identifier]).filter {
-                    guard $0.source == source, $0.state == .failedPermanent || $0.state == .skippedRemoteDeletion
-                    else { return false }
-                    switch try queueStore.decisionEntry(for: source, revision: $0.revision) {
-                    // A row that ended covers every older row of the photo. A row that waits for the question covers
-                    // only the rows that wait: an older kept deletion stays beside a newer open question.
-                    case .found(let parkedRow):
-                        return parkedRow.acceptsDeletionChoice(choice)
-                            && (row.endedDeletedInProton || parkedRow.waitsForDeletionQuestion)
-                    case .absent: return false
-                    case .unknown: throw SQLiteStoreUnknownReadError()
-                    }
-                }.map(\.revision)
-            }
-            let newest = parked.max() ?? revision
-            if let expectedRevisions {
-                guard queueStore.isOperational(), Set(parked) == expectedRevisions, newest == revision else {
-                    return false
-                }
-            }
-            try DeletionDecisionReplay.record(
-                keepDeleted ? .keptDeleted : .backUpAgain(newest), revisions: Set(parked + [revision]).sorted(),
-                for: source, queue: queueStore, journal: journal, at: Date(), log: backgroundLog)
-            if let replaced {
-                backgroundLog.notice(.photoBackup, "decision.replaced", [(.init("reason"), .word(replaced.logWord))])
-            }
-            SupportEventTrail.shared.record(
-                keepDeleted ? .backupDeletionKept : .backupDeletionReopened, subject: source.identifier)
-            noteProblemListChange()
-            refreshFromQueue()
-            return true
-        } catch {
-            backgroundLog.notice(
-                .photoBackup, "decision.notSaved",
-                [(.init("choice"), .word(keepDeleted ? "keepDeleted" : "backUpAgain"))])
-            lastMessage = UploadError.InternalFailure.localStateMessage
-            refreshFromQueue()
-            return false
-        }
-    }
 
     /// A new build can change what the backup sends, so each photo that Proton refused until the backup stopped gets
     /// one more round under it; its refusal rounds stay, so the next refusal stops it again. The build is recorded only
@@ -1327,42 +1245,6 @@ public final class PhotoLibraryBackupController {
             guard queueStore.reopenForUserRetry(entry, attempts: 0, updatedAt: date) else { return }
         }
         defaults.set(appBuild, forKey: Self.refusalReopenBuildDefaultsKey)
-    }
-
-    /// Re-dates only rows the person can resolve. Automatic backoff and every reason stay intact.
-    public func retryUserResolvableWork() async {
-        guard let queueStore else { return }
-        let now = Date()
-        let entries: [UploadBackupSyncQueueEntry]
-        do {
-            entries = try userResolvableEntries(in: queueStore)
-        } catch {
-            lastMessage = UploadError.InternalFailure.localStateMessage
-            refreshFromQueue()
-            return
-        }
-        // A reopen that fails records a failure, but the health probe below forgets a transient one once the database
-        // answers again. Compare the recorded failures too, so a row that was not reopened never looks retried (#1228).
-        let failuresBeforeReopen = queueStore.recordedFailureCount()
-        for entry in entries {
-            // A row that the runner claimed or changed meanwhile keeps its new state.
-            _ = queueStore.reopenForUserRetry(
-                entry, attempts: entry.state == .failed ? 0 : entry.attempts, updatedAt: now)
-        }
-        noteProblemListChange()
-        let failuresAfterReopen = queueStore.recordedFailureCount()
-        let queueIsOperational = queueStore.isOperational()
-        guard failuresAfterReopen == failuresBeforeReopen, queueIsOperational else {
-            lastMessage =
-                queueIsOperational
-                ? L10n.string("backup.error_retry_incomplete")
-                : UploadError.InternalFailure.localStateMessage
-            refreshFromQueue()
-            return
-        }
-        await runner?.invalidateRemoteStateForUserRetry()
-        refreshFromQueue()
-        if !isSyncing { _ = startSync(owner: .manual) }
     }
 
     /// Platform adapters report whether an OS background opportunity was accepted. This changes only
@@ -2123,6 +2005,20 @@ public final class PhotoLibraryBackupController {
     }
 
     #if DEBUG
+        private struct ProblemFixtureResolver: BackupResourceResolving {
+            func resolve(_ entry: UploadBackupSyncQueueEntry) async throws -> BackupResolvedResource? {
+                guard !entry.source.identifier.hasSuffix("-0002") else { return nil }
+                let snapshot = UploadBackupAssetSnapshot(
+                    source: entry.source, revision: entry.revision, editRevision: .unavailable, resourceCount: 1)
+                return BackupResolvedResource(
+                    candidate: .init(snapshot: snapshot, originalFilename: entry.originalFilename, byteCount: 0),
+                    descriptor: .init(
+                        source: entry.source, fileURL: FileManager.default.temporaryDirectory,
+                        filename: entry.originalFilename, fileSize: 0, modificationDate: entry.updatedAt),
+                    mediaType: "image/heic", captureDate: entry.updatedAt)
+            }
+        }
+
         /// Seeds a parked row on the offline UI-test account. It uses the real queue and decision actions. `ended` seeds
         /// the row of a photo that ended deleted in Proton Drive instead of one that waits for the question.
         public func installDeletedElsewhereFixtureForTesting(count: Int = 1, ended: Bool = false) -> Bool {
@@ -2587,8 +2483,13 @@ public final class PhotoLibraryBackupController {
         networkObservationTask = Task { @MainActor [weak self] in
             for await _ in updates {
                 guard let self, !Task.isCancelled else { return }
-                self.bulkPolicyPaused = !self.bulkReadPolicyAllowsWork
-                if self.bulkPolicyPaused {
+                let path = self.runtimeSignals.current()
+                self.bulkPolicyPaused =
+                    !path.isNetworkDetermined || !path.canEndWiFiWait || !self.bulkReadPolicyAllowsWork
+                if self.bulkPolicyPaused,
+                    self.bulkPhotoActions.confirmation?.action == .backUpAgain
+                        || self.bulkPhotoActions.action == .backUpAgain
+                {
                     self.bulkPhotoActions.dismissConfirmation()
                     self.bulkPhotoActions.stopAfterCurrentPhoto()
                 }

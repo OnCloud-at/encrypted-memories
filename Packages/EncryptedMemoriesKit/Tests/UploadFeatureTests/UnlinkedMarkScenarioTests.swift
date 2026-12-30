@@ -58,10 +58,9 @@ final class UnlinkedMarkScenarioTests: XCTestCase {
         let queue: UploadBackupSyncQueueManifestStore = harness.queue
         let journal: EditReplacementJournalFileStore = harness.journal
         let date = harness.clock.now
-        try await MainActor.run {
+        XCTAssertTrue(
             try DeletionDecisionReplay.record(
-                choice, revisions: [entry.revision], for: entry.source, queue: queue, journal: journal, at: date)
-        }
+                choice, revisions: [entry.revision], for: entry.source, queue: queue, journal: journal, at: date))
     }
 
     /// An unlinked mark, with a missing or an empty link, ends in the question without an upload and without an

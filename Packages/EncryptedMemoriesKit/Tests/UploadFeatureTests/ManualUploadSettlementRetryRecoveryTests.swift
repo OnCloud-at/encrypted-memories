@@ -185,6 +185,7 @@ final class ManualUploadSettlementRetryRecoveryTests: XCTestCase {
         let item = try await fixture.enqueueAndWaitForFailure()
         XCTAssertEqual(item.state, .failed(message: fixture.expectedFailureMessage))
         XCTAssertNotNil(item.uploadedUID, "The upload receipt survived the failed settlement write")
+        XCTAssertEqual(item.statusLabel, L10n.string("upload.status_save_failed_after_upload"))
         XCTAssertEqual(fixture.uploader.requests.count, 1)
         XCTAssertFalse(
             UploadQueuePresentation
@@ -419,6 +420,7 @@ final class ManualUploadSettlementRetryRecoveryTests: XCTestCase {
         let item = try await fixture.enqueueAndWaitForFailure()
         let id = try XCTUnwrap(fixture.ids.first)
         XCTAssertNotNil(item.uploadedUID, "The receipt survived the failed writes in memory")
+        XCTAssertEqual(item.statusLabel, L10n.string("upload.status_save_failed_after_upload"))
         XCTAssertNil(fixture.backingStore.record(for: id), "No receipt row exists before Retry")
         XCTAssertEqual(fixture.uploader.requests.count, 1)
         XCTAssertFalse(fixture.backingStore.hasLastingFailure(), "An interrupted write is transient")

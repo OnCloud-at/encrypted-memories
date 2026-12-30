@@ -159,7 +159,8 @@ public struct BackupStatus: Sendable, Equatable {
     }
     /// Whether the summary counts a row that the problem list must show.
     public var hasPhotosNotBackedUp: Bool {
-        needsAttentionCount + relaunchRetries + listedParked + longWaitingCount > 0
+        needsAttentionCount + relaunchRetries + listedParked + longWaitingCount + waitingCount > 0
+            || (photoGroups?.listed ?? 0) > 0
     }
     /// The files that wait for the next pass: the one count for the folder row and the shared status. A paused row is
     /// held by the person and a pending Photos re-check has its own wording. A wait of a week still counts: its retries
@@ -189,24 +190,24 @@ public struct BackupStatus: Sendable, Equatable {
             && !isPreparingRemoteIndex && !remoteIndexPreparationFailed && remoteIndexPreparationIssue == nil
     }
 
-    /// The status after a watched folder could not be read. The failing subtree has no queue row, so the status shows
-    /// one item that asks the person, rather than claiming that the readable part is the whole tree.
+    /// An unreadable folder has no known file count.
     public func afterFolderEnumerationFailure() -> BackupStatus {
         var status = self
         status.phase = .needsAttention
-        // One item that asks the person, added only once: the calm rows keep their count.
-        let added = max(0, 1 - status.needsAttentionCount)
-        status.failed += added
-        status.needsAttentionCount += added
         status.fractionCompleted = nil
         status.currentItemName = nil
         return status
     }
 
-    /// A finished backup that left rows out: hidden, missing, deleted in Proton Drive or final rows.
-    /// Files that the backup left out and that are still there: hidden by the person, or ended without anything the
-    /// person can fix. The folder row counts them in its calm line.
-    var leftFilesOut: Bool { dismissedFailures > 0 || listedParked > 0 }
+    /// Only a resolved remote deletion is outside the chosen scope. Queue counts can include old revisions.
+    var leftFilesOut: Bool {
+        if skippedUnsupportedFiles > 0 || photoDisplayProgress?.isTotalKnown == false { return true }
+        if let groups = photoGroups {
+            return groups.excluded > groups.keptDeleted || groups.waiting + groups.needsPerson > 0
+        }
+        return photoDisplayProgress != nil || dismissedFailures + sourceMissing + listedParked > 0
+            || backedUp < (backupTargetCount ?? 0)
+    }
 
     public var hasOmissions: Bool {
         dismissedFailures > 0 || sourceMissing > 0 || listedParked > 0 || (photoGroups?.excluded ?? 0) > 0
@@ -269,7 +270,6 @@ public struct BackupStatus: Sendable, Equatable {
         if let issue = progress.remoteIndexPreparationIssue {
             outstandingIssue = issue.kind
             nextAttemptAt = issue.nextAttemptAt
-            outstandingCount = max(1, progress.outstanding.count)
         }
         // An explicit user pause wins over everything: show "Pausiert", not "checking"/"waiting".
         if isUserPaused {
@@ -341,26 +341,13 @@ public struct BackupStatus: Sendable, Equatable {
     /// this surface deliberately never claims `.uploading` - the upload queue panel owns that.
     public init(manualUploadCheck status: UploadPreparationStatus) {
         self.init()
-        totalConsidered = status.hasItems ? status.total : 0
+        guard status.isRunning else { return }
+        phase = .checking
+        totalConsidered = status.total
         checked = status.resolved
         alreadyBackedUp = status.skippedDuplicates
-        skippedRemoteDeletions = status.skippedRemoteDeletions
-        failed = status.failed
-        // A failed manual upload is in the person's own upload list, so each one asks the person.
         needsAttentionCount = status.failed
-        fractionCompleted = status.hasItems ? status.progressFraction : nil
-
-        if !status.hasItems {
-            phase = .idle
-        } else if status.isRunning {
-            phase = .checking
-        } else if status.failed > 0 {
-            phase = .needsAttention
-        } else if status.paused > 0 {
-            phase = .paused
-        } else {
-            phase = .completed
-        }
+        fractionCompleted = status.progressFraction
     }
 
     // MARK: - Shared wording (one source for macOS/iOS/iPadOS)
@@ -377,9 +364,7 @@ public struct BackupStatus: Sendable, Equatable {
         case .paused: "backup.phase_paused"
         case .waitingForWiFi: "backup.phase_waiting_wifi"
         case .waiting:
-            hasOnlyDismissedSourceRechecks ? "backup.phase_waiting_photos" : "backup.phase_waiting"
-        // The macOS folder row and the manual check have no info: a finished backup that left a file out says so. A
-        // file that is gone from its folder needs nothing and stays silent.
+            "backup.summary_waiting"
         case .completed: leftFilesOut ? "backup.phase_completed_with_omissions" : "backup.phase_completed"
         case .needsAttention: "backup.phase_attention"
         }
@@ -396,8 +381,7 @@ public struct BackupStatus: Sendable, Equatable {
         case .paused: L10n.string("backup.phase_paused")
         case .waitingForWiFi: L10n.string("backup.phase_waiting_wifi")
         case .waiting:
-            hasOnlyDismissedSourceRechecks
-                ? L10n.string("backup.phase_waiting_photos") : L10n.string("backup.phase_waiting")
+            L10n.string("backup.summary_waiting")
         case .completed:
             leftFilesOut
                 ? L10n.string("backup.phase_completed_with_omissions") : L10n.string("backup.phase_completed")
@@ -435,7 +419,8 @@ public struct BackupStatus: Sendable, Equatable {
             return L10n.string("backup.detail_already_backed_up \(alreadyBackedUp)")
         case .needsAttention:
             // One count for every file that is not backed up: the one that asks the person and the final ones.
-            return L10n.string("backup.detail_attention \(needsAttentionCount + listedParked)")
+            let count = needsAttentionCount + listedParked
+            return count > 0 ? L10n.string("backup.detail_attention \(count)") : nil
         }
     }
 }

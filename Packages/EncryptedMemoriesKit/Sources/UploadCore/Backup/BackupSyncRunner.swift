@@ -306,11 +306,6 @@ public actor BackupSyncRunner {
         return changed + (hadRemoteIndexIssue && clearedRemoteIndexIssue ? 1 : 0)
     }
 
-    /// Invalidates the remote view without changing queue eligibility or runtime backoff.
-    public func invalidateRemoteStateForUserRetry() async {
-        await identityResolver.invalidateCachedRemoteState()
-    }
-
     /// Ask the current pass to wind down: no new work starts, in-flight uploads are cancelled,
     /// and every touched row is reverted to a runnable state for the next pass after settlement.
     public func stop() async {

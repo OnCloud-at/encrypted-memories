@@ -1,10 +1,12 @@
 import AlbumSyncCore
 import Foundation
 import PhotosCore
+import SwiftUI
 import XCTest
 
 @testable import PhotoLibraryBackupAdapter
 @testable import UploadCore
+@testable import UploadFeature
 
 /// The shared state of the macOS and iOS backup problem sheets.
 @MainActor
@@ -200,7 +202,7 @@ final class BackupProblemSheetSourceTests: XCTestCase {
             try await pollUntilOrFail { controller.status.phase == .waiting }
             let display = BackupStatusPresentation(controller.status)
             XCTAssertFalse(display.asksForPhotoAccess)
-            XCTAssertEqual(display.headlineKey, "backup.phase_waiting_network")
+            XCTAssertEqual(display.headlineKey, "backup.summary_waiting")
             XCTAssertNotNil(display.localizedWaitingDetail, "the waiting line opens the list")
         }
 
@@ -213,8 +215,40 @@ final class BackupProblemSheetSourceTests: XCTestCase {
             try await pollUntilOrFail { controller.status.photoGroups?.deletedInProton == 1 }
             let display = BackupStatusPresentation(controller.status)
             XCTAssertEqual(display.infoLines.map(\.group), [.deletedInProton])
-            XCTAssertEqual(display.infoLines.map(\.opensList), [true], "the deleted line opens the problem list")
         }
+
+        #if os(macOS)
+            func testShowingTheLastHiddenNoticeClosesTheMountedDestination() async throws {
+                let controller = try makeBackupController()
+                XCTAssertTrue(controller.installFailedItemsFixtureForTesting(kinds: [.remoteService]))
+                let snapshot = await controller.problemSnapshot()
+                let scope = try XCTUnwrap(snapshot?.targets(.hide))
+                let hidden = try await hideNotice(scope, on: controller)
+                XCTAssertTrue(hidden)
+                let session = BackupProblemListSession(
+                    now: { 0 }, sleep: { _ in }, read: { await controller.problemSnapshot() })
+                await controller.followProblemList(session: session)
+                var route: BackupProblemSnapshot.Reason? = .hidden
+                let destination = BackupProblemDestination(
+                    session: session, reason: .hidden, route: Binding(get: { route }, set: { route = $0 })
+                ) { _ in Color.clear }
+                let host = NSHostingView(rootView: destination)
+                host.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+                host.layoutSubtreeIfNeeded()
+                XCTAssertEqual(route, .hidden)
+
+                let runner = controller.bulkPhotoActions
+                let action = try XCTUnwrap(session.prepare(.show, selected: nil, with: runner))
+                XCTAssertTrue(controller.startProblemAction(action))
+                await runner.waitUntilFinished()
+                session.requestRefresh()
+                await session.waitUntilIdle()
+                XCTAssertEqual(session.counts[.other], 1)
+                host.layoutSubtreeIfNeeded()
+                XCTAssertNil(route, "The same destination must close when its last photo moves out")
+                await session.shutdown()
+            }
+        #endif
 
         func testTheBackupSourceFollowsItsListAndItsKeyChangesWithTheBackupStatus() async throws {
             let controller = try makeBackupController()

@@ -276,14 +276,12 @@ final class BackupStatusTests: XCTestCase {
         var failed = UploadPreparationStatus()
         failed.total = 2
         failed.failed = 1
-        XCTAssertEqual(BackupStatus(manualUploadCheck: failed).phase, .needsAttention)
-        // Every failed manual upload is in the person's own upload list, so each one asks the person.
-        XCTAssertEqual(BackupStatus(manualUploadCheck: failed).needsAttentionCount, 1)
-
+        XCTAssertEqual(BackupStatus(manualUploadCheck: failed).phase, .idle)
+        XCTAssertEqual(UploadItemState.failed(message: "PRIVATE").label, L10n.string("upload.file_upload_failed"))
         var done = UploadPreparationStatus()
         done.total = 2
         done.skippedDuplicates = 1
-        XCTAssertEqual(BackupStatus(manualUploadCheck: done).phase, .completed)
+        XCTAssertEqual(BackupStatus(manualUploadCheck: done).phase, .idle)
     }
 
     func testTheProblemListReloadsForNewProblemsButNotForTransferProgress() {

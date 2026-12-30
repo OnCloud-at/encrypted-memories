@@ -20,9 +20,6 @@ final class MobileFailedBackupUITests: XCTestCase {
             XCTAssertFalse(app.buttons["backup.failedItems"].exists, "nothing asks the person")
         }
         XCTAssertTrue(app.openBackupProblemList(infoLine: calmOnly ? "other" : "deletedInProton"))
-        let sections = ["continuesByItself", "actionNeeded", "notPossible"].map { "backup.issueSection.\($0)" }
-        let section = app.staticTexts.matching(NSPredicate(format: "identifier IN %@", sections)).firstMatch
-        XCTAssertTrue(section.waitForHostedExistence(), "The backup problem list showed no section")
     }
 
     /// Launches the app on the failed-backup fixture and opens its Backup screen.
@@ -37,49 +34,53 @@ final class MobileFailedBackupUITests: XCTestCase {
         app.openBackupScreen()
     }
 
-    private func section(_ name: String) -> XCUIElement {
-        app.staticTexts["backup.issueSection.\(name)"]
+    private func openReason(_ name: String, title: String? = nil) {
+        let button = app.buttons["backup.issueSection.\(name)"]
+        if button.waitForExistence(timeout: 4) {
+            if let title { XCTAssertTrue(button.label.contains(title)) }
+            button.tap()
+        }
+    }
+
+    private func back() {
+        if !app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'backup.issueSection.'")).firstMatch.exists
+        {
+            app.backButton(to: "Photos not backed up").tap()
+        }
     }
 
     private func row(_ filename: String) -> XCUIElement {
-        app.staticTexts["backup.failedItem.\(filename)"]
-    }
-
-    /// A row that offers a decision carries the button trait.
-    private func decisionRow(_ filename: String) -> XCUIElement {
         app.buttons["backup.failedItem.\(filename)"]
     }
 
     func testThreeSectionsShowReasonsAndPermanentDismissal() {
         openSheet()
-        XCTAssertEqual(section("actionNeeded").label, "Action needed")
-        XCTAssertTrue(row("accountStorage fixture.heic").exists)
-        XCTAssertTrue(decisionRow("deletedElsewhere fixture.heic").exists)
-        XCTAssertTrue(app.buttons["backup.retryUserResolvable.sheet"].exists)
-        app.swipeUp()
-        XCTAssertTrue(section("continuesByItself").waitForHostedExistence())
-        XCTAssertEqual(section("continuesByItself").label, "Continues by itself")
-        XCTAssertTrue(row("network fixture.heic").label.contains("Connection interrupted."))
-        app.swipeUp()
-        XCTAssertTrue(section("notPossible").waitForHostedExistence())
-        XCTAssertEqual(section("notPossible").label, "No further attempts")
+        openReason("actionNeeded", title: "Action needed")
+        XCTAssertTrue(row("accountStorage fixture.heic").waitForHostedExistence())
+        XCTAssertFalse(app.buttons["backup.retryUserResolvable.sheet"].exists)
+        back()
+        openReason("deletedInProton")
+        XCTAssertTrue(row("deletedElsewhere fixture.heic").waitForHostedExistence())
+        XCTAssertFalse(app.buttons["backup.bulk.backUpAgain"].exists)
+        back()
+        openReason("waiting", title: "Waiting")
+        let network = row("network fixture.heic")
+        XCTAssertTrue(network.waitForHostedExistence())
+        XCTAssertTrue(network.label.contains("Connection interrupted."))
+        back()
+        openReason("other", title: "No further attempts")
         let permanent = row("remoteService fixture.heic")
         XCTAssertTrue(permanent.waitForHostedExistence())
         XCTAssertTrue(permanent.label.contains("Proton did not accept this photo."))
-        let dismiss = app.buttons["backup.dismissFailedItem.swipe.remoteService fixture.heic"]
-        func rowLeaves(within timeout: TimeInterval) -> Bool {
-            permanent.waitUntilGone(timeout: timeout) == .completed
-        }
-        // On a slow simulator XCUITest can drop the tap on a swipe action while the row still slides, and a removal
-        // can take longer than the wait. Swipe again only while the row is still there; a dismissal that never
-        // removes it fails the test.
-        for _ in 0..<2 where permanent.exists {
-            permanent.swipeLeft()
-            guard dismiss.waitForExistence(timeout: 5) else { continue }
-            dismiss.tap()
-            if rowLeaves(within: 20) { break }
-        }
-        XCTAssertTrue(rowLeaves(within: 10), "the dismissed row must leave the list")
+        permanent.tap()
+        app.buttons["backup.bulk.hide"].tap()
+        XCTAssertTrue(app.buttons["backup.issueSection.hidden"].waitForHostedExistence())
+        openReason("hidden", title: "Hidden notices")
+        XCTAssertTrue(permanent.waitForHostedExistence())
+        app.buttons["backup.bulk.show"].tap()
+        XCTAssertTrue(app.buttons["backup.issueSection.other"].waitForHostedExistence())
+        openReason("other")
+        XCTAssertTrue(permanent.waitForHostedExistence())
         XCTAssertFalse(
             app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Fixture technical detail'"))
                 .firstMatch.exists)
@@ -87,14 +88,15 @@ final class MobileFailedBackupUITests: XCTestCase {
 
     func testGermanSectionsAndReasons() {
         openSheet(language: "de")
-        XCTAssertEqual(section("actionNeeded").label, "Handlung erforderlich")
+        openReason("actionNeeded", title: "Handlung erforderlich")
+        XCTAssertTrue(row("accountStorage fixture.heic").waitForHostedExistence())
         XCTAssertTrue(row("accountStorage fixture.heic").label.contains("Dein Proton-Speicher ist voll."))
-        app.swipeUp()
-        XCTAssertTrue(section("continuesByItself").waitForHostedExistence())
-        XCTAssertEqual(section("continuesByItself").label, "Läuft von selbst weiter")
-        app.swipeUp()
-        XCTAssertTrue(section("notPossible").waitForHostedExistence())
-        XCTAssertEqual(section("notPossible").label, "Keine weiteren Versuche")
+        back()
+        openReason("waiting", title: "Wartet")
+        XCTAssertTrue(row("network fixture.heic").waitForHostedExistence())
+        back()
+        openReason("other", title: "Keine weiteren Versuche")
+        XCTAssertTrue(row("remoteService fixture.heic").waitForHostedExistence())
         XCTAssertTrue(row("remoteService fixture.heic").label.contains("Proton hat dieses Foto nicht angenommen."))
     }
 
@@ -102,20 +104,17 @@ final class MobileFailedBackupUITests: XCTestCase {
     /// keeps asking the person.
     func testAStoppedRefusalIsFinalWhileAMissingAccessAsksThePerson() {
         openSheet(mode: "-EncryptedMemoriesStoppedRefusalBackupFixture")
-        XCTAssertEqual(section("actionNeeded").label, "Action needed")
-        XCTAssertTrue(row("permission fixture.heic").exists)
-        XCTAssertTrue(app.buttons["backup.retryUserResolvable.sheet"].exists)
-        // A failed row without a cause the person can fix runs again after the next launch. The list is lazy, so the
-        // lower rows exist only after a scroll on a small display.
-        app.reveal(section("continuesByItself"))
-        XCTAssertTrue(section("continuesByItself").waitForHostedExistence())
+        openReason("actionNeeded", title: "Action needed")
+        XCTAssertTrue(row("permission fixture.heic").waitForHostedExistence())
+        XCTAssertFalse(app.buttons["backup.retryUserResolvable.sheet"].exists)
+        back()
+        openReason("waiting")
         let failed = row("remoteService failed fixture.heic")
         app.reveal(failed)
         XCTAssertTrue(failed.waitForHostedExistence())
         XCTAssertTrue(failed.label.contains("Not backed up after several tries."))
-        app.reveal(section("notPossible"))
-        XCTAssertTrue(section("notPossible").waitForHostedExistence())
-        XCTAssertEqual(section("notPossible").label, "No further attempts")
+        back()
+        openReason("other", title: "No further attempts")
         let refused = row("remoteService fixture.heic")
         app.reveal(refused)
         XCTAssertTrue(refused.waitForHostedExistence())
@@ -125,31 +124,32 @@ final class MobileFailedBackupUITests: XCTestCase {
     /// Nothing the person can fix: the status shows no warning, the info opens the list, and the list has no Try again.
     func testOnlyCalmRowsOpenFromTheInfoWithoutTryAgain() {
         openSheet(mode: "-EncryptedMemoriesCalmOnlyBackupFixture", calmOnly: true)
-        XCTAssertTrue(section("notPossible").waitForHostedExistence())
+        XCTAssertTrue(row("remoteService fixture.heic").waitForHostedExistence())
         XCTAssertTrue(row("remoteService fixture.heic").label.contains("Proton did not accept this photo."))
-        XCTAssertFalse(section("actionNeeded").exists)
+        XCTAssertFalse(app.buttons["backup.issueSection.actionNeeded"].exists)
         XCTAssertFalse(app.buttons["backup.retryUserResolvable.sheet"].exists)
     }
 
     func testAutomaticWaitHasNoTryAgain() {
         openSheet(mode: "-EncryptedMemoriesNetworkOnlyBackupFixture")
-        XCTAssertTrue(row("network fixture.heic").exists)
-        XCTAssertFalse(section("actionNeeded").exists)
+        XCTAssertTrue(row("network fixture.heic").waitForHostedExistence())
+        XCTAssertFalse(app.buttons["backup.issueSection.actionNeeded"].exists)
         XCTAssertFalse(app.buttons["backup.retryUserResolvable.sheet"].exists)
     }
 
     func testDecisionAndPermanentRowsDoNotExposeTryAgain() {
         openSheet(mode: "-EncryptedMemoriesNoUserResolvableBackupFixture")
-        XCTAssertTrue(decisionRow("deletedElsewhere fixture.heic").exists)
+        openReason("deletedInProton")
+        XCTAssertTrue(row("deletedElsewhere fixture.heic").waitForHostedExistence())
         XCTAssertFalse(app.buttons["backup.retryUserResolvable.sheet"].exists)
     }
 
-    func testAccountStorageExposesTryAgainAndRunsTheSheetAction() {
+    func testAccountStorageShowsTheCauseWithoutAnIneffectiveRetry() {
         openSheet(mode: "-EncryptedMemoriesAccountStorageOnlyBackupFixture")
-        let retry = app.buttons["backup.retryUserResolvable.sheet"]
-        XCTAssertTrue(retry.waitForHostedExistence())
-        retry.tap()
-        // While a pass runs, the open list reloads every 5 seconds, so the button can take one reload to go away.
-        XCTAssertEqual(retry.waitUntilGone(timeout: 15), .completed)
+        let item = row("accountStorage fixture.heic")
+        XCTAssertTrue(item.waitForHostedExistence())
+        XCTAssertTrue(item.label.contains("Proton storage"))
+        XCTAssertFalse(app.buttons["backup.retryUserResolvable.sheet"].exists)
+        XCTAssertFalse(app.buttons["backup.bulk.backUpAgain"].exists)
     }
 }
