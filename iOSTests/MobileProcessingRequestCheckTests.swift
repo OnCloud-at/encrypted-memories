@@ -1,4 +1,5 @@
 import Foundation
+import Photos
 import PhotosCore
 import Testing
 
@@ -51,6 +52,12 @@ import Testing
             runtimeSignals: .init(current: { .unconstrained }, updates: { AsyncStream { $0.finish() } }))
         configuration.currentAccessState = { .full }
         configuration.requestAccess = { .full }
+        // Match the stubbed authorization with an isolated Photos change observer.
+        configuration.makeChangeMonitor = { url in
+            PhotoLibraryChangeMonitor(
+                tokenURL: url, operations: .init(fetch: { PHFetchResult<PHAsset>() },
+                                                  register: { _ in }, unregister: { _ in }))
+        }
         let backend = StalledUploadBackend(canUpload: true)
         let controller = PhotoLibraryBackupController(
             configuration: configuration, identityResolver: backend, uploader: backend)
