@@ -30,12 +30,12 @@ struct MobileShareExportTests {
         let match = item("match")
         func jump() -> MobileViewerPresentation? { selection.similarPhotos([match], startingAt: match) }
         let request = model.prepareTrash([fixture.items[0].uid])
-        selection.performTrash(request, in: model, failureMessage: "Deletion failed")
+        selection.performTrash(request, in: model)
         for await _ in entered {}
         #expect(jump() == nil)
         release.finish()
         await selection.trashTask?.value
-        #expect(selection.actionError?.message == "Deletion failed")
+        #expect(selection.actionError?.message == L10n.string("trash.delete_failed"))
         selection.actionError = nil
         #expect(jump()?.items == [match])
 
