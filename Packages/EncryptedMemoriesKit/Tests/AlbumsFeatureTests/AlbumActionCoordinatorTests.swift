@@ -148,16 +148,37 @@ final class AlbumActionCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.membershipState(for: albumID), .some)
         XCTAssertEqual(coordinator.membershipState(for: "another-album"), AlbumMembershipState.none)
 
-        let added = await coordinator.add([first, second], to: albumID)
-
-        XCTAssertTrue(added)
+        backend.albums = [AlbumSummary(id: albumID, title: "Updated", photoCount: 2, coverPhotoID: nil)]
+        let added = await coordinator.addWithCatalog([first, second], to: albumID)
+        XCTAssertNotNil(added)
+        backend.listError = URLError(.notConnectedToInternet)
+        let fresh = await coordinator.refreshCatalog(shared: false, afterAdding: added)
+        XCTAssertTrue(fresh)
+        XCTAssertEqual(backend.listAlbumRequests, 1)
+        XCTAssertEqual(coordinator.albums.first?.photoCount, 2)
+        XCTAssertEqual(coordinator.albums.first?.title, "Updated")
+        XCTAssertTrue(coordinator.hasCompletedInitialAlbumLoad)
         XCTAssertEqual(backend.added.count, 1)
         XCTAssertEqual(Set(backend.added[0].uids), Set([second]))
         XCTAssertEqual(coordinator.membershipState(for: albumID), .all)
 
-        let redundantAdd = await coordinator.add([first, second], to: albumID)
-        XCTAssertTrue(redundantAdd)
+        coordinator.ownedAlbumsDidChange()
+        let outdated = await coordinator.refreshCatalog(shared: false, afterAdding: added)
+        XCTAssertFalse(outdated)
+        let redundantAdd = await coordinator.addWithCatalog([first, second], to: albumID)
+        XCTAssertNotNil(redundantAdd)
         XCTAssertEqual(backend.added.count, 1)
+        _ = await coordinator.refreshCatalog(shared: false, afterAdding: redundantAdd)
+        XCTAssertEqual(backend.listAlbumRequests, 3)
+
+        let interrupted = await coordinator.addWithCatalog([coordinatorUID("third")], to: albumID)
+        XCTAssertNotNil(interrupted)
+        XCTAssertNotNil(coordinator.loadFailure)
+        backend.listError = nil
+        let recovered = await coordinator.refreshCatalog(shared: false, afterAdding: interrupted)
+        XCTAssertTrue(recovered)
+        XCTAssertNil(coordinator.loadFailure)
+        XCTAssertEqual(backend.listAlbumRequests, 5)
     }
 
     @MainActor

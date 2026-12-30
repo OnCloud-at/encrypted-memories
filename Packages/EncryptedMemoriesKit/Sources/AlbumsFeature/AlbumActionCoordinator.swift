@@ -119,10 +119,16 @@ public final class AlbumActionCoordinator {
     }
 
     /// Only a fresh catalog may replace another screen's copy. A cancelled read keeps the previous rows.
-    public func refreshCatalog(shared: Bool, afterChange token: String? = nil) async -> Bool {
+    public func refreshCatalog(
+        shared: Bool, afterChange token: String? = nil, afterAdding addition: Addition? = nil
+    ) async -> Bool {
         if shared {
             guard canListSharedWithMe else { return false }
             return await self.shared.refresh { try await repository.listSharedWithMeAlbums() }
+        }
+        if let revision = addition?.revision, revision == owned.lastAddition, !isWorking, !owned.isLoading {
+            owned.lastAddition = nil
+            return !Task.isCancelled
         }
         return await owned.refresh(afterChange: isWorking ? nil : token) { try await repository.listAlbums() }
     }
@@ -212,8 +218,17 @@ public final class AlbumActionCoordinator {
     }
 
     public func add(_ photoUIDs: [PhotoUID], to albumID: AlbumID) async -> Bool {
+        await addWithCatalog(photoUIDs, to: albumID) != nil
+    }
+
+    /// The caller can reuse the owned catalog only when this addition actually refreshed it.
+    public struct Addition: Sendable {
+        fileprivate let revision: UUID?
+    }
+
+    public func addWithCatalog(_ photoUIDs: [PhotoUID], to albumID: AlbumID) async -> Addition? {
         let uniqueUIDs = photoUIDs.uniqued()
-        guard !uniqueUIDs.isEmpty, !isWorking else { return false }
+        guard !uniqueUIDs.isEmpty, !isWorking else { return nil }
         let missingUIDs: [PhotoUID]
         if membershipSelectionIsCovered, Set(uniqueUIDs) == Set(membershipSelection) {
             missingUIDs = uniqueUIDs.filter {
@@ -222,7 +237,7 @@ public final class AlbumActionCoordinator {
         } else {
             missingUIDs = uniqueUIDs
         }
-        guard !missingUIDs.isEmpty else { return true }
+        guard !missingUIDs.isEmpty else { return Addition(revision: nil) }
         owned.appliedToken = nil
         isWorking = true
         actionFailure = nil
@@ -234,14 +249,13 @@ public final class AlbumActionCoordinator {
                     AlbumNodeIdentifier(volumeID: uid.volumeID, nodeID: albumID)
                 )
             }
-            await reloadAfterMutation()
-            return true
+            return Addition(revision: await reloadAfterMutation())
         } catch {
             actionFailure = AlbumActionFailure(
                 title: L10n.string("albums.add_failed_title"),
                 message: Self.message(for: error)
             )
-            return false
+            return nil
         }
     }
 
@@ -249,20 +263,29 @@ public final class AlbumActionCoordinator {
         actionFailure = nil
     }
 
-    private func reloadAfterMutation() async {
+    @discardableResult
+    private func reloadAfterMutation() async -> UUID? {
+        let started = owned.generation
         do {
             let loaded = try await repository.listAlbums()
             try Task.checkCancellation()
+            guard started == owned.generation else { return nil }
             ownedAlbumsDidChange()
             owned.albums = loaded
             owned.failure = nil
+            owned.hasLoaded = true
+            let revision = UUID()
+            owned.lastAddition = revision
+            return revision
         } catch {
+            guard started == owned.generation else { return nil }
             // The write already succeeded. Keep the old list and let the owning screen's revision
             // refresh retry later instead of turning a successful mutation into a false failure.
             ownedAlbumsDidChange()
             if let failure = AlbumFailurePresentation.read(error) {
                 owned.failure = failure
             }
+            return nil
         }
     }
 
@@ -285,13 +308,15 @@ private final class AlbumList<Album: Sendable> {
     }
 
     @ObservationIgnored private var waiters: [CheckedContinuation<Resolution, Never>] = []
-    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private(set) var generation = 0
+    @ObservationIgnored var lastAddition: UUID?
     /// Only a completed read can be reused. A coalesced request, failure or write clears its proof.
     @ObservationIgnored var appliedToken: String?
 
     /// A mutation owns the new rows or reload error, even if a previous read is still returning.
     func supersedeRead() {
         appliedToken = nil
+        lastAddition = nil
         generation &+= 1
         finish(.finished(fresh: false))
     }
@@ -303,6 +328,7 @@ private final class AlbumList<Album: Sendable> {
             return true
         }
         appliedToken = nil
+        lastAddition = nil
         let started = generation
         let replacing = isLoading
         if replacing {

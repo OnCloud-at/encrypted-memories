@@ -992,10 +992,10 @@ struct MainView: View {
             try? await Task.sleep(for: .milliseconds(100))
             waitedIntervals += 1
         }
-        if await albumActions.add(uids, to: album.id) {
+        if let addition = await albumActions.addWithCatalog(uids, to: album.id) {
             // The toolbar's feedback: the added selection ends, unless the person selected something else meanwhile.
             if let droppedSelection, selectedUIDs == droppedSelection { endSelection() }
-            await loadAlbums()
+            await loadAlbums(afterAdding: addition)
         } else if albumActions.actionFailure == nil {
             albumActions.actionFailure = AlbumActionFailure(
                 title: L10n.string("albums.add_failed_title"),
@@ -1750,10 +1750,12 @@ struct MainView: View {
         }
     }
 
-    private func loadAlbums(afterChange token: String? = nil) async {
+    private func loadAlbums(
+        afterChange token: String? = nil, afterAdding addition: AlbumActionCoordinator.Addition? = nil
+    ) async {
         albumLoadGeneration &+= 1
         let loadGeneration = albumLoadGeneration
-        async let owned = albumActions.refreshCatalog(shared: false, afterChange: token)
+        async let owned = albumActions.refreshCatalog(shared: false, afterChange: token, afterAdding: addition)
         async let shared: Void = albumActions.refreshSharedAlbums()
         if !favoriteState.observeLibraryToken(token, proven: token != nil) { await reloadFavorites() }
         let (fresh, _) = await (owned, shared)
