@@ -24,8 +24,10 @@ public enum PhotoLocationFraming {
         minimumSpanDegrees: Double = 0.02,
         excluding positions: Set<PhotoExactPosition> = []
     ) -> GeoBoundingBox? {
-        let points = coordinates.filter {
-            $0.latitude.isFinite && $0.longitude.isFinite && !positions.contains(PhotoExactPosition($0))
+        let points = coordinates.compactMap { coordinate -> PhotoExactPosition? in
+            guard coordinate.latitude.isFinite, coordinate.longitude.isFinite else { return nil }
+            let point = PhotoExactPosition(coordinate)
+            return positions.isEmpty || !positions.contains(point) ? point : nil
         }
         guard !points.isEmpty else { return nil }
         guard points.count > 2 else {
@@ -37,7 +39,7 @@ public enum PhotoLocationFraming {
         // A degree of longitude covers less ground toward the poles; weight it so the gate is fair.
         let lonScale = max(0.1, cos(medLat * .pi / 180))
 
-        func distance(_ p: PhotoCoordinate) -> Double {
+        func distance(_ p: PhotoExactPosition) -> Double {
             let dLat = p.latitude - medLat
             let dLon = (p.longitude - medLon) * lonScale
             return (dLat * dLat + dLon * dLon).squareRoot()
@@ -65,7 +67,7 @@ public enum PhotoLocationFraming {
     }
 
     private static func paddedBox(
-        of points: [PhotoCoordinate],
+        of points: [PhotoExactPosition],
         paddingFraction: Double,
         minimumSpanDegrees: Double
     ) -> GeoBoundingBox? {
