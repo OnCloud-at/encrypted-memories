@@ -915,31 +915,35 @@ struct SDKPresentationNodeReadTests {
         #expect(await client.getNodeCalls == 1)
     }
 
-    @Test(.timeLimit(.minutes(1)))
-    @MainActor func aRunningLocationReadSurvivesTheNextPageFailure() async throws {
-        let photos = [locatedPhoto("one"), photoNode(id: "two", albumIDs: []), photoNode(id: "three", albumIDs: [])]
-        let client = await Self.heldClient(photos.map { .photo($0) })
-        let reads = client.reads
-        let backend = SDKAlbumCatalogBackend(client: client, presentationNodeReads: reads)
-        for photo in photos.dropFirst() {
-            await client.failNode(
-                photo.uid.sdkCompatibleIdentifier, with: ProtonFailureTestFixture.api(httpCode: 503, wrapped: true))
+    #if DEBUG
+        @Test(.timeLimit(.minutes(1)))
+        @MainActor func aRunningLocationReadSurvivesTheNextPageFailure() async throws {
+            let photos = [
+                locatedPhoto("one"), photoNode(id: "two", albumIDs: []), photoNode(id: "three", albumIDs: []),
+            ]
+            let client = await Self.heldClient(photos.map { .photo($0) })
+            let reads = client.reads
+            let backend = SDKAlbumCatalogBackend(client: client, presentationNodeReads: reads)
+            for photo in photos.dropFirst() {
+                await client.failNode(
+                    photo.uid.sdkCompatibleIdentifier, with: ProtonFailureTestFixture.api(httpCode: 503, wrapped: true))
+            }
+            let first = Self.uid(photos[0])
+            let album = Task { try await backend.albumMemberships(for: [first]) }
+            await reads.waitUntilCallersWait(1)
+            let scan = Task { await scanLocations(photos, client: client) }
+            await reads.waitUntilCallersWait(2)
+            await client.releaseHeldGetNodes()
+            _ = try await album.value
+            let index = await scan.value
+            #expect(index.indexedUIDs() == [first])
+            #expect(index.scanProgress.scanned == 3)
+            #expect(index.scanProgress.failed == 2)
+            #expect(index.scanProgress.phase == .completed)
+            #expect(await client.getNodeCalls == 3)
+            #expect(await client.enumeratedBatches == [photos.dropFirst().map { $0.uid.sdkCompatibleIdentifier }])
         }
-        let first = Self.uid(photos[0])
-        let album = Task { try await backend.albumMemberships(for: [first]) }
-        await reads.waitUntilCallersWait(1)
-        let scan = Task { await scanLocations(photos, client: client) }
-        await reads.waitUntilCallersWait(2)
-        await client.releaseHeldGetNodes()
-        _ = try await album.value
-        let index = await scan.value
-        #expect(index.indexedUIDs() == [first])
-        #expect(index.scanProgress.scanned == 3)
-        #expect(index.scanProgress.failed == 2)
-        #expect(index.scanProgress.phase == .completed)
-        #expect(await client.getNodeCalls == 3)
-        #expect(await client.enumeratedBatches == [photos.dropFirst().map { $0.uid.sdkCompatibleIdentifier }])
-    }
+    #endif
 
     @Test func eachCallerKeepsItsOwnMappingOfASharedFileOrMissingNode() async throws {
         let file = fileNode(id: "file")
