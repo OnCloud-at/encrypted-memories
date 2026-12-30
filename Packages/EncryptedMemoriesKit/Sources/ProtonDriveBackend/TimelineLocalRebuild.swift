@@ -6,6 +6,18 @@ import PhotosCore
 struct TimelineLocalRevisions: Equatable, Sendable {
     let mediaType: Int
     let order: Int
+
+    func monitorToken(for cursor: String) -> String {
+        "\(cursor)#media=\(mediaType)#order=\(order)"
+    }
+}
+
+/// Only the in-memory state that supplied the displayed snapshot can establish a basis at launch.
+struct TimelineLaunchGeneration: Equatable, Sendable {
+    let revisions: TimelineLocalRevisions
+    let orderRebuild: UInt64
+    let mutation: UInt64
+    let checkpoint: UInt64
 }
 
 /// What the last persisted timeline load of this backend was built from: the server event cursor of the listing (the
@@ -14,6 +26,28 @@ struct TimelineLocalRevisions: Equatable, Sendable {
 struct TimelineLoadBasis: Equatable, Sendable {
     let eventToken: String
     let revisions: TimelineLocalRevisions
+    /// A launch probes the first saved photo before it knows the current photos root.
+    var launchVolumeID: String?
+
+    var launchOrderRebuild: UInt64?
+
+    func forVolume(_ volumeID: String, orderRebuild: UInt64?) -> Self? {
+        guard let launchVolumeID else { return self }
+        return launchVolumeID == volumeID && launchOrderRebuild == orderRebuild ? self : nil
+    }
+
+    static func validatedLaunch(
+        storedToken: String?, volumeID: String, probedVolumeID: String, monitorToken: String,
+        atRead: TimelineLaunchGeneration, atAcceptance: TimelineLaunchGeneration?
+    ) -> Self? {
+        guard !volumeID.isEmpty, volumeID == probedVolumeID, atRead == atAcceptance,
+            let storedToken, let cursor = LibraryChangeMonitorSeedPolicy.remoteRevision(from: storedToken),
+            !cursor.isEmpty, monitorToken == atRead.revisions.monitorToken(for: cursor)
+        else { return nil }
+        return Self(
+            eventToken: cursor, revisions: atRead.revisions, launchVolumeID: volumeID,
+            launchOrderRebuild: atRead.orderRebuild)
+    }
 }
 
 /// Rebuilds the timeline from the local store when only local evidence changed since the last load.

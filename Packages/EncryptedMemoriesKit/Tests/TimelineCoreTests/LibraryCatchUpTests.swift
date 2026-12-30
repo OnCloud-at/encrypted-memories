@@ -173,6 +173,7 @@ import Testing
             }
             #expect(await repository.waitForProbes(4))
             await monitor.stop()
+            #expect(await repository.acceptedReads == [2])
             #expect(await repository.cachedReads == 2, "Warm validation adds exactly one local cache read")
             #expect(await repository.fullLoads == 0, "A local correction must not require another full server listing")
             let correctedItems = repository.correctedItems
@@ -570,6 +571,7 @@ private actor HeldWarmStartRepository: PhotosRepository, LibraryChangeTokenProvi
     private var heldProbe: CheckedContinuation<Void, Never>?
     private var probes = 0
     private(set) var cachedReads = 0
+    private(set) var acceptedReads: [Int] = []
     private(set) var fullLoads = 0
     /// One signal per change of the awaited state, so a wait suspends until the state changes and never polls.
     private let changes: AsyncStream<Void>
@@ -604,8 +606,18 @@ private actor HeldWarmStartRepository: PhotosRepository, LibraryChangeTokenProvi
 
     func cachedTimelineSnapshot() async -> CachedTimelineSnapshot? {
         cachedReads += 1
-        return CachedTimelineSnapshot(
+        var snapshot = CachedTimelineSnapshot(
             sections: sections(), validationToken: InventoryValidationEnvelope.token(for: "a"))
+        snapshot.didAccept = { [cachedReads] volume, token in
+            #expect(volume == "fixture")
+            #expect(token == self.correctedToken)
+            await self.accepted(cachedReads)
+        }
+        return snapshot
+    }
+
+    private func accepted(_ read: Int) {
+        acceptedReads.append(read)
     }
     func launchValidationToken(for snapshot: CachedTimelineSnapshot) async throws -> String {
         InventoryValidationEnvelope.token(for: "a")

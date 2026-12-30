@@ -613,6 +613,63 @@ extension DriveSessionStubSuite {
         }
 
         #if DEBUG
+            @Test(arguments: ["current", "rebuilt", "missing", "late"])
+            func onlyTheAcceptedOrderStoreCanSkipFailedTagReads(order: String) async throws {
+                StubURLProtocol.reset()
+                try await StubbedLibrary.withStore { directory, store in
+                    let uid = PhotoUID(volumeID: "vol1", nodeID: "old")
+                    let photo = PhotoItem(
+                        uid: uid, captureTime: Date(timeIntervalSince1970: 1), mediaType: "image/jpeg")
+                    let token = TimelineInventoryValidationTokenPolicy.persistedToken(remoteEventToken: "event-1")
+                    try #require(store.save([photo], validationToken: token).succeeded)
+                    try #require(store.markRelatedVideosChosen(by: LivePhotoMotionLinks.rule))
+                    let sort = try #require(
+                        TimelineOrderMetadataStore(url: directory.appendingPathComponent("order.sqlite")))
+                    StubbedLibrary.routeShare()
+                    StubbedLibrary.routeEvents(from: 0)
+                    let (bridge, _) = try await StubbedLibrary.makeBridge(
+                        directory: directory, store: store, uid: "page-fixture", protocols: [StubURLProtocol.self],
+                        orderStore: order == "missing" ? nil : sort)
+                    await bridge.setSDKTimelineItemsForTesting([
+                        PhotoTimelineItem(
+                            nodeUid: SDKNodeUid(volumeID: "vol1", nodeID: "old"), captureTime: 1,
+                            activeRevisionUid: SDKRevisionUid(volumeID: "vol1", nodeID: "old", revisionID: "revision"))
+                    ])
+                    do {
+                        let repository: any PhotosRepository = bridge
+                        let first = try #require(await repository.cachedTimelineSnapshot())
+                        let validated = try await bridge.launchValidationToken(for: first)
+                        let baseline = try await bridge.monitorBaseline(for: validated)
+                        let second = try #require(await repository.cachedTimelineSnapshot())
+                        if order == "rebuilt" {
+                            try #require(sort.rebuild())
+                            #expect(try sort.readRevision() == 0)
+                        }
+                        if order == "late" {
+                            // A complete refresh saved its own basis before the launch callback returned.
+                            StubURLProtocol.route(
+                                "GET /drive/volumes/vol1/photos", json: StubbedLibrary.listingBody([]))
+                            _ = try await bridge.loadTimelineSnapshot()
+                            try #require(store.validationToken() == token)
+                        }
+                        let before = StubURLProtocol.requests().count
+                        StubURLProtocol.route("GET /drive/volumes/vol1/photos", status: 400, json: #"{"Code":400}"#)
+                        await second.didAccept?("vol1", baseline)
+                        try #require(store.recordMediaTypeEvidence([uid: "video/quicktime"]).succeeded)
+                        let result = try await bridge.loadTimelineSnapshot()
+                        let reads = StubURLProtocol.requests().dropFirst(before).filter { $0.path.contains("/photos?") }
+                        let local = order == "current" || order == "late"
+                        #expect(reads.count == (local ? 0 : 3))
+                        #expect(result.sections.flatMap(\.items).map(\.uid) == [uid])
+                        if local { #expect(result.sections.first?.items.first?.isVideo == true) }
+                    } catch {
+                        await bridge.shutdown()
+                        throw error
+                    }
+                    await bridge.shutdown()
+                }
+            }
+
             @Test func matchingTokensWithUnlistedUploadEvidenceRequireAnAuthoritativeListing() async throws {
                 try await withWarmEvidence(["n"]) { bridge, store, volume, _ in
                     let before = StubURLProtocol.requests().count

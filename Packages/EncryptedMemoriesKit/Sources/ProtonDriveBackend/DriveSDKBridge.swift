@@ -919,7 +919,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             // Only the local evidence changed since the last load for this server cursor: rebuild without a listing.
             let localSections = TimelineLocalRebuild.plan(
                 TimelineLocalRebuild.Conditions(
-                    basis: timelineLoadBasis,
+                    basis: timelineLoadBasis?.forVolume(
+                        root.volumeID, orderRebuild: timelineOrderStore?.rebuildRevision),
                     currentEventToken: startEventToken,
                     currentRevisions: revisionsAtStart,
                     local: localConditions),
@@ -1366,7 +1367,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             // Read before the awaits below: the media-type reconciliation may publish a newer revision meanwhile,
             // and the token must describe the evidence these sections were grouped with.
             let tokenRevisions = revisionsAtStart
-            let validationToken = monitorToken(remoteToken: commit.monitorBaseline, revisions: tokenRevisions)
+            let validationToken = tokenRevisions.monitorToken(for: commit.monitorBaseline)
             timelineLoadBasis = TimelineLocalRebuild.basis(
                 persistedValidationToken: commit.persistedValidationToken, eventToken: commit.monitorBaseline,
                 revisions: tokenRevisions, saved: loadPersisted)
@@ -1485,6 +1486,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     func cachedTimelineSnapshot() -> CachedTimelineSnapshot? {
         guard !isShutDown else { return nil }
         guard let store = timelineStore else { return nil }
+        let generation = launchGeneration()
         let cached: CachedTimelineSnapshot
         do {
             guard let snapshot = try store.cachedTimelineSnapshot() else { return nil }
@@ -1509,7 +1511,39 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             items.isEmpty
             ? []
             : [TimelineSection(id: "all", date: items.first?.captureTime ?? .distantPast, title: "", items: items)]
-        return CachedTimelineSnapshot(sections: sections, validationToken: validationToken)
+        var snapshot = CachedTimelineSnapshot(sections: sections, validationToken: validationToken)
+        if let generation, let validationToken, let volume = snapshot.probeVolumeID {
+            snapshot.didAccept = { [weak self] probedVolume, token in
+                await self?.acceptCachedTimeline(
+                    validationToken, volume: volume, probedVolume: probedVolume, monitorToken: token,
+                    generation: generation)
+            }
+        }
+        return snapshot
+    }
+
+    /// Rebuilding the order database can put its counter back at zero. A missing store cannot prove a revision.
+    private func launchGeneration() -> TimelineLaunchGeneration? {
+        guard timelineLoadGeneration == 0, timelineLoadBasis == nil, !needsContinuityProof,
+            let order = timelineOrderStore, let revisions = try? localRevisions()
+        else { return nil }
+        return TimelineLaunchGeneration(
+            revisions: revisions, orderRebuild: order.rebuildRevision,
+            mutation: timelineLocalMutationGeneration, checkpoint: mediaTypeCheckpointGeneration)
+    }
+
+    /// A listing that started since launch owns the next basis, even when it did not persist its result.
+    private func acceptCachedTimeline(
+        _ stored: String, volume: String, probedVolume: String, monitorToken: String,
+        generation: TimelineLaunchGeneration
+    ) {
+        guard !isShutDown, !Task.isCancelled, timelineStore?.validationToken() == stored else { return }
+        guard
+            let basis = TimelineLoadBasis.validatedLaunch(
+                storedToken: stored, volumeID: volume, probedVolumeID: probedVolume, monitorToken: monitorToken,
+                atRead: generation, atAcceptance: launchGeneration())
+        else { return }
+        timelineLoadBasis = basis
     }
 
     /// One bounded SDK event probe. A changed cursor tells the shared foreground monitor to perform
@@ -1545,7 +1579,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             } else {
                 remote = try bridge.eventCursor(from: probe)
             }
-            let token = bridge.monitorToken(remoteToken: remote, revisions: try bridge.localRevisions())
+            let token = try bridge.localRevisions().monitorToken(for: remote)
             return bridge.needsContinuityProof ? token + "#continuity=pending" : token
         }
     }
@@ -1564,15 +1598,14 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             }
             return LibraryChangeMonitorSeedPolicy.baseline(
                 validatedRemoteRevision: remoteRevision,
-                observedMonitorToken: bridge.monitorToken(
-                    remoteToken: remoteRevision, revisions: try bridge.localRevisions()))
+                observedMonitorToken: try bridge.localRevisions().monitorToken(for: remoteRevision))
         }
     }
 
     func launchValidationToken(for snapshot: CachedTimelineSnapshot) async throws -> String {
         try await withOpenSession(cause: .timelineValidation) { bridge in
             guard !bridge.needsContinuityProof else { throw TimelineContinuityRecoveryPendingError() }
-            if let volumeID = snapshot.sections.lazy.flatMap(\.items).first?.uid.volumeID {
+            if let volumeID = snapshot.probeVolumeID {
                 let cursor = TimelineInventoryValidationTokenPolicy.remoteEventToken(
                     from: snapshot.validationToken
                 )
@@ -1696,10 +1729,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         try TimelineLocalRevisions(
             mediaType: timelineStore?.readMediaTypeEvidenceRevision() ?? 0,
             order: timelineOrderStore?.readRevision() ?? 0)
-    }
-
-    private func monitorToken(remoteToken: String, revisions: TimelineLocalRevisions) -> String {
-        return "\(remoteToken)#media=\(revisions.mediaType)#order=\(revisions.order)"
     }
 
     /// Returns the files that the events after the cached inventory token made active or removed. The Photos

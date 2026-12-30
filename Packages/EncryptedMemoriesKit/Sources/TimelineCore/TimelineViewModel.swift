@@ -1156,6 +1156,9 @@ public final class TimelineViewModel {
                                 ))
                             await applyAllContent(currentProjection, comparison: comparison)
                             initialLibraryChangeToken = token
+                            if let volume = cached.probeVolumeID {
+                                await validation.snapshot?.didAccept?(volume, token)
+                            }
                             return
                         }
                     }

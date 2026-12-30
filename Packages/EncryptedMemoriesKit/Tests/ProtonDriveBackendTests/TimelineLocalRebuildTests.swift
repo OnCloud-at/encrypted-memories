@@ -267,7 +267,30 @@ struct TimelineLocalRebuildTests {
         let items = [Self.item("a", at: 1), Self.item("b", at: 2), Self.item("c", at: 3)]
         #expect(store.save(items, validationToken: Self.persistedToken).succeeded)
         let before = TimelineLocalRevisions(mediaType: store.mediaTypeEvidenceRevision(), order: 0)
-        let basis = TimelineLoadBasis(eventToken: Self.cursor, revisions: before)
+        func generation(
+            _ revisions: TimelineLocalRevisions, mutation: UInt64 = 0, checkpoint: UInt64 = 0, rebuild: UInt64 = 0
+        ) -> TimelineLaunchGeneration {
+            TimelineLaunchGeneration(
+                revisions: revisions, orderRebuild: rebuild, mutation: mutation, checkpoint: checkpoint)
+        }
+        let start = generation(before)
+        func launch(
+            _ token: String, probedVolume: String = "vol", accepted: TimelineLaunchGeneration? = nil
+        ) -> TimelineLoadBasis? {
+            TimelineLoadBasis.validatedLaunch(
+                storedToken: store.validationToken(), volumeID: "vol", probedVolumeID: probedVolume,
+                monitorToken: token, atRead: start, atAcceptance: accepted)
+        }
+        let token = before.monitorToken(for: Self.cursor)
+        let basis = try #require(launch(token, accepted: start)?.forVolume("vol", orderRebuild: 0))
+        #expect(basis.forVolume("other", orderRebuild: 0) == nil)
+        #expect(basis.forVolume("vol", orderRebuild: 1) == nil)
+        #expect(launch(token, probedVolume: "other", accepted: start) == nil)
+        #expect(launch(before.monitorToken(for: "other"), accepted: start) == nil)
+        #expect(launch(token) == nil)
+        #expect(launch(token, accepted: generation(before, rebuild: 1)) == nil)
+        #expect(launch(token, accepted: generation(before, mutation: 1)) == nil)
+        #expect(launch(token, accepted: generation(before, checkpoint: 1)) == nil)
 
         // A background reconciliation learns that "b" is a video and publishes one revision at its end.
         store.recordMediaTypeEvidence(
@@ -275,6 +298,7 @@ struct TimelineLocalRebuildTests {
         #expect(store.publishMediaTypeEvidenceRevision())
         let after = TimelineLocalRevisions(mediaType: store.mediaTypeEvidenceRevision(), order: 0)
         #expect(after != before)
+        #expect(launch(token, accepted: generation(after)) == nil)
 
         let conditions = Self.conditions(basis: basis, revisions: after)
         let sections = TimelineLocalRebuild.plan(
