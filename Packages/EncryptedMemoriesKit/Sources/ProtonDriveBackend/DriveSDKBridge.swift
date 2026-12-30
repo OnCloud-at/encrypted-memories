@@ -3989,6 +3989,7 @@ extension DriveSDKBridge: ExactDuplicateRemote {
                 let reservation = try await bridge.reserveNetwork(
                     allowsExpensiveNetwork: checked.allowsExpensiveNetwork)
                 defer { reservation.release() }
+                try bridge.relatedFileOperations.transfer.checkMergeNetwork()
                 var reserved = checked
                 reserved.networkReservation = reservation
                 return try await bridge.relatedFileOperations.upload(bridge, reserved)

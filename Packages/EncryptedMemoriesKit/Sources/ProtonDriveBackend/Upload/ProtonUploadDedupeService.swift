@@ -322,6 +322,23 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         try await readCompounds(mains, trashed: trashed, strict: strict)
     }
 
+    /// Keep each main with its files. Only an oversized photo needs more than one answer.
+    private static func resourcePages(_ mains: [String], related: [String: Set<String>]) -> [[String]] {
+        let limit = UploadDedupePipeline.protonDuplicateBatchSize
+        var pages: [[String]] = []
+        for main in mains {
+            let children = (related[main] ?? []).sorted()
+            if children.count >= limit {
+                pages += children.chunked(by: limit - 1).map { [main] + $0 }
+            } else {
+                if (pages.last?.count ?? limit) + children.count >= limit { pages.append([]) }
+                pages[pages.count - 1].append(main)
+                pages[pages.count - 1] += children
+            }
+        }
+        return pages
+    }
+
     /// Keep observations even from rejected rows. Each resource belongs to exactly one requested main.
     private func readCompounds(
         _ mains: [String], trashed: Set<String>, strict: Bool, library: [String] = []
@@ -356,8 +373,9 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         }
         guard complete else { return snapshots }
         let related = snapshots.mapValues(\.named)
-        var resources: [String: [AlbumPhotoLinkBody]] = [:]
-        for page in owners.keys.sorted().chunked(by: UploadDedupePipeline.protonDuplicateBatchSize) {
+        var resources: [String: AlbumPhotoLinkBody] = [:]
+        var invalid = Set<String>()
+        for page in Self.resourcePages(mains, related: related) {
             let metadata: AlbumMetadataResponse<AlbumPhotoLinkBody>
             do {
                 metadata = try await session.readPhotoLinksMetadata(shareID: material.context.shareID, linkIDs: page)
@@ -367,6 +385,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
                 return snapshots
             }
             let expected = Set(page)
+            var missing = expected
             var unexpected = false
             for row in metadata.links ?? [] {
                 guard let id = row.linkID else {
@@ -380,8 +399,11 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
                 }
                 if let parent = revision?.photo?.mainPhotoLinkID, parent != id { snapshots[parent]?.named.insert(id) }
                 if !expected.contains(id) { unexpected = true }
-                resources[id, default: []].append(row)
+                // A repeated main must be present exactly once on each page and agree in every field.
+                if missing.remove(id) == nil || resources[id].map({ $0 != row }) == true { invalid.insert(id) }
+                resources[id] = row
             }
+            invalid.formUnion(missing)
             guard metadata.isComplete, !unexpected else {
                 if !strict { _ = try metadata.rows(requiringCompleteResponse: true) }
                 return snapshots
@@ -396,8 +418,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
                 !strict || (main.link.state == state && photo.carriesMainPhotoLinkID && photo.hasValidCaptureTime)
             else { continue }
             let ids = children.union([link])
-            guard ids.allSatisfy({ owners[$0]?.count == 1 && resources[$0]?.count == 1 }) else { continue }
-            let files = ids.sorted().compactMap { resources[$0]?.first }
+            guard ids.isDisjoint(with: invalid), ids.allSatisfy({ owners[$0]?.count == 1 }) else { continue }
+            let files = ids.sorted().compactMap { resources[$0] }
             guard files.confirmsMembers(of: link, related: children, state: state) else { continue }
             let skipped = Set(files.filter { library.contains(link) && $0.state == 2 }.compactMap(\.linkID))
                 .subtracting([link])
@@ -457,7 +479,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             }
             return UploadRemoteCompound(
                 main: mainFile, related: related.sorted().compactMap { files[$0] }, tags: Set(tags),
-                externalIdentifier: mainAttributes?.iOSPhotos?.iCloudID, captureDate: captureDate, modificationDate: date,
+                externalIdentifier: mainAttributes?.iOSPhotos?.iCloudID, captureDate: captureDate,
+                modificationDate: date,
                 allRelatedLinkIDs: Set(photosRow.relatedPhotoLinkIDs))
         }
     }

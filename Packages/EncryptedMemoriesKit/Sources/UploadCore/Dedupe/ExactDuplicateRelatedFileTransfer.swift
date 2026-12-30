@@ -158,6 +158,17 @@ public struct ExactDuplicateRelatedFileTransfer: Sendable {
         return path.hasPrefix(root + "/") && path.hasPrefix(appTemp + "/")
     }
 
+    static func requireMergeNetwork(_ network: LibraryNetworkState) throws {
+        if network.isConstrained || !network.isDetermined {
+            throw ExactDuplicateRelatedFileTransferError.waitingForWiFi
+        }
+        guard network.isReachable else { throw URLError(.notConnectedToInternet) }
+    }
+
+    package func checkMergeNetwork() throws {
+        try Self.requireMergeNetwork(networkState())
+    }
+
     private func checkNetwork(_ allowsExpensiveNetwork: Bool) async throws {
         try await ConnectionLossWait.shared.untilConnected()
         let network = networkState()

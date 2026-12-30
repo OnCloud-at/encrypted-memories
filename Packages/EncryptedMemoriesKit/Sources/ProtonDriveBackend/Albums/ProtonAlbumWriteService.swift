@@ -693,7 +693,7 @@ private struct AlbumLinkResponse: Decodable {
 
 /// Tolerant link body for the attach path: single missing fields become per-item failures rather
 /// than failing the whole batch decode (same posture as the trash listing DTO).
-struct AlbumPhotoLinkBody: Decodable, Sendable {
+struct AlbumPhotoLinkBody: Decodable, Sendable, Equatable {
     let linkID: String?
     let parentLinkID: String?
     let state: Int?
@@ -710,7 +710,7 @@ struct AlbumPhotoLinkBody: Decodable, Sendable {
     let xAttr: String?
     let fileProperties: FileProps?
     let photoProperties: PhotoProperties?
-    struct PhotoProperties: Decodable, Sendable {
+    struct PhotoProperties: Decodable, Sendable, Equatable {
         let tags: [Int]?
         let hasValidTags: Bool
         enum CodingKeys: String, CodingKey { case tags = "Tags" }
@@ -725,13 +725,13 @@ struct AlbumPhotoLinkBody: Decodable, Sendable {
             hasValidTags = !fields.contains(.tags) || tags != nil
         }
     }
-    struct FileProps: Decodable, Sendable {
+    struct FileProps: Decodable, Sendable, Equatable {
         let activeRevision: Revision?
-        struct Revision: Decodable, Sendable {
+        struct Revision: Decodable, Sendable, Equatable {
             let xAttr: String?
             let photo: Photo?
             let observedRelatedPhotoLinkIDs: [String]
-            struct Photo: Decodable, Sendable {
+            struct Photo: Decodable, Sendable, Equatable {
                 let mainPhotoLinkID: String?
                 let hasMainPhotoLinkID: Bool
                 let hasMalformedRole: Bool

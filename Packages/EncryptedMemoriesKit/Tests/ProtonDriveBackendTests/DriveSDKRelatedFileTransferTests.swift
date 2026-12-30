@@ -64,6 +64,43 @@ struct DriveSDKRelatedFileTransferTests {
         }
     }
 
+    @Test func lowDataModeDuringBackupAdmissionKeepsTheStagedCopyOffTheNetwork() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("related.jpg")
+        try Data("abc".utf8).write(to: file)
+        let probe = RelatedFileBridgeProbe()
+        let runtime = LibraryRuntimeState()
+        runtime.update { $0.network = .init() }
+        let first = AsyncStream<Void>.makeStream()
+        let transfer = ExactDuplicateRelatedFileTransfer(
+            temporaryDirectory: directory,
+            networkState: {
+                let path = runtime.snapshot().network
+                first.continuation.finish()
+                return path
+            })
+        try await withBridge(
+            directory: directory,
+            operations: .init(
+                transfer: transfer, uploadTransport: { _, request, _ in await probe.upload(request) })
+        ) { bridge in
+            let request = try request(file: file, allowsExpensiveNetwork: true)
+            let backup = try await bridge.reserveNetwork(allowsExpensiveNetwork: false)
+            let copy = Task {
+                defer { first.continuation.finish() }
+                return try await bridge.uploadRelatedFile(request)
+            }
+            for await _ in first.stream {}
+            runtime.update { $0.network.isConstrained = true }
+            backup.release()
+            await #expect(throws: ExactDuplicateRelatedFileTransferError.waitingForWiFi) { try await copy.value }
+            #expect(await probe.uploadCount == 0)
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+        }
+    }
+
     @Test func realBridgeDispatchesDownloadThroughTheExistentialOffline() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -5332,6 +5332,27 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(violations, [])
     }
 
+    func testAnIncompleteFirstWindowFinishesBeforeTheFifthGroupStarts() async throws {
+        for index in 0..<5 {
+            for _ in 0..<2 { _ = server.seedLink(digest: digest("window-\(index)")) }
+        }
+        indexServer()
+        let groups = try await finder.duplicateGroups().groups
+        XCTAssertEqual(groups.count, 5)
+        let reads = VisibilityReadLog()
+        let checker = CopyBoundaryChecker(
+            base: server,
+            visibilityRewrite: { ids, answer in
+                reads.record(ids)
+                return reads.calls.count == 1 ? [:] : answer
+            })
+        let outcomes = await finder(checker: checker).merge(requestsFor(groups.map { ($0, $0.members[0]) }))
+        XCTAssertEqual(try outcomes.map { try $0.get() }.count, 5)
+        let fifth = Set(try XCTUnwrap(groups.last).members.map(\.nodeID))
+        XCTAssertFalse(reads.calls.contains { !fifth.isDisjoint(with: $0) && !fifth.isSuperset(of: $0) })
+        XCTAssertEqual(trashCalls.count, 3)
+    }
+
     func testSharedProofSettlesWholeGroupsBeforeReadingTheNextPage() async throws {
         let base = try XCTUnwrap(server)
         let keepers = (0..<4).map { base.seedLink(digest: digest("main-\($0)")) }

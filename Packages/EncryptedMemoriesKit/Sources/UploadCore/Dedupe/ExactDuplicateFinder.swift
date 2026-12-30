@@ -1311,6 +1311,7 @@ public struct ExactDuplicateFinder: Sendable {
         do {
             return try await mergeTurns.runOrThrow {
                 var results: [ExactDuplicateMergeAnswer] = []
+                var windowEnd = 0
                 while results.count < requests.count {
                     if !Self.permitsMerge(runtimeState.snapshot()) {
                         await run.waitForDevice {
@@ -1324,8 +1325,9 @@ public struct ExactDuplicateFinder: Sendable {
                         }
                         break
                     }
-                    let window = Self.window(requests[results.count...])
-                    let answers = await mergeInTurn(window, in: run)
+                    // A fallback can finish only a prefix. Never admit new groups into that window.
+                    if results.count == windowEnd { windowEnd += Self.windowSize(requests[windowEnd...]) }
+                    let answers = await mergeInTurn(Array(requests[results.count..<windowEnd]), in: run)
                     results += answers
                     // The model counts failures before the first write once it decides which groups to defer.
                     for answer in answers where run.networkBeforeWriteFailure(answer.id) == nil {
@@ -1364,7 +1366,7 @@ public struct ExactDuplicateFinder: Sendable {
     }
 
     /// Keep a large group whole. A repeated main or a different volume or epoch starts another window.
-    private static func window(_ requests: ArraySlice<ExactDuplicateMergeRequest>) -> [ExactDuplicateMergeRequest] {
+    private static func windowSize(_ requests: ArraySlice<ExactDuplicateMergeRequest>) -> Int {
         let first = requests[requests.startIndex]
         var links = Set<String>()
         var count = 0
@@ -1377,7 +1379,7 @@ public struct ExactDuplicateFinder: Sendable {
             else { break }
             count += 1
         }
-        return Array(requests.prefix(max(1, count)))
+        return max(1, count)
     }
 
     /// Bind the answer to the frozen request before planning can skip a group or split the window.
@@ -2146,11 +2148,7 @@ public struct ExactDuplicateFinder: Sendable {
 
     private func checkCopyNetwork() async throws {
         try await ConnectionLossWait.shared.untilConnected()
-        let network = copyNetwork()
-        if network.isConstrained || !network.isDetermined {
-            throw ExactDuplicateRelatedFileTransferError.waitingForWiFi
-        }
-        guard network.isReachable else { throw URLError(.notConnectedToInternet) }
+        try ExactDuplicateRelatedFileTransfer.requireMergeNetwork(copyNetwork())
     }
 
     private func discardOwnedRelatedFile(_ file: URL) throws {

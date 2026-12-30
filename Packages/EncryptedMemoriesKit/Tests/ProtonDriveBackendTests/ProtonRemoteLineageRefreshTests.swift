@@ -181,7 +181,41 @@ extension DriveSessionStubSuite {
             }
             try routeMetadata([active, video])
             #expect(try await service.compound(ofMainLink: "main") == nil)
-            try routeMetadata([active, activeVideo])
+            // A photo with 150 attachments needs its main in both resource answers.
+            do {
+                let children = (0..<UploadDedupePipeline.protonDuplicateBatchSize).map { "video-\($0)" }.sorted()
+                let names = String(decoding: try JSONEncoder().encode(children), as: UTF8.self)
+                StubURLProtocol.route(route, json: activePhotos.replacingOccurrences(of: #"["video"]"#, with: names))
+                var parent = active
+                parent["FileProperties"] = [
+                    "ActiveRevision": [
+                        "Photo": ["MainPhotoLinkID": NSNull(), "RelatedPhotosLinkIDs": children] as [String: Any]
+                    ]
+                ]
+                func response(_ photo: [String: Any], _ ids: ArraySlice<String>) throws -> String {
+                    let links = [photo] + ids.map { id in activeVideo.merging(["LinkID": id]) { _, new in new } }
+                    return String(
+                        decoding: try JSONSerialization.data(withJSONObject: ["Code": 1000, "Links": links]),
+                        as: UTF8.self)
+                }
+                let first = try response(parent, children.dropLast())
+                for change in ["none", "state", "parent"] {
+                    var last = parent
+                    if change == "state" { last["State"] = 2 }
+                    if change == "parent" { last["ParentLinkID"] = "changed" }
+                    StubURLProtocol.routeSequence(
+                        "POST /drive/shares/share1/links/fetch_metadata",
+                        responses: [(200, first), (200, try response(last, children.suffix(1)))])
+                    let before = try metadataRequestLinkIDs().count
+                    let read = try await service.compounds(of: ["main"], trashed: [], strict: true)
+                    let ids = try metadataRequestLinkIDs().dropFirst(before)
+                    #expect(ids.filter { $0 == "main" }.count == 2)
+                    #expect(read["main"]?.named == Set(children))
+                    #expect(read["main"]?.compound?.related.count == (change == "none" ? children.count : nil))
+                }
+                StubURLProtocol.route(route, json: activePhotos)
+                try routeMetadata([active, activeVideo])
+            }
             let datedPhotos = activePhotos.replacingOccurrences(
                 of: #""Tags":[9999]"#, with: #""Tags":[9999],"CaptureTime":1"#)
             StubURLProtocol.route(route, json: datedPhotos)
