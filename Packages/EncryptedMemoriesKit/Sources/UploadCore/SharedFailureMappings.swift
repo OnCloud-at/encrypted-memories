@@ -84,3 +84,9 @@ extension BackupTempFileStore.BackupTempFileError: FailureClassifiable {
 extension UploadRemoteCommitSettlementError: FailureClassifiable {
     public var failureCause: FailureCause { .partialCompletion }
 }
+
+extension FailureCause {
+    var allowsManualRetry: Bool {
+        FailurePolicy.resolve(self, situation: .awaitedByPerson, safety: .mutation).retry == .afterReconciliation
+    }
+}

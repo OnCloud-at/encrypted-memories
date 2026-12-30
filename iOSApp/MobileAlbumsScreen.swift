@@ -256,6 +256,7 @@ struct MobileCollectionsScreen: View {
                 Text(message).foregroundStyle(ProtonColor.textNorm)
                 if canRetry { RetryButton(.compact) { Task { await retry() } } }
             }
+            .remoteFailure(.compact, retryable: canRetry)
             .collectionsCard()
         }
     }

@@ -102,9 +102,11 @@ struct MobileViewerInfoSheet: View {
         case .unavailable:
             EmptyView()
 
-        case .failed:
-            ViewerInfoLoadFailedView(onRetry: onRetry)
-                .frame(maxWidth: .infinity)
+        case .failed, .blocked:
+            ViewerInfoLoadFailedView(
+                needsNetwork: !item.uid.isLocalPending, onRetry: metadataLoadState == .failed ? onRetry : nil
+            )
+            .frame(maxWidth: .infinity)
         }
     }
 

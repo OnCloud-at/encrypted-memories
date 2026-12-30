@@ -10,10 +10,10 @@ final class SeriesFailurePresentationTests: XCTestCase {
             userInfo: [NSLocalizedDescriptionKey: "Example service diagnostic"])
         XCTAssertEqual(SeriesFailurePresentation(error: failure).message, "")
         XCTAssertTrue(SeriesFailurePresentation(error: failure).canRetry)
-    }
-
-    func testInvalidSelectionDoesNotOfferRetry() {
-        XCTAssertFalse(SeriesFailurePresentation(error: SeriesDissolutionError.invalidSelection).canRetry)
+        let denied = UploadError.permissionDenied("photo.jpg")
+        let blocked = SeriesFailurePresentation(error: denied)
+        XCTAssertFalse(blocked.canRetry)
+        XCTAssertEqual(blocked.message, denied.errorDescription)
     }
 
     func testAMissingLibraryDoesNotOfferRetry() {
@@ -24,13 +24,13 @@ final class SeriesFailurePresentationTests: XCTestCase {
         XCTAssertNotEqual(presentation.message, SeriesDissolutionError.notOwnLibrary.errorDescription)
     }
 
-    func testTransientAndAmbiguousFailuresKeepRetry() {
-        let retryable: [SeriesDissolutionError] = [
-            .notOwnLibrary, .alreadyRunning, .blockedByForeignDraft("example.jpg"),
-            .copyNotConfirmed, .trashNotConfirmed,
-        ]
-        for failure in retryable {
-            XCTAssertTrue(SeriesFailurePresentation(error: failure).canRetry)
+    func testOnlyAnUnconfirmedCopyOffersRetryAmongKnownFailures() {
+        XCTAssertTrue(SeriesFailurePresentation(error: SeriesDissolutionError.copyNotConfirmed).canRetry)
+        for failure in [
+            SeriesDissolutionError.invalidSelection, .notOwnLibrary, .alreadyRunning,
+            .blockedByForeignDraft("example.jpg"), .trashNotConfirmed,
+        ] {
+            XCTAssertFalse(SeriesFailurePresentation(error: failure).canRetry, "\(failure)")
         }
     }
 }

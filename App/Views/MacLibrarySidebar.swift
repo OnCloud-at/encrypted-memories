@@ -212,6 +212,7 @@ struct SidebarView: View {
                 Label(retryTitle, systemImage: "arrow.clockwise")
             }
             .buttonStyle(.plain)
+            .remoteFailure(.compact)
         } else {
             Text(failure.message)
                 .foregroundStyle(.secondary)

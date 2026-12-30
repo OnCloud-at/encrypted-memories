@@ -141,6 +141,22 @@ final class UploadManagerTests: XCTestCase {
         XCTAssertEqual(finished.map(\.state), [.cancelled])
         XCTAssertEqual(uploader.requests.count, 0)
         XCTAssertEqual(uploader.admission.waitingCount, 0, "the wait ended")
+        backup.release()
+        let item = try XCTUnwrap(finished.first)
+        let moved = directory.appendingPathComponent("moved.jpg")
+        try FileManager.default.moveItem(at: item.fileURL, to: moved)
+        await manager.retry(item.id)
+        let missing = await manager.snapshot()
+        XCTAssertEqual(UploadQueuePresentation.rowActions(for: missing[0], capabilities: uploader.capabilities), [])
+        try FileManager.default.moveItem(at: moved, to: item.fileURL)
+        await manager.recheckBlockedUploads()
+        let restored = await manager.snapshot()
+        XCTAssertEqual(
+            UploadQueuePresentation.rowActions(for: restored[0], capabilities: uploader.capabilities), [.retry])
+        XCTAssertTrue(uploader.requests.isEmpty)
+        await manager.retry(item.id)
+        let retried = await waitForAllTerminal(manager)
+        XCTAssertEqual(retried.map(\.state), [.completed])
         await manager.shutdown()
     }
 
@@ -397,7 +413,13 @@ final class UploadManagerTests: XCTestCase {
 
         let message = try XCTUnwrap(UploadError.albumStep("create unsupported").errorDescription)
         XCTAssertEqual(ids.count, 2)
-        XCTAssertEqual(snapshot.map(\.state), [.failed(message: message), .failed(message: message)])
+        let unsupported = try XCTUnwrap(UploadError.unsupportedFile("note.txt").errorDescription)
+        XCTAssertEqual(snapshot.map(\.state), [.failed(message: message), .failed(message: unsupported)])
+        XCTAssertTrue(uploader.startedOrder.isEmpty)
+        XCTAssertEqual(UploadQueuePresentation.rowActions(for: snapshot[0], capabilities: uploader.capabilities), [])
+        await manager.retry(ids[0])
+        let retained = await waitForAllTerminal(manager)
+        XCTAssertEqual(retained, snapshot)
         XCTAssertTrue(uploader.startedOrder.isEmpty)
     }
 
@@ -412,7 +434,8 @@ final class UploadManagerTests: XCTestCase {
 
         let message = try XCTUnwrap(UploadError.albumStep("no album backend is wired").errorDescription)
         XCTAssertEqual(ids.count, 2)
-        XCTAssertEqual(snapshot.map(\.state), [.failed(message: message), .failed(message: message)])
+        let unsupported = try XCTUnwrap(UploadError.unsupportedFile("note.txt").errorDescription)
+        XCTAssertEqual(snapshot.map(\.state), [.failed(message: message), .failed(message: unsupported)])
         XCTAssertTrue(uploader.startedOrder.isEmpty)
     }
 
@@ -429,7 +452,8 @@ final class UploadManagerTests: XCTestCase {
 
         let message = try settlementUnavailableMessage()
         XCTAssertEqual(ids.count, 2)
-        XCTAssertEqual(snapshot.map(\.state), [.failed(message: message), .failed(message: message)])
+        let unsupported = try XCTUnwrap(UploadError.unsupportedFile("note.txt").errorDescription)
+        XCTAssertEqual(snapshot.map(\.state), [.failed(message: message), .failed(message: unsupported)])
         XCTAssertEqual(albums.createdNames, [], "no album is created while every item fails")
         XCTAssertTrue(uploader.startedOrder.isEmpty)
     }

@@ -1,4 +1,5 @@
 import Foundation
+import PhotosCore
 
 /// The reason and available action of a failed "Keep Only Favorites" attempt.
 public struct SeriesFailurePresentation: Equatable, Sendable {
@@ -8,12 +9,11 @@ public struct SeriesFailurePresentation: Equatable, Sendable {
     public init(error: any Error) {
         if let failure = error as? SeriesDissolutionError {
             message = failure.errorDescription ?? ""
-            // An invalid selection is the person's doing, and a missing library service needs more than a new
-            // attempt, so neither offers a retry. Every other reason can resolve on a new attempt.
-            canRetry = failure != .invalidSelection && failure != .libraryUnavailable
+            canRetry = failure == .copyNotConfirmed
         } else {
-            message = ""
-            canRetry = true
+            let cause = (error as? any FailureClassifiable)?.failureCause ?? .unknown
+            canRetry = cause.allowsManualRetry
+            message = canRetry ? "" : (error as? LocalizedError)?.errorDescription ?? ""
         }
     }
 }

@@ -5,6 +5,7 @@ import UploadCore
 
 /// Compact upload-queue panel: total progress, per-item status, and per-item retry/cancel/pause.
 public struct UploadQueuePanel: View {
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable private var coordinator: UploadCoordinator
 
     public init(coordinator: UploadCoordinator) {
@@ -34,7 +35,7 @@ public struct UploadQueuePanel: View {
         #else
             .frame(maxWidth: .infinity, maxHeight: coordinator.items.isEmpty ? 220 : 360)
         #endif
-        // Keep the native Liquid Glass chrome by omitting a presentation-background override.
+        .task(id: scenePhase) { if scenePhase == .active { await coordinator.recheckBlockedUploads() } }
     }
 
     private var header: some View {
@@ -129,6 +130,7 @@ public struct UploadQueuePanel: View {
                 accessibilityName: item.displayName)
         } else {
             Text(item.state.label)
+                .remoteFailure(.compact, retryable: item.offersRemoteRetry && item.state != .cancelled)
                 .font(.caption)
                 .foregroundStyle(color(for: item.state))
                 .lineLimit(2)
@@ -159,7 +161,10 @@ public struct UploadQueuePanel: View {
     @ViewBuilder private func actions(for item: UploadItem) -> some View {
         HStack(spacing: 6) {
             ForEach(
-                UploadQueuePresentation.rowActions(for: item, capabilities: coordinator.uploadCapabilities), id: \.self
+                UploadQueuePresentation.rowActions(
+                    for: item, capabilities: coordinator.uploadCapabilities,
+                    isOnline: NetworkMonitor.shared.canAttemptRequest),
+                id: \.self
             ) { action in
                 Button {
                     perform(action, item: item)

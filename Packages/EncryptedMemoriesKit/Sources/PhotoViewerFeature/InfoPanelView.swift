@@ -120,8 +120,9 @@ struct InfoPanelView: View {
                 ProgressSpinner(accessibilityLabel: L10n.string("infopanel.info"))
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.top, 8)
-            } else if metadataLoadState == .failed {
-                ViewerInfoLoadFailedView(onRetry: onRetry)
+            } else if metadataLoadState == .failed || metadataLoadState == .blocked {
+                ViewerInfoLoadFailedView(
+                    needsNetwork: !item.uid.isLocalPending, onRetry: metadataLoadState == .failed ? onRetry : nil)
             }
         }
     }

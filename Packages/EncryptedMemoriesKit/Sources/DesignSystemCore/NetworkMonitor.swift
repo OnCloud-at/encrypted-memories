@@ -13,6 +13,7 @@ public final class NetworkMonitor {
 
     /// True when a usable network path exists. Starts optimistic so first paint is not a false offline flash.
     public private(set) var isOnline = true
+    public private(set) var canAttemptRequest = true
     /// True briefly after the path recovers from offline to online. The shared grid banner uses this for a
     /// subtle "connection restored" pulse without each platform view owning its own timer.
     public private(set) var didRecentlyRestoreConnection = false
@@ -21,12 +22,12 @@ public final class NetworkMonitor {
     private var observationTask: Task<Void, Never>?
 
     private init() {
-        apply(online: Self.isOnline(LibraryRuntimeState.shared.snapshot().network))
+        apply(LibraryRuntimeState.shared.snapshot().network)
         let updates = LibraryRuntimeState.shared.updates()
         observationTask = Task { [weak self] in
             for await snapshot in updates {
                 guard !Task.isCancelled else { return }
-                self?.apply(online: Self.isOnline(snapshot.network))
+                self?.apply(snapshot.network)
             }
         }
     }
@@ -37,11 +38,11 @@ public final class NetworkMonitor {
         network.isReachable
     }
 
-    private func apply(online: Bool) {
+    private func apply(_ network: LibraryNetworkState) {
         let wasOnline = isOnline
-        isOnline = online
-
-        guard online else {
+        isOnline = Self.isOnline(network)
+        canAttemptRequest = !network.isOffline
+        guard isOnline else {
             restoredPulseTask?.cancel()
             didRecentlyRestoreConnection = false
             return
