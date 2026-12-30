@@ -1263,7 +1263,11 @@ final class EditScenarioDeviceIndex: UploadDuplicateChecking, @unchecked Sendabl
     private var proofLookupsFail = false
 
     /// A device builds its index when it first opens the account.
-    init(server: EditScenarioServer, staleLineage: Bool = false, now: @escaping @Sendable () -> Date = { Date() }) {
+    init(
+        server: EditScenarioServer, staleLineage: Bool = false, requiredMains: Set<String> = [],
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.requiredMains = requiredMains
         self.server = server
         proofs = server.allRemoteAssetProofs()
         self.staleLineage = staleLineage
@@ -1294,8 +1298,18 @@ final class EditScenarioDeviceIndex: UploadDuplicateChecking, @unchecked Sendabl
         lock.withLock { lineageInvalidated = true }
     }
 
+    /// Some answers are available only for the whole family of copies together.
+    private let requiredMains: Set<String>
+
+    func compounds(
+        of mains: [String], trashed: Set<String>, strict: Bool
+    ) async throws -> [String: UploadCompoundSnapshot] {
+        guard requiredMains.isSubset(of: mains) else { return [:] }
+        return try await server.compounds(of: mains, trashed: trashed, strict: strict)
+    }
+
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
-        try await server.compound(ofMainLink: linkID)
+        try await compounds(of: [linkID], trashed: [], strict: false)[linkID]?.compound
     }
 
     func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound? {

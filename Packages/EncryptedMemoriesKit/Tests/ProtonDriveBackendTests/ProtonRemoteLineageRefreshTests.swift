@@ -120,6 +120,25 @@ extension DriveSessionStubSuite {
             #expect(pair["main"]?.related.map(\.linkID) == ["video"])
             #expect(pair["next"]?.related.isEmpty == true)
             #expect(StubURLProtocol.requests().count == before + 2)
+            // Ranking asks for both active copies and their distinct clips in two reads, in any response order.
+            var clip = activeVideo
+            clip["LinkID"] = "clip"
+            clip["FileProperties"] = ["ActiveRevision": ["Photo": ["MainPhotoLinkID": "next"]]]
+            let withClip = row.replacingOccurrences(of: "main", with: "next")
+            for child in ["clip", "video"] {
+                let second = withClip.replacingOccurrences(of: "video", with: child)
+                StubURLProtocol.route(route, json: #"{"Code":1000,"Links":[\#(second),\#(row)]}"#)
+                try routeMetadata(child == "clip" ? [clip, next, activeVideo, active] : [next, activeVideo, active])
+                let start = StubURLProtocol.requests().count
+                let reads = try await service.compounds(of: ["main", "next"], trashed: [], strict: false)
+                #expect(StubURLProtocol.requests().count == start + 2)
+                if child == "clip" {
+                    #expect(reads["main"]?.compound?.related.map(\.linkID) == ["video"])
+                    #expect(reads["next"]?.compound?.related.map(\.linkID) == ["clip"])
+                } else {
+                    #expect(reads.values.allSatisfy { $0.compound == nil })
+                }
+            }
             for invalid in [row, row + "," + row, row + "," + other + "," + other] {
                 StubURLProtocol.route(route, json: #"{"Code":1000,"Links":[\#(invalid)]}"#)
                 #expect(try await service.editCompounds(earlier: "main", replacement: "next", own: true).isEmpty)
