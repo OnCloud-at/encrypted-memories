@@ -186,21 +186,6 @@ package struct GridZoomSession: Sendable {
     /// True while the picture changes without input.
     package var isAnimating: Bool { !isSettled && !fingerDown }
 
-    /// A physical gesture may continue the motion only over the same photo.
-    package func holdsPhoto(at point: CGPoint) -> Bool {
-        guard let pair else {
-            let own = bounds[engine.clampLevel(start.level)]
-            return engine.hitTest(
-                contentPoint: CGPoint(x: point.x - own.leadingInset, y: point.y + start.scrollY),
-                level: start.level, width: own.layoutWidth, columnPhase: start.columnPhase)?.index == heldIndex
-        }
-        let shown = reduceMotion ? Double(shownLevel) : level
-        let progress = CGFloat(shown - Double(pair.lower))
-        let scale = overstretchScale(of: pair, progress: progress)
-        return frameRect(from: pair.fromAnchor, to: pair.toAnchor, progress: progress, overstretchScale: scale)
-            .contains(point)
-    }
-
     /// The settled grid of a level in this session: the held photo stays under the anchor point.
     package func state(forLevel lv: Int) -> GridZoomState {
         if lv == start.level { return start }

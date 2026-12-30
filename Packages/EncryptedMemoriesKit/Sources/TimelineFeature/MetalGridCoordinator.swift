@@ -413,10 +413,10 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
 
     // MARK: - Level change (driven by the host)
 
-    /// Commands keep the anchor. A new pinch elsewhere starts from the committed grid.
+    /// Commands keep the anchor. A pinch starts from the committed grid.
     @discardableResult
     func beginZoom(holding point: CGPoint, trigger: GridZoomTrigger) -> Bool {
-        if trigger == .pinch, let session = zoom.session, !session.holdsPhoto(at: point) { endZoom() }
+        if trigger == .pinch, isZoomActive { endZoom() }
         if !isZoomActive, !startZoom(holding: point, trigger: trigger) { return false }
         if trigger == .pinch, let session = zoom.session, let clipView {
             zoom.lock = (clipView.bounds.origin, nil)
@@ -748,7 +748,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     private var presentationStartLayoutWidth: CGFloat = 1
     /// Settled slots captured at gesture start for the height-only presentation.
     private var presentationSnapshotSlots: [GridRenderSlot] = []
-    private var presentationSnapshotDisplayMode: TileContentDisplayMode = .initial
     /// Item under the viewport center at resize start, or -1 when no item was captured.
     private var presentationCenterAnchorIndex = -1
     private var presentationCenterAnchorFracY: CGFloat = 0.5
@@ -780,7 +779,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
             plan.visibleSlots.map {
                 GridRenderSlot(index: $0.index, column: $0.column, row: $0.row, rect: $0.viewportRect)
             })
-        presentationSnapshotDisplayMode = effectiveDisplayMode
         presentationStartLayoutWidth = w
         presentationSidebarInset = sidebarObstructionInset
         presentationStartScrollY = scrollY
@@ -1232,11 +1230,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
 // MARK: - Canonical render helpers (shared by the engine draw path)
 
 extension MetalGridCoordinator {
-    /// Returns the shared slot-size-derived corner radius.
-    private func cellRadius(_ base: Float, cell: CGRect) -> Float {
-        MetalGridFrameComposer.cellRadius(base: CGFloat(base), cell: cell)
-    }
-
     // MARK: Texture streaming (visible-first upload + off-main warm)
 
     @discardableResult
@@ -1260,6 +1253,7 @@ extension MetalGridCoordinator {
             hasImage: { [dataSource] uid in dataSource.hasImage(for: uid) },
             canRetry: { [dataSource] uid in dataSource.canRetryThumbnail(for: uid) },
             needsSharperSource: { [dataSource] uid in dataSource.needsSharperSource(for: uid, pixels: uploadPixels) },
+            failedUpgrades: { [dataSource] in dataSource.failedUpgrades(ifViewportChanged: $0) },
             provideImage: { [dataSource] uid in dataSource.image(for: uid) },
             signposts: composeSignposts
         )

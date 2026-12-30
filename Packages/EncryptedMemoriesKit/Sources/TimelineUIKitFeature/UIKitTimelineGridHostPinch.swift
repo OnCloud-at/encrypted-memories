@@ -50,7 +50,7 @@
         }
 
         func beginPinch(at point: CGPoint) -> Bool {
-            if let zoom, !zoom.holdsPhoto(at: point) { endZoom() }
+            if zoom != nil { endZoom() }
             guard beginZoom(holding: point) else { return false }
             setPinchInputActive(true)
             pinchBase = zoom?.scrubOrigin

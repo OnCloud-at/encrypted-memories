@@ -2085,6 +2085,7 @@
                 hasImage: { feed?.memoryCGImage(for: $0) != nil },
                 canRetry: { !(feed?.isKnownUnfetchable($0) ?? false) },
                 needsSharperSource: { feed?.decodedNeedsSharperSource($0, forPixels: uploadPixels) ?? false },
+                failedUpgrades: { feed?.feedCore.failedUpgrades(ifViewportChanged: $0) ?? [] },
                 provideImage: { feed?.memoryCGImage(for: $0) },
                 signposts: composeSignposts
             )

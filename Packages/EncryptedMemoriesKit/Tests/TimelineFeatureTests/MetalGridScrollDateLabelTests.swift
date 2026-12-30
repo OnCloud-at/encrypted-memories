@@ -250,6 +250,8 @@ struct MetalGridScrollDateLabelTests {
             coordinator.engine.anchorItem(
                 nearContentPoint: CGPoint(x: centre.x - inset, y: centre.y + clip.origin.y),
                 level: coordinator.level, width: coordinator.layoutWidth, columnPhase: coordinator.currentPhase()))
+        let other = CGPoint(x: inset + 60, y: 120)
+        let beforeStep = try #require(coordinator.indexUnderCursorViewport(other))
         fixture.host.performDiscreteZoom(to: 2)
         let engine = coordinator.engine
         let width = coordinator.layoutWidth(forLevel: 2)
@@ -272,9 +274,9 @@ struct MetalGridScrollDateLabelTests {
         let hit = CGPoint(x: rect.midX, y: rect.midY)
         #expect(coordinator.hitTestCell(contentPoint: hit) == nil)
         #expect(coordinator.hitTestDragOut(contentPoint: hit) == nil)
-        let other = CGPoint(x: inset + 60, y: 120)
+        // The next pinch starts on the settled grid at the size the command already committed.
         let expected = try #require(coordinator.indexUnderCursorViewport(other))
-        try #require(expected != held.flatIndex)
+        try #require(expected != held.flatIndex && expected != beforeStep)
         try #require(coordinator.beginZoom(holding: other, trigger: .pinch))
         #expect(coordinator.gestureAnchorIndex == expected)
         coordinator.scrubZoom(toLevel: 2)

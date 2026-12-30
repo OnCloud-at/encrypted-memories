@@ -97,12 +97,17 @@ package enum MetalGridFrameComposer {
         hasImage: (ID) -> Bool,
         canRetry: (ID) -> Bool,
         needsSharperSource: (ID) -> Bool = { _ in false },
+        failedUpgrades: (_ ifViewportChanged: () -> Bool) -> Set<ID> = { _ in [] },
         provideImage: (ID) -> CGImage?,
         signposts: MetalGridComposeSignposts = MetalGridComposeSignposts()
     ) -> StreamResult<ID> {
         // Level-aware upload size first: `maxSafePinnedCount` reads the effective cap, so setting it here lets
         // dense zoom levels pin far more (cheap) visible tiles within the same byte budget.
+        let previousUploadPixels = cache.effectiveMaxTexturePixels
         cache.setEffectiveMaxTexturePixels(effectiveUploadPixels)
+        let failures = failedUpgrades {
+            !cache.matchesVisibleDemand(visibleIDs, previousUploadPixels: previousUploadPixels)
+        }
         let allowUpgrade = allowUpgrade && cache.residencyPressureScale > 0
         let visibleOnly =
             cache.residencyPressureScale == 0 || visibleIDs.contains { !cache.isResident($0) && canRetry($0) }
@@ -125,13 +130,6 @@ package enum MetalGridFrameComposer {
         // A pending photo's new revision replaces its texture in place, also while scrolling.
         let staleVisible = visibleIDs.filter { cache.isStale($0) }
         if !staleVisible.isEmpty { cache.replaceStaleResident(staleVisible) { provideImage($0) } }
-        // Settled only: after fresh uploads spend their share of the budget, grow any visible texture still
-        // below the current cap (carried over from a denser level) to full crispness, in place.
-        if allowUpgrade {
-            signposts.upgradeInterval {
-                cache.upgradeUndersizedResident(upgradeCandidates) { provideImage($0) }
-            }
-        }
         var warm: [ID] = []
         var queuedWarm = Set<ID>()
         func appendWarm(_ uid: ID) {
@@ -143,19 +141,23 @@ package enum MetalGridFrameComposer {
             appendWarm(uid)
         }
         for uid in staleVisible where cache.isStale(uid) && !hasImage(uid) && canRetry(uid) { appendWarm(uid) }
-        var pendingVisibleQualityUpgrade = cache.pendingUpgradesThisFrame
+        var pendingVisibleQualityUpgrade = false
         if allowUpgrade {
             for uid in upgradeCandidates where cache.residentTextureNeedsMeaningfulUpgrade(uid) {
-                // A low-res resident keeps drawing while its RAM decode is missing OR materially below the
-                // effective cap; request the source so a settled sparse frame can replace it with a sharp
-                // texture. If the source is present at its adequate cap (source-limited included), or the
-                // pinned floor cannot fit the replacement, there is no retryable work.
-                guard !hasImage(uid) || needsSharperSource(uid), canRetry(uid) else { continue }
+                // Check RAM before trying the upload. A decode arriving during selection can then either
+                // upload now or get the next frame, without a late RAM check canceling that frame.
+                guard !failures.contains(uid), canRetry(uid), needsSharperSource(uid) || !hasImage(uid) else {
+                    continue
+                }
                 appendWarm(uid)
                 pendingVisibleQualityUpgrade = true
             }
+            signposts.upgradeInterval {
+                cache.upgradeUndersizedResident(upgradeCandidates) { provideImage($0) }
+            }
         }
-        return StreamResult(warm: warm, pendingVisibleQualityUpgrade: pendingVisibleQualityUpgrade)
+        return StreamResult(
+            warm: warm, pendingVisibleQualityUpgrade: pendingVisibleQualityUpgrade || cache.pendingUpgradesThisFrame)
     }
 
     // MARK: - Render group assembly (resident/placeholder draw + production decorations)

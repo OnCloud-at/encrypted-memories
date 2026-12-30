@@ -13,10 +13,9 @@ import PhotosCore
 public final class ViewportRequestDebouncer: @unchecked Sendable {
     private let lock = NSLock()
     private let window: TimeInterval
-    private var pending: [PhotoUID] = []
-    private var pendingKey: Int?
+    private var pending: [ThumbnailRequest]?
     private var lastChangeAt: TimeInterval = 0
-    private var lastFlushedKey: Int?
+    private var unflushed = false
 
     /// - Parameter window: how long the viewport must stay unchanged before its set is emitted.
     public init(window: TimeInterval = 0.1) {
@@ -27,24 +26,21 @@ public final class ViewportRequestDebouncer: @unchecked Sendable {
 
     /// Record the latest visible set. Resets the settle timer only when the set actually changed, so a
     /// stationary viewport (same set every frame) is allowed to settle and emit.
-    public func note(_ uids: [PhotoUID], at now: TimeInterval) {
-        let key = Self.key(uids)
+    public func note(_ requests: [ThumbnailRequest], at now: TimeInterval) {
         lock.withLock {
-            guard key != pendingKey else { return }  // Repeated sets keep settling without resetting the timer.
-            pending = uids
-            pendingKey = key
+            guard requests != pending else { return }  // Repeated requests keep settling without resetting the timer.
+            pending = requests
             lastChangeAt = now
-            lastFlushedKey = nil  // a new set may be flushed even if equal to a prior one
+            unflushed = true
         }
     }
 
     /// Returns the settled set to enqueue exactly once, or `nil` if the viewport has not been stable for
     /// `window` seconds yet, or the current settled set was already emitted.
-    public func flushIfStable(at now: TimeInterval) -> [PhotoUID]? {
+    public func flushIfStable(at now: TimeInterval) -> [ThumbnailRequest]? {
         lock.withLock {
-            guard let pendingKey, now - lastChangeAt >= window else { return nil }
-            guard pendingKey != lastFlushedKey else { return nil }
-            lastFlushedKey = pendingKey
+            guard unflushed, now - lastChangeAt >= window else { return nil }
+            unflushed = false
             return pending
         }
     }
@@ -53,13 +49,6 @@ public final class ViewportRequestDebouncer: @unchecked Sendable {
     /// uses this - not its own per-frame queue - to decide whether to re-arm the settle check, so a fast
     /// scroll's final viewport still gets emitted after the scroll stops.
     public func hasPendingUnflushed() -> Bool {
-        lock.withLock { pendingKey != nil && pendingKey != lastFlushedKey }
-    }
-
-    private static func key(_ uids: [PhotoUID]) -> Int {
-        var hasher = Hasher()
-        hasher.combine(uids.count)
-        for u in uids { hasher.combine(u) }
-        return hasher.finalize()
+        lock.withLock { unflushed }
     }
 }

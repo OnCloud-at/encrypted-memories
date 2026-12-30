@@ -7,11 +7,13 @@ import Testing
 /// Stable input emits the visible set once after the settle window.
 @Suite("Viewport request debouncer")
 struct ViewportRequestDebouncerTests {
-    private func uids(_ ids: [String]) -> [PhotoUID] { ids.map { PhotoUID(volumeID: "v", nodeID: $0) } }
+    private func requests(_ ids: [String], pixels: Int = 0) -> [ThumbnailRequest] {
+        ids.map { ThumbnailRequest(uid: PhotoUID(volumeID: "v", nodeID: $0), pixelSize: pixels) }
+    }
 
     @Test func stationaryViewportEmitsExactlyOnce() {
         let d = ViewportRequestDebouncer(window: 0.1)
-        let set = uids(["a", "b", "c"])
+        let set = requests(["a", "b", "c"])
         // Same set re-noted every frame for 90 ms (still within the window).
         d.note(set, at: 0.00)
         d.note(set, at: 0.03)
@@ -26,12 +28,12 @@ struct ViewportRequestDebouncerTests {
     @Test func changingViewportNeverSettlesUntilItStops() {
         let d = ViewportRequestDebouncer(window: 0.1)
         // A fast scroll: the set changes every frame.
-        d.note(uids(["a"]), at: 0.00)
-        d.note(uids(["b"]), at: 0.05)
-        d.note(uids(["c"]), at: 0.09)
+        d.note(requests(["a"]), at: 0.00)
+        d.note(requests(["b"]), at: 0.05)
+        d.note(requests(["c"]), at: 0.09)
         #expect(d.flushIfStable(at: 0.12) == nil)  // c noted at 0.09, only 0.03 stable
         // Scrolling stops on c.
-        #expect(d.flushIfStable(at: 0.20) == uids(["c"]))  // now stable, so emit the final set once
+        #expect(d.flushIfStable(at: 0.20) == requests(["c"]))  // now stable, so emit the final set once
         #expect(d.flushIfStable(at: 0.40) == nil)
     }
 
@@ -40,9 +42,9 @@ struct ViewportRequestDebouncerTests {
         // returns nil but signals there's still pending work to re-arm; a later check emits the final set C
         // exactly once. Re-arming must key off the debouncer, not the caller's per-frame queue.
         let d = ViewportRequestDebouncer(window: 0.1)
-        let a = uids(["a"])
-        let b = uids(["b"])
-        let c = uids(["c"])
+        let a = requests(["a"])
+        let b = requests(["b"])
+        let c = requests(["c"])
         d.note(a, at: 0.00)
         d.note(b, at: 0.02)
         d.note(c, at: 0.04)  // final set settles on C at t=0.04
@@ -55,10 +57,13 @@ struct ViewportRequestDebouncerTests {
 
     @Test func newSetAfterFlushEmitsAgain() {
         let d = ViewportRequestDebouncer(window: 0.1)
-        d.note(uids(["a"]), at: 0.0)
-        #expect(d.flushIfStable(at: 0.2) == uids(["a"]))
-        d.note(uids(["b"]), at: 0.3)
+        d.note(requests(["a"]), at: 0.0)
+        #expect(d.flushIfStable(at: 0.2) == requests(["a"]))
+        d.note(requests(["b"]), at: 0.3)
         #expect(d.flushIfStable(at: 0.35) == nil)  // b not yet stable
-        #expect(d.flushIfStable(at: 0.45) == uids(["b"]))  // b settled, so emit
+        #expect(d.flushIfStable(at: 0.45) == requests(["b"]))  // b settled, so emit
+        let larger = requests(["b"], pixels: 256)
+        d.note(larger, at: 0.5)
+        #expect(d.flushIfStable(at: 0.7) == larger, "The same photo at a larger size can need another decode")
     }
 }

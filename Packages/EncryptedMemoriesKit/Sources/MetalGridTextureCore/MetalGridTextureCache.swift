@@ -134,6 +134,10 @@ package final class MetalGridTextureCache<ID: Hashable & Sendable> {
         pendingUpgradesThisFrame = false
     }
 
+    package func matchesVisibleDemand(_ ids: [ID], previousUploadPixels: Int) -> Bool {
+        effectiveMaxTexturePixels == previousUploadPixels && visibleIDs == ids
+    }
+
     /// Set the per-frame effective upload cap (derived by the coordinator from the on-screen slot size at the
     /// current zoom level; see `GridTextureUploadSizing`). Clamped to `1...maxTexturePixels`, so it can only
     /// shrink uploads relative to the platform ceiling, never enlarge them beyond it.

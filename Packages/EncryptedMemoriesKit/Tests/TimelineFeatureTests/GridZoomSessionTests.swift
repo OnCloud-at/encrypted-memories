@@ -120,7 +120,6 @@ import TimelineCore
                     $0.index == session.heldIndex && $0.rect.minY <= pointer.y && pointer.y < $0.rect.maxY
                 })
             #expect(held.rect.minX <= pointer.x && pointer.x <= held.rect.maxX + 12, "the pointer stays in its column")
-            #expect(session.holdsPhoto(at: CGPoint(x: held.rect.midX, y: held.rect.midY)))
             let fraction = (pointer.y - held.rect.minY) / held.rect.height
             #expect(abs(fraction - (height ?? fraction)) < 1e-6, "the same line of the photo stays under the pointer")
             height = fraction
@@ -202,9 +201,18 @@ import TimelineCore
         let copies = pinch.frame(at: 0.61).draws.filter { $0.index == pinch.heldIndex }
         let edge = try #require(copies.first { !$0.rect.contains(point) })
         #expect(copies.contains { $0.rect.contains(point) })
-        #expect(pinch.holdsPhoto(at: point))
-        let visible = edge.rect.intersection(grid.viewport)
-        #expect(!pinch.holdsPhoto(at: CGPoint(x: visible.midX, y: visible.midY)))
+        #expect(!edge.rect.contains(point))
+
+        let target = pinch.release(at: 0.62)
+        let settled = pinch.state(forLevel: target)
+        let other = try #require(
+            grid.settled(settled).first { $0.key != pinch.heldIndex && grid.viewport.contains($0.value) })
+        let touch = CGPoint(x: other.value.midX, y: other.value.midY)
+        let next = try #require(
+            GridZoomSession(
+                engine: grid.engine, bounds: grid.bounds, viewportHeight: grid.size.height,
+                start: settled, anchor: touch, preferredMode: .squareFillCrop, reduceMotion: false))
+        #expect(next.heldIndex == other.key)
     }
 
     @Test func aSlotWithoutAPartnerFadesWithTheExchange() throws {

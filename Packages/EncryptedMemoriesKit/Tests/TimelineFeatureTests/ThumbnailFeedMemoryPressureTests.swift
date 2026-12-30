@@ -11,12 +11,32 @@ import TimelineCore
 
 /// Memory pressure scales and purges both RAM tiers. Restored budgets refill from the encrypted disk cache.
 @Suite struct ThumbnailFeedMemoryPressureTests {
-    private struct StubLoader: ThumbnailBatchLoader {
+    private actor StubLoader: ThumbnailBatchLoader {
+        let data: Data?
+        let releaseDownload: AsyncStream<Void>?
+        private var startsOffline: Bool
+
+        init(data: Data? = nil, releaseDownload: AsyncStream<Void>? = nil, startsOffline: Bool = false) {
+            self.data = data
+            self.releaseDownload = releaseDownload
+            self.startsOffline = startsOffline
+        }
+
         func loadThumbnails(
             for uids: [PhotoUID],
             onLoaded: @Sendable @escaping (PhotoUID, Data) -> Void
         ) async -> ThumbnailBatchLoadResult {
-            ThumbnailBatchLoadResult()
+            if let releaseDownload {
+                var ready = releaseDownload.makeAsyncIterator()
+                _ = await ready.next()
+            }
+            if startsOffline {
+                startsOffline = false
+                return ThumbnailBatchLoadResult(batchError: "Offline")
+            }
+            guard let data else { return ThumbnailBatchLoadResult() }
+            for uid in uids { onLoaded(uid, data) }
+            return .delivered
         }
     }
 
@@ -31,14 +51,24 @@ import TimelineCore
         return rep.representation(using: .png, properties: [:])!
     }
 
-    @Test(.timeLimit(.minutes(1))) @MainActor
-    func settledZoomSharpensAResidentThumbnail() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: ["cached", "missing", "damaged", "failed", "invalid", "arriving"])
+    @MainActor
+    func settledZoomSharpensAResidentThumbnail(diskState: String) async throws {
         let uid = PhotoUID(volumeID: "test", nodeID: "zoom")
         let cache = ThumbnailCache(
             namespace: "zoom-upgrade-\(UUID().uuidString)",
             rootDirectory: timelineFeatureTestCacheRoot("zoom-upgrade"))
-        cache.storeToDisk(Self.pngData(side: 320), for: uid)
-        let feed = ThumbnailFeed(cache: cache, loader: StubLoader(), concurrency: 1, batch: 1)
+        let imageData = Self.pngData(side: 320)
+        cache.storeToDisk(imageData, for: uid)
+        let (downloadGate, releaseDownload) = AsyncStream<Void>.makeStream()
+        defer { releaseDownload.finish() }
+        let loader = StubLoader(
+            data: imageData, releaseDownload: diskState == "damaged" ? downloadGate : nil,
+            startsOffline: diskState == "failed")
+        let diagnostics = PhotoDiagnostics()
+        let clock = ClockBox(Date(timeIntervalSince1970: 1_000))
+        let feed = ThumbnailFeed(
+            cache: cache, loader: loader, concurrency: 1, batch: 1, diagnostics: diagnostics, clock: clock.now)
         let small = ThumbnailRequest(uid: uid, pixelSize: 96)
         let prepared = await feed.feedCore.warmDecoded(
             [small], priority: .visibleNow, limit: 1, useRequestedPixels: true)
@@ -55,17 +85,88 @@ import TimelineCore
         grid.streamTextures(visibleUIDs: [uid], overscanUIDs: [], uploadPixels: 96)
         try #require(grid.cache.isResident(uid))
 
-        let (wakes, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        defer { continuation.finish() }
-        source.onImagesAvailable = { continuation.yield() }
-        let pending = grid.streamTextures(visibleUIDs: [uid], overscanUIDs: [], allowUpgrade: true, uploadPixels: 256)
-        try #require(pending, "The larger settled tile requests a sharper decode")
-        var updates = wakes.makeAsyncIterator()
-        while (feed.memoryCGImage(for: uid)?.width ?? 0) < 256 {
-            try #require(await updates.next() != nil, "The larger decode reaches the visible grid")
+        if diskState == "arriving" {
+            let soft = try #require(feed.memoryCGImage(for: uid))
+            let large = ThumbnailRequest(uid: uid, pixelSize: 256)
+            _ = await feed.feedCore.warmDecoded(
+                [large], priority: .visibleNow, limit: 1, useRequestedPixels: true)
+            let sharp = try #require(feed.memoryCGImage(for: uid))
+            var ram = soft
+            func drawArrival() -> Bool {
+                MetalGridFrameComposer.stream(
+                    cache: grid.cache, visibleIDs: [uid], overscanIDs: [], effectiveUploadPixels: 256,
+                    allowUpgrade: true, hasImage: { _ in true }, canRetry: { _ in true },
+                    needsSharperSource: { _ in ram.width < sharp.width },
+                    provideImage: { _ in
+                        let image = ram
+                        ram = sharp  // Publish the sharper decode after this frame has sampled RAM.
+                        return image
+                    }
+                ).pendingVisibleQualityUpgrade
+            }
+            try #require(drawArrival(), "A decode arriving during upload selection must get another frame")
+            #expect(!drawArrival())
+            #expect(!grid.cache.residentTextureNeedsMeaningfulUpgrade(uid))
+            return
         }
-        grid.streamTextures(visibleUIDs: [uid], overscanUIDs: [], allowUpgrade: true, uploadPixels: 256)
-        #expect(!grid.cache.residentTextureNeedsMeaningfulUpgrade(uid))
+
+        if diskState == "missing" || diskState == "failed" {
+            try FileManager.default.removeItem(at: cache.diskURL(for: uid))
+        } else if diskState == "damaged" {
+            try Data([0]).write(to: cache.diskURL(for: uid), options: .atomic)
+            try #require(cache.hasUsableDiskData(uid), "The old validation is still memoized")
+        } else if diskState == "invalid" {
+            cache.storeToDisk(Data([0]), for: uid)
+        }
+        let readsBeforeUpgrade = diagnostics.counter("thumb.ramDecodeMiss")
+
+        func draw(pixels: Int = 256, showing: Bool = true, allowUpgrade: Bool = true) -> Bool {
+            grid.streamTextures(
+                visibleUIDs: showing ? [uid] : [], overscanUIDs: [], allowUpgrade: allowUpgrade, uploadPixels: pixels)
+        }
+
+        func drawUntilReady() async throws {
+            while draw() {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+
+        #expect(draw(), "The larger tile keeps drawing while the sharper preview is pending")
+        if diskState != "cached" && diskState != "invalid" {
+            try #require(await source.flushSettledDemand(at: .infinity) == 1, "The undersized RAM image needs a source")
+        }
+        if diskState == "damaged" {
+            for _ in 0..<4 {
+                #expect(draw())
+                #expect(await source.flushSettledDemand(at: .infinity) == nil)
+            }
+            #expect(feed.memoryCGImage(for: uid)?.width == 96)
+            clock.advance(30)
+            #expect(!feed.feedCore.hasRecentVisibleDemand(within: 25))
+        }
+        releaseDownload.finish()
+
+        // Run only the frames that report pending quality work.
+        try await drawUntilReady()
+        #expect(diagnostics.counter("thumb.ramDecodeMiss") - readsBeforeUpgrade <= 2)
+        if diskState == "failed" || diskState == "invalid" {
+            #expect(grid.cache.isResident(uid))
+            #expect(grid.cache.residentTextureNeedsMeaningfulUpgrade(uid), "A failed source leaves the soft preview")
+            #expect(source.canRetryThumbnail(for: uid), "A failed quality upgrade is not a thumbnail refusal")
+            if diskState == "failed" {
+                #expect(!draw(showing: false, allowUpgrade: false))
+                #expect(!draw(allowUpgrade: false))
+                try #require(draw(), "Returning after scrolling may try the same size again")
+                try #require(await source.flushSettledDemand(at: .infinity) == 1)
+                try await drawUntilReady()
+                #expect(!grid.cache.residentTextureNeedsMeaningfulUpgrade(uid))
+            } else {
+                #expect(draw(pixels: 320), "A different visible size may try the source again")
+            }
+        } else {
+            #expect(!grid.cache.residentTextureNeedsMeaningfulUpgrade(uid))
+        }
     }
 
     /// Two visible thumbnails whose stored images are smaller than their tiles cannot get sharper. At critical pressure
