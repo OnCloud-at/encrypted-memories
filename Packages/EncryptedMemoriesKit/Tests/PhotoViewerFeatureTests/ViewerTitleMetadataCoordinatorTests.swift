@@ -5,6 +5,27 @@ import XCTest
 
 final class ViewerTitleMetadataCoordinatorTests: XCTestCase {
     @MainActor
+    func testOnlyNewNeighborsShareAReadAndMissingSlotsResolveIndividually() async {
+        let provider = MetadataProvider()
+        let items = (0..<6).map {
+            PhotoItem(
+                uid: PhotoUID(volumeID: "v", nodeID: "n\($0)"), captureTime: .distantPast, mediaType: "image/jpeg")
+        }
+        let coordinator = ViewerTitleMetadataCoordinator(metadataProvider: provider, placeNameResolver: nil)
+        for index in 2...3 {
+            coordinator.prepare(items: items, around: index)
+            for item in items[(index - 2)...(index + 2)] {
+                let result = await coordinator.resolve(item)
+                XCTAssertEqual(result.metadata?.filename, item.uid.nodeID)
+            }
+        }
+        let pages = await provider.pages
+        let singles = await provider.requested
+        XCTAssertEqual(pages, [["n0", "n1", "n3", "n4"]])
+        XCTAssertEqual(singles.sorted(), ["n1", "n2", "n5"])
+    }
+
+    @MainActor
     func testCancelledPrivacyResolutionCanResolveAfterReenabling() async {
         let places = TogglePlaceResolver()
         let item = PhotoItem(
@@ -40,13 +61,20 @@ final class ViewerTitleFormatterTests: XCTestCase {
     }
 }
 
-private actor MetadataProvider: PhotoMetadataProvider {
-    private var requested = Set<String>()
+private actor MetadataProvider: PhotoMetadataPageProvider {
+    private(set) var requested: [String] = []
+    private(set) var pages: [[String]] = []
+
+    func metadataPage(for uids: [PhotoUID]) async throws -> PhotoMetadataPage {
+        pages.append(uids.map(\.nodeID))
+        let values = uids.map { $0.nodeID == "n1" ? nil : PhotoMetadata(filename: $0.nodeID) }
+        return (values[...], { true })
+    }
 
     func metadata(for uid: PhotoUID) async throws -> PhotoMetadata {
-        requested.insert(uid.nodeID)
+        requested.append(uid.nodeID)
         let suffix = Double(uid.nodeID.dropFirst()) ?? 0
-        return PhotoMetadata(latitude: 48 + suffix / 10, longitude: 16.2)
+        return PhotoMetadata(filename: uid.nodeID, latitude: 48 + suffix / 10, longitude: 16.2)
     }
 }
 

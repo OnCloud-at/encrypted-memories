@@ -3407,12 +3407,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             let (reads, isCurrent) = try await SDKPhotoMetadataReader.readPage(
                 for: uids, client: bridge.photosClient, sharing: bridge.presentationNodeReads,
                 workMeasurements: bridge.workMeasurements)
-            try Task.checkCancellation()
-            guard await isCurrent(), !bridge.isShutDown else { throw CancellationError() }
-            let values = zip(uids, reads).map { uid, read in
-                read.map { bridge.recordMetadata($0, for: uid) }
-            }
-            return (ArraySlice(values), { await isCurrent() && !bridge.shutdownGate.isClosed })
+            let values = try SDKPhotoMetadataReader.pageValues(
+                for: uids, reads: reads, current: await isCurrent(), sessionClosed: bridge.isShutDown,
+                record: bridge.recordMetadata)
+            return (values, { await isCurrent() && !bridge.shutdownGate.isClosed })
         }
     }
 

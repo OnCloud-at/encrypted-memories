@@ -67,6 +67,17 @@ enum SDKPhotoMetadataReader {
         }
     }
 
+    static func pageValues(
+        for uids: [PhotoUID], reads: [ReadResult?], current: Bool, sessionClosed: Bool,
+        record: (ReadResult, PhotoUID) -> PhotoMetadata
+    ) throws -> ArraySlice<PhotoMetadata?> {
+        try Task.checkCancellation()
+        guard !sessionClosed else { throw CancellationError() }
+        // Leaving any shared album invalidates the page. Recheck access per photo before recording anything.
+        guard current else { return [] }
+        return ArraySlice(zip(uids, reads).map { uid, read in read.map { record($0, uid) } })
+    }
+
     private static func read(_ node: DriveNode?, for uid: PhotoUID? = nil) -> ReadResult? {
         switch node {
         case .photo(let photo):

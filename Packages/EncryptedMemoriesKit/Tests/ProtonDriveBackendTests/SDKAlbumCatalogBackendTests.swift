@@ -1,4 +1,5 @@
 import AlbumCore
+import CoreImage
 import Foundation
 import MediaLocationCore
 import PhotosCore
@@ -1143,7 +1144,7 @@ struct SDKNodeBatchReadTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    @MainActor func leavingASharedAlbumDiscardsBufferedLocations() async {
+    @MainActor func leavingASharedAlbumDiscardsBufferedLocations() async throws {
         let client = FakeSDKPhotoCatalogClient()
         let all = [locatedPhoto("first"), locatedPhoto("pin"), photoNode(id: "absent", albumIDs: [])]
         await configured(all, client: client)
@@ -1156,6 +1157,24 @@ struct SDKNodeBatchReadTests {
         #expect(await client.enumerateNodesCalls == 1)
         #expect(index.indexedUIDs() == [uids(all)[0]])
         #expect(index.scanProgress.failed == 2)
+
+        // While a ZIP page is in flight, leave an unrelated album. The originals are still accessible.
+        let originals = ["original-first", "original-second", "original-third"].map { photoNode(id: $0, albumIDs: []) }
+        await configured(originals, client: client)
+        await client.duringNextEnumeration {
+            try await backend.leaveSharedAlbum(AlbumNodeIdentifier(volumeID: "volume", nodeID: "another"))
+        }
+        let items = uids(originals).map { PhotoItem(uid: $0, captureTime: .distantPast, mediaType: "image/jpeg") }
+        let archive = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".zip")
+        defer { try? FileManager.default.removeItem(at: archive) }
+        let previous = await client.getNodeCalls
+        try await OriginalExportWriter.writeArchive(items: items, to: archive, provider: client) { _ in }
+        #expect(await client.leftSharedNodeIdentifiers.count == 2)
+        #expect(await client.getNodeCalls == previous + items.count)
+        let bytes = try Data(contentsOf: archive)
+        for item in items {
+            #expect(bytes.range(of: Data((item.uid.nodeID + ".jpg").utf8)) != nil)
+        }
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -1445,11 +1464,21 @@ private func scanLocations(
     return session.index
 }
 
-private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient, PhotoMetadataPageProvider {
+private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient, PhotoMetadataPageProvider, OriginalFileProvider {
+    func writeOriginal(
+        for uid: PhotoUID, to destination: URL, onProgress: @escaping @Sendable (Double) -> Void
+    ) throws {
+        let image = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 4, height: 4))
+        try CIContext().writeJPEGRepresentation(of: image, to: destination, colorSpace: CGColorSpaceCreateDeviceRGB())
+    }
+
     let reads = SDKPresentationNodeReads()
     func metadataPage(for uids: [PhotoUID]) async throws -> PhotoMetadataPage {
         let (results, isCurrent) = try await SDKPhotoMetadataReader.readPage(for: uids, client: self, sharing: reads)
-        return (ArraySlice(results.map { $0?.metadata }), isCurrent)
+        let values = try SDKPhotoMetadataReader.pageValues(
+            for: uids, reads: results, current: await isCurrent(), sessionClosed: false
+        ) { read, _ in read.metadata }
+        return (values, isCurrent)
     }
 
     func metadata(for uid: PhotoUID) async throws -> PhotoMetadata {
@@ -1602,6 +1631,9 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient, PhotoMetadataPag
         return nodes[nodeUid.sdkCompatibleIdentifier]
     }
 
+    private var duringEnumeration: (@Sendable () async throws -> Void)?
+    func duringNextEnumeration(_ action: @escaping @Sendable () async throws -> Void) { duringEnumeration = action }
+
     func failEnumeration(with error: any Error) { enumerationFailure = error }
     func failNode(_ uid: String, with error: ProtonDriveSDKError) { nodeFailures[uid] = error }
     private var omittedAnswer: String?
@@ -1622,6 +1654,9 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient, PhotoMetadataPag
             if cancelledEnumerateTokens.contains(cancellationToken) { throw CancellationError() }
             try await withCheckedThrowingContinuation { heldEnumerations[cancellationToken] = $0 }
         }
+        let action = duringEnumeration
+        duringEnumeration = nil
+        try await action?()
         if let enumerationFailure { throw enumerationFailure }
         // The SDK answers every UID once: with its node, its error, or as a missing node.
         let requested = enumerationDeliversReversed ? Array(nodeUids.reversed()) : nodeUids
