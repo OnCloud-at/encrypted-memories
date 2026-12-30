@@ -32,9 +32,9 @@ struct MobileBackupScreen: View {
     }
 
     static func photosBackupToggle(controller: PhotoLibraryBackupController) -> PhotoLibraryBackupToggle {
-        PhotoLibraryBackupToggle(controller, isAvailable: controller.isAvailable) {
-            PhotoBackupBackgroundCoordinator.shared.backupStopped()
-        }
+        PhotoLibraryBackupToggle(
+            controller, isAvailable: controller.isAvailable,
+            enableBackup: controller.enableFromUserAction, disableBackup: controller.disableFromUserAction)
     }
 }
 

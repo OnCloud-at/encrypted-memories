@@ -10,14 +10,14 @@ public struct PhotoLibraryBackupToggle: View {
     let disableBackup: @MainActor () -> Void
     @State private var requestingAccess = false
 
-    public init(_ controller: PhotoLibraryBackupController, isAvailable: Bool, onStop: @escaping () -> Void = {}) {
+    public init(
+        _ controller: PhotoLibraryBackupController, isAvailable: Bool,
+        enableBackup: (@MainActor () async -> Void)? = nil, disableBackup: (@MainActor () -> Void)? = nil
+    ) {
         self.controller = controller
         self.isAvailable = isAvailable
-        enableBackup = controller.enableBackup
-        disableBackup = {
-            onStop()
-            controller.disableBackup()
-        }
+        self.enableBackup = enableBackup ?? controller.enableBackup
+        self.disableBackup = disableBackup ?? controller.disableBackup
     }
 
     public var body: some View {

@@ -56,9 +56,6 @@ public struct MLSmartSearchPresentation: Sendable, Equatable {
                 unavailable = Self.unavailableNote(count: progress.permanentlyUnavailableAssets)
             case .failed(let failure):
                 aggregateStatus = Self.failureStatus(failure)
-                if case .failed(let modelFailure) = snapshot.phase, modelFailure.kind == failure.kind {
-                    retry = modelFailure.isRetryable
-                }
             }
         } else {
             aggregateStatus = nil
