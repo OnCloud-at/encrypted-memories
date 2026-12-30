@@ -224,30 +224,28 @@ import TimelineCore
         #expect(counts.last! < counts.max()!, "and are gone after the exchange")
     }
 
-    @Test func aStepRunsFromRestStraightToItsLevel() throws {
+    @Test(arguments: [false, true])
+    func aStepSettlesAtItsTarget(whileMoving: Bool) throws {
         let grid = try Grid()
-        var session = try grid.session(level: 2)
-        session.step(to: 3, at: 0)
-        let levels = run(&session, from: 0)
-        #expect(levels[0] > 2.01, "the motion starts in the first frame")
-        #expect(zip(levels, levels.dropFirst()).allSatisfy { $0 <= $1 }, "no way back, no overshoot")
+        var session = try grid.session(level: whileMoving ? 1 : 2)
+        if whileMoving {
+            session.step(to: 2, at: 0)
+            var levels = run(&session, from: 0, ticks: 9)
+            let time = 9 * Self.frame
+            let before = session.level
+            session.step(to: 3, at: time)
+            #expect(session.level == before, "the picture does not move at the command")
+            levels += run(&session, from: time)
+            let speeds = zip(levels, levels.dropFirst()).map { $1 - $0 }
+            #expect(speeds[8] > speeds[7] && speeds[8] < speeds[7] * 2, "the speed goes on and grows with the way")
+        } else {
+            session.step(to: 3, at: 0)
+            let levels = run(&session, from: 0)
+            #expect(levels[0] > 2.01, "the motion starts in the first frame")
+            #expect(zip(levels, levels.dropFirst()).allSatisfy { $0 <= $1 }, "no way back, no overshoot")
+        }
         #expect(session.isSettled && session.level == 3)
         #expect(session.frame(at: 10).draws.isEmpty, "the host draws the settled grid from here")
-    }
-
-    @Test func aSecondStepChangesOnlyTheTarget() throws {
-        let grid = try Grid()
-        var session = try grid.session(level: 1)
-        session.step(to: 2, at: 0)
-        var levels = run(&session, from: 0, ticks: 9)
-        let time = 9 * Self.frame
-        let before = session.level
-        session.step(to: 3, at: time)
-        #expect(session.level == before, "the picture does not move at the command")
-        levels += run(&session, from: time)
-        let speeds = zip(levels, levels.dropFirst()).map { $1 - $0 }
-        #expect(speeds[8] > speeds[7] && speeds[8] < speeds[7] * 2, "the speed goes on and grows with the way")
-        #expect(session.isSettled && session.level == 3)
     }
 
     @Test func aReleaseSettlesOnThePhotosOnScreen() throws {
