@@ -125,11 +125,11 @@ import Testing
     }
 
     @Test func renderedCachedTimelineIsPresentableWhileAuthoritativeRefreshContinues() async {
-        let cached = photo("cached", month: 1)
-        let remote = photo("remote", month: 1)
+        let cached = [photo("cached-later", month: 2), photo("cached-earlier", month: 1)]
+        let remote = [photo("remote-later", month: 3), photo("remote-earlier", month: 1)]
         let repository = ControlledStartupRepository(
-            cached: [section([cached])],
-            remote: [section([remote])]
+            cached: [section(cached)],
+            remote: [section(remote)]
         )
         let model = TimelineViewModel(
             repository: repository,
@@ -140,18 +140,19 @@ import Testing
         await repository.waitUntilRemoteRequested()
         let concurrentLoad = Task { await model.load() }
 
-        #expect(model.allItems.map(\.uid) == [cached.uid])
-        #expect(model.initialLibraryLoadState == .loadingContent(count: 1, usingCachedInventory: true))
+        #expect(model.allItems == cached)
+        #expect(model.initialLibraryLoadState == .loadingContent(count: 2, usingCachedInventory: true))
         model.markInitialContentReady()
         #expect(
-            model.initialLibraryLoadState == .contentReady(count: 1),
+            model.initialLibraryLoadState == .contentReady(count: 2),
             "a fully rendered non-empty cache must not wait behind network validation")
 
         await repository.releaseRemote()
         await load.value
         await concurrentLoad.value
-        #expect(model.initialLibraryLoadState == .contentReady(count: 1))
-        #expect(model.allItems.map(\.uid) == [remote.uid])
+        #expect(model.initialLibraryLoadState == .contentReady(count: 2))
+        #expect(model.allItems == remote)
+        #expect(model.wholeLibraryTimeline.items == Array(remote.reversed()))
         #expect(
             await repository.remoteRequestCount == 1,
             "transient duplicate SwiftUI hosts must share one authoritative startup request")

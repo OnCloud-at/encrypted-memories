@@ -533,7 +533,7 @@ public final class TimelineViewModel {
         // If this route was loaded earlier this session, show it immediately and
         // refresh behind. Only the very first visit shows the loading animation.
         if let cached = filterCache.load(f, activeRoute: filter) {
-            let items = cached.flatMap(\.items)
+            let items = Self.presentationItems(in: cached)
             allItems = items
             state = items.isEmpty ? .empty : .loaded(cached)
         } else {
@@ -543,7 +543,7 @@ public final class TimelineViewModel {
             let sections = await normalizeOffMain(try await (library?.timeline(filter: f) ?? []), for: f).sections
             guard filter == f else { return }
             storeRoute(sections, for: f)
-            let items = sections.flatMap(\.items)
+            let items = Self.presentationItems(in: sections)
             // Only swap the grid if the content actually changed - otherwise keep the instant view (and the
             // user's scroll position) untouched.
             if items != allItems {
@@ -1379,7 +1379,7 @@ public final class TimelineViewModel {
             noteRefresh("unchangedSkip")
             return
         }
-        let items = sections.flatMap(\.items)
+        let items = Self.presentationItems(in: sections)
         allItems = items
         state = items.isEmpty ? .empty : .loaded(sections)
         noteRefresh("applied")
@@ -1489,7 +1489,7 @@ public final class TimelineViewModel {
                     contentUnchanged: true
                 )
             }
-            let items = sections.flatMap(\.items)
+            let items = Self.presentationItems(in: sections)
             let wholeLibraryChange = comparison?.wholeLibraryChange
             let addedUIDs =
                 f == .all
@@ -1595,9 +1595,13 @@ public final class TimelineViewModel {
     }
 
     private func publish(_ sections: [TimelineSection]) {
-        let items = sections.flatMap(\.items)
+        let items = Self.presentationItems(in: sections)
         allItems = items
         state = items.isEmpty ? .empty : .loaded(sections)
+    }
+
+    private static func presentationItems(in sections: [TimelineSection]) -> [PhotoItem] {
+        sections.count == 1 ? sections[0].items : sections.flatMap(\.items)
     }
 
     /// The source inventory refused a refreshed whole-library listing.
