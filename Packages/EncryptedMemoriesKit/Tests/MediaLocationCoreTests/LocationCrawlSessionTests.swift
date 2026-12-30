@@ -65,7 +65,7 @@ import Testing
             let (held, release) = AsyncStream<Void>.makeStream()
             defer { release.finish() }
             var start = fixture.start()
-            start.location = { _ in
+            start.location = .init { _ in
                 signal.yield()
                 for await _ in held {}
                 return .noLocation
@@ -377,7 +377,7 @@ private struct Fixture {
         let probes = probes
         return LocationCrawlSession.Start(
             accountUID: "acct",
-            location: { _ in
+            location: .init { _ in
                 _ = probes.increment()
                 return .found(latitude: 47.8, longitude: 13.0)
             },

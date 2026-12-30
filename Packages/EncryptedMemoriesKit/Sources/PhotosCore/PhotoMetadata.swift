@@ -48,3 +48,11 @@ public struct PhotoMetadata: Sendable, Equatable {
 public protocol PhotoMetadataProvider: Sendable {
     func metadata(for uid: PhotoUID) async throws -> PhotoMetadata
 }
+
+/// Nil slots and answers invalidated before use need a fresh individual read.
+package typealias PhotoMetadataPage = (values: ArraySlice<PhotoMetadata?>, isCurrent: @Sendable () async -> Bool)
+
+/// Optional shortcut for a prefix of the requested UIDs.
+package protocol PhotoMetadataPageProvider: PhotoMetadataProvider {
+    func metadataPage(for uids: [PhotoUID]) async throws -> PhotoMetadataPage
+}

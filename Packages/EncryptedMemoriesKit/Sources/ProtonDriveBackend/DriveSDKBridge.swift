@@ -41,7 +41,7 @@ private final class ProvisionalListingInventory {
 /// capabilities (albums, sharing, upload) can be added without touching the UI layer.
 actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailProvider, ThumbnailBatchLoader,
     PriorityThumbnailBatchLoader, FullMediaProvider, OriginalByteStreamProvider, OriginalFileProvider,
-    VideoStreamProvider, PhotoMetadataProvider, BurstGroupProvider, PhotoLibraryProvider, FavoritesProvider,
+    VideoStreamProvider, PhotoMetadataPageProvider, BurstGroupProvider, PhotoLibraryProvider, FavoritesProvider,
     PhotoLibrarySaving, TrashProvider, EditedPhotoOriginalProviding, PhotoNameSearchProvider
 {
     private let photosClient: EncryptedMemoriesClient
@@ -3373,9 +3373,27 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         }
     }
 
+    func metadataPage(for uids: [PhotoUID]) async throws -> PhotoMetadataPage {
+        try await withOpenSession(cause: .viewerMetadata) { bridge in
+            let (reads, isCurrent) = try await SDKPhotoMetadataReader.readPage(
+                for: uids, client: bridge.photosClient, sharing: bridge.presentationNodeReads,
+                workMeasurements: bridge.workMeasurements)
+            try Task.checkCancellation()
+            guard await isCurrent(), !bridge.isShutDown else { throw CancellationError() }
+            let values = zip(uids, reads).map { uid, read in
+                read.map { bridge.recordMetadata($0, for: uid) }
+            }
+            return (ArraySlice(values), { await isCurrent() && !bridge.shutdownGate.isClosed })
+        }
+    }
+
     private func metadataImpl(for uid: PhotoUID) async throws -> PhotoMetadata {
         let read = try await SDKPhotoMetadataReader.read(
             for: uid, client: photosClient, sharing: presentationNodeReads, workMeasurements: workMeasurements)
+        return recordMetadata(read, for: uid)
+    }
+
+    func recordMetadata(_ read: SDKPhotoMetadataReader.ReadResult, for uid: PhotoUID) -> PhotoMetadata {
         let metadata = read.metadata
         photoDetailsResolved(for: uid, order: read.timelineOrder, mimeType: metadata.mimeType)
         if let duration = metadata.durationSeconds {

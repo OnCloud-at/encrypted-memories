@@ -269,6 +269,12 @@ struct SDKPresentationNodeReadKey: Hashable, Sendable {
     let client: ObjectIdentifier
     let volumeID: String
     let nodeID: String
+
+    init(_ uid: SDKNodeUid, client: any SDKPhotoCatalogClient) {
+        self.client = ObjectIdentifier(client)
+        volumeID = uid.volumeID
+        nodeID = uid.nodeID
+    }
 }
 
 enum SDKNodeRead {
@@ -302,9 +308,7 @@ enum SDKNodeRead {
             }
         }
         guard let sharing else { return try await read() }
-        let key = SDKPresentationNodeReadKey(
-            client: ObjectIdentifier(client), volumeID: uid.volumeID, nodeID: uid.nodeID)
-        return try await sharing.run(key, operation: read)
+        return try await sharing.run(.init(uid, client: client), operation: read)
     }
 
     /// The most UIDs that one `enumerateNodes` call carries.
@@ -324,7 +328,7 @@ enum SDKNodeRead {
         return page.nodes
     }
 
-    /// Only ranking can use a partial page. Strict callers go through nodes above.
+    /// Ranking and location reads can use partial answers. Strict callers go through nodes above.
     struct Page: Sendable {
         var nodes: [(SDKNodeUid, DriveNode?)] = []
         var failure: (any Error)?

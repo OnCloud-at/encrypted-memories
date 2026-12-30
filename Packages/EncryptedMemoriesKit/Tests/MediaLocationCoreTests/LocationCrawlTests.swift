@@ -379,6 +379,59 @@ private func waitUntil(timeout: Duration = .seconds(5), _ condition: @MainActor 
         #expect(await waits.values == [.seconds(1), .seconds(1), .seconds(1)])
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func aLocationPageYieldsBeforeDeliveryAndStopsWithTheCrawl() async {
+        let directory = tempDir()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = makeStore(directory)
+        let index = await PhotoLocationIndex()
+        let visible = Flag()
+        let (decisions, decision) = AsyncStream<Bool>.makeStream()
+        let crawl = LocationCrawl(saveEvery: 2, sleep: { _ in decision.yield(false) })
+        let ids = [uid("a"), uid("b"), uid("c")]
+        await crawl.start(
+            uids: ids, captureDates: [:], location: { _ in .noLocation }, index: index, store: store,
+            shouldYield: { visible.get() },
+            waitWhileYielding: { _ in
+                decision.yield(true)
+                throw CancellationError()
+            },
+            page: { page in
+                #expect(page == Array(ids.prefix(2)))
+                visible.set(true)
+                return (ArraySlice(page.map { _ in PhotoMetadata() }), { true })
+            }, runtimeState: LibraryRuntimeState())
+        #expect(await decisions.first { _ in true } == true)
+        await crawl.cancel()
+        #expect(await index.indexedUIDs().isEmpty)
+        #expect(store.loadSnapshot().noLocationUIDs.isEmpty)
+    }
+
+    @Test(arguments: [
+        LibraryRuntimeSnapshot(thermalLevel: .serious), LibraryRuntimeSnapshot(memoryPressure: .warning),
+        LibraryRuntimeSnapshot(memoryHeadroom: .critical),
+        LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted),
+    ])
+    func constrainedScansReadOnePhotoAtATime(_ state: LibraryRuntimeSnapshot) async {
+        let directory = tempDir()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = makeStore(directory)
+        let index = await PhotoLocationIndex()
+        let crawl = LocationCrawl(sleep: { _ in })
+        let (lines, sink) = AsyncStream<String>.makeStream()
+        let ids = [uid("a"), uid("b")]
+        await crawl.start(
+            uids: ids, captureDates: [:], location: { _ in .noLocation }, index: index, store: store,
+            log: { sink.yield($0) },
+            page: { _ in
+                Issue.record("unexpected page")
+                return ([], { true })
+            },
+            runtimeState: LibraryRuntimeState(initial: state))
+        for await line in lines where line.contains("completed") || line.contains("FAILED") { break }
+        #expect(store.loadSnapshot().noLocationUIDs == Set(ids))
+    }
+
     @Test func seriousHeatStretchesThePauseBetweenTwoPhotosAndNothingElse() async throws {
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

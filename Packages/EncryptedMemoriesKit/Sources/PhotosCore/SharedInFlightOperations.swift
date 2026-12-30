@@ -15,6 +15,7 @@ package actor SharedInFlightOperations<Key: Hashable & Sendable, Value: Sendable
 
     private var flights: [UUID: Flight] = [:]
     private var current: [Key: UUID] = [:]
+    package private(set) var generation: UInt64 = 0
     #if DEBUG
         private var callerCountWatchers: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
     #endif
@@ -36,6 +37,11 @@ package actor SharedInFlightOperations<Key: Hashable & Sendable, Value: Sendable
         }
     }
 
+    /// Stop a speculative page before the first key the single reader can already share.
+    package func availablePrefix(in keys: [Key]) -> (count: Int, generation: UInt64) {
+        (keys.prefix { current[$0] == nil }.count, generation)
+    }
+
     /// The callers that wait now, over all running operations.
     package var waitingCallers: Int { flights.values.reduce(0) { $0 + $1.waiters.count } }
 
@@ -51,11 +57,12 @@ package actor SharedInFlightOperations<Key: Hashable & Sendable, Value: Sendable
     #endif
 
     package func invalidate() {
+        generation &+= 1
         current.removeAll()
     }
 
     package func invalidateAndJoin() async {
-        current.removeAll()
+        invalidate()
         let tasks = flights.values.compactMap(\.task)
         for task in tasks { task.cancel() }
         for task in tasks { await task.value }
