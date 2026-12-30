@@ -192,20 +192,22 @@ extension DriveSessionStubSuite {
                         "Photo": ["MainPhotoLinkID": NSNull(), "RelatedPhotosLinkIDs": children] as [String: Any]
                     ]
                 ]
-                func response(_ photo: [String: Any], _ ids: ArraySlice<String>) throws -> String {
-                    let links = [photo] + ids.map { id in activeVideo.merging(["LinkID": id]) { _, new in new } }
+                func response(_ photos: [[String: Any]], _ ids: ArraySlice<String>) throws -> String {
+                    let links = photos + ids.map { id in activeVideo.merging(["LinkID": id]) { _, new in new } }
                     return String(
                         decoding: try JSONSerialization.data(withJSONObject: ["Code": 1000, "Links": links]),
                         as: UTF8.self)
                 }
-                let first = try response(parent, children.dropLast())
-                for change in ["none", "state", "parent"] {
+                let first = try response([parent], children.dropLast())
+                for change in ["none", "state", "parent", "missing"] {
                     var last = parent
                     if change == "state" { last["State"] = 2 }
                     if change == "parent" { last["ParentLinkID"] = "changed" }
                     StubURLProtocol.routeSequence(
                         "POST /drive/shares/share1/links/fetch_metadata",
-                        responses: [(200, first), (200, try response(last, children.suffix(1)))])
+                        responses: [
+                            (200, first), (200, try response(change == "missing" ? [] : [last], children.suffix(1))),
+                        ])
                     let before = try metadataRequestLinkIDs().count
                     let read = try await service.compounds(of: ["main"], trashed: [], strict: true)
                     let ids = try metadataRequestLinkIDs().dropFirst(before)
