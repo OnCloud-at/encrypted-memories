@@ -2829,6 +2829,70 @@ final class ExactDuplicateFinderTests: XCTestCase {
         }
     }
 
+    func testLegacyKeeperGoneNeedsEveryOriginal() async {
+        let kept = server.seedLink(digest: digest("a"))
+        let source = server.seedLink(digest: digest("a"))
+        let other = server.seedLink(digest: digest("a"))
+        var intent = pendingIntent(kept: kept, duplicate: source, and: other, seed: "a", trashedAt: server.serverTime)
+        intent.recoveryRequirements = [kept.nodeID: .init(files: [.init(link: kept.nodeID, hash: hash("a"))])]
+        server.personTrash(kept)
+        server.personEmptyTrash()
+        server.personTrash(other)
+        XCTAssertTrue(mergeJournal.record([intent]))
+        let partial = await finder.confirmNoPendingMerges()
+        XCTAssertFalse(partial)
+        XCTAssertEqual(state(of: other), .active)
+        let complete = await finder.confirmNoPendingMerges()
+        XCTAssertTrue(complete)
+        XCTAssertEqual(mergeJournal.pendingMerges()?.count, 0)
+
+        intent.recoveryReadPending = true
+        XCTAssertTrue(mergeJournal.record([intent]))
+        let interrupted = await finder.confirmNoPendingMerges()
+        XCTAssertTrue(interrupted)
+        intent.recoveryRequirements?[kept.nodeID]?.namedRelatedLinks = ["missing"]
+        XCTAssertTrue(mergeJournal.record([intent]))
+        let missingChild = await finder.confirmNoPendingMerges()
+        XCTAssertFalse(missingChild)
+    }
+
+    func testConcurrentSourceRestoreCannotUndoALaterKeeperDeletion() async {
+        let base = EditScenarioServer()
+        server = base
+        let kept = base.seedLink(digest: digest("a"))
+        let source = base.seedLink(digest: digest("a"))
+        let intent = pendingIntent(kept: kept, duplicate: source, seed: "a", trashedAt: base.serverTime)
+        XCTAssertTrue(mergeJournal.record([intent]))
+        base.personTrash(source)
+        base.serverTime += 7200
+        base.personTrash(kept)
+        base.makeDetailsUnreadable(of: kept)
+        base.afterNextVisibilityRead { base.personRestore(source) }
+        await finder.resolvePendingMerges()
+        XCTAssertEqual(state(of: source), .active)
+        XCTAssertEqual(state(of: kept), .trashed)
+    }
+
+    func testRestoringTheKeeperAndSourcesFitsOneRequest() async {
+        let kept = server.seedLink(digest: digest("a"))
+        let limit = ExactDuplicateFinder.maximumTrashRequestSize
+        let sources = (0..<limit).map { _ in server.seedLink(digest: digest("a")) }
+        server.setStoredDetails([StoredDetail(section: "Camera", field: "Model", value: Data("[6]".utf8))], of: kept)
+        let intent = ExactDuplicateMergeIntent(
+            volumeID: kept.volumeID, kept: kept.nodeID, contentHash: hash("a"), hashKeyEpoch: epoch,
+            members: sources.map {
+                .init(link: $0.nodeID, moves: [.init(from: $0.nodeID, to: kept.nodeID, contentHash: hash("a"))])
+            }, trashedAt: server.serverTime)
+        XCTAssertTrue(mergeJournal.record([intent]))
+        for uid in sources + [kept] { server.personTrash(uid) }
+        await finder.resolvePendingMerges()
+        XCTAssertEqual(state(of: kept), .active)
+        XCTAssertEqual(sources.filter { state(of: $0) == .active }.count, limit - 1)
+        XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
+        let complete = await finder.confirmNoPendingMerges()
+        XCTAssertTrue(complete)
+    }
+
     func testASecondDeletionWhileRestoringTheSourceStands() async throws {
         for video in [true, false] {
             let base = EditScenarioServer()

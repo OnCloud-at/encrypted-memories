@@ -2615,10 +2615,12 @@ public struct ExactDuplicateFinder: Sendable {
             throw RecoveryEvidenceFailure.unsafeToRestore
         } catch {
             try Task.checkCancellation()
-            try await restoreRecoverableFiles(&intent, alternatives: alternatives, restored: &restored)
+            try await restoreRecoverableFiles(
+                &intent, initial: visibility, alternatives: alternatives, restored: &restored)
             throw error
         }
-        let deletion = try await restoreRecoverableFiles(&intent, alternatives: alternatives, restored: &restored)
+        let deletion = try await restoreRecoverableFiles(
+            &intent, initial: visibility, alternatives: alternatives, restored: &restored)
         if mains[intent.kept]?.isActive == false {
             let current = try await readAfterTrash(links)
             if let deletion, current[intent.kept] != deletion {
@@ -2660,13 +2662,19 @@ public struct ExactDuplicateFinder: Sendable {
             else { return false }
             return evidence.namedRelatedLinks.allSatisfy { evidence.relatedDetails[$0]?.isEmpty == false }
         }
+        // Version 1.2.3 recorded the keeper's files without its single values.
+        let keeper = intent.recoveryRequirements?[intent.kept]
+        let legacyKeeperGone =
+            visibility[intent.kept] == nil && keeper?.singleValues.isEmpty == true
+            && keeper?.files.contains(.init(link: intent.kept, hash: intent.contentHash)) == true
         var refreshedCheckpoint = interruptedRead
         if interruptedRead {
             // Corroborate the complete compound. A restored main can omit a child that is still in the trash.
             for link in links {
                 guard let copy = copies[link] else {
                     if visibility[link] == nil, intent.recoveryRequiresOriginals != true,
-                        firstEpoch == intent.hashKeyEpoch, completeOriginal(link, in: intent)
+                        firstEpoch == intent.hashKeyEpoch,
+                        (link == intent.kept && legacyKeeperGone) || completeOriginal(link, in: intent)
                     {
                         continue
                     }
@@ -2691,9 +2699,10 @@ public struct ExactDuplicateFinder: Sendable {
         let sourcesComplete = intent.members.allSatisfy { completeOriginal($0.link, in: intent) }
         // Unreadable details cannot strand a deliberate deletion. Only the original sources can settle it.
         let originalsOnly =
-            restoredAfterDeletion && intent.members.allSatisfy { mains[$0.link]?.isActiveMain == true }
-            && copies[intent.kept]?.fileCountMatches == true
-            && copies[intent.kept]?.compound.main.contentHash == intent.contentHash
+            legacyKeeperGone
+            || (restoredAfterDeletion && intent.members.allSatisfy { mains[$0.link]?.isActiveMain == true }
+                && copies[intent.kept]?.fileCountMatches == true
+                && copies[intent.kept]?.compound.main.contentHash == intent.contentHash)
         let protectKeeper = !originalsOnly && mains[intent.kept]?.isActive != true
         guard !protectKeeper || completeOriginal(intent.kept, in: intent) else { return nil }
         let allowsHolder = !originalsOnly && sameEpoch && sourcesComplete && intent.recoveryRequiresOriginals != true
@@ -3009,7 +3018,8 @@ public struct ExactDuplicateFinder: Sendable {
     /// Decide which originals to return together, before restoring a source removes its server trash time.
     @discardableResult
     private func restoreRecoverableFiles(
-        _ intent: inout ExactDuplicateMergeIntent, alternatives: Set<String>, restored: inout Bool
+        _ intent: inout ExactDuplicateMergeIntent, initial: [String: RemoteLinkVisibility], alternatives: Set<String>,
+        restored: inout Bool
     ) async throws -> RemoteLinkVisibility? {
         let sources = intent.members.map(\.link)
         let links = sources + [intent.kept]
@@ -3020,10 +3030,14 @@ public struct ExactDuplicateFinder: Sendable {
         let later = isLaterDeletion(of: intent.kept, in: mains, after: sources, trashedAt: intent.trashedAt)
         let trashed = links.filter { link in
             guard let state = mains[link], Self.isExplicitMain(state), !state.isActive else { return false }
-            return link != intent.kept || (!later && !covered)
+            return link != intent.kept || (mains == initial && !later && !covered)
         }
         restored = restored || !trashed.isEmpty
-        try await restore(trashed, volumeID: intent.volumeID)
+        // Include the keeper in the first request. Leave excess sources for the next check.
+        try await restore(Array(trashed.suffix(Self.maximumTrashRequestSize)), volumeID: intent.volumeID)
+        guard trashed.count <= Self.maximumTrashRequestSize else {
+            throw UploadError.internalFailure(.mergedDuplicateLibraryCopyMissing)
+        }
 
         var childrenByParent: [String: Set<String>] = [intent.kept: keeperChildren]
         for member in intent.members {
