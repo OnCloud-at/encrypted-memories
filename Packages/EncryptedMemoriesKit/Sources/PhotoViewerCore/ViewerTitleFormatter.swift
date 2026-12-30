@@ -1,4 +1,5 @@
 import Foundation
+import PhotosCore
 
 /// Derives the two-line center title for the viewer top bar.
 ///
