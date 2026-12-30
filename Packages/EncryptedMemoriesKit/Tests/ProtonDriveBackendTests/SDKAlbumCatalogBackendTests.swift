@@ -1437,6 +1437,23 @@ struct SDKNodeBatchReadTests {
         await #expect(throws: ProtonDriveSDKError.self) { try await backend.rankingFacts(of: uids(all)) }
     }
 
+    @Test func oneUnavailablePhotoDoesNotRenameOtherOriginalsInTheArchive() async throws {
+        let client = FakeSDKPhotoCatalogClient()
+        // A fallback uses the first eight characters of the node ID, so every full name must be longer.
+        let originals = (0..<4).map { photoNode(id: "original-item-\($0)", albumIDs: []) }
+        await configured(originals, client: client)
+        await client.failNode(
+            originals[2].uid.sdkCompatibleIdentifier, with: ProtonFailureTestFixture.api(httpCode: 503, wrapped: true))
+        let items = uids(originals).map { PhotoItem(uid: $0, captureTime: .distantPast, mediaType: "image/jpeg") }
+        let archive = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".zip")
+        defer { try? FileManager.default.removeItem(at: archive) }
+        try await OriginalExportWriter.writeArchive(items: items, to: archive, provider: client) { _ in }
+        let bytes = try Data(contentsOf: archive)
+        for index in [0, 1, 3] {
+            #expect(bytes.range(of: Data((items[index].uid.nodeID + ".jpg").utf8)) != nil)
+        }
+    }
+
     @Test func readsForAWriteAndTheAlbumListUseBatches() async throws {
         let client = FakeSDKPhotoCatalogClient()
         let all = photos(8)
