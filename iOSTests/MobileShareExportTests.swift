@@ -52,6 +52,38 @@ struct MobileShareExportTests {
         }
     }
 
+    @Test func hidingTheOriginalMemoryDuringDownloadStopsTheShare() async throws {
+        try await SharingLocationPreferenceLease.with(storedValue: false) {
+            let memory = item("memory")
+            let exported = item("blocked")
+            let backend = ShareExportTestBackend()
+            let selection = MobileGridSelectionController()
+            var hidden: Set<PhotoUID> = []
+            MobilePhotoViewer.exportViewerShare(
+                through: selection, items: [exported], backend: backend, failureMessage: "Export failed",
+                canShare: { !hidden.contains(memory.uid) })
+            await backend.waitUntilBlocked()
+            let directory = try #require(await backend.directory(for: exported.uid.nodeID))
+            defer {
+                selection.sharePayload = nil
+                try? FileManager.default.removeItem(at: directory)
+            }
+            hidden.insert(memory.uid)
+            await backend.release()
+            _ = try await pollUntil { !selection.isExporting }
+            #expect(selection.sharePayload == nil)
+            #expect(!FileManager.default.fileExists(atPath: directory.path))
+        }
+    }
+
+    @Test func hidingTheLastMemoryClosesWithoutReplacingThePages() {
+        var closed = false
+        var items = [item("last-memory")]
+        MobilePhotoViewer.updateMemoryPages([], dismiss: { closed = true }, replace: { items = $0 })
+        #expect(closed)
+        #expect(items.map(\.uid.nodeID) == ["last-memory"])
+    }
+
     @Test func discardedPresentationOwnerDoesNotRetainExportOrLeavePlaintext() async throws {
         let backend = ShareExportTestBackend()
         var owner: MobileGridSelectionController? = MobileGridSelectionController()

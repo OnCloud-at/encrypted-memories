@@ -949,11 +949,11 @@ struct MobilePhotoViewer: View {
     private func shareCurrentItem() {
         guard libraryModel.backend != nil, let page = currentBaseItem, let result = shareDecision else { return }
         guard case .burstReadFailed = result else {
-            share(result)
+            share(result, for: page)
             return
         }
         rereadBurst(for: page) {
-            if let result = shareDecision { share(result) }
+            if let result = shareDecision { share(result, for: page) }
         }
     }
 
@@ -967,7 +967,7 @@ struct MobilePhotoViewer: View {
         }
     }
 
-    private func share(_ result: BurstExportExpansion.Result) {
+    private func share(_ result: BurstExportExpansion.Result, for page: PhotoItem) {
         switch result {
         case .success(let items, let expandedSingleSeries):
             let failureMessage = MobileViewerShareFailureText.message(
@@ -976,7 +976,12 @@ struct MobilePhotoViewer: View {
                 shareProbeForTesting?.record(
                     .shared(nodeIDs: items.map(\.uid.nodeID), failureMessage: failureMessage))
             #endif
-            selection.startShare(items: items, backend: libraryModel.viewerMedia, failureMessage: failureMessage)
+            let canShare: (@MainActor () -> Bool)? = memorySource.map { source in
+                { [weak source] in source?.visibleViewerItems(in: [page]).isEmpty == false }
+            }
+            Self.exportViewerShare(
+                through: selection, items: items, backend: libraryModel.viewerMedia,
+                failureMessage: failureMessage, canShare: canShare)
         case .burstReadFailed:
             // Nothing leaves the app for a burst the viewer could not read completely.
             let message = String(localized: "viewer.share_burst_load_failed")
@@ -1171,6 +1176,14 @@ struct MobilePhotoViewer: View {
         apply(remaining)
     }
 
+    static func exportViewerShare(
+        through selection: MobileGridSelectionController, items: [PhotoItem],
+        backend: any OriginalFileProvider & PhotoMetadataProvider, failureMessage: String,
+        canShare: (@MainActor () -> Bool)?
+    ) {
+        selection.startShare(items: items, backend: backend, failureMessage: failureMessage, canShare: canShare)
+    }
+
     /// Swaps photos that the backup replaced for their replacement; see `ViewerReplacementFollow`.
     private func followLibraryReplacements() {
         guard followsLibraryReplacements else { return }
@@ -1183,25 +1196,38 @@ struct MobilePhotoViewer: View {
         // A returning UID, such as the tile of a second edit, must not show the image of its last showing.
         imageStore.forget(followed.arrived)
         apply(followed)
+        removeHiddenMemories()
     }
 
     private func apply(_ followed: ViewerReplacementFollow.Followed) {
         pages = followed.pages
         itemsRevision &+= 1
         index = followed.current
-        removeHiddenMemories()
     }
 
     private func removeHiddenMemories() {
         guard let memorySource else { return }
         let visible = memorySource.visibleViewerItems(in: items)
         guard visible.count < items.count else { return }
-        let currentUID = currentBaseItem?.uid
-        let fallback = min(index, visible.count - 1)
-        pages = TimelineSnapshot(trustingOrderOf: visible)
-        itemsRevision &+= 1
-        index = currentUID.flatMap { pages.index(of: $0) } ?? max(0, fallback)
-        if visible.isEmpty { dismiss() }
+        Self.updateMemoryPages(
+            visible, dismiss: { dismiss() },
+            replace: { visible in
+                let currentUID = currentBaseItem?.uid
+                let fallback = min(index, visible.count - 1)
+                pages = TimelineSnapshot(trustingOrderOf: visible)
+                itemsRevision &+= 1
+                index = currentUID.flatMap { pages.index(of: $0) } ?? max(0, fallback)
+            })
+    }
+
+    static func updateMemoryPages(
+        _ visible: [PhotoItem], dismiss: () -> Void, replace: ([PhotoItem]) -> Void
+    ) {
+        guard !visible.isEmpty else {
+            dismiss()
+            return
+        }
+        replace(visible)
     }
 
     /// Hardware-keyboard parity with the macOS viewer: arrow keys page, Escape closes. The buttons render
