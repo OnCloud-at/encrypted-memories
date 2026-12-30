@@ -776,10 +776,11 @@ public protocol UploadRemoteContentIndexStore: Sendable {
         nextCursor: Int,
         updatedAt: Date
     ) -> Bool
+    /// Nil when the build changed or the scan failed. An empty result is a complete scan.
     func stagedRemoteExternalIdentities(
         hashKeyEpoch: String,
         buildID: String
-    ) -> [String: UploadBackupExternalIdentity]
+    ) -> [String: UploadBackupExternalIdentity]?
     @discardableResult
     func finishRemoteContentIndexBuild(
         remoteAssetRecords: [UploadRemoteAssetIndexRecord],
@@ -986,6 +987,17 @@ public protocol UploadDuplicateChecking: Sendable {
     func hashKeyEpoch() async throws -> String
 }
 
+extension Dictionary where Key == String, Value == RemoteLinkVisibility {
+    package func confirmsBackup(
+        main: String, related: some Sequence<String>, rejectDraftMain: Bool = true
+    ) -> Bool {
+        guard self[main]?.copyAnswer(expectedMainLinkID: nil, rejectDraft: rejectDraftMain) == .active else {
+            return false
+        }
+        return related.allSatisfy { self[$0]?.copyAnswer(expectedMainLinkID: main, rejectDraft: false) == .active }
+    }
+}
+
 extension RemoteLinkVisibility {
     /// A main photo in the library: active, and no related file of another photo.
     public var isActiveMain: Bool { isActive && mainPhotoLinkID == nil }
@@ -1004,11 +1016,23 @@ extension RemoteLinkVisibility {
         case notFinal
     }
 
-    public var rootCopyAnswer: RootCopyAnswer {
-        guard hasExplicitState, hasExplicitPhotoState, !isExplicitDraft else { return .notFinal }
-        guard isActive else { return trashTime != nil && mainPhotoLinkID == nil ? .trashed : .notFinal }
+    enum CopyAnswer { case active, trashed, elsewhere, notFinal }
+
+    /// A related copy must name its expected main. Trash under another main never proves deletion here.
+    func copyAnswer(expectedMainLinkID: String?, rejectDraft: Bool = true) -> CopyAnswer {
+        guard hasExplicitState, hasExplicitPhotoState, !rejectDraft || !isExplicitDraft else { return .notFinal }
+        guard isActive else { return trashTime != nil && mainPhotoLinkID == expectedMainLinkID ? .trashed : .notFinal }
         guard trashTime == nil else { return .notFinal }
-        return isActiveMain ? .activeMain : .elsewhere
+        return mainPhotoLinkID == expectedMainLinkID ? .active : .elsewhere
+    }
+
+    public var rootCopyAnswer: RootCopyAnswer {
+        switch copyAnswer(expectedMainLinkID: nil) {
+        case .active: .activeMain
+        case .trashed: .trashed
+        case .elsewhere: .elsewhere
+        case .notFinal: .notFinal
+        }
     }
 }
 

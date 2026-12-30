@@ -695,7 +695,9 @@ final class UploadDedupePipelineTests: XCTestCase {
     }
 
     func testSuccessfulAwaitedReadsCannotSettleACancelledCaller() async throws {
-        for route in ["epoch", "candidate-role", "fallback-role", "revalidation-name", "revalidation-content"] {
+        for route in [
+            "epoch", "candidate-role", "fallback-role", "revalidation-name", "revalidation-content", "omission",
+        ] {
             let localStore = FakeIdentityStore()
             let localChecker = FakeChecker()
             let localPipeline = UploadDedupePipeline(store: localStore, checker: localChecker)
@@ -708,6 +710,7 @@ final class UploadDedupePipelineTests: XCTestCase {
             }
             await localPipeline.invalidateCachedRemoteState()
             switch route {
+            case "omission": localChecker.onBackupSnapshotLookup = { _ in withUnsafeCurrentTask { $0?.cancel() } }
             case "epoch": localChecker.onEpochLookup = { withUnsafeCurrentTask { $0?.cancel() } }
             case "candidate-role":
                 localChecker.remoteItemsByNameHash["nh(IMG_1.HEIC)"] = [
@@ -732,6 +735,11 @@ final class UploadDedupePipelineTests: XCTestCase {
             let before = localStore.record(for: d.source)
             let task = Task {
                 if route.hasPrefix("revalidation") { return try await localPipeline.revalidateKnownRemote(d) }
+                if route == "omission" {
+                    _ = try await localPipeline.remoteCommitObsolescence(
+                        linkID: "omitted", expectedMainLinkID: nil, isSecondary: false)
+                    return nil
+                }
                 return try await localPipeline.resolve(d).decision
             }
             do {
@@ -1950,11 +1958,46 @@ final class UploadDedupePipelineTests: XCTestCase {
                 hasExplicitPhotoState: isDraft, isExplicitDraft: isDraft)
             await assertWaitsForTheRemoteCopy(d)
             XCTAssertNil(store.record(for: d.source)?.outcome)
+            let answer = try await pipeline.remoteCommitObsolescence(
+                linkID: "video", expectedMainLinkID: nil, isSecondary: true)
+            XCTAssertNil(answer)
         }
         checker.linkVisibilityByID["video"] = .init(
             isActive: true, mainPhotoLinkID: "main", hasExplicitState: true)
         let recovered = try await pipeline.resolve(d)
         XCTAssertEqual(recovered.decision, .skip(.activeDuplicate, remoteLinkID: "video"))
+
+        typealias Answer = UploadRemoteCommitObsolescence
+        let cases: [(String, Bool, Answer?, Bool)] = [
+            ("main", true, nil, true), ("other", true, .moved, false),
+            ("main", false, .deleted, false), ("other", false, nil, false),
+        ]
+        for (role, active, result, backedUp) in cases {
+            let link = RemoteLinkVisibility(
+                isActive: active, mainPhotoLinkID: role, hasExplicitState: true, trashTime: active ? nil : 1)
+            checker.linkVisibilityByID["video"] = link
+            for (parent, expected) in [("main" as String?, result), (nil, Answer.presentWithoutMainBinding)] {
+                let answer = try await pipeline.remoteCommitObsolescence(
+                    linkID: "video", expectedMainLinkID: parent, isSecondary: true)
+                XCTAssertEqual(answer, expected)
+            }
+            let current = try await pipeline.confirmsCurrentBackup(mainLinkID: "main", relatedLinkIDs: ["video"])
+            XCTAssertEqual(current, backedUp)
+        }
+        let draft = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, isExplicitDraft: true)
+        let links = ["main": draft]
+        var active = draft
+        active.isExplicitDraft = false
+        var child = draft
+        child.mainPhotoLinkID = "main"
+        for root in [active, draft, child, RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)] {
+            let pair = ["main": root, "video": child]
+            XCTAssertEqual(pair.confirmsBackup(main: "main", related: ["video"]), root.rootCopyAnswer == .activeMain)
+        }
+        XCTAssertFalse(links.confirmsBackup(main: "main", related: []))
+        XCTAssertTrue(links.confirmsBackup(main: "main", related: [], rejectDraftMain: false))
+        XCTAssertFalse(links.confirmsBackup(main: "main", related: ["main"], rejectDraftMain: false))
     }
 
     func testAutomaticSecondaryReadsItsRoleThroughTheBackupProofRoute() async throws {

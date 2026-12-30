@@ -201,6 +201,8 @@ final class UploadRemoteLineageIndexStoreTests: XCTestCase {
         XCTAssertTrue(
             store.linksOmittedTwice(omitted: ["b"], returned: [], hashKeyEpoch: "other", interval: 0).isEmpty,
             "each key epoch keeps its own omissions")
+        XCTAssertTrue(replace(store, links: []))
+        XCTAssertEqual(settle(omitted: ["a", "b"], after: 60), [], "a fresh index starts a fresh count")
     }
 
     func testEventRefreshDeletesNamedOwnersAndPreservesOtherLineage() throws {

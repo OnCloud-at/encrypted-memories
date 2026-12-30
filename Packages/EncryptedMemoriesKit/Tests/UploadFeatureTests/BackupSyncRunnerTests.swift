@@ -5164,7 +5164,9 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(persistedIssue.nextAttemptAt, clock.now.addingTimeInterval(1))
         XCTAssertTrue(uploader.requests.isEmpty)
 
-        let secondFailure = makeRunner(identityResolver: PreparationFailingIdentityResolver(inner: makePipeline()))
+        let secondFailure = makeRunner(
+            identityResolver: PreparationFailingIdentityResolver(
+                inner: makePipeline(), error: UploadError.internalFailure(.duplicateIndexNotSaved)))
         _ = await secondFailure.runUntilDrained()
         persistedIssue = try XCTUnwrap(queueStore.runtimeIssueForTesting(for: .remoteIndexPreparation))
         XCTAssertEqual(persistedIssue.automaticRetryAttempt, 2)

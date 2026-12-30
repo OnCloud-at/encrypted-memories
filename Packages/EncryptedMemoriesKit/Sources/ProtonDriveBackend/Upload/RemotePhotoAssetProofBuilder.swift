@@ -55,10 +55,11 @@ struct DedupeXAttr: Decodable {
     }
 
     struct IOSPhotos: Decodable {
-        let iCloudID: String?
+        private let rawID: String?
+        var iCloudID: String? { rawID.flatMap { $0.contains("\0") ? nil : $0 } }
         let modificationTime: String?
         enum CodingKeys: String, CodingKey {
-            case iCloudID = "ICloudID"
+            case rawID = "ICloudID"
             case modificationTime = "ModificationTime"
         }
     }

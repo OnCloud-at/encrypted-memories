@@ -132,6 +132,7 @@ extension DriveSessionStubSuite {
             enum RateLimited: Sendable { case listPage, metadata }
 
             let bridge: DriveSDKBridge
+            let governor = ProtonRequestGovernor()
             let effects: ProtonPendingRemoteEffects
             let directory: URL
             private let removesDirectoryOnClose: Bool
@@ -180,7 +181,6 @@ extension DriveSessionStubSuite {
                     ownedDirectory ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                 removesDirectoryOnClose = ownedDirectory == nil
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let governor = ProtonRequestGovernor()
                 let session = DriveSession(
                     session: ProtonSession(uid: "test", accessToken: "", refreshToken: "", keyPassword: ""),
                     store: SessionKeychainStore(service: "at.oncloud.encryptedmemories.tests.never-used"),

@@ -605,12 +605,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         guard mainsChange == remoteMainsChangedCount else { return [:] }
         return candidates.filter { _, proof in
             guard let main = proof.remoteLinkIDs.first else { return false }
-            return proof.remoteLinkIDs.allSatisfy { id in
-                guard let link = metadata[id], link.isActive, link.hasExplicitState,
-                    link.hasExplicitPhotoState, link.trashTime == nil
-                else { return false }
-                return link.mainPhotoLinkID == (id == main ? nil : main)
-            }
+            return metadata.confirmsBackup(
+                main: main, related: proof.remoteLinkIDs.dropFirst(), rejectDraftMain: false)
         }
     }
 
@@ -916,10 +912,10 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             await progress(.init(phase: .indexing, completed: end, total: ids.count))
         }
         await progress(.init(phase: .applyingChanges, completed: ids.count, total: ids.count))
-        let externalIdentities = store.stagedRemoteExternalIdentities(
-            hashKeyEpoch: material.epoch,
-            buildID: build.buildID
-        )
+        guard
+            let externalIdentities = store.stagedRemoteExternalIdentities(
+                hashKeyEpoch: material.epoch, buildID: build.buildID)
+        else { throw UploadError.internalFailure(.duplicateIndexNotSaved) }
         // The first pass establishes the deterministic checkpoint source. The proof pass needs the relationships
         // of the library after the metadata is staged. When no event followed the event of the first pass, the
         // library is taken as unchanged (an assumption: the event feed does not lag the listing) and the groups of the
@@ -1217,8 +1213,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             return
         }
         let lineage = rows.lineageRows
-        let endpointFailures = Set(ids).intersection(fetched.endpointFailureIDs)
-        let omitted = Set(ids.filter { fetched.links[$0] == nil }).subtracting(endpointFailures)
+        let omitted = Set(ids).subtracting(fetched.links.keys).subtracting(fetched.endpointFailureIDs)
         let gone = store.linksOmittedTwice(
             omitted: omitted, returned: Set(fetched.links.keys).intersection(ids), hashKeyEpoch: material.epoch,
             interval: lineageRepairSweepInterval)
@@ -1235,7 +1230,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         }
         DebugLog.log(
             "[Dedupe] lineage repair links=\(ids.count) unresolved=\(unresolved.count) "
-                + "endpointFailure=\(endpointFailures.count) omitted=\(omitted.count - gone.count) gone=\(gone.count)")
+                + "endpointFailure=\(fetched.endpointFailureIDs.count) omitted=\(omitted.count - gone.count) gone=\(gone.count)"
+        )
     }
 
     private struct RemoteMetadataFetch {
@@ -1249,59 +1245,43 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         session: DriveSession
     ) async throws -> RemoteMetadataFetch {
         guard !ids.isEmpty else { return RemoteMetadataFetch(links: [:], endpointFailureIDs: []) }
-        let chunks = stride(from: 0, to: ids.count, by: UploadDedupePipeline.protonDuplicateBatchSize).map { start in
-            Array(ids[start..<min(start + UploadDedupePipeline.protonDuplicateBatchSize, ids.count)])
-        }
+        let chunks = ids.chunked(by: UploadDedupePipeline.protonDuplicateBatchSize)
         var links: [String: AlbumPhotoLinkBody] = [:]
         links.reserveCapacity(ids.count)
         var endpointFailureIDs: Set<String> = []
 
-        let reads = try await BoundedConcurrency.throwingMap(chunks, limit: Self.remoteMetadataRequestConcurrency) {
-            chunk -> [AlbumPhotoLinkBody]? in
+        typealias Reply = (rows: [AlbumPhotoLinkBody], complete: Bool)
+        @Sendable func read(_ chunk: [String]) async throws -> Reply {
             try Task.checkCancellation()
             do {
-                let links = try await session.fetchPhotoLinksMetadata(shareID: shareID, linkIDs: chunk)
+                let reply = try await session.readPhotoLinksMetadata(shareID: shareID, linkIDs: chunk)
                 try Task.checkCancellation()
-                return links
+                return (reply.links ?? [], reply.isComplete)
             } catch {
                 try UploadError.rethrowIfCancelled(error, nativeCancellation: .preserveOriginal)
-                return nil
+                return ([], false)
             }
         }
-        // A failed or unstarted chunk becomes endpoint failures; the targeted re-fetch below tries it once more.
-        for (chunk, read) in zip(chunks, reads) {
-            guard let batch = read else {
+        func record(_ reply: Reply, for chunk: [String]) {
+            let requested = Set(chunk)
+            // Usable rows stand on their own. Only a complete, attributable reply can prove an omission.
+            if !reply.complete || reply.rows.contains(where: { !requested.contains($0.linkID ?? "") }) {
                 endpointFailureIDs.formUnion(chunk)
-                continue
             }
-            for link in batch {
-                if let id = link.linkID { links[id] = link }
-            }
-        }
-
-        // One immediate targeted re-fetch repairs partial/missed metadata responses without ever
-        // downloading originals. A second failure becomes a typed unresolved row below; it does not
-        // turn an otherwise readable remote index into a global backup stop.
-        let missing = ids.filter { links[$0] == nil }
-        for start in stride(from: 0, to: missing.count, by: UploadDedupePipeline.protonDuplicateBatchSize) {
-            try Task.checkCancellation()
-            let batch = Array(
-                missing[start..<min(start + UploadDedupePipeline.protonDuplicateBatchSize, missing.count)])
-            let retry: [AlbumPhotoLinkBody]
-            do {
-                retry = try await session.fetchPhotoLinksMetadata(shareID: shareID, linkIDs: batch)
-                try Task.checkCancellation()
-            } catch {
-                try UploadError.rethrowIfCancelled(error, nativeCancellation: .preserveOriginal)
-                endpointFailureIDs.formUnion(batch)
-                continue
-            }
-            for link in retry {
+            for link in reply.rows {
                 if let id = link.linkID {
                     links[id] = link
                     endpointFailureIDs.remove(id)
                 }
             }
+        }
+
+        let reads = try await BoundedConcurrency.throwingMap(chunks, limit: remoteMetadataRequestConcurrency, read)
+        for (chunk, reply) in zip(chunks, reads) { record(reply, for: chunk) }
+
+        let missing = ids.filter { links[$0] == nil }
+        for chunk in missing.chunked(by: UploadDedupePipeline.protonDuplicateBatchSize) {
+            record(try await read(chunk), for: chunk)
         }
         if links.count < ids.count {
             DebugLog.log("[Dedupe] metadata re-fetch unresolved=\(ids.count - links.count)")
