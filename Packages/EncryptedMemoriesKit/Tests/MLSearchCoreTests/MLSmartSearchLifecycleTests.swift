@@ -3993,7 +3993,7 @@ import Testing
         let newFailure = uid("new-failure")
         let nativeFailure = uid("native-failure")
         let assets = [storedFailure, newFailure, nativeFailure] + (0..<4).map { uid("fresh\($0)") }
-        let native = RecordingNativeSearch(results: [], permanentlyUnavailable: [nativeFailure])
+        let native = RecordingNativeSearch(results: [], permanentlyUnavailable: [nativeFailure, storedFailure])
         let harness = try makeHarness(
             catalog: MLModelCatalog(entries: [entry]), payloads: [url: payload], assets: assets, nativeSearch: native
         )
