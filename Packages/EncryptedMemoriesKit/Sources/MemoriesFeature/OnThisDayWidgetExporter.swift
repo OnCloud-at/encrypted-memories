@@ -656,7 +656,7 @@ private final class Worker: @unchecked Sendable {
     func export(_ request: ExportRequest, thumbnail: OnThisDayWidgetExporter.CachedThumbnail) async -> ExportResult {
         guard !blockedByOtherOwner else { return ExportResult(changed: false, missing: false, failed: true) }
         // A retry still reads every card, but unchanged thumbnails already passed JPEG conversion.
-        var sources: [(card: ExportRequest.Card, data: Data, identity: StoredContent.Card)] = []
+        var sources: [(card: WidgetStackCard, data: Data, identity: StoredContent.Card)] = []
         for card in request.cards {
             guard !Task.isCancelled else { return ExportResult(changed: false, missing: false, failed: false) }
             guard let cached = await thumbnail(card.uid) else { continue }
