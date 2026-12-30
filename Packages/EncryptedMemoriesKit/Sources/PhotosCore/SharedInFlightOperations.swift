@@ -37,9 +37,9 @@ package actor SharedInFlightOperations<Key: Hashable & Sendable, Value: Sendable
         }
     }
 
-    /// Stop a speculative page before the first key the single reader can already share.
-    package func availablePrefix(in keys: [Key]) -> (count: Int, generation: UInt64) {
-        (keys.prefix { current[$0] == nil }.count, generation)
+    /// A page can leave running single reads to their existing callers and join them separately.
+    package func runningIndices(in keys: [Key]) -> (indices: [Int], generation: UInt64) {
+        (keys.indices.filter { current[keys[$0]] != nil }, generation)
     }
 
     /// The callers that wait now, over all running operations.

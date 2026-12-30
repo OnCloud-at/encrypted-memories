@@ -39,7 +39,8 @@ enum SDKPhotoMetadataReader {
         workMeasurements: SupportWorkMeasurements? = nil
     ) async throws -> (reads: [ReadResult?], isCurrent: @Sendable () async -> Bool) {
         let ids = uids.map { SDKNodeUid(volumeID: $0.volumeID, nodeID: $0.nodeID) }
-        let (count, generation) = await sharing.availablePrefix(in: ids.map { .init($0, client: client) })
+        let (running, generation) = await sharing.runningIndices(in: ids.map { .init($0, client: client) })
+        let count = running.first ?? ids.count
         let isCurrent: @Sendable () async -> Bool = { await sharing.generation == generation }
         guard count > 1 else { return ([], isCurrent) }
         return try await WorkMeasurementOperation.run(.viewerRead, collector: workMeasurements) { measurement in

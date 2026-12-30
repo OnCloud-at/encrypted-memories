@@ -869,9 +869,33 @@ struct SDKPresentationNodeReadTests {
         return waiting == callers || started == callers
     }
 
+    @Test func aSelectionNeedsOneCompletePageAndAWritingCallerReadsAgain() async throws {
+        let client = FakeSDKPhotoCatalogClient()
+        let photos = (0..<20).map { photoNode(id: "p\($0)", albumIDs: $0.isMultiple(of: 2) ? [Self.album] : []) }
+        let uids = photos.map(Self.uid)
+        let nodes = photos.map { DriveNode(photoNode: $0) }
+        await client.configureNodes(Dictionary(uniqueKeysWithValues: nodes.map { (Self.identifier($0), $0) }))
+        await client.deliverEnumerationReversed()
+        let backend = SDKAlbumCatalogBackend(client: client, presentationNodeReads: SDKPresentationNodeReads())
+        let displayed = try await backend.albumMemberships(for: uids)
+        for (index, uid) in uids.enumerated() {
+            #expect(displayed[uid]?.count == (index.isMultiple(of: 2) ? 1 : 0))
+        }
+        #expect(await client.enumerateNodesCalls == 1)
+        #expect(await client.getNodeCalls == 0)
+
+        let changed = DriveNode(photoNode: photoNode(id: "p0", albumIDs: []))
+        await client.configureNodes([Self.identifier(changed): changed, Self.identifier(nodes[1]): nodes[1]])
+        let pair = Array(uids.prefix(2))
+        #expect(try await backend.currentAlbumMemberships(for: pair)[uids[0]]?.isEmpty == true)
+        await client.omitAnswer(for: photos[1].uid)
+        await #expect(throws: SDKAlbumCatalogError.self) { try await backend.albumMemberships(for: pair) }
+    }
+
     @Test func aViewerReadAndAMembershipReadOfOnePhotoShareOneNodeRead() async throws {
         let photo = photoNode(id: "photo", albumIDs: [Self.album])
-        let client = await Self.heldClient([DriveNode(photoNode: photo)])
+        let others = [photoNode(id: "b", albumIDs: []), photoNode(id: "c", albumIDs: [])]
+        let client = await Self.heldClient(([photo] + others).map { .photo($0) })
         let reads = SDKPresentationNodeReads()
         let backend = SDKAlbumCatalogBackend(client: client, presentationNodeReads: reads)
         let uid = Self.uid(photo)
@@ -879,8 +903,12 @@ struct SDKPresentationNodeReadTests {
         let metadata = Task { try await SDKPhotoMetadataReader.read(for: uid, client: client, sharing: reads) }
         let memberships = Task { try await backend.albumMemberships(for: [uid]) }
         try await Self.waitUntil { await Self.joinedOrStarted(reads, client, 2) }
+        let selection = Task { try await backend.albumMemberships(for: [uid] + others.map(Self.uid)) }
+        try await Self.waitUntil { await Self.joinedOrStarted(reads, client, 3) }
         await client.releaseHeldGetNodes()
 
+        #expect(try await Self.bounded(selection)[uid]?.count == 1)
+        #expect(await client.enumerateNodesCalls == 1)
         #expect(try await Self.bounded(metadata).metadata.filename == "photo.jpg")
         #expect(
             try await Self.bounded(memberships)[uid] == [AlbumNodeIdentifier(volumeID: "volume", nodeID: "album")])

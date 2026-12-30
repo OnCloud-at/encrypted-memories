@@ -701,14 +701,27 @@ struct SDKAlbumCatalogBackend: AlbumCatalogBackend {
         _ uids: [SDKNodeUid], sharing: SDKPresentationNodeReads? = nil, measurement: SupportWorkMeasurementPass? = nil
     ) async throws -> [(SDKNodeUid, DriveNode?)] {
         let client = client
-        // A viewer read joins a read of the same node that is already running, which a batch cannot do.
-        guard sharing == nil else {
-            return try await BoundedConcurrency.throwingMap(uids, limit: maximumConcurrentNodeLoads) { uid in
-                (uid, try await SDKNodeRead.node(uid, client: client, sharing: sharing, measurement: measurement))
-            }
+        guard let sharing else {
+            return try await SDKNodeRead.nodes(
+                uids, client: client, limit: maximumConcurrentNodeLoads, measurement: measurement)
         }
-        return try await SDKNodeRead.nodes(
-            uids, client: client, limit: maximumConcurrentNodeLoads, measurement: measurement)
+        // Only display memberships use sharing. They map by UID, so join active viewer reads first.
+        if uids.count == 1, let uid = uids.first {
+            return [(uid, try await SDKNodeRead.node(uid, client: client, sharing: sharing, measurement: measurement))]
+        }
+        let (running, generation) = await sharing.runningIndices(in: uids.map { .init($0, client: client) })
+        let active = Set(running)
+        let misses = uids.indices.filter { !active.contains($0) }.map { uids[$0] }
+        let singles = misses.count == 1 ? uids : running.map { uids[$0] }
+        var result = try await BoundedConcurrency.throwingMap(singles, limit: maximumConcurrentNodeLoads) { uid in
+            (uid, try await SDKNodeRead.node(uid, client: client, sharing: sharing, measurement: measurement))
+        }
+        if misses.count > 1 {
+            result += try await SDKNodeRead.nodes(
+                misses, client: client, limit: maximumConcurrentNodeLoads, measurement: measurement)
+        }
+        guard await sharing.generation == generation else { throw CancellationError() }
+        return result
     }
 
     private static func ownedSummary(_ album: AlbumNode) -> AlbumSummary {
