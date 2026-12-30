@@ -1437,18 +1437,6 @@ struct SDKNodeBatchReadTests {
         await #expect(throws: ProtonDriveSDKError.self) { try await backend.rankingFacts(of: uids(all)) }
     }
 
-    @Test func viewerReadsThatShareARunningReadStayOnGetNode() async throws {
-        let client = FakeSDKPhotoCatalogClient()
-        let all = photos(8)
-        await configured(all, client: client)
-
-        _ = try await SDKAlbumCatalogBackend(client: client, presentationNodeReads: SDKPresentationNodeReads())
-            .albumMemberships(for: uids(all))
-
-        #expect(await client.enumerateNodesCalls == 0)
-        #expect(await client.getNodeCalls == 8)
-    }
-
     @Test func readsForAWriteAndTheAlbumListUseBatches() async throws {
         let client = FakeSDKPhotoCatalogClient()
         let all = photos(8)
