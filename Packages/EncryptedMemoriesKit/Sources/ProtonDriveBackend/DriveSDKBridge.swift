@@ -204,15 +204,18 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// Only complete Restore discovery grants this cache authority. Display listings never populate it.
     private var checkedSeriesRestoreCandidates: [PhotoUID: [PhotoUID]]?
 
-    /// Keeps local exclusions and hidden memories while purging data from the lost Drive scope.
+    /// Keeps local exclusions, hidden memories and pending duplicate recovery for the signed-in account.
     static func purgeMetadataForScopeRecovery(
         uid: String, policy: ProtonDriveBackendPolicy, purgeCaches: () -> Bool = { true }
     ) -> Bool {
         let directory = LibraryDatabaseLocation.accountDirectory(uid: uid, in: policy.libraryDatabaseBaseDirectory)
         let name = PendingBackupManifestStore.databaseFileName
         let pendingFamily: Set<String> = [name, name + "-journal", name + "-wal", name + "-shm"]
+        var kept = pendingFamily
         do {
             let files = Set(try FileManager.default.contentsOfDirectory(atPath: directory.path))
+            let journal = ExactDuplicateMergeJournalFileStore(accountDataDirectory: directory)
+            kept.formUnion(try journal.filesToKeepForScopeRecovery())
             let family = files.intersection(pendingFamily)
             if !family.isEmpty {
                 // An unreadable database or an orphan sidecar does not prove that the local exclusions are absent.
@@ -230,7 +233,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         let caches = purgeCaches()
         let sdkStore = SDKMetadataStore.purgeMetadataCompletely(in: policy.sdkCacheDirectory, uid: uid)
         let accountDirectory = LibraryDatabaseLocation.purgeScopeRecoveryAccountData(
-            uid: uid, in: policy.libraryDatabaseBaseDirectory, keeping: pendingFamily)
+            uid: uid, in: policy.libraryDatabaseBaseDirectory, keeping: kept)
         return caches && sdkStore && accountDirectory
     }
 

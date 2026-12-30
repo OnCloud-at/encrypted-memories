@@ -3,9 +3,9 @@ import PhotosCore
 import ProtonAuth
 import SQLite3
 import Testing
-import UploadCore
 
 @testable import ProtonDriveBackend
+@testable import UploadCore
 
 /// The result of the scope recovery purge reaches the caller. A busy entry is a failure that is counted, stays pending
 /// and is retried, so the recovery never reports success on a partly purged account directory.
@@ -64,6 +64,40 @@ import UploadCore
             try? FileManager.default.removeItem(at: root)
             defaults.removePersistentDomain(forName: suite)
         }
+    }
+
+    @Test func aPendingDuplicateMergeSurvivesOnlyItsOwnScopeRecovery() async throws {
+        struct Trash: TrashProvider {
+            func trash(_ uids: [PhotoUID]) async throws {}
+            func restore(_ uids: [PhotoUID]) async throws {}
+            func emptyTrash() async throws { Issue.record("The last copies must stay protected") }
+        }
+        let world = try World()
+        defer { world.cleanUp() }
+        let base = world.policy.libraryDatabaseBaseDirectory
+        let directory = LibraryDatabaseLocation.prepareAccountDirectory(uid: world.uid, in: base)
+        let intent = ExactDuplicateMergeIntent(
+            volumeID: "volume", kept: "kept", contentHash: "hash", hashKeyEpoch: "epoch",
+            members: [.init(link: "source", moves: [])], trashedAt: nil, recoveryRequirements: [:],
+            recoveryReadPending: true)
+        let journal = ExactDuplicateMergeJournalFileStore(accountDataDirectory: directory)
+        #expect(journal.record([intent]))
+        try Data([1]).write(to: world.databaseURL)
+        #expect(DriveSDKBridge.purgeMetadataForScopeRecovery(uid: world.uid, policy: world.policy))
+        let reopened = ExactDuplicateMergeJournalFileStore(accountDataDirectory: directory)
+        #expect(reopened.pendingMerges() == [intent])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 2)
+        #expect(!FileManager.default.fileExists(atPath: world.databaseURL.path))
+        try Data([0]).write(to: directory.appendingPathComponent(ExactDuplicateMergeJournalFileStore.fileName))
+        #expect(DriveSDKBridge.purgeMetadataForScopeRecovery(uid: world.uid, policy: world.policy))
+        await #expect(throws: RecentlyDeletedEmptying.PendingMergeCheck.self) {
+            try await RecentlyDeletedEmptying.empty(Trash(), checkingMergesWith: nil, accountDataDirectory: directory)
+        }
+        let other = LibraryDatabaseLocation.prepareAccountDirectory(uid: "other", in: base)
+        #expect(ExactDuplicateMergeJournalFileStore(accountDataDirectory: other).pendingMerges() == [])
+        try FileManager.default.removeItem(
+            at: directory.appendingPathComponent(ExactDuplicateMergeJournalFileStore.fileName))
+        #expect(reopened.pendingMerges() == [intent])
     }
 
     @Test func aBusyEntryFailsThePurgeCountsItAndLeavesItPending() throws {
