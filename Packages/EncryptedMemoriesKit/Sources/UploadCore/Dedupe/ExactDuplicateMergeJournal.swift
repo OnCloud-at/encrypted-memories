@@ -55,18 +55,21 @@ public struct ExactDuplicateMergeIntent: Sendable, Equatable, Codable {
         /// The details of the main photo alone, without its files, tags, and albums.
         var mainDetails: Set<Data> { singleValues.union(storedDetails).union(visibleDetails) }
 
-        func waiving(_ details: Set<Data>) -> Self {
+        /// An old unbound digest proves no consent for this source.
+        func waiving(_ details: Set<Data>, on source: String) -> Self {
+            guard !details.isEmpty else { return self }
             var copy = self
-            copy.singleValues.subtract(details)
-            copy.storedDetails.subtract(details)
-            copy.visibleDetails.subtract(details)
+            let required = { !details.contains(Self.waiver(of: $0, on: source)) }
+            copy.singleValues = singleValues.filter(required)
+            copy.storedDetails = storedDetails.filter(required)
+            copy.visibleDetails = visibleDetails.filter(required)
             for (link, signatures) in relatedDetails {
                 copy.relatedDetails[link] = signatures.filter { !details.contains(Self.waiver(of: $0, on: link)) }
             }
             return copy
         }
 
-        /// The digest that waives the details of one attached file. The link keeps another file with equal details out.
+        /// A waiver applies to one photo or attached file, even when another has the same details.
         static func waiver(of signature: Data, on link: String) -> Data {
             Data(SHA256.hash(data: Data(link.utf8) + signature))
         }
@@ -91,8 +94,8 @@ public struct ExactDuplicateMergeIntent: Sendable, Equatable, Codable {
         }
     }
 
-    /// One intent for each group: the kept photo and the content of the group.
-    var key: String { kept + "|" + contentHash }
+    /// One intent for each group: the volume, the kept photo, and the content of the group.
+    var key: String { [volumeID, kept, contentHash].joined(separator: "|") }
 
     var relatedMovesByDestination: [String: [UploadRemoteLinkMove]] {
         Dictionary(grouping: members.flatMap(\.moves).filter { $0.to != kept }, by: \.to)

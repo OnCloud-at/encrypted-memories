@@ -1,10 +1,10 @@
 import Foundation
 import PhotosCore
 
-/// How closely the details of two different files must agree before the screen lists them as possibly the same photo.
-/// Every rule needs the same capture second, the same kind (photo or video) and a known camera, and leaves out a copy
-/// whose details are unknown. The capture time of a node is the server's whole second, so every rule compares it
-/// exactly. A video also needs the same length within `PossibleDuplicatePolicy.durationTolerance`.
+/// How closely the details of two different files must agree before the screen lists them together.
+/// Every rule needs the same kind (photo or video) and a known camera, and leaves out a copy whose details are unknown.
+/// The capture time of a node is the server's whole second; every rule but `sameMoment` compares it exactly. A video also
+/// needs the same length within `PossibleDuplicatePolicy.durationTolerance`.
 public enum PossibleDuplicateRule: Sendable, CaseIterable {
     /// The same camera and the same dimensions in either orientation. A place may be missing on one copy.
     case strict
@@ -14,25 +14,52 @@ public enum PossibleDuplicateRule: Sendable, CaseIterable {
     case sameShape
     /// Nothing more: copies of another camera, place or size count too.
     case sameSecond
+    /// The camera and the shape of `sameShape`, taken within `PossibleDuplicatePolicy.momentSeconds` and
+    /// `PossibleDuplicatePolicy.momentMeters` of the first copy. Both places must be known.
+    case sameMoment
 }
 
-/// The rule and the kinds of copies that the check of possibly identical photos takes.
+/// The rule and the kinds of copies that a check of different files takes.
 public struct PossibleDuplicatePolicy: Sendable, Equatable {
     public let rule: PossibleDuplicateRule
     public let includesVideos: Bool
+    /// The most photos that one check reads, and whose details it holds at a time. The saved details carry the rest
+    /// over to the next check.
+    let readLimit: Int
+    /// The number of listed photos at which a check stops, so a large library cannot fill the memory. Older photos
+    /// follow when listed ones leave the library.
+    let listLimit: Int
 
-    /// The largest difference of the aspect ratio, in percent of the first copy's ratio. The comparison uses whole
-    /// numbers, so a difference of exactly this much counts.
-    public static let aspectTolerancePercent: Int64 = 1
+    /// The largest difference of the aspect ratio, in percent of the first copy's ratio. A difference of exactly this
+    /// much counts.
+    public static let aspectTolerancePercent = 1.0
     /// The largest difference of a video's length, in seconds.
     public static let durationTolerance = 0.5
+    /// The longest time between two photos of the same moment, in seconds.
+    static let momentSeconds = 10.0
+    /// The longest distance between two photos of the same moment, in meters.
+    static let momentMeters = 200.0
+    /// The most photos in one candidate group of the same moment. It bounds the comparisons, one read, and the group.
+    static let momentGroupSize = 50
 
     /// The rule of the apps on every platform: the same shape, so a smaller copy counts, and videos too.
     public static let standard = PossibleDuplicatePolicy(rule: .sameShape, includesVideos: true)
+    /// The rule of the apps for photos taken moments apart.
+    public static let moments = PossibleDuplicatePolicy(
+        rule: .sameMoment, includesVideos: true, readLimit: 2_000, listLimit: 10_000)
 
-    public init(rule: PossibleDuplicateRule, includesVideos: Bool) {
+    public init(rule: PossibleDuplicateRule, includesVideos: Bool, readLimit: Int = .max, listLimit: Int = .max) {
         self.rule = rule
         self.includesVideos = includesVideos
+        self.readLimit = readLimit
+        self.listLimit = listLimit
+    }
+
+    /// The candidate groups of this rule, from the library alone, without a request.
+    func candidates(of items: [PhotoItem], excluding known: [[PhotoUID]]) -> [[PhotoUID]] {
+        rule == .sameMoment
+            ? PossibleDuplicateCandidates.runs(of: items, excluding: known, includesVideos: includesVideos)
+            : PossibleDuplicateCandidates.groups(of: items, sameBytes: known, includesVideos: includesVideos)
     }
 
     /// The groups of copies that match the first copy of their group, from candidate groups and the details that the
@@ -43,22 +70,20 @@ public struct PossibleDuplicatePolicy: Sendable, Equatable {
         of candidates: [[PhotoUID]], fingerprints: [PhotoUID: ExactDuplicateFingerprint],
         pictures: [PhotoUID: PictureSignature]? = nil
     ) -> [PossibleDuplicateGroup] {
-        let matches = { (first: PhotoUID, other: PhotoUID) -> Bool in
-            guard let details = fingerprints[first], let otherDetails = fingerprints[other],
-                self.matches(details, otherDetails)
-            else { return false }
-            guard let pictures else { return true }
-            guard let picture = pictures[first], let otherPicture = pictures[other] else { return false }
-            return picture.isSamePicture(as: otherPicture)
-        }
-        return candidates.flatMap { candidate in
+        candidates.flatMap { candidate in
             var rest = candidate.compactMap { uid in
                 fingerprints[uid].flatMap { isComparable($0) ? (uid: uid, details: $0) : nil }
             }
             var groups: [PossibleDuplicateGroup] = []
             while let first = rest.first {
                 let others = rest.dropFirst()
-                let matching = others.filter { matches(first.uid, $0.uid) }
+                let picture = pictures?[first.uid]
+                let matching = others.filter { other in
+                    guard matches(first.details, other.details) else { return false }
+                    guard let pictures else { return true }
+                    guard let picture, let otherPicture = pictures[other.uid] else { return false }
+                    return picture.isSamePicture(as: otherPicture)
+                }
                 let matched = Set(matching.map(\.uid))
                 rest = others.filter { !matched.contains($0.uid) }
                 guard !matching.isEmpty else { continue }
@@ -78,11 +103,14 @@ public struct PossibleDuplicatePolicy: Sendable, Equatable {
             details.device?.isEmpty == false
         else { return false }
         if isVideo, !includesVideos || details.durationSeconds == nil { return false }
+        if rule == .sameMoment, details.latitude == nil || details.longitude == nil { return false }
         return rule == .sameSecond || Self.sides(details) != nil
     }
 
     private func matches(_ first: ExactDuplicateFingerprint, _ other: ExactDuplicateFingerprint) -> Bool {
-        guard first.captureTime == other.captureTime, Self.isVideo(first) == Self.isVideo(other) else { return false }
+        guard Self.isVideo(first) == Self.isVideo(other),
+            rule == .sameMoment ? Self.momentsAgree(first, other) : first.captureTime == other.captureTime
+        else { return false }
         if Self.isVideo(first) == true,
             let length = first.durationSeconds, let otherLength = other.durationSeconds,
             abs(length - otherLength) > Self.durationTolerance
@@ -96,14 +124,35 @@ public struct PossibleDuplicatePolicy: Sendable, Equatable {
             return first.device == other.device && Self.placesAgree(first, other)
                 && Self.sides(first).map { [$0.short, $0.long] } == Self.sides(other).map { [$0.short, $0.long] }
         case .sameShape:
-            guard first.device == other.device, Self.placesAgree(first, other),
-                let sides = Self.sides(first), let otherSides = Self.sides(other)
-            else { return false }
-            // |long/short - otherLong/otherShort| <= percent/100 * long/short, multiplied out in whole numbers.
-            let crossed = Int64(sides.long) * Int64(otherSides.short)
-            let difference = abs(crossed - Int64(otherSides.long) * Int64(sides.short))
-            return 100 * difference <= Self.aspectTolerancePercent * crossed
+            return Self.placesAgree(first, other) && Self.shapesAgree(first, other)
+        case .sameMoment:
+            return Self.shapesAgree(first, other)
         }
+    }
+
+    /// The same camera, and an aspect ratio within `aspectTolerancePercent` of the first copy's ratio.
+    private static func shapesAgree(_ first: ExactDuplicateFingerprint, _ other: ExactDuplicateFingerprint) -> Bool {
+        guard first.device == other.device, let sides = Self.sides(first), let otherSides = Self.sides(other)
+        else { return false }
+        // |long/short - otherLong/otherShort| <= percent/100 * long/short, multiplied out. A `Double` holds the products
+        // of real dimensions exactly, and the products of damaged ones do not overflow.
+        let crossed = Double(sides.long) * Double(otherSides.short)
+        let difference = abs(crossed - Double(otherSides.long) * Double(sides.short))
+        return 100 * difference <= Self.aspectTolerancePercent * crossed
+    }
+
+    /// Both copies were taken within `momentSeconds` and `momentMeters`. At this distance the Earth counts as flat.
+    private static func momentsAgree(_ first: ExactDuplicateFingerprint, _ other: ExactDuplicateFingerprint) -> Bool {
+        guard let time = first.captureTime, let otherTime = other.captureTime,
+            let latitude = first.latitude, let longitude = first.longitude,
+            let otherLatitude = other.latitude, let otherLongitude = other.longitude,
+            abs(time.timeIntervalSince(otherTime)) <= momentSeconds
+        else { return false }
+        let metersPerDegree = 111_320.0
+        let north = (otherLatitude - latitude) * metersPerDegree
+        let east =
+            (otherLongitude - longitude).remainder(dividingBy: 360) * metersPerDegree * cos(latitude * .pi / 180)
+        return hypot(north, east) <= momentMeters
     }
 
     /// Nil while the file type is unknown.
@@ -162,6 +211,18 @@ public struct PossibleDuplicateScan: Sendable, Equatable {
     }
 }
 
+/// Missing prerequisites defer the check. Only a failed read offers another attempt.
+public enum PossibleDuplicateCheck: Sendable, Equatable {
+    case checked(PossibleDuplicateScan)
+    case deferred
+    case failed
+
+    var scan: PossibleDuplicateScan? {
+        if case .checked(let scan) = self { return scan }
+        return nil
+    }
+}
+
 /// The candidates of the check of possibly identical photos, from the library alone, without a request.
 public enum PossibleDuplicateCandidates {
     /// Groups of two or more library items with the same capture second and the same kind, in the order of `items`.
@@ -170,20 +231,53 @@ public enum PossibleDuplicateCandidates {
     /// of a group has the same known moment within the second; a second with two or more known moments leaves out its
     /// items without a moment.
     public static func groups(of items: [PhotoItem], sameBytes: [[PhotoUID]], includesVideos: Bool) -> [[PhotoUID]] {
-        let pairedVideos = Set(items.compactMap(\.relatedVideoUID))
-        let laterCopies = Set(sameBytes.flatMap { $0.dropFirst() })
         var keys: [SecondAndKind] = []
         var itemsByKey: [SecondAndKind: [PhotoItem]] = [:]
-        for item in items
-        where !item.isBurstCandidate && !pairedVideos.contains(item.uid) && !laterCopies.contains(item.uid)
-            && (includesVideos || !item.isVideo)
-        {
+        for item in eligible(items, excluding: sameBytes, includesVideos: includesVideos) {
             let key = SecondAndKind(
                 second: Int64(item.captureTime.timeIntervalSince1970.rounded(.down)), isVideo: item.isVideo)
             if itemsByKey[key] == nil { keys.append(key) }
             itemsByKey[key, default: []].append(item)
         }
         return keys.flatMap { moments(of: itemsByKey[$0] ?? []) }.filter { $0.count > 1 }
+    }
+
+    /// Runs of two or more photos, or of videos, that each follow the one before within `momentSeconds`: the newest run
+    /// first, and the earliest photo of a run first. A run ends after `momentGroupSize` photos, so a pair across that
+    /// cut is not found. Leaves out what `groups` leaves out, and every copy of `known` after its first one.
+    static func runs(of items: [PhotoItem], excluding known: [[PhotoUID]], includesVideos: Bool) -> [[PhotoUID]] {
+        let sorted = eligible(items, excluding: known, includesVideos: includesVideos)
+            .map { (time: $0.captureTime, uid: $0.uid, isVideo: $0.isVideo) }
+            .sorted { ($0.time, $0.uid.nodeID) < ($1.time, $1.uid.nodeID) }
+        var runs: [[(time: Date, uid: PhotoUID, isVideo: Bool)]] = []
+        for isVideo in [false, true] {
+            var run: [(time: Date, uid: PhotoUID, isVideo: Bool)] = []
+            for photo in sorted where photo.isVideo == isVideo {
+                if let last = run.last,
+                    run.count == PossibleDuplicatePolicy.momentGroupSize
+                        || photo.time.timeIntervalSince(last.time) > PossibleDuplicatePolicy.momentSeconds
+                {
+                    if run.count > 1 { runs.append(run) }
+                    run.removeAll(keepingCapacity: run.count == 1)
+                }
+                run.append(photo)
+            }
+            if run.count > 1 { runs.append(run) }
+        }
+        return runs.sorted { $0[0].time > $1[0].time }.map { $0.map(\.uid) }
+    }
+
+    /// The items without burst photos, paired videos of Live Photos, videos unless `includesVideos`, and every copy of
+    /// `known` after its first one.
+    private static func eligible(
+        _ items: [PhotoItem], excluding known: [[PhotoUID]], includesVideos: Bool
+    ) -> some Sequence<PhotoItem> {
+        let pairedVideos = Set(items.compactMap(\.relatedVideoUID))
+        let laterCopies = Set(known.flatMap { $0.dropFirst() })
+        return items.lazy.filter {
+            !$0.isBurstCandidate && !pairedVideos.contains($0.uid) && !laterCopies.contains($0.uid)
+                && (includesVideos || !$0.isVideo)
+        }
     }
 
     private struct SecondAndKind: Hashable {

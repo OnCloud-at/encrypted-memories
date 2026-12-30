@@ -88,7 +88,7 @@ struct MainView: View {
     /// The Duplicates route of this account. Nil while the account cannot merge duplicates.
     @State private var duplicates: ExactDuplicatesModel?
     @State private var confirmsDuplicateMergeAll = false
-    /// Whether the Duplicates route shows the copies with the same bytes whose details differ.
+    /// The list that the Duplicates route shows.
     @State private var duplicatesRoute = ExactDuplicatesRoute()
     /// The group of duplicates whose photos the open viewer shows, with the merge tools below them.
     @State private var duplicateViewerGroup: DuplicateViewerGroup?
@@ -358,7 +358,7 @@ struct MainView: View {
                     mapClusterPresentation = nil
                 }
                 if newValue != .duplicates {
-                    duplicatesRoute.back()
+                    duplicatesRoute = ExactDuplicatesRoute()
                 }
                 // Switching sidebar route while a photo/video is open: close the viewer INSTANTLY so the new tab's
                 // grid (or Map) just shows. No zoom-back-to-cell - the photo's cell usually isn't in the new
@@ -496,17 +496,12 @@ struct MainView: View {
                     model: duplicates,
                     thumbnailFeed: feed,
                     topInset: topBarInset,
+                    route: $duplicatesRoute,
                     confirmsMergeAll: $confirmsDuplicateMergeAll,
                     item: { timelineModel.allLibraryItem(matching: $0) },
                     libraryRevision: timelineModel.wholeLibraryContentRevision,
-                    shownReview: shownReviewList,
-                    onOpen: { openDuplicate($0, inGroup: $1) },
-                    onShowReview: { duplicatesRoute.show($0, of: duplicates) },
-                    onOpenReview: { openReviewCopy($1, in: $0, groupID: $2) }
+                    onOpen: { openDuplicate($0, inGroup: $1, of: $2) }
                 )
-                .onChange(of: ExactDuplicateReviewList.allCases.map { duplicates.reviewGroupCount($0) == 0 }) {
-                    duplicatesRoute.follow(duplicates)
-                }
                 .padding(.leading, leadingObstructionInset)
                 .animation(Self.sidebarAnimation, value: leadingObstructionInset)
                 .ignoresSafeArea()
@@ -557,8 +552,7 @@ struct MainView: View {
                     onPinchDismissEnded: { endInteractiveDismiss(shouldClose: $0) },
                     isDismissing: zoom?.interactive == true,
                     // A group of duplicates shows its photos in the filmstrip of the viewer.
-                    itemFilmstripLabel: viewerGroup(of: viewerModel) == nil
-                        ? nil : L10n.string("duplicates.viewer_filmstrip_label")
+                    itemFilmstripLabel: viewerGroup(of: viewerModel)?.filmstripLabel
                 )
                 // Keep the viewer beside the floating sidebar. The inset matches the zoom overlay's content rect.
                 .padding(.leading, leadingObstructionInset)
@@ -1458,15 +1452,8 @@ struct MainView: View {
         }
         switch selection {
         case .all: return L10n.string("library.title")
-        case .duplicates: return shownReviewList?.title ?? selection.title
         default: return selection.title
         }
-    }
-
-    /// The review list that the Duplicates route shows, such as the copies whose details differ.
-    private var shownReviewList: ExactDuplicateReviewList? {
-        guard selection == .duplicates, let duplicates else { return nil }
-        return ExactDuplicateReviewList.allCases.first { duplicatesRoute.shows($0, of: duplicates) }
     }
 
     private enum NavigationChromeState: Equatable {
@@ -1924,26 +1911,12 @@ struct MainView: View {
         }
     }
 
-    /// The merge tools of a group of duplicates in the viewer toolbar, as one glass group before the photo actions:
-    /// Keep This Copy for the photo shown, and Merge, which merges the group with the photo shown as kept.
     @ToolbarContentBuilder
     private func duplicateViewerToolbar(_ viewerModel: PhotoViewerModel) -> some ToolbarContent {
-        if let duplicates, viewerGroup(of: viewerModel) != nil {
+        if let duplicates, let group = viewerGroup(of: viewerModel), group.model === duplicates {
             let uid = viewerModel.baseCurrent.uid
-            let keepTitle = duplicates.keepTitle(for: uid)
             let mergeTitle = duplicates.mergeTitle
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    duplicates.keep(uid)
-                } label: {
-                    Label(keepTitle, systemImage: duplicates.keepSymbol(for: uid))
-                        .labelStyle(.iconOnly)
-                }
-                .help(keepTitle)
-                .accessibilityLabel(keepTitle)
-                .disabled(!duplicates.canKeep(uid))
-                .accessibilityIdentifier("duplicates.viewer.keep")
-
+            ToolbarItem(placement: .primaryAction) {
                 Button {
                     closePhoto()
                     // The group is found at the tap: it can have split since the viewer opened.
@@ -1954,58 +1927,40 @@ struct MainView: View {
                 }
                 .help(mergeTitle)
                 .accessibilityLabel(mergeTitle)
-                .disabled(!duplicates.canMerge(containing: uid))
+                .disabled(!group.canMerge(containing: uid))
                 .accessibilityIdentifier("duplicates.viewer.merge")
             }
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
     }
 
-    /// Opens `uid` in the viewer with the other photos of its group of duplicates, without the zoom from a grid cell.
-    private func openDuplicate(_ uid: PhotoUID, inGroup groupID: String) {
-        openDuplicateCopies(duplicates?.group(withID: groupID)?.members, asGroup: true) { item in
-            duplicates?.viewerItems(opening: uid, inGroup: groupID, item: item)
-        }
-    }
-
-    /// Opens `uid` in the library viewer with the other copies of its group of a review list. The viewer offers Move
-    /// to Trash and no merge tools.
-    private func openReviewCopy(_ uid: PhotoUID, in list: ExactDuplicateReviewList, groupID: String) {
-        let members = duplicates?.reviewGroup(list, id: groupID)?.members
-        openDuplicateCopies(members, asGroup: false) { item in
-            duplicates?.viewerItems(opening: uid, in: list, groupID: groupID, item: item)
-        }
-    }
-
-    /// Opens the copies that `opened` picks among `members`. Only a group of duplicates gets the merge tools.
-    private func openDuplicateCopies(
-        _ members: [PhotoUID]?, asGroup: Bool,
-        opened: ((PhotoUID) -> PhotoItem?) -> (items: [PhotoItem], index: Int)?
-    ) {
-        guard let members else { return }
-        let found = Dictionary(
-            timelineModel.allLibraryItems(matching: Set(members)).map { ($0.uid, $0) },
-            uniquingKeysWith: { first, _ in first })
-        guard let opened = opened({ found[$0] }) else { return }
-        let viewer = makeViewer(opened.items[opened.index], opened.items, allowsVisibleDuplicateThumbnails: asGroup)
+    private func openDuplicate(_ uid: PhotoUID, inGroup groupID: String, of list: ExactDuplicateReviewList?) {
+        guard
+            let opened = duplicates?.viewerItems(
+                opening: uid, in: list, groupID: groupID, lookup: timelineModel.allLibraryItems(matching:))
+        else { return }
+        let viewer = makeViewer(
+            opened.items[opened.index], opened.items, allowsVisibleDuplicateThumbnails: opened.group != nil)
         viewerFollowsReplacements = false
         viewerHasNoGridSource = false
         zoom = nil
         viewerModel = viewer
-        duplicateViewerGroup = asGroup ? DuplicateViewerGroup(viewer: viewer) : nil
+        duplicateViewerGroup = opened.group.map { DuplicateViewerGroup(viewer: viewer, context: $0) }
     }
 
     /// The group of duplicates that `viewer` shows. Nil for a viewer opened anywhere else, also after the viewer of a
     /// group closed and a new viewer took its memory.
-    private func viewerGroup(of viewer: PhotoViewerModel) -> DuplicateViewerGroup? {
+    private func viewerGroup(of viewer: PhotoViewerModel) -> ExactDuplicatesModel.ViewerGroup? {
         guard let group = duplicateViewerGroup, group.viewer === viewer else { return nil }
-        return group
+        return group.context
     }
 
     /// Builds the Duplicates route for this account, or leaves it when the account cannot merge duplicates.
     private func installDuplicates() async {
         duplicates = model.makeDuplicatesModel(for: facade, thumbnails: feed.feedCore) { trashed, token in
             await commitDuplicateTrash(trashed, account: token)
+        } refreshFavorites: { token in
+            await reloadFavorites(isCurrent: { model.isCurrentDuplicatesAccount(token) })
         }
         if duplicates == nil, selection == .duplicates { selection = .all }
     }
@@ -2025,7 +1980,7 @@ struct MainView: View {
             isCurrent: { model.isCurrentDuplicatesAccount(account) }
         )
         guard model.isCurrentDuplicatesAccount(account) else { return }
-        await reloadFavorites(trashed: trashed, isCurrent: { model.isCurrentDuplicatesAccount(account) })
+        favoriteState.removeTrashed(trashed)
     }
 
     private func trashPhotos(_ request: TrashRequest) {
@@ -2622,19 +2577,15 @@ struct MainView: View {
             Button {
                 if viewerModel != nil {
                     closePhoto()
-                } else if shownReviewList != nil {
-                    duplicatesRoute.back()
                 } else {
                     closeMapCluster()
                 }
             } label: {
                 Label("toolbar.back", systemImage: "chevron.left")
             }
-            .help(
-                viewerModel == nil && shownReviewList != nil
-                    ? L10n.string("duplicates.title") : String(localized: "toolbar.back_to_library"))
+            .help("toolbar.back_to_library")
         }
-        .hidden(viewerModel == nil && !(selection == .map && mapClusterPresentation != nil) && shownReviewList == nil)
+        .hidden(viewerModel == nil && !(selection == .map && mapClusterPresentation != nil))
         .sharedBackgroundVisibility(.visible)
 
         if let viewerModel {
@@ -2780,7 +2731,7 @@ struct MainView: View {
             if selection == .duplicates, let duplicates, duplicatesRoute.offersMergeAll(of: duplicates) {
                 ToolbarItem(placement: .primaryAction) {
                     ExactDuplicatesMergeAllButton(
-                        model: duplicates, list: shownReviewList,
+                        model: duplicates,
                         item: { timelineModel.allLibraryItem(matching: $0) },
                         libraryRevision: timelineModel.wholeLibraryContentRevision,
                         confirms: $confirmsDuplicateMergeAll)
@@ -2788,7 +2739,16 @@ struct MainView: View {
                 ToolbarSpacer(.fixed, placement: .primaryAction)
             }
             ToolbarItem(placement: .primaryAction) { uploadToolbarMenu }
-            librarySelectionAndViewToolbarContent
+            // Duplicates has no grid and no selection, so the switch between its lists replaces their controls.
+            if selection == .duplicates {
+                if let duplicates, duplicatesRoute.hasSimilar(in: duplicates) {
+                    ToolbarItem(placement: .principal) {
+                        ExactDuplicatesListPicker(model: duplicates, route: $duplicatesRoute)
+                    }
+                }
+            } else {
+                librarySelectionAndViewToolbarContent
+            }
         }
 
         if viewerModel == nil,
@@ -3247,4 +3207,5 @@ private extension View {
 /// group of the photo on screen, because the group can split while the viewer is open.
 private struct DuplicateViewerGroup {
     weak var viewer: PhotoViewerModel?
+    let context: ExactDuplicatesModel.ViewerGroup
 }

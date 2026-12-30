@@ -959,14 +959,7 @@ struct MobileViewerPresentation: Identifiable {
     var showsInfoInitially = false
     /// The whole-library viewer follows photos that the backup replaced; other collections keep their photos.
     var followsLibraryReplacements = false
-    /// A group of duplicates: the viewer shows the merge tools instead of the library actions.
-    var duplicateGroup: MobileDuplicateViewerGroup?
-}
-
-/// The model that keeps and merges the photos of a viewer of duplicates. The actions find the group of the photo on
-/// screen, because the group can split while the viewer is open.
-struct MobileDuplicateViewerGroup {
-    let model: ExactDuplicatesModel
+    var duplicateGroup: ExactDuplicatesModel.ViewerGroup?
 }
 
 /// A successful viewer mutation removes the current item from the collection that opened it. Filtered grids

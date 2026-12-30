@@ -1,9 +1,8 @@
 import Foundation
-import PhotoLibraryBackupAdapter
 import PhotosCore
 import Testing
 
-@MainActor @Suite struct PhotoLibraryContinuedBackupSubmissionTests {
+@MainActor @Suite struct ContinuedTaskSubmissionTests {
     /// The scheduler as the submission sees it: registrations, submissions and their answers.
     @MainActor private final class Scheduler {
         var sceneActive = true
@@ -15,8 +14,9 @@ import Testing
         private(set) var submitted: [String] = []
         private var counter = 0
 
-        func makeSubmission() -> PhotoLibraryContinuedBackupSubmission {
-            PhotoLibraryContinuedBackupSubmission(
+        func makeSubmission() -> ContinuedTaskSubmission {
+            ContinuedTaskSubmission(
+                kind: .continuedBackup,
                 isSceneActive: { [unowned self] in sceneActive },
                 makeIdentifier: { [unowned self] in
                     counter += 1

@@ -368,6 +368,24 @@ final class MobileLibraryModel {
     /// The Duplicates screen of this account. Nil while the account cannot merge duplicates.
     private(set) var duplicates: ExactDuplicatesModel?
     @ObservationIgnored private let duplicatesLifetime = ExactDuplicatesAccountLifetime()
+    /// Merge All goes on in the background, with the progress on a system card (#1991).
+    @ObservationIgnored private var mergeTask: ContinuedProcessingTask?
+
+    private func submitMerge() {
+        guard let duplicates else { return }
+        let id = duplicates.mergeID
+        mergeTask = ContinuedProcessingTask(
+            kind: .duplicatesMerge, identifierPrefix: ContinuedProcessingTask.duplicatesMergePrefix,
+            title: ExactDuplicatesContinuedMerge.title, subtitle: ExactDuplicatesContinuedMerge.preparingSubtitle
+        ) { [weak duplicates] in
+            guard let duplicates, duplicates.mergeID == id, duplicates.isMergingAll else { return nil }
+            return { completion, report in
+                ExactDuplicatesContinuedMerge(model: duplicates, completion: completion, report: report)
+            }
+        }
+        mergeTask?.submission.submitIfAllowed(owesWork: true)
+    }
+
     /// The merger of the Duplicates screen, which Empty Recently Deleted asks before it deletes anything.
     @ObservationIgnored private var duplicateFinder: (any ExactDuplicateMerging)?
     /// Shared create/list/add state machine used by every native album presentation in this session.
@@ -836,7 +854,9 @@ final class MobileLibraryModel {
             with: finder,
             didTrash: { [weak self] trashed, token in
                 await self?.removeMergedDuplicates(Set(trashed), account: token)
-            }, picture: picture)
+            }, refreshFavorites: { [weak self] _ in await self?.reloadFavorites(trashed: []) }, picture: picture)
+        mergeTask = nil
+        duplicates?.mergeAllStarted = { [weak self] in self?.submitMerge() }
     }
 
     /// The finder already moved the photos to Recently Deleted; the library only stops showing them, and the kept
@@ -853,7 +873,7 @@ final class MobileLibraryModel {
         guard duplicatesLifetime.isCurrent(account) else { return }
         try? await removeFromVisibleLibrary(uids) {}
         guard duplicatesLifetime.isCurrent(account) else { return }
-        await reloadFavorites(trashed: uids)
+        favoriteState.removeTrashed(uids)
     }
 
     private func reloadFavorites(trashed: Set<PhotoUID>) async {

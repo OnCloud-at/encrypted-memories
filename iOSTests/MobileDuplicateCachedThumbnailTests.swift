@@ -38,11 +38,17 @@ final class MobileDuplicateCachedThumbnailTests: XCTestCase {
         let fixture = try await Fixture()
         defer { fixture.close() }
         let duplicates = try XCTUnwrap(fixture.library.duplicates)
+        await duplicates.load(checkAllGroups: true)
+        let id = try XCTUnwrap(duplicates.group(containing: fixture.item.uid)?.id)
+        await duplicates.merge(groupID: id)
+        let opened = try XCTUnwrap(
+            duplicates.viewerItems(
+                opening: fixture.item.uid, groupID: id, lookup: fixture.library.snapshot.items(withUIDs:)))
+        XCTAssertEqual(opened.group?.offersMerge, false)
         fixture.show(
             MobilePhotoViewer(
-                items: [fixture.item], startIndex: 0, context: .library,
-                libraryModel: fixture.library, viewerRouter: MobileViewerRouter(),
-                duplicateGroup: MobileDuplicateViewerGroup(model: duplicates)))
+                items: opened.items, startIndex: opened.index, context: .library,
+                libraryModel: fixture.library, viewerRouter: MobileViewerRouter(), duplicateGroup: opened.group))
         // The backend has no thumbnail or preview bytes, so a red image can only come from the encrypted cache.
         XCTAssertTrue(fixture.backend.thumbnails.isEmpty)
         try await waitUntil { viewerHasRedImage(fixture.root.view) }
@@ -59,13 +65,15 @@ final class MobileDuplicateCachedThumbnailTests: XCTestCase {
         let fixture = try await Fixture()
         defer { fixture.close() }
         let duplicates = try XCTUnwrap(fixture.library.duplicates)
+        await duplicates.load(checkAllGroups: true)
         let uid = fixture.item.uid
+        let id = try XCTUnwrap(duplicates.group(containing: uid)?.id)
+        let opened = try XCTUnwrap(duplicates.viewerItems(opening: uid, groupID: id) { _ in [fixture.item] })
         let openAccesses = { fixture.feed.feedCore.openVisibleThumbnailAccessUIDs }
         fixture.show(
             MobilePhotoViewer(
-                items: [fixture.item], startIndex: 0, context: .library,
-                libraryModel: fixture.library, viewerRouter: MobileViewerRouter(),
-                duplicateGroup: MobileDuplicateViewerGroup(model: duplicates)))
+                items: opened.items, startIndex: opened.index, context: .library,
+                libraryModel: fixture.library, viewerRouter: MobileViewerRouter(), duplicateGroup: opened.group))
         try await waitUntil { openAccesses() == [uid, uid] }
         XCTAssertEqual(openAccesses(), [uid, uid], "the viewer and its filmstrip cell read the shown copy")
 
@@ -194,7 +202,8 @@ final class MobileDuplicateCachedThumbnailTests: XCTestCase {
                 into: library, backend: backend, sections: seed.sections,
                 thumbnailFeed: feed, thumbnailCache: cache)
             library.installIsolatedDuplicatesForTesting(
-                MobileFixtureDuplicates(groups: [Array(seed.items.prefix(2)).map(\.uid)]))
+                MobileFixtureDuplicates(
+                    groups: [Array(seed.items.prefix(2)).map(\.uid)], mergeFailure: .userAuthenticationRequired))
             let graph = LibrarySourceGraph()
             let source = LibrarySource(id: SourceID("partial"), capabilities: .readThumbnail)
             _ = graph.commitSourceSet([source], using: graph.beginSourceSetRefresh())

@@ -84,7 +84,7 @@ struct MobileContinuedBackupPromptModifier: ViewModifier {
                 try? await Task.sleep(for: Self.coverCheckInterval)
                 continue
             }
-            let isTaskActive = PhotoBackupContinuedTask.shared.submission.hasActiveTask
+            let isTaskActive = ContinuedProcessingTask.photoBackup.submission.hasActiveTask
             guard asker.isWaitingToAsk(controller.status, isTaskActive: isTaskActive) else { break }
             // The bytes come first; the cover and the decision follow without a pause in between.
             let bytes = await estimatedBytes(for: controller.status, of: controller)
@@ -139,7 +139,8 @@ struct MobileContinuedBackupPromptModifier: ViewModifier {
 
     private func answer(accepted: Bool) {
         if asker.answered(accepted: accepted), let controller {
-            PhotoBackupContinuedTask.shared.personAccepted(controller: controller)
+            ContinuedProcessingTask.photoBackup.submission.submitIfAllowed(
+                owesWork: controller.status.hasOutstandingWork)
         }
     }
 }

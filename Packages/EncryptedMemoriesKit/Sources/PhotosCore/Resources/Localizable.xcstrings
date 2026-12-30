@@ -7435,20 +7435,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Duplikate" } }
       }
     },
-    "duplicates.differing_title": {
-      "comment": "Row in the Duplicates summary and title of the list of copies with the same bytes whose details differ.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Same Photo, Different Details" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Gleiches Foto, andere Angaben" } }
-      }
-    },
-    "duplicates.differing_message": {
-      "comment": "Explanation at the top of the list of copies with the same bytes whose details differ.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "These copies have the same image, but their date, place, or other details differ. Open a copy to compare them. Move the copies you don't need to the Trash. You can restore them from Recently Deleted." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Diese Kopien haben dasselbe Bild, aber Datum, Ort oder andere Angaben weichen ab. Öffne eine Kopie zum Vergleichen. Lege die Kopien, die du nicht brauchst, in den Papierkorb. Aus „Zuletzt gelöscht“ kannst du sie wiederherstellen." } }
-      }
-    },
     "duplicates.possible_title": {
       "comment": "Row in the Duplicates summary and title of the list of different files that are possibly the same photo.",
       "localizations": {
@@ -7459,37 +7445,8 @@
     "duplicates.possible_message": {
       "comment": "Explanation at the top of the list of different files that are possibly the same photo.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "These photos were taken in the same second with the same camera, but they are different files, for example a smaller copy or another format. Compare them before you move one to the Trash. You can restore them from Recently Deleted." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Diese Fotos wurden in derselben Sekunde mit derselben Kamera aufgenommen, sind aber verschiedene Dateien, zum Beispiel eine kleinere Kopie oder ein anderes Format. Vergleiche sie, bevor du eines in den Papierkorb legst. Aus „Zuletzt gelöscht“ kannst du sie wiederherstellen." } }
-      }
-    },
-    "duplicates.group_count %lld": {
-      "comment": "The number of groups of a review list, in its row and above its groups.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld group" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld groups" } }
-            }
-          }
-        },
-        "de": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld Gruppe" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld Gruppen" } }
-            }
-          }
-        }
-      }
-    },
-    "duplicates.suggestion_summary %lld %lld": {
-      "comment": "Below the group count: the groups with a suggested copy, and the groups that the person compares.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%1$lld with a suggestion · %2$lld to compare" } },
-        "de": { "stringUnit": { "state": "translated", "value": "%1$lld mit Vorschlag · %2$lld zum Vergleichen" } }
+        "en": { "stringUnit": { "state": "translated", "value": "These photos were taken in the same second with the same camera, but they are different files, for example a smaller copy or another format. Compare them before you delete one. You can restore them from Recently Deleted." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Diese Fotos wurden in derselben Sekunde mit derselben Kamera aufgenommen, sind aber verschiedene Dateien, zum Beispiel eine kleinere Kopie oder ein anderes Format. Vergleiche sie, bevor du eines löschst. Aus „Zuletzt gelöscht“ kannst du sie wiederherstellen." } }
       }
     },
     "duplicates.compare": {
@@ -7499,47 +7456,71 @@
         "de": { "stringUnit": { "state": "translated", "value": "Kopien vergleichen" } }
       }
     },
-    "duplicates.differing_line %@": {
-      "comment": "Above one group of copies whose details differ. %@ is a list of details, for example date and place.",
+    "duplicates.tab_identical": {
+      "comment": "Short name of the list of identical copies, in the switch between the lists of Duplicates.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Identical" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Gleich" } }
+      }
+    },
+    "duplicates.tab_similar": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Similar" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Fast gleich" } }
+      }
+    },
+    "duplicates.review_separately": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Review Separately" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Einzeln prüfen" } }
+      }
+    },
+    "duplicates.review_details": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Review details" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Angaben prüfen" } }
+      }
+    },
+    "duplicates.orientation": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "One copy is stored with a different orientation." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Eine Kopie ist mit anderer Ausrichtung gespeichert." } }
+      }
+    },
+    "duplicates.merged_count %lld": {
+      "comment": "Result of a merge at the bottom of Duplicates: the number of copies that moved to Recently Deleted.",
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Differs in %@" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Abweichend: %@" } }
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld copy merged" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld copies merged" } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Kopie zusammengeführt" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Kopien zusammengeführt" } }
+            }
+          }
+        }
       }
     },
-    "duplicates.detail_date": {
-      "comment": "A detail that differs between copies: the capture date.",
+    "duplicates.moments_title": {
+      "comment": "Title of the list of different files that were taken within a few seconds of each other.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "date" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Datum" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Taken Seconds Apart" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Kurz nacheinander aufgenommen" } }
       }
     },
-    "duplicates.detail_place": {
-      "comment": "A detail that differs between copies: the place.",
+    "duplicates.moments_message": {
+      "comment": "Explanation of the list of different files that were taken within a few seconds of each other.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "place" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Ort" } }
-      }
-    },
-    "duplicates.detail_camera": {
-      "comment": "A detail that differs between copies: the camera.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "camera" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Kamera" } }
-      }
-    },
-    "duplicates.detail_dimensions": {
-      "comment": "A detail that differs between copies: the pixel width and height.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "dimensions" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Abmessungen" } }
-      }
-    },
-    "duplicates.detail_duration": {
-      "comment": "A detail that differs between copies: the length of a video.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "duration" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Dauer" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Different photos, taken within seconds of each other." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Verschiedene Fotos, innerhalb weniger Sekunden aufgenommen." } }
       }
     },
     "duplicates.detail_file_type": {
@@ -7547,20 +7528,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "file type" } },
         "de": { "stringUnit": { "state": "translated", "value": "Dateityp" } }
-      }
-    },
-    "duplicates.detail_file_size": {
-      "comment": "A detail that differs between copies: the file size.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "file size" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Dateigröße" } }
-      }
-    },
-    "duplicates.detail_live_photo": {
-      "comment": "A detail that differs between copies: one is a Live Photo.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Live Photo" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Live Photo" } }
       }
     },
     "duplicates.merge": {
@@ -7577,18 +7544,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Alle zusammenführen" } }
       }
     },
-    "duplicates.merge_all_title_unchecked": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Merge Duplicates?" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Duplikate zusammenführen?" } }
-      }
-    },
-    "duplicates.merge_all_message_unchecked": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "One photo of each group stays, with its favorites and albums. Other copies move to Recently Deleted." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Ein Foto jeder Gruppe bleibt, mit Favoriten und Alben. Andere Kopien kommen in „Zuletzt gelöscht“." } }
-      }
-    },
     "duplicates.groups_checked %@ %@": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "%1$@ of %2$@ groups checked" } },
@@ -7602,16 +7557,16 @@
         "en": {
           "variations": {
             "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "Merge %lld Exact Copy?" } },
-              "other": { "stringUnit": { "state": "translated", "value": "Merge %lld Exact Copies?" } }
+              "one": { "stringUnit": { "state": "translated", "value": "Merge %lld Copy?" } },
+              "other": { "stringUnit": { "state": "translated", "value": "Merge %lld Copies?" } }
             }
           }
         },
         "de": {
           "variations": {
             "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld exakte Kopie zusammenführen?" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld exakte Kopien zusammenführen?" } }
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Kopie zusammenführen?" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Kopien zusammenführen?" } }
             }
           }
         }
@@ -7624,30 +7579,30 @@
         "en": {
           "variations": {
             "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "The copies are identical. One photo of each group stays, with its favorites and albums. %lld photo moves to Recently Deleted." } },
-              "other": { "stringUnit": { "state": "translated", "value": "The copies are identical. One photo of each group stays, with its favorites and albums. %lld photos move to Recently Deleted." } }
+              "one": { "stringUnit": { "state": "translated", "value": "One photo of each group stays, with its favorites and albums. %lld photo moves to Recently Deleted." } },
+              "other": { "stringUnit": { "state": "translated", "value": "One photo of each group stays, with its favorites and albums. %lld photos move to Recently Deleted." } }
             }
           }
         },
         "de": {
           "variations": {
             "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "Die Kopien sind identisch. Ein Foto jeder Gruppe bleibt, mit Favoriten und Alben. %lld Foto kommt in „Zuletzt gelöscht“." } },
-              "other": { "stringUnit": { "state": "translated", "value": "Die Kopien sind identisch. Ein Foto jeder Gruppe bleibt, mit Favoriten und Alben. %lld Fotos kommen in „Zuletzt gelöscht“." } }
+              "one": { "stringUnit": { "state": "translated", "value": "Ein Foto jeder Gruppe bleibt, mit Favoriten und Alben. %lld Foto kommt in „Zuletzt gelöscht“." } },
+              "other": { "stringUnit": { "state": "translated", "value": "Ein Foto jeder Gruppe bleibt, mit Favoriten und Alben. %lld Fotos kommen in „Zuletzt gelöscht“." } }
             }
           }
         }
       }
     },
-    "duplicates.group_title %lld": {
-      "comment": "Section title of one group of identical photos.",
+    "duplicates.copy_count %lld": {
+      "comment": "Below the Duplicates title: every copy of every group shown, kept copies included.",
       "extractionState": "manual",
       "localizations": {
         "en": {
           "variations": {
             "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld Copy" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld Copies" } }
+              "one": { "stringUnit": { "state": "translated", "value": "%lld copy" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld copies" } }
             }
           }
         },
@@ -7661,28 +7616,6 @@
         }
       }
     },
-    "duplicates.copy_count %lld": {
-      "comment": "Below the Duplicates title: every copy of every group shown, kept copies included.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld identical copy" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld identical copies" } }
-            }
-          }
-        },
-        "de": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld identische Kopie" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld identische Kopien" } }
-            }
-          }
-        }
-      }
-    },
     "duplicates.viewer_filmstrip_label": {
       "comment": "Spoken name of the filmstrip of the copies of a group in the photo viewer.",
       "localizations": {
@@ -7690,26 +7623,11 @@
         "de": { "stringUnit": { "state": "translated", "value": "Identische Kopien" } }
       }
     },
-    "duplicates.info_title": {
-      "comment": "Title of the explanation beside the copy count.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Identical Copies" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Identische Kopien" } }
-      }
-    },
     "duplicates.info_message": {
       "comment": "The explanation beside the copy count.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "These copies are identical down to the last byte, including location, date, and all other details. Merging keeps one photo with its favorites and albums and moves the other copies to Recently Deleted." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Diese Kopien sind bis aufs letzte Byte gleich, auch Ort, Datum und alle anderen Angaben. Zusammenführen behält ein Foto mit seinen Favoriten und Alben und legt die anderen Kopien in „Zuletzt gelöscht“." } }
-      }
-    },
-    "duplicates.dates %@ %@": {
-      "comment": "Group header when the copies have different capture days: the first and the last day.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%1$@ and %2$@" } },
-        "de": { "stringUnit": { "state": "translated", "value": "%1$@ und %2$@" } }
+        "en": { "stringUnit": { "state": "translated", "value": "One copy stays with favorites and albums. Merged copies go to Recently Deleted." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Eine Kopie bleibt mit Favoriten und Alben. Zusammengeführte Kopien kommen in „Zuletzt gelöscht“." } }
       }
     },
     "duplicates.unchecked %lld": {
@@ -7719,16 +7637,16 @@
         "en": {
           "variations": {
             "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld photo could not be checked." } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld photos could not be checked." } }
+              "one": { "stringUnit": { "state": "translated", "value": "%lld item couldn’t be checked." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld items couldn’t be checked." } }
             }
           }
         },
         "de": {
           "variations": {
             "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld Foto konnte nicht geprüft werden." } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld Fotos konnten nicht geprüft werden." } }
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Objekt konnte nicht geprüft werden." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Objekte konnten nicht geprüft werden." } }
             }
           }
         }
@@ -7751,24 +7669,8 @@
     "duplicates.kept_reason_shared": {
       "comment": "Why a merge left a duplicate in the library: the person shares it.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "It is shared with others." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Es ist mit anderen geteilt." } }
-      }
-    },
-    "duplicates.group_frees %@": {
-      "comment": "Below one group: the space that merging the group frees. %@ is a formatted size.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Merge frees %@" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Zusammenführen gibt %@ frei" } }
-      }
-    },
-    "duplicates.total_frees %@": {
-      "comment": "Below the copy count: the space that merging all groups found so far frees. %@ is a formatted size.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Merging all frees %@ once Recently Deleted is emptied." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Alle zusammenführen gibt %@ frei, sobald „Zuletzt gelöscht“ geleert ist." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Merging would end sharing." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Beim Zusammenführen würde eine Freigabe enden." } }
       }
     },
     "duplicates.still_checking": {
@@ -7846,27 +7748,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Kopie %1$lld von %2$lld" } }
       }
     },
-    "duplicates.keep_this_copy": {
-      "comment": "Keeps this copy when the group is merged.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Keep This Copy" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Diese behalten" } }
-      }
-    },
-    "duplicates.kept": {
-      "comment": "Shown instead of Keep This Copy when a merge keeps this copy already.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Kept" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Bleibt" } }
-      }
-    },
-    "duplicates.keep_suggested": {
-      "comment": "Button below one group of the different-details review list that offers keeping the suggested copy.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Keep the suggested copy" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Vorgeschlagene Kopie behalten" } }
-      }
-    },
     "duplicates.keep_suggested_confirm": {
       "comment": "Destructive confirmation button that moves the other copies of a group to Recently Deleted.",
       "localizations": {
@@ -7904,76 +7785,17 @@
       }
     },
     "duplicates.keep_chosen_message": {
-      "comment": "Message of the confirmation to keep the copy that the person chose. The title is Keep this copy?",
+      "comment": "Confirmation that only the marked copy stays.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The other copies move to Recently Deleted. Differing details such as date or place go with them." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Die anderen Kopien kommen in „Zuletzt gelöscht“. Abweichende Angaben wie Datum oder Ort gehen mit ihnen." } }
+        "en": { "stringUnit": { "state": "translated", "value": "The marked copy stays. Details unique to other copies or their attachments won’t transfer. Moved copies go to Recently Deleted." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die markierte Kopie bleibt. Angaben, die nur andere Kopien oder deren Anhänge haben, werden nicht übernommen. Verschobene Kopien landen in „Zuletzt gelöscht“." } }
       }
     },
-    "duplicates.keep_suggested_all_title %lld": {
-      "comment": "Title of the confirm-all dialog. The number is the groups with a suggested copy.",
-      "extractionState": "manual",
+    "duplicates.keep_rotated_message": {
+      "comment": "Confirmation that only the marked copy stays.",
       "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "Merge %lld Group?" } },
-              "other": { "stringUnit": { "state": "translated", "value": "Merge %lld Groups?" } }
-            }
-          }
-        },
-        "de": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld Gruppe zusammenführen?" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld Gruppen zusammenführen?" } }
-            }
-          }
-        }
-      }
-    },
-    "duplicates.keep_suggested_all_stay %lld": {
-      "comment": "First sentence of the confirm-all summary. The number is the copies that stay, one for each group.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld copy stays in your library." } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld copies stay in your library." } }
-            }
-          }
-        },
-        "de": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld Kopie bleibt in deiner Mediathek." } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld Kopien bleiben in deiner Mediathek." } }
-            }
-          }
-        }
-      }
-    },
-    "duplicates.keep_suggested_all_move %lld": {
-      "comment": "Second sentence of the confirm-all summary. The number is the copies that move to Recently Deleted.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld copy moves to Recently Deleted, where you can restore it." } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld copies move to Recently Deleted, where you can restore them." } }
-            }
-          }
-        },
-        "de": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld Kopie kommt in „Zuletzt gelöscht“, wo du sie wiederherstellen kannst." } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld Kopien kommen in „Zuletzt gelöscht“, wo du sie wiederherstellen kannst." } }
-            }
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "The marked copy stays. Details unique to other copies or their attachments, including orientation, won’t transfer. Moved copies go to Recently Deleted." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die markierte Kopie bleibt. Angaben wie die Ausrichtung, die nur andere Kopien oder deren Anhänge haben, werden nicht übernommen. Verschobene Kopien landen in „Zuletzt gelöscht“." } }
       }
     },
     "duplicates.keep_suggested_failed_title": {
@@ -7983,33 +7805,11 @@
         "de": { "stringUnit": { "state": "translated", "value": "Nicht alle Kopien wurden verschoben" } }
       }
     },
-    "duplicates.keep_suggested_failed_count %lld": {
-      "comment": "Notice after a failed keep suggestion. The number is the copies that should have moved and are still in the library, as read again after the failure.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "Some copies could not be moved to the Trash. %lld copy is still in your library." } },
-              "other": { "stringUnit": { "state": "translated", "value": "Some copies could not be moved to the Trash. %lld copies are still in your library." } }
-            }
-          }
-        },
-        "de": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "Einige Kopien konnten nicht in den Papierkorb gelegt werden. %lld Kopie ist noch in deiner Mediathek." } },
-              "other": { "stringUnit": { "state": "translated", "value": "Einige Kopien konnten nicht in den Papierkorb gelegt werden. %lld Kopien sind noch in deiner Mediathek." } }
-            }
-          }
-        }
-      }
-    },
     "duplicates.keep_suggested_failed_unknown": {
       "comment": "Notice after a failed keep suggestion when the library could not be read again, so the number of copies left is unknown.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Some copies could not be moved to the Trash. The list shows what is left after the next check." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Einige Kopien konnten nicht in den Papierkorb gelegt werden. Die Liste zeigt nach der nächsten Prüfung, was übrig ist." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Some copies could not be moved to Recently Deleted. The list shows what is left after the next check." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Einige Kopien konnten nicht nach „Zuletzt gelöscht“ verschoben werden. Die Liste zeigt nach der nächsten Prüfung, was übrig ist." } }
       }
     },
     "duplicates.keep_none_unknown_details": {
@@ -8017,13 +7817,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Not every detail of these copies is known." } },
         "de": { "stringUnit": { "state": "translated", "value": "Nicht alle Angaben dieser Kopien sind bekannt." } }
-      }
-    },
-    "duplicates.keep_none_shared": {
-      "comment": "One short sentence below a group of the different-details review list has no suggested copy because a confirmation found a copy that is shared or in a shared album.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "A copy is shared or in a shared album." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Eine Kopie ist geteilt oder in einem geteilten Album." } }
       }
     },
     "duplicates.keep_none_refused": {
@@ -8054,20 +7847,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Eine Kopie konnte nicht gelesen werden." } }
       }
     },
-    "duplicates.keep_none_needed_here": {
-      "comment": "One short sentence below a group of the different-details review list after a confirmation found a copy that the backup of this device still needs.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The backup of this device still needs a copy." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Die Sicherung dieses Geräts braucht noch eine Kopie." } }
-      }
-    },
-    "duplicates.member_suggested": {
-      "comment": "Spoken after the position of the copy that the rule suggests keeping.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "suggested to keep" } },
-        "de": { "stringUnit": { "state": "translated", "value": "zum Behalten vorgeschlagen" } }
-      }
-    },
     "duplicates.badge_shared": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Shared with others" } },
@@ -8092,41 +7871,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Von diesem Gerät gesichert" } }
       }
     },
-    "duplicates.stays_shared": {
-      "comment": "Why the checked copy stays.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Stays: shared with others" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Bleibt: mit anderen geteilt" } }
-      }
-    },
-    "duplicates.stays_album": {
-      "comment": "Why the checked copy stays.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Stays: in one of your albums" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Bleibt: in einem deiner Alben" } }
-      }
-    },
-    "duplicates.stays_favorite": {
-      "comment": "Why the checked copy stays.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Stays: favorite" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Bleibt: Favorit" } }
-      }
-    },
-    "duplicates.stays_oldest": {
-      "comment": "Why the checked copy stays.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Stays: oldest copy" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Bleibt: älteste Kopie" } }
-      }
-    },
-    "duplicates.stays_any": {
-      "comment": "No fact sets the checked copy apart.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Any copy can stay, they are identical." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Jede Kopie kann bleiben, sie sind identisch." } }
-      }
-    },
     "duplicates.kept_title %lld": {
       "comment": "Title after a merge that left copies in the library. The number is those copies.",
       "extractionState": "manual",
@@ -8134,8 +7878,8 @@
         "en": {
           "variations": {
             "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld Copy Not Moved" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld Copies Not Moved" } }
+              "one": { "stringUnit": { "state": "translated", "value": "%lld copy not moved" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld copies not moved" } }
             }
           }
         },
@@ -8193,8 +7937,8 @@
     },
     "duplicates.kept_reason_needed_here": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The backup of this device still needs it." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Die Sicherung dieses Geräts braucht es noch." } }
+        "en": { "stringUnit": { "state": "translated", "value": "This backup still needs a copy." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Diese Sicherung braucht noch eine Kopie." } }
       }
     },
     "duplicates.kept_reason_unreadable": {
@@ -8211,51 +7955,8 @@
     },
     "duplicates.kept_photo_unreadable": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The chosen item could not be read; choose another item." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Das gewählte Objekt konnte nicht gelesen werden; wähle ein anderes." } }
-      }
-    },
-    "duplicates.partial_failure_title": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Some duplicates were not merged" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Einige Duplikate wurden nicht zusammengeführt" } }
-      }
-    },
-    "duplicates.partial_failure_message %lld %lld": {
-      "extractionState": "manual",
-      "comment": "Pluralization follows the total number of groups (the second argument).",
-      "localizations": {
-        "en": {
-          "stringUnit": { "state": "translated", "value": "%1$lld of %2$#@groupCount@" },
-          "substitutions": {
-            "groupCount": {
-              "argNum": 2,
-              "formatSpecifier": "lld",
-              "variations": {
-                "plural": {
-                  "one": { "stringUnit": { "state": "translated", "value": "%lld group could not be merged." } },
-                  "other": { "stringUnit": { "state": "translated", "value": "%lld groups could not be merged." } }
-                }
-              }
-            }
-          }
-        },
-        "de": {
-          "stringUnit": { "state": "translated", "value": "%1$lld von %2$#@groupCount@" },
-          "substitutions": {
-            "groupCount": {
-              "argNum": 2,
-              "formatSpecifier": "lld",
-              "variations": {
-                "plural": {
-                  "one": { "stringUnit": { "state": "translated", "value": "%lld Gruppe konnte nicht zusammengeführt werden." } },
-                  "other": { "stringUnit": { "state": "translated", "value": "%lld Gruppen konnten nicht zusammengeführt werden." } }
-                }
-              }
-            }
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "The marked copy couldn’t be read." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die markierte Kopie konnte nicht gelesen werden." } }
       }
     },
     "duplicates.retry_merge": {
@@ -8263,13 +7964,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Try Again" } },
         "de": { "stringUnit": { "state": "translated", "value": "Erneut versuchen" } }
-      }
-    },
-    "duplicates.merge_unavailable_reason": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "These groups could not be merged." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Diese Gruppen konnten nicht zusammengeführt werden." } }
       }
     },
     "duplicates.merge_failed_title": {
@@ -8313,12 +8007,24 @@
         "de": { "stringUnit": { "state": "translated", "value": "Stop" } }
       }
     },
-    "duplicates.merge_stopped %@ %@": {
-      "comment": "Message after Merge All stopped. First %@: merged groups, second: all groups, both formatted numbers.",
+    "duplicates.groups_merged %@ %@": {
+      "comment": "Groups completely merged out of all confirmed groups. The total is always greater than one.",
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Merging stopped. %1$@ of %2$@ groups were merged." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Zusammenführen gestoppt. %1$@ von %2$@ Gruppen wurden zusammengeführt." } }
+        "en": { "stringUnit": { "state": "translated", "value": "%1$@ of %2$@ groups merged." } },
+        "de": { "stringUnit": { "state": "translated", "value": "%1$@ von %2$@ Gruppen zusammengeführt." } }
+      }
+    },
+    "duplicates.group_changed": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The group has changed." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die Gruppe hat sich geändert." } }
+      }
+    },
+    "duplicates.none_merged": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No groups merged." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Keine Gruppe zusammengeführt." } }
       }
     },
     "duplicates.merge_failed_message": {

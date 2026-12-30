@@ -122,9 +122,12 @@ public struct ExactDuplicateFileLoss: Sendable, Equatable {
     /// The files that the kept copy has with the same bytes, but without every detail.
     public let lesser: Int
 
-    public init(missing: Int = 0, lesser: Int = 0) {
+    public let losesOrientation: Bool
+
+    public init(missing: Int = 0, lesser: Int = 0, losesOrientation: Bool = false) {
         self.missing = missing
         self.lesser = lesser
+        self.losesOrientation = losesOrientation
     }
 }
 
@@ -186,8 +189,8 @@ public struct KeepSuggestion: Hashable, Sendable, Identifiable {
     }
 }
 
-/// The title and the message that the review list shows after a confirmation that did not move every copy.
-public struct KeepResult: Equatable, Sendable {
+/// The title and the message of the result of a merge run.
+public struct ExactDuplicateMergeResult: Equatable, Sendable {
     public let title: String
     public let message: String
 

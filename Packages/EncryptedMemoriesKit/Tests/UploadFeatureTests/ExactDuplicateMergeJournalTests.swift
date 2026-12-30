@@ -127,6 +127,24 @@ final class ExactDuplicateMergeJournalTests: XCTestCase {
         XCTAssertEqual(store.prepareForWrites(), .ready)
     }
 
+    /// A link names a photo only within its volume, so the evidence of one merge never stands for the other.
+    func testMergesOfTwoVolumesWithTheSameLinksStayApart() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ExactDuplicateMergeJournalFileStore(accountDataDirectory: directory)
+        let own = intent("kept")
+        let other = ExactDuplicateMergeIntent(
+            volumeID: "other", kept: own.kept, contentHash: own.contentHash, hashKeyEpoch: own.hashKeyEpoch,
+            members: own.members, trashedAt: own.trashedAt)
+        XCTAssertTrue(store.record([own, other]))
+        var checked = own
+        checked.recoveryRequirements = [:]
+
+        XCTAssertTrue(store.updateRecoveryEvidence(from: own, to: checked))
+
+        XCTAssertEqual(store.pendingMerges(), [checked, other])
+    }
+
     func testRecoveryEvidenceLivesOutsideTheVersionOneJournal() throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

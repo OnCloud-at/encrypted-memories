@@ -884,6 +884,8 @@ public struct UploadRemoteCompound: Sendable {
         self.captureDate = captureDate
         self.modificationDate = modificationDate
     }
+
+    var isFavorite: Bool { tags.contains(PhotoTag.favorites.rawValue) }
 }
 
 /// Proton-keyed identity hashing + the remote duplicate lookup. Implemented in ProtonDriveBackend

@@ -350,31 +350,10 @@ final class LocalizationTests: XCTestCase {
             ("duplicates.merge_progress_size %@ %@", "%1$@ of %2$@", "%1$@ von %2$@"),
             ("duplicates.stopping", "Stopping…", "Wird gestoppt …"),
             ("duplicates.stop", "Stop", "Stop"),
-            (
-                "duplicates.merge_stopped %@ %@", "Merging stopped. %1$@ of %2$@ groups were merged.",
-                "Zusammenführen gestoppt. %1$@ von %2$@ Gruppen wurden zusammengeführt."
-            ),
+            ("duplicates.none_merged", "No groups merged.", "Keine Gruppe zusammengeführt."),
+            ("duplicates.groups_merged %@ %@", "%1$@ of %2$@ groups merged.", "%1$@ von %2$@ Gruppen zusammengeführt."),
         ]
         try assertCopy(texts, in: packageCatalog)
-    }
-
-    func testPartialMergeFailureCountUsesTotalForPluralSelection() throws {
-        let expected: [(language: String, failed: Int, total: Int, text: String)] = [
-            ("en", 1, 1, "1 of 1 group could not be merged."),
-            ("en", 1, 2, "1 of 2 groups could not be merged."),
-            ("en", 2, 2, "2 of 2 groups could not be merged."),
-            ("de", 1, 1, "1 von 1 Gruppe konnte nicht zusammengeführt werden."),
-            ("de", 1, 2, "1 von 2 Gruppen konnten nicht zusammengeführt werden."),
-            ("de", 2, 2, "2 von 2 Gruppen konnten nicht zusammengeführt werden."),
-        ]
-        for (language, failed, total, text) in expected {
-            let path = try XCTUnwrap(L10n.resourceBundle.path(forResource: language, ofType: "lproj"), language)
-            let bundle = try XCTUnwrap(Bundle(path: path), language)
-            let translated = String(
-                localized: "duplicates.partial_failure_message \(failed) \(total)", bundle: bundle,
-                locale: Locale(identifier: language))
-            XCTAssertEqual(translated, text, "\(language) \(failed)/\(total)")
-        }
     }
 
     /// Pins the approved text of the large first backup guide (#275), with the singular and plural detail.
@@ -433,20 +412,6 @@ final class LocalizationTests: XCTestCase {
             let translated = String(
                 localized: "backup.progress_waiting \(count)", bundle: bundle, locale: Locale(identifier: language))
             XCTAssertEqual(translated, text, "\(language) \(count)")
-        }
-    }
-
-    func testPartialMergeFailureReasonIsEnglishAndGerman() throws {
-        for (language, text) in [
-            ("en", "These groups could not be merged."),
-            ("de", "Diese Gruppen konnten nicht zusammengeführt werden."),
-        ] {
-            let path = try XCTUnwrap(L10n.resourceBundle.path(forResource: language, ofType: "lproj"), language)
-            let bundle = try XCTUnwrap(Bundle(path: path), language)
-            XCTAssertEqual(
-                String(
-                    localized: "duplicates.merge_unavailable_reason", bundle: bundle,
-                    locale: Locale(identifier: language)), text)
         }
     }
 

@@ -68,8 +68,18 @@ public struct ExactDuplicateNodeFacts: Sendable, Equatable {
     /// 200303), while an album takes a photo together with its files. Only own albums count: for an album of another
     /// person the refusal is not proven, so Proton decides. A shared photo would show the file to others.
     func takesFiles(ownVolumeID: String) -> Bool {
-        Self.takesFiles(isShared: isShared, isInOwnAlbum: albums.contains { $0.volumeID == ownVolumeID })
+        Self.takesFiles(isShared: isShared, isInOwnAlbum: isInOwnAlbum(ownVolumeID: ownVolumeID))
     }
+
+    func isInOwnAlbum(ownVolumeID: String) -> Bool { albums.contains { $0.volumeID == ownVolumeID } }
+
+    /// The albums of another person that hold the photo.
+    func sharedAlbums(ownVolumeID: String) -> Set<SeriesAlbumReference> {
+        Set(albums.filter { $0.volumeID != ownVolumeID })
+    }
+
+    /// The stored turn of the picture. More than one value is a damaged node.
+    var orientations: Set<StoredDetail> { storedDetails.filter { $0.names("Camera", "Orientation") } }
 
     static func takesFiles(isShared: Bool, isInOwnAlbum: Bool) -> Bool { !isShared && !isInOwnAlbum }
 
@@ -83,11 +93,26 @@ public struct ExactDuplicateNodeFacts: Sendable, Equatable {
         self.byteSize = byteSize
         self.albums = albums
         self.fingerprint = fingerprint
-        self.hasUnreadableDetails = hasUnreadableDetails
+        self.hasUnreadableDetails = hasUnreadableDetails || !storedDetails.readableCamera
         self.storedDetails = storedDetails.filter { $0.isDetail(capturedAt: fingerprint.captureTime) }
         self.isFavorite = isFavorite
         self.categoryTags = categoryTags
         self.relatedFileCount = relatedFileCount
+    }
+}
+
+extension Set where Element == StoredDetail {
+    /// An opaque Camera object may contain duplicate keys. The reader wraps each canonical JSON field in an array.
+    var readableCamera: Bool {
+        var seen = Set<Data>()
+        for detail in self where detail.section == Data("Camera".utf8) {
+            guard let field = detail.field, seen.insert(field).inserted else { return false }
+            if detail.names("Camera", "Orientation") {
+                let value = try? JSONDecoder().decode([Int].self, from: detail.value)
+                guard value?.count == 1, let turn = value?.first, (1...8).contains(turn) else { return false }
+            }
+        }
+        return true
     }
 }
 
@@ -242,6 +267,7 @@ public enum ExactDuplicateKeepReason: String, Sendable, Equatable {
     case albumRefusesFile
     /// The extra file could not be copied safely; its source remains active.
     case copyFailed
+    case copyStopped
     /// The copy follows the saved mobile-data setting and waits for Wi-Fi.
     case waitingForWiFi
     /// The device has too little free space to stage the extra file; its source remains active.
@@ -261,7 +287,7 @@ public enum ExactDuplicateKeepReason: String, Sendable, Equatable {
 
     /// The extra file could not be copied now, so the same merge can work later.
     var isUnfinishedCopy: Bool {
-        [.copyFailed, .waitingForWiFi, .deviceStorageFull, .protonStorageFull].contains(self)
+        [.copyStopped, .copyFailed, .waitingForWiFi, .deviceStorageFull, .protonStorageFull].contains(self)
     }
 }
 
@@ -288,22 +314,22 @@ public enum ExactDuplicateSkipReason: String, Sendable, Equatable {
     case groupChanged
 }
 
+public typealias ExactDuplicateMergeAnswer = (id: String, result: Result<ExactDuplicateMergeOutcome, any Error>)
+
 /// One group to merge and the photo to keep.
 public struct ExactDuplicateMergeRequest: Sendable {
     public let group: ExactDuplicateGroup
     public let kept: PhotoUID
-    /// The person chose `kept` among copies with equal metadata. Otherwise the app marked it, and the merge keeps it only
-    /// while the same rule still marks it by the server facts of now.
-    public let isKeptChosen: Bool
     /// Which metadata of a duplicate let the merge move it to the trash. Under `.keptCarriesEvery` the group merges
     /// only as a whole: when one copy cannot move, no copy moves.
     public let details: ExactDuplicateDetailRule
+    /// Each action freezes the complete group. Only individual confirmation allows a shown difference.
+    var shownDetails: [PhotoUID: (ExactDuplicateFingerprint, Set<StoredDetail>)]?
 
     /// A merge of copies with equal metadata.
-    public init(group: ExactDuplicateGroup, kept: PhotoUID, isKeptChosen: Bool) {
+    public init(group: ExactDuplicateGroup, kept: PhotoUID) {
         self.group = group
         self.kept = kept
-        self.isKeptChosen = isKeptChosen
         details = .equal
     }
 
@@ -311,7 +337,6 @@ public struct ExactDuplicateMergeRequest: Sendable {
     public init(group: ExactDuplicateGroup, suggestedKept kept: PhotoUID) {
         self.group = group
         self.kept = kept
-        isKeptChosen = false
         details = .keptCarriesEvery
     }
 
@@ -323,7 +348,6 @@ public struct ExactDuplicateMergeRequest: Sendable {
     ) {
         self.group = group
         self.kept = kept
-        isKeptChosen = false
         details = .chosen(shown: shown, givenUp: givenUp)
     }
 }
@@ -342,7 +366,8 @@ public enum ExactDuplicateDetailRule: Sendable, Equatable {
     /// attached files leave with them. The fresh details of every member must be the ones in `shown`, which the list
     /// showed. A stored field of a photo or a detail of an attached file leaves only when `givenUp` names it, see
     /// `ExactDuplicateKeepFacts`: one that came after the list read the copies keeps the group. Attached files, and the
-    /// tags and albums of the photos, still have to reach the kept photo, and the group merges only as a whole.
+    /// tags and albums of the photos, still have to reach the kept photo, and the group merges only as a whole. A stored
+    /// orientation is subject to the same per-file confirmation as any other field.
     case chosen(shown: [PhotoUID: ExactDuplicateFingerprint], givenUp: Set<Data>)
 
     var isChosen: Bool {
@@ -463,6 +488,8 @@ public struct ExactDuplicateFinder: Sendable {
             runtime: LibraryRuntimeState.shared.snapshot(),
             usesMobileData: BackupMobileDataPolicy.isEnabled(defaults: .standard))
     }
+    /// The heat and the memory pressure of the device; tests set their own.
+    var runtimeState = LibraryRuntimeState.shared
     /// The parent of the related-file staging folder; tests give each case its own.
     var relatedFileStagingParent = FileManager.default.temporaryDirectory
     /// The volume and the favorites that the ranking reads once and shares across its pages.
@@ -614,11 +641,6 @@ public struct ExactDuplicateFinder: Sendable {
             uniquingKeysWith: { first, _ in first })
     }
 
-    /// The capture dates of `members` that the device already knows, without a request. Unknown photos are left out.
-    public func captureDates(of members: [PhotoUID]) async -> [PhotoUID: Date] {
-        await remote.captureDates(of: members)
-    }
-
     /// Ranks the members of each group, page by page, and hands each page to `ranked`. One favorites listing
     /// and one manifest scan serve all groups; each group reads the albums and the sharing state of
     /// its own members, and the attached files when more than one copy has some, `rankingConcurrency` groups at once. A
@@ -744,24 +766,67 @@ public struct ExactDuplicateFinder: Sendable {
         } catch { return [:] }
     }
 
-    /// Different files of the library that are possibly the same photo, by `policy`. The candidates come from the
+    /// Different files of the library that belong together by `policy`. The candidates come from the
     /// stored timeline without a request, and only their nodes are read, one candidate group at a time and
-    /// `rankingConcurrency` groups at once. The copies of `sameBytes` after their first copy are no candidates. When
-    /// the read of a candidate group fails, the copies of that group that needed a read are left out of the result. Nil
-    /// while the stored timeline cannot be read, and after a lost connection: the candidates are not all known then.
+    /// `rankingConcurrency` groups at once. The copies of each group in `known` after their first copy are no candidates.
+    /// When the read of a candidate group fails, or the check reached the read limit of `policy`, the copies of that
+    /// group that needed a read are left out of the result. The check holds the details of one part of the candidates at
+    /// a time and ends at the list limit. A missing prerequisite defers the check without replacing earlier results.
     public func possibleDuplicates(
-        excluding sameBytes: [ExactDuplicateGroup], policy: PossibleDuplicatePolicy
-    ) async -> PossibleDuplicateScan? {
+        excluding known: [[PhotoUID]], policy: PossibleDuplicatePolicy
+    ) async -> PossibleDuplicateCheck {
         let start = ContinuousClock.now
-        guard let items = await remote.libraryItems() else { return nil }
-        let candidates = PossibleDuplicateCandidates.groups(
-            of: items, sameBytes: sameBytes.map(\.members),
-            includesVideos: policy.includesVideos)
+        guard let items = await remote.libraryItems() else { return .failed }
+        let candidates = policy.candidates(of: items, excluding: known)
+        var groups: [PossibleDuplicateGroup] = []
+        var fingerprints: [PhotoUID: ExactDuplicateFingerprint] = [:]
+        var sizes: [PhotoUID: Int64] = [:]
+        var readsLeft = policy.readLimit
+        var next = candidates.startIndex
+        while next < candidates.endIndex, fingerprints.count < policy.listLimit, !Task.isCancelled {
+            let first = next
+            var photos = 0
+            repeat {
+                photos += candidates[next].count
+                next += 1
+            } while next < candidates.endIndex && photos + candidates[next].count <= policy.readLimit
+            let part = Array(candidates[first..<next])
+            let details: (fingerprints: [PhotoUID: ExactDuplicateFingerprint], byteSizes: [PhotoUID: Int64])
+            do {
+                guard let read = try await self.details(of: part, policy: policy, readsLeft: &readsLeft) else {
+                    return .deferred
+                }
+                details = read
+            } catch { return .failed }
+            for group in policy.groups(of: part, fingerprints: details.fingerprints)
+            where fingerprints.count < policy.listLimit {
+                groups.append(group)
+                for member in group.members {
+                    fingerprints[member] = details.fingerprints[member]
+                    sizes[member] = details.byteSizes[member]
+                }
+            }
+        }
+        log(
+            "possible duplicates candidates=\(candidates.count) checked=\(next) "
+                + "nodeReads=\(policy.readLimit - readsLeft) groups=\(groups.count) duration=\(start.duration(to: .now))"
+        )
+        return .checked(PossibleDuplicateScan(groups: groups, byteSizes: sizes, fingerprints: fingerprints))
+    }
+
+    /// The details and sizes of `candidates`, saved ones first, then those of at most `readsLeft` node reads. Nil when
+    /// `policy` allows no read now or needs saved details that are not there.
+    private func details(
+        of candidates: [[PhotoUID]], policy: PossibleDuplicatePolicy, readsLeft: inout Int
+    ) async throws -> (fingerprints: [PhotoUID: ExactDuplicateFingerprint], byteSizes: [PhotoUID: Int64])? {
         // The cursor before the first read: the details saved during this check belong to it.
         let snapshot = await possibleDuplicateSnapshot()
+        guard allowsReads(of: policy, savedAt: snapshot) else { return nil }
         let lookup = fingerprintCache.map { $0.facts(of: candidates.flatMap { $0 }, in: snapshot) }
         let saved: [PhotoUID: ExactDuplicateFingerprintStore.Facts]
         let cache: ExactDuplicateFingerprintCache?
+        // Without its saved details, the check of the same moment would replace its list with a few groups or none.
+        if policy.rule == .sameMoment { guard case .found? = lookup else { return nil } }
         switch lookup {
         case .found(let facts):
             saved = facts
@@ -776,11 +841,7 @@ public struct ExactDuplicateFinder: Sendable {
         }
         let remote = remote
         let index = index
-        // A lost connection ends the check: every later read would fail the same way.
-        let reads = try? await BoundedConcurrency.throwingMap(candidates, limit: Self.rankingConcurrency) {
-            (members: [PhotoUID]) -> [PhotoUID: ExactDuplicateNodeFacts]? in
-            // The person waits for a merge, so this check leaves the requests to it.
-            guard (try? await mergeTurns.runOrThrow {}) != nil else { return nil }
+        let unread = candidates.compactMap { members -> [PhotoUID]? in
             // A saved row without size information, such as one from before sizes were saved, is read again. A row of
             // a node that states no size holds zero, and a node without photo details matches no other copy; neither
             // is read again.
@@ -788,10 +849,18 @@ public struct ExactDuplicateFinder: Sendable {
                 guard let row = saved[member] else { return true }
                 return row.byteSize == nil && !row.fingerprint.matchesOnlyItsNode
             }
-            guard !unsaved.isEmpty else { return [PhotoUID: ExactDuplicateNodeFacts]() }
-            guard let read = try await Self.unlessOffline({ try await remote.nodeFacts(of: unsaved) }) else {
-                return nil
-            }
+            guard !unsaved.isEmpty, unsaved.count <= readsLeft else { return nil }
+            readsLeft -= unsaved.count
+            return unsaved
+        }
+        // A lost connection ends the check: every later read would fail the same way.
+        let reads = try await BoundedConcurrency.throwingMap(unread, limit: Self.rankingConcurrency) {
+            (unsaved: [PhotoUID]) -> [PhotoUID: ExactDuplicateNodeFacts]? in
+            // The person waits for a merge, so this check leaves the requests to it.
+            guard (try? await mergeTurns.runOrThrow {}) != nil else { return nil }
+            guard allowsReads(of: policy, savedAt: snapshot),
+                let read = try await Self.unlessOffline({ try await remote.nodeFacts(of: unsaved) })
+            else { return nil }
             // Each group saves at once, so a pass that stops keeps what it read. Only while the index still stands at
             // the cursor of the snapshot, and only the photos of its volume.
             if let cache, let snapshot {
@@ -803,23 +872,26 @@ public struct ExactDuplicateFinder: Sendable {
             }
             return read
         }
-        guard let reads else { return nil }
+        guard allowsReads(of: policy, savedAt: snapshot) else { return nil }
         var fingerprints = saved.mapValues(\.fingerprint)
         var sizes = saved.compactMapValues { Self.shownSize($0.byteSize) }
-        var readCount = 0
         for case let read? in reads {
-            readCount += read.count
             fingerprints.merge(read.mapValues(\.fingerprint)) { _, read in read }
             sizes.merge(read.compactMapValues(Self.positiveSize)) { _, read in read }
         }
-        let groups = policy.groups(of: candidates, fingerprints: fingerprints)
-        let members = Set(groups.flatMap(\.members))
-        log(
-            "possible duplicates candidates=\(candidates.count) saved=\(saved.count) nodeReads=\(readCount) "
-                + "groups=\(groups.count) duration=\(start.duration(to: .now))")
-        return PossibleDuplicateScan(
-            groups: groups, byteSizes: sizes.filter { members.contains($0.key) },
-            fingerprints: fingerprints.filter { members.contains($0.key) })
+        return (fingerprints, sizes)
+    }
+
+    /// Photos of the same moment are not urgent and can be many. Their check reads only while its details can be saved,
+    /// and while the device is neither hot nor short of memory; a later check continues. The other rules always read.
+    private func allowsReads(
+        of policy: PossibleDuplicatePolicy, savedAt snapshot: ExactDuplicateFingerprintStore.Snapshot?
+    ) -> Bool {
+        guard policy.rule == .sameMoment else { return true }
+        let device = runtimeState.snapshot()
+        guard let snapshot, device.thermalLevel < .serious, device.memoryPressure == .normal else { return false }
+        return index.remoteContentIndexCheckpoint(hashKeyEpoch: snapshot.scope.hashKeyEpoch)?.eventID
+            == snapshot.eventID
     }
 
     /// A size above zero; zero and no size are never shown.
@@ -890,6 +962,7 @@ public struct ExactDuplicateFinder: Sendable {
         func loss(keeping kept: PhotoUID, of sources: Set<PhotoUID>) -> ExactDuplicateFileLoss? {
             var missing = 0
             var lesser = 0
+            var losesOrientation = false
             for (source, count) in files where source != kept && sources.contains(source) {
                 guard files[kept] != nil else {
                     missing += count
@@ -898,8 +971,9 @@ public struct ExactDuplicateFinder: Sendable {
                 guard let pair = pairs[kept]?[source] else { return nil }
                 missing += pair.count.missing
                 lesser += pair.count.lesser
+                losesOrientation = losesOrientation || pair.count.losesOrientation
             }
-            return .init(missing: missing, lesser: lesser)
+            return .init(missing: missing, lesser: lesser, losesOrientation: losesOrientation)
         }
     }
 
@@ -979,7 +1053,7 @@ public struct ExactDuplicateFinder: Sendable {
         let covers = { files.loss(keeping: $0, of: sources) == .init() }
         // The other copy never gives up a shared album of the first one: that copy would stay, and its group would stay
         // in the list. Without such a copy the first one stays and gets the missing files.
-        let sharedAlbums = Set(node.albums.filter { $0.volumeID != volumeID })
+        let sharedAlbums = node.sharedAlbums(ownVolumeID: volumeID)
         let able = comparable.filter {
             guard let candidate = nodes[$0], !candidate.hasUnreadableDetails else { return false }
             return sharedAlbums.isSubset(of: candidate.albums)
@@ -1027,10 +1101,10 @@ public struct ExactDuplicateFinder: Sendable {
         givenUp: Set<Data> = []
     ) -> ExactDuplicateKeepFacts {
         ExactDuplicateKeepFacts(
-            isInOwnAlbum: (node?.albums ?? []).contains { $0.volumeID == ownVolumeID },
+            isInOwnAlbum: node?.isInOwnAlbum(ownVolumeID: ownVolumeID) == true,
             isFavorite: favorites.contains(member), isNamedByManifest: isNamedByManifest,
             captureDate: node?.fingerprint.captureTime, isShared: node?.isShared == true,
-            isInSharedAlbum: (node?.albums ?? []).contains { $0.volumeID != ownVolumeID },
+            isInSharedAlbum: node?.sharedAlbums(ownVolumeID: ownVolumeID).isEmpty == false,
             fileLoss: fileLoss, givenUp: givenUp)
     }
 
@@ -1075,11 +1149,9 @@ public struct ExactDuplicateFinder: Sendable {
     /// the trash, the merge restores the duplicates, so one copy always stays. A merge records its trash in
     /// `mergeJournal` first: after a failed trash, a failed read, or the end of the process, the next scan or merge
     /// reads `kept` again.
-    /// With `isKeptChosen` false, `kept` is a preselection: the merge keeps it only while the rule marks it.
-    public func merge(
-        _ group: ExactDuplicateGroup, keeping kept: PhotoUID, isKeptChosen: Bool = true
-    ) async throws -> ExactDuplicateMergeOutcome {
-        try await merge([ExactDuplicateMergeRequest(group: group, kept: kept, isKeptChosen: isKeptChosen)])[0].get()
+    /// The merge keeps the marked copy only while the fresh ranking still selects it.
+    public func merge(_ group: ExactDuplicateGroup, keeping kept: PhotoUID) async throws -> ExactDuplicateMergeOutcome {
+        try await merge([ExactDuplicateMergeRequest(group: group, kept: kept)])[0].get()
     }
 
     /// Merges each group like `merge(_:keeping:)`, with one favorites listing, one album listing,
@@ -1087,7 +1159,7 @@ public struct ExactDuplicateFinder: Sendable {
     public func merge(
         _ requests: [ExactDuplicateMergeRequest]
     ) async -> [Result<ExactDuplicateMergeOutcome, any Error>] {
-        await merge(requests, in: ExactDuplicateMergeRun(members: requests.flatMap(\.group.members)))
+        await merge(requests, in: ExactDuplicateMergeRun(members: requests.flatMap(\.group.members))).map(\.result)
     }
 
     /// Merges each group like `merge(_:keeping:)`, one after the other. The favorites
@@ -1104,25 +1176,38 @@ public struct ExactDuplicateFinder: Sendable {
     /// A merge waits while Recently Deleted is emptied (`excludingMerges(_:)`), and the emptying waits for a running
     /// merge.
     ///
-    /// A lost connection ends the merge: the answer then has no results for the requests after the failed one.
+    /// A lost connection or a stop of `run` ends the merge: the answer then has no results for the requests after the last
+    /// one that ran. In the background, each group waits while the device is hot or short of memory.
     public func merge(
         _ requests: [ExactDuplicateMergeRequest], in run: ExactDuplicateMergeRun
-    ) async -> [Result<ExactDuplicateMergeOutcome, any Error>] {
+    ) async -> [ExactDuplicateMergeAnswer] {
         do {
             return try await mergeTurns.runOrThrow {
                 // One group after the other, so each one is finished, and counted, before the next one starts.
-                var results: [Result<ExactDuplicateMergeOutcome, any Error>] = []
+                var results: [ExactDuplicateMergeAnswer] = []
                 for request in requests {
-                    results += await mergeInTurn([request], in: run)
+                    if !Self.permitsMerge(runtimeState.snapshot()) {
+                        await run.waitForDevice {
+                            for await state in runtimeState.updates() where Self.permitsMerge(state) { break }
+                        }
+                    }
+                    guard !run.copiesStopped else { break }
+                    let answer = await mergeInTurn([request], in: run)
+                    results.append((request.group.id, answer[0]))
                     run.finishGroup()
                     // Every later group would fail the same way, so it is not tried.
-                    if results.endsWithLostConnection { break }
+                    if case .failure(let error) = answer[0], ConnectionLossWait.isConnectionFailure(error) { break }
                 }
                 return results
             }
         } catch {
-            return requests.map { _ in .failure(error) }
+            return requests.map { ($0.group.id, .failure(error)) }
         }
+    }
+
+    private static func permitsMerge(_ state: LibraryRuntimeSnapshot) -> Bool {
+        state.executionOpportunity < .backgroundPermitted
+            || state.thermalLevel < .serious && state.memoryPressure == .normal
     }
 
     /// Runs `body`, which empties Recently Deleted, while no merge of this finder runs, and holds new merges until it
@@ -1154,7 +1239,7 @@ public struct ExactDuplicateFinder: Sendable {
         var pendingLinks: [String: Set<String>] = [:]
         for intent in pending { pendingLinks[intent.volumeID, default: []].formUnion(intent.links) }
         var favorites: Set<PhotoUID> = []
-        let preselected = requests.filter { !$0.isKeptChosen }.flatMap(\.group.members)
+        let preselected = requests.flatMap(\.group.members)
         if !preselected.isEmpty, !Task.isCancelled {
             do {
                 favorites = try await run.favorites(among: preselected, remote: remote)
@@ -1175,8 +1260,7 @@ public struct ExactDuplicateFinder: Sendable {
             }
             do {
                 switch try await plan(
-                    request.group, keeping: request.kept, details: request.details,
-                    rankingFavorites: request.isKeptChosen ? nil : favorites)
+                    request, rankingFavorites: favorites)
                 {
                 case .skipped(let reason):
                     results[index] = .success(.skipped(reason))
@@ -1231,7 +1315,7 @@ public struct ExactDuplicateFinder: Sendable {
                     : identities.sources(
                         withRemoteLinkIDs: Set(plans[position].plan.candidates.flatMap(\.links)))
                 decide(&plans[position].plan, owners: currentOwners)
-                if plans[position].plan.mergesOnlyAsWhole, !plans[position].plan.keptDuplicates.isEmpty {
+                if plans[position].plan.keepsWholeGroup {
                     // One duplicate stays, so every duplicate of the group stays, and the outcome names each of them.
                     let plan = plans[position].plan
                     for member in plan.submitted where member != plan.kept && plan.keptDuplicates[member] == nil {
@@ -1278,6 +1362,7 @@ public struct ExactDuplicateFinder: Sendable {
         let contentHash: String
         let epoch: String
         let volumeID: String
+        /// The active copies of the group, without those that stay on their own.
         let submitted: [PhotoUID]
         var candidates: [(member: PhotoUID, links: Set<String>, moves: [UploadRemoteLinkMove])] = []
         var relatedCopies: [RelatedCopy] = []
@@ -1305,17 +1390,15 @@ public struct ExactDuplicateFinder: Sendable {
         var waivedDetails: Set<Data>?
         var nodeFacts: [PhotoUID: ExactDuplicateNodeFacts] = [:]
         var mergesOnlyAsWhole: Bool { detailRule.mergesOnlyAsWhole }
+        /// One submitted copy stays, so every one of them stays.
+        var keepsWholeGroup: Bool { mergesOnlyAsWhole && submitted.contains { keptDuplicates[$0] != nil } }
 
         /// Stop revokes only members that needed copy work, through their trash dispatch.
         func excludingStoppedCopies(in run: ExactDuplicateMergeRun) -> PlannedMerge {
             guard run.copiesStopped else { return self }
             var filtered = self
-            filtered.keepCopies(Set(relatedCopies.map(\.member)))
+            filtered.keepMembers(relatedCopies.reduce(into: [:]) { $0[$1.member] = .copyStopped })
             return filtered
-        }
-
-        mutating func keepCopies(_ copies: Set<PhotoUID>) {
-            keepMembers(Dictionary(uniqueKeysWithValues: copies.map { ($0, .copyFailed) }))
         }
 
         mutating func keepMembers(_ reasons: [PhotoUID: ExactDuplicateKeepReason]) {
@@ -1358,9 +1441,9 @@ public struct ExactDuplicateFinder: Sendable {
     /// decides which duplicates the fresh metadata let the trash take. With `rankingFavorites`, `kept` is a
     /// preselection, and the active members are ranked again with these favorites.
     private func plan(
-        _ group: ExactDuplicateGroup, keeping kept: PhotoUID, details: ExactDuplicateDetailRule = .equal,
-        rankingFavorites: Set<PhotoUID>?
+        _ request: ExactDuplicateMergeRequest, rankingFavorites: Set<PhotoUID>?
     ) async throws -> MergePlan {
+        let (group, kept, details) = (request.group, request.kept, request.details)
         guard group.members.contains(kept) else { return .skipped(.keptNotInGroup) }
         let epoch = try await checker.hashKeyEpoch()
         guard epoch == group.hashKeyEpoch else { return .skipped(.keyChanged) }
@@ -1388,6 +1471,8 @@ public struct ExactDuplicateFinder: Sendable {
         }
         guard active.count > 1 else { return .skipped(.noDuplicateLeft) }
         let volumeID = try await remote.ownPhotosVolumeID()
+        // The reads and the trash name only the links, so a photo of another volume could stand for an own one.
+        guard group.members.allSatisfy({ $0.volumeID == volumeID }) else { return .skipped(.groupChanged) }
         guard let keptCompound = try await checker.compound(ofMainLink: kept.nodeID),
             keptCompound.main.contentHash == group.contentHash,
             Self.agreesWithRelatedNames(visibility[kept.nodeID], compound: keptCompound)
@@ -1403,6 +1488,13 @@ public struct ExactDuplicateFinder: Sendable {
         guard let keptFingerprint = facts[kept]?.fingerprint else { return .skipped(.keptUnreadable) }
         guard let keptFacts = facts[kept], !keptFacts.hasUnreadableDetails else {
             return .skipped(.keptUnreadable)
+        }
+        if let shown = request.shownDetails {
+            for member in active {
+                guard let node = facts[member], !node.hasUnreadableDetails, let expected = shown[member],
+                    node.fingerprint == expected.0, node.storedDetails == expected.1
+                else { return .skipped(.groupChanged) }
+            }
         }
         if details.mergesOnlyAsWhole {
             for member in active where member != kept {
@@ -1422,6 +1514,7 @@ public struct ExactDuplicateFinder: Sendable {
         }
         guard details.suggests(kept, among: active, facts: facts) else { return .skipped(.groupChanged) }
         if let shown = group.fingerprint, shown != keptFingerprint { return .skipped(.keptDetailsChanged) }
+        let hasEqualDetails = active.allSatisfy { facts[$0]?.fingerprint == keptFingerprint }
         var hasUnreadableCopy = false
         // Every device ranks the same server facts, so every device that keeps the marked copy keeps the same one.
         if let listed = rankingFavorites {
@@ -1435,7 +1528,7 @@ public struct ExactDuplicateFinder: Sendable {
             let favorites = Set(
                 active.filter { member in
                     guard let compound = fresh[member] ?? nil else { return listed.contains(member) }
-                    return compound.tags.contains(PhotoTag.favorites.rawValue)
+                    return compound.isFavorite
                 })
             let files = try await fileLosses(of: active, facts: facts, volumeID: volumeID, readsAlone: false) {
                 fresh[$0] ?? nil
@@ -1450,7 +1543,7 @@ public struct ExactDuplicateFinder: Sendable {
                     )
                 })
             let isMarked: Bool
-            if details == .equal || active.allSatisfy({ facts[$0]?.fingerprint == keptFingerprint }) {
+            if details == .equal || hasEqualDetails {
                 isMarked =
                     Self.preselected(among: active, nodes: facts, facts: ranking, files: files, volumeID: volumeID)
                     == kept
@@ -1467,26 +1560,21 @@ public struct ExactDuplicateFinder: Sendable {
             // Another copy than the screen marked: nothing moves, and the screen reads the group again.
             guard isMarked else { return .skipped(.preselectionChanged) }
         }
-        if keptCompound.tags.contains(PhotoTag.favorites.rawValue) { plan.taggedFavorites.append(kept) }
-        guard Self.agreesWithRelatedNames(visibility[kept.nodeID], compound: keptCompound) else {
-            return .skipped(.groupChanged)
-        }
+        if keptCompound.isFavorite { plan.taggedFavorites.append(kept) }
         plan.keptTags = keptCompound.tags
         plan.relatedAtPlanning[kept] = Set(keptCompound.related.map(\.linkID))
         plan.detailRule = details
         plan.nodeFacts = facts
-        // A trash ends the sharing of a photo, so a shared duplicate stays.
-        guard let finalKeptFacts = facts[kept] else { return .skipped(.keptUnreadable) }
         // The group's link states are read at the first unreadable member. A complete answer stands for the later
         // unreadable members; an answer that omits a member does not, so the next one reads again.
         var checkedLinkStates = false
-        for member in active where member != kept {
+        for member in plan.submitted where member != kept {
             try Task.checkCancellation()
             guard let source = facts[member] else {
                 plan.keptDuplicates[member] = .unreadable
                 continue
             }
-            let reason = Self.detailsKeepReason(source, keeping: finalKeptFacts, rule: details, volumeID: volumeID)
+            let reason = Self.detailsKeepReason(source, keeping: keptFacts, rule: details, volumeID: volumeID)
             let read: UploadRemoteCompound?
             if let cached = compounds[member] {
                 read = cached
@@ -1545,11 +1633,11 @@ public struct ExactDuplicateFinder: Sendable {
                     }
                 }
             plan.candidates.append((member, Set([member.nodeID] + compound.related.map(\.linkID)), memberMoves))
-            if compound.tags.contains(PhotoTag.favorites.rawValue) { plan.taggedFavorites.append(member) }
+            if compound.isFavorite { plan.taggedFavorites.append(member) }
         }
         // A copy that stays keeps a group that merges only as a whole, so no file is copied for it.
         if hasUnreadableCopy || active.contains(where: { facts[$0]?.hasUnreadableDetails != false })
-            || (details.mergesOnlyAsWhole && !plan.keptDuplicates.isEmpty)
+            || plan.keepsWholeGroup
         {
             for member in active where member != kept && plan.keptDuplicates[member] == nil {
                 plan.keptDuplicates[member] = .keptWithItsGroup
@@ -1565,15 +1653,19 @@ public struct ExactDuplicateFinder: Sendable {
         rule: ExactDuplicateDetailRule, volumeID: String
     ) -> ExactDuplicateKeepReason? {
         guard rule.admits(source.fingerprint, keeping: kept.fingerprint) else { return .differentDetails }
-        // Carry-over can only add the kept photo to albums in the own volume.
-        let sharedAlbums = Set(source.albums.filter { $0.volumeID != volumeID })
-        if source.isShared || (rule.mergesOnlyAsWhole ? !sharedAlbums.isEmpty : !sharedAlbums.isSubset(of: kept.albums))
-        {
-            return .shared
-        }
+        if endsSharing(of: source, keeping: kept, rule: rule, volumeID: volumeID) { return .shared }
         guard !source.hasUnreadableDetails, !kept.hasUnreadableDetails else { return .unreadable }
         guard rule.isChosen || source.storedDetails.isSubset(of: kept.storedDetails) else { return .differentDetails }
         return nil
+    }
+
+    /// The trash of `source` would end its sharing. Carry-over can only add the kept photo to albums in the own volume.
+    private static func endsSharing(
+        of source: ExactDuplicateNodeFacts, keeping kept: ExactDuplicateNodeFacts, rule: ExactDuplicateDetailRule,
+        volumeID: String
+    ) -> Bool {
+        let albums = source.sharedAlbums(ownVolumeID: volumeID)
+        return source.isShared || (rule.mergesOnlyAsWhole ? !albums.isEmpty : !albums.isSubset(of: kept.albums))
     }
 
     private struct RelatedCopy {
@@ -1619,7 +1711,7 @@ public struct ExactDuplicateFinder: Sendable {
         }
         run.expectFiles(plan.relatedCopies.reduce(0) { $0 + $1.missing.count })
         for copy in plan.relatedCopies {
-            if plan.mergesOnlyAsWhole, !plan.keptDuplicates.isEmpty { break }
+            if plan.keepsWholeGroup { break }
             try Task.checkCancellation()
             if let reason = localKeepReason(links: copy.links, hashes: copy.hashes, epoch: plan.epoch, owners: owners) {
                 plan.keptDuplicates[copy.member] = reason
@@ -1667,7 +1759,7 @@ public struct ExactDuplicateFinder: Sendable {
                 }
             plan.candidates.append((copy.member, copy.links, moves))
             plan.memberTags[copy.member] = copy.source.tags
-            if copy.source.tags.contains(PhotoTag.favorites.rawValue) { plan.taggedFavorites.append(copy.member) }
+            if copy.source.isFavorite { plan.taggedFavorites.append(copy.member) }
         }
     }
 
@@ -1676,8 +1768,12 @@ public struct ExactDuplicateFinder: Sendable {
     private func keepSource(
         _ member: PhotoUID, after error: any Error, in plan: inout PlannedMerge, run: ExactDuplicateMergeRun
     ) throws {
-        if Task.isCancelled || (error is CancellationError && !run.copiesStopped) { throw CancellationError() }
-        if ConnectionLossWait.isConnectionFailure(error) { throw error }
+        try Task.checkCancellation()
+        if run.copiesStopped && UploadError.isCancellation(error) {
+            plan.keptDuplicates[member] = .copyStopped
+            return
+        }
+        if error is CancellationError || ConnectionLossWait.isConnectionFailure(error) { throw error }
         // The transfer names no cause, so the network state does.
         if error as? ExactDuplicateRelatedFileTransferError == .copyFailed(.transfer),
             !copyNetwork().isNetworkAvailable
@@ -1906,9 +2002,7 @@ public struct ExactDuplicateFinder: Sendable {
         else { return .init(refused: refuseGroup(.unreadable)) }
         if plan.trashable.contains(where: { member in
             guard let current = facts[member] else { return false }
-            let shared = Set(current.albums.filter { $0.volumeID != plan.volumeID })
-            return current.isShared
-                || (plan.mergesOnlyAsWhole ? !shared.isEmpty : !shared.isSubset(of: keptFacts.albums))
+            return Self.endsSharing(of: current, keeping: keptFacts, rule: plan.detailRule, volumeID: plan.volumeID)
         }) {
             return .init(refused: refuseGroup(.shared))
         }
@@ -1977,10 +2071,10 @@ public struct ExactDuplicateFinder: Sendable {
             let carried = try Self.recoveryRequirements(
                 for: kept, facts: keptFacts, related: childDetails, sharedChild: false
             ).mainDetails.union(RecoveryRequirements.detailDigests(keeperValues.preserved))
-            waived.formUnion(
-                plan.trashable.reduce(into: Set<Data>()) {
-                    $0.formUnion(proof.requirements[$1.nodeID]?.mainDetails ?? [])
-                }.subtracting(carried))
+            for source in plan.trashable {
+                let lost = (proof.requirements[source.nodeID]?.mainDetails ?? []).subtracting(carried)
+                waived.formUnion(lost.map { RecoveryRequirements.waiver(of: $0, on: source.nodeID) })
+            }
         }
         if !waived.isEmpty { proof.waivedDetails = waived }
         return proof
@@ -2032,6 +2126,7 @@ public struct ExactDuplicateFinder: Sendable {
             return !place(file, &tried)
         }
         var lesser = 0
+        var losesOrientation = false
         var givenUp: Set<Data> = []
         for file in rest {
             guard let twin = available[file.contentHash]?.first(where: { fileOfTwin[$0.linkID] == nil }) else {
@@ -2040,6 +2135,8 @@ public struct ExactDuplicateFinder: Sendable {
             fileOfTwin[twin.linkID] = file
             lesser += 1
             if let own = details[file.linkID], let left = details[twin.linkID] {
+                for case .stored(let field) in own.fields.subtracting(left.fields)
+                where field.names("Camera", "Orientation") { losesOrientation = true }
                 givenUp.formUnion(try Self.givenUp(own.fields, of: file.linkID, keeping: left.fields))
             }
         }
@@ -2049,7 +2146,9 @@ public struct ExactDuplicateFinder: Sendable {
                 UploadRemoteLinkMove(from: file.linkID, to: $0, contentHash: file.contentHash)
             }
         }
-        return (moves, .init(missing: source.related.count - moves.count, lesser: lesser), givenUp)
+        let loss = ExactDuplicateFileLoss(
+            missing: source.related.count - moves.count, lesser: lesser, losesOrientation: losesOrientation)
+        return (moves, loss, givenUp)
     }
 
     /// The details of the photo or file `link` that `kept` does not carry. Each one is bound to its link.
@@ -2315,6 +2414,16 @@ public struct ExactDuplicateFinder: Sendable {
     ) async -> [String: Result<MergeResolution, any Error>] {
         var checks: [String: Result<MergeResolution, any Error>] = [:]
         for intent in intents where !Task.isCancelled {
+            do {
+                // The reads name only the links, so they prove nothing about another volume. The record stays as it is.
+                guard try await remote.ownPhotosVolumeID() == intent.volumeID else {
+                    throw UploadError.internalFailure(.mergedDuplicateLibraryCopyMissing)
+                }
+            } catch {
+                checks[intent.key] = .failure(error)
+                if stopWhenOffline, ConnectionLossWait.isConnectionFailure(error) { break }
+                continue
+            }
             var current = intent
             let interruptedRead = intent.recoveryReadPending == true
             if !interruptedRead {
@@ -2379,10 +2488,10 @@ public struct ExactDuplicateFinder: Sendable {
     ) -> SingleValues? {
         guard !facts.hasUnreadableDetails, !facts.fingerprint.matchesOnlyItsNode else { return nil }
         if let compound, !Self.agreesWithNodeTags(compound.tags, facts: facts) { return nil }
-        let tag = compound.map { $0.tags.contains(PhotoTag.favorites.rawValue) }
+        let tag = compound?.isFavorite
         if let favorite = facts.isFavorite, let tag, favorite != tag { return nil }
         if let date = facts.fingerprint.captureTime, let named = compound?.captureDate, date != named { return nil }
-        let orientations = facts.storedDetails.filter { $0.names("Camera", "Orientation") }
+        let orientations = facts.orientations
         guard orientations.count <= 1 else { return nil }
         return SingleValues(
             date: facts.fingerprint.captureTime ?? compound?.captureDate,
@@ -2723,7 +2832,7 @@ public struct ExactDuplicateFinder: Sendable {
             var planned = keeperFiles(snapshot)
             planned.files.insert(.init(link: keeper, hash: snapshot.contentHash))
             for member in snapshot.members {
-                let required = snapshot.recoveryRequirements?[member.link]?.waiving(waived)
+                let required = snapshot.recoveryRequirements?[member.link]?.waiving(waived, on: member.link)
                 for move in member.moves {
                     planned.files.insert(.init(link: move.to, hash: move.contentHash))
                     if let signature = required?.relatedDetails[move.from] {
@@ -2731,7 +2840,9 @@ public struct ExactDuplicateFinder: Sendable {
                     }
                 }
             }
-            return requirements.allSatisfy { copy.carries($0.required.waiving(waived), from: $0.source) }
+            return requirements.allSatisfy {
+                copy.carries($0.required.waiving(waived, on: $0.source), from: $0.source)
+            }
                 && copy.carries(planned, from: keeper)
         }
         let requirements = sourceRequirements(intent)
@@ -3004,7 +3115,7 @@ public struct ExactDuplicateFinder: Sendable {
         do {
             guard
                 case .planned(let plan) = try await plan(
-                    request.group, keeping: request.kept, details: request.details, rankingFavorites: nil),
+                    request, rankingFavorites: nil),
                 plan.keptDuplicates.isEmpty,
                 confirmsNoPendingMerges(overlapping: Set(request.group.members))
             else { return false }
@@ -3264,6 +3375,27 @@ public final class ExactDuplicateMergeRun: @unchecked Sendable {
         lock.withLock { unchangedFailures.contains(groupID) }
     }
 
+    private var deviceWait: Task<Void, Never>?
+    var waitingForDevice: Bool { lock.withLock { deviceWait != nil } }
+
+    /// Stop cancels a wait for cooling or memory without taking ownership of another file transfer.
+    fileprivate func waitForDevice(_ wait: @escaping @Sendable () async -> Void) async {
+        guard
+            let task = lock.withLock({ () -> Task<Void, Never>? in
+                guard !copyAdmissionRevoked else { return nil }
+                let task = Task { await wait() }
+                deviceWait = task
+                return task
+            })
+        else { return }
+        defer { lock.withLock { deviceWait = nil } }
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
     private var copyAdmissionRevoked = false
     private var copyCancellations: [UUID: @Sendable () -> Void] = [:]
 
@@ -3273,10 +3405,11 @@ public final class ExactDuplicateMergeRun: @unchecked Sendable {
 
     /// Revoke admission atomically with registration. Cancel outside the lock; the caller joins each copy.
     func stopCopies() {
-        let cancellations = lock.withLock {
+        let (idle, cancellations) = lock.withLock {
             copyAdmissionRevoked = true
-            return Array(copyCancellations.values)
+            return (deviceWait, Array(copyCancellations.values))
         }
+        idle?.cancel()
         cancellations.forEach { $0() }
     }
 
@@ -3341,10 +3474,12 @@ public final class ExactDuplicateMergeRun: @unchecked Sendable {
     }
 }
 
-extension [Result<ExactDuplicateMergeOutcome, any Error>] {
+extension [ExactDuplicateMergeAnswer] {
     /// The connection was lost for longer than a request waits for it.
     var endsWithLostConnection: Bool {
-        guard case .failure(let error)? = last else { return false }
-        return ConnectionLossWait.isConnectionFailure(error)
+        contains { answer in
+            guard case .failure(let error) = answer.result else { return false }
+            return ConnectionLossWait.isConnectionFailure(error)
+        }
     }
 }

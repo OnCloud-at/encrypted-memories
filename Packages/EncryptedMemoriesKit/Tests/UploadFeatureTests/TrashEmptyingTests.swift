@@ -253,5 +253,7 @@ private struct Merger: ExactDuplicateMerging {
     func rankMembers(
         of groups: [ExactDuplicateGroup], ranked: @escaping @Sendable (ExactDuplicateRankingPage) async -> Void
     ) async {}
-    func merge(_ requests: [ExactDuplicateMergeRequest]) async -> [Result<ExactDuplicateMergeOutcome, any Error>] { [] }
+    func merge(
+        _ requests: [ExactDuplicateMergeRequest], in run: ExactDuplicateMergeRun
+    ) async -> [ExactDuplicateMergeAnswer] { [] }
 }

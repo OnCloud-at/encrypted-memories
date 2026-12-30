@@ -1,39 +1,52 @@
 import Foundation
+import PhotosCore
 
-/// Which review list the Duplicates route shows instead of the duplicates, on every platform. A list shows while the
-/// person opened it and groups are left, also while a later check runs. Once its last group left, it stays closed until
-/// the person opens it again, also when a later scan or check lists groups again.
 @MainActor
 public struct ExactDuplicatesRoute {
-    /// The list that the person opened, until they go back or its last group leaves.
-    public private(set) var opened: ExactDuplicateReviewList?
-
+    public var similar = false
     public init() {}
 
-    /// `list` is shown.
-    public func shows(_ list: ExactDuplicateReviewList, of model: ExactDuplicatesModel) -> Bool {
-        opened == list && model.reviewGroupCount(list) > 0
+    public func hasSimilar(in model: ExactDuplicatesModel) -> Bool {
+        model.isListed(.possible) || model.isListed(.moments)
     }
 
-    /// Merge All belongs to the duplicates and to the list with suggested copies.
+    public mutating func update(in model: ExactDuplicatesModel) {
+        if !hasSimilar(in: model) { similar = false }
+    }
+
     public func offersMergeAll(of model: ExactDuplicatesModel) -> Bool {
-        !ExactDuplicateReviewList.allCases.contains {
-            $0 != ExactDuplicatesModel.keepSuggestionList && shows($0, of: model)
+        !similar || !hasSimilar(in: model)
+    }
+}
+
+extension ExactDuplicatesModel {
+    /// Each content hash appears once, even when some copies also form an equal subset.
+    public struct Card: Identifiable, Equatable, Sendable {
+        public internal(set) var index: Int
+        public let exact: Group?
+        public let review: ExactDuplicateReviewGroup?
+        public let list: ExactDuplicateReviewList?
+        public let suggestion: KeepSuggestion?
+        public let rotated: Set<PhotoUID>
+        public let reason: String?
+        public let canMerge: Bool
+        public var id: String { exact?.id ?? review?.id ?? "" }
+        var contentHash: String { exact?.scanGroup.contentHash ?? id }
+        public var members: [PhotoUID] { exact?.members ?? review?.members ?? [] }
+        public var marked: PhotoUID? { canMerge ? exact?.kept : suggestion?.keep }
+        public var identifier: String { list?.identifier ?? "duplicates" }
+        public var offersComparison: Bool { !rotated.isEmpty || (!canMerge && suggestion == nil) }
+        public var needsReview: Bool {
+            offersComparison || suggestion?.givesUpDetails == true
         }
     }
 
-    /// The person opens `list` from its row. Nothing opens while the screen shows no row for it.
-    public mutating func show(_ list: ExactDuplicateReviewList, of model: ExactDuplicatesModel) {
-        opened = model.reviewRowCount(list) == nil ? nil : list
-    }
-
-    /// The person goes back to the duplicates.
-    public mutating func back() {
-        opened = nil
-    }
-
-    /// Call when the listed groups change: once the last group of the opened list left, the list closes for good.
-    public mutating func follow(_ model: ExactDuplicatesModel) {
-        if let opened, model.reviewGroupCount(opened) == 0 { self.opened = nil }
+    public func cards(in list: ExactDuplicateReviewList) -> LazyMapCollection<Range<Int>, Card> {
+        let groups = reviewGroups(list)
+        return groups.indices.lazy.map { index in
+            Card(
+                index: index, exact: nil, review: groups[index], list: list, suggestion: nil,
+                rotated: [], reason: nil, canMerge: false)
+        }
     }
 }

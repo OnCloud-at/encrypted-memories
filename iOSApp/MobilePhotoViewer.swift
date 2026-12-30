@@ -33,8 +33,7 @@ struct MobilePhotoViewer: View {
     let viewerRouter: MobileViewerRouter
     /// True for a library viewer: it follows a photo that the backup replaced, such as an edit in Apple Photos.
     let followsLibraryReplacements: Bool
-    /// A group of duplicates: the bottom bar keeps a copy and merges the group instead of the library actions.
-    let duplicateGroup: MobileDuplicateViewerGroup?
+    let duplicateGroup: ExactDuplicatesModel.ViewerGroup?
     @State private var pageIndex: ViewerPageIndex
 
     @Environment(\.dismiss) private var dismiss
@@ -105,7 +104,7 @@ struct MobilePhotoViewer: View {
         viewerRouter: MobileViewerRouter,
         showsInfoInitially: Bool = false,
         followsLibraryReplacements: Bool = false,
-        duplicateGroup: MobileDuplicateViewerGroup? = nil
+        duplicateGroup: ExactDuplicatesModel.ViewerGroup? = nil
     ) {
         _showInfo = State(initialValue: showsInfoInitially)
         _infoReshow = State(
@@ -468,12 +467,8 @@ struct MobilePhotoViewer: View {
         ToolbarItem(placement: .principal) { viewerTitleView }
         viewerCloseItem
         let placement: ToolbarItemPlacement = usesOneBar ? .topBarTrailing : .bottomBar
-        // A group of duplicates keeps this toolbar: Keep This Copy takes the place of Share, which stays in the
-        // more-actions menu, and Merge takes the place of the mutation.
-        ToolbarItem(placement: placement) {
-            if let duplicateGroup { duplicateKeepButton(duplicateGroup) } else { viewerShareButton }
-        }
-        .mobileVisibilityPriority(.high)
+        ToolbarItem(placement: placement) { viewerShareButton }
+            .mobileVisibilityPriority(.high)
         if !usesOneBar { ToolbarSpacer(.flexible, placement: placement) }
         ToolbarItemGroup(placement: placement) {
             // Shared photos cannot carry the account's favorite tag; the context is fixed for the presentation.
@@ -492,25 +487,8 @@ struct MobilePhotoViewer: View {
         viewerMoreActions
     }
 
-    /// Keeps the photo shown when its group is merged. "Kept" with a filled checkmark once a merge keeps it.
-    private func duplicateKeepButton(_ group: MobileDuplicateViewerGroup) -> some View {
-        let uid = currentBaseItem?.uid
-        let title = uid.map { group.model.keepTitle(for: $0) } ?? ""
-        let symbol = uid.map { group.model.keepSymbol(for: $0) } ?? "checkmark.circle"
-        return Button {
-            guard let uid else { return }
-            group.model.keep(uid)
-        } label: {
-            Label(title, systemImage: symbol)
-        }
-        .disabled(!(uid.map { group.model.canKeep($0) } ?? false))
-        .accessibilityLabel(title)
-        .accessibilityIdentifier("duplicates.viewer.keep")
-    }
-
-    /// Merges the group of the photo on screen with the photo shown as kept, like Merge in Apple Photos, and closes
-    /// the viewer. The group is found at the tap: it can have split since the viewer opened.
-    private func duplicateMergeButton(_ group: MobileDuplicateViewerGroup) -> some View {
+    /// Finds the current group at the tap, since it can split while the viewer is open.
+    private func duplicateMergeButton(_ group: ExactDuplicatesModel.ViewerGroup) -> some View {
         let title = group.model.mergeTitle
         let uid = currentBaseItem?.uid
         return Button {
@@ -520,7 +498,7 @@ struct MobilePhotoViewer: View {
         } label: {
             Label(title, systemImage: group.model.mergeSymbol)
         }
-        .disabled(!(uid.map { group.model.canMerge(containing: $0) } ?? false))
+        .disabled(!(uid.map { group.canMerge(containing: $0) } ?? false))
         .accessibilityLabel(title)
         .accessibilityIdentifier("duplicates.viewer.merge")
     }

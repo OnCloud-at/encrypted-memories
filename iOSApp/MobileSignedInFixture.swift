@@ -254,11 +254,14 @@ import os
                         captureDates: Dictionary(
                             (wide + fitting).map { ($0.uid, $0.captureTime) }, uniquingKeysWith: { first, _ in first }))
                 )
-            } else if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesDuplicatesLargeFixture") {
-                // 1,500 groups of two or three library photos, for the scrolling and memory measurement.
+            } else if MobileUITestLaunch.usesLargeDuplicatesFixture {
+                // Each of the 3,500 photos belongs to exactly one content hash.
                 let items = sections.flatMap(\.items)
+                var start = 0
                 let groups = (0..<1_500).map { index in
-                    (0..<(index.isMultiple(of: 3) ? 3 : 2)).map { items[(index * 3 + $0) % items.count].uid }
+                    let end = start + (index.isMultiple(of: 3) ? 3 : 2)
+                    defer { start = end }
+                    return items[start..<end].map(\.uid)
                 }
                 // A held scan or check keeps its screen for 300 s, longer than any test (the longest takes about
                 // 31 s). No test waits for the end of the hold, so a slow runner cannot lose the screen.
@@ -609,8 +612,8 @@ import os
         private let refusesKeep: Bool
         /// The details of copies that differ from the others. Every other copy has a fingerprint without values.
         private let fingerprints: [PhotoUID: ExactDuplicateFingerprint]
-        /// The result of the check of possibly identical photos. Nil reads as a library that cannot be read.
-        private let possible: PossibleDuplicateScan?
+        /// The check returns an empty list unless the fixture supplies matches.
+        private let possible: PossibleDuplicateScan
 
         init(
             groups members: [[PhotoUID]], checking: Bool = false, captureDates: [PhotoUID: Date] = [:],
@@ -638,7 +641,7 @@ import os
             self.mergeFailure = mergeFailure
             self.refusesKeep = refusesKeep
             self.fingerprints = fingerprints
-            self.possible = possible
+            self.possible = possible ?? PossibleDuplicateScan()
         }
 
         /// Two photos of the same moment and camera as a JPEG and a smaller HEIC: possibly the same photo.
@@ -656,9 +659,9 @@ import os
         }
 
         func possibleDuplicates(
-            excluding sameBytes: [ExactDuplicateGroup], policy: PossibleDuplicatePolicy
-        ) async -> PossibleDuplicateScan? {
-            possible
+            excluding known: [[PhotoUID]], policy: PossibleDuplicatePolicy
+        ) async -> PossibleDuplicateCheck {
+            .checked(policy == .moments ? PossibleDuplicateScan() : possible)
         }
 
         func confirmNoPendingMerges() async -> Bool {
@@ -691,12 +694,6 @@ import os
 
         func fallbackMembers(of groups: [ExactDuplicateGroup]) async -> [String: [PhotoUID]] {
             Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0.members) })
-        }
-
-        func captureDates(of members: [PhotoUID]) async -> [PhotoUID: Date] {
-            Dictionary(
-                members.compactMap { member in dates[member].map { (member, $0) } },
-                uniquingKeysWith: { first, _ in first })
         }
 
         func rankMembers(
@@ -757,12 +754,14 @@ import os
             return false
         }
 
-        func merge(_ requests: [ExactDuplicateMergeRequest]) async -> [Result<ExactDuplicateMergeOutcome, any Error>] {
+        func merge(
+            _ requests: [ExactDuplicateMergeRequest], in run: ExactDuplicateMergeRun
+        ) async -> [ExactDuplicateMergeAnswer] {
             await beforeMerge?()
             if let mergeDelay { try? await Task.sleep(for: mergeDelay) }
             if invalidatingMergeReloadFails {
                 lock.withLock { reloadMustFail = true }
-                return requests.map { _ in .success(.skipped(.preselectionChanged)) }
+                return requests.map { ($0.group.id, .success(.skipped(.preselectionChanged))) }
             }
             let refuses = { [refusesKeep] (request: ExactDuplicateMergeRequest) -> Bool in
                 guard refusesKeep, case .keptCarriesEvery = request.details else { return false }
@@ -777,7 +776,7 @@ import os
                 }
                 return failure
             }
-            return requests.map { request in
+            func answer(_ request: ExactDuplicateMergeRequest) -> Result<ExactDuplicateMergeOutcome, any Error> {
                 if refuses(request) {
                     let others = request.group.members.filter { $0 != request.kept }
                     var kept = Dictionary(
@@ -793,6 +792,7 @@ import os
                         kept: request.kept, trashed: request.group.members.filter { $0 != request.kept },
                         keptDuplicates: [:]))
             }
+            return requests.map { ($0.group.id, answer($0)) }
         }
     }
 

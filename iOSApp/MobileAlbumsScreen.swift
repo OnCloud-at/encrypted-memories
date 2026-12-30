@@ -118,7 +118,7 @@ struct MobileCollectionsScreen: View {
     }
 
     private var smartSearchButton: some View {
-        MobileCollectionsGrid(grid: albumGrid, columns: 1) {
+        CollectionsGrid(grid: albumGrid, columns: 1) {
             MobileCollectionButton(
                 title: L10n.string("smartcollections.smart_search_off"), systemImage: "sparkle.magnifyingglass",
                 isAction: true
@@ -131,7 +131,7 @@ struct MobileCollectionsScreen: View {
     }
 
     private func routeButtons(in section: CollectionsSection, of catalog: CollectionsCatalog) -> some View {
-        MobileCollectionsGrid(grid: albumGrid, columns: albumGrid.buttonColumns(at: dynamicTypeSize)) {
+        CollectionsGrid(grid: albumGrid, columns: albumGrid.buttonColumns(at: dynamicTypeSize)) {
             ForEach(catalog.routes(in: section), id: \.self) { route in
                 MobileCollectionButton(
                     title: route.title, systemImage: route.systemImage, count: catalog.badge(for: route)
@@ -171,17 +171,8 @@ struct MobileCollectionsScreen: View {
     }
 
     private func header(_ title: String, of section: CollectionsSection) -> some View {
-        // Large text needs the whole width for each of the two.
-        let layout =
-            dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
-        return layout {
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(ProtonColor.textWeak)
-                .accessibilityAddTraits(.isHeader)
+        CollectionsHeader(title) {
             if let page = page(behind: section) {
-                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
                 Button(L10n.string("collections.see_all_albums")) { open(page) }
                     .font(.subheadline)
                     // A full touch target without a taller header.
@@ -190,7 +181,6 @@ struct MobileCollectionsScreen: View {
                     .accessibilityIdentifier(page.entryIdentifier)
             }
         }
-        .padding(.horizontal, 4)
     }
 
     @ViewBuilder private var albumsSection: some View {
@@ -210,7 +200,7 @@ struct MobileCollectionsScreen: View {
             } else if let message = coordinator.loadErrorMessage, coordinator.albums.isEmpty {
                 loadFailure(message, canRetry: coordinator.loadFailure?.canRetry == true, retry: loadAlbums)
             } else if coordinator.albums.isEmpty {
-                MobileCollectionsGrid(grid: albumGrid, columns: 1) {
+                CollectionsGrid(grid: albumGrid, columns: 1) {
                     MobileCollectionButton(
                         title: L10n.string("albums.create_title"), systemImage: "plus", isAction: true
                     ) { showCreateAlbum = true }
@@ -251,7 +241,7 @@ struct MobileCollectionsScreen: View {
     private func loadFailure(
         _ message: String, canRetry: Bool, retry: @escaping () async -> Void
     ) -> some View {
-        MobileCollectionsGrid(grid: albumGrid, columns: 1) {
+        CollectionsGrid(grid: albumGrid, columns: 1) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(message).foregroundStyle(ProtonColor.textNorm)
                 if canRetry { RetryButton(.compact) { Task { await retry() } } }
@@ -280,7 +270,7 @@ struct MobileSharedAlbumButtons: View {
     @State private var pendingLeave: SharedAlbumSummary?
 
     var body: some View {
-        MobileCollectionsGrid(grid: grid, columns: grid.buttonColumns(at: dynamicTypeSize)) {
+        CollectionsGrid(grid: grid, columns: grid.buttonColumns(at: dynamicTypeSize)) {
             ForEach(albums) { album in
                 let presentation = coordinator.presentation(for: album)
                 Button {
@@ -396,14 +386,5 @@ private struct MobileCollectionButtonLabel<Icon: View>: View {
         .frame(minHeight: 50)
         .background(ProtonColor.groupedCard, in: .rect(cornerRadius: 16))
         .contentShape(.rect(cornerRadius: 16))
-    }
-}
-
-private extension View {
-    /// The card of a section whose content brings none.
-    func collectionsCard() -> some View {
-        padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ProtonColor.groupedCard, in: .rect(cornerRadius: 26))
     }
 }
