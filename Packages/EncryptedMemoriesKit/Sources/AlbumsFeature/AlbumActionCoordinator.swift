@@ -119,12 +119,12 @@ public final class AlbumActionCoordinator {
     }
 
     /// Only a fresh catalog may replace another screen's copy. A cancelled read keeps the previous rows.
-    public func refreshCatalog(shared: Bool) async -> Bool {
+    public func refreshCatalog(shared: Bool, afterChange token: String? = nil) async -> Bool {
         if shared {
             guard canListSharedWithMe else { return false }
             return await self.shared.refresh { try await repository.listSharedWithMeAlbums() }
         }
-        return await owned.refresh { try await repository.listAlbums() }
+        return await owned.refresh(afterChange: isWorking ? nil : token) { try await repository.listAlbums() }
     }
 
     /// Call after a direct write so the next refresh cannot join a pre-write snapshot.
@@ -184,6 +184,7 @@ public final class AlbumActionCoordinator {
 
     public func createAlbum(name: String, adding photoUIDs: [PhotoUID] = []) async -> AlbumCreationOutcome? {
         guard !isWorking else { return nil }
+        owned.appliedToken = nil
         isWorking = true
         actionFailure = nil
         defer { isWorking = false }
@@ -222,6 +223,7 @@ public final class AlbumActionCoordinator {
             missingUIDs = uniqueUIDs
         }
         guard !missingUIDs.isEmpty else { return true }
+        owned.appliedToken = nil
         isWorking = true
         actionFailure = nil
         defer { isWorking = false }
@@ -284,15 +286,23 @@ private final class AlbumList<Album: Sendable> {
 
     @ObservationIgnored private var waiters: [CheckedContinuation<Resolution, Never>] = []
     @ObservationIgnored private var generation = 0
+    /// Only a completed read can be reused. A coalesced request, failure or write clears its proof.
+    @ObservationIgnored var appliedToken: String?
 
     /// A mutation owns the new rows or reload error, even if a previous read is still returning.
     func supersedeRead() {
+        appliedToken = nil
         generation &+= 1
         finish(.finished(fresh: false))
     }
 
-    func refresh(_ read: () async throws -> [Album]) async -> Bool {
+    func refresh(afterChange token: String? = nil, _ read: () async throws -> [Album]) async -> Bool {
         guard !Task.isCancelled else { return false }
+        if !isLoading, LibraryChangeMonitorSeedPolicy.onlyLocalChange(from: appliedToken, to: token) {
+            appliedToken = token
+            return true
+        }
+        appliedToken = nil
         let started = generation
         let replacing = isLoading
         if replacing {
@@ -304,6 +314,7 @@ private final class AlbumList<Album: Sendable> {
                 return false
             }
         }
+        appliedToken = replacing ? nil : token
         isLoading = true
         do {
             let loaded = try await read()
@@ -313,6 +324,7 @@ private final class AlbumList<Album: Sendable> {
             failure = nil
         } catch {
             guard started == generation else { return false }
+            appliedToken = nil
             guard let error = AlbumFailurePresentation.read(error) else {
                 finish(replacing ? .finished(fresh: false) : .replace)
                 return false

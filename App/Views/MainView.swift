@@ -1750,12 +1750,12 @@ struct MainView: View {
         }
     }
 
-    private func loadAlbums() async {
+    private func loadAlbums(afterChange token: String? = nil) async {
         albumLoadGeneration &+= 1
         let loadGeneration = albumLoadGeneration
-        async let owned = albumActions.refreshCatalog(shared: false)
+        async let owned = albumActions.refreshCatalog(shared: false, afterChange: token)
         async let shared: Void = albumActions.refreshSharedAlbums()
-        await reloadFavorites()
+        if !favoriteState.observeLibraryToken(token, proven: token != nil) { await reloadFavorites() }
         let (fresh, _) = await (owned, shared)
         // A failed load keeps the last albums.
         guard fresh, !Task.isCancelled, loadGeneration == albumLoadGeneration, albumActions.loadFailure == nil else {
@@ -1805,7 +1805,7 @@ struct MainView: View {
         MacLibraryRefreshController.Host(
             timelineModel: timelineModel,
             model: model,
-            loadAlbums: { await loadAlbums() },
+            loadAlbums: { await loadAlbums(afterChange: $0) },
             scrollToItem: { gridProxy.scrollToItem?($0) }
         )
     }

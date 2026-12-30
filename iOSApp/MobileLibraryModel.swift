@@ -446,6 +446,7 @@ final class MobileLibraryModel {
     /// Bumped by the shared album-sync controller after remote album mutations so Collections can
     /// refresh without reloading the whole timeline.
     private(set) var albumCatalogRevision = 0
+    private(set) var albumChangeToken: String?
     /// Account-scoped Smart Search session. MLSearchCore owns lifecycle decisions.
     @ObservationIgnored let smartSearchSession = AppleSmartSearchSession()
     @ObservationIgnored private let smartSearchGrace = BackgroundGrace(name: "SmartSearchDrain")
@@ -982,6 +983,7 @@ final class MobileLibraryModel {
         let actions = albumActions
         try await facade.albums.deleteAlbum(albumID: albumID)
         actions?.ownedAlbumsDidChange()
+        albumChangeToken = nil
         albumCatalogRevision &+= 1
     }
 
@@ -990,10 +992,13 @@ final class MobileLibraryModel {
         let actions = albumActions
         try await facade.albums.removePhotos(uids, from: albumID)
         actions?.ownedAlbumsDidChange()
+        albumChangeToken = nil
         albumCatalogRevision &+= 1
     }
 
     func noteAlbumsChanged() {
+        albumActions?.ownedAlbumsDidChange()
+        albumChangeToken = nil
         albumCatalogRevision &+= 1
     }
 
@@ -1617,6 +1622,7 @@ final class MobileLibraryModel {
         albumActions = nil
         detachBackgroundBackup()
         albumSync = nil
+        albumChangeToken = nil
         albumCatalogRevision = 0
         retireTimeline(keepingItVisible: false)
         favoriteState.reset(keepingFavorites: false)
@@ -1804,7 +1810,7 @@ final class MobileLibraryModel {
                         loadGeneration == self.loadToken,
                         self.session == session
                     else { return }
-                    self.albumCatalogRevision &+= 1
+                    self.noteAlbumsChanged()
                 }
                 await client.uploadCoordinator.start()
                 guard !Task.isCancelled,
@@ -2090,9 +2096,11 @@ final class MobileLibraryModel {
         if let thumbnailFeed { reconcileNewAssetThumbnails(addedUIDs: result.addedUIDs, feed: thumbnailFeed) }
         // The same opaque server event token covers album mutations. Reuse this central foreground
         // refresh instead of adding a second poller; Collections reloads through its existing revision key.
+        let token = monitor != nil ? result.provenLibraryToken : nil
+        albumChangeToken = token
         albumCatalogRevision &+= 1
         // Another device's favorite change moves the same token, so refreshLibrarySources reads them again.
-        favoriteState.observeLibraryToken(result.publishedLibraryChangeToken)
+        favoriteState.observeLibraryToken(result.publishedLibraryChangeToken, proven: token != nil)
         refreshLibrarySources()
         return .init(
             outcome: result.monitorOutcome,

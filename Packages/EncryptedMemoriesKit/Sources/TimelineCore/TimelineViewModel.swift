@@ -16,6 +16,8 @@ public struct TimelineRefreshResult: Sendable, Equatable {
     public let addedUIDs: [PhotoUID]
     /// Revision paired with the whole-library projection this refresh published. Nil for filtered routes.
     public let publishedLibraryChangeToken: String?
+    /// A filtered route or a provisional listing cannot vouch for a displayed server list.
+    public let provenLibraryToken: String?
     /// False when the refresh loaded a filtered route, which can never confirm a whole-library revision.
     public let coversWholeLibrary: Bool
     /// True when the refresh succeeded and the loaded content equals the content that was already shown.
@@ -35,6 +37,7 @@ public struct TimelineRefreshResult: Sendable, Equatable {
         addedUIDs: [PhotoUID] = [],
         publishedLibraryChangeToken: String? = nil,
         coversWholeLibrary: Bool = true,
+        proven: Bool = false,
         contentUnchanged: Bool = false
     ) {
         self.uploadedUID = uploadedUID
@@ -48,6 +51,7 @@ public struct TimelineRefreshResult: Sendable, Equatable {
         self.addedUIDs = addedUIDs
         self.publishedLibraryChangeToken = publishedLibraryChangeToken
         self.coversWholeLibrary = coversWholeLibrary
+        provenLibraryToken = coversWholeLibrary && proven ? publishedLibraryChangeToken : nil
         self.contentUnchanged = contentUnchanged
     }
 
@@ -1491,7 +1495,7 @@ public final class TimelineViewModel {
                     filterDescription: Self.describe(filter),
                     elapsedMs: elapsedMilliseconds(since: start),
                     publishedLibraryChangeToken: loaded.validationToken,
-                    coversWholeLibrary: f == .all,
+                    coversWholeLibrary: f == .all, proven: loaded.isProven,
                     contentUnchanged: true
                 )
             }
@@ -1531,7 +1535,7 @@ public final class TimelineViewModel {
                 elapsedMs: elapsedMilliseconds(since: start),
                 addedUIDs: addedUIDs,
                 publishedLibraryChangeToken: loaded.validationToken,
-                coversWholeLibrary: f == .all
+                coversWholeLibrary: f == .all, proven: loaded.isProven
             )
         } catch is CancellationError {
             return TimelineRefreshResult(

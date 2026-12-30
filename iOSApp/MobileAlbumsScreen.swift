@@ -79,7 +79,7 @@ struct MobileCollectionsScreen: View {
                 }
             }
             .task(id: AlbumsReloadKey(backendReady: model.backend != nil, revision: model.albumCatalogRevision)) {
-                await loadAlbums()
+                await loadAlbums(afterChange: model.albumChangeToken)
             }
             .refreshable { await loadAlbums() }
             // Without an album, this screen offers what is left to do; the page with all albums has nothing.
@@ -262,9 +262,11 @@ struct MobileCollectionsScreen: View {
         }
     }
 
-    private func loadAlbums() async {
+    private func loadAlbums() async { await loadAlbums(afterChange: nil) }
+
+    private func loadAlbums(afterChange token: String?) async {
         guard let coordinator = model.albumActions else { return }
-        async let owned: Void = coordinator.refresh()
+        async let owned = coordinator.refreshCatalog(shared: false, afterChange: token)
         async let shared: Void = coordinator.refreshSharedAlbums()
         _ = await (owned, shared)
     }

@@ -39,6 +39,27 @@ final class AlbumActionCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.actionFailure)
         XCTAssertFalse(coordinator.isWorking)
 
+        let before = backend.listAlbumRequests
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "a#media=1#order=1")
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "a#media=2#order=1")
+        XCTAssertEqual(backend.listAlbumRequests, before + 1)
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "b#media=2#order=1")
+        XCTAssertEqual(backend.listAlbumRequests, before + 2)
+        coordinator.ownedAlbumsDidChange()
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "b#media=2#order=2")
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "b#media=2#order=3#pending")
+        XCTAssertEqual(backend.listAlbumRequests, before + 4)
+        backend.listError = URLError(.notConnectedToInternet)
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "c#media=1#order=1")
+        XCTAssertNotNil(coordinator.loadFailure)
+        backend.listError = nil
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "c#media=2#order=1")
+        XCTAssertNil(coordinator.loadFailure)
+        XCTAssertEqual(backend.listAlbumRequests, before + 6)
+        await coordinator.refresh()
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "c#media=3#order=1")
+        XCTAssertEqual(backend.listAlbumRequests, before + 8, "a manual refresh has no monitor proof")
+
         let (old, release) = await heldAlbumRead(backend, coordinator)
         defer { release.finish() }
         try await catalog.deleteAlbum(albumID: "album-0")
@@ -96,8 +117,13 @@ final class AlbumActionCoordinatorTests: XCTestCase {
         backend.sharedAlbums = [sharedAlbum("one"), sharedAlbum("two")]
         let coordinator = AlbumActionCoordinator(repository: repository(backend))
 
-        await coordinator.refreshSharedAlbums()
+        _ = await coordinator.refreshCatalog(shared: true, afterChange: "a#media=1#order=1")
         XCTAssertEqual(coordinator.sharedAlbums.map(\.node.nodeID), ["one", "two"])
+        backend.sharedAlbums = [sharedAlbum("one")]
+        _ = await coordinator.refreshCatalog(shared: true, afterChange: "a#media=1#order=2")
+        XCTAssertEqual(coordinator.sharedAlbums.map(\.node.nodeID), ["one"], "revocation must still be visible")
+        backend.sharedAlbums = [sharedAlbum("one"), sharedAlbum("two")]
+        await coordinator.refreshSharedAlbums()
 
         let left = await coordinator.leaveSharedAlbum(coordinator.sharedAlbums[0])
 
