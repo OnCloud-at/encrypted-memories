@@ -43,22 +43,27 @@ final class AlbumActionCoordinatorTests: XCTestCase {
         _ = await coordinator.refreshCatalog(shared: false, afterChange: "a#media=1#order=1")
         _ = await coordinator.refreshCatalog(shared: false, afterChange: "a#media=2#order=1")
         XCTAssertEqual(backend.listAlbumRequests, before + 1)
+        let saved = backend.albums
+        backend.albums = []
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "a#media=3#order=1", appearing: true)
+        XCTAssertTrue(coordinator.albums.isEmpty, "a deletion while Collections was closed must be visible on return")
+        backend.albums = saved
         _ = await coordinator.refreshCatalog(shared: false, afterChange: "b#media=2#order=1")
-        XCTAssertEqual(backend.listAlbumRequests, before + 2)
+        XCTAssertEqual(backend.listAlbumRequests, before + 3)
         coordinator.ownedAlbumsDidChange()
         _ = await coordinator.refreshCatalog(shared: false, afterChange: "b#media=2#order=2")
         _ = await coordinator.refreshCatalog(shared: false, afterChange: "b#media=2#order=3#pending")
-        XCTAssertEqual(backend.listAlbumRequests, before + 4)
+        XCTAssertEqual(backend.listAlbumRequests, before + 5)
         backend.listError = URLError(.notConnectedToInternet)
         _ = await coordinator.refreshCatalog(shared: false, afterChange: "c#media=1#order=1")
         XCTAssertNotNil(coordinator.loadFailure)
         backend.listError = nil
         _ = await coordinator.refreshCatalog(shared: false, afterChange: "c#media=2#order=1")
         XCTAssertNil(coordinator.loadFailure)
-        XCTAssertEqual(backend.listAlbumRequests, before + 6)
+        XCTAssertEqual(backend.listAlbumRequests, before + 7)
         await coordinator.refresh()
         _ = await coordinator.refreshCatalog(shared: false, afterChange: "c#media=3#order=1")
-        XCTAssertEqual(backend.listAlbumRequests, before + 8, "a manual refresh has no monitor proof")
+        XCTAssertEqual(backend.listAlbumRequests, before + 9, "a manual refresh has no monitor proof")
 
         let (old, release) = await heldAlbumRead(backend, coordinator)
         defer { release.finish() }

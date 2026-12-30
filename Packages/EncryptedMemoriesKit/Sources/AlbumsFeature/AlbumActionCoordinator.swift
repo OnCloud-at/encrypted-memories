@@ -120,12 +120,14 @@ public final class AlbumActionCoordinator {
 
     /// Only a fresh catalog may replace another screen's copy. A cancelled read keeps the previous rows.
     public func refreshCatalog(
-        shared: Bool, afterChange token: String? = nil, afterAdding addition: Addition? = nil
+        shared: Bool, afterChange token: String? = nil, afterAdding addition: Addition? = nil, appearing: Bool = false
     ) async -> Bool {
         if shared {
             guard canListSharedWithMe else { return false }
             return await self.shared.refresh { try await repository.listSharedWithMeAlbums() }
         }
+        // A monitor token can outlive the screen that last displayed these rows.
+        if appearing { owned.appliedToken = nil }
         if let revision = addition?.revision, revision == owned.lastAddition, !isWorking, !owned.isLoading {
             owned.lastAddition = nil
             return !Task.isCancelled

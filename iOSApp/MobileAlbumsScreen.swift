@@ -26,6 +26,7 @@ struct MobileCollectionsScreen: View {
     @State private var albumGrid = AlbumCoverGrid(width: 0)
     @State private var showCreateAlbum = false
     @State private var people = PeopleModel()
+    @State private var observingAlbums = false
 
     private struct AlbumsReloadKey: Equatable {
         var backendReady: Bool
@@ -79,8 +80,12 @@ struct MobileCollectionsScreen: View {
                 }
             }
             .task(id: AlbumsReloadKey(backendReady: model.backend != nil, revision: model.albumCatalogRevision)) {
-                await loadAlbums(afterChange: model.albumChangeToken)
+                guard !Task.isCancelled else { return }
+                let appearing = !observingAlbums
+                observingAlbums = true
+                await loadAlbums(afterChange: model.albumChangeToken, appearing: appearing)
             }
+            .onDisappear { observingAlbums = false }
             .refreshable { await loadAlbums() }
             // Without an album, this screen offers what is left to do; the page with all albums has nothing.
             .onChange(of: model.albumActions?.albums.isEmpty == true) { _, isEmpty in
@@ -264,9 +269,9 @@ struct MobileCollectionsScreen: View {
 
     private func loadAlbums() async { await loadAlbums(afterChange: nil) }
 
-    private func loadAlbums(afterChange token: String?) async {
+    private func loadAlbums(afterChange token: String?, appearing: Bool = false) async {
         guard let coordinator = model.albumActions else { return }
-        async let owned = coordinator.refreshCatalog(shared: false, afterChange: token)
+        async let owned = coordinator.refreshCatalog(shared: false, afterChange: token, appearing: appearing)
         async let shared: Void = coordinator.refreshSharedAlbums()
         _ = await (owned, shared)
     }
