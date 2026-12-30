@@ -279,7 +279,7 @@ public struct PeopleScreen: View {
             }
         }
         Button(
-            person.isHidden ? L10n.string("people.unhide") : L10n.string("backup.failed_item_dismiss"),
+            person.isHidden ? L10n.string("people.unhide") : L10n.string("people.hide"),
             systemImage: person.isHidden ? "eye" : "eye.slash"
         ) { Task { await model.changeVisibility(person) } }
     }

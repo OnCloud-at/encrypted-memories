@@ -81,7 +81,7 @@ private struct PersonForm: View {
                         }
                         .disabled(!model.editingAvailable)
                     }
-                    Button(L10n.string("backup.failed_item_dismiss")) {
+                    Button(L10n.string("people.hide")) {
                         Task { await model.changeVisibility(person, face: model.editingFace) }
                     }
                     .disabled(!fields.isEmpty || !model.editingAvailable)
