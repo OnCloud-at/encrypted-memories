@@ -51,7 +51,7 @@ public final class PhotoLibraryContinuedBackupSession: ContinuedTaskSession {
     /// Runs the task to its one end.
     public func run() async {
         report(
-            Card(
+            ContinuedTaskCard(
                 progress: .init(completedUnitCount: 0, totalUnitCount: PhotoLibraryContinuedBackupGoal.scale),
                 title: PhotoLibraryContinuedBackupCard.title,
                 subtitle: PhotoLibraryContinuedBackupCard.preparingSubtitle))
