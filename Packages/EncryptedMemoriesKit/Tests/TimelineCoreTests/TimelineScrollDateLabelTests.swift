@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import GridCore
 import PhotosCore
 import Testing
 
@@ -144,12 +145,56 @@ private func flickScrollDateLabel(
         #expect(index.revision == 7)
     }
 
-    @Test func monthBoundaryAndYearBoundaryInDescendingOrder() throws {
+    @MainActor @Test func monthBoundaryAndYearBoundaryInDescendingOrder() async throws {
         let items = [item(0, 2026, 1, 2), item(1, 2026, 1, 1), item(2, 2025, 12, 31), item(3, 2025, 12, 30)]
         let index = try #require(makeIndex(items, locale: "de_AT"))
         #expect(index.month(containing: 1)?.text == "Jänner 2026")
         #expect(index.month(containing: 2)?.text == "Dezember 2025")
         #expect(index.month(containing: 2)?.range == 2..<4)
+        #expect(index.years.map(\.title) == ["2026", "2025"])
+        #expect(index.years.map(\.photo) == [items[0].uid, items[2].uid])
+        let earlierYear = try #require(index.years.last).start
+        let updated = try #require(makeIndex([items[0], items[1], items[3]], locale: "de_AT"))
+        #expect(updated.firstPhoto(inYearStarting: earlierYear) == items[3].uid)
+        let oldestFirst = try #require(makeIndex(Array(items.reversed()), locale: "de_AT"))
+        #expect(oldestFirst.years.map(\.start) == index.years.map(\.start))
+
+        let gated = GatedBuilder()
+        let controller = TimelineScrollDateLabelController(build: gated.build)
+        let starts = AsyncStream<Void>.makeStream()
+        let installed = AsyncStream<TimelineScrollDateIndex>.makeStream()
+        var buildStarts = starts.stream.makeAsyncIterator()
+        var completeIndexes = installed.stream.makeAsyncIterator()
+        gated.onBuildStarted = { starts.continuation.yield() }
+        controller.onIndexInstalled = { index in
+            if index.itemCount == items.count { installed.continuation.yield(index) }
+        }
+        defer {
+            controller.retire()
+            gated.releaseAll()
+            starts.continuation.finish()
+            installed.continuation.finish()
+        }
+        controller.updateContent(items, replacesList: true)
+        await buildStarts.next()
+        gated.releaseAll()
+        let initialIndex = await completeIndexes.next()
+        let year = try #require(initialIndex?.years.last?.start)
+        let intermediate = [items[0], items[1], items[3]]
+        let newFirst = item(4, 2025, 12, 31)
+        controller.updateContent(intermediate, replacesList: false)
+        await buildStarts.next()
+        controller.updateContent([items[0], items[1], newFirst, items[3]], replacesList: false)
+
+        var destinations: [PhotoUID] = []
+        controller.jump(toYearStarting: year) { destinations.append($0) }
+        #expect(destinations.isEmpty, "The first photo in the old index has left the grid")
+        gated.releaseAll()
+        await buildStarts.next()
+        #expect(destinations.isEmpty, "An intermediate refresh cannot decide the destination")
+        gated.releaseAll()
+        await completeIndexes.next()
+        #expect(destinations == [newFirst.uid], "The tap lands on the first photo in the displayed year")
     }
 
     @Test func singleMonthAndShortListsKeepTheLabel() throws {
@@ -560,12 +605,24 @@ private func settle(until condition: (() -> Bool)? = nil) async {
     @Test func anchorUpdatesTheTextOnlyWhenTheMonthChanges() {
         let manual = ManualClock()
         let (controller, recorder) = makeController(manual)
+        var months: [String?] = []
+        controller.onDateNavigationChange = { months.append($0?.month) }
+        controller.setAnchor(flatIndex: 0)
+        #expect(months == ["January 2026"])
+        #expect(!controller.presentation.isVisible, "the toolbar works before scrolling")
         flickScrollDateLabel(controller, manual)
         for anchor in [1, 5, 9] { controller.setAnchor(flatIndex: anchor) }
         #expect(recorder.changes.count == 1, "moving inside January publishes nothing")
-        controller.setAnchor(flatIndex: 10)
+        // The first February photo shares its row with the last January photo. The chosen destination
+        // anchors both the toolbar and the scroll label until the viewport moves again.
+        let row = [9, 10]
+        let anchor = GridScrollAnchorPolicy.anchor(
+            among: row, visibleTop: 0, visibleBottom: 100,
+            isKept: { $0 == 10 }, frame: { CGRect(x: ($0 - 9) * 50, y: 0, width: 50, height: 50) })
+        controller.setAnchor(flatIndex: anchor)
         controller.setAnchor(flatIndex: 15)
         #expect(recorder.changes.map(\.text) == ["January 2026", "February 2026"])
+        #expect(months == ["January 2026", "February 2026"])
     }
 
     @Test func aSuppressionDuringTheFadeOutStillReachesTheHostAtOnce() async {
@@ -1048,6 +1105,7 @@ private func settle(until condition: (() -> Bool)? = nil) async {
 /// A builder whose builds finish only when the test releases them.
 @MainActor
 private final class GatedBuilder {
+    var onBuildStarted: (() -> Void)?
     private(set) var requested: [Int] = []
     private(set) var running = 0
     private(set) var maximumRunning = 0
@@ -1074,7 +1132,10 @@ private final class GatedBuilder {
         requested.append(count)
         running += 1
         maximumRunning = max(maximumRunning, running)
-        await withCheckedContinuation { gates.append($0) }
+        await withCheckedContinuation {
+            gates.append($0)
+            onBuildStarted?()
+        }
     }
 
     private func finish() { running -= 1 }
@@ -1094,6 +1155,8 @@ private final class GatedBuilder {
         let calendar = timelineTestUTCCalendar
         let manual = ManualClock()
         let controller = TimelineScrollDateLabelController(clock: manual.clock)
+        var title: String?
+        controller.onDateNavigationChange = { title = $0?.month }
         let photos = (0..<20).map {
             PhotoItem(
                 uid: PhotoUID(volumeID: "v", nodeID: "n\($0)"),
@@ -1119,6 +1182,9 @@ private final class GatedBuilder {
             controller.presentation
                 == .init(isVisible: true, text: "March 2026", fadeDuration: TimelineScrollDateLabelMotion.fadeIn.fast),
             "no flicker during a refresh")
+        #expect(title == controller.presentation.text, "Both surfaces retain the same month during a refresh")
+        controller.clearContent()
+        #expect(title == nil && controller.presentation.text == nil, "Clearing the list retires both dates")
     }
 }
 
@@ -1145,7 +1211,7 @@ private struct SplitMix64 {
         let gated = GatedBuilder()
         let scheduler = TimelineScrollDateIndexScheduler(build: gated.build)
         var received: [Int?] = []
-        scheduler.onIndex = { received.append($0?.itemCount) }
+        scheduler.onIndex = { index, _ in received.append(index?.itemCount) }
         scheduler.update(items: scrollDateIndexItems(10))
         await settle(until: { gated.waiting == 1 })
         scheduler.cancel()

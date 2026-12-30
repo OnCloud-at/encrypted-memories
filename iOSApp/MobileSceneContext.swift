@@ -85,6 +85,7 @@ final class MobileSceneContext {
 /// through `focusedSceneValue`; the app-level `Commands` read it back and stay disabled without a scene.
 struct MobileSceneCommandTarget {
     let selectTab: @MainActor (MobileTab) -> Void
+    let find: @MainActor () -> Void
     let openSettings: @MainActor () -> Void
 }
 

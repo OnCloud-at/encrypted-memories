@@ -3,16 +3,31 @@ import DesignSystemCore
 import PhotosCore
 import SwiftUI
 
+struct MobileFavoriteLabel: View {
+    let isFavorite: Bool
+
+    var title: String {
+        isFavorite ? String(localized: "viewer.remove_favorite_action") : String(localized: "viewer.favorite_action")
+    }
+
+    var body: some View { Label(title, systemImage: isFavorite ? "heart.fill" : "heart") }
+}
+
 /// The same selection action in the timeline, collections and map clusters.
 struct MobileSelectionModeLabel: View {
     let isSelecting: Bool
+    var usesSymbol = false
 
     var body: some View {
-        Label(
+        let label = Label(
             isSelecting ? L10n.string("action.done") : L10n.string("action.select"),
             systemImage: isSelecting ? "checkmark" : "checkmark.circle"
         )
-        .textBarItem()
+        if usesSymbol {
+            label.labelStyle(.iconOnly)
+        } else {
+            label.textBarItem()
+        }
     }
 }
 
@@ -23,7 +38,7 @@ struct MobileSelectionModeLabel: View {
 /// system morphs the bar in one transition; `mobileSelectionBars` hides the bar outside selection, which is
 /// the verified iOS 26/27 chrome contract (a transparent item alone still paints a full-width background).
 /// `ToolbarSpacer(.flexible)` is the documented system space item ("Spacers can ... be flexible and push items
-/// apart"); it separates the three Liquid Glass groups and adapts with the bar, unlike manual padding.
+/// apart"); it separates the Liquid Glass groups and adapts with the bar, unlike manual padding.
 struct MobileSelectionToolbarItems<AlbumPicker: View>: ToolbarContent {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -34,6 +49,7 @@ struct MobileSelectionToolbarItems<AlbumPicker: View>: ToolbarContent {
     var isTrashBusy = false
     @Binding var showAlbumPicker: Bool
     let onShare: () -> Void
+    var favoriteAction: (allFavorited: Bool, perform: () -> Void)?
     let onTrash: () -> Void
     @ViewBuilder let albumPicker: (Bool) -> AlbumPicker
 
@@ -55,6 +71,18 @@ struct MobileSelectionToolbarItems<AlbumPicker: View>: ToolbarContent {
         }
         .sharedBackgroundVisibility(isSelecting ? .automatic : .hidden)
         .mobileVisibilityPriority(.high)
+        if let favoriteAction {
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) {
+                Button(action: favoriteAction.perform) {
+                    MobileFavoriteLabel(isFavorite: favoriteAction.allFavorited)
+                }
+                .disabled(actionsDisabled)
+                .accessibilityIdentifier("selection.favorite")
+                .mobileSelectionItemVisibility(isSelecting)
+            }
+            .sharedBackgroundVisibility(isSelecting ? .automatic : .hidden)
+        }
         ToolbarSpacer(.flexible, placement: .bottomBar)
         ToolbarItem(placement: .bottomBar) {
             // The selected count is the bar title in selection mode (`barTitle(default:)`), so this slot is a
@@ -163,8 +191,7 @@ extension View {
 }
 
 extension MobileGridSelectionController {
-    /// The bar title of a grid route. In selection mode the selected count replaces the route title, the way
-    /// the Photos app reports "Select Items" and "3 Items Selected"; the bottom bar then keeps symbol items only.
+    /// The selection prompt or selected count replaces the grid route title in selection mode.
     func barTitle(default title: String) -> String {
         isSelecting ? L10n.selectionCenterText(selectedCount: selected.count) : title
     }
@@ -172,7 +199,9 @@ extension MobileGridSelectionController {
 
 /// How strongly a toolbar item resists moving into the system overflow menu when a bar compresses.
 enum MobileToolbarItemPriority {
-    /// Stays in the bar as long as possible: the one action a person needs to leave a mode or finish a task.
+    /// The action that enters or leaves selection mode.
+    case highest
+    /// Keeps frequently used actions visible ahead of lower-priority items.
     case high
     /// Moves into the overflow menu first: reachable elsewhere (menu bar, keyboard command) or rarely used.
     case low
@@ -185,7 +214,13 @@ extension ToolbarContent {
     /// Below iOS 27 the item keeps the default order.
     @ToolbarContentBuilder func mobileVisibilityPriority(_ priority: MobileToolbarItemPriority) -> some ToolbarContent {
         if #available(iOS 27.0, *) {
-            visibilityPriority(priority == .high ? .high : .low)
+            let nativePriority: ToolbarItemVisibilityPriority =
+                switch priority {
+                case .highest: .init(higherThan: .high)
+                case .high: .high
+                case .low: .low
+                }
+            visibilityPriority(nativePriority)
         } else {
             self
         }

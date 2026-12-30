@@ -341,6 +341,7 @@ private struct MobileMainTabView: View {
         AppSettingsDefault.mapAndPlacesEnabled
     @Environment(MobileSceneContext.self) private var sceneContext
     @State private var selection: MobileTab = .photos
+    @State private var searchFocusRequested = false
     /// The routes pushed in the Collections tab, so a link can open one.
     @State private var collectionsPath: [PhotoFilter] = []
     @State private var mapClusterPresentation: MobileMapClusterPresentation?
@@ -441,6 +442,7 @@ private struct MobileMainTabView: View {
         let shell = MobileAdaptiveTabShell(
             selection: $selection, collectionsPath: $collectionsPath, searchText: $searchText,
             mapClusterPresentation: $mapClusterPresentation,
+            searchFocusRequested: $searchFocusRequested,
             mapAndPlacesEnabled: mapAndPlacesEnabled
         )
         shell.environment(viewerRouter)
@@ -505,6 +507,11 @@ private struct MobileMainTabView: View {
                         guard MobileAppProtection.gate.admits(.app) else { return }
                         if tab != .map || mapAndPlacesEnabled { selection = tab }
                     },
+                    find: {
+                        guard MobileAppProtection.gate.admits(.app) else { return }
+                        searchFocusRequested = true
+                        selection = .search
+                    },
                     openSettings: {
                         guard MobileAppProtection.gate.admits(.app) else { return }
                         sceneContext.settingsPresented = true
@@ -568,6 +575,7 @@ private struct MobileAdaptiveTabShell: View {
     @Binding var collectionsPath: [PhotoFilter]
     @Binding var searchText: String
     @Binding var mapClusterPresentation: MobileMapClusterPresentation?
+    @Binding var searchFocusRequested: Bool
     let mapAndPlacesEnabled: Bool
     /// Bumped when the already-active Photos tab is retapped, so the timeline scrolls to the newest photos.
     @State private var photosScrollSignal = 0
@@ -617,12 +625,13 @@ private struct MobileAdaptiveTabShell: View {
             Tab(value: MobileTab.search, role: .search) {
                 MobileSearchTabScreen(
                     isActive: selection == .search,
+                    searchFocusRequested: $searchFocusRequested,
                     searchText: $searchText,
                     searchScope: $searchScope
                 )
             }
         }
-        .tabViewSearchActivation(.searchTabSelection)
+        .tabViewSearchActivation(UIDevice.current.userInterfaceIdiom == .pad ? .automatic : .searchTabSelection)
         // One native container for every width, the Photos-app shell: a bottom tab bar in compact windows, the
         // system's top tab bar with its sidebar toggle in regular iPad windows (and the iPhone Duo inner display).
         // The four routes stay the same in both forms; `TabSection` album lists are not added because album
@@ -644,6 +653,7 @@ private struct MobileSearchTabScreen: View {
     @Environment(MobileLibraryModel.self) private var libraryModel
     @Environment(\.tabBarPlacement) private var tabBarPlacement
     let isActive: Bool
+    @Binding var searchFocusRequested: Bool
     @Binding var searchText: String
     @Binding var searchScope: MLSearchScope
     @State private var history = TimelineSearchHistory()
@@ -735,8 +745,17 @@ private struct MobileSearchTabScreen: View {
             searchText = ""
         }
         .searchFocused($isSearchFocused)
+        .onChange(of: isActive && searchFocusRequested, initial: true) { _, shouldFocus in
+            guard shouldFocus else { return }
+            searchFocusRequested = false
+            isSearchFocused = true
+        }
         .onChange(of: isActive, initial: true) { _, active in
-            isSearchFocused = active && tabBarPlacement == .topBar
+            if !active {
+                isSearchFocused = false
+            } else if UIDevice.current.userInterfaceIdiom != .pad, tabBarPlacement == .topBar {
+                isSearchFocused = true
+            }
         }
         .smartSearchScopes(
             scope: $searchScope,
@@ -955,7 +974,7 @@ private struct MobileNavigationCommands: Commands {
             }
             Divider()
             Button(MobileTab.search.title) {
-                target?.selectTab(.search)
+                target?.find()
             }
             .keyboardShortcut("f", modifiers: .command)
             .disabled(target == nil || !MobileAppProtection.gate.admits(.app))

@@ -11,10 +11,15 @@ public struct ViewerTitle: Equatable, Sendable {
     public let line2: String
     public let reservesLocationLine: Bool
 
-    public init(line1: String, line2: String, reservesLocationLine: Bool = false) {
+    public let accessibilityPosition: String?
+
+    public init(
+        line1: String, line2: String, reservesLocationLine: Bool = false, accessibilityPosition: String? = nil
+    ) {
         self.line1 = line1
         self.line2 = line2
         self.reservesLocationLine = reservesLocationLine
+        self.accessibilityPosition = accessibilityPosition
     }
 }
 
@@ -22,8 +27,8 @@ public struct ViewerTitle: Equatable, Sendable {
 public enum ViewerTitleLayout: Sendable {
     /// Two lines: the place or the date, then the date or the position.
     case full
-    /// The date alone, for a title that shares one row with every control.
-    case shortDate
+    /// Place and date on a mobile toolbar, with the position available to VoiceOver.
+    case dateAndPlace
     /// The position alone, because the viewer's details show the date, the time and the place (the folded layout).
     case position
 }
@@ -52,33 +57,34 @@ public enum ViewerTitleFormatter {
         // rather than bundle-driven so the formatter stays deterministically unit-testable per locale).
         let name = filename.flatMap { $0.isEmpty ? nil : $0 } ?? (isGerman(locale) ? "Foto" : "Photo")
         switch layout {
-        case .full: break
-        case .shortDate:
-            let date = captureDate?.formatted(.dateTime.day().month(.abbreviated).year().locale(locale))
-            return ViewerTitle(line1: date ?? name, line2: "")
+        case .full, .dateAndPlace: break
         case .position: return ViewerTitle(line1: position, line2: "")
         }
-        let dateTime = captureDate.map { dateTimeString($0, locale: locale) }
-
-        if let locationName = PlaceNameText.displayable(locationName) {
-            let second = dateTime.map { "\($0) · \(position)" } ?? position
-            return ViewerTitle(line1: locationName, line2: second)
+        let showsPosition = layout == .full
+        let dateTime = captureDate.map { dateTimeString($0, locale: locale, includesSeconds: showsPosition) }
+        let place = PlaceNameText.displayable(locationName)
+        if place != nil || locationIsResolving {
+            let subtitle = showsPosition ? dateTime.map { "\($0) · \(position)" } ?? position : dateTime ?? ""
+            return ViewerTitle(
+                line1: place ?? " ", line2: subtitle, reservesLocationLine: place == nil,
+                accessibilityPosition: showsPosition ? nil : position
+            )
         }
-        if locationIsResolving {
-            let second = dateTime.map { "\($0) · \(position)" } ?? position
-            return ViewerTitle(line1: " ", line2: second, reservesLocationLine: true)
-        }
-        return ViewerTitle(line1: dateTime ?? name, line2: position)
+        return ViewerTitle(
+            line1: dateTime ?? name, line2: showsPosition ? position : "",
+            accessibilityPosition: showsPosition ? nil : position
+        )
     }
 
-    /// "17. Juni 2026 um 16:53:58" for German locales, otherwise the locale's natural date+time string.
-    static func dateTimeString(_ date: Date, locale: Locale) -> String {
+    /// The mobile toolbar uses minute precision. The fuller Mac title retains seconds.
+    static func dateTimeString(_ date: Date, locale: Locale, includesSeconds: Bool) -> String {
         let datePart = date.formatted(.dateTime.day().month(.wide).year().locale(locale))
-        let timePart = date.formatted(.dateTime.hour().minute().second().locale(locale))
-        if isGerman(locale) {
-            return "\(datePart) um \(timePart)"
+        let timeStyle = ViewerInfoCaptureFormat.time.locale(locale)
+        if includesSeconds {
+            let connector = isGerman(locale) ? " um " : " · "
+            return datePart + connector + date.formatted(timeStyle.second())
         }
-        return "\(datePart) · \(timePart)"
+        return datePart + ", " + date.formatted(timeStyle)
     }
 
     /// "4.454 von 35.666" (German) / "4,454 of 35,666" (English). Index is presented 1-based.

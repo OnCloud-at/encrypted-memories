@@ -644,10 +644,10 @@ struct MobilePhotoViewer: View {
         .lineLimit(1)
         .multilineTextAlignment(.center)
         .accessibilityElement(children: .combine)
+        .accessibilityValue(Text(verbatim: title.accessibilityPosition ?? ""))
     }
 
-    /// The Apple-Photos-style two-line bar title: location or date first, date/time and position second. While a
-    /// known location resolves, line one stays blank so the title does not jump from date to place.
+    /// Shows the place and capture time. The place line stays reserved while a known location resolves.
     private var viewerTitle: ViewerTitle {
         guard let current = currentBaseItem else { return ViewerTitle(line1: "", line2: "") }
         return ViewerTitleFormatter.make(
@@ -660,7 +660,7 @@ struct MobilePhotoViewer: View {
                     hasKnownLocation: libraryModel.locationIndex.hasKnownLocation(current.uid)
                 ),
             filename: metadataLoadState.metadata?.filename,
-            layout: chromeLayoutProfile.showsDetails ? .position : usesOneBar ? .shortDate : .full
+            layout: chromeLayoutProfile.showsDetails ? .position : .dateAndPlace
         )
     }
 
@@ -711,10 +711,7 @@ struct MobilePhotoViewer: View {
         let uid = mutations?.libraryItem.uid
         let favorite = uid.map { libraryModel.displayedFavoriteUIDs.contains($0) } ?? false
         let busy = uid.map { libraryModel.favoriteMutationsInFlight.contains($0) } ?? false
-        let title =
-            favorite
-            ? String(localized: "viewer.remove_favorite_action")
-            : String(localized: "viewer.favorite_action")
+        let favoriteLabel = MobileFavoriteLabel(isFavorite: favorite)
         return Button {
             guard let uid else { return }
             toggleFavorite(uid)
@@ -722,11 +719,11 @@ struct MobilePhotoViewer: View {
             if busy {
                 ProgressView()
             } else {
-                Label(title, systemImage: favorite ? "heart.fill" : "heart")
+                favoriteLabel
             }
         }
         .disabled(uid == nil || busy)
-        .accessibilityLabel(title)
+        .accessibilityLabel(favoriteLabel.title)
     }
 
     /// The grid's Add to Album button for the open photo. Only library photos can join an album.

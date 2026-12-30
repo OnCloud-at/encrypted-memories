@@ -9,11 +9,11 @@ import PhotosCore
 public final class TimelineScrollDateIndexScheduler {
     public typealias Builder = @Sendable (_ items: [PhotoItem], _ revision: UInt64) async -> TimelineScrollDateIndex?
 
-    /// Receives each finished index, or nil for an empty list.
-    public var onIndex: ((TimelineScrollDateIndex?) -> Void)?
+    /// Receives each finished index and its list revision, or nil for a list without dates.
+    public var onIndex: ((_ index: TimelineScrollDateIndex?, _ revision: UInt64) -> Void)?
 
     private let build: Builder
-    private var revision: UInt64 = 0
+    private(set) var revision: UInt64 = 0
     private var pending: [PhotoItem]?
     private var task: Task<Void, Never>?
     /// The last cancelled task. The next build waits for it, so two full-library builds never overlap.
@@ -41,7 +41,7 @@ public final class TimelineScrollDateIndexScheduler {
         revision &+= 1
         guard !items.isEmpty else {
             cancel()  // A running build must not deliver an index for the old list afterwards.
-            onIndex?(nil)
+            onIndex?(nil, revision)
             return
         }
         pending = items
@@ -65,9 +65,10 @@ public final class TimelineScrollDateIndexScheduler {
     private func drain() async {
         while let items = pending, !Task.isCancelled {
             pending = nil
-            let index = await build(items, revision)
+            let buildRevision = revision
+            let index = await build(items, buildRevision)
             guard !Task.isCancelled else { return }
-            onIndex?(index)
+            onIndex?(index, buildRevision)
         }
         if !Task.isCancelled { task = nil }  // A cancelled build may already have a successor.
     }

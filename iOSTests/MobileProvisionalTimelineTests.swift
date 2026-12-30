@@ -189,7 +189,8 @@ import UIKit
     func productionScreenKeepsTheVisiblePhotoAnchoredAsOlderMetadataPagesArrive() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 36)
         defer { fixture.removeCache() }
-        let initial = Array(fixture.items.suffix(60))
+        // The first page must be tall enough to reach an anchor away from both scroll edges on iPad.
+        let initial = Array(fixture.items.suffix(96))
         let repository = MobileHeldProvisionalRepository(items: initial)
         let model = MobileLibraryModel()
         fixture.install(
@@ -203,14 +204,20 @@ import UIKit
         do {
             try #require(await repository.waitForPage())
             try await waitUntil {
-                descendants(screen.window).contains { ($0 as? UIKitTimelineGridHostView)?.itemUIDs.count == 60 }
+                descendants(screen.window).contains {
+                    ($0 as? UIKitTimelineGridHostView)?.itemUIDs.count == initial.count
+                }
             }
             let host = try #require(descendants(screen.window).compactMap { $0 as? UIKitTimelineGridHostView }.first)
             host.restoreScrollAnchor(GridScrollAnchor(itemID: initial[24].uid, topOffset: host.safeAreaInsets.top + 11))
             let anchor = try #require(host.currentScrollAnchor())
             let distanceFromBar = anchor.topOffset - host.safeAreaInsets.top
+            let scrollView = host.scrollView
+            let inset = scrollView.adjustedContentInset
+            let newestOffset = scrollView.contentSize.height - scrollView.bounds.height + inset.bottom
             try #require(
-                host.scrollView.contentOffset.y > -host.safeAreaInsets.top, "SETUP: an interior scroll position")
+                scrollView.contentOffset.y > -inset.top && scrollView.contentOffset.y < newestOffset,
+                "SETUP: the anchor is strictly between the oldest and newest edges")
             for count in [120, fixture.items.count] {
                 let known = Array(fixture.items.suffix(count))
                 await repository.publish(items: known)

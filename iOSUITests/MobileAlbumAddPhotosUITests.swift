@@ -34,7 +34,7 @@ final class MobileAlbumAddPhotosUITests: XCTestCase {
         XCTAssertTrue(firstShown.isHittable, "the first fully shown photo can be tapped")
         choosePhotos(2)
         XCTAssertTrue(bar.exists, "the title stays while photos are chosen")
-        XCTAssertTrue(app.staticTexts["2 Items Selected"].waitForHostedExistence(), "the count shows below it")
+        XCTAssertTrue(app.staticTexts["2 selected"].waitForHostedExistence(), "the count shows below it")
         XCTAssertTrue(add.isEnabled)
         attachScreenshot("Add Photos picker with two photos chosen")
         add.tap()
@@ -69,7 +69,7 @@ final class MobileAlbumAddPhotosUITests: XCTestCase {
         XCTAssertTrue(failure.waitForHostedExistence(), "a partial add shows the add failure")
         failure.buttons.firstMatch.tap()
         XCTAssertTrue(add.waitForExistence(timeout: 10), "the picker stays open")
-        XCTAssertTrue(app.staticTexts["2 Items Selected"].exists, "the selection stays for a retry")
+        XCTAssertTrue(app.staticTexts["2 selected"].exists, "the selection stays for a retry")
 
         add.tap()
         XCTAssertTrue(add.waitUntilGone(timeout: 20) == .completed, "the retry adds and closes the picker")

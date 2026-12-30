@@ -54,16 +54,34 @@ public enum TimelineDateMarkers {
         calendar: Calendar = .autoupdatingCurrent,
         locale: Locale = .autoupdatingCurrent
     ) -> [TimelineDateMarker] {
-        guard !items.isEmpty else { return [] }
+        markers(
+            in: items.indices, granularity: granularity, monthStyle: monthStyle, calendar: calendar, locale: locale
+        ) { (index: $0, date: items[$0].captureTime) }
+    }
+
+    /// Year boundaries among the already discovered months, without traversing the photos again.
+    static func years(
+        in months: [TimelineDateMarker], calendar: Calendar, locale: Locale
+    ) -> [TimelineDateMarker] {
+        markers(in: months, granularity: .year, monthStyle: .wide, calendar: calendar, locale: locale) {
+            (index: $0.index, date: $0.date)
+        }
+    }
+
+    private static func markers<Dates: Collection>(
+        in dates: Dates, granularity: TimelineDateMarker.Granularity, monthStyle: TimelineDateMarker.MonthStyle,
+        calendar: Calendar, locale: Locale, position: (Dates.Element) -> (index: Int, date: Date)
+    ) -> [TimelineDateMarker] {
+        guard !dates.isEmpty else { return [] }
         let component = calendarComponent(for: granularity)
         let formatter = makeFormatter(
             granularity: granularity, monthStyle: monthStyle, calendar: calendar, locale: locale)
         var markers: [TimelineDateMarker] = []
         var bucketStart: Date?
         var bucketEnd: Date?
-        for (i, item) in items.enumerated() {
-            if i.isMultiple(of: 256), Task.isCancelled { return [] }
-            let time = item.captureTime
+        for (offset, candidate) in dates.enumerated() {
+            if offset.isMultiple(of: 256), Task.isCancelled { return [] }
+            let (index, time) = position(candidate)
             if let start = bucketStart, let end = bucketEnd, time >= start, time < end {
                 continue  // The current marker already covers this bucket.
             }
@@ -74,7 +92,7 @@ public enum TimelineDateMarkers {
             bucketEnd = interval.end
             markers.append(
                 TimelineDateMarker(
-                    index: i,
+                    index: index,
                     date: time,
                     text: formatter.string(from: time),
                     granularity: granularity))
