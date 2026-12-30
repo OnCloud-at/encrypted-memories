@@ -1,9 +1,9 @@
 import Foundation
 import PhotosCore
-import ProtonDriveSDK
 import Testing
 
 @testable import ProtonDriveBackend
+@testable import ProtonDriveSDK
 
 @Suite("Proton request governor")
 struct ProtonRequestGovernorTests {
@@ -440,22 +440,17 @@ struct ProtonRequestGovernorTests {
         let (source, producer) = AsyncStream<UInt8>.makeStream()
         producer.yield(1)
         producer.finish()
-        let wrapped = PermitFinishingAsyncSequence(
-            source: AnyAsyncSequence(source),
-            completion: completion,
-            responseStatusCode: 200,
-            retryAfter: nil
-        )
-        var iterator: PermitFinishingAsyncSequence.Iterator? = wrapped.makeAsyncIterator()
+        completion.recordResponse(statusCode: 200, retryAfter: nil)
+        let reader = AsyncBytesDownloadStream(stream: AnyAsyncSequence(source), onEnd: completion.finishStream)
 
         let second = Task { try await governor.acquire(scope: .storageDownload) }
         try await Self.waitUntil { await governor.snapshot().storageDownload.queued == 1 }
-        #expect(try await iterator?.next() == 1)
+        #expect(try await reader.read(upTo: 1).0 == Data([1]))
         #expect(await governor.snapshot().storageDownload.inFlight == 1)
         #expect(await governor.snapshot().storageDownload.queued == 1)
 
-        #expect(try await iterator?.next() == nil)
-        iterator = nil
+        #expect(try await reader.read(upTo: 1).1 == 0)
+        #expect(try await reader.read(upTo: 1).1 == 0)
         let secondPermit = try await second.value
         #expect(await governor.snapshot().storageDownload.inFlight == 1)
         await governor.finish(secondPermit, statusCode: 200)
@@ -469,21 +464,39 @@ struct ProtonRequestGovernorTests {
         let source = AsyncThrowingStream<UInt8, Error> { continuation in
             continuation.finish(throwing: ExpectedFailure())
         }
-        let wrapped = PermitFinishingAsyncSequence(
-            source: AnyAsyncSequence(source),
-            completion: completion,
-            responseStatusCode: 200,
-            retryAfter: nil
-        )
-        var iterator = wrapped.makeAsyncIterator()
+        completion.recordResponse(statusCode: 200, retryAfter: nil)
+        let reader = AsyncBytesDownloadStream(stream: AnyAsyncSequence(source), onEnd: completion.finishStream)
 
         let second = Task { try await governor.acquire(scope: .storageDownload) }
         try await Self.waitUntil { await governor.snapshot().storageDownload.queued == 1 }
-        await #expect(throws: ExpectedFailure.self) { try await iterator.next() }
+        await #expect(throws: ExpectedFailure.self) { try await reader.read(upTo: 1) }
 
         let secondPermit = try await second.value
         #expect(await governor.snapshot().storageDownload.inFlight == 1)
         await governor.finish(secondPermit, statusCode: 200)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func storageCompletionKeepsRetryAfterAndRecognizesCancellation(cancelled: Bool) async throws {
+        let (reports, log) = AsyncStream<String>.makeStream()
+        let governor = ProtonRequestGovernor(requestLog: { log.yield($0.status) })
+        let permit = try await governor.acquire(scope: .storageDownload)
+        let completion = StreamPermitCompletion(governor: governor, permit: permit)
+        completion.recordResponse(statusCode: cancelled ? 200 : 429, retryAfter: 17)
+        let (source, producer) = AsyncThrowingStream<UInt8, Error>.makeStream()
+        producer.yield(1)
+        producer.finish(throwing: cancelled ? CancellationError() : nil)
+        let reader = AsyncBytesDownloadStream(stream: AnyAsyncSequence(source), onEnd: completion.finishStream)
+        if cancelled {
+            await #expect(throws: CancellationError.self) { try await reader.read(upTo: 8) }
+        } else {
+            #expect(try await reader.read(upTo: 8).0 == Data([1]))
+        }
+        var events = reports.makeAsyncIterator()
+        #expect(await events.next() == (cancelled ? "cancelled" : "429"))
+        let snapshot = await governor.requestSupportSnapshot()
+        #expect(snapshot.scopes.allSatisfy { $0.inFlight == 0 })
+        #expect(snapshot.scopes.compactMap(\.maximumRetryAfterSeconds) == (cancelled ? [] : [17]))
     }
 
     @Test func droppingUnconsumedStorageStreamReleasesPermitWithoutRetainingCompletion() async throws {
