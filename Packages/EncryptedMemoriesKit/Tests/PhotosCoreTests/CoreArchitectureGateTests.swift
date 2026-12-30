@@ -45,9 +45,10 @@ final class CoreArchitectureGateTests: XCTestCase {
             // PhotosCore uses CryptoKit for timeline digests, OSLog for instrumentation, and SQLite3 for its app-owned metadata store.
             // Observation drives the shared immutable snapshot owner; it adds no platform UI dependency.
             // ImageIO writes location-free copies of outbound photos on every platform.
+            // Synchronization protects continued-task state during the system expiry callback.
             allowedImports: [
                 "AVFoundation", "CoreGraphics", "CryptoKit", "Foundation", "ImageIO", "Observation", "OSLog",
-                "SQLite3",
+                "SQLite3", "Synchronization",
             ],
             expectedDependencies: [],
             extraForbiddenTokens: []
