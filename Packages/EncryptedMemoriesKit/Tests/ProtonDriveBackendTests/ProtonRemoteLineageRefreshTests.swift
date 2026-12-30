@@ -37,7 +37,8 @@ extension DriveSessionStubSuite {
                 ])
             StubURLProtocol.route("POST /drive/shares/share1/links/fetch_metadata", json: #"{"Code":1000}"#)
 
-            let snapshot = try await service.mergeCompoundSnapshot(ofMainLink: "main", trashed: true)
+            let snapshot = try #require(
+                try await service.compounds(of: ["main"], trashed: ["main"], strict: true)["main"])
 
             #expect(snapshot.compound == nil)
             #expect(snapshot.named == ["video"])
@@ -49,13 +50,15 @@ extension DriveSessionStubSuite {
             defer { IndexStores.closeContent(store, in: directory) }
             let keys = try LineageKeys()
             let service = makeService(content: store, lineage: nil, keys: keys)
-            let attributes = #"{"Common":{"Digests":{"SHA1":"0123456789abcdef0123456789abcdef01234567"}}}"#
-            var main = try keys.activePhoto("main", attributes: attributes)
+            let digest = #""Common":{"Digests":{"SHA1":"0123456789abcdef0123456789abcdef01234567"}}"#
+            let mainAttributes =
+                #"{\#(digest),"iOS.photos":{"ICloudID":"photo-cloud-id","ModificationTime":"1970-01-01T00:01:00Z"}}"#
+            var main = try keys.activePhoto("main", attributes: mainAttributes)
             main["State"] = 2
             main["Name"] = try keys.crypto.encrypt(text: "photo.heic", to: keys.root)
             main["MIMEType"] = "image/heic"
             main["FileProperties"] = ["ActiveRevision": ["Photo": ["MainPhotoLinkID": NSNull()]]]
-            var video = try keys.activePhoto("video", attributes: attributes)
+            var video = try keys.activePhoto("video", attributes: "{\(digest)}")
             video["State"] = 2
             video["Name"] = try keys.crypto.encrypt(text: "video.mov", to: keys.root)
             video["MIMEType"] = "video/quicktime"
@@ -71,6 +74,8 @@ extension DriveSessionStubSuite {
             #expect(trashed.main.linkID == "main")
             #expect(trashed.related.map(\.linkID) == ["video"])
             #expect(trashed.tags == [9999])
+            #expect(trashed.externalIdentifier == "photo-cloud-id")
+            #expect(trashed.modificationDate == Date(timeIntervalSince1970: 60))
             #expect(try await service.compound(ofMainLink: "main") == nil)
 
             var ambiguous = main
@@ -91,13 +96,16 @@ extension DriveSessionStubSuite {
             for invalid in [
                 activePhotos.replacingOccurrences(of: #""State":1"#, with: #""State":2"#),
                 activePhotos.replacingOccurrences(of: #""MainPhotoLinkID":null,"#, with: ""),
+                activePhotos.replacingOccurrences(of: #""Tags":[9999],"#, with: ""),
                 activePhotos.replacingOccurrences(of: #""Tags":[9999]"#, with: #""Partial":true,"Tags":[9999]"#),
             ] {
                 StubURLProtocol.route(route, json: invalid)
-                #expect((try? await service.mergeCompound(ofMainLink: "main", trashed: false)) == nil)
+                #expect(
+                    (try? await service.compounds(of: ["main"], trashed: [], strict: true)["main"]?.compound) == nil)
             }
             StubURLProtocol.route(route, json: activePhotos)
-            let verified = try #require(try await service.mergeCompound(ofMainLink: "main", trashed: false))
+            let verified = try #require(
+                try await service.compounds(of: ["main"], trashed: [], strict: true)["main"]?.compound)
             #expect(verified.related.map(\.linkID) == ["video"])
             var next = active
             next["LinkID"] = "next"
@@ -144,9 +152,72 @@ extension DriveSessionStubSuite {
             #expect(library["main"]?.related.isEmpty == true)
             #expect(library["main"]?.allRelatedLinkIDs == ["video"])
             StubURLProtocol.route(route, json: activePhotos)
+            do {
+                // One answer can contain both a keeper and a trashed source. Preserve each one's own children.
+                var other = main
+                other["LinkID"] = "other"
+                let pair = activePhotos.replacingOccurrences(
+                    of: #""Links":["#,
+                    with:
+                        #""Links":[{"Link":{"LinkID":"other","State":2},"Photo":{"MainPhotoLinkID":null,"Tags":[],"RelatedPhotosLinkIDs":[]}},"#
+                )
+                StubURLProtocol.route(route, json: pair)
+                try routeMetadata([other, activeVideo, active])
+                let before = StubURLProtocol.requests().count
+                let batch = try await service.compounds(of: ["main", "other"], trashed: ["other"], strict: true)
+                #expect(batch["main"]?.compound?.related.map(\.linkID) == ["video"])
+                #expect(batch["other"]?.compound?.main.linkID == "other")
+                #expect(batch["other"]?.named == [])
+                #expect(
+                    StubURLProtocol.requests().dropFirst(before).map(\.path) == [
+                        "/drive/photos/volumes/vol1/links", "/drive/shares/share1/links/fetch_metadata",
+                    ])
+                try routeMetadata([other, active, activeVideo, activeVideo])
+                let duplicate = try await service.compounds(of: ["main", "other"], trashed: ["other"], strict: true)
+                #expect(duplicate["main"]?.compound == nil)
+                #expect(duplicate["main"]?.named == ["video"])
+                #expect(duplicate["other"]?.compound?.main.linkID == "other")
+                StubURLProtocol.route(route, json: activePhotos)
+            }
             try routeMetadata([active, video])
             #expect(try await service.compound(ofMainLink: "main") == nil)
-            try routeMetadata([active, activeVideo])
+            // A photo with 150 attachments needs its main in both resource answers.
+            do {
+                let children = (0..<UploadDedupePipeline.protonDuplicateBatchSize).map { "video-\($0)" }.sorted()
+                let names = String(decoding: try JSONEncoder().encode(children), as: UTF8.self)
+                StubURLProtocol.route(route, json: activePhotos.replacingOccurrences(of: #"["video"]"#, with: names))
+                var parent = active
+                parent["FileProperties"] = [
+                    "ActiveRevision": [
+                        "Photo": ["MainPhotoLinkID": NSNull(), "RelatedPhotosLinkIDs": children] as [String: Any]
+                    ]
+                ]
+                func response(_ photos: [[String: Any]], _ ids: ArraySlice<String>) throws -> String {
+                    let links = photos + ids.map { id in activeVideo.merging(["LinkID": id]) { _, new in new } }
+                    return String(
+                        decoding: try JSONSerialization.data(withJSONObject: ["Code": 1000, "Links": links]),
+                        as: UTF8.self)
+                }
+                let first = try response([parent], children.dropLast())
+                for change in ["none", "state", "parent", "missing"] {
+                    var last = parent
+                    if change == "state" { last["State"] = 2 }
+                    if change == "parent" { last["ParentLinkID"] = "changed" }
+                    StubURLProtocol.routeSequence(
+                        "POST /drive/shares/share1/links/fetch_metadata",
+                        responses: [
+                            (200, first), (200, try response(change == "missing" ? [] : [last], children.suffix(1))),
+                        ])
+                    let before = try metadataRequestLinkIDs().count
+                    let read = try await service.compounds(of: ["main"], trashed: [], strict: true)
+                    let ids = try metadataRequestLinkIDs().dropFirst(before)
+                    #expect(ids.filter { $0 == "main" }.count == 2)
+                    #expect(read["main"]?.named == Set(children))
+                    #expect(read["main"]?.compound?.related.count == (change == "none" ? children.count : nil))
+                }
+                StubURLProtocol.route(route, json: activePhotos)
+                try routeMetadata([active, activeVideo])
+            }
             let datedPhotos = activePhotos.replacingOccurrences(
                 of: #""Tags":[9999]"#, with: #""Tags":[9999],"CaptureTime":1"#)
             StubURLProtocol.route(route, json: datedPhotos)
@@ -161,7 +232,8 @@ extension DriveSessionStubSuite {
                 genericRole["MainPhotoLinkID"] = NSNull()
                 conflicting["FileProperties"] = ["ActiveRevision": ["Photo": genericRole]]
                 try routeMetadata([conflicting, activeVideo])
-                let snapshot = try await service.mergeCompoundSnapshot(ofMainLink: "main", trashed: false)
+                let snapshot = try #require(
+                    try await service.compounds(of: ["main"], trashed: [], strict: true)["main"])
                 #expect(snapshot.compound == nil)
                 let expectedNames = extra["RelatedPhotosLinkIDs"] as? [String] ?? ["video"]
                 #expect(snapshot.named == Set(expectedNames))
@@ -176,7 +248,7 @@ extension DriveSessionStubSuite {
                 ]
             ]
             try routeMetadata([active, malformedChild])
-            #expect(try await service.mergeCompound(ofMainLink: "main", trashed: false) == nil)
+            #expect(try await service.compounds(of: ["main"], trashed: [], strict: true)["main"]?.compound == nil)
             var planningMain = active
             planningMain["FileProperties"] = [
                 "ActiveRevision": [
@@ -190,7 +262,7 @@ extension DriveSessionStubSuite {
             try routeMetadata([active, activeVideo])
             StubURLProtocol.route(
                 route, json: datedPhotos.replacingOccurrences(of: #""CaptureTime":1"#, with: #""CaptureTime":"bad""#))
-            #expect((try? await service.mergeCompound(ofMainLink: "main", trashed: false)) == nil)
+            #expect((try? await service.compounds(of: ["main"], trashed: [], strict: true)["main"]?.compound) == nil)
 
             StubURLProtocol.route(
                 route, json: photos.replacingOccurrences(of: #""Code":1000"#, with: #""Code":1000,"More":1"#))

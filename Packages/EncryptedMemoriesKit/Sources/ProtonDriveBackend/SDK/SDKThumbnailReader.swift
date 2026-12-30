@@ -106,7 +106,8 @@ enum SDKThumbnailReader {
                     guard let uid = photoByRevision[item.uid.sdkCompatibleIdentifier] else { return }
                     switch item {
                     case .success(_, let data): onAnswer(uid, .data(data))
-                    case .failure(_, let error) where endsTheRead(error): streamFailure.receive(.failure(error))
+                    case .failure(_, let error) where SDKNodeRead.interruption(error) != nil:
+                        streamFailure.receive(.failure(error))
                     case .failure(_, let error): onAnswer(uid, .unavailable(error.localizedDescription))
                     }
                 case .success(nil):
@@ -149,15 +150,10 @@ enum SDKThumbnailReader {
             case .success(_, .file(let node)): nodes.revisions[uid] = node.activeRevision.uid
             case .success(_, .folder), .success(_, .album): continue
             case .failure(_, let error) where SDKNodeRead.isMissing(error): continue
-            case .failure(_, let error) where endsTheRead(error): throw error
+            case .failure(_, let error) where SDKNodeRead.interruption(error) != nil: throw error
             case .failure(_, let error): nodes.failures[uid] = error.localizedDescription
             }
         }
         return nodes
-    }
-
-    /// Cancellation, and an error of the request or the session, end the read. Neither says anything about one photo.
-    private static func endsTheRead(_ error: any Error) -> Bool {
-        SDKNodeRead.isCancellation(error) || ProtonFailureClassifier.isRequestLevelFailure(error)
     }
 }

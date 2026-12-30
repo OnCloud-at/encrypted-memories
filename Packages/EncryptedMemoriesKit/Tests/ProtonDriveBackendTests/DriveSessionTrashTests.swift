@@ -274,6 +274,8 @@ extension DriveSessionStubSuite {
                 try await makeSession().trash(volumeID: "vol1", linkIDs: ["ok", "bad"])
             }
             #expect(error?.failed == 1)
+            #expect(error?.failure(for: ["ok"]) == nil)
+            #expect(error?.failure(for: ["bad"]) != nil)
             #expect(error?.retryableLinkIDs.isEmpty == true, "Proton refused the link; a retry cannot change that")
         }
 
@@ -371,6 +373,10 @@ extension DriveSessionStubSuite {
                     volumeID: "vol1", linkIDs: ["confirmed", "refused", "twice", "missing"])
             }
             #expect(error?.retryableLinkIDs == ["twice", "missing"])
+            #expect(error?.failure(for: ["confirmed"]) == nil)
+            #expect(error?.failure(for: ["confirmed", "refused"]) != nil)
+            #expect(error?.failure(for: ["twice"]) != nil)
+            #expect(error?.failure(for: ["missing"]) != nil)
             #expect(error?.failed == 3)
         }
 
@@ -380,10 +386,10 @@ extension DriveSessionStubSuite {
             let unanswered = PhotoUID(volumeID: "vol1", nodeID: "unanswered")
 
             let batch = await ProtonPendingRemoteEffects.runBatch([answered, refused, unanswered]) {
-                throw DriveBatchActionError(failed: 2, retryableLinkIDs: ["unanswered"], total: 3)
+                throw DriveBatchActionError(refused: ["refused"], retryableLinkIDs: ["unanswered"], total: 3)
             }
             let allRefused = await ProtonPendingRemoteEffects.run {
-                throw DriveBatchActionError(failed: 1, retryableLinkIDs: [], total: 1)
+                throw DriveBatchActionError(refused: ["refused"], retryableLinkIDs: [], total: 1)
             }
             let transport = await ProtonPendingRemoteEffects.runBatch([answered, refused]) {
                 throw URLError(.timedOut)

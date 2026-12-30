@@ -7916,8 +7916,8 @@
     },
     "duplicates.kept_reason_waiting_for_wifi": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "It waits for Wi-Fi. Merge again then." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Es wartet auf WLAN. Führe dann erneut zusammen." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Try merging again when Low Data Mode is off." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Führe erneut zusammen, wenn der Datensparmodus aus ist." } }
       }
     },
     "duplicates.kept_reason_device_storage": {

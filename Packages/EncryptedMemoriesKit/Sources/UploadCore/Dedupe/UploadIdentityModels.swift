@@ -471,16 +471,16 @@ public protocol UploadIdentityStore: Sendable {
     /// finds no such row and changes nothing. False when the write fails.
     @discardableResult
     func rebindRemoteLinks(_ moves: [UploadRemoteLinkMove], hashKeyEpoch: String) -> Bool
-    /// Before dispatching a trash, proves every current row on a source link and moves the rows in one transaction.
+    /// Returns the indices whose owners were proved and rebound in one transaction. Nil means the transaction failed.
     func rebindVerifiedRemoteLinks(
-        _ moves: [UploadRemoteLinkMove], hashKeyEpoch: String, expectedOwners: [String: [UploadSourceIdentity]]
-    ) -> Bool
+        _ groups: [[UploadRemoteLinkMove]], hashKeyEpoch: String, expectedOwners: [String: [UploadSourceIdentity]]
+    ) -> Set<Int>?
 }
 
 extension UploadIdentityStore {
     public func rebindVerifiedRemoteLinks(
-        _ moves: [UploadRemoteLinkMove], hashKeyEpoch: String, expectedOwners: [String: [UploadSourceIdentity]]
-    ) -> Bool { false }
+        _ groups: [[UploadRemoteLinkMove]], hashKeyEpoch: String, expectedOwners: [String: [UploadSourceIdentity]]
+    ) -> Set<Int>? { nil }
 }
 
 /// One manifest move of the duplicate merge: rows that name `from` with this content name `to` afterwards.
@@ -889,6 +889,9 @@ public struct UploadRemoteCompound: Sendable {
     var isFavorite: Bool { tags.contains(PhotoTag.favorites.rawValue) }
 }
 
+/// A failed compound can still name files that recovery must protect.
+public typealias UploadCompoundSnapshot = (compound: UploadRemoteCompound?, named: Set<String>)
+
 /// Proton-keyed identity hashing + the remote duplicate lookup. Implemented in ProtonDriveBackend
 /// (the only layer that can reach the photos root hash key and the authenticated API).
 public protocol UploadDuplicateChecking: Sendable {
@@ -949,12 +952,10 @@ public protocol UploadDuplicateChecking: Sendable {
     func editCompounds(earlier: String, replacement: String, own: Bool) async throws -> [String: UploadRemoteCompound]
     /// A complete compound for a source that is in the trash. Nil when its files or tags cannot be proved.
     func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound?
-    /// One compound with agreeing Photos and link metadata for a duplicate merge.
-    func mergeCompound(ofMainLink linkID: String, trashed: Bool) async throws -> UploadRemoteCompound?
-    /// The compound plus every related ID observed in its responses, including an incomplete compound.
-    func mergeCompoundSnapshot(
-        ofMainLink linkID: String, trashed: Bool
-    ) async throws -> (compound: UploadRemoteCompound?, named: Set<String>)
+    /// One stage of a merge. Strict reads require agreeing Photos and link metadata, including the main role.
+    func compounds(
+        of mains: [String], trashed: Set<String>, strict: Bool
+    ) async throws -> [String: UploadCompoundSnapshot]
     /// Raw category values for the differing list. A missing link has unknown tags. Nil means the reader has no raw tag source.
     func reviewTags(ofMainLinks linkIDs: [String]) async throws -> [String: Set<Int>]?
     /// Earlier links named by an active main's lineage. Uses the same completeness boundary as the head reads.
@@ -1076,17 +1077,27 @@ public extension UploadDuplicateChecking {
         return pair
     }
     func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound? { nil }
-    func mergeCompound(ofMainLink linkID: String, trashed: Bool) async throws -> UploadRemoteCompound? {
-        if trashed { return try await compound(ofTrashedMainLink: linkID) }
-        return try await compound(ofMainLink: linkID)
-    }
-    func mergeCompoundSnapshot(
-        ofMainLink linkID: String, trashed: Bool
-    ) async throws -> (compound: UploadRemoteCompound?, named: Set<String>) {
-        let compound = try? await mergeCompound(ofMainLink: linkID, trashed: trashed)
-        try Task.checkCancellation()
-        if let compound { return (compound, Set(compound.related.map(\.linkID))) }
-        return (nil, (try? await relatedPhotoLinkIDs(ofMainLinkID: linkID)) ?? [])
+    func compounds(
+        of mains: [String], trashed: Set<String>, strict: Bool
+    ) async throws -> [String: UploadCompoundSnapshot] {
+        var result: [String: UploadCompoundSnapshot] = [:]
+        for link in mains {
+            try Task.checkCancellation()
+            let compound: UploadRemoteCompound?
+            do {
+                compound =
+                    try await trashed.contains(link)
+                    ? self.compound(ofTrashedMainLink: link) : self.compound(ofMainLink: link)
+            } catch {
+                if !strict { throw error }
+                try Task.checkCancellation()
+                compound = nil
+            }
+            var named = Set(compound?.related.map(\.linkID) ?? [])
+            if strict, compound == nil { named = (try? await relatedPhotoLinkIDs(ofMainLinkID: link)) ?? [] }
+            result[link] = (compound, named)
+        }
+        return result
     }
     func reviewTags(ofMainLinks linkIDs: [String]) async throws -> [String: Set<Int>]? { nil }
     func activeMainLinkIDs(

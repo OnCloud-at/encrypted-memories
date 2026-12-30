@@ -60,6 +60,7 @@ import UploadCore
             ]
             + [408, 423, 425, 429, 500, 503].flatMap { code -> [any Error] in
                 [
+                    ProtonAuthError.apiError(code: code, message: "fixture"),
                     ProtonFailureTestFixture.api(httpCode: code, wrapped: wrapped),
                     ProtonFailureTestFixture.api(httpCode: code, wrapped: wrapped, httpTransport: true),
                 ]

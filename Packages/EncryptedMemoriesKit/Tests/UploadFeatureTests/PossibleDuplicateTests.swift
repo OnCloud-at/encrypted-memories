@@ -241,7 +241,7 @@ final class PossibleDuplicateTests: XCTestCase {
         XCTAssertEqual(policy.groups(of: [[uid("a"), uid("v")]], fingerprints: fingerprints), [])
     }
 
-    func testTheGroupComparesEachCopyWithItsFirstCopyAndKeepsTheRestApart() {
+    func testTheGroupComparesEachCopyWithItsFirstCopyAndKeepsTheRestApart() async {
         let policy = PossibleDuplicatePolicy(rule: .strict, includesVideos: true)
         let fingerprints = [
             uid("a"): details(), uid("x"): details(camera: "Other"), uid("b"): details(type: "image/heic"),
@@ -253,6 +253,22 @@ final class PossibleDuplicateTests: XCTestCase {
                 PossibleDuplicateGroup(members: [uid("a"), uid("b")], differences: [.fileType]),
                 PossibleDuplicateGroup(members: [uid("x"), uid("y")], differences: [.fileType]),
             ])
+        let dense = (0..<300).map { uid(String($0)) }
+        let metadata = Dictionary(uniqueKeysWithValues: dense.map { ($0, details()) })
+        var checks = 0
+        let interrupted = policy.comparedGroups(of: [dense], fingerprints: metadata, pictures: nil) {
+            checks += 1
+            return checks == 1
+        }
+        XCTAssertNil(interrupted)
+        XCTAssertEqual(checks, 2)
+        XCTAssertEqual(policy.groups(of: [dense], fingerprints: metadata).map(\.members), [dense])
+        let keys = fingerprints.keys.sorted { $0.nodeID < $1.nodeID }
+        let cancelled = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return policy.groups(of: [keys], fingerprints: fingerprints)
+        }.value
+        XCTAssertTrue(cancelled.isEmpty, "A cancelled comparison must never publish a partial group")
     }
 
     // MARK: - The same picture
@@ -332,8 +348,10 @@ final class PossibleDuplicateTests: XCTestCase {
         let reads = OSAllocatedUnfairLock(initialState: 0)
         let check = Task {
             await PossibleDuplicatePolicy.standard.groupsOfSamePictures(in: scan, runtime: runtime) { _ in
-                runtime.update { $0.thermalLevel = .serious }
-                reads.withLock { $0 += 1 }
+                reads.withLock { count in
+                    if count == 0 { runtime.update { $0.thermalLevel = .serious } }
+                    count += 1
+                }
                 return same
             }
         }

@@ -666,6 +666,12 @@ public enum UploadError: LocalizedError, Equatable {
     /// uploading without the required Live Photo indicator.
     case tagAdderUnavailable
 
+    /// A read may succeed later. The caller must establish separately that repeating the work is safe.
+    static func isTransientReadFailure(_ error: any Error) -> Bool {
+        if case UploadError.retryableBackend = error { return true }
+        return BackupSyncRunner.isTransientNetwork(error)
+    }
+
     /// Cancellation can cross the transport boundary without cancelling the enclosing Swift task.
     public static func isCancellation(_ error: any Error) -> Bool {
         if FailureCancellation.isCancellation(error) { return true }

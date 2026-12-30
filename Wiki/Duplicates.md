@@ -20,7 +20,7 @@ The checkmark shows which copy stays. Each device uses the same information from
 
 Select **Merge** to merge a group. Favorites and albums carry over to the copy that stays. The other copies move to [[Recently Deleted|Recently-Deleted]]. You can restore them there. Storage in Proton Drive becomes available when you empty Recently Deleted.
 
-The app can transfer an attached file to the marked copy first. This follows your mobile data setting. Proton cannot add a file to a photo already in an album. The app can mark a copy that already has the file instead.
+The app can transfer an attached file to the marked copy first. Each transfer waits for Low Data Mode to be off. Proton cannot add a file to a photo already in an album. The app can mark a copy that already has the file instead.
 
 ### Review Separately
 
@@ -36,7 +36,7 @@ Select **Merge All** to see how many copies are involved and how many would move
 
 For copies with different details, the whole group merges only if the marked copy keeps every detail. If even one copy needs a decision, the entire group stays under **Review Separately**.
 
-A bar at the bottom shows the current group and progress while copying a file. Select **Stop** to finish the work already underway and leave the other groups for later. The bar shows the number of copies merged and any unfinished work. Select **Try Again** when available to retry unchanged groups that failed. A new copy needs a new confirmation. Close the bar to dismiss the result.
+A bar at the bottom shows the current group and progress while copying a file. Select **Stop** to end the run. Up to four groups that are already merging still finish. Until then the bar shows **Stopping…**. The other groups stay in the list, and you can start Merge All again at any time. The bar shows the number of copies merged and any unfinished work. Select **Try Again** when available to retry unchanged groups that failed. A new copy needs a new confirmation. Close the bar to dismiss the result.
 
 If the connection drops briefly, the merge waits and continues. After about 20 seconds without a connection, it stops and shows **Connection interrupted.**
 

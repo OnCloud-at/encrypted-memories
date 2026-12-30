@@ -2,11 +2,11 @@ import AlbumCore
 import Foundation
 import MediaLocationCore
 import PhotosCore
-import ProtonDriveSDK
 import Testing
 import UploadCore
 
 @testable import ProtonDriveBackend
+@testable import ProtonDriveSDK
 
 @Suite("SDK album catalog")
 struct SDKAlbumCatalogBackendTests {
@@ -1157,6 +1157,60 @@ struct SDKNodeBatchReadTests {
         #expect(await client.getNodeCalls == 0)
     }
 
+    @Test func everyNodeMustMatchTheRequestedPhoto() async throws {
+        let client = FakeSDKPhotoCatalogClient()
+        let all = photos(2)
+        await client.configureNodes(
+            Dictionary(
+                uniqueKeysWithValues: all.map {
+                    ($0.uid.sdkCompatibleIdentifier, DriveNode.photo(all[0]))
+                }))
+        for requested in [all, [all[1]]] {
+            await #expect(throws: SDKAlbumCatalogError.self) {
+                try await SDKAlbumCatalogBackend(client: client).nodeFacts(of: uids(requested))
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aNodeRefusalCannotHideAnInterruption(cancelled: Bool) async throws {
+        let client = FakeSDKPhotoCatalogClient()
+        let all = photos(52)
+        await configured(all, client: client)
+        let failure = ProtonDriveSDKError(
+            protoError: cancelled
+                ? ProtonFailureTestFixture.cancelled
+                : .with {
+                    $0.type = NSURLErrorDomain
+                    $0.domain = .network
+                    $0.message = "fixture"
+                    $0.primaryCode = Int64(NSURLErrorNetworkConnectionLost)
+                })
+        await client.failNode(
+            all[0].uid.sdkCompatibleIdentifier, with: ProtonFailureTestFixture.api(httpCode: 403, wrapped: false))
+        await client.failNode(all[1].uid.sdkCompatibleIdentifier, with: failure)
+        let ids = all.map(\.uid)
+        for requested in [[ids[0], ids[1]], [ids[1], ids[0]], [ids[0]] + Array(ids.dropFirst(2)) + [ids[1]]] {
+            let error = await #expect(throws: (any Error).self) {
+                try await SDKNodeRead.nodes(requested, client: client, limit: 2)
+            }
+            if let error {
+                let signal = ProtonFailureClassifier.relatedTransferSignal(error) ?? error
+                if cancelled {
+                    #expect(signal is CancellationError)
+                } else {
+                    #expect((signal as? URLError)?.code == .networkConnectionLost)
+                }
+            }
+        }
+
+        await client.failNode(
+            all[1].uid.sdkCompatibleIdentifier, with: ProtonFailureTestFixture.api(httpCode: 429, wrapped: true))
+        await #expect(throws: ProtonDriveSDKError.self) {
+            try await SDKAlbumCatalogBackend(client: client).rankingFacts(of: uids(all))
+        }
+    }
+
     @Test func aSingleNodeStillUsesGetNode() async throws {
         let client = FakeSDKPhotoCatalogClient()
         let all = photos(1)
@@ -1177,6 +1231,20 @@ struct SDKNodeBatchReadTests {
             _ = try await SDKAlbumCatalogBackend(client: client).nodeFacts(of: uids(all))
         }
         #expect(await client.getNodeCalls == 0)
+        let page = try await SDKAlbumCatalogBackend(client: client).rankingFacts(of: uids(all))
+        #expect(Set(page.members.keys) == Set(uids(Array(all.dropLast()))))
+    }
+
+    @Test(arguments: [false, true])
+    func uncertainNodeBatchesFailBeforeReturningAnyFacts(repeated: Bool) async throws {
+        let client = FakeSDKPhotoCatalogClient()
+        let all = photos(3)
+        await configured(all, client: client)
+        await client.addEnumerationAnswer(for: all[repeated ? 0 : 2].uid)
+
+        await #expect(throws: SDKAlbumCatalogError.self) {
+            _ = try await SDKAlbumCatalogBackend(client: client).nodeFacts(of: uids(Array(all.prefix(2))))
+        }
     }
 
     /// A node that the SDK could not read may still exist, so its error fails the read and is never a missing node.
@@ -1205,6 +1273,10 @@ struct SDKNodeBatchReadTests {
         }
         #expect(await client.enumerateNodesCalls == 1)
         #expect(await client.getNodeCalls == 0)
+
+        let backend = SDKAlbumCatalogBackend(client: client)
+        await client.failEnumeration(with: ProtonFailureTestFixture.api(httpCode: 503, wrapped: true))
+        await #expect(throws: ProtonDriveSDKError.self) { try await backend.rankingFacts(of: uids(all)) }
     }
 
     @Test func viewerReadsThatShareARunningReadStayOnGetNode() async throws {
@@ -1269,6 +1341,7 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient, PhotoMetadataPro
     private var nodeFailures: [String: ProtonDriveSDKError] = [:]
     private var enumerationDeliversReversed = false
     private var enumerationFailure: (any Error)?
+    private var extraEnumerationAnswers: [SDKNodeUid] = []
 
     enum FakeNodeFailure: Error { case enumeration }
 
@@ -1383,6 +1456,7 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient, PhotoMetadataPro
     func failEnumeration(with error: any Error) { enumerationFailure = error }
     func failNode(_ uid: String, with error: ProtonDriveSDKError) { nodeFailures[uid] = error }
     func deliverEnumerationReversed() { enumerationDeliversReversed = true }
+    func addEnumerationAnswer(for uid: SDKNodeUid) { extraEnumerationAnswers.append(uid) }
 
     func enumerateNodes(
         nodeUids: [SDKNodeUid], cancellationToken: UUID, onNodeEnumerated: @escaping NodeCallback
@@ -1399,7 +1473,8 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient, PhotoMetadataPro
         }
         if let enumerationFailure { throw enumerationFailure }
         // The SDK answers every UID once: with its node, its error, or as a missing node.
-        for uid in enumerationDeliversReversed ? Array(nodeUids.reversed()) : nodeUids {
+        let requested = enumerationDeliversReversed ? Array(nodeUids.reversed()) : nodeUids
+        for uid in requested + extraEnumerationAnswers {
             let id = uid.sdkCompatibleIdentifier
             if let error = nodeFailures[id] {
                 onNodeEnumerated(.success(.failure(uid: uid, error: error)))

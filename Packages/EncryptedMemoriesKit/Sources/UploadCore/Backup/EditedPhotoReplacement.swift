@@ -249,8 +249,7 @@ public struct EditedPhotoReplacement: Sendable {
                 }
             } catch {
                 try UploadError.rethrowIfCancelled(error)
-                if case UploadError.retryableBackend = error { throw error }
-                if BackupSyncRunner.isTransientNetwork(error) { throw error }
+                if UploadError.isTransientReadFailure(error) { throw error }
                 decision = .unresolved
             }
             try Task.checkCancellation()

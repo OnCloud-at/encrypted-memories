@@ -40,6 +40,7 @@ extension EncryptedMemoriesClient: SDKPhotoCatalogClient {}
 
 enum SDKAlbumCatalogError: LocalizedError {
     case missingNode(AlbumNodeIdentifier)
+    case invalidNodeBatch
     case unexpectedOwnedNode(AlbumNodeIdentifier)
     case unexpectedSharedNode(AlbumNodeIdentifier)
     case unexpectedPhotoNode(AlbumNodeIdentifier)
@@ -49,6 +50,8 @@ enum SDKAlbumCatalogError: LocalizedError {
         switch self {
         case .missingNode(let node):
             "SDK returned no node for \(node.volumeID)~\(node.nodeID)"
+        case .invalidNodeBatch:
+            "SDK returned a repeated or unrequested node ID"
         case .unexpectedOwnedNode(let node):
             "SDK album catalog returned a non-album node for \(node.volumeID)~\(node.nodeID)"
         case .unexpectedSharedNode(let node):
@@ -269,6 +272,19 @@ struct SDKPresentationNodeReadKey: Hashable, Sendable {
 }
 
 enum SDKNodeRead {
+    private static func validate(_ node: DriveNode, for uid: SDKNodeUid) throws {
+        let actual =
+            switch node {
+            case .album(let value): value.uid
+            case .folder(let value): value.uid
+            case .photo(let value): value.uid
+            case .file(let value): value.uid
+            }
+        guard actual.volumeID == uid.volumeID, actual.nodeID == uid.nodeID else {
+            throw SDKAlbumCatalogError.invalidNodeBatch
+        }
+    }
+
     /// One cancellable `getNode`. With `sharing`, an overlapping read of the same client and node joins it.
     static func node(
         _ uid: SDKNodeUid, client: any SDKPhotoCatalogClient, sharing: SDKPresentationNodeReads? = nil,
@@ -279,6 +295,7 @@ enum SDKNodeRead {
                 measurement?.record(.nodeCallsStarted)
                 let value = try await client.getNode(nodeUid: uid, cancellationToken: token)
                 measurement?.record(.nodeCallsReturned)
+                if let value { try validate(value, for: uid) }
                 return value
             } cancel: { token in
                 try? await client.cancelGetNode(cancellationToken: token)
@@ -291,53 +308,105 @@ enum SDKNodeRead {
     }
 
     /// The most UIDs that one `enumerateNodes` call carries.
-    static let batchSize = 50
+    static let batchSize = PhotoUID.nodeBatchSize
 
     /// One entry for each requested UID, in request order, read with one `enumerateNodes` call for each batch
     /// and at most `limit` calls at once. The SDK answers every UID once, in no order, with the same rule as `getNode`:
     /// a node, a missing node, or the error of that node. A missing node is `nil`; the error of one node, a failed
-    /// call and a UID without an answer fail the whole read, so a node is never missing because it could not be read.
+    /// call and a missing, repeated or unrequested answer fail the whole read.
     /// A UID that the caller repeats gets an answer for each entry from the one answer of the call.
     static func nodes(
         _ uids: [SDKNodeUid], client: any SDKPhotoCatalogClient, limit: Int,
         measurement: SupportWorkMeasurementPass? = nil
     ) async throws -> [(SDKNodeUid, DriveNode?)] {
-        guard uids.count > 1 else {
-            var answers: [(SDKNodeUid, DriveNode?)] = []
-            for uid in uids { answers.append((uid, try await node(uid, client: client, measurement: measurement))) }
-            return answers
+        let page = try await read(uids, client: client, limit: limit, measurement: measurement)
+        if let failure = page.failure { throw failure }
+        return page.nodes
+    }
+
+    /// Only ranking can use a partial page. Strict callers go through nodes above.
+    struct Page: Sendable {
+        var nodes: [(SDKNodeUid, DriveNode?)] = []
+        var failure: (any Error)?
+    }
+
+    static func read(
+        _ uids: [SDKNodeUid], client: any SDKPhotoCatalogClient, limit: Int,
+        measurement: SupportWorkMeasurementPass?
+    ) async throws -> Page {
+        guard let first = uids.first else { return Page() }
+        if uids.count == 1 {
+            return Page(nodes: [(first, try await node(first, client: client, measurement: measurement))])
         }
         let batches = stride(from: 0, to: uids.count, by: batchSize).map {
             Array(uids[$0..<min($0 + batchSize, uids.count)])
         }
-        let answers = try await BoundedConcurrency.throwingMap(batches, limit: limit) { batch in
+        // Only interruptions stop concurrent calls. A node error must not hide another call's lost connection.
+        let pages = try await BoundedConcurrency.throwingMap(batches, limit: limit) { batch in
             try await Self.batch(batch, client: client, measurement: measurement)
         }
-        return answers.flatMap { $0 }
+        return Page(nodes: pages.flatMap(\.nodes), failure: pages.lazy.compactMap(\.failure).first)
+    }
+
+    /// Neither cancellation nor a request failure says anything about a single node.
+    static func interruption(_ error: any Error) -> (any Error)? {
+        if isCancellation(error) || FailureCancellation.isCancellation(error) { return CancellationError() }
+        return ProtonFailureClassifier.isRequestLevelFailure(error) ? error : nil
     }
 
     private static func batch(
         _ uids: [SDKNodeUid], client: any SDKPhotoCatalogClient, measurement: SupportWorkMeasurementPass?
-    ) async throws -> [(SDKNodeUid, DriveNode?)] {
-        let collector = SDKEnumerationCollector<IdentifiedResult<SDKNodeUid, DriveNode>>()
-        try await SDKCancellableOperation.run { token in
-            measurement?.record(.nodeCallsStarted)
-            try await client.enumerateNodes(
-                nodeUids: uids, cancellationToken: token, onNodeEnumerated: { collector.receive($0) })
-            measurement?.record(.nodeCallsReturned)
-        } cancel: { token in
-            try? await client.cancelEnumerateNodes(cancellationToken: token)
+    ) async throws -> Page {
+        var requestedIDs: Set<String> = []
+        let requested = uids.filter { requestedIDs.insert($0.sdkCompatibleIdentifier).inserted }
+        typealias Answer = IdentifiedResult<SDKNodeUid, DriveNode>
+        let collector = SDKEnumerationCollector<Result<Answer, any Error>>()
+        var failure: (any Error)?
+        do {
+            try await SDKCancellableOperation.run { token in
+                measurement?.record(.nodeCallsStarted)
+                try await client.enumerateNodes(
+                    nodeUids: requested, cancellationToken: token, onNodeEnumerated: { collector.receive(.success($0)) }
+                )
+                measurement?.record(.nodeCallsReturned)
+            } cancel: { token in
+                try? await client.cancelEnumerateNodes(cancellationToken: token)
+            }
+        } catch {
+            if let stop = interruption(error) { throw stop }
+            failure = error
         }
-        var byID: [String: IdentifiedResult<SDKNodeUid, DriveNode>] = [:]
-        for answer in try collector.collected() { byID[answer.uid.sdkCompatibleIdentifier] = answer }
-        return try uids.map { uid in
-            switch byID[uid.sdkCompatibleIdentifier] {
-            case .success(_, let node)?: return (uid, node)
-            case .failure(_, let error)? where isMissing(error): return (uid, nil)
-            case .failure(_, let error)?: throw error
-            case nil: throw SDKAlbumCatalogError.missingNode(.init(volumeID: uid.volumeID, nodeID: uid.nodeID))
+        var byID: [String: Answer] = [:]
+        var repeated: Set<String> = []
+        for result in try collector.collected() {
+            switch result {
+            case .failure(let error):
+                if let stop = interruption(error) { throw stop }
+                failure = failure ?? error
+            case .success(let answer):
+                if let error = answer.error, let stop = interruption(error) { throw stop }
+                let id = answer.uid.sdkCompatibleIdentifier
+                if !requestedIDs.contains(id) { failure = SDKAlbumCatalogError.invalidNodeBatch }
+                if byID.updateValue(answer, forKey: id) != nil { repeated.insert(id) }
             }
         }
+        if let failure { return Page(failure: failure) }
+        var page = Page()
+        for uid in uids {
+            do {
+                let id = uid.sdkCompatibleIdentifier
+                guard !repeated.contains(id) else { throw SDKAlbumCatalogError.invalidNodeBatch }
+                switch byID[id] {
+                case .success(_, let node)?:
+                    try validate(node, for: uid)
+                    page.nodes.append((uid, node))
+                case .failure(_, let error)? where isMissing(error): page.nodes.append((uid, nil))
+                case .failure(_, let error)?: throw error
+                case nil: throw SDKAlbumCatalogError.missingNode(.init(volumeID: uid.volumeID, nodeID: uid.nodeID))
+                }
+            } catch { page.failure = page.failure ?? error }
+        }
+        return page
     }
 
     /// The SDK reports a node that does not exist, or that the user cannot reach, with this error of that node. Any
@@ -513,18 +582,27 @@ struct SDKAlbumCatalogBackend: AlbumCatalogBackend {
         return result
     }
 
-    /// The sharing state, the claimed file size, the albums, and the shown metadata of each photo. One node read for
-    /// each photo, `maximumConcurrentNodeLoads` at once. A missing node fails the read, because absence proves nothing.
+    /// Read each distinct photo once per call. Strict proofs require every requested node.
     func nodeFacts(of photoUIDs: [PhotoUID]) async throws -> [PhotoUID: ExactDuplicateNodeFacts] {
+        try await facts(of: photoUIDs, ranking: false).members
+    }
+
+    func rankingFacts(of photoUIDs: [PhotoUID]) async throws -> DuplicateRankingFacts {
+        try await facts(of: photoUIDs, ranking: true)
+    }
+
+    private func facts(of photoUIDs: [PhotoUID], ranking: Bool) async throws -> DuplicateRankingFacts {
         try await withAdmission {
             try await WorkMeasurementOperation.run(.nodeFactsBatch, collector: self.workMeasurements) { measurement in
                 measurement?.record(.nodesRequested, count: photoUIDs.count)
                 let uniqueUIDs = Array(Set(photoUIDs))
                 measurement?.record(.nodesUnique, count: uniqueUIDs.count)
                 let sdkUIDs = uniqueUIDs.map { SDKNodeUid(volumeID: $0.volumeID, nodeID: $0.nodeID) }
-                let nodes = try await self.loadNodes(sdkUIDs, measurement: measurement)
+                let page = try await SDKNodeRead.read(
+                    sdkUIDs, client: self.client, limit: self.maximumConcurrentNodeLoads, measurement: measurement)
+                if !ranking, let failure = page.failure { throw failure }
                 var facts: [PhotoUID: ExactDuplicateNodeFacts] = [:]
-                for (sdkUID, node) in nodes {
+                for (sdkUID, node) in page.nodes {
                     let fact: ExactDuplicateNodeFacts
                     switch node {
                     case .photo(let photo):
@@ -546,6 +624,7 @@ struct SDKAlbumCatalogBackend: AlbumCatalogBackend {
                         fact = .init(
                             isShared: file.isShared || file.isSharedByUrl, byteSize: file.activeRevision.claimedSize,
                             fingerprint: .matchingOnly(PhotoUID(volumeID: sdkUID.volumeID, nodeID: sdkUID.nodeID)))
+                    case .album where ranking, .folder where ranking, nil where ranking: continue
                     case .album, .folder: throw SDKAlbumCatalogError.unexpectedPhotoNode(Self.identifier(sdkUID))
                     case nil: throw SDKAlbumCatalogError.missingNode(Self.identifier(sdkUID))
                     }
@@ -553,7 +632,7 @@ struct SDKAlbumCatalogBackend: AlbumCatalogBackend {
                 }
                 // Count the facts the caller receives: a batch that throws midway delivers no facts at all.
                 measurement?.record(.factsCreated, count: facts.count)
-                return facts
+                return DuplicateRankingFacts(facts)
             }
         }
     }

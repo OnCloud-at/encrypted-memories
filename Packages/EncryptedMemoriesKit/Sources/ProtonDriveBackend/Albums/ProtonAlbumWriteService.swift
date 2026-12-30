@@ -693,7 +693,7 @@ private struct AlbumLinkResponse: Decodable {
 
 /// Tolerant link body for the attach path: single missing fields become per-item failures rather
 /// than failing the whole batch decode (same posture as the trash listing DTO).
-struct AlbumPhotoLinkBody: Decodable, Sendable {
+struct AlbumPhotoLinkBody: Decodable, Sendable, Equatable {
     let linkID: String?
     let parentLinkID: String?
     let state: Int?
@@ -710,7 +710,7 @@ struct AlbumPhotoLinkBody: Decodable, Sendable {
     let xAttr: String?
     let fileProperties: FileProps?
     let photoProperties: PhotoProperties?
-    struct PhotoProperties: Decodable, Sendable {
+    struct PhotoProperties: Decodable, Sendable, Equatable {
         let tags: [Int]?
         let hasValidTags: Bool
         enum CodingKeys: String, CodingKey { case tags = "Tags" }
@@ -725,13 +725,13 @@ struct AlbumPhotoLinkBody: Decodable, Sendable {
             hasValidTags = !fields.contains(.tags) || tags != nil
         }
     }
-    struct FileProps: Decodable, Sendable {
+    struct FileProps: Decodable, Sendable, Equatable {
         let activeRevision: Revision?
-        struct Revision: Decodable, Sendable {
+        struct Revision: Decodable, Sendable, Equatable {
             let xAttr: String?
             let photo: Photo?
             let observedRelatedPhotoLinkIDs: [String]
-            struct Photo: Decodable, Sendable {
+            struct Photo: Decodable, Sendable, Equatable {
                 let mainPhotoLinkID: String?
                 let hasMainPhotoLinkID: Bool
                 let hasMalformedRole: Bool
@@ -824,6 +824,13 @@ extension Array where Element == AlbumPhotoLinkBody {
 struct AlbumPhotoMetadata: Decodable, Sendable {
     let link: AlbumPhotoLinkBody
     let photo: Photo?
+
+    func mainPhoto(id: String, state: Int) -> Photo? {
+        guard link.state == nil || link.matches(state: state), let photo, photo.allowsMainRole,
+            photo.hasCompleteRelatedPhotoLinkIDs, photo.relatedPhotoLinkIDs.areChildren(of: id)
+        else { return nil }
+        return photo
+    }
 
     struct Photo: Decodable, Sendable {
         let relatedPhotoLinkIDs: [String]
@@ -956,9 +963,7 @@ struct AlbumMetadataResponse<Row: Decodable>: Decodable {
         var result: [String: AlbumPhotoMetadata.Photo] = [:]
         for main in links {
             guard let id = main.link.linkID, ids.contains(id), result[id] == nil,
-                main.link.state == nil || main.link.matches(state: state),
-                let photo = main.photo, photo.allowsMainRole, photo.hasCompleteRelatedPhotoLinkIDs,
-                photo.relatedPhotoLinkIDs.areChildren(of: id)
+                let photo = main.mainPhoto(id: id, state: state)
             else { return nil }
             result[id] = photo
         }

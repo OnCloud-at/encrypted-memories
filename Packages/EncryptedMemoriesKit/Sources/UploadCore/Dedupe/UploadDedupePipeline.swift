@@ -682,8 +682,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                     if UploadError.isCancellation(error) { throw error }
                     // Transient network and retryable service failures follow the normal check's retry without an
                     // attempt. Other failures leave the draft protected (#877).
-                    if case UploadError.retryableBackend = error { throw error }
-                    if BackupSyncRunner.isTransientNetwork(error) { throw error }
+                    if UploadError.isTransientReadFailure(error) { throw error }
                     try Task.checkCancellation()
                     decision = nameDecision
                 }
@@ -1794,8 +1793,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                 answers[link] = answer
             } catch {
                 try UploadError.rethrowIfCancelled(error, nativeCancellation: .preserveOriginal)
-                if case UploadError.retryableBackend = error { throw error }
-                if BackupSyncRunner.isTransientNetwork(error) { throw error }
+                if UploadError.isTransientReadFailure(error) { throw error }
                 guard !(error is RelatedListReadFailedBefore) else { continue }
                 PhotoDiagnostics.shared.increment("upload.omittedStateReadFailed")
                 failure = failure ?? UploadInconsistentAnswerNote.errorClass(of: error)
@@ -1870,8 +1868,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                 // A cancellation, a temporary Proton failure and a network failure end the check with their own
                 // error, like every other read of the check. Any other failure keeps the draft.
                 try UploadError.rethrowIfCancelled(error, nativeCancellation: .preserveOriginal)
-                if case UploadError.retryableBackend = error { throw error }
-                if BackupSyncRunner.isTransientNetwork(error) { throw error }
+                if UploadError.isTransientReadFailure(error) { throw error }
             }
             let state = reads.visibility[linkID]
             let age = reads.answeredAt[linkID].map { now().timeIntervalSince($0) }

@@ -1,4 +1,5 @@
 import Foundation
+import PhotosCore
 import ProtonAuth
 import ProtonDriveSDK
 import UploadCore
@@ -63,16 +64,32 @@ enum ProtonFailureClassifier {
     /// reach this function only as the native core wraps them; the wrapped form is not verified, so they are not
     /// named here.
     static func isRequestLevelFailure(_ error: any Error) -> Bool {
-        if isUnauthorized(error) { return true }
+        requestFailure(error) != nil
+    }
+
+    static func temporaryAPIError(_ error: any Error) -> UploadCore.UploadError? {
+        guard case .apiError(let code, let message)? = error as? ProtonAuthError, httpStatus(code) == .temporary
+        else { return nil }
+        return .retryableBackend(code: code, message: message)
+    }
+
+    static func requestFailure(_ error: any Error) -> FailureCause? {
+        if isUnauthorized(error) { return .authentication }
+        if let temporary = temporaryAPIError(error) { return temporary.failureCause }
+        if case .timedOut? = error as? ProtonAuthError { return .network }
         if let sdkError = error as? ProtonDriveSDKError {
-            if sdkError.underlyingAPINetworkError?.httpCode == 401 { return true }
-            if sdkError.underlyingHTTPNetworkError?.errorType == .userAuthenticationError { return true }
+            if sdkError.underlyingAPINetworkError?.httpCode == 401
+                || sdkError.underlyingHTTPNetworkError?.errorType == .userAuthenticationError
+            {
+                return .authentication
+            }
         }
-        if BackupSyncRunner.isTransientNetwork(error) { return true }
-        if relatedTransferSignal(error) is URLError { return true }
+        if BackupSyncRunner.isTransientNetwork(error) || relatedTransferSignal(error) is URLError { return .network }
         let mapped = uploadError(from: error, filename: "")
-        if case UploadCore.UploadError.retryableBackend = mapped { return true }
-        return BackupSyncRunner.isTransientNetwork(mapped)
+        if let upload = mapped as? UploadCore.UploadError, case .retryableBackend = upload {
+            return upload.failureCause
+        }
+        return BackupSyncRunner.isTransientNetwork(mapped) ? .network : nil
     }
 
     /// Every 4xx answer that is not temporary (408, 423, 425, 429) is final for batch writes and pending remote effects.
