@@ -11,6 +11,9 @@ public enum BackgroundThumbnailDecodeResult: Sendable {
 }
 
 public struct ThumbnailFeedCoreConfiguration: Sendable, Equatable {
+    /// About 2,000 wide local thumbnails fit the densest desktop grid and its prefetch bands.
+    package static let desktopDecodedMemoryLimitBytes = 1_536 * 1024 * 1024
+
     public let targetPixels: CGFloat
     public let downloadConcurrencyLimit: Int
     public let initialDownloadConcurrency: Int

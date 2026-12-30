@@ -61,6 +61,17 @@ struct ThumbnailCrawlYieldTests {
         let result = await feed.warmDecoded([ThumbnailRequest(uid: uid)], priority: .visibleNow, limit: 1)
         #expect(result.decodedFromDisk == 1)
         #expect(result.queuedNetwork == 0)
+        // Leave room for one tile but not two, even on a Mac with a smaller memory budget.
+        let next = PhotoUID(volumeID: "v", nodeID: "next")
+        cache.storeToDisk(Self.bytes(), for: next)
+        let cost = try #require(feed.feedCore.memoryDecoded(for: uid)?.decodedCostBytes)
+        let budget = min(ThumbnailFeed.decodedRAMBudgetBytes(), 1_536 * 1024 * 1024)
+        feed.applyMemoryPressure(scale: 1.5 * Double(cost) / Double(budget), purge: false)
+        #expect(feed.memoryCGImage(for: uid) != nil)
+        _ = await feed.warmDecoded([next], limit: 1)
+        #expect(feed.memoryCGImage(for: next) != nil)
+        #expect(feed.memoryCGImage(for: uid) == nil)
+        #expect(await feed.warmDecoded([uid], limit: 1).decodedFromDisk == 1)
         #expect(await loader.fetchOrder().isEmpty)  // decrypted disk to RAM with zero network
     }
 

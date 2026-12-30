@@ -57,10 +57,10 @@ public actor ThumbnailFeed {
         )
     }
 
-    static func decodedRAMBudgetBytes() -> Int {
+    package static func decodedRAMBudgetBytes() -> Int {
         let physical = Double(ProcessInfo.processInfo.physicalMemory)
         let floor = 256.0 * 1024 * 1024
-        let ceiling = 20.0 * 1024 * 1024 * 1024
+        let ceiling = Double(ThumbnailFeedCoreConfiguration.desktopDecodedMemoryLimitBytes)
         return Int(min(max(physical * 0.15, floor), ceiling))
     }
 
