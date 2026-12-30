@@ -8,7 +8,7 @@ import Testing
     @Test func theIdentifiersMatchTheDeclaredWildcard() throws {
         let declared = try #require(
             Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String])
-        #expect(declared.contains(ContinuedProcessingTask.photoBackupPrefix + "*"))
+        #expect(declared.contains(PhotoBackupContinuedTask.identifierPrefix + "*"))
         #expect(declared.contains(ContinuedProcessingTask.duplicatesMergePrefix + "*"))
     }
 }
