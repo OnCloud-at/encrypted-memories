@@ -956,9 +956,9 @@ public final class ExactDuplicatesModel {
                 if sharedReviewMembers.contains(member) { facts.isInSharedAlbum = true }
                 return facts
             }, item: item)
-        guard case .keep(let kept, _) = decision else { return decision }
-        if group.members.count > ExactDuplicateFinder.maximumTrashRequestSize + 1 {
-            return .noSuggestion(.refused(.unreadable))
+        guard case .keep(let kept, let lossless) = decision else { return decision }
+        if !lossless && group.members.count > ExactDuplicateFinder.maximumTrashRequestSize + 1 {
+            return .noSuggestion(.refused(.differentDetails))
         }
         // The merge carries only a category that this app knows.
         let rawTags = group.members.filter(checkedRawTagMembers.contains).map { ($0, rawReviewTags[$0]) }
@@ -1022,7 +1022,9 @@ public final class ExactDuplicatesModel {
             scannedByHash[hash]?.members.count == group.members.count,
             group.members.allSatisfy({ knownStoredDetails[$0] != nil && group.memberFacts[$0]?.fileLoss != nil })
         else { return .detailsUnknown }
-        if group.members.count > ExactDuplicateFinder.maximumTrashRequestSize + 1 { return .refused(.unreadable) }
+        if group.scanGroup.spansTrashRequests, group.memberFacts[group.kept]?.givenUp.isEmpty == false {
+            return .refused(.differentDetails)
+        }
         if group.members.contains(where: { $0 != group.kept && group.memberFacts[$0]?.isShared == true }) {
             return .refused(.shared)
         }
@@ -1576,8 +1578,7 @@ public final class ExactDuplicatesModel {
 
     /// Cached fingerprints alone cannot establish whether the marked copy preserves all details.
     private func lacksStoredFields(_ group: ExactDuplicateGroup) -> Bool {
-        group.members.count - 1 <= ExactDuplicateFinder.maximumTrashRequestSize
-            && (differingByHash[group.id] != nil || rankedGroup(for: group.contentHash) != nil)
+        (differingByHash[group.id] != nil || rankedGroup(for: group.contentHash) != nil)
             && group.members.contains { knownStoredDetails[$0] == nil || reviewFacts[$0]?.fileLoss == nil }
     }
 

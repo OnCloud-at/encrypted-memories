@@ -1782,20 +1782,22 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.refusals["A"], .refused(.pendingEditReplacement))
     }
 
-    func testAnOversizedOrdinaryGroupShowsTheExistingRefusalNotice() async {
+    func testALargeGroupConfirmsOnceWithTheFullCount() async {
         let members = (0...(ExactDuplicateFinder.maximumTrashRequestSize + 1)).map {
             PhotoUID(volumeID: "v", nodeID: "copy-\($0)")
         }
         let group = ExactDuplicateGroup(contentHash: "many", hashKeyEpoch: "e", members: members)
         let finder = FakeDuplicateFinder(scans: [.init(groups: [group], coverage: .complete)])
-        finder.outcomes[group.id] = .skipped(.groupChanged)
         let (model, _) = makeModel(finder)
         await model.load(checkAllGroups: true)
-
-        await model.mergeAll()
-
-        XCTAssertTrue(finder.merges.isEmpty)
-        XCTAssertEqual(model.checkedCards().first?.reason, L10n.string("duplicates.keep_none_unreadable"))
+        let plan = model.mergePlan(libraryRevision: 0, item: libraryItem())
+        XCTAssertEqual(plan.title, L10n.string("duplicates.merge_all_title \(members.count)"))
+        XCTAssertEqual(plan.message, L10n.string("duplicates.merge_all_message \(members.count - 1)"))
+        await model.mergeAll(plan, item: libraryItem())
+        XCTAssertEqual(finder.merges.count, 1)
+        XCTAssertEqual(finder.requests[group.id]?.group.members, members)
+        XCTAssertEqual(model.counts, .init(merged: 1))
+        XCTAssertEqual(model.mergeResult?.title, L10n.string("duplicates.merged_count \(members.count - 1)"))
     }
 
     func testAFailedMergeKeepsTheGroupAndSaysSo() async {
