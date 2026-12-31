@@ -6,6 +6,15 @@ public enum TimelineTemporalMode: String, CaseIterable, Codable, Sendable {
     case years
     case months
     case allPhotos
+
+    public mutating func select(
+        _ mode: Self, focusedYear: inout Int?, endSelection: () -> Void, clearRefinement: () -> Void
+    ) {
+        if self == .allPhotos, mode != .allPhotos { endSelection() }
+        self = mode
+        if mode != .months { focusedYear = nil }
+        if mode != .allPhotos { clearRefinement() }
+    }
 }
 
 /// The lifecycle state of a temporal projection snapshot.

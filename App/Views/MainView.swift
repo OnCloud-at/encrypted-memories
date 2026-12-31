@@ -1706,11 +1706,7 @@ struct MainView: View {
             temporalMode
         } set: { mode in
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-                temporalMode = mode
-                if mode != .months {
-                    focusedTemporalYear = nil
-                }
-                if mode != .allPhotos {
+                temporalMode.select(mode, focusedYear: &focusedTemporalYear, endSelection: endSelection) {
                     applyRefinement(.all)
                 }
             }

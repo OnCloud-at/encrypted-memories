@@ -159,12 +159,21 @@ import Testing
                 #expect(PhotoDeletionPolicy.allows([target], shown: isShown))
                 #expect(!PhotoDeletionPolicy.allows([target, excluded], shown: isShown))
 
-                // A pointer selection can also finish without ever entering checkmark mode.
-                try click(target)
-                try #require(toolbar == [target])
-                proxy.clearSelection?()
-                #expect(grid.coordinator.selectedUIDs.isEmpty)
-                #expect(toolbar.isEmpty)
+                // Returning from Years or Months mounts an unmarked grid. Delete must have no target.
+                root.rootView = TimelineView(
+                    model: model, feed: feed, proxy: proxy, onSelectionChange: { toolbar = $0 })
+                try await waitUntil { isShown(target) && isShown(excluded) }
+                var mode = TimelineTemporalMode.allPhotos
+                var year: Int?
+                func endSelection() { proxy.clearSelection?() }
+                for destination in [TimelineTemporalMode.years, .months] {
+                    try click(target)
+                    try #require(toolbar == [target])
+                    mode.select(destination, focusedYear: &year, endSelection: endSelection) {}
+                    #expect(grid.coordinator.selectedUIDs.isEmpty)
+                    mode.select(.allPhotos, focusedYear: &year, endSelection: endSelection) {}
+                    #expect(toolbar.isEmpty)
+                }
 
                 let names = AsyncStream<PhotoNameIndex>.makeStream()
                 defer { names.continuation.finish() }
