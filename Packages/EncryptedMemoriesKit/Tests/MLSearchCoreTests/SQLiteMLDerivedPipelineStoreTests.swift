@@ -1,6 +1,7 @@
 import Foundation
 import PhotosCore
 import SQLite3
+import Synchronization
 import Testing
 
 @testable import MLSearchCore
@@ -643,6 +644,21 @@ import Testing
             now: { clock }
         )
         #expect(secondPass.progress.completed == 1)
+
+        // The first photo becomes due while Vision is working on another photo.
+        let third = try MLPipelineAssetRevision(
+            uid: PhotoUID(volumeID: "volume", nodeID: "third"), sourceRevision: "source-v1")
+        #expect(store.enqueue([third], for: key))
+        let time = Mutex(clock.addingTimeInterval(119))
+        let interrupted = SQLiteRecordingExecutor { plan in
+            time.withLock { $0.addTimeInterval(1) }
+            return plan.workItems.map { .init(workItem: $0, outcome: .suspended(.requestCancelled)) }
+        }
+        let next = await MLIndexRunner.runDerivedPass(
+            key: key, store: store, executor: interrupted, maximumAnalysisPlans: 1,
+            previouslyCancelled: .init(asset: third, artifact: artifact), now: { time.withLock { $0 } })
+        #expect(next.reason == .workQuantumCompleted)
+        #expect(try store.nextWorkBatch(for: key, limit: 1, now: time.withLock { $0 }).first?.asset.uid == first.uid)
     }
 
     @Test func retrySelectionIsBoundedByDueTimeBeforeAssetGrouping() throws {

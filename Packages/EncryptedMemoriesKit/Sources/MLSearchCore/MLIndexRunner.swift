@@ -491,8 +491,10 @@ public actor MLIndexRunner {
                         switch result.outcome {
                         case .cancelled:
                             stopReason = .cancelled
-                        case .suspended(.requestCancelled) where shouldContinue() && !Task.isCancelled:
-                            if let previouslyCancelled, previouslyCancelled.asset == item.asset,
+                        case .suspended(.requestCancelled):
+                            if Task.isCancelled {
+                                stopReason = .cancelled
+                            } else if let previouslyCancelled, previouslyCancelled.asset == item.asset,
                                 previouslyCancelled.artifact == item.artifact
                             {
                                 deferredWorkSeen = true
@@ -550,7 +552,7 @@ public actor MLIndexRunner {
                 // Previously deferred work may already be due even when every pending row is on retry.
                 if !hasReadyWork, deferredRequestSeen, configuration.retryDelay > 0 {
                     do {
-                        hasReadyWork = try !store.nextWorkBatch(for: key, limit: 1, now: currentTime).isEmpty
+                        hasReadyWork = try !store.nextWorkBatch(for: key, limit: 1, now: now()).isEmpty
                     } catch {
                         return MLDerivedPipelinePassOutcome(reason: .storageFailure, progress: progress)
                     }

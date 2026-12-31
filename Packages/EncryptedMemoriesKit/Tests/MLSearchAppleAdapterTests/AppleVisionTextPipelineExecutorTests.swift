@@ -94,6 +94,7 @@ import Vision
         }
 
         let attempts = Mutex(0)
+        let windowExpired = Mutex(false)
         let executor = AppleVisionPipelineExecutor(
             imageSource: CountingVisionImageSource(outcome: .image(try sourceImage())),
             resultAnalyzer: { _, contexts in
@@ -106,7 +107,11 @@ import Vision
                     return count
                 }
                 if attempt == 1 { return [.imageClassification: .suspended(.resourcePolicy)] }
-                if attempt <= (allPages ? 5 : 3) { return [.imageClassification: .suspended(.requestCancelled)] }
+                if attempt <= (allPages ? 5 : 3) {
+                    // A slow first page can use up the work window before Vision reports the cancellation.
+                    if !allPages { windowExpired.withLock { $0 = true } }
+                    return [.imageClassification: .suspended(.requestCancelled)]
+                }
                 guard
                     let artifact = try? MLNativeClassificationArtifact(
                         context: context, classifications: [.init(identifier: "printed_page", confidence: 0.9)]),
@@ -122,11 +127,12 @@ import Vision
             configuration: configuration, store: store, executor: executor,
             runnerConfiguration: .init(chunkSize: 2, retryDelay: 120, maximumConcurrentDerivedAssets: 1))
         func quantum(maximumAssets: Int = 2) async -> MLDerivedPipelinePassOutcome {
-            await runtime.indexQuantum(
+            windowExpired.withLock { $0 = false }
+            return await runtime.indexQuantum(
                 assets: assets, libraryGeneration: 1, allowsDestructiveReconciliation: true,
                 destructiveReconciliationIsAuthorized: { true }, maximumAssets: maximumAssets,
                 maximumConcurrentAssets: 1,
-                shouldContinue: { true }, observer: .init())
+                shouldContinue: { windowExpired.withLock { !$0 } }, observer: .init())
         }
         let policy = await quantum()
         #expect(policy.reason == .policySuspended && policy.progress.retryPending == (allPages ? 0 : 1))
