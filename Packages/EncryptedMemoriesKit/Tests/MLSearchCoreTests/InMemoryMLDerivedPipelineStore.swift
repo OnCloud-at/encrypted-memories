@@ -4,6 +4,7 @@ import PhotosCore
 @testable import MLSearchCore
 
 public final class InMemoryMLDerivedPipelineStore: MLDerivedPipelineStore, @unchecked Sendable {
+    @TaskLocal static var enqueueFails = false
     private enum State: Equatable {
         case pending
         case completed
@@ -41,7 +42,8 @@ public final class InMemoryMLDerivedPipelineStore: MLDerivedPipelineStore, @unch
 
     @discardableResult
     public func enqueue(_ assets: [MLPipelineAssetRevision], for key: MLPipelineExecutionKey) -> Bool {
-        lock.withLock {
+        guard !Self.enqueueFails else { return false }
+        return lock.withLock {
             enqueued += assets.count
             let existingArtifacts = Set(
                 records.compactMap { storedKey, record in

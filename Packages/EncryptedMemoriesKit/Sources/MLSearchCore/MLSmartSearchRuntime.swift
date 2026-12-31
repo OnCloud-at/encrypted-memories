@@ -11,7 +11,7 @@ public struct MLAssetInventorySnapshot: Sendable, Equatable {
     /// The photos in which faces are looked for: `uids` without those outside the main view.
     public var uidsForFaces: [PhotoUID] {
         guard isAuthoritativeForFaces else { return [] }
-        return uidsWithoutFaces.isEmpty ? uids : uids.filter { !uidsWithoutFaces.contains($0) }
+        return uidsWithoutFaces.isEmpty ? uids : filterFaceUIDs { _ in true }
     }
     private let uidsWithoutFaces: Set<PhotoUID>
     /// Whether `uidsForFaces` is complete, so a photo that it does not list has left the library.
@@ -40,6 +40,26 @@ public struct MLAssetInventorySnapshot: Sendable, Equatable {
 
     public static func authoritative(_ uids: [PhotoUID]) -> MLAssetInventorySnapshot {
         MLAssetInventorySnapshot(uids: uids, isAuthoritative: true)
+    }
+
+    func faceUIDs(matching matches: Set<PhotoUID>) -> [PhotoUID] {
+        guard isAuthoritativeForFaces, !matches.isEmpty else { return [] }
+        return filterFaceUIDs(matches.contains)
+    }
+
+    private func filterFaceUIDs(_ matches: (PhotoUID) -> Bool) -> [PhotoUID] {
+        uids.filter { matches($0) && !uidsWithoutFaces.contains($0) }
+    }
+
+    /// Keep query membership scratch space proportional to the number of candidates.
+    func missingUIDs(in candidates: some Sequence<PhotoUID>) -> Set<PhotoUID> {
+        var missing = Set(candidates)
+        guard !missing.isEmpty else { return missing }
+        for uid in uids {
+            missing.remove(uid)
+            if missing.isEmpty { break }
+        }
+        return missing
     }
 
     /// Adapts the universal source scope without losing deterministic timeline order or authority.

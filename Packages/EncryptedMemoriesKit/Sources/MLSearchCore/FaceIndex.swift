@@ -29,7 +29,7 @@ public actor FaceIndex {
         let photos: Int
         let remaining: Int
         let deferred: Int
-
+        var interrupted: PhotoUID?
         /// Publish the first discoveries promptly, then coalesce background changes by completed progress.
         var directoryCheckpoint: Int? {
             guard photos > 0, remaining > deferred else { return nil }
@@ -334,7 +334,9 @@ public actor FaceIndex {
             let done = photos - remaining - deferred
             fraction = photos == 0 ? 1 : Double(done) / Double(photos)
             unavailableAnalysis = nil
-            let step = Step(photos: photos, remaining: remaining + deferred, deferred: deferred)
+            let step = Step(
+                photos: photos, remaining: remaining + deferred, deferred: deferred, interrupted: await pass.interrupted
+            )
             if !hasMore {
                 stopped = step
                 if deferred > 0 { nextSweep = .now + max(restBetweenSweeps, .seconds(1)) }

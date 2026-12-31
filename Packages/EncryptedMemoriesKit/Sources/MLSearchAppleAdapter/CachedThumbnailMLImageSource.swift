@@ -80,7 +80,6 @@ private actor CachedThumbnailMLImageSourceCoordinator {
     private var order: [PhotoUID] = []
     private var cachedBytes = 0
     private struct PendingImage {
-        let id: UUID
         let generation: UInt64
         let task: Task<CoreMLImageSourceOutcome, Never>
         let isCurrent: @Sendable () -> Bool
@@ -107,22 +106,22 @@ private actor CachedThumbnailMLImageSourceCoordinator {
             order.removeAll { $0 == uid }
             cachedBytes -= cachedImage.cost
         }
-        let expectedGeneration = generation
         if let pending = inFlight[uid] {
             let outcome = await pending.task.value
-            return !Task.isCancelled && generation == expectedGeneration && pending.generation == generation
-                && pending.isCurrent()
-                ? outcome : .transientFailure
+            guard pending.generation == generation else { return .suspended }
+            return !Task.isCancelled && pending.isCurrent() ? outcome : .transientFailure
         }
         guard let isCurrent = lease(uid) else { return .transientFailure }
 
         let resolve = self.resolve
-        let id = UUID()
+        let expectedGeneration = generation
         let task = Task { await resolve(uid) }
-        inFlight[uid] = PendingImage(id: id, generation: generation, task: task, isCurrent: isCurrent)
+        inFlight[uid] = PendingImage(generation: generation, task: task, isCurrent: isCurrent)
         let outcome = await task.value
-        if inFlight[uid]?.id == id { inFlight.removeValue(forKey: uid) }
-        guard !Task.isCancelled, generation == expectedGeneration, isCurrent() else { return .transientFailure }
+        inFlight.removeValue(forKey: uid)
+        // A purge interrupted decoding. The thumbnail can still be on disk when the gate reopens.
+        guard generation == expectedGeneration else { return .suspended }
+        guard !Task.isCancelled, isCurrent() else { return .transientFailure }
         if case .image(let image) = outcome {
             insert(image, for: uid, isCurrent: isCurrent)
         }

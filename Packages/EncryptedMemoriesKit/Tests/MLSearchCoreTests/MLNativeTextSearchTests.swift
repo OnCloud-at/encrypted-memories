@@ -218,17 +218,28 @@ import Testing
         let retained = try MLPipelineAssetRevision(uid: uid("retained"), sourceRevision: "retained")
         let deleted = try MLPipelineAssetRevision(uid: uid("deleted"), sourceRevision: "deleted")
 
+        let older = try makeArtifact(stage: "recognized-text", revision: "previous-revision")
+        let olderKey = try makeKey(account: "account", artifacts: [older])
+        try #require(store.enqueue([deleted], for: olderKey))
+        let failed = await InMemoryMLDerivedPipelineStore.$enqueueFails.withValue(true) {
+            await indexAll(runtime, [], generation: 0)
+        }
+        #expect(failed.reason == .storageFailure)
+        #expect(try store.progress(for: olderKey).total == 1)
+        #expect(await indexAll(runtime, [], generation: 0).reason == .drained)
+        #expect(try store.progress(for: olderKey).total == 0)
+
         #expect(await indexAll(runtime, [retained, deleted], generation: 1).reason == .drained)
         #expect(Set(await runtime.search("grusse", scope: .text, limit: 10)) == [retained.uid, deleted.uid])
 
         #expect(await indexAll(runtime, [retained], generation: 2).reason == .drained)
         #expect(await runtime.search("grusse", scope: .text, limit: 10) == [retained.uid])
         #expect(await runtime.progress().total == 2)
-        #expect(store.enqueuedAssetCount == 2, "a deletion submits nothing")
+        #expect(store.enqueuedAssetCount == 3, "a deletion submits nothing")
 
         #expect(await indexAll(runtime, [retained, deleted], generation: 3).reason == .drained)
         #expect(Set(await runtime.search("grusse", scope: .text, limit: 10)) == [retained.uid, deleted.uid])
-        #expect(store.enqueuedAssetCount == 3, "a restored photo is indexed again without the rest of the library")
+        #expect(store.enqueuedAssetCount == 4, "a restored photo is indexed again without the rest of the library")
     }
 
     @Test func completedPassRevalidatesAuthorityBeforeRemovingStoredAssets() async throws {
@@ -378,22 +389,6 @@ import Testing
         )
     }
 
-    private func capabilitySnapshot(kinds: Set<MLNativeAnalysisKind>) -> MLNativeAnalysisCapabilitySnapshot {
-        MLNativeAnalysisCapabilitySnapshot(
-            providerIdentifier: "apple.vision",
-            sdkIdentifier: "test",
-            capabilities: kinds.map {
-                MLNativeAnalysisCapability(
-                    kind: $0,
-                    implementationIdentifier: "apple.vision.\($0.rawValue)",
-                    availability: .available,
-                    selectedRevision: "revision1",
-                    supportedRevisions: ["revision1"]
-                )
-            }
-        )
-    }
-
     private func capability(
         _ kind: MLNativeAnalysisKind,
         mode: MLNativeAnalysisExecutionMode
@@ -458,4 +453,20 @@ private actor NativeConcurrencyExecutor: MLDerivedPipelineExecutor {
         maximumObserved = 0
         executionCount = 0
     }
+}
+
+func capabilitySnapshot(kinds: Set<MLNativeAnalysisKind>) -> MLNativeAnalysisCapabilitySnapshot {
+    MLNativeAnalysisCapabilitySnapshot(
+        providerIdentifier: "apple.vision",
+        sdkIdentifier: "test",
+        capabilities: kinds.map {
+            MLNativeAnalysisCapability(
+                kind: $0,
+                implementationIdentifier: "apple.vision.\($0.rawValue)",
+                availability: .available,
+                selectedRevision: "revision1",
+                supportedRevisions: ["revision1"]
+            )
+        }
+    )
 }

@@ -1170,7 +1170,7 @@ final class CoreArchitectureGateTests: XCTestCase {
         }
 
         let allowedImports: Set<String> = [
-            "CoreML", "Accelerate", "CoreGraphics", "CoreVideo", "CryptoKit", "Foundation", "ImageIO",
+            "CoreML", "Accelerate", "CoreGraphics", "CoreImage", "CoreVideo", "CryptoKit", "Foundation", "ImageIO",
             "MLSearchCore", "MediaFeedCore", "PhotosCore", "Vision",
         ]
         let forbiddenImports: Set<String> = ["UIKit", "AppKit", "SwiftUI", "Photos", "ProtonDriveSDK", "ProtonCore"]

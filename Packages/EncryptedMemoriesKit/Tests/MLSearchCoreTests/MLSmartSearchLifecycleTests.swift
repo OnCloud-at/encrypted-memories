@@ -1,3 +1,4 @@
+import CoreGraphics
 import CryptoKit
 import Foundation
 import Observation
@@ -5,6 +6,7 @@ import PhotosCore
 import SQLite3
 import Synchronization
 import Testing
+import Vision
 
 @testable import MLSearchAppleAdapter
 @testable import MLSearchCore
@@ -220,6 +222,7 @@ import Testing
         private var delay: Duration?
         private var embeddingIndices: [PhotoUID: Int] = [:]
         private var failures: [PhotoUID: MLEmbeddingOutcome] = [:]
+        private var interruptions = 0
         private var cancelledEmbeddings = 0
 
         func embed(uid: PhotoUID, descriptor: MLModelDescriptor) async -> MLEmbeddingOutcome {
@@ -231,8 +234,15 @@ import Testing
             if let delay = lock.withLock({ delay }) {
                 try? await Task.sleep(for: delay)
             }
-            lock.withLock { calls[uid, default: 0] += 1 }
-            if let failure = lock.withLock({ failures[uid] }) { return failure }
+            let failure: MLEmbeddingOutcome? = lock.withLock {
+                calls[uid, default: 0] += 1
+                if interruptions > 0 {
+                    interruptions -= 1
+                    return .suspended
+                }
+                return failures[uid]
+            }
+            if let failure { return failure }
             var vector = ContiguousArray<Float32>(repeating: 0, count: descriptor.embeddingDimension)
             let index =
                 lock.withLock { embeddingIndices[uid] }
@@ -245,6 +255,7 @@ import Testing
         var totalCalls: Int { lock.withLock { calls.values.reduce(0, +) } }
         var cancellationCount: Int { lock.withLock { cancelledEmbeddings } }
         func setDelay(_ value: Duration?) { lock.withLock { delay = value } }
+        func interruptNext(_ count: Int) { lock.withLock { interruptions = count } }
         func setEmbeddingIndex(_ index: Int, for uid: PhotoUID) { lock.withLock { embeddingIndices[uid] = index } }
         func fail(_ uids: [PhotoUID], with outcome: MLEmbeddingOutcome) {
             lock.withLock { for uid in uids { failures[uid] = outcome } }
@@ -535,6 +546,7 @@ import Testing
 
     private final class MutableAssets: @unchecked Sendable {
         @TaskLocal static var beforeRead: (@Sendable () async -> Void)?
+        @TaskLocal static var queryInventory: MLAssetInventorySnapshot?
         private let lock = NSLock()
         private var inventory: MLAssetInventorySnapshot
         init(_ uids: [PhotoUID]) { inventory = .authoritative(uids) }
@@ -560,12 +572,14 @@ import Testing
     }
 
     private final class RecordingNativeSearch: MLNativeSearchServing, @unchecked Sendable {
+        @TaskLocal static var beforeSearch: (@Sendable () -> Void)?
         private let lock = NSLock()
         private let results: [PhotoUID]
         private let permanentlyUnavailable: Set<PhotoUID>
         private let suppressionRead: BlockingSuppressionRead?
         private let deferredCount: Int
         private let unfinishedQuanta: Int
+        private let releasedInputs: Int
         private let storageFailure: Bool
         private let afterProgressReport: (@Sendable () async -> Void)?
         private let beforeAuthorization: (@Sendable () -> Void)?
@@ -580,6 +594,7 @@ import Testing
             suppressionRead: BlockingSuppressionRead? = nil,
             deferredCount: Int = 0,
             unfinishedQuanta: Int = 0,
+            releasedInputs: Int = 0,
             storageFailure: Bool = false,
             afterProgressReport: (@Sendable () async -> Void)? = nil,
             beforeAuthorization: (@Sendable () -> Void)? = nil
@@ -587,6 +602,7 @@ import Testing
             self.results = results
             self.deferredCount = deferredCount
             self.unfinishedQuanta = unfinishedQuanta
+            self.releasedInputs = releasedInputs
             self.storageFailure = storageFailure
             self.afterProgressReport = afterProgressReport
             self.beforeAuthorization = beforeAuthorization
@@ -638,17 +654,20 @@ import Testing
             observer: MLDerivedPipelineObserver
         ) async -> MLDerivedPipelinePassOutcome {
             lock.withLock { indexes += 1 }
-            guard shouldContinue(), !storageFailure else {
+            let released = indexCount <= releasedInputs
+            guard shouldContinue(), !storageFailure, !released else {
                 return MLDerivedPipelinePassOutcome(
-                    reason: storageFailure ? .storageFailure : .policySuspended,
+                    reason: released ? .inputReleased : storageFailure ? .storageFailure : .policySuspended,
                     progress: MLDerivedPipelineProgress(
                         total: assets.count,
-                        completed: 0,
+                        // Another request can finish while the same input is released again.
+                        completed: released ? indexCount - 1 : 0,
                         skipped: 0,
                         permanentFailure: 0,
                         retryPending: 0,
                         generation: 0
-                    )
+                    ),
+                    interrupted: released ? assets.first?.uid : nil
                 )
             }
             let visibleCount = lock.withLock {
@@ -680,7 +699,8 @@ import Testing
         }
 
         func search(_ text: String, scope: MLSearchScope, limit: Int) async -> [PhotoUID] {
-            Array(results.prefix(limit))
+            Self.beforeSearch?()
+            return Array(results.prefix(limit))
         }
 
         func progress() async -> MLDerivedPipelineProgress {
@@ -904,9 +924,9 @@ import Testing
         let version: FaceAnalysisVersion
         var failing: Set<PhotoUID> = []
         var weights: URL?
-        var duringAnalysis: @Sendable () async -> Void = {}
+        var duringAnalysis: @Sendable () async throws -> Void = {}
         func faces(in uid: PhotoUID, check: @Sendable () async throws -> Void) async throws -> [DetectedFace]? {
-            await duringAnalysis()
+            try await duringAnalysis()
             if let weights { _ = try Data(contentsOf: weights) }
             if failing.contains(uid) { throw URLError(.cannotOpenFile) }
             return [
@@ -1413,7 +1433,7 @@ import Testing
                 runtimeProvider: provider,
                 assetsProvider: {
                     await MutableAssets.beforeRead?()
-                    return mutableAssets.current
+                    return MutableAssets.queryInventory ?? mutableAssets.current
                 },
                 nativeSearchFactory: nativeSearchFactory,
                 advertisedNativeSearchBackends: advertisedNativeSearchBackends,
@@ -1651,10 +1671,11 @@ import Testing
         await beforeRecovery.lifecycle.noteConditionsChanged()
         #expect(await waitUntil { (try? await startingFaces.read { try $0.analyzedPhotos().count }) == 2 })
         #expect(try await startingFaces.read { try $0.analyzedPhotos() } == [uid("a"), uid("b")])
+        #expect(await waitUntil { (try? await beforeRecovery.lifecycle.peopleDirectory().progress) == 1 })
         let detected = try #require(try await beforeRecovery.lifecycle.people(in: uid("a")).first)
+        await beforeRecovery.lifecycle.releaseMemory()
         let originalPerson = try #require(try await beforeRecovery.lifecycle.person(detected.person))
         #expect(originalPerson.photoCount == 2 && !originalPerson.areDetailsUnreadable)
-        #expect(await waitUntil { (try? await beforeRecovery.lifecycle.peopleDirectory().progress) == 1 })
         let details = FacePersonDetails(
             name: "Anna", birthDate: .init(year: 2000, month: 3, day: 1), contact: .init(name: "Anna"),
             coverID: originalPerson.cover?.id)
@@ -1806,6 +1827,17 @@ import Testing
         }
         try await FixedTextEncoder.$unavailable.withValue(true) { () async throws -> Void in
             #expect(Set(try await harness.lifecycle.searchUIDs("anna")) == [uid("a"), uid("b")])
+            harness.assets.setSnapshot(
+                .init(
+                    uids: [uid("b"), uid("a"), uid("other")], uidsWithoutFaces: [uid("other")], isAuthoritative: true))
+            #expect(try await harness.lifecycle.searchUIDs("anna", limit: 1) == [uid("b"), uid("a")])
+            // Check query-time filtering while the excluded photo still has a stored face.
+            let queryInventory = MLAssetInventorySnapshot(
+                uids: [uid("b"), uid("a")], uidsWithoutFaces: [uid("b")], isAuthoritative: true)
+            let filtered = try await MutableAssets.$queryInventory.withValue(queryInventory) {
+                try await harness.lifecycle.searchUIDs("anna", limit: 1)
+            }
+            #expect(filtered == [uid("a")])
             await #expect(throws: FaceStoreError.unavailable) {
                 _ = try await harness.lifecycle.searchUIDs("anna", scope: .semantic)
             }
@@ -3019,6 +3051,43 @@ import Testing
         #expect(await waitForCompleteIndex(harness, total: assets.count))
     }
 
+    @Test func interruptedRequestsKeepTheirWorkOpen() async throws {
+        let photo = uid("receipt")
+        let local = localModelEntry()
+        let context = try #require(
+            CGContext(
+                data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 8,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = CoreMLSourceImage(cgImage: try #require(context.makeImage()))
+        let configuration = try MLNativeSearchConfiguration(
+            accountIdentifier: "fixture", capabilitySnapshot: capabilitySnapshot(kinds: [.textRecognition]))
+        for interruption in [CancellationError() as any Error, VisionError.requestCancelled("interrupted")] {
+            let calls = CommitCounter()
+            let executor = AppleVisionPipelineExecutor(imageSource: CachedThumbnailMLImageSource(load: { _ in image }))
+            {
+                _, _ in
+                calls.increment()
+                if calls.value == 1 { throw interruption }
+                return [.textRecognition: .init(payload: Data("receipt".utf8), normalizedSearchTokens: ["receipt"])]
+            }
+            let native = MLNativeSearchRuntime(
+                configuration: configuration, store: InMemoryMLDerivedPipelineStore(), executor: executor)
+            let harness = try makeHarness(
+                catalog: .init(entries: [local]), payloads: [:], assets: [photo],
+                nativeSearchFactoryOverride: { native })
+            defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+            harness.governor.set(false)
+            await harness.lifecycle.start()
+            await harness.lifecycle.enable(with: local.id)
+            #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
+            harness.governor.set(true)
+            #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
+            #expect(calls.value == 2)
+            #expect(try await harness.lifecycle.searchUIDs("receipt", scope: .text, limit: 1) == [photo])
+            await harness.lifecycle.shutdown()
+        }
+    }
+
     @Test func nativeIndexServesSearchWhileTheModelIsNotInstalled() async throws {
         let local = localModelEntry()
         let assets = [uid("a"), uid("b"), uid("c")]
@@ -3369,20 +3438,43 @@ import Testing
         await harness.lifecycle.shutdown()
     }
 
-    @Test func backgroundCatchUpYieldsToPolicyWithoutDisablingSearch() async throws {
+    @Test(arguments: [(1, 1, 1), (2, 1, 1), (1, 2, 1), (1, 1, 2)])
+    func backgroundCatchUpYieldsToPolicyWithoutDisablingSearch(faces: Int, semantic: Int, vision: Int) async throws {
         let payload = Data("background-model".utf8)
         let (entry, url) = downloadableEntry(id: "background-model", payload: payload)
+        let (face, faceURL) = faceEntry(payload: payload)
+        let assets = [uid("first"), uid("next")]
+        let attempts = CommitCounter()
+        let native = RecordingNativeSearch(results: [], releasedInputs: vision)
         let harness = try makeHarness(
-            catalog: MLModelCatalog(entries: [entry]), payloads: [url: payload], assets: [uid("photo")])
+            catalog: .init(entries: [entry, face]), payloads: [url: payload, faceURL: payload], assets: assets,
+            closedGateRecheckDelay: .seconds(60), nativeSearch: native,
+            makeFaceAnalyzer: {
+                OneFaceAnalyzer(version: .init(detectorRevision: "r", model: $0.entry.descriptor)) {
+                    attempts.increment()
+                    if attempts.value <= faces { throw CancellationError() }
+                }
+            })
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        _ = try await MLModelInstaller(layout: harness.layout, transport: harness.transport).install(face) { _ in }
         harness.governor.set(false)
         await harness.lifecycle.start()
         await harness.lifecycle.enable(with: entry.id)
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
         #expect(harness.provider.embedder.totalCalls == 0)
         #expect(await harness.lifecycle.currentSnapshot().isEnabled)
+        harness.provider.embedder.interruptNext(semantic)
         harness.governor.set(true)
+        if max(faces, semantic, vision) == 2 {
+            #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
+            #expect(harness.storeProvider.store.count(for: entry.descriptor) == (semantic == 2 ? 0 : assets.count))
+            #expect(try await harness.faces?.read { try $0.analyzedPhotos() } == (faces == 2 ? [] : Set(assets)))
+            #expect(native.indexedUIDs == (vision == 2 ? [] : assets))
+        }
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
+        #expect(harness.storeProvider.store.count(for: entry.descriptor) == assets.count)
+        #expect(try await harness.faces?.read { try $0.analyzedPhotos() } == Set(assets))
+        #expect(native.indexedUIDs == assets)
         await harness.lifecycle.shutdown()
     }
 
@@ -3522,6 +3614,28 @@ import Testing
         #expect(combined.first == semantic.first)
         #expect(combined.dropFirst().first == nativeOnly)
         #expect(try await harness.lifecycle.similarPhotoUIDs(to: assets[0], isEligible: { _ in true }) == [assets[1]])
+
+        let semanticHit = try #require(semantic.first)
+        harness.assets.set(assets.filter { $0 != semanticHit })
+        let restoreInventory: @Sendable () -> Void = { harness.assets.set(assets) }
+        let restoredBeforeFusion = try await RecordingNativeSearch.$beforeSearch.withValue(restoreInventory) {
+            try await harness.lifecycle.searchUIDs("receipt", scope: .all, limit: 5)
+        }
+        #expect(!restoredBeforeFusion.contains(semanticHit))
+
+        let removeNativeHit: @Sendable () -> Void = {
+            harness.assets.set(Array(assets.prefix(2)))
+        }
+        let afterRemoval = try await RecordingNativeSearch.$beforeSearch.withValue(removeNativeHit) {
+            try await harness.lifecycle.searchUIDs("receipt", scope: .all, limit: 5)
+        }
+        #expect(afterRemoval == combined.filter { $0 != nativeOnly })
+
+        let replacement = uid("replacement")
+        harness.assets.set([replacement])
+        await harness.lifecycle.noteLibraryChanged()
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
+        #expect(nativeSearch.indexedUIDs == [replacement])
 
         await harness.lifecycle.shutdown()
         #expect(nativeSearch.shutdownCount == 1)

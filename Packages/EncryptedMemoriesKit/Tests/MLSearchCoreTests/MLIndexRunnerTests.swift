@@ -12,7 +12,7 @@ import Testing
     /// Deterministic embedder: vector derives from the uid; failures are scripted per uid.
     /// Embed calls are counted for recomputation checks.
     private final class ScriptedEmbedder: MLAssetEmbedder, @unchecked Sendable {
-        enum Script { case permanent, transientOnce }
+        enum Script { case permanent, transientOnce, suspendOnce }
         private let lock = NSLock()
         private var scripts: [PhotoUID: Script]
         private(set) var embedCalls: [PhotoUID] = []
@@ -36,6 +36,9 @@ import Testing
                 case .transientOnce:
                     scripts[uid] = nil  // succeed on the next attempt
                     return .transientFailure
+                case .suspendOnce:
+                    scripts[uid] = nil
+                    return .suspended
                 case nil:
                     var vector = ContiguousArray<Float32>(repeating: 0, count: descriptor.embeddingDimension)
                     vector[0] = Float32(uid.nodeID.count)
@@ -202,24 +205,32 @@ import Testing
         #expect(second.progress.phase == .completed)
     }
 
-    @Test func cancellationStopsBeforeStartingAnotherAsset() async {
+    @Test(arguments: [false, true])
+    func cancellationStopsBeforeStartingAnotherAsset(finished: Bool) async {
         let store = InMemoryMLIndexStore()
         let embedder = CancellationBarrierEmbedder(stopAtCall: 3)
         let runner = MLIndexRunner(store: store, embedder: embedder, configuration: .init(chunkSize: 32))
         let assets = (0..<50).map { uid("a\($0)") }
 
-        let pass = Task { await runner.runPass(allAssets: assets, descriptor: descriptor) }
+        func run() async -> MLIndexPassOutcome {
+            await runner.runPass(
+                allAssets: assets, descriptor: descriptor, maximumAssets: assets.count, libraryGeneration: 1)
+        }
+        let pass = Task { await run() }
         await embedder.waitUntilBlocked()
         pass.cancel()
-        await embedder.resume()
+        await embedder.resume(finished: finished)
         let outcome = await pass.value
 
         #expect(!outcome.ranToCompletion)
-        #expect(outcome.report.indexed == 3)
-        #expect(store.count(for: descriptor) == 3)
+        #expect(outcome.report.indexed == (finished ? 3 : 2))
+        #expect(outcome.report.transientFailure == 0)
+        #expect(store.count(for: descriptor) == outcome.report.indexed)
         #expect(await embedder.totalCalls == 3)
         #expect(outcome.progress.phase == .idle)
         #expect(!outcome.progress.isComplete)
+        #expect(await run().progress.isComplete)
+        #expect(await embedder.totalCalls == assets.count + (finished ? 0 : 1))
     }
 
     @Test func semanticQuantumPersistsBoundedWorkAndResumesWithoutReembedding() async {
@@ -254,15 +265,16 @@ import Testing
         #expect(embedder.totalCalls == 10)
     }
 
-    @Test func semanticLeaseIsCheckedBeforeEachAssetAndResumeDoesNotReembed() async {
+    @Test(arguments: [false, true])
+    func semanticLeaseIsCheckedBeforeEachAssetAndResumeDoesNotReembed(duringDecode: Bool) async {
         let store = InMemoryMLIndexStore()
-        let embedder = ScriptedEmbedder()
+        let assets = (0..<12).map { uid("lease-\($0)") }
+        let embedder = ScriptedEmbedder(scripts: duringDecode ? [assets[3]: .suspendOnce] : [:])
         let runner = MLIndexRunner(
             store: store,
             embedder: embedder,
             configuration: .init(chunkSize: 16)
         )
-        let assets = (0..<12).map { uid("lease-\($0)") }
         let lease = LockedGate(remainingAssets: 3)
 
         let interrupted = await runner.runPass(
@@ -270,11 +282,12 @@ import Testing
             descriptor: descriptor,
             maximumAssets: 12,
             libraryGeneration: 1,
-            passShouldContinue: { lease.consumePermission() }
+            passShouldContinue: { duringDecode || lease.consumePermission() }
         )
         #expect(!interrupted.ranToCompletion)
         #expect(interrupted.report.indexed == 3)
-        #expect(embedder.totalCalls == 3)
+        #expect(interrupted.report.transientFailure == 0)
+        #expect(embedder.totalCalls == (duringDecode ? 4 : 3))
 
         let resumed = await runner.runPass(
             allAssets: assets,
@@ -285,7 +298,7 @@ import Testing
         #expect(resumed.ranToCompletion)
         #expect(resumed.report.indexed == 9)
         #expect(store.count(for: descriptor) == assets.count)
-        #expect(embedder.totalCalls == assets.count)
+        #expect(embedder.totalCalls == assets.count + (duringDecode ? 1 : 0))
     }
 
     @Test func semanticQuantumDefersTransientAssetWithoutBlockingFreshWork() async {
@@ -338,7 +351,7 @@ private actor CancellationBarrierEmbedder: MLAssetEmbedder {
     private var calls = 0
     private var blocked = false
     private var blockedWaiters: [CheckedContinuation<Void, Never>] = []
-    private var resumeContinuation: CheckedContinuation<Void, Never>?
+    private var resumeContinuation: CheckedContinuation<Bool, Never>?
 
     init(stopAtCall: Int) {
         self.stopAtCall = stopAtCall
@@ -352,7 +365,8 @@ private actor CancellationBarrierEmbedder: MLAssetEmbedder {
             blocked = true
             blockedWaiters.forEach { $0.resume() }
             blockedWaiters.removeAll()
-            await withCheckedContinuation { resumeContinuation = $0 }
+            let finished = await withCheckedContinuation { resumeContinuation = $0 }
+            if !finished { return .transientFailure }
         }
         var vector = ContiguousArray<Float32>(repeating: 0, count: descriptor.embeddingDimension)
         vector[0] = 1
@@ -364,8 +378,8 @@ private actor CancellationBarrierEmbedder: MLAssetEmbedder {
         await withCheckedContinuation { blockedWaiters.append($0) }
     }
 
-    func resume() {
-        resumeContinuation?.resume()
+    func resume(finished: Bool) {
+        resumeContinuation?.resume(returning: finished)
         resumeContinuation = nil
     }
 }

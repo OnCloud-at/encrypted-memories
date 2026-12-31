@@ -1,5 +1,7 @@
 import CoreGraphics
+import CoreImage
 @preconcurrency import CoreML
+import CoreVideo
 import Foundation
 import ImageIO
 import MLSearchCore
@@ -20,6 +22,7 @@ public enum CoreMLImageSourceOutcome: @unchecked Sendable {
     case image(CoreMLSourceImage)
     case permanentFailure(reason: String)
     case transientFailure
+    case suspended
 }
 
 public protocol CoreMLImageSource: Sendable {
@@ -37,6 +40,31 @@ public enum CoreMLImageCropMode: Sendable, Equatable {
         case .centerCrop: .centerCrop
         case .scaleFill: .scaleFill
         }
+    }
+
+    func prepare(_ image: CGImage, side: Int) -> CIImage {
+        let target = CGRect(x: 0, y: 0, width: side, height: side)
+        var source = CIImage(cgImage: image)
+        let size = source.extent.size
+        if self == .centerCrop, size.width != size.height {
+            // Match Core ML's pixel boundaries. It rounds the crop after dividing by the scale
+            // and rounds the translated origin in output pixels.
+            let crop = target.width / (target.width / min(size.width, size.height))
+            let horizontal = size.width > size.height
+            let region = CGRect(
+                x: horizontal ? floor((size.width - crop) / 2) : 0,
+                y: horizontal ? 0 : floor((size.height - crop) / 2),
+                width: horizontal ? floor(crop) : size.width,
+                height: horizontal ? size.height : floor(crop))
+            source = source.composited(over: CIImage(color: .clear)).cropped(to: region)
+        }
+        let scaled = source.transformed(
+            by: .init(scaleX: target.width / source.extent.width, y: target.height / source.extent.height),
+            highQualityDownsample: true)
+        return scaled.transformed(
+            by: .init(translationX: -floor(scaled.extent.minX), y: -floor(scaled.extent.minY)),
+            highQualityDownsample: true
+        ).cropped(to: target)
     }
 }
 
@@ -85,6 +113,7 @@ public actor CoreMLDualEncoder: MLAssetEmbedder, MLTextQueryEncoder {
     private let schema: CoreMLDualEncoderSchema
     private let model: CoreMLResidentModel
     private let imageConstraint: MLImageConstraint
+    private var imageContext: CIContext?
 
     public init(
         modelURL: URL,
@@ -121,16 +150,13 @@ public actor CoreMLDualEncoder: MLAssetEmbedder, MLTextQueryEncoder {
         case .image(let source):
             do {
                 try Task.checkCancellation()
-                let feature = try MLFeatureValue(
-                    cgImage: source.cgImage,
-                    orientation: source.orientation,
-                    constraint: imageConstraint,
-                    options: [.cropAndScale: schema.imageCropMode.visionOption.rawValue]
-                )
+                let feature = try imageFeature(source)
                 return .embedded(
                     try await model.embedding(
                         function: schema.imageFunction, inputs: [schema.imageInput: feature],
                         output: schema.embeddingOutput, dimension: descriptor.embeddingDimension))
+            } catch is CancellationError {
+                return .suspended
             } catch let error as CoreMLDualEncoderError {
                 let failure = AppleSmartSearchRuntimeFailureTranslator.translate(error)
                 if failure.isPermanent {
@@ -144,6 +170,8 @@ public actor CoreMLDualEncoder: MLAssetEmbedder, MLTextQueryEncoder {
             return .permanentFailure(reason: reason)
         case .transientFailure:
             return .transientFailure
+        case .suspended:
+            return .suspended
         }
     }
 
@@ -168,7 +196,36 @@ public actor CoreMLDualEncoder: MLAssetEmbedder, MLTextQueryEncoder {
             output: schema.embeddingOutput, dimension: descriptor.embeddingDimension)
     }
 
-    public func releaseModel() { model.release() }
+    public func releaseModel() {
+        model.release()
+        imageContext = nil
+    }
+
+    /// Reuse one rendering context across photos. Core ML's per-image conversion can retain
+    /// a new Metal program for each input. Keep its general path for other formats and CPU-only work.
+    private func imageFeature(_ source: CoreMLSourceImage) throws -> MLFeatureValue {
+        let side = imageConstraint.pixelsWide
+        guard source.orientation == .up, side == imageConstraint.pixelsHigh,
+            imageConstraint.pixelFormatType == kCVPixelFormatType_32BGRA, !CoreMLComputePolicy.requiresCPUOnly
+        else {
+            return try MLFeatureValue(
+                cgImage: source.cgImage, orientation: source.orientation, constraint: imageConstraint,
+                options: [.cropAndScale: schema.imageCropMode.visionOption.rawValue])
+        }
+        let context = imageContext ?? CIContext(options: [.cacheIntermediates: false])
+        imageContext = context
+        let output = schema.imageCropMode.prepare(source.cgImage, side: side)
+        let buffer = try CVMutablePixelBuffer(
+            .init(
+                pixelFormatType: .init(rawValue: imageConstraint.pixelFormatType),
+                size: .init(width: side, height: side), compatibility: .metalTexture))
+        try buffer.withUnsafeBuffer { pixels in
+            let destination = CIRenderDestination(pixelBuffer: pixels)
+            destination.colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+            _ = try context.startTask(toRender: output, to: destination).waitUntilCompleted()
+        }
+        return CVReadOnlyPixelBuffer(buffer).withUnsafeBuffer { MLFeatureValue(pixelBuffer: $0) }
+    }
 
     private static func validate(
         imageDescription: MLModelDescription,

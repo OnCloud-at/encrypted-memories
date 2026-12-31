@@ -1297,6 +1297,7 @@ public actor MLSmartSearchLifecycle {
     /// Release the derived-resource caches and, through the session, the prompt-embedding cache and the model
     /// residency under memory pressure.
     public func releaseMemory() async {
+        peopleInventoryCache = nil
         await deps.releaseDerivedResources()
         await deps.faces?.releaseMemory()
         await session?.releaseMemory()
@@ -1312,11 +1313,11 @@ public actor MLSmartSearchLifecycle {
         let (results, inventory) = try await guardedQuery { session, _ in
             try await session.search(text, limit: limit, shouldContinue: { true })
         }
-        let allowedUIDs = Set(inventory.uids)
+        let missing = inventory.missingUIDs(in: results.results.lazy.map(\.uid))
         return MLSearchResults(
             descriptor: results.descriptor,
             queryText: results.queryText,
-            results: results.results.filter { allowedUIDs.contains($0.uid) },
+            results: results.results.filter { !missing.contains($0.uid) },
             durationMs: results.durationMs
         )
     }
@@ -1386,14 +1387,12 @@ public actor MLSmartSearchLifecycle {
         guard generation == sessionGeneration, !isShutDown,
             inventory == initialInventory
         else { throw MLSmartSearchQueryError.staleEpoch }
-        // Result candidates are bounded by prompts × limit. Do not allocate another whole-library set.
-        var removedUIDs = Set(results.results.flatMap { $0.results.map(\.uid) })
-        for uid in inventory.uids { removedUIDs.remove(uid) }
+        let missing = inventory.missingUIDs(in: results.results.lazy.flatMap { $0.results.lazy.map(\.uid) })
         return MLSearchBatchResults(
             results: results.results.map { result in
                 MLSearchResults(
                     descriptor: result.descriptor, queryText: result.queryText,
-                    results: result.results.filter { !removedUIDs.contains($0.uid) }, durationMs: result.durationMs)
+                    results: result.results.filter { !missing.contains($0.uid) }, durationMs: result.durationMs)
             },
             scannedUIDs: results.scannedUIDs.intersection(inventory.uids))
     }
@@ -1447,7 +1446,7 @@ public actor MLSmartSearchLifecycle {
             let people: [PhotoUID]
             if inventory.isAuthoritativeForFaces {
                 let found = try store.photos(ofPeopleNamed: text)
-                people = inventory.uidsForFaces.filter(found.contains)
+                people = inventory.faceUIDs(matching: found)
             } else {
                 people = []
             }
@@ -1518,14 +1517,14 @@ public actor MLSmartSearchLifecycle {
         else {
             throw MLSmartSearchQueryError.unavailable
         }
-        let allowedUIDs = Set(currentInventory.uids)
         let ranked =
             scope == .all
             ? MLSearchRankFusion.interleaved([semanticUIDs, nativeUIDs], limit: limit)
             : Array((semanticRequested ? semanticUIDs : nativeUIDs).prefix(limit))
         // A name finds every photo of its person, in library order and beyond the limit of the ranked candidates.
-        let people = peopleUIDs.isEmpty ? [] : currentInventory.uidsForFaces.filter(peopleUIDs.contains)
-        let ordinary = PhotoSearchMatches(rankedUIDs: ranked.filter(allowedUIDs.contains))
+        let people = currentInventory.faceUIDs(matching: peopleUIDs)
+        let missing = currentInventory.missingUIDs(in: ranked)
+        let ordinary = PhotoSearchMatches(rankedUIDs: ranked.filter { !missing.contains($0) })
         return MLQueryMatches(matches: ordinary.including(people: people), names: people.isEmpty ? nil : revision)
     }
 
@@ -2060,7 +2059,11 @@ public actor MLSmartSearchLifecycle {
         var scheduledLibraryGeneration: UInt64?
         var scheduledInventory = MLAssetInventorySnapshot.hydrating
         var scheduledAssets: [PhotoUID] = []
-        var scheduledNativeAssets: [MLPipelineAssetRevision] = []
+        var scheduledNativeAssets: [MLPipelineAssetRevision]?
+        // Allow one immediate resume per input. A second interruption parks only the affected stage.
+        var faceRetry: Retry?
+        var nativeInput: PhotoUID?
+        var semanticInput: PhotoUID?
         while !Task.isCancelled, !isShutDown,
             generation == sessionGeneration,
             indexingExecutionIsAllowed,
@@ -2068,6 +2071,10 @@ public actor MLSmartSearchLifecycle {
             hasIndexWork
         {
             let observedKickGeneration = kickGeneration
+            func recheck(_ interrupted: PhotoUID?, after previous: PhotoUID?) -> Retry? {
+                guard let interrupted, interrupted == previous else { return nil }
+                return retryAfterWake(observedKickGeneration, delay: configuration.closedGateRecheckDelay)
+            }
             let now = configuration.retryNow()
             if nativeRetry?.isDue(now, observedKickGeneration) == true {
                 nativeRetry = nil
@@ -2106,7 +2113,12 @@ public actor MLSmartSearchLifecycle {
             guard current() else { continue }
             faceWorkPending = true
             switch need {
-            case .analysis: analyzeFaces = true
+            case .analysis:
+                if let faceRetry, !faceRetry.isDue(now, observedKickGeneration) {
+                    faceRest = now.duration(to: faceRetry.deadline)
+                } else {
+                    analyzeFaces = true
+                }
             case .rest(let rest): faceRest = rest
             case .deferred(let rest, let step):
                 faceRest = rest
@@ -2120,12 +2132,14 @@ public actor MLSmartSearchLifecycle {
             case .nothing, nil: faceWorkPending = false
             }
             if analyzeFaces, let faceModel {
+                let interrupted = lastFaceStep?.interrupted
                 do {
                     try await runFaceStep(
                         model: faceModel, inventory: faceInventory, generation: generation,
                         library: observedLibraryGeneration)
                 } catch { return }
                 guard current() else { continue }
+                faceRetry = recheck(lastFaceStep?.interrupted, after: interrupted)
             }
             if !semanticNeedsPass, !nativeNeedsPass, !analyzeFaces {
                 if faceRest == .zero { continue }
@@ -2171,13 +2185,10 @@ public actor MLSmartSearchLifecycle {
                 if !inventory.isAuthoritative {
                     semanticReconciliationBaseline = nil
                 }
-                scheduledNativeAssets = scheduledAssets.compactMap { uid in
-                    try? MLPipelineAssetRevision(
-                        uid: uid,
-                        sourceRevision: "uid-v1:\(uid.volumeID):\(uid.nodeID)"
-                    )
-                }
+                scheduledNativeAssets = nil
                 scheduledLibraryGeneration = observedLibraryGeneration
+                nativeInput = nil
+                semanticInput = nil
             }
             guard generation == sessionGeneration else { return }
 
@@ -2185,11 +2196,22 @@ public actor MLSmartSearchLifecycle {
             let nativeOutcome: MLDerivedPipelinePassOutcome?
             var nativeLeaseDecision: LibraryWorkContinuationDecision?
             if nativeNeedsPass, nativeRetry == nil, let nativeSearch {
+                let assets: [MLPipelineAssetRevision]
+                if let scheduledNativeAssets {
+                    assets = scheduledNativeAssets
+                } else {
+                    assets = scheduledAssets.compactMap { uid in
+                        try? MLPipelineAssetRevision(
+                            uid: uid,
+                            sourceRevision: "uid-v1:\(uid.volumeID):\(uid.nodeID)"
+                        )
+                    }
+                    scheduledNativeAssets = assets
+                }
                 let expectedInventory = scheduledInventory
                 let allowsDestructiveReconciliation = expectedInventory.isAuthoritative
                 let assetsProvider = deps.assetsProvider
                 do {
-                    let assets = scheduledNativeAssets
                     let maximumAssets = min(
                         configuration.nativeAnalysisQuantumAssets,
                         deps.indexingCapacityProfile.nativeQuantumAssets
@@ -2277,6 +2299,10 @@ public actor MLSmartSearchLifecycle {
                         nativeUnavailableAssetUIDs = unavailable
                         if scheduledInventory.isAuthoritative { enqueuedInventory = scheduledInventory }
                         lastNativeProgress = nativeOutcome.progress
+                        // Request cancellation already has its own per-artifact retry in the native runner.
+                        let releasedImage = nativeOutcome.cancelledRequest == nil ? nativeOutcome.interrupted : nil
+                        nativeRetry = recheck(releasedImage, after: nativeInput)
+                        nativeInput = releasedImage
                         if nativeOutcome.reason == .drained, nativeOutcome.progress.isComplete {
                             nativeIndexedLibraryGeneration = observedLibraryGeneration
                         } else if nativeOutcome.reason == .retryPending {
@@ -2398,6 +2424,8 @@ public actor MLSmartSearchLifecycle {
                 }
                 semanticUnavailableLibraryGeneration = observedLibraryGeneration
                 lastCoverage = outcome.coverage
+                semanticRetry = recheck(outcome.interrupted, after: semanticInput)
+                semanticInput = outcome.interrupted
                 if outcome.ranToCompletion {
                     if !lastCoverage.isComplete { semanticRetry = retryAfterWake(observedKickGeneration) }
                     let currentInventory = await deps.assetsProvider()
@@ -2435,9 +2463,11 @@ public actor MLSmartSearchLifecycle {
             if deps.governor.permitsIndexing(),
                 analyzeFaces
                     || nativeOutcome?.reason == .workQuantumCompleted
+                    || nativeOutcome?.interrupted != nil
                     || Self.didYield(nativeLeaseDecision)
                     || semanticOutcome.map({
-                        !$0.ranToCompletion && (Self.didYield(semanticLeaseDecision) || $0.report.total > 0)
+                        !$0.ranToCompletion
+                            && ($0.interrupted != nil || Self.didYield(semanticLeaseDecision) || $0.report.total > 0)
                     }) == true
             {
                 indexingState = .indexing(aggregateProgress())
@@ -2499,8 +2529,8 @@ public actor MLSmartSearchLifecycle {
             failure: .init(kind: .storage, isRetryable: false, debugDescription: description), wake: nil)
     }
 
-    private func retryAfterWake(_ wake: UInt64) -> Retry {
-        Retry(deadline: configuration.retryNow() + configuration.indexRetryDelay, failure: nil, wake: wake)
+    private func retryAfterWake(_ wake: UInt64, delay: Duration? = nil) -> Retry {
+        Retry(deadline: configuration.retryNow() + (delay ?? configuration.indexRetryDelay), failure: nil, wake: wake)
     }
 
     private func nativeQuantumDisposition(
@@ -2513,7 +2543,7 @@ public actor MLSmartSearchLifecycle {
         switch outcome.reason {
         case .drained, .workQuantumCompleted:
             return .clean
-        case .policySuspended, .cancelled:
+        case .inputReleased, .policySuspended, .cancelled:
             return .resourceYield
         case .retryPending, .storageFailure:
             return .neutralFailure

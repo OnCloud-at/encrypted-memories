@@ -273,6 +273,7 @@ public actor MLNativeSearchRuntime: MLNativeSearchServing {
     private let executor: any MLDerivedPipelineExecutor
     private let runnerConfiguration: MLIndexRunner.Configuration
     private var preparedLibraryGeneration: UInt64?
+    private var previouslyCancelledRequest: MLDerivedPipelineWorkItem?
     /// The assets of the last successful enqueue. The store holds work for each of them.
     private var preparedAssets: [MLPipelineAssetRevision]?
     private var lastKnownProgress = MLDerivedPipelineProgress(
@@ -315,8 +316,14 @@ public actor MLNativeSearchRuntime: MLNativeSearchServing {
         observer: MLDerivedPipelineObserver
     ) async -> MLDerivedPipelinePassOutcome {
         if preparedLibraryGeneration != libraryGeneration {
-            let known = Set(preparedAssets ?? [])
-            let added = assets.filter { !known.contains($0) }
+            previouslyCancelledRequest = nil
+            let added: [MLPipelineAssetRevision]
+            if let preparedAssets {
+                let known = Set(preparedAssets)
+                added = assets.filter { !known.contains($0) }
+            } else {
+                added = assets
+            }
             if preparedAssets == nil || !added.isEmpty {
                 guard store.enqueue(added, for: configuration.executionKey) else {
                     return MLDerivedPipelinePassOutcome(
@@ -339,9 +346,13 @@ public actor MLNativeSearchRuntime: MLNativeSearchServing {
             executor: executor,
             configuration: passConfiguration,
             maximumAnalysisPlans: maximumAssets,
+            previouslyCancelled: previouslyCancelledRequest,
             shouldContinue: shouldContinue,
             observer: observer
         )
+        if preparedLibraryGeneration == libraryGeneration {
+            previouslyCancelledRequest = outcome.cancelledRequest
+        }
         // The runner's initial-read fallback carries the storage-failure reason but no trustworthy
         // counts. Keep the last successful snapshot until SQLite can be read again.
         if outcome.reason != .storageFailure {

@@ -591,17 +591,19 @@ package final class SQLiteFaceStore: @unchecked Sendable {
     ) throws {
         var person = id?.rawValue ?? 0
         var face: Int64 = 0
+        let select = "SELECT \(Self.columns) FROM faces"
+        let samePerson = select + " WHERE person_id=?1 AND face_id>?2"
         // A noninteger group cannot advance the grouped cursor or serve as membership evidence.
-        let condition =
+        let range =
             id == nil
-            ? "(person_id,face_id)>(?,?) AND typeof(person_id)='integer'"
-            : "person_id=? AND face_id>?"
+            ? samePerson + " UNION ALL " + select + " WHERE person_id>?1 AND typeof(person_id)='integer'"
+            : samePerson
         var count = 0
         func read() throws -> [Member] {
             var rows: [Member] = []
             count = 0
             try run(
-                "SELECT \(Self.columns) FROM faces WHERE \(condition) ORDER BY person_id,face_id LIMIT ?",
+                range + " ORDER BY person_id,face_id LIMIT ?3",
                 [.integer(person), .integer(face), .integer(Int64(Self.facesPerPage))]
             ) {
                 count += 1
