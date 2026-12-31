@@ -720,7 +720,7 @@ final class ProjectHygieneTests: XCTestCase {
             "smartSearchProductName": productName,
             "largerThumbnails": try catalogValue("App/Localizable.xcstrings", "toolbar.larger_thumbnails"),
             "libraryMenu": try catalogValue(photosCore, "library.title"),
-            "backupTab": try catalogValue("App/Localizable.xcstrings", "settings.backup_tab"),
+            "backupTab": try catalogValue(photosCore, "settings.backup_tab"),
             "photoLabelPrefix": try catalogValue(photosCore, "a11y.photo") + ", ",
             "accountSettings": try catalogValue("iOSApp/Localizable.xcstrings", "library.account_settings"),
             "searchTab": try catalogValue("iOSApp/Localizable.xcstrings", "tab.search"),
@@ -734,12 +734,15 @@ final class ProjectHygieneTests: XCTestCase {
                 "JourneyStrings.\(name) must equal the shipped en value of its catalog key")
         }
 
-        // The Smart Search switch identifier is not localized; the package must still declare it.
-        XCTAssertEqual(constants["smartSearchToggle"], "smartsearch.toggle")
-        let declared = sourceFiles(in: repoRoot.appendingPathComponent("Packages/EncryptedMemoriesKit/Sources"))
-            .contains { url in
-                (try? String(contentsOf: url, encoding: .utf8))?.contains("smartsearch.toggle") == true
-            }
-        XCTAssertTrue(declared, "no package source declares the smartsearch.toggle accessibility identifier")
+        let sources = sourceFiles(in: repoRoot.appendingPathComponent("Packages/EncryptedMemoriesKit/Sources"))
+        for (constant, identifier) in [
+            ("smartSearchToggle", "smartsearch.toggle"), ("backupToggle", "backup.photos.toggle"),
+        ] {
+            XCTAssertEqual(constants[constant], identifier)
+            XCTAssertTrue(
+                sources.contains { url in
+                    (try? String(contentsOf: url, encoding: .utf8))?.contains(identifier) == true
+                }, "No package source declares the \(identifier) accessibility identifier")
+        }
     }
 }

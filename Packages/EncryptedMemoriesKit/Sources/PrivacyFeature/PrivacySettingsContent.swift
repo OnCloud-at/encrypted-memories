@@ -22,32 +22,12 @@ public struct PrivacySettingsContent: View {
     }
 
     public var body: some View {
-        Section {
-            Toggle(L10n.string("settings.privacy_map_and_places"), isOn: $mapAndPlacesEnabled)
-        } footer: {
-            Text(L10n.string("settings.privacy_map_explanation"))
-        }
-        Section {
-            Toggle(L10n.string("settings.privacy_remove_location"), isOn: $removeLocationWhenSharing)
-        } footer: {
-            Text(L10n.string("settings.privacy_remove_location_explanation"))
-        }
-        #if os(iOS)
-            Section {
-                Toggle(L10n.string("settings.privacy_blur_preview"), isOn: $blurAppPreview)
-            } footer: {
-                Text(L10n.string("settings.privacy_blur_preview_explanation"))
-            }
-        #endif
-        Section {
-            Toggle(L10n.string("settings.privacy_widgets"), isOn: $widgetsEnabled)
-                .accessibilityIdentifier("settings.privacy.widgets")
-        } footer: {
-            Text(L10n.string("settings.privacy_widgets_footer"))
-                .accessibilityIdentifier("settings.privacy.widgets.footer")
-        }
-        Section {
-            Toggle(AppLockCopy.switchTitle(for: gate.availability), isOn: protection.enabled)
+        Section(L10n.string("settings.privacy_app_lock")) {
+            let title = AppLockCopy.switchTitle(for: gate.availability)
+            let detail =
+                gate.availability == .noDeviceLock
+                ? AppLockCopy.noDeviceLockReason : L10n.string("settings.privacy_app_lock_footer")
+            captionedToggle(title, detail, isOn: protection.enabled)
                 .disabled(!protection.canChange)
             if gate.isEnabled(.app) {
                 Picker(L10n.string("settings.privacy_app_lock_after"), selection: protection.gracePeriod) {
@@ -62,16 +42,44 @@ public struct PrivacySettingsContent: View {
                 #endif
                 .disabled(!protection.canChange)
             }
-        } footer: {
-            Text(
-                gate.availability == .noDeviceLock
-                    ? AppLockCopy.noDeviceLockReason : L10n.string("settings.privacy_app_lock_footer"))
+            #if os(iOS)
+                captionedToggle(
+                    L10n.string("settings.privacy_blur_preview"),
+                    L10n.string("settings.privacy_blur_preview_explanation"),
+                    isOn: $blurAppPreview)
+            #endif
         }
-        Section {
-            Link(
-                L10n.string("settings.privacy_policy"),
-                destination: URL(string: "https://memories.oncloud.at/privacy.html")!
-            )
+        Section(L10n.string("settings.privacy_places")) {
+            captionedToggle(
+                L10n.string("settings.privacy_map_and_places"),
+                L10n.string("settings.privacy_map_explanation"),
+                isOn: $mapAndPlacesEnabled)
+            captionedToggle(
+                L10n.string("settings.privacy_remove_location"),
+                L10n.string("settings.privacy_remove_location_explanation"),
+                isOn: $removeLocationWhenSharing)
         }
+        Section(L10n.string("settings.privacy_widgets_section")) {
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(L10n.string("settings.privacy_widgets"), isOn: $widgetsEnabled)
+                    .accessibilityIdentifier("settings.privacy.widgets")
+                Text(L10n.string("settings.privacy_widgets_footer"))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("settings.privacy.widgets.footer")
+            }
+        }
+        .toggleStyle(.switch)
+    }
+
+    private func captionedToggle(_ title: String, _ detail: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityLabel(title)
+        .accessibilityHint(detail)
     }
 }

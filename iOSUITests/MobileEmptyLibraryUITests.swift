@@ -10,7 +10,7 @@ final class MobileEmptyLibraryUITests: XCTestCase {
     }
 
     /// The backup sheet of the "empty" scenario reads the real Photos access of the simulator. A denied state that an
-    /// earlier run left behind hides the enable button, so the test that needs it starts from an unanswered state.
+    /// earlier run left behind disables the switch, so the test that needs it starts from an unanswered state.
     private func launch(_ scenario: String, resetPhotosAccess: Bool = false) {
         app = UITestApplication.make()
         if resetPhotosAccess { app.resetAuthorizationStatus(for: .photos) }
@@ -28,7 +28,10 @@ final class MobileEmptyLibraryUITests: XCTestCase {
         XCTAssertTrue(backup.waitForHostedExistence())
         attachScreen("Empty library")
         backup.tap()
-        XCTAssertTrue(app.buttons["Enable Photos backup…"].waitForHostedExistence())
+        let photosBackup = app.switches["backup.photos.toggle"]
+        XCTAssertTrue(photosBackup.waitForHostedExistence())
+        XCTAssertTrue(photosBackup.isEnabled)
+        XCTAssertEqual(photosBackup.value as? String, "0", "Opening Settings must not start backup")
         XCTAssertTrue(app.buttons["Done"].waitForHostedExistence())
         attachScreen("Backup settings from the empty library")
         app.buttons["Done"].tap()

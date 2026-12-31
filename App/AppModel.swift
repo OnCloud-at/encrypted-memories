@@ -1,4 +1,5 @@
 import AppKit
+import DesignSystemCore
 import Foundation
 import LibrarySourceRuntime
 import MLSearchAppleAdapter
@@ -104,7 +105,7 @@ final class AppModel {
     }
 
     /// Native Settings navigation; no persisted preference or account behavior.
-    var selectedSettingsTab: MacSettingsTabs.Tab.ID = .account
+    var selectedSettingsTab: SettingsArea = .account
 
     private(set) var auth: AuthState = .checking {
         didSet {

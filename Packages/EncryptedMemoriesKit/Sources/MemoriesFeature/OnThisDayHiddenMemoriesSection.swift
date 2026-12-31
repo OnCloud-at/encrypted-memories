@@ -4,10 +4,28 @@ import PhotosCore
 import SwiftUI
 import TimelineCore
 
-/// The On This Day page of Settings on iPhone, iPad and Mac: the memories that the account hid, each with Show Again,
-/// and Show All Again. The hosts only place the page; they pass the account's hidden memories and the library's
-/// thumbnail feed.
-public struct OnThisDayHiddenMemoriesSettings: View {
+/// An unknown read must not look like there are zero hidden memories.
+public struct OnThisDayHiddenMemoriesLabel: View {
+    let memories: OnThisDayHiddenMemories
+
+    public init(memories: OnThisDayHiddenMemories) {
+        self.memories = memories
+    }
+
+    public var body: some View {
+        LabeledContent(OnThisDayText.hiddenMemories) {
+            if memories.isUnknown {
+                ProgressSpinner()
+            } else {
+                Text(memories.hiddenPhotos.count, format: .number)
+            }
+        }
+        .onAppear { memories.retryIfUnknown() }
+    }
+}
+
+/// The account's hidden memories and their individual and bulk restore actions.
+public struct OnThisDayHiddenMemoriesView: View {
     private let memories: OnThisDayHiddenMemories
     private let thumbnails: ThumbnailFeedCore?
 
@@ -17,7 +35,7 @@ public struct OnThisDayHiddenMemoriesSettings: View {
     }
 
     public var body: some View {
-        Form {
+        List {
             Section {
                 if memories.isUnknown {
                     // Nothing is known about what is hidden until the record reads; it is never shown as none.
@@ -39,7 +57,6 @@ public struct OnThisDayHiddenMemoriesSettings: View {
                 Text(OnThisDayText.hiddenFooter)
             }
         }
-        .formStyle(.grouped)
         .onAppear { memories.readAgain() }
     }
 

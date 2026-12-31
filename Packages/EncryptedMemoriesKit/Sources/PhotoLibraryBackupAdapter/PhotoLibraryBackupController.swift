@@ -183,6 +183,19 @@ public final class PhotoLibraryBackupController {
             && pendingStoreIsReady
     }
 
+    public enum SettingsAction: Equatable {
+        case resume, pause, backUpNow
+    }
+
+    public func settingsAction(isAvailable: Bool) -> SettingsAction? {
+        guard isEnabled, isAvailable else { return nil }
+        if isUserPaused { return .resume }
+        if isSyncing { return .pause }
+        return accessState.allowsBackup ? .backUpNow : nil
+    }
+
+    public func canChangeConsent(isAvailable: Bool) -> Bool { isEnabled || (isAvailable && !accessState.isDenied) }
+
     /// Without readable exclusions a photo that the person excluded or deleted could upload.
     private var pendingStoreIsReady: Bool {
         requiresPendingStore ? pendingStore?.isOperational() == true : pendingStore?.isOperational() != false

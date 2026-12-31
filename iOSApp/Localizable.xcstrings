@@ -87,23 +87,6 @@
         }
       }
     },
-    "settings.photos_backup_sync_now": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Jetzt sichern"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Back up now"
-          }
-        }
-      }
-    },
     "settings.photos_backup_background_note": {
       "extractionState": "manual",
       "comment": "Honest iOS background wording: checkpointed backup uses system-granted background processing windows and resumes automatically.",
@@ -120,30 +103,6 @@
             "value": "Backup uses available background time. iOS may pause it and resume it automatically later."
           }
         }
-      }
-    },
-    "settings.section_backup": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Backup"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Backup"
-          }
-        }
-      }
-    },
-    "settings.section_features": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "Funktionen" } },
-        "en": { "stringUnit": { "state": "translated", "value": "Features" } }
       }
     },
     "settings.albumsync_summary %lld": {
@@ -548,23 +507,6 @@
         }
       }
     },
-    "settings.account_email": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "E-Mail"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Email"
-          }
-        }
-      }
-    },
     "settings.cache_size": {
       "extractionState": "manual",
       "localizations": {
@@ -704,91 +646,6 @@
                 }
               }
             }
-          }
-        }
-      }
-    },
-    "settings.section_account": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Proton-Konto"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Proton Account"
-          }
-        }
-      }
-    },
-    "settings.section_cache": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cache"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cache"
-          }
-        }
-      }
-    },
-    "settings.section_library": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mediathek"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Library"
-          }
-        }
-      }
-    },
-    "settings.storage": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Speicher"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Storage"
-          }
-        }
-      }
-    },
-    "settings.storage_usage %@ %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@ / %2$@"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@ / %2$@"
           }
         }
       }

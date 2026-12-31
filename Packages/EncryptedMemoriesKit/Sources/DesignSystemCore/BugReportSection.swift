@@ -22,32 +22,41 @@ public struct BugReportSection: View {
 
     public var body: some View {
         Section {
-            Button {
-                error = nil
-                openURL(Self.url) { accepted in
-                    if !accepted { error = L10n.string("settings.bug_report_support_failed") }
-                }
-            } label: {
-                Label(L10n.string("settings.bug_report_action"), systemImage: "ladybug")
-            }
-            .accessibilityIdentifier("settings.reportBug")
-            Button {
-                Task {
-                    if await preparation.prepare(onStart: { error = nil }, deliver: deliver) == .failed {
-                        error = L10n.string("settings.bug_report_export_failed")
+            LabeledContent(L10n.string("settings.bug_report_action")) {
+                Button(L10n.string("settings.bug_report_github")) {
+                    error = nil
+                    openURL(Self.url) { accepted in
+                        if !accepted { error = L10n.string("settings.bug_report_support_failed") }
                     }
                 }
+                .accessibilityIdentifier("settings.reportBug")
+            }
+            LabeledContent {
+                Button {
+                    Task {
+                        if await preparation.prepare(onStart: { error = nil }, deliver: deliver) == .failed {
+                            error = L10n.string("settings.bug_report_export_failed")
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Text(L10n.string("settings.bug_report_download"))
+                        if preparation.isPreparing { ProgressSpinner() }
+                    }
+                }
+                .disabled(preparation.isPreparing)
+                .accessibilityIdentifier("settings.saveSupportFile")
             } label: {
-                HStack {
-                    Label(L10n.string("settings.bug_report_download"), systemImage: "square.and.arrow.down")
-                    if preparation.isPreparing { ProgressSpinner() }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.string("settings.bug_report_support_file"))
+                    Text(L10n.string("settings.bug_report_instructions"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
-            .disabled(preparation.isPreparing)
-            .accessibilityIdentifier("settings.saveSupportFile")
             if let error { Text(error).foregroundStyle(.red) }
-        } footer: {
-            Text(L10n.string("settings.bug_report_instructions"))
+        } header: {
+            Text(L10n.string("settings.help"))
         }
     }
 }

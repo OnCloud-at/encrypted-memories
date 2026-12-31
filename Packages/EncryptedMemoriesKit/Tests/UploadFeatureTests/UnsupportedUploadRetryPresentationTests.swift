@@ -3,7 +3,21 @@ import PhotosCore
 import UploadCore
 import XCTest
 
+@testable import UploadFeature
+
 final class UnsupportedUploadRetryPresentationTests: XCTestCase {
+    @MainActor
+    func testAnOfflineRetryKeepsItsFailureAndShowsOneConnectionHint() {
+        let item = UploadItem(
+            id: UploadQueueItemID(), ordinal: 0, fileURL: URL(fileURLWithPath: "/sample.jpg"),
+            displayName: "sample.jpg", mediaType: "image/jpeg", byteCount: 1, state: .failed(message: "Upload failed"))
+        let offline = UploadQueuePanel.status(for: item, isOnline: false)
+
+        XCTAssertEqual(offline.message, item.statusLabel)
+        XCTAssertEqual(offline.hint, L10n.string("offline.content_title"))
+        XCTAssertNil(UploadQueuePanel.status(for: item, isOnline: true).hint)
+    }
+
     func testEnqueuedUnsupportedFilesKeepTheirReasonWithoutRetry() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

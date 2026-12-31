@@ -56,6 +56,9 @@ public struct MLSmartSearchPresentation: Sendable, Equatable {
                 unavailable = Self.unavailableNote(count: progress.permanentlyUnavailableAssets)
             case .failed(let failure):
                 aggregateStatus = Self.failureStatus(failure)
+                if case .failed(let modelFailure) = snapshot.phase, modelFailure.kind == failure.kind {
+                    retry = modelFailure.isRetryable
+                }
             }
         } else {
             aggregateStatus = nil
@@ -160,7 +163,7 @@ public struct MLSmartSearchPresentation: Sendable, Equatable {
 
     /// One localized product name reused by settings, search scopes and status copy.
     public static var productName: String {
-        L10n.string("mlsearch.product_name")
+        ProductBrand.smartSearchName
     }
 
     /// Shared privacy statement shown in every Smart Search settings surface.

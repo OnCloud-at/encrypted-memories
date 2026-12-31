@@ -25,7 +25,7 @@ struct MobileBackupScreen: View {
                 controller: controller, excludedCount: excludedCount, showFailedList: $showFailedList)
             if let uploadCoordinator { ManualUploadSection(uploadCoordinator) }
         }
-        .mobileNavigationTitle(String(localized: "settings.section_backup"))
+        .mobileNavigationTitle(SettingsArea.backup.title)
         .navigationDestination(isPresented: $showFailedList) {
             BackupProblemScreen(source: .backup(controller), load: problemPreviews)
         }
@@ -96,7 +96,7 @@ struct MobileBackupSettingsLabel: View {
             Text(summary.localizedValue)
                 .foregroundStyle(summary.needsAttention ? .orange : ProtonColor.textWeak)
         } label: {
-            Label(String(localized: "settings.section_backup"), systemImage: "icloud.and.arrow.up")
+            Label(SettingsArea.backup.title, systemImage: "icloud.and.arrow.up")
         }
         .accessibilityIdentifier("backup.settings")
         .onAppear { rowModel.ingest(controller.status) }
@@ -120,30 +120,25 @@ private struct MobilePhotoBackupSections: View {
     @Binding var showFailedList: Bool
 
     var body: some View {
-        if !controller.isAvailable {
-            Section {
+        let isAvailable = controller.isAvailable
+        Section {
+            PhotoLibraryBackupToggle(controller, isAvailable: isAvailable) {
+                PhotoBackupBackgroundCoordinator.shared.backupStopped()
+            }
+            if !isAvailable {
                 Text(String(localized: "settings.photos_backup_unavailable"))
                     .font(.footnote)
                     .foregroundStyle(ProtonColor.textWeak)
+            } else if !controller.isEnabled, controller.accessState.isDenied {
+                PhotoBackupAccessNote(access: controller.accessState, offersSettings: true).font(.footnote)
             }
-        } else if !controller.isEnabled {
+        } footer: {
+            if isAvailable, !controller.isEnabled { Text(L10n.string("settings.photos_backup_explainer")) }
+        }
+
+        if isAvailable && controller.isEnabled {
             Section {
-                if controller.accessState.isDenied {
-                    PhotoBackupAccessNote(access: controller.accessState, offersSettings: true).font(.footnote)
-                } else {
-                    Button(L10n.string("settings.photos_backup_enable")) {
-                        Task {
-                            await controller.enableFromUserAction()
-                        }
-                    }
-                    .foregroundStyle(ProtonColor.primary)
-                }
-            } footer: {
-                Text(L10n.string("settings.photos_backup_explainer"))
-            }
-        } else {
-            Section {
-                statusRow
+                statusRow(isAvailable: isAvailable)
                     // The row contains several independent actions. Borderless buttons keep the row style
                     // from forwarding one tap to every action.
                     .buttonStyle(.borderless)
@@ -191,7 +186,7 @@ private struct MobilePhotoBackupSections: View {
             }
         }
 
-        if controller.isAvailable && controller.isEnabled {
+        if isAvailable && controller.isEnabled {
             BackupMobileDataSection(onChange: { controller.mobileDataSettingDidChange() })
 
             Section {
@@ -212,18 +207,12 @@ private struct MobilePhotoBackupSections: View {
                     Text(hint)
                 }
             }
-
-            Section {
-                Button(L10n.string("settings.photos_backup_disable"), role: .destructive) {
-                    controller.disableFromUserAction()
-                }
-            }
         }
     }
 
     /// Keeps the headline and detail slots stable while text changes. `BackupStatusPresentation` supplies
     /// localized wording and counts for every platform.
-    @ViewBuilder private var statusRow: some View {
+    @ViewBuilder private func statusRow(isAvailable: Bool) -> some View {
         let display = rowModel.displayed
 
         // Icon, headline, and action share the headline's first line; details stay below.
@@ -252,31 +241,12 @@ private struct MobilePhotoBackupSections: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            VStack(alignment: .trailing, spacing: 8) {
-                if controller.isUserPaused {
-                    Button(L10n.string("settings.photos_backup_resume")) {
-                        Task {
-                            await controller.resumeBackup()
-                            PhotoBackupBackgroundCoordinator.shared.backupResumed(controller: controller)
-                        }
-                    }
-                    .font(.footnote)
-                    .accessibilityIdentifier("backup.resume")
-                } else if controller.isSyncing {
-                    Button(L10n.string("settings.photos_backup_pause")) {
-                        PhotoBackupBackgroundCoordinator.shared.backupPaused()
-                        controller.pauseBackup()
-                    }
-                    .font(.footnote)
-                } else {
-                    Button(String(localized: "settings.photos_backup_sync_now")) {
-                        Task {
-                            await controller.retryFailedAndSync()
-                        }
-                    }
-                    .font(.footnote)
-                }
-            }
+            PhotoLibraryBackupActionButton(
+                controller, isAvailable: isAvailable,
+                onPause: { PhotoBackupBackgroundCoordinator.shared.backupPaused() },
+                onResume: { PhotoBackupBackgroundCoordinator.shared.backupResumed(controller: controller) }
+            )
+            .font(.footnote)
         }
         .animation(
             reduceMotion ? nil : .smooth(duration: 0.28),
