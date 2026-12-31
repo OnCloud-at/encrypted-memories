@@ -42,7 +42,7 @@ struct EncryptedMemoriesMobileApp: App {
         AppleMetricKitCollector.shared.install()
         // A background launch may connect no scene; its windows start the account through this one start.
         BackgroundLaunchAccountStart.shared.install { MobileAccountRuntime.shared.start() }
-        _ = PhotoBackupBackgroundCoordinator.shared
+        PhotoBackupBackgroundCoordinator.shared.register()
         BackgroundWorkHost.shared.register()
         // A pending local reset revokes the requests of the last launch; the host above cancels them.
         if BackupLocalDataPurge.isPurgePending() { BackgroundWorkScheduler.shared.stop() }

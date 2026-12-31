@@ -11,46 +11,49 @@ final class BackgroundWorkHost: BackgroundWindowRequesting {
 
     private let logger = Logger(subsystem: "at.oncloud.encryptedmemories", category: "BackgroundWork")
     private var submitters: [BackgroundWindowKind: BackgroundTaskRequestSubmitter] = [:]
-    /// The answer of iOS to the registration (true: accepted) and to each request (nil: accepted).
-    var onRegistered: (BackgroundWindowKind, Bool) -> Void = { _, _ in }
-    var onSubmitted: (BackgroundWindowKind, (any Error)?) -> Void = { _, _ in }
-
     private init() {}
 
     /// Runs during app initialization, before iOS can deliver a window.
     func register() {
         BackgroundWorkScheduler.shared.requester = self
-        for kind in BackgroundWorkScheduler.requestedKinds {
-            submitters[kind] = BackgroundTaskRequestSubmitter(
-                cancelRequest: {
-                    BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.identifier(of: kind))
-                },
-                onErrorAfterCancel: { [logger] error in
-                    logger.error("A cancelled request failed: \(error.localizedDescription, privacy: .public)")
-                })
-            // iOS runs the launch handler on a queue that it chooses.
-            let accepted = BGTaskScheduler.shared.register(
-                forTaskWithIdentifier: Self.identifier(of: kind), using: nil
-            ) { @Sendable task in
-                // BGTask is not Sendable. The hop relies on its atomic properties and on setTaskCompleted.
-                nonisolated(unsafe) let launched = task
-                Task { @MainActor in
-                    launched.expirationHandler = BackgroundWorkScheduler.shared.open(kind) {
-                        launched.expirationHandler = nil
-                        launched.setTaskCompleted(success: $0)
-                    }
+        for kind in BackgroundWorkScheduler.requestedKinds { _ = register(kind) }
+    }
+
+    func register(_ kind: BackgroundWindowKind, beforeOpening: @escaping @MainActor () -> Void = {}) -> Bool {
+        submitters[kind] = BackgroundTaskRequestSubmitter(
+            cancelRequest: {
+                BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.identifier(of: kind))
+            },
+            onErrorAfterCancel: { [logger] error in
+                logger.error("A cancelled request failed: \(error.localizedDescription, privacy: .public)")
+            })
+        // iOS runs the launch handler on a queue that it chooses.
+        let accepted = BGTaskScheduler.shared.register(
+            forTaskWithIdentifier: Self.identifier(of: kind), using: nil
+        ) { @Sendable task in
+            // BGTask is not Sendable. The hop relies on its atomic properties and on setTaskCompleted.
+            nonisolated(unsafe) let launched = task
+            Task { @MainActor in
+                beforeOpening()
+                launched.expirationHandler = BackgroundWorkScheduler.shared.open(kind) {
+                    launched.expirationHandler = nil
+                    launched.setTaskCompleted(success: $0)
                 }
             }
-            if !accepted {
-                logger.error("Background task registration failed for \(kind.rawValue, privacy: .public)")
-            }
-            onRegistered(kind, accepted)
         }
+        if !accepted {
+            logger.error("Background task registration failed for \(kind.rawValue, privacy: .public)")
+        }
+        return accepted
     }
 
     // MARK: - BackgroundWindowRequesting
 
     func submit(_ kind: BackgroundWindowKind, earliestBegin: Date?) {
+        submit(kind, earliestBegin: earliestBegin) { _ in }
+    }
+
+    func submit(_ kind: BackgroundWindowKind, earliestBegin: Date?, report: @escaping @MainActor (Error?) -> Void) {
         submitters[kind]?.submit(
             blocking: { try BGTaskScheduler.shared.submit(Self.request(kind, earliestBegin: earliestBegin)) },
             offMainThread: Self.offMainSubmission(kind, earliestBegin: earliestBegin),
@@ -60,13 +63,14 @@ final class BackgroundWorkHost: BackgroundWindowRequesting {
                 if let error {
                     self?.logger.error("Background request failed: \(error.localizedDescription, privacy: .public)")
                 }
-                self?.onSubmitted(kind, error)
+                report(error)
             })
     }
 
     func cancel(_ kind: BackgroundWindowKind) { submitters[kind]?.cancel() }
 
-    func submissionsEnded() async {
+    func workEnded(_ kind: BackgroundWindowKind, outcome: BackgroundWindowOutcome) async {
+        await PhotoBackupBackgroundCoordinator.shared.workEnded(kind, outcome: outcome)
         let all = Array(submitters.values)
         await all.first?.pendingSubmissionsEnded(also: Array(all.dropFirst()))
     }
@@ -76,7 +80,7 @@ final class BackgroundWorkHost: BackgroundWindowRequesting {
     /// The identifiers keep their first names, so that requests of an earlier version stay valid.
     nonisolated static func identifier(of kind: BackgroundWindowKind) -> String {
         switch kind {
-        case .photoBackup: "at.oncloud.encryptedmemories.photo-backup.processing"
+        case .photoBackup: PhotoBackupBackgroundCoordinator.processingTaskIdentifier
         case .smartSearch: "at.oncloud.encryptedmemories.smart-search.processing"
         case .libraryRefresh: "at.oncloud.encryptedmemories.photo-backup.refresh"
         case .continuedBackup: PhotoBackupContinuedTask.identifierPrefix

@@ -54,6 +54,29 @@ struct BackgroundWorkSchedulerTests {
         var pending: [BackgroundWindowKind: Date?] = [:]
         private(set) var submissions: [BackgroundWindowKind] = []
         var rejectNext: BackgroundWindowKind?
+        var backup: PhotoBackupProcessingRequestCheck?
+        var retry: Date?
+        var delay: AsyncStream<Void>?
+
+        func configureBackup(
+            retry: Date?,
+            deadline: @escaping @Sendable () async -> Void = BackgroundTaskRequestSubmitter.defaultDeadline
+        ) {
+            self.retry = retry
+            backup = PhotoBackupProcessingRequestCheck(
+                identifier: "backup", pendingIdentifiers: { [weak self] in await self?.identifiers() ?? [] },
+                answerDeadline: deadline, submit: { [weak self] in self?.requestBackup() })
+            requestBackup()
+        }
+
+        func requestBackup() {
+            if backup != nil { submit(.photoBackup, earliestBegin: retry) }
+        }
+
+        func identifiers() async -> [String] {
+            if let delay { for await _ in delay {} }
+            return pending.keys.contains(.photoBackup) ? ["backup"] : []
+        }
 
         func submit(_ kind: BackgroundWindowKind, earliestBegin: Date?) {
             submissions.append(kind)
@@ -64,7 +87,9 @@ struct BackgroundWorkSchedulerTests {
             pending[kind] = earliestBegin
         }
         func cancel(_ kind: BackgroundWindowKind) { pending[kind] = nil }
-        func submissionsEnded() async {}
+        func workEnded(_ kind: BackgroundWindowKind, outcome: BackgroundWindowOutcome) async {
+            await backup?.workEnded(kind, outcome: outcome)
+        }
     }
 
     private let runtime = LibraryRuntimeState()
@@ -89,6 +114,7 @@ struct BackgroundWorkSchedulerTests {
         _ kind: BackgroundWindowKind, of scheduler: BackgroundWorkScheduler
     ) -> (expire: @Sendable () -> Void, end: @MainActor () async -> Bool?) {
         let (ends, end) = AsyncStream<Bool>.makeStream()
+        if kind == .photoBackup { (scheduler.requester as? System)?.requestBackup() }
         let expire = scheduler.open(kind) {
             end.yield($0)
             end.finish()
@@ -171,6 +197,8 @@ struct BackgroundWorkSchedulerTests {
         let backup = Work(.backup)
         backup.holds = true
         backup.ignoresCancellation = true
+        system.configureBackup(retry: nil)
+        system.pending[.photoBackup] = nil
         scheduler.accountStarted([backup.unit(requests: [.photoBackup: .distantPast])])
         let window = open(.photoBackup, of: scheduler)
         await backup.waitForRun()
@@ -210,7 +238,7 @@ struct BackgroundWorkSchedulerTests {
     }
 
     @Test func eachWindowReconcilesAllThreeRequestKinds() async {
-        var now = Date(timeIntervalSinceReferenceDate: 1_000)
+        let now = Date(timeIntervalSinceReferenceDate: 1_000)
         let scheduler = makeScheduler(now: { now })
         let system = System()
         scheduler.requester = system
@@ -226,22 +254,55 @@ struct BackgroundWorkSchedulerTests {
         #expect(system.pending[.photoBackup] == later, "an unopened account keeps its pending request")
         system.pending[.photoBackup] = nil
         let backup = Work(.backup)
+        let launched = AsyncStream<Void>.makeStream()
+        launch.install { launched.continuation.yield() }
+        let cold = open(.libraryRefresh, of: scheduler)
+        for await _ in launched.stream { break }
+        launched.continuation.finish()
+        launch.install {}
         system.rejectNext = .photoBackup
+        system.configureBackup(retry: later)
         scheduler.accountStarted([
             backup.unit(requests: [.photoBackup: later, .smartSearch: later, .libraryRefresh: .distantPast])
         ])
         #expect(system.pending[.photoBackup] == nil, "the OS refused the long request")
-        now = now.addingTimeInterval(60)
-        #expect(await open(.libraryRefresh, of: scheduler).end() == true)
-        #expect(backup.runs == 1, "the short visit ran in the same process")
+        #expect(await cold.end() == true)
+        #expect(backup.runs == 1, "the short visit ran after account restoration")
 
         #expect(system.pending[.photoBackup] == later, "the short window restores the long opportunity")
         #expect(Set(system.pending.keys) == [.photoBackup, .smartSearch, .libraryRefresh])
         #expect(system.pending[.libraryRefresh] == now.addingTimeInterval(BackgroundWorkScheduler.nextWindowDelay))
 
+        scheduler.accountStarted([
+            backup.unit(requests: [.photoBackup: .distantPast, .smartSearch: later, .libraryRefresh: .distantPast])
+        ])
+        system.retry = nil
+        system.pending[.photoBackup] = now
+        let sent = system.submissions.count
+        #expect(await open(.libraryRefresh, of: scheduler).end() == true)
+        #expect(system.pending[.photoBackup] == now)
+        #expect(system.submissions.dropFirst(sent) == [.libraryRefresh])
+
+        let held = AsyncStream<Void>.makeStream()
+        system.configureBackup(retry: nil, deadline: {})
+        system.delay = held.stream
+        let beforeTimeout = system.submissions.count
+        system.pending[.photoBackup] = nil
+        #expect(await open(.libraryRefresh, of: scheduler).end() == true)
+        held.continuation.finish()
+        #expect(system.submissions.dropFirst(beforeTimeout).filter { $0 == .photoBackup }.count == 1)
+        #expect(system.pending[.photoBackup] == .some(nil), "a missing upload is due without another delay")
+        system.delay = nil
+        system.configureBackup(retry: later)
+
         scheduler.accountStarted([backup.unit(requests: [.photoBackup: later, .smartSearch: nil])])
         #expect(system.pending[.smartSearch] == later, "unreadable demand keeps the existing opportunity")
         #expect(system.pending[.libraryRefresh] == nil, "confirmed off cancels the request")
+
+        system.pending[.photoBackup] = nil
+        system.rejectNext = .photoBackup
+        #expect(await open(.photoBackup, of: scheduler).end() == true)
+        #expect(system.pending[.photoBackup] == later, "a rejected replacement is restored after processing")
 
         backup.end = .interrupted
         let expired = open(.photoBackup, of: scheduler)
@@ -250,6 +311,8 @@ struct BackgroundWorkSchedulerTests {
         #expect(await expired.end() == false)
         #expect(system.pending[.photoBackup] == later, "expiry does not advance a delayed retry")
 
+        system.backup = nil
+        system.cancel(.photoBackup)
         scheduler.accountStarted([backup.unit(requests: [.libraryRefresh: later])])
         #expect(Set(system.pending.keys) == [.libraryRefresh], "work that is off now takes its requests back")
 

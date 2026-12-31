@@ -120,6 +120,26 @@ public final class BackgroundTaskRequestSubmitter {
         return true
     }
 
+    /// The answer of `query`, or nil when `deadline` ends first, by default after `endOfWindowWaitLimit`. The query runs
+    /// off the main thread and a later answer is dropped, so a scheduler call that does not answer cannot hold the end
+    /// of a window.
+    public static func answer<Answer: Sendable>(
+        of query: @escaping @Sendable () async -> Answer,
+        deadline: @escaping @Sendable () async -> Void = BackgroundTaskRequestSubmitter.defaultDeadline
+    ) async -> Answer? {
+        await withCheckedContinuation { continuation in
+            let first = FirstResult<Answer?>(continuation)
+            let timer = Task.detached {
+                await deadline()
+                first.resume(nil)
+            }
+            Task.detached {
+                first.resume(await query())
+                timer.cancel()
+            }
+        }
+    }
+
     /// Removes the pending request. A request that is still on its way is removed again when it lands, unless the task
     /// has been restarted and its current run has sent a request by then; a request that waits behind it is never sent.
     public func cancel() {

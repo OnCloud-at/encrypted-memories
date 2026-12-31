@@ -5,8 +5,7 @@ import PhotosCore
 import UIKit
 import UploadCore
 
-/// The iOS side of the photo backup that is not a window: the short grace of a running pass, the display that stays
-/// awake, and the message when iOS refuses background work.
+/// Owns backup requests and the short grace of a running pass. The shared scheduler runs the delivered work.
 @MainActor
 final class PhotoBackupBackgroundCoordinator {
     static let shared = PhotoBackupBackgroundCoordinator()
@@ -19,23 +18,65 @@ final class PhotoBackupBackgroundCoordinator {
     private var backupIsActivelyProcessing = false
     private var continuedBackupObserver: Task<Void, Never>?
 
-    private init() {
-        BackgroundWorkHost.shared.onRegistered = { [weak self] kind, accepted in
-            guard kind == .photoBackup else { return }
-            self?.registrationIssue = accepted ? nil : .registrationFailed
-            self?.publishExecutionIssue()
+    nonisolated static let processingTaskIdentifier = "at.oncloud.encryptedmemories.photo-backup.processing"
+    private var schedulingStopped = false
+    private lazy var processingRequestCheck = PhotoBackupProcessingRequestCheck(
+        identifier: Self.processingTaskIdentifier,
+        pendingIdentifiers: { await BGTaskScheduler.shared.pendingTaskRequests().map(\.identifier) },
+        submit: { [weak self] in
+            guard let self, let controller, controller.requestsBackgroundBackup else { return }
+            scheduleProcessingCatchUp(controller: controller)
+        })
+
+    private init() {}
+
+    func register() {
+        let accepted = BackgroundWorkHost.shared.register(.photoBackup) { [weak self] in
+            // Replace the consumed request before the window can expire or wait for account restoration.
+            self?.scheduleProcessingCatchUp(controller: self?.controller)
         }
-        BackgroundWorkHost.shared.onSubmitted = { [weak self] kind, error in
-            guard kind == .photoBackup else { return }
+        registrationIssue = accepted ? nil : .registrationFailed
+        if BackupLocalDataPurge.isPurgePending() { stopScheduling() }
+    }
+
+    private func stopScheduling() {
+        schedulingStopped = true
+        BackgroundWorkHost.shared.cancel(.photoBackup)
+        requestIssue = nil
+        publishExecutionIssue()
+    }
+
+    private func scheduleProcessingCatchUp(controller: PhotoLibraryBackupController?) {
+        guard !schedulingStopped, !BackupLocalDataPurge.isPurgePending(),
+            controller?.requestsBackgroundBackup != false
+        else { return }
+        var earliestBeginDate: Date?
+        if let date = controller?.nextAutomaticAttemptAt, date > Date() {
+            earliestBeginDate = date
+        }
+        BackgroundWorkHost.shared.submit(.photoBackup, earliestBegin: earliestBeginDate) { [weak self] error in
             self?.requestIssue = error.map(Self.executionIssue)
             self?.publishExecutionIssue()
         }
+    }
+
+    func workEnded(_ kind: BackgroundWindowKind, outcome: BackgroundWindowOutcome) async {
+        if outcome == .noAccount, controller == nil { stopScheduling() }
+        guard controller?.requestsBackgroundBackup == true else { return }
+        await processingRequestCheck.workEnded(kind, outcome: outcome)
+    }
+
+    private func updateRequest(_ controller: PhotoLibraryBackupController) {
+        guard controller.requestsBackgroundBackup else { return stopScheduling() }
+        schedulingStopped = false
+        scheduleProcessingCatchUp(controller: controller)
     }
 
     /// Connects the account's backup to iOS. No backup behavior is implemented here; the hook only protects a running
     /// pass from suspension.
     func configure(controller: PhotoLibraryBackupController) {
         self.controller = controller
+        updateRequest(controller)
         publishExecutionIssue()
         applicationIsForegroundActive = UIApplication.shared.applicationState == .active
         continuedBackupObserver?.cancel()
@@ -55,8 +96,7 @@ final class PhotoBackupBackgroundCoordinator {
         continuedBackupObserver?.cancel()
         continuedBackupObserver = nil
         PhotoBackupBackgroundGrace.shared.end()
-        requestIssue = nil
-        publishExecutionIssue()
+        stopScheduling()
         controller = nil
         backupIsActivelyProcessing = false
         updateIdleTimer()
@@ -64,6 +104,7 @@ final class PhotoBackupBackgroundCoordinator {
 
     func applicationDidEnterBackground() {
         applicationIsForegroundActive = false
+        if let controller { scheduleProcessingCatchUp(controller: controller) }
         updateIdleTimer()
     }
 
@@ -93,6 +134,7 @@ final class PhotoBackupBackgroundCoordinator {
                 guard !Task.isCancelled, let self, self.controller === controller else { return }
                 if requested != needsWindow {
                     requested = needsWindow
+                    self.updateRequest(controller)
                     BackgroundWorkScheduler.shared.requestWindows()
                 }
                 guard previous != runID else { continue }

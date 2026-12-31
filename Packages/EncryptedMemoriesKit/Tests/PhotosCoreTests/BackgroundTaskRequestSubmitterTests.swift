@@ -224,24 +224,27 @@ final class BackgroundTaskRequestSubmitterTests: XCTestCase {
         }
 
         /// Submits the second request behind the first one and lets it reach the scheduler.
-        private func submitSecond(_ held: HeldFirstSubmission) async {
+        private func submitSecond(_ held: HeldFirstSubmission, beforeDeadline: Bool = false) async {
             held.submitter.submit(
                 blocking: {}, offMainThread: {},
                 completion: { [weak self] _ in self?.log.append("second") })
-            held.limit.fire()
+            (beforeDeadline ? held.releaseFirst : held.limit).fire()
             await held.submitter.lastSubmissionForTesting?.value
         }
 
         func testALateRequestOfAStoppedTaskDoesNotRemoveTheRequestOfTheRestart() async {
-            let held = await holdFirstSubmission()
-            held.submitter.cancel()  // the task stops
-            await submitSecond(held)  // and starts again
-            XCTAssertEqual(log, ["second"], "the request of the restart reached the scheduler")
-            held.releaseFirst.fire()
-            await held.first?.value
-
-            XCTAssertEqual(cancels, 1, "the late request of the stopped task must not remove the newer request")
-            XCTAssertEqual(log, ["second"])
+            for beforeDeadline in [true, false] {
+                log.removeAll()
+                cancels = 0
+                let held = await holdFirstSubmission()
+                held.submitter.cancel()
+                await submitSecond(held, beforeDeadline: beforeDeadline)
+                XCTAssertEqual(log, ["second"], "the restart reached the scheduler")
+                if !beforeDeadline { held.releaseFirst.fire() }
+                await held.first?.value
+                XCTAssertEqual(cancels, beforeDeadline ? 2 : 1, "only an old request before the restart is removed")
+                XCTAssertEqual(log, ["second"])
+            }
         }
 
         func testALateRequestIsRemovedWhenTheTaskStoppedAgainAfterItsRestart() async {

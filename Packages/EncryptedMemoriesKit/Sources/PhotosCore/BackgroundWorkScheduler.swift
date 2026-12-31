@@ -84,8 +84,8 @@ public protocol BackgroundWindowRequesting: AnyObject, Sendable {
     /// Replaces the pending request of this kind.
     func submit(_ kind: BackgroundWindowKind, earliestBegin: Date?)
     func cancel(_ kind: BackgroundWindowKind)
-    /// Returns, bounded, when the submitted requests reached the OS.
-    func submissionsEnded() async
+    /// The host finishes its requests before reporting completion to the OS.
+    func workEnded(_ kind: BackgroundWindowKind, outcome: BackgroundWindowOutcome) async
 }
 
 /// Gives the time of every background window to the work of the account, by rank. Work that cannot run now does not
@@ -97,8 +97,8 @@ public final class BackgroundWorkScheduler {
     public static let shared = BackgroundWorkScheduler()
     /// Minimum delay for each new request, measured from submission.
     public static let nextWindowDelay: TimeInterval = 15 * 60
-    /// The windows that the scheduler requests. A continued task starts only with the person's tap.
-    public static let requestedKinds: [BackgroundWindowKind] = [.photoBackup, .smartSearch, .libraryRefresh]
+    /// The backup coordinator owns the upload request. A continued task starts only with the person's tap.
+    public static let requestedKinds: [BackgroundWindowKind] = [.smartSearch, .libraryRefresh]
     /// How long an expired window waits for its work to stop before it tells the OS that it ended. The OS suspends or
     /// ends an app that does not answer the expiry soon.
     public static let expiryLimit: Duration = .seconds(2)
@@ -252,7 +252,7 @@ public final class BackgroundWorkScheduler {
         let wanted = requests()
         let minimum = now().addingTimeInterval(Self.nextWindowDelay)
         let canSubmit = !BackupLocalDataPurge.isPurgePending()
-        for kind in Self.requestedKinds {
+        for kind in Self.requestedKinds where delivered == nil || kind == delivered {
             if let demand = wanted[kind] {
                 if canSubmit, let date = demand { requester.submit(kind, earliestBegin: max(date, minimum)) }
             } else if account != nil || readiness.lastRead == .absent {
@@ -289,7 +289,8 @@ public final class BackgroundWorkScheduler {
             let outcome = await run(kind, didExpire: { completion.didExpire })
             windows[id] = nil
             if outcome == .noAccount, account == nil { requestWindows() }
-            await completion.finish(after: { [weak self] in await self?.requester?.submissionsEnded() }) {
+            await completion.finish(after: { [weak self] in await self?.requester?.workEnded(kind, outcome: outcome) })
+            {
                 (completion.didExpire ? .expired : outcome, nil)
             }
         }
