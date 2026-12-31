@@ -36,13 +36,17 @@ public enum SmartCollectionContent: Equatable, Sendable {
 
 /// The smart collection on screen: which one, and what is known about its photos.
 public struct ShownSmartCollection: Equatable, Sendable {
-    public let id: SmartCollectionID
+    public let route: PhotoFilter
     public let content: SmartCollectionContent
     /// The analysis waits, for example for power or a cooler device.
     public let isPaused: Bool
 
     public init(id: SmartCollectionID, content: SmartCollectionContent, isPaused: Bool = false) {
-        self.id = id
+        self.init(route: .smartCollection(id), content: content, isPaused: isPaused)
+    }
+
+    public init(route: PhotoFilter, content: SmartCollectionContent, isPaused: Bool = false) {
+        self.route = route
         self.content = content
         self.isPaused = isPaused
     }
@@ -66,10 +70,10 @@ public struct ShownSmartCollection: Equatable, Sendable {
     /// The text without a photo to show. An unfinished analysis says that more can come.
     public var emptyStateCopy: PhotoFilterEmptyStateCopy {
         guard case .photos(_, isComplete: false) = content else {
-            return PhotoFilter.smartCollection(id).emptyStateCopy
+            return route.emptyStateCopy
         }
         return PhotoFilterEmptyStateCopy(
             title: pendingTitle,
-            description: L10n.string("smartcollections.indexing_description"), systemImage: id.systemImage)
+            description: L10n.string("smartcollections.indexing_description"), systemImage: route.systemImage)
     }
 }

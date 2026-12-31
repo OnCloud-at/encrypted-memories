@@ -25,6 +25,7 @@ struct MobileCollectionsScreen: View {
     @Binding var path: [PhotoFilter]
     @State private var albumGrid = AlbumCoverGrid(width: 0)
     @State private var showCreateAlbum = false
+    @State private var people = PeopleModel()
 
     private struct AlbumsReloadKey: Equatable {
         var backendReady: Bool
@@ -91,6 +92,9 @@ struct MobileCollectionsScreen: View {
             .onChange(of: model.smartSearch?.snapshot.smartCollections ?? []) { _, available in
                 path.removeAll { $0.isUnavailableSmartCollection(in: available) }
             }
+            .onChange(of: model.smartSearch?.snapshot.isEnabled) { _, enabled in
+                if enabled != true { path.removeAll { $0.needsSmartSearch } }
+            }
             // A page with all albums shows the failures itself.
             .albumActionFailureAlert(
                 path.contains(.albums) || path.contains(.sharedAlbums) ? nil : model.albumActions
@@ -106,6 +110,10 @@ struct MobileCollectionsScreen: View {
                     )
                 }
             }
+        }
+        .personSheets(people, thumbnail: model.peopleThumbnail, picker: PersonContactPicker.present)
+        .followPeople(people, route: path.last, search: model.smartSearch) {
+            if path.last?.personID != nil { path.removeLast() }
         }
     }
 
@@ -142,6 +150,17 @@ struct MobileCollectionsScreen: View {
         switch route {
         case .albums, .sharedAlbums:
             MobileAlbumOverviewScreen(route: route, open: open)
+        case .people:
+            PeopleScreen(
+                model: people, thumbnail: model.peopleThumbnail,
+                openSettings: {
+                    sceneContext.settingsPath = [.smartSearch]
+                    sceneContext.settingsPresented = true
+                },
+                open: { open(.person($0.id.rawValue)) }
+            )
+        case .person:
+            MobileFilterGridScreen(filter: route, people: people)
         case .duplicates:
             if let duplicates = model.duplicates {
                 MobileDuplicatesScreen(model: duplicates, feed: model.thumbnailFeed)

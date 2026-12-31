@@ -79,6 +79,11 @@ struct MainView: View {
     @State private var albumAddRequest: AlbumAddRequest?
     @State private var selection: PhotoFilter = .all
     @State private var smartCollections = SmartCollectionModel()
+    @State private var people = PeopleModel()
+
+    private var portrait: PeopleThumbnail {
+        { await feed.feedCore.cachedDecoded(for: $0)?.image }
+    }
     /// Identifies this window for the shared route inbox.
     @State private var routeWindow = UUID()
     /// On This Day of the signed-in account in this window.
@@ -109,6 +114,7 @@ struct MainView: View {
     /// Route changes set it before loading sections.
     @State private var routeInitialScrollAnchor: GridScrollAnchor<PhotoUID>? = nil
     @State private var searchText = ""
+    @State private var peopleTokens: [PeopleSearchToken] = []
     @State private var committedSearchText = ""
     /// Debounced, epoch-guarded semantic query pipeline (shared Core). Created once Smart Search
     /// is configured; publishes ranked UIDs the timeline widens its lexical results with.
@@ -376,6 +382,7 @@ struct MainView: View {
                 if newValue != .duplicates {
                     duplicatesRoute = ExactDuplicatesRoute()
                 }
+                if newValue == .people || newValue.personID != nil { clearSearch() }
                 // Switching sidebar route while a photo/video is open: close the viewer INSTANTLY so the new tab's
                 // grid (or Map) just shows. No zoom-back-to-cell - the photo's cell usually isn't in the new
                 // route, and the expectation is simply "tab switches, photo closes."
@@ -674,8 +681,7 @@ struct MainView: View {
         Task { await changeMonitor.stop() }
     }
 
-    /// What covers the library inside the detail column: the map, Duplicates, the photos of a place, the open photo
-    /// and the notices.
+    /// The map, People, Duplicates, photo viewer and notices share the native detail column.
     @ViewBuilder private var libraryCovers: some View {
         // Library Map route. Match the other library routes with a plain unavailable surface until the
         // location index contains a place; rendering an empty world map only adds visual noise.
@@ -700,6 +706,16 @@ struct MainView: View {
             .ignoresSafeArea(.container, edges: .vertical)
         }
 
+        if selection == .people {
+            PeopleScreen(model: people, thumbnail: portrait, openSettings: showPeopleSearchSettings) {
+                selection = .person($0.id.rawValue)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.top, topBarInset)
+            .background(.background)
+            .ignoresSafeArea(.container, edges: .vertical)
+        }
+
         if selection == .duplicates, let duplicates {
             MacDuplicatesView(
                 model: duplicates,
@@ -714,7 +730,7 @@ struct MainView: View {
             .ignoresSafeArea(.container, edges: .vertical)
         }
 
-        if selection == .map, mapClusterPresentation != nil {
+        if showsMapClusterGrid {
             TimelineView(
                 model: mapClusterModel,
                 feed: feed,
@@ -727,7 +743,9 @@ struct MainView: View {
                 searchText: committedSearchText,
                 isSearchPending: isCommittedSemanticSearchPending,
                 semanticMatches: committedSemanticMatches,
-                requiredUIDs: committedSuggestionMatches,
+                requiredUIDs: committedPeopleFilter?.photos ?? committedSuggestionMatches,
+                pickedPerson: searchPerson?.rawValue,
+                personTerms: committedPeopleFilter?.terms,
                 selectionMode: selectionMode,
                 media: backend,
                 metadataProvider: backend,
@@ -735,7 +753,9 @@ struct MainView: View {
                 isOffline: !networkMonitor.isOnline,
                 dragOutProvider: backend,
                 onDragOutFailed: { dragOutFailureMessage = $0.localizedMessage },
-                onSelectionChange: { selectedUIDs = $0 }
+                allowsSelectionUpdates: { showsMapClusterGrid },
+                onSelectionChange: { selectedUIDs = $0 },
+                onPersonProjection: retainPersonSelection
             ) { item, items in
                 openPhoto(item, items, proxy: mapClusterGridProxy)
             }
@@ -761,7 +781,20 @@ struct MainView: View {
                 similarPhotos: allowsSimilar
                     ? model.smartSearch.map { search in
                         (timelineModel.wholeLibraryGridTimeline, search, { similarViewer = makeViewer($0, $1) })
-                    } : nil
+                    } : nil,
+                extraInfo: { item in
+                    AnyView(
+                        PeoplePhotoSection(
+                            item: item, search: model.smartSearch, thumbnail: portrait,
+                            picker: PersonContactPicker.present
+                        ) { id in
+                            if selection == .person(id.rawValue) {
+                                closePhoto()
+                            } else {
+                                selection = .person(id.rawValue)
+                            }
+                        })
+                }
             )
             .id(ObjectIdentifier(viewerModel))
             // Do not hide the view with opacity while dismissing. Keep it hit-testable so the gesture cannot
@@ -800,8 +833,11 @@ struct MainView: View {
                     searchText: committedSearchText,
                     isSearchPending: isCommittedSemanticSearchPending,
                     semanticMatches: committedSemanticMatches,
-                    requiredUIDs: committedSuggestionMatches,
+                    requiredUIDs: committedPeopleFilter?.photos ?? committedSuggestionMatches,
                     collection: shownSmartCollection,
+                    pickedPerson: searchPerson?.rawValue,
+                    personTerms: committedPeopleFilter?.terms,
+                    personRevoked: selection.personID != nil && people.shouldCloseDetail,
                     onRetryCollection: {
                         guard let id = selection.smartCollection else { return }
                         Task { await smartCollections.refresh(id, in: model.smartSearch) }
@@ -816,7 +852,12 @@ struct MainView: View {
                     dragOutProvider: media,
                     onDragOutFailed: { dragOutFailureMessage = $0.localizedMessage },
                     emptyLibraryBackupAction: emptyLibraryBackupAction,
+                    allowsSelectionUpdates: { [route = selection] in
+                        selection == route && route.hasTimeline && !showsTemporalBrowser
+                    },
                     onSelectionChange: { selectedUIDs = $0 },
+                    onPersonProjection: retainPersonSelection,
+                    contextMenuForPhotos: selection.personID == nil ? nil : peopleContextMenu,
                     onOpen: { item, items in
                         openPhoto(item, items, proxy: nil, followsReplacements: showsUnfilteredLibrary)
                     }
@@ -862,7 +903,8 @@ struct MainView: View {
                 SmartSearchSuggestionItem(id: $0.id, title: $0.title, query: $0.query)
             },
             isUpdatingSuggestions: model.searchSuggestions.isRefreshing,
-            onClearRecentSearches: clearSearchHistory
+            onClearRecentSearches: clearSearchHistory,
+            peopleTokens: $peopleTokens, peopleSearch: model.smartSearch, peopleThumbnail: portrait
         )
         .onSubmit(of: .search) { recordSearchHistory(searchText) }
         .onChange(of: searchScope) { _, scope in
@@ -871,10 +913,20 @@ struct MainView: View {
         }
         // Keep the native Liquid Glass toolbar. The real insets keep grid and viewer geometry aligned.
         .environment(\.gridTopBarInset, topBarInset)
+        .onChange(of: PeopleModel.sourceID(model.smartSearch)) { oldSource, _ in
+            guard oldSource != nil, searchPerson != nil else { return }
+            clearSearch()
+            semanticQuery = nil
+        }
+        .onChange(of: searchPerson) { _, _ in scheduleSearchCommit(searchText) }
+        .onChange(of: semanticQuery?.isMissingPickedPerson(searchPerson) == true) { _, missing in
+            if missing { peopleTokens = [] }
+        }
         .onChange(of: searchText) { _, value in
-            if searchDebounce.shouldCommitFieldEdit(
-                value, committedText: committedSearchText,
-                selectedSuggestionOwnsText: committedSuggestion?.owns(searchText: value) == true)
+            if searchPerson != nil
+                || searchDebounce.shouldCommitFieldEdit(
+                    value, committedText: committedSearchText,
+                    selectedSuggestionOwnsText: committedSuggestion?.owns(searchText: value) == true)
             {
                 scheduleSearchCommit(value)
             } else {
@@ -1168,6 +1220,15 @@ struct MainView: View {
         mapClusterPresentation = nil
     }
 
+    private var backToLibraryHelp: String {
+        if viewerModel == nil && selection.personID != nil { return L10n.string("people.title") }
+        return String(localized: "toolbar.back_to_library")
+    }
+
+    private var showsMapClusterGrid: Bool {
+        selection == .map && mapClusterPresentation != nil
+    }
+
     private var activeGridProxy: GridProxy<PhotoUID> {
         mapClusterPresentation == nil ? gridProxy : mapClusterGridProxy
     }
@@ -1457,6 +1518,7 @@ struct MainView: View {
         }
         switch selection {
         case .all: return L10n.string("library.title")
+        case .person: return people.title
         default: return selection.title
         }
     }
@@ -1498,7 +1560,7 @@ struct MainView: View {
     }
 
     private var gridFillOrder: GridFillOrder {
-        selection == .all && committedSearchText.isEmpty && !activeRefinement.isActive
+        selection == .all && committedSearchText.isEmpty && searchPerson == nil && !activeRefinement.isActive
             ? .newestBottomTrailing : .topLeading
     }
 
@@ -1517,7 +1579,8 @@ struct MainView: View {
         OnThisDayHostState(
             showsWholeLibrary: selection == .all,
             isSelecting: selectionMode,
-            hasFilterOrSearch: !committedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            hasFilterOrSearch: searchPerson != nil
+                || !committedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || committedSuggestionMatches != nil || activeRefinement.isActive,
             showsPhotoGrid: temporalMode == .allPhotos)
     }
@@ -1564,7 +1627,7 @@ struct MainView: View {
         let blockers = onThisDayHostState.blockersToEndForRoute
         if blockers.selection { endSelection() }
         if blockers.filterOrSearch {
-            clearUnavailableSuggestionSearch()
+            clearSearch()
             applyRefinement(.all)
         }
         if blockers.overview {
@@ -1581,6 +1644,7 @@ struct MainView: View {
     /// The grid shows the whole library without a search, a suggestion, or a filter.
     private var showsUnfilteredLibrary: Bool {
         selection == .all
+            && searchPerson == nil
             && committedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && committedSuggestionMatches == nil
             && !activeRefinement.isActive
@@ -1588,6 +1652,7 @@ struct MainView: View {
 
     private var showsTemporalBrowser: Bool {
         selection == .all
+            && searchPerson == nil
             && committedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !activeRefinement.isActive
             && temporalMode != .allPhotos
@@ -2123,6 +2188,10 @@ struct MainView: View {
         }
     }
 
+    private func retainPersonSelection(in snapshot: TimelineSnapshot) {
+        selectedUIDs = TimelineSnapshot.retainedSelection(selectedUIDs, in: snapshot)
+    }
+
     private var selectedItems: [PhotoItem] {
         if mapClusterPresentation != nil {
             return mapClusterModel.allItems.filter { selectedUIDs.contains($0.uid) }
@@ -2134,6 +2203,11 @@ struct MainView: View {
     }
 
     private func scheduleSearchCommit(_ value: String) {
+        if selection == .people || selection.personID != nil,
+            searchPerson != nil || !MLSmartSearchQueryCoordinator.normalized(value).isEmpty
+        {
+            selection = .all
+        }
         searchDebounce.cancel()
         if semanticQuery == nil, let smartSearch = model.smartSearch {
             semanticQuery = MLSmartSearchQueryCoordinator(
@@ -2142,6 +2216,10 @@ struct MainView: View {
             )
         }
         clearPendingSuggestionText()
+        if searchPerson != nil {
+            scheduleTextCommit(value)
+            return
+        }
         switch searchDiscovery.commitDecision(
             for: value, content: searchDiscoveryContent, snapshot: model.smartSearch?.snapshot, scope: searchScope)
         {
@@ -2247,8 +2325,8 @@ struct MainView: View {
 
     private func scheduleTextCommit(_ value: String) {
         searchDebounce.cancel()
-        semanticQuery?.update(query: value)
-        if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        semanticQuery?.update(query: value, person: searchPerson)
+        if searchPerson == nil && value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             committedSuggestion = nil
             committedSearchText = ""
             // Clearing the search returns the full timeline to its newest item.
@@ -2340,13 +2418,52 @@ struct MainView: View {
         }
     }
 
+    private func showPeopleSearchSettings() {
+        model.selectedSettingsTab = .smartSearch
+        openSettings()
+    }
+
+    private func stillShowsPersonPhotos(_ photos: Set<PhotoUID>) -> Bool {
+        guard selection.personID != nil, !people.shouldCloseDetail else { return false }
+        return photos.allSatisfy { gridProxy.containsItem?($0) == true }
+    }
+
+    private func peopleContextMenu(_ photos: Set<PhotoUID>) -> NSMenu? {
+        let actions = people.actions(for: photos, stillShown: stillShowsPersonPhotos)
+        guard !actions.isEmpty else { return nil }
+        let menu = NSMenu()
+        for action in actions {
+            let item = NSMenuItem(
+                title: action.title, action: #selector(PeopleMenuAction.performPeopleAction), keyEquivalent: "")
+            let target = PeopleMenuAction(action)
+            item.target = target
+            item.representedObject = target
+            item.image = NSImage(systemSymbolName: action.systemImage, accessibilityDescription: nil)
+            menu.addItem(item)
+        }
+        return menu
+    }
+
     private var shownSmartCollection: ShownSmartCollection? {
-        selection.smartCollection.map(smartCollections.collection)
+        if let id = selection.personID { return people.collection(for: id) }
+        return selection.smartCollection.map(smartCollections.collection)
     }
 
     /// Leave an open collection if the device no longer offers it.
     private func smartCollectionLifecycle<Content: View>(_ view: Content) -> some View {
         view
+            .followPeople(people, route: selection, search: model.smartSearch) {
+                if selection.personID != nil { selection = .people }
+            }
+            .personSheets(people, thumbnail: portrait, picker: PersonContactPicker.present)
+            .focusedSceneValue(
+                \.peoplePhotoActions,
+                selection.personID != nil && viewerModel == nil
+                    ? people.actions(for: selectedUIDs, stillShown: stillShowsPersonPhotos) : nil
+            )
+            .onChange(of: model.smartSearch?.snapshot.isEnabled) { _, enabled in
+                if enabled != true && selection.needsSmartSearch { selection = .all }
+            }
             .task(id: selection.smartCollection) {
                 await smartCollections.follow(selection.smartCollection, in: model.smartSearch)
             }
@@ -2410,7 +2527,8 @@ struct MainView: View {
 
     /// The committed suggestion while the committed text still shows its title.
     private var activeCommittedSuggestion: TimelineSearchSuggestion? {
-        guard let committedSuggestion, committedSuggestion.owns(searchText: normalizedCommittedSearchText)
+        guard searchPerson == nil, let committedSuggestion,
+            committedSuggestion.owns(searchText: normalizedCommittedSearchText)
         else { return nil }
         return committedSuggestion
     }
@@ -2459,7 +2577,7 @@ struct MainView: View {
         case .drop:
             let visualAvailable = SmartSearchDiscoveryModel.visualConceptsAvailable(model.smartSearch?.snapshot)
             if active.kind == .concept, !visualAvailable {
-                clearUnavailableSuggestionSearch()
+                clearSearch()
             } else {
                 committedSuggestion = nil
                 scheduleTextCommit(searchText)
@@ -2467,7 +2585,8 @@ struct MainView: View {
         }
     }
 
-    private func clearUnavailableSuggestionSearch() {
+    private func clearSearch() {
+        peopleTokens = []
         searchDebounce.cancel()
         clearPendingSuggestionText()
         semanticQuery?.clear()
@@ -2492,17 +2611,24 @@ struct MainView: View {
         searchHistory.clear()
     }
 
+    private var searchPerson: FacePersonID? { peopleTokens.first?.id }
+
+    private var committedPeopleFilter: MLPeopleQueryFilter? {
+        semanticQuery?.personFilter(for: searchPerson)
+    }
+
     private var normalizedCommittedSearchText: String {
         MLSmartSearchQueryCoordinator.normalized(committedSearchText)
     }
 
     private var isCommittedSemanticSearchPending: Bool {
-        committedSuggestionMatches == nil
-            && semanticQuery?.isResolving(committedQuery: normalizedCommittedSearchText) == true
+        MLSmartSearchQueryCoordinator.isProjectionPending(
+            semanticQuery, query: normalizedCommittedSearchText, person: searchPerson,
+            hasCommittedSuggestion: committedSuggestionMatches != nil)
     }
 
     private var committedSemanticMatches: PhotoSearchMatches? {
-        semanticQuery?.matches(forCommittedQuery: normalizedCommittedSearchText)
+        semanticQuery?.matches(forCommittedQuery: normalizedCommittedSearchText, person: searchPerson)
     }
 
     private func trashSelected() {
@@ -2560,15 +2686,19 @@ struct MainView: View {
 
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
-            Text(title)
-                .font(.headline)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 12)
-                .contentTransition(.interpolate)
-                .accessibilityAddTraits(.isHeader)
-                // Refresh the native title's measurement and accessibility label when its text changes.
-                .id(title)
+            if selection.personID != nil {
+                PersonTitle(model: people)
+            } else {
+                Text(title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 12)
+                    .contentTransition(.interpolate)
+                    .accessibilityAddTraits(.isHeader)
+                    // Refresh the native title's measurement and accessibility label when its text changes.
+                    .id(title)
+            }
         }
         .hidden(viewerModel != nil)
         .sharedBackgroundVisibility(.visible)
@@ -2579,6 +2709,8 @@ struct MainView: View {
                     similarViewer = nil
                 } else if viewerModel != nil {
                     closePhoto()
+                } else if selection.personID != nil {
+                    selection = .people
                 } else {
                     closeMapCluster()
                 }
@@ -2586,10 +2718,9 @@ struct MainView: View {
                 Label(L10n.string("toolbar.back"), systemImage: "chevron.left")
             }
             .help(
-                similarViewer != nil
-                    ? L10n.string("toolbar.back") : String(localized: "toolbar.back_to_library"))
+                similarViewer != nil ? L10n.string("toolbar.back") : backToLibraryHelp)
         }
-        .hidden(viewerModel == nil && !(selection == .map && mapClusterPresentation != nil))
+        .hidden(viewerModel == nil && !showsMapClusterGrid && selection.personID == nil)
         .sharedBackgroundVisibility(.visible)
 
         if let viewerModel {
@@ -2732,6 +2863,13 @@ struct MainView: View {
             if case .album = selection {
                 ToolbarItem(placement: .primaryAction) { albumActionsToolbarMenu }
                 ToolbarSpacer(.fixed, placement: .primaryAction)
+            }
+            if selection.personID != nil && !selectedUIDs.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    PersonPhotoActions(
+                        model: people, selection: selectedUIDs, stillShown: stillShowsPersonPhotos,
+                        completed: endSelection)
+                }
             }
             if selection == .duplicates, let duplicates, duplicatesRoute.offersMergeAll(of: duplicates) {
                 ToolbarItem(placement: .primaryAction) {

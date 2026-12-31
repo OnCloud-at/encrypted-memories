@@ -86,6 +86,7 @@ targets:
       - Shared/IntroductionPages.swift
       - Shared/IntroductionArtwork.swift
       - {path: Shared/IntroductionPhotos, type: folder, buildPhase: resources}
+      - Shared/PersonContactDetails.swift
     dependencies:
       - target: EncryptedMemoriesWidget
       - package: EncryptedMemoriesKit
@@ -216,6 +217,7 @@ targets:
       - Shared/IntroductionPages.swift
       - Shared/IntroductionArtwork.swift
       - {path: Shared/IntroductionPhotos, type: folder, buildPhase: resources}
+      - Shared/PersonContactDetails.swift
     dependencies:
       - target: EncryptedMemoriesMobileWidget
       - package: EncryptedMemoriesKit

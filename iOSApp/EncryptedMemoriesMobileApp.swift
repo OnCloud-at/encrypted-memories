@@ -539,7 +539,12 @@ private struct MobileMainTabView: View {
                     viewerRouter: viewerRouter,
                     showsInfoInitially: presentation.showsInfoInitially,
                     followsLibraryReplacements: presentation.followsLibraryReplacements,
-                    duplicateGroup: presentation.duplicateGroup
+                    duplicateGroup: presentation.duplicateGroup,
+                    openPerson: { person in
+                        viewerRouter.presentation = nil
+                        collectionsPath = [.people, .person(person.rawValue)]
+                        selection = .collections
+                    }
                 )
             }
             // A revert that failed after its viewer closed. The alert waits until no viewer is up, because an alert
@@ -642,6 +647,16 @@ private struct MobileSearchTabScreen: View {
     @Binding var searchText: String
     @Binding var searchScope: MLSearchScope
     @State private var history = TimelineSearchHistory()
+    @State private var peopleTokens: [PeopleSearchToken] = []
+    @State private var peopleSuggestions = PeopleSearchSuggestions()
+    @State private var tokenPortrait: (face: StoredFace, image: UIImage)?
+
+    private func selectPerson(_ person: PeopleSearchToken) {
+        activeSuggestion = nil
+        pendingSavedSuggestion = nil
+        peopleTokens = [person]
+        searchText = ""
+    }
     @FocusState private var isSearchFocused: Bool
     /// Structured suggestions that were selected from the landing, keyed by their title in the history.
     @State private var historySuggestions: [String: TimelineSearchSuggestion] = [:]
@@ -652,6 +667,10 @@ private struct MobileSearchTabScreen: View {
     private var discovery: SmartSearchDiscoveryModel { libraryModel.searchSuggestions.discovery }
 
     var body: some View {
+        let text = MLSmartSearchQueryCoordinator.normalized(searchText)
+        let request = PeopleSearchSuggestions.Request(
+            text, search: isActive && peopleTokens.isEmpty && !text.isEmpty ? libraryModel.smartSearch : nil)
+        let tokenFace = peopleTokens.first?.cover
         MobileTimelineScreen(
             surface: .search,
             isActive: isActive,
@@ -667,13 +686,54 @@ private struct MobileSearchTabScreen: View {
                 onSelectSuggestion: select,
                 onClearHistory: clearHistory
             ),
-            activeSearchSuggestion: activeSuggestion
+            activeSearchSuggestion: activeSuggestion,
+            searchPerson: peopleTokens.first?.id,
+            clearSearchPerson: { peopleTokens = [] }
         )
         .searchable(
             text: $searchText,
+            tokens: $peopleTokens,
             placement: tabBarPlacement == .topBar ? .navigationBarDrawer(displayMode: .always) : .automatic,
             prompt: Text(L10n.string("search.prompt \(L10n.string("library.title"))"))
-        )
+        ) { person in
+            Label {
+                Text(person.name)
+            } icon: {
+                if let tokenPortrait, tokenPortrait.face == person.cover {
+                    Image(uiImage: tokenPortrait.image).renderingMode(.original)
+                } else {
+                    Image(systemName: "person.crop.circle")
+                }
+            }
+        }
+        .searchSuggestions {
+            if !text.isEmpty, peopleTokens.isEmpty {
+                PeopleSearchChoices(
+                    peopleSuggestions.matching(searchText, search: libraryModel.smartSearch),
+                    thumbnail: libraryModel.peopleThumbnail, select: selectPerson)
+            }
+        }
+        .task(id: request) {
+            await peopleSuggestions.follow(request, search: libraryModel.smartSearch)
+        }
+        .task(id: tokenFace) {
+            tokenPortrait = nil
+            guard let tokenFace,
+                let crop = await PeoplePortrait.image(of: tokenFace, thumbnail: libraryModel.peopleThumbnail)
+            else { return }
+            let size = CGSize(width: 18, height: 18)
+            let bounds = CGRect(origin: .zero, size: size)
+            let image = UIGraphicsImageRenderer(size: size).image { _ in
+                UIBezierPath(ovalIn: bounds).addClip()
+                UIImage(cgImage: crop).draw(in: bounds)
+            }
+            tokenPortrait = (tokenFace, image)
+        }
+        .onChange(of: PeopleModel.sourceID(libraryModel.smartSearch)) { oldSource, _ in
+            guard oldSource != nil, !peopleTokens.isEmpty else { return }
+            peopleTokens = []
+            searchText = ""
+        }
         .searchFocused($isSearchFocused)
         .onChange(of: isActive, initial: true) { _, active in
             isSearchFocused = active && tabBarPlacement == .topBar
@@ -800,6 +860,7 @@ private struct MobileSearchTabScreen: View {
     }
 
     private func select(_ suggestion: TimelineSearchSuggestion) {
+        peopleTokens = []
         if !SmartSearchDiscoveryModel.isSavedRow(suggestion) {
             activeSuggestion = suggestion
             historySuggestions[suggestion.query] = suggestion
@@ -833,6 +894,7 @@ private struct MobileSearchTabScreen: View {
 
     private func selectRecent(_ entry: MobileSearchRecentEntry) {
         guard let stored = entry.suggestion else {
+            peopleTokens = []
             activeSuggestion = nil
             searchText = entry.query
             record(entry.query)

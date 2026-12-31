@@ -7,28 +7,6 @@ import XCTest
 
 final class AlbumFailurePresentationTests: XCTestCase {
     @MainActor
-    func testAnAlbumSectionExistsOnlyWhileItHoldsSomethingToOpenOrUse() async {
-        var capabilities = AlbumCapabilities.sdkCatalogAndWrites
-        capabilities.canCreate = false
-        let backend = FakeAlbumBackend(capabilities: capabilities, albums: [])
-        let coordinator = AlbumActionCoordinator(repository: repository(backend))
-        XCTAssertTrue(coordinator.showsAlbumsSection, "the first load shows its loading row")
-        XCTAssertFalse(coordinator.showsSharedAlbumsSection)
-
-        await coordinator.refresh()
-        await coordinator.refreshSharedAlbums()
-        XCTAssertFalse(coordinator.showsAlbumsSection)
-        XCTAssertFalse(coordinator.showsSharedAlbumsSection)
-
-        backend.listError = URLError(.timedOut)
-        backend.sharedListError = URLError(.timedOut)
-        await coordinator.refresh()
-        await coordinator.refreshSharedAlbums()
-        XCTAssertTrue(coordinator.showsAlbumsSection, "a failed load is never shown as no albums")
-        XCTAssertTrue(coordinator.showsSharedAlbumsSection)
-    }
-
-    @MainActor
     func testCancelledReadsKeepCachedListsWithoutAnError() async {
         for error: any Error in [CancellationError(), URLError(.cancelled)] {
             let backend = FakeAlbumBackend(
@@ -62,11 +40,24 @@ final class AlbumFailurePresentationTests: XCTestCase {
 
     @MainActor
     func testManualReadAfterTransientFailureCanRecoverWithoutReplayingWrites() async {
-        let backend = FakeAlbumBackend(capabilities: .sdkCatalogAndWrites)
-        backend.listError = URLError(.notConnectedToInternet)
+        var capabilities = AlbumCapabilities.sdkCatalogAndWrites
+        capabilities.canCreate = false
+        let backend = FakeAlbumBackend(capabilities: capabilities, albums: [])
         let coordinator = AlbumActionCoordinator(repository: repository(backend))
+        XCTAssertTrue(coordinator.showsAlbumsSection, "the first load shows its loading row")
+        XCTAssertFalse(coordinator.showsSharedAlbumsSection)
         await coordinator.refresh()
-        XCTAssertEqual(backend.listAlbumRequests, 1)
+        await coordinator.refreshSharedAlbums()
+        XCTAssertFalse(coordinator.showsAlbumsSection)
+        XCTAssertFalse(coordinator.showsSharedAlbumsSection)
+
+        backend.listError = URLError(.notConnectedToInternet)
+        backend.sharedListError = URLError(.timedOut)
+        await coordinator.refresh()
+        await coordinator.refreshSharedAlbums()
+        XCTAssertTrue(coordinator.showsAlbumsSection, "a failed load is never shown as no albums")
+        XCTAssertTrue(coordinator.showsSharedAlbumsSection)
+        XCTAssertEqual(backend.listAlbumRequests, 2)
         XCTAssertEqual(coordinator.loadErrorMessage, L10n.string("albums.load_failed_message"))
 
         backend.listError = nil
@@ -75,7 +66,7 @@ final class AlbumFailurePresentationTests: XCTestCase {
 
         XCTAssertEqual(coordinator.albums.map(\.id), ["recovered"])
         XCTAssertNil(coordinator.loadErrorMessage)
-        XCTAssertEqual(backend.listAlbumRequests, 2)
+        XCTAssertEqual(backend.listAlbumRequests, 3)
         XCTAssertTrue(backend.created.isEmpty)
         XCTAssertTrue(backend.added.isEmpty)
         XCTAssertTrue(backend.deleted.isEmpty)

@@ -27,7 +27,12 @@ struct SidebarView: View {
     @State private var pendingSharedAlbumLeave: SharedAlbumSummary?
 
     var body: some View {
-        List(selection: Binding(get: { selection }, set: { if let v = $0 { selection = v } })) {
+        List(
+            selection: Binding<PhotoFilter?>(
+                get: { selection.personID == nil ? selection : .people },
+                set: { if let route = $0 { selection = route } }
+            )
+        ) {
             ForEach(catalog.sections, id: \.self) { section in
                 if section == .mediaTypes, let title = section.title {
                     Section(title, isExpanded: $mediaTypesExpanded) {

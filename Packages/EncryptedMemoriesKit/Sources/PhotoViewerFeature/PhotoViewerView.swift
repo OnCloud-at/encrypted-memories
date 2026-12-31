@@ -196,6 +196,7 @@ public struct PhotoViewerView: View {
     )
 
     private let similarPhotos: SimilarPhotos?
+    private let extraInfo: (PhotoItem) -> AnyView
 
     private let mediaTransition = ViewerMediaTransitionStyle.standard
 
@@ -207,7 +208,8 @@ public struct PhotoViewerView: View {
         onPinchDismissEnded: @escaping (Bool) -> Void = { _ in },
         isDismissing: Bool = false,
         itemFilmstripLabel: String? = nil,
-        similarPhotos: SimilarPhotos? = nil
+        similarPhotos: SimilarPhotos? = nil,
+        extraInfo: @escaping (PhotoItem) -> AnyView = { _ in AnyView(EmptyView()) }
     ) {
         _model = State(initialValue: model)
         self.onClose = onClose
@@ -217,6 +219,7 @@ public struct PhotoViewerView: View {
         self.isDismissing = isDismissing
         self.itemFilmstripLabel = itemFilmstripLabel
         self.similarPhotos = similarPhotos
+        self.extraInfo = extraInfo
     }
 
     public var body: some View {
@@ -241,7 +244,8 @@ public struct PhotoViewerView: View {
                 canLoadAlbumMemberships: model.canLoadAlbumMemberships,
                 isLoadingAlbumMemberships: model.isLoadingAlbumMemberships,
                 albumMembershipsLoadFailed: model.albumMembershipsLoadFailed,
-                onRetry: { model.retryMetadata() }
+                onRetry: { model.retryMetadata() },
+                extraInfo: extraInfo(model.current)
             ) {
                 if model.showInfo, let similarPhotos {
                     ViewerSimilarPhotosSection(

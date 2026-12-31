@@ -132,6 +132,7 @@ final class SQLiteStoreConnectionTests: XCTestCase {
             connection.markFailed(resultCode: SQLITE_BUSY)
             connection.markFailed(resultCode: SQLITE_CORRUPT)
             connection.markFailed(resultCode: SQLITE_FULL)
+            XCTAssertEqual(connection.lastFailureResultCode, SQLITE_FULL)
         }
         XCTAssertFalse(connection.isOperationalAfterRecovery())
     }

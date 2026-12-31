@@ -19,6 +19,8 @@
 	<string>$(ENCRYPTED_MEMORIES_BUILD_COMMIT)</string>
 	<key>EncryptedMemoriesProtonChannel</key>
 	<string>$(ENCRYPTED_MEMORIES_PROTON_CHANNEL)</string>
+	<key>NSContactsUsageDescription</key>
+	<string>The app copies the name, nickname and birthday of the contact you choose.</string>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>

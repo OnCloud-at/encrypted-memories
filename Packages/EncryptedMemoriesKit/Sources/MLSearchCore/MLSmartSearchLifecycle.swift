@@ -198,7 +198,12 @@ public actor MLSmartSearchLifecycle {
     private var semanticUnavailableLibraryGeneration: UInt64?
     private var nativeUnavailableAssetUIDs: Set<PhotoUID> = []
     private var libraryGeneration: UInt64 = 0
+    private var peopleInventoryCache: (inventory: MLAssetInventorySnapshot, photos: Set<PhotoUID>)?
     private var peopleRevision = MLNameRevision() {
+        didSet { oldValue.invalidate() }
+    }
+    private var personAccess: [FacePersonID: MLNameRevision] = [:]
+    private var visibilityRevision = MLNameRevision() {
         didSet { oldValue.invalidate() }
     }
     private var semanticIndexedLibraryGeneration: UInt64?
@@ -313,55 +318,178 @@ public actor MLSmartSearchLifecycle {
         if let faces = deps.faces { Task { await faces.notifyObservers() } }
     }
 
+    private func readablePeopleRevision() -> MLNameRevision {
+        if !peopleRevision.valid { peopleRevision = MLNameRevision() }
+        return peopleRevision
+    }
+
+    private func access(to person: FacePersonID) -> MLNameRevision {
+        if let access = personAccess[person] { return access }
+        let access = MLNameRevision()
+        personAccess[person] = access
+        return access
+    }
+
+    private func revokeAllPeopleAccess() {
+        for access in personAccess.values { access.invalidate() }
+        personAccess.removeAll()
+        visibilityRevision = MLNameRevision()
+    }
+
+    private func visibility(for people: some Sequence<FacePersonID>) -> PeopleVisibility {
+        PeopleVisibility(
+            revision: visibilityRevision,
+            people: Dictionary(uniqueKeysWithValues: Set(people).map { ($0, access(to: $0)) }))
+    }
+
+    private func revokePeopleAccess<IDs: Sequence>(_ people: IDs) where IDs.Element == FacePersonID {
+        var revoked = false
+        for id in people {
+            if let access = personAccess.removeValue(forKey: id) {
+                access.invalidate()
+                revoked = true
+            }
+        }
+        if revoked { visibilityRevision = MLNameRevision() }
+    }
+
     private func readPeople<Result: Sendable>(
         includeProgress: Bool = false,
-        _ read: @Sendable (SQLiteFaceStore, MLAssetInventorySnapshot, Double?) throws -> Result
+        _ read:
+            @Sendable (SQLiteFaceStore, MLAssetInventorySnapshot, Set<PhotoUID>, Double?, MLNameRevision)
+            throws -> Result
     ) async throws -> Result {
         guard allowsPeople, let faces = deps.faces else { throw FaceStoreError.unavailable }
         let session = sessionGeneration
         let library = libraryGeneration
-        let revision = peopleRevision
         let model = catalog.faceModel
         let inventory = await deps.assetsProvider()
+        guard allowsPeople, session == sessionGeneration, library == libraryGeneration else {
+            throw FaceStoreError.changed
+        }
+        let photos: Set<PhotoUID>
+        if let cached = peopleInventoryCache, cached.inventory == inventory {
+            photos = cached.photos
+        } else {
+            photos = Set(inventory.uidsForFaces)
+            peopleInventoryCache = (inventory, photos)
+        }
+        let currentRevision = readablePeopleRevision()
         let progress = includeProgress ? await faces.progress(for: library, model: model, inventory: inventory) : nil
-        guard allowsPeople, session == sessionGeneration,
-            let result = try await faces.read({ try read($0, inventory, progress) })
-        else { throw FaceStoreError.unavailable }
+        guard allowsPeople, session == sessionGeneration else { throw FaceStoreError.changed }
+        let outcome = try await faces.read { store in
+            Swift.Result {
+                try store.observe(currentRevision) { [weak faces] in
+                    Task { await faces?.notifyObservers() }
+                }
+                return try read(store, inventory, photos, progress, currentRevision)
+            }
+        }
         let current = await deps.assetsProvider()
         guard allowsPeople, session == sessionGeneration, library == libraryGeneration,
-            revision === peopleRevision, model == catalog.faceModel, inventory == current
+            currentRevision === peopleRevision, currentRevision.valid, model == catalog.faceModel, inventory == current
         else { throw FaceStoreError.changed }
+        guard let result = try outcome?.get() else { throw FaceStoreError.unavailable }
         return result
     }
 
-    public func peopleDirectory() async throws -> PeopleDirectory {
-        try await readPeople(includeProgress: true) {
-            try PeopleDirectory($0.persons(in: Set($1.uidsForFaces)), progress: $2)
+    public func peopleDirectory(retaining previous: PeopleDirectory? = nil) async throws -> PeopleDirectory {
+        let model = catalog.faceModel
+        let status: PeopleDirectory.Availability
+        if let model {
+            status = await deps.faces?.availability(for: model) ?? .unavailable
+        } else {
+            status = .unavailable
+        }
+        guard model == catalog.faceModel else { throw FaceStoreError.changed }
+        let library = libraryGeneration
+        let checkpoint = lastFaceStep?.directoryCheckpoint.map {
+            SQLiteFaceStore.DirectoryCheckpoint(library: library, bucket: $0)
+        }
+        let (answer, newPeople) = try await readPeople(includeProgress: true) {
+            store, inventory, photos, progress, revision -> (PeopleDirectory, [FacePersonID]?) in
+            let authoritative = inventory.isAuthoritativeForFaces
+            let availability = authoritative ? status : .pending
+            let confirmedProgress = authoritative ? progress : nil
+            let snapshot = try store.directory(
+                in: photos, revision: revision, checkpoint: confirmedProgress == nil ? nil : checkpoint)
+            if var previous, previous.contentID == snapshot.id, previous.isAuthoritative == authoritative {
+                previous.revision = revision
+                previous.progress = confirmedProgress
+                previous.availability = availability
+                return (previous, nil)
+            }
+            return (
+                PeopleDirectory(
+                    snapshot.people, progress: confirmedProgress, availability: availability, revision: revision,
+                    isAuthoritative: authoritative, contentID: snapshot.id
+                ),
+                snapshot.people.map(\.id)
+            )
+        }
+        var directory = answer
+        if let newPeople { directory.visibility = visibility(for: newPeople) }
+        return directory
+    }
+
+    public func peopleSearchSuggestions(query: String) async throws -> PeopleRead<[PeopleSearchToken]> {
+        try await readPeople { store, _, photos, _, revision in
+            try PeopleRead(store.nameSuggestions(in: photos, query: query), revision: revision)
         }
     }
 
-    /// Photo info can name a person before the group is large enough for the overview.
-    public func person(_ id: FacePersonID) async throws -> FacePerson? {
-        try await readPeople { store, inventory, _ in
-            try store.persons(minimumPhotos: 1, in: Set(inventory.uidsForFaces), matching: id)
-                .first { !$0.isHidden && $0.photoCount > 0 }
+    /// Person and photos are read together. A scope change invalidates both.
+    public func personDetail(_ id: FacePersonID) async throws -> PeopleRead<PersonPhotos> {
+        try await personDetail(id, includingEmpty: false)
+    }
+
+    private func personDetail(_ id: FacePersonID, includingEmpty: Bool) async throws -> PeopleRead<PersonPhotos> {
+        let access = access(to: id)
+        return try await readPeople { store, inventory, photos, _, revision in
+            let minimum = includingEmpty ? 0 : 1
+            let candidate = try store.persons(minimumPhotos: minimum, in: photos, matching: id).first
+            guard candidate?.areDetailsUnreadable != true else { throw FaceStoreError.unavailable }
+            let person = candidate.flatMap { !$0.isHidden && $0.photoCount >= minimum ? $0 : nil }
+            return PeopleRead(
+                .init(person: person, photos: person?.visiblePhotoUIDs ?? []), revision: revision,
+                isAuthoritative: inventory.isAuthoritativeForFaces, access: access)
         }
+    }
+
+    public func person(_ id: FacePersonID) async throws -> FacePerson? {
+        try await personDetail(id).current?.person
     }
 
     public func personPhotos(_ id: FacePersonID) async throws -> Set<PhotoUID> {
-        try await readPeople { store, inventory, _ in try store.visiblePhotos(of: id, in: Set(inventory.uidsForFaces)) }
+        try await readPeople { store, _, photos, _, _ in try store.visiblePhotos(of: id, in: photos) }
     }
 
-    public func people(in uid: PhotoUID) async throws -> [FaceInPhoto] {
-        try await readPeople { store, inventory, _ in
-            try inventory.uidsForFaces.contains(uid) ? store.faces(in: uid) : []
+    public func photoPeople(_ uid: PhotoUID) async throws -> PeopleRead<[FaceInPhoto]> {
+        var read = try await readPeople { store, inventory, photos, _, revision in
+            try PeopleRead(
+                photos.contains(uid) ? store.faces(in: uid, complete: true) : [],
+                revision: revision, isAuthoritative: inventory.isAuthoritativeForFaces)
+        }
+        read.visibility = visibility(for: (read.current ?? []).lazy.map(\.person))
+        return read
+    }
+
+    public func containsPeopleAnchor(_ face: FaceInPhoto) async throws -> Bool {
+        try await readPeople { store, inventory, photos, _, _ in
+            guard inventory.isAuthoritativeForFaces else { throw FaceStoreError.changed }
+            return try photos.contains(face.face.uid) && store.containsVisibleFace(face)
         }
     }
 
-    public func mergeCandidates(for person: FacePerson) async throws -> [FacePerson] {
-        try await readPeople { store, inventory, _ in
-            try store.mergeCandidates(
-                for: person, among: store.persons(minimumPhotos: 1, in: Set(inventory.uidsForFaces)))
+    public func people(in uid: PhotoUID) async throws -> [FaceInPhoto] {
+        try await photoPeople(uid).current ?? []
+    }
+
+    public func mergeCandidates(for person: FacePerson) async throws -> PeopleRead<[FacePerson]> {
+        try await readPeople { store, _, photos, _, revision in
+            try PeopleRead(
+                store.mergeCandidates(for: person, among: store.directory(in: photos, revision: revision).people),
+                revision: revision)
         }
     }
 
@@ -378,8 +506,19 @@ public actor MLSmartSearchLifecycle {
         else { throw FaceStoreError.unavailable }
         // No suspension between validating this library and committing the edit.
         let result = try store.apply(edit, in: Set(inventory.uidsForFaces))
-        peopleRevision = MLNameRevision()
-        notifyPeople()
+        switch edit {
+        case .hide(let person, _, _):
+            revokePeopleAccess([person.id])
+        case .merge(let people, let winner, _, _, _):
+            revokePeopleAccess(people.lazy.map(\.id).filter { $0 != winner })
+        case .undo(let correction):
+            revokePeopleAccess(correction.affectedPeople.filter { (try? store.permitsPerson($0)) != true })
+        default: break
+        }
+        if result?.canUndo == true || result == nil {
+            peopleRevision = MLNameRevision()
+            notifyPeople()
+        }
         return result
     }
 
@@ -668,6 +807,7 @@ public actor MLSmartSearchLifecycle {
         guard !isShutDown else { return }
         isShutDown = true
         peopleRevision.invalidate()
+        revokeAllPeopleAccess()
         resumeStateRestoreWaiters()
         begin(nil)
         recommendedStartTask?.cancel()
@@ -1007,6 +1147,7 @@ public actor MLSmartSearchLifecycle {
     /// The host's library changed (new or deleted assets): schedule an indexing catch-up.
     public func noteLibraryChanged() {
         libraryGeneration &+= 1
+        peopleInventoryCache = nil
         peopleRevision = MLNameRevision()
         lastFaceStep = nil
         inventoryKnown = false
@@ -1302,21 +1443,26 @@ public actor MLSmartSearchLifecycle {
     }
 
     func nameMatches(for text: String, ordinary: PhotoSearchMatches) async throws -> MLQueryMatches {
-        let revision = peopleRevision
-        let people = try await readPeople { store, inventory, _ in
-            guard inventory.isAuthoritativeForFaces else { return [PhotoUID]() }
-            let found = try store.photos(ofPeopleNamed: text)
-            return inventory.uidsForFaces.filter(found.contains)
+        try await readPeople { store, inventory, _, _, revision in
+            let people: [PhotoUID]
+            if inventory.isAuthoritativeForFaces {
+                let found = try store.photos(ofPeopleNamed: text)
+                people = inventory.uidsForFaces.filter(found.contains)
+            } else {
+                people = []
+            }
+            return MLQueryMatches(matches: ordinary.including(people: people), names: revision)
         }
-        return MLQueryMatches(matches: ordinary.including(people: people), names: revision)
     }
 
-    func queryMatches(_ text: String, scope: MLSearchScope, limit: Int) async throws -> MLQueryMatches {
+    func queryMatches(
+        _ text: String, scope: MLSearchScope, limit: Int, includeNames: Bool = true
+    ) async throws -> MLQueryMatches {
         guard !isShutDown, persistent.isEnabled, limit > 0 else {
             throw MLSmartSearchQueryError.unavailable
         }
         let generation = sessionGeneration
-        let revision = peopleRevision
+        let revision = readablePeopleRevision()
         let initialInventory = await deps.assetsProvider()
         guard generation == sessionGeneration, !isShutDown else {
             throw MLSmartSearchQueryError.staleEpoch
@@ -1355,7 +1501,7 @@ public actor MLSmartSearchLifecycle {
             }
         }
         var peopleUIDs: Set<PhotoUID> = []
-        if scope == .all, allowsPeople, initialInventory.isAuthoritativeForFaces,
+        if includeNames, scope == .all, allowsPeople, initialInventory.isAuthoritativeForFaces,
             let found = try? await deps.faces?.read({ try $0.photos(ofPeopleNamed: text) })
         {
             peopleUIDs = found
@@ -1365,9 +1511,13 @@ public actor MLSmartSearchLifecycle {
             currentInventory.sourceEpoch == initialInventory.sourceEpoch
         else { throw MLSmartSearchQueryError.staleEpoch }
         try Task.checkCancellation()
-        if revision !== peopleRevision { peopleUIDs.removeAll() }
+        if revision !== peopleRevision || !revision.valid { peopleUIDs.removeAll() }
         if let semanticFailure, peopleUIDs.isEmpty && nativeUIDs.isEmpty { throw semanticFailure }
-        guard hasBackend || !peopleUIDs.isEmpty else { throw MLSmartSearchQueryError.unavailable }
+        // A picked person can still be searched by filename when no ranking model is configured.
+        guard hasBackend || !peopleUIDs.isEmpty || (!includeNames && scope == .all && persistent.selectedModelID == nil)
+        else {
+            throw MLSmartSearchQueryError.unavailable
+        }
         let allowedUIDs = Set(currentInventory.uids)
         let ranked =
             scope == .all
@@ -1377,6 +1527,31 @@ public actor MLSmartSearchLifecycle {
         let people = peopleUIDs.isEmpty ? [] : currentInventory.uidsForFaces.filter(peopleUIDs.contains)
         let ordinary = PhotoSearchMatches(rankedUIDs: ranked.filter(allowedUIDs.contains))
         return MLQueryMatches(matches: ordinary.including(people: people), names: people.isEmpty ? nil : revision)
+    }
+
+    func pickedPersonMatches(
+        _ person: FacePersonID, words: String, scope: MLSearchScope, limit: Int,
+        ordinary: PhotoSearchMatches? = nil, retaining previous: MLPeopleQueryFilter? = nil
+    ) async throws -> MLQueryMatches? {
+        let inventory = await deps.assetsProvider()
+        guard inventory.isAuthoritativeForFaces else { throw MLPeopleMembershipPending() }
+        let detail: PeopleRead<PersonPhotos>
+        do {
+            detail = try await personDetail(person, includingEmpty: previous?.permitsRetaining(person) == true)
+        } catch FaceStoreError.changed {
+            throw MLPeopleMembershipPending()
+        }
+        if detail.isRevoked { return nil }
+        guard detail.isAuthoritative, let membership = detail.current else { throw MLPeopleMembershipPending() }
+        guard membership.person != nil else { return nil }
+
+        let ranked =
+            words.isEmpty || ordinary != nil
+            ? nil : try? await queryMatches(words, scope: scope, limit: limit, includeNames: false)
+        let matches = ordinary ?? ranked?.current ?? PhotoSearchMatches(rankedUIDs: [])
+        let current = await deps.assetsProvider()
+        guard allowsPeople, inventory == current, detail.current != nil else { throw MLPeopleMembershipPending() }
+        return MLQueryMatches(matches: matches, names: nil, person: .init(terms: words, membership: detail))
     }
 
     // MARK: - Activation
@@ -2307,7 +2482,9 @@ public actor MLSmartSearchLifecycle {
                 },
                 shouldContinue: { governor.permitsIndexing() && lease.shouldContinue() })
         }
-        if faceTurnIsCurrent(generation, library, model) { lastFaceStep = step }
+        guard faceTurnIsCurrent(generation, library, model), step != lastFaceStep else { return }
+        lastFaceStep = step
+        notifyPeople()
     }
 
     private func faceTurnIsCurrent(_ generation: UInt64, _ library: UInt64, _ model: MLModelCatalogEntry?) -> Bool {
@@ -2673,6 +2850,7 @@ public actor MLSmartSearchLifecycle {
         peopleRevision = MLNameRevision()
         persistent.pendingOperation = .purge
         persistent.isEnabled = false
+        revokeAllPeopleAccess()
         let root = deps.layout.rootDirectory
         let journal = Result {
             if operation != .purge(saved: true) {

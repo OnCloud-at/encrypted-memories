@@ -7,10 +7,18 @@ public struct UndoNoticeContent: Identifiable, Equatable {
     public let message: String
     public let systemImage: String
     public let undo: @MainActor () -> Void
+    public let consumesOnTap: Bool
+    public let canUndo: @MainActor () -> Bool
 
-    public init(message: String, systemImage: String, undo: @escaping @MainActor () -> Void) {
+    public init(
+        message: String, systemImage: String, consumesOnTap: Bool = true,
+        canUndo: @escaping @MainActor () -> Bool = { true },
+        undo: @escaping @MainActor () -> Void
+    ) {
         self.message = message
         self.systemImage = systemImage
+        self.consumesOnTap = consumesOnTap
+        self.canUndo = canUndo
         self.undo = undo
     }
 
@@ -55,11 +63,13 @@ public struct UndoNoticeOverlay: View {
                 .font(.footnote.weight(.medium))
                 .lineLimit(2)
             Button(L10n.string("action.undo")) {
-                self.notice = nil
+                guard notice.canUndo() else { return }
+                if notice.consumesOnTap { self.notice = nil }
                 notice.undo()
             }
             .font(.footnote.weight(.semibold))
             .buttonStyle(.borderless)
+            .disabled(!notice.canUndo())
         }
         .padding(.leading, 14)
         .padding(.trailing, 10)

@@ -92,6 +92,9 @@ import os
                             brightness: 0.45 + 0.5 * CGFloat(index % 6) / 6, alpha: 1
                         ).setFill()
                         context.fill(CGRect(x: 0, y: 0, width: 160, height: 160))
+                        if ProcessInfo.processInfo.arguments.contains(FixturePortrait.argument) {
+                            FixturePortrait.draw(index % FixturePortrait.count, in: context)
+                        }
                         // Photos of one color have no picture to compare.
                         if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesDuplicatesPossibleDetails") {
                             UIColor.black.setFill()
@@ -204,9 +207,12 @@ import os
             } else if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesIntroductionFirstSignIn") {
                 _ = installBackupFixture(named: "introduction-backup", install: { _ in true })
             }
-            if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesSmartCollectionsFixture") {
+            let drawsPeople = ProcessInfo.processInfo.arguments.contains(FixturePortrait.argument)
+            if drawsPeople || ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesSmartCollectionsFixture") {
                 runtime.libraryModel.installIsolatedSmartSearchForTesting(
-                    MobileFixtureSmartSearch.makeController(directory: cacheDirectory, pets: Array(items.prefix(3))))
+                    MobileFixtureSmartSearch.makeController(
+                        directory: cacheDirectory, pets: Array(items.prefix(3)),
+                        portraits: drawsPeople ? Array(items.prefix(36)).map(\.uid) : []))
             }
             if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesAlbumSyncReasonsFixture") {
                 installAlbumSyncReasonsFixture()

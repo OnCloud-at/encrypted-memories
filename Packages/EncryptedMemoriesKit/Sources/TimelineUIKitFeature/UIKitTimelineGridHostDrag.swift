@@ -266,6 +266,7 @@
                 // In selection mode a hold on an unselected photo selects a range instead of lifting it.
                 !host.swipeSelection.ownsLongPress(on: pressed)
             else { return [] }
+            host.cancelPhotoTap()
             let items = liftItems(around: pressed)
             // A Live Photo leaves as its still and its motion video.
             let files = OutboundMedia.files(for: items)
@@ -450,7 +451,7 @@
         func makeActionMenu(items: [PhotoItem]) -> UIMenu {
             let offered = host?.contextMenuActions?(items) ?? [.copy, .share]
             let groups: [UIMenuElement] = (0...3).compactMap { group in
-                let actions = offered.filter { $0.group == group }.map { action in
+                var actions = offered.filter { $0.group == group }.map { action in
                     UIAction(
                         title: action.title, image: UIImage(systemName: action.systemImage),
                         identifier: UIAction.Identifier(action.rawValue),
@@ -464,6 +465,7 @@
                         }
                     }
                 }
+                if group == 2 { actions += host?.additionalActions?(items) ?? [] }
                 guard !actions.isEmpty else { return nil }
                 let section = UIMenu(options: .displayInline, children: actions)
                 section.preferredElementSize = group == 0 ? .medium : .large

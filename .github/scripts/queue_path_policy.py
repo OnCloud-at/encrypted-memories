@@ -103,6 +103,7 @@ UI_TOOLING = (
     "Shared/IntroductionArtwork.swift",
     "Shared/IntroductionPages.swift",
     "Shared/Introductions.swift",
+    "Shared/PersonContactDetails.swift",
     "Shared/PrivacyInfo.xcprivacy",
     "iOSApp/Info.plist",
     "project.yml",
