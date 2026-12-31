@@ -132,6 +132,12 @@ import UploadCore
         try Data("not a merge journal".utf8).write(
             to: directory.appendingPathComponent(ExactDuplicateMergeJournalFileStore.fileName))
 
+        let local = await RecentlyDeletedEmptying.Prompt.prepare(
+            includesProtonTrash: false, checkingMergesWith: nil, accountDataDirectory: directory)
+        #expect(local == .confirm)
+        let remote = await RecentlyDeletedEmptying.Prompt.prepare(
+            includesProtonTrash: true, checkingMergesWith: nil, accountDataDirectory: directory)
+        #expect(remote == .failed(.journalUnreadable))
         await #expect(throws: RecentlyDeletedEmptying.PendingMergeCheck.self) {
             try await TrashEmptying.empty(
                 fixture.trash, pendingUIDs: [], removePending: nil, includesProtonTrash: true,
@@ -147,9 +153,15 @@ import UploadCore
         let fixture = Fixture()
         let trash = Trash(events: fixture.events, requiresExclusion: false, error: nil)
 
+        await #expect(throws: RecentlyDeletedEmptying.PendingMergeCheck.self) {
+            try await RecentlyDeletedEmptying.empty(trash, checkingMergesWith: nil, accountDataDirectory: nil)
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
         try await TrashEmptying.empty(
             trash, pendingUIDs: [], removePending: nil, includesProtonTrash: true,
-            checkingMergesWith: nil, accountDataDirectory: nil, commit: { fixture.events.add("commit") })
+            checkingMergesWith: nil, accountDataDirectory: directory, commit: { fixture.events.add("commit") })
 
         #expect(fixture.events.values == ["trash", "commit"])
     }
@@ -226,6 +238,8 @@ private struct Merger: ExactDuplicateMerging {
     let events: Events
     let confirmsNoPendingMerges: Bool
     let error: (any Error)?
+
+    func pendingMergeCount() -> Int? { confirmsNoPendingMerges ? 0 : 1 }
 
     func confirmNoPendingMerges() async -> Bool {
         events.add("check")

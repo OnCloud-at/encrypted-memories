@@ -108,9 +108,13 @@ public struct PlaybackFailedView: View {
 
     private var unavailableView: some View {
         ContentUnavailableView {
-            Label(Self.title, systemImage: Self.systemImage)
+            Label {
+                Text(Self.title).accessibilityIdentifier("viewer.playback.\(error.cause)")
+            } icon: {
+                Image(systemName: Self.systemImage)
+            }
         } description: {
-            Text(error.userMessage)
+            if let message = error.userMessage { Text(message) }
         } actions: {
             // A cause that is confirmed permanent shows no Try again.
             if error.isRetryable {

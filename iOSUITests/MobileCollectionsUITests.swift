@@ -57,6 +57,17 @@ final class MobileCollectionsUITests: XCTestCase {
         XCTAssertTrue(app.firstPhoto.waitForHostedExistence())
         XCTAssertEqual(app.photos.count, 3, "only the photos of the collection")
 
+        let photo = app.photos.matching(NSPredicate(format: "label == %@", app.firstPhoto.label)).firstMatch
+        photo.pressForGridPhotoMenu()
+        let delete = app.buttons["Delete"].firstMatch
+        XCTAssertTrue(delete.waitForHostedExistence(), "the collection photo offers Delete in its menu")
+        delete.tap()
+        let confirm = app.alerts.buttons["trash.confirmDelete"].firstMatch
+        XCTAssertTrue(confirm.waitForHostedExistence(timeout: XCUIApplication.dialogWaitTimeout))
+        confirm.tap()
+        XCTAssertTrue(photo.waitForHostedDisappearance(), "the confirmed photo leaves the collection")
+        XCTAssertEqual(app.photos.count, 2)
+
         app.backButton(to: "Collections").tap()
         app.openCollectionsRow(app.buttons["smartcollections.documents"], in: "Collections")
         XCTAssertTrue(app.staticTexts["library.empty.title"].waitForHostedExistence())

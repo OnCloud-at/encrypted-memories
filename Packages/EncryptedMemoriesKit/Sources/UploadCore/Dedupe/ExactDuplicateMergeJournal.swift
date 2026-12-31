@@ -184,11 +184,6 @@ public final class ExactDuplicateMergeJournalFileStore: ExactDuplicateMergeJourn
         }
     }
 
-    /// True when the journal cannot be read or decoded.
-    public func cannotBeRead() -> Bool {
-        Self.lock.withLock { read().intents == nil }
-    }
-
     public func prepareForWrites() -> ExactDuplicateMergeJournalState {
         Self.lock.withLock {
             guard read().intents != nil,

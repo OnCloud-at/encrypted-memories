@@ -5,6 +5,9 @@ import ProtonDriveSDK
 /// `HttpClientProtocol` implementation backed by `URLSession`. The SDK builds Drive API and
 /// storage requests; we add the session auth headers and perform the I/O, refreshing on 401.
 final class SDKHttpClient: HttpClientProtocol, @unchecked Sendable {
+    // The SDK preserves a Swift NSError's domain and code in its error chain.
+    static let rejectedReadRefresh = NSError(domain: "EncryptedMemories.SDKReadRefresh", code: 401)
+
     private let driveSession: DriveSession
     let urlSession: URLSession
     private let requestGovernor: ProtonRequestGovernor
@@ -46,11 +49,13 @@ final class SDKHttpClient: HttpClientProtocol, @unchecked Sendable {
         if !content.isEmpty { req.httpBody = content }
         Self.applyDriveJSONHeaders(&req, hasContent: !content.isEmpty)
 
+        let isRead = Self.isReadMethod(method)
         let result = await perform(
             req,
             credentialGeneration: credentialGeneration,
             retryOn401: true,
-            retryOn429: Self.canRetryAfterRateLimit(method: method)
+            retryOn429: isRead,
+            reportsReadRefreshFailure: isRead
         )
         switch result {
         case .success(let resp) where resp.statusCode >= 400:
@@ -236,7 +241,8 @@ final class SDKHttpClient: HttpClientProtocol, @unchecked Sendable {
         credentialGeneration: UInt64,
         retryOn401: Bool,
         retryOn429: Bool,
-        repeatsUnstartedWrites: Bool = true
+        repeatsUnstartedWrites: Bool = true,
+        reportsReadRefreshFailure: Bool = false
     ) async -> Result<HttpClientResponse, NSError> {
         do {
             let result = try await BufferedHTTPExecutor.perform(
@@ -246,7 +252,13 @@ final class SDKHttpClient: HttpClientProtocol, @unchecked Sendable {
                 retryOn401: retryOn401, retryOn429: retryOn429, repeatsUnstartedWrites: repeatsUnstartedWrites,
                 retryAfterRateLimit: { $0 },
                 refreshAfterUnauthorized: { attempt in
-                    guard await self.driveSession.refreshToken(after: attempt.credentialGeneration) else { return nil }
+                    let outcome = await self.driveSession.refreshToken(after: attempt.credentialGeneration)
+                    guard outcome == .refreshed else {
+                        guard reportsReadRefreshFailure else { return nil }
+                        try Task.checkCancellation()
+                        if outcome == .rejected { throw Self.rejectedReadRefresh }
+                        throw URLError(.resourceUnavailable)
+                    }
                     var retry = attempt.request
                     let auth = self.driveSession.authorization()
                     for (key, value) in auth.headers { retry.setValue(value, forHTTPHeaderField: key) }
@@ -271,7 +283,7 @@ final class SDKHttpClient: HttpClientProtocol, @unchecked Sendable {
         return .api(method: method, path: request.url?.path(percentEncoded: true) ?? "")
     }
 
-    private static func canRetryAfterRateLimit(method: String) -> Bool {
+    private static func isReadMethod(_ method: String) -> Bool {
         switch method.uppercased() {
         case "GET", "HEAD": true
         default: false

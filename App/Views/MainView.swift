@@ -151,8 +151,11 @@ struct MainView: View {
     @State private var pendingExportZipName: String?
     /// Above this many selected items, downloading a ZIP asks for confirmation first.
     private let largeExportThreshold = 50
-    private struct TrashRequest {
+    private struct TrashRequest: PhotoDeletionRequest {
+        var uids: Set<PhotoUID> { Set(items.map(\.uid)) }
+        let title: String
         let items: [PhotoItem]
+        let route: PhotoFilter
         let closeViewer: Bool
         let burstMessage: String?
         let pending: PendingGridSession.Deletion?
@@ -161,7 +164,7 @@ struct MainView: View {
 
     @State private var trashRequest: TrashRequest?
     @State private var confirmAlbumPhotoAction = false
-    @State private var confirmEmptyTrash = false
+    @State private var emptyPrompt: RecentlyDeletedEmptying.Prompt?
     @State private var isTrashMutating = false
     @State private var isEmptyingTrash = false
     @State private var isSavingToLibrary = false
@@ -290,9 +293,10 @@ struct MainView: View {
             synchronizedToolbar {
                 NavigationSplitView(columnVisibility: $columnVisibility) {
                     SidebarView(
+                        catalog: CollectionsCatalog(
+                            albums: albumActions, search: model.smartSearch?.snapshot, duplicates: duplicates,
+                            showsLibrary: true, showsMap: mapAndPlacesEnabled),
                         coordinator: albumActions,
-                        duplicates: duplicates,
-                        smartSearch: model.smartSearch?.snapshot,
                         thumbnailFeed: feed,
                         sourceAnalysisRevision: model.sourceAnalysisRevision,
                         selection: $selection,
@@ -358,6 +362,7 @@ struct MainView: View {
             }
             .onChange(of: libraryRefresh.isBusy) { _, _ in evaluateVeilLift() }
             .onChange(of: selection) { oldValue, newValue in
+                emptyPrompt = nil
                 revealMediaTypes(for: newValue)
                 selectionMode = false
                 selectedUIDs.removeAll()
@@ -527,38 +532,25 @@ struct MainView: View {
                 picker: picker, feed: feed, uploadBadges: timelineModel.pendingPresentation.uploadBadges,
                 makeGridModel: { TimelineViewModel(repository: backend, feed: feed.feedCore, library: backend) })
         }
-        .alert(
-            trashConfirmationTitle,
-            isPresented: Binding(
-                get: { trashRequest != nil }, set: { if !$0 { trashRequest = nil } }),
-            presenting: trashRequest
-        ) { request in
-            Button("alert.move_to_trash", role: .destructive) {
-                trashPhotos(request)
-            }
-            Button(L10n.string("action.cancel"), role: .cancel) {}
-        } message: { request in
-            Text(request.burstMessage ?? trashConfirmationMessage(count: request.items.count))
-        }
+        .photoDeletionAlert(
+            $trashRequest, shown: { request in { isShownForDeletion(request, $0) } },
+            onRefused: { trashActionFailureMessage = $0 }, confirm: trashPhotos
+        )
         .confirmationDialog(
             L10n.string("albums.remove_photos_title"),
             isPresented: $confirmAlbumPhotoAction,
             titleVisibility: .visible
         ) {
             Button(L10n.string("albums.remove_photos_action")) { removeSelectedFromCurrentAlbum() }
-            Button(L10n.string("albums.move_photos_to_trash"), role: .destructive) { trashSelected() }
+            Button(L10n.string("action.delete"), role: .destructive) { trashSelected() }
             Button(L10n.string("action.cancel"), role: .cancel) {}
         } message: {
             Text(L10n.string("albums.remove_photos_message"))
         }
-        .alert(L10n.string("trash.empty_title"), isPresented: $confirmEmptyTrash) {
-            Button(L10n.string("trash.empty_confirm"), role: .destructive) {
-                emptyTrash()
-            }
-            Button(L10n.string("action.cancel"), role: .cancel) {}
-        } message: {
-            Text(L10n.string("trash.empty_message"))
-        }
+        .emptyTrashAlert(
+            $emptyPrompt, lifetime: model.duplicatesLifetime, includesProtonTrash: !timelineModel.allItems.isEmpty,
+            duplicates: facade.exactDuplicates, directory: facade.accountDataDirectory, empty: emptyTrash
+        )
         .alert(L10n.string("albums.delete_title"), isPresented: $confirmDeleteAlbum) {
             Button(L10n.string("albums.delete_action"), role: .destructive) { deleteCurrentAlbum() }
             Button(L10n.string("action.cancel"), role: .cancel) {}
@@ -997,7 +989,7 @@ struct MainView: View {
                 }
             }
             .disabled(selectedUIDs.isEmpty || isTrashMutating)
-            .help("toolbar.restore_from_trash")
+            .help(L10n.string("contextmenu.restore"))
             .accessibilityLabel(
                 selectedUIDs.isEmpty
                     ? "a11y.restore_selected_from_trash" : "a11y.restore_count_from_trash \(selectedUIDs.count)")
@@ -1293,7 +1285,6 @@ struct MainView: View {
             burstProvider: backend,
             previewCache: offline.previewCache,
             originalsCache: offline.originalsCache,
-            cacheOriginals: offline.offlineEnabled,
             allowsVisibleDuplicateThumbnails: allowsVisibleDuplicateThumbnails,
             editedOriginalProvider: backend as? any EditedPhotoOriginalProviding,
             editedPhotoReverter: facade.editedPhotoReverter,
@@ -2010,7 +2001,7 @@ struct MainView: View {
             // A changed account ends the action with the same failure notice as a failed trash.
             @MainActor func facadeIsCurrent() -> Bool {
                 guard model.facade === facade else {
-                    trashActionFailureMessage = String(localized: "alert.trash_failed_message")
+                    trashActionFailureMessage = L10n.string("trash.delete_failed")
                     return false
                 }
                 return true
@@ -2018,7 +2009,7 @@ struct MainView: View {
             guard facadeIsCurrent() else { return }
             if items.count != request.items.count {
                 guard let pending = request.pending, await excludeFromBackup(pending) else {
-                    trashActionFailureMessage = String(localized: "alert.trash_failed_message")
+                    trashActionFailureMessage = L10n.string("trash.delete_failed")
                     return
                 }
                 if uids.isEmpty {
@@ -2052,7 +2043,7 @@ struct MainView: View {
                 if closeViewer { closePhoto() }
             } catch {
                 DebugLog.log("trash: FAILED n=\(uids.count) - \(error)")
-                trashActionFailureMessage = String(localized: "alert.trash_failed_message")
+                trashActionFailureMessage = L10n.string("trash.delete_failed")
             }
         }
     }
@@ -2127,8 +2118,7 @@ struct MainView: View {
                 selectedUIDs = []
                 selectionMode = false
             } catch {
-                trashActionFailureMessage = L10n.string(
-                    dynamicKey: RecentlyDeletedEmptying.failureMessageKey(for: error))
+                emptyPrompt = .failure(error)
             }
         }
     }
@@ -2361,7 +2351,7 @@ struct MainView: View {
                 await smartCollections.follow(selection.smartCollection, in: model.smartSearch)
             }
             .onChange(of: model.smartSearch?.snapshot.smartCollections ?? []) { _, available in
-                if let id = selection.smartCollection, !available.contains(id) { selection = .all }
+                if selection.isUnavailableSmartCollection(in: available) { selection = .all }
             }
     }
 
@@ -2525,11 +2515,20 @@ struct MainView: View {
         restorePhotos(items)
     }
 
+    private func isShownForDeletion(_ request: TrashRequest, _ uid: PhotoUID) -> Bool {
+        guard request.route == selection else { return false }
+        if request.closeViewer { return viewerModel?.mutations.moveToTrashItem?.uid == uid }
+        let showsGrid =
+            selection == .map ? mapClusterPresentation != nil : selection.hasTimeline && !showsTemporalBrowser
+        let proxy = selection == .map ? mapClusterGridProxy : gridProxy
+        return viewerModel == nil && showsGrid && proxy.showsDeletionTargets && proxy.containsItem?(uid) == true
+    }
+
     private func requestTrash(_ items: [PhotoItem], closeViewer: Bool) {
         guard !items.isEmpty else { return }
         let local = items.filter(\.uid.isLocalPending).map(\.uid)
         trashRequest = TrashRequest(
-            items: items, closeViewer: closeViewer,
+            title: L10n.deleteTitle(items: items), items: items, route: selection, closeViewer: closeViewer,
             burstMessage: closeViewer ? viewerModel?.mutations.burstMessage : nil,
             pending: local.isEmpty ? nil : model.pendingGrid?.prepareDeletion(local), facade: facade)
     }
@@ -2542,24 +2541,11 @@ struct MainView: View {
         viewer.rereadBurstForTrash { viewer in
             guard viewerModel === viewer else { return }
             if viewer.mutations.needsBurstReread {
-                trashActionFailureMessage = String(localized: "alert.trash_failed_message")
+                trashActionFailureMessage = L10n.string("trash.delete_failed")
             } else {
                 viewer.requestTrashChange(requestTrash)
             }
         }
-    }
-
-    private var trashConfirmationTitle: String {
-        let count = trashRequest?.items.count ?? 0
-        return count == 1
-            ? String(localized: "alert.trash_confirmation_title_one")
-            : String(localized: "alert.trash_confirmation_title_other \(count)")
-    }
-
-    private func trashConfirmationMessage(count: Int) -> String {
-        count == 1
-            ? String(localized: "alert.trash_confirmation_message_one")
-            : String(localized: "alert.trash_confirmation_message_other")
     }
 
     /// Applies detail controls at split-view scope. NavigationSplitView owns its default sidebar control so macOS
@@ -2705,7 +2691,7 @@ struct MainView: View {
                         Button {
                             viewerModel.requestTrashChange(restorePhotos)
                         } label: {
-                            Label("toolbar.restore_from_trash", systemImage: "arrow.uturn.backward")
+                            Label(L10n.string("contextmenu.restore"), systemImage: "arrow.uturn.backward")
                         }
                         .disabled(viewerModel.mutations.trashItem == nil)
                     case .saveToLibrary:
@@ -2721,7 +2707,7 @@ struct MainView: View {
                         Button(role: .destructive) {
                             requestViewerTrash(viewerModel)
                         } label: {
-                            Label("toolbar.move_to_trash", systemImage: "trash")
+                            Label(L10n.string("action.delete"), systemImage: "trash")
                         }
                         .disabled(!viewerModel.mutations.canRequestMoveToTrash)
                     }
@@ -2808,14 +2794,14 @@ struct MainView: View {
                 Button {
                     requestSelectedRemovalOrTrash()
                 } label: {
-                    Label("toolbar.move_selected_to_trash", systemImage: "trash").labelStyle(.iconOnly)
+                    Label(L10n.string("action.delete"), systemImage: "trash").labelStyle(.iconOnly)
                 }
                 // Command-Delete is the system-wide delete key equivalent. It opens the same confirmation
                 // as the button, so no selection leaves the library without the user confirming it.
                 .keyboardShortcut(.delete, modifiers: .command)
+                .accessibilityLabel(L10n.deleteSelectionLabel(count: selectedUIDs.count))
                 .disabled(selectedUIDs.isEmpty || isTrashMutating)
-                .help("toolbar.move_to_trash")
-                .accessibilityLabel("toolbar.move_selected_to_trash")
+                .help(L10n.string("action.delete"))
                 Button {
                     mutateFavorites(selectedUIDs)
                 } label: {
@@ -2849,11 +2835,11 @@ struct MainView: View {
             ToolbarItemGroup(placement: .secondaryAction) {
                 downloadActionItem
                 Button {
-                    confirmEmptyTrash = true
+                    emptyPrompt = .checking
                 } label: {
                     Label(L10n.string("trash.empty_button"), systemImage: "trash.slash").labelStyle(.iconOnly)
                 }
-                .disabled(timelineModel.gridItems.isEmpty || isEmptyingTrash || isTrashMutating)
+                .disabled(timelineModel.gridItems.isEmpty || isEmptyingTrash || isTrashMutating || emptyPrompt != nil)
                 .help(L10n.string("trash.empty_button"))
                 .accessibilityLabel(L10n.string("trash.empty_button"))
             }

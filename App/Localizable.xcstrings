@@ -111,13 +111,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Ordner sichern" } }
       }
     },
-    "settings.backup_full_disk_access_setup": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The first click opens Full Disk Access settings. Grant access, return here, then click Add Folder again." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Beim ersten Klick werden die Einstellungen für Festplattenvollzugriff geöffnet. Erteile den Zugriff, kehre hierher zurück und klicke erneut auf Ordner hinzufügen." } }
-      }
-    },
     "settings.backup_folder_not_connected": {
       "extractionState": "manual",
       "comment": "Shown under a watched folder whose bookmark does not resolve, for example because its drive is not connected.",
@@ -130,8 +123,8 @@
       "extractionState": "manual",
       "comment": "Shown under a watched folder whose bookmark resolves but must be renewed before the app may read the folder.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Access must be renewed - please add this folder again" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Zugriff muss erneuert werden - bitte Ordner erneut hinzufügen" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Access needs to be renewed. Add the folder again." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Zugriff muss erneuert werden. Füge den Ordner erneut hinzu." } }
       }
     },
     "settings.backup_folder_other_drive": {
@@ -318,23 +311,6 @@
         }
       }
     },
-    "action.delete": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delete"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Löschen"
-          }
-        }
-      }
-    },
     "albums.cover_failed_title": {
       "extractionState": "manual",
       "localizations": {
@@ -362,23 +338,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Aktion fehlgeschlagen"
-          }
-        }
-      }
-    },
-    "alert.trash_failed_message": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Moving to Trash did not finish."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Verschieben in den Papierkorb wurde nicht abgeschlossen."
           }
         }
       }
@@ -601,96 +560,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Exportieren"
-          }
-        }
-      }
-    },
-    "alert.trash_confirmation_title_one": {
-      "extractionState": "manual",
-      "comment": "Trash confirmation title (single photo).",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move photo to Trash?"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Foto in den Papierkorb verschieben?"
-          }
-        }
-      }
-    },
-    "alert.trash_confirmation_title_other %lld": {
-      "extractionState": "manual",
-      "comment": "Trash confirmation title (multiple photos). %lld is the count.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move %lld photos to Trash?"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld Fotos in den Papierkorb verschieben?"
-          }
-        }
-      }
-    },
-    "alert.trash_confirmation_message_one": {
-      "extractionState": "manual",
-      "comment": "Trash confirmation message (single photo).",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The photo will move to Recently Deleted."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Foto wird nach „Zuletzt gelöscht“ verschoben."
-          }
-        }
-      }
-    },
-    "alert.trash_confirmation_message_other": {
-      "extractionState": "manual",
-      "comment": "Trash confirmation message (multiple photos).",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The selected photos will move to Recently Deleted."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die ausgewählten Fotos werden nach „Zuletzt gelöscht“ verschoben."
-          }
-        }
-      }
-    },
-    "alert.move_to_trash": {
-      "extractionState": "manual",
-      "comment": "Destructive confirmation button.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move to Trash"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "In den Papierkorb verschieben"
           }
         }
       }
@@ -929,60 +798,6 @@
         }
       }
     },
-    "toolbar.move_to_trash": {
-      "extractionState": "manual",
-      "comment": "Move-to-trash button in the viewer/grid.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move to trash"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "In den Papierkorb verschieben"
-          }
-        }
-      }
-    },
-    "toolbar.restore_from_trash": {
-      "extractionState": "manual",
-      "comment": "Restore button in the trash view.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Restore from trash"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aus dem Papierkorb wiederherstellen"
-          }
-        }
-      }
-    },
-    "toolbar.move_selected_to_trash": {
-      "extractionState": "manual",
-      "comment": "Delete-selected button in the grid.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move selected to trash"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Auswahl in den Papierkorb verschieben"
-          }
-        }
-      }
-    },
     "toolbar.smaller_thumbnails": {
       "extractionState": "manual",
       "comment": "Zoom-out button.",
@@ -1164,13 +979,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Restore selected from trash"
+            "value": "Restore selected from Recently Deleted"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ausgewählte aus dem Papierkorb wiederherstellen"
+            "value": "Ausgewählte aus „Zuletzt gelöscht“ wiederherstellen"
           }
         }
       }
@@ -1185,13 +1000,13 @@
               "one": {
                 "stringUnit": {
                   "state": "translated",
-                  "value": "Restore %lld selected from trash"
+                  "value": "Restore %lld selected from Recently Deleted"
                 }
               },
               "other": {
                 "stringUnit": {
                   "state": "translated",
-                  "value": "Restore %lld selected from trash"
+                  "value": "Restore %lld selected from Recently Deleted"
                 }
               }
             }
@@ -1203,13 +1018,13 @@
               "one": {
                 "stringUnit": {
                   "state": "translated",
-                  "value": "%lld ausgewähltes Element aus dem Papierkorb wiederherstellen"
+                  "value": "%lld ausgewähltes Element aus „Zuletzt gelöscht“ wiederherstellen"
                 }
               },
               "other": {
                 "stringUnit": {
                   "state": "translated",
-                  "value": "%lld ausgewählte Elemente aus dem Papierkorb wiederherstellen"
+                  "value": "%lld ausgewählte Elemente aus „Zuletzt gelöscht“ wiederherstellen"
                 }
               }
             }
@@ -1307,60 +1122,6 @@
         }
       }
     },
-    "settings.offline_library_toggle": {
-      "extractionState": "manual",
-      "comment": "Toggle label.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline Library"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline-Mediathek"
-          }
-        }
-      }
-    },
-    "settings.offline_library_help": {
-      "extractionState": "manual",
-      "comment": "Help text under the Offline Library toggle.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Opened photos are stored locally (encrypted) and stay available offline while there is enough free space. Offline you only get thumbnails and photos you already opened - no videos."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Geöffnete Fotos werden lokal (verschlüsselt) gespeichert und sind offline verfügbar, solange genug Speicher frei ist. Offline gibt es nur Thumbnails und bereits geöffnete Fotos – keine Videos."
-          }
-        }
-      }
-    },
-    "settings.library_offline_section": {
-      "extractionState": "manual",
-      "comment": "Section header.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Library / Offline"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mediathek / Offline"
-          }
-        }
-      }
-    },
     "settings.offline_cache_label": {
       "extractionState": "manual",
       "comment": "Label for the cache-size row.",
@@ -1393,24 +1154,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Offline-Cache löschen …"
-          }
-        }
-      }
-    },
-    "settings.cache_deletion_help": {
-      "extractionState": "manual",
-      "comment": "Explains cache-retention behavior.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Deletes everything cached on disk - thumbnails, previews, and originals - for the current account, as if you just signed in. Thumbnails re-crawl automatically."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Löscht alles lokal Gecachte - Thumbnails, Vorschauen und Originale - für den aktuellen Account, wie frisch eingeloggt. Thumbnails werden automatisch neu geladen."
           }
         }
       }
@@ -1469,24 +1212,6 @@
         }
       }
     },
-    "alert.delete_offline_cache_message %@": {
-      "extractionState": "manual",
-      "comment": "Confirmation message. %@ is the cache size.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Everything cached on disk (%@) - thumbnails, previews, and originals - will be removed for this account. Thumbnails re-crawl automatically."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Alles lokal Gecachte (%@) - Thumbnails, Vorschauen und Originale - wird für diesen Account entfernt. Thumbnails werden automatisch neu geladen."
-          }
-        }
-      }
-    },
     "settings.storage_section": {
       "extractionState": "manual",
       "comment": "Settings section header for Proton storage quota.",
@@ -1501,60 +1226,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Speicher"
-          }
-        }
-      }
-    },
-    "settings.disable_offline_title": {
-      "extractionState": "manual",
-      "comment": "Confirm dialog title for turning off the offline library.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Turn off Offline Library?"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline-Mediathek ausschalten?"
-          }
-        }
-      }
-    },
-    "settings.disable_offline_message %@": {
-      "extractionState": "manual",
-      "comment": "Confirm message. %@ is the size of cached originals to be deleted.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This removes %@ of cached full-resolution originals. Thumbnails and previews are kept."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dadurch werden %@ gecachte Originale in voller Auflösung entfernt. Thumbnails und Vorschauen bleiben erhalten."
-          }
-        }
-      }
-    },
-    "settings.disable_offline_confirm": {
-      "extractionState": "manual",
-      "comment": "Destructive confirm button: turn off offline + purge originals.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Turn Off & Delete"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ausschalten & löschen"
           }
         }
       }

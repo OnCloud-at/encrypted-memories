@@ -149,6 +149,33 @@ import Testing
         #expect(projection.snapshot.items.map(\.uid) == [favoriteVideo.uid])
     }
 
+    @Test func onlyACompletedResultCanRemoveSelectedPhotos() {
+        let visible = item("visible", seconds: 1)
+        let hidden = item("hidden", seconds: 2)
+        let selected: Set<PhotoUID> = [visible.uid, hidden.uid]
+        let result = TimelineSnapshot(orderedItems: [visible])
+
+        #expect(TimelineSnapshot.retainedSelection(selected, in: nil) == selected)
+        #expect(TimelineSnapshot.retainedSelection(selected, in: result) == [visible.uid])
+        #expect(TimelineSnapshot.retainedSelection(selected, in: TimelineSnapshot()).isEmpty)
+
+        let names = PhotoNameIndex(names: [visible.uid: "Strand.jpg", hidden.uid: "Wald.jpg"], revision: 1)
+        let smartCollection = TimelineSearchProjectionKey(
+            sourceRevision: 1, query: "", context: .init(activeFilter: .all), semanticMatches: nil,
+            collectionUIDs: [visible.uid])
+        let albumSearch = TimelineSearchProjectionKey(
+            sourceRevision: 1, query: "Strand.jpg",
+            context: .init(activeFilter: .album(id: "album", title: "Album"), photoNames: names),
+            semanticMatches: nil)
+        for key in [smartCollection, albumSearch] {
+            let shown = TimelineSearchProjection(key: key, sections: [section([visible, hidden])]).snapshot
+            #expect(shown.items.map(\.uid) == [visible.uid])
+            #expect(PhotoDeletionPolicy.allows([visible.uid], shown: { shown.index(of: $0) != nil }))
+            #expect(!PhotoDeletionPolicy.allows(selected, shown: { shown.index(of: $0) != nil }))
+        }
+        #expect(!PhotoDeletionPolicy.allows([visible.uid], shown: { _ in false }))
+    }
+
     private func item(
         _ id: String,
         seconds: Double,

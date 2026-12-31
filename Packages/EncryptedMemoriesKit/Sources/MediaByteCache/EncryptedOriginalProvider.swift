@@ -56,7 +56,7 @@ public struct EncryptedOriginalProvider: Sendable {
         self.sessionLease = cache?.captureSessionLease()
     }
 
-    private func leaseIsCurrent() -> Bool {
+    package func leaseIsCurrent() -> Bool {
         guard let cache, let sessionLease else { return true }
         return cache.isCurrentSessionLease(sessionLease)
     }
@@ -66,10 +66,24 @@ public struct EncryptedOriginalProvider: Sendable {
         for uid: PhotoUID,
         onProgress: @escaping @Sendable (Double) -> Void = { _ in }
     ) async throws -> Data {
+        let result = try await originalBytes(for: uid, onProgress: onProgress, decode: { _ in () })
+        await result.persist?()
+        guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
+        return result.data
+    }
+
+    /// A caller that displays the decoded image can accept it before starting the optional cache write.
+    package typealias Write = @Sendable () async -> Void
+
+    /// A cached original that cannot be decoded is fetched again.
+    package func originalBytes<Decoded: Sendable>(
+        for uid: PhotoUID, onProgress: @escaping @Sendable (Double) -> Void,
+        decode: @escaping @Sendable (Data) -> Decoded?
+    ) async throws -> (data: Data, decoded: Decoded?, persist: Write?) {
         try await data(
-            for: uid, onProgress: onProgress, limit: { $0.enforceOriginalsLimit(ifCurrent: $1) }, decode: { _ in () },
+            for: uid, onProgress: onProgress, limit: { $0.enforceOriginalsLimit(ifCurrent: $1) }, decode: decode,
             load: { try await media.originalData(for: uid, onProgress: onProgress) }
-        ).data
+        )
     }
 
     /// What `decode` makes of the preview, cache-first; the cache holds previews and keeps its own fixed limit. A cached
@@ -79,46 +93,41 @@ public struct EncryptedOriginalProvider: Sendable {
         for uid: PhotoUID, decode: @escaping @Sendable (Data) -> Decoded?
     ) async throws -> Decoded? {
         let source = uid.isLocalPending ? Self(media: media, cache: nil, policy: policy) : self
-        return try await source.data(for: uid, decode: decode) { try await media.preview(for: uid) }.decoded
+        let result = try await source.data(for: uid, decode: decode) { try await media.preview(for: uid) }
+        await result.persist?()
+        guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
+        return result.decoded
     }
 
-    private func data<Decoded: Sendable>(
+    func data<Decoded: Sendable>(
         for uid: PhotoUID,
         onProgress: @Sendable (Double) -> Void = { _ in },
         limit: @escaping @Sendable (ThumbnailCache, CacheWriterGeneration.Token) -> Void = { _, _ in },
         decode: @escaping @Sendable (Data) -> Decoded?,
         load: () async throws -> Data
-    ) async throws -> (data: Data, decoded: Decoded?) {
+    ) async throws -> (data: Data, decoded: Decoded?, persist: Write?) {
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
-        if let cache {
-            try Task.checkCancellation()
-            let readGeneration = cache.captureWriterGeneration()
+        try Task.checkCancellation()
+        // A clear during either the lookup or the fetch must also reject the resulting write.
+        let generation = cache?.captureWriterGeneration()
+        if let cache, let generation {
             // Encrypted read + AES-GCM decrypt off the caller's actor; bump LRU on a hit.
             let cached = await Task.detached(priority: .userInitiated) { () -> (Data, Decoded)? in
-                guard cache.isCurrentWriterGeneration(readGeneration) else { return nil }
+                guard cache.isCurrentWriterGeneration(generation) else { return nil }
                 guard let data = cache.diskData(for: uid), let decoded = decode(data) else { return nil }
-                guard cache.isCurrentWriterGeneration(readGeneration) else { return nil }
-                _ = cache.touch(uid, ifCurrent: readGeneration)
+                guard cache.isCurrentWriterGeneration(generation) else { return nil }
+                _ = cache.touch(uid, ifCurrent: generation)
                 return (data, decoded)
             }.value
             if let cached {
-                guard leaseIsCurrent(), cache.isCurrentWriterGeneration(readGeneration) else {
+                guard leaseIsCurrent(), cache.isCurrentWriterGeneration(generation) else {
                     throw EncryptedOriginalProviderError.sessionInvalidated
                 }
                 onProgress(1)  // a warm hit "completes" immediately for progress UIs
-                return cached
+                return (cached.0, cached.1, nil)
             }
         }
 
-        // Capture the writer generation before entering the non-cooperative backend. A clear or sign-out
-        // during that await must reject the late cache write. The separate owner lease below distinguishes
-        // an ordinary same-account clear from an account/session replacement.
-        let writerGeneration: CacheWriterGeneration.Token?
-        if let cache, policy.storeOnMiss {
-            writerGeneration = cache.captureWriterGeneration()
-        } else {
-            writerGeneration = nil
-        }
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
 
         try Task.checkCancellation()
@@ -126,21 +135,18 @@ public struct EncryptedOriginalProvider: Sendable {
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
         try Task.checkCancellation()
 
-        if let cache, policy.storeOnMiss, let writerGeneration {
-            // Seal + write + LRU-cap off the caller's actor.
-            _ = await Task.detached(priority: .utility) {
-                let result = cache.storeToDisk(data, for: uid, ifCurrent: writerGeneration)
-                guard result != .stale else { return result }
-                limit(cache, writerGeneration)
-                return result
-            }.value
-            guard leaseIsCurrent() else {
-                throw EncryptedOriginalProviderError.sessionInvalidated
-            }
-        }
-        try Task.checkCancellation()
         let decoded = await Task.detached(priority: .userInitiated) { decode(data) }.value
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
-        return (data, decoded)
+        guard decoded != nil, let cache, policy.storeOnMiss, let generation else { return (data, decoded, nil) }
+        return (
+            data, decoded,
+            {
+                guard !Task.isCancelled else { return }
+                await Task.detached(priority: .utility) {
+                    guard cache.storeToDisk(data, for: uid, ifCurrent: generation) == .stored else { return }
+                    limit(cache, generation)
+                }.value
+            }
+        )
     }
 }

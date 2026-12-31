@@ -107,6 +107,13 @@ struct TimelineContextMenuTests {
         #expect(router.presentation?.showsInfoInitially == true)
         menu.perform(.trash, items: [photo], model: model, router: router)
         #expect(menu.trashItems?.uids == [photo.uid])
+        #expect(menu.trashItems?.title == L10n.string("trash.delete_one"))
+        let video = PhotoItem(
+            uid: PhotoUID(volumeID: "menu-test", nodeID: "video"),
+            captureTime: .distantPast, mediaType: "video/mp4")
+        menu.perform(.trash, items: [photo, video], model: model, router: router)
+        #expect(menu.trashItems?.uids == [photo.uid, video.uid])
+        #expect(menu.trashItems?.title == L10n.string("trash.delete_items \(2)"))
         menu.perform(.addToAlbum, items: [photo], model: model, router: router)
         #expect(menu.albumItems?.photos == [photo])
     }

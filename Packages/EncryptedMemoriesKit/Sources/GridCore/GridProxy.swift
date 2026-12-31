@@ -18,6 +18,7 @@ public final class GridProxy<ItemID: Hashable & Sendable> {
     public var scrollToItem: ((ItemID) -> Void)?
     /// Whether the grid holds the item, so `scrollToItem` can place it.
     public var containsItem: ((ItemID) -> Bool)?
+    public var showsDeletionTargets = false
 
     /// Scrolls the grid to a flattened timeline index. Used by date navigation overlays; the host resolves the
     /// index through production geometry, so no outer UI duplicates grid layout math.

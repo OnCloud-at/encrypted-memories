@@ -10,7 +10,9 @@ public struct SeriesFavoritesSelection: Equatable, Sendable {
     public enum Confirmation: Equatable, Sendable {
         /// No favorite is marked, or the series cannot change. Confirm only closes the mode.
         case close
-        /// The user chooses between "Keep Everything" and "Keep Only N Favorites".
+        /// The final choice is unavailable or some of its members are missing. Only Close remains available.
+        case unavailable
+        /// Ask whether to keep only the marked favorites.
         case choose(favoriteCount: Int)
     }
 
@@ -37,7 +39,11 @@ public struct SeriesFavoritesSelection: Equatable, Sendable {
     }
 
     public var confirmation: Confirmation {
-        canKeepOnlyFavorites && !favoriteUIDs.isEmpty ? .choose(favoriteCount: favoriteUIDs.count) : .close
+        if favoritesLocked && (favoriteUIDs.isEmpty || orderedFavoriteUIDs.count != favoriteUIDs.count) {
+            return .unavailable
+        }
+        guard canKeepOnlyFavorites, !favoriteUIDs.isEmpty else { return .close }
+        return .choose(favoriteCount: favoriteUIDs.count)
     }
 
     public func isFavorite(_ uid: PhotoUID) -> Bool {
@@ -52,8 +58,16 @@ public struct SeriesFavoritesSelection: Equatable, Sendable {
         return true
     }
 
+    public private(set) var favoritesLocked = false
+
+    /// A retry can only finish the recorded choice. An incomplete series cannot confirm a subset.
+    public mutating func lockFavorites(_ recorded: [PhotoUID]) {
+        favoritesLocked = true
+        favoriteUIDs = Set(recorded)
+    }
+
     public mutating func toggleFavorite(_ uid: PhotoUID) {
-        guard canKeepOnlyFavorites, items.contains(where: { $0.uid == uid }) else { return }
+        guard canKeepOnlyFavorites, !favoritesLocked, items.contains(where: { $0.uid == uid }) else { return }
         if favoriteUIDs.remove(uid) == nil { favoriteUIDs.insert(uid) }
     }
 }

@@ -254,7 +254,7 @@ struct MobilePhotoViewer: View {
             // The filmstrip lies over the media, above the native bottom bar. In the folded layout the system puts the
             // filmstrip and the details on the other part of the display.
             .viewerArrangement(isSideBySide: $arrangementSideBySide) {
-                viewerBottomAccessory.viewerChrome(isVisible: chromeVisible)
+                viewerBottomAccessory.mobileControlVisibility(chromeVisible)
             } notice: {
                 UndoNoticeOverlay(
                     notice: Binding(get: { libraryModel.undoNotice }, set: { libraryModel.undoNotice = $0 }),
@@ -356,10 +356,9 @@ struct MobilePhotoViewer: View {
         .mobileSharePresentation(selection: selection)
         .mobileSelectionAlerts(
             selection: selection,
-            trashTitle: String(localized: "viewer.trash_title"),
-            trashMessage: String(localized: "viewer.trash_message"),
-            trashConfirm: String(localized: "viewer.trash_confirm")
-        ) { confirmMoveToTrash($0) }
+            shown: { { mutations?.moveToTrashItem?.uid == $0 } },
+            onConfirmTrash: confirmMoveToTrash
+        )
         .alert(String(localized: "viewer.restore_failed_title"), isPresented: $showRestoreError) {
             Button(L10n.string("action.ok"), role: .cancel) {}
         } message: {
@@ -659,7 +658,7 @@ struct MobilePhotoViewer: View {
         badge
             .padding(16)
             .allowsHitTesting(false)
-            .viewerChrome(isVisible: chromeVisible)
+            .mobileControlVisibility(chromeVisible)
     }
 
     /// The Photos-style series control: the photo count with a disclosure chevron, in system Liquid Glass. It
@@ -679,7 +678,7 @@ struct MobilePhotoViewer: View {
         .controlSize(.small)
         .padding(.horizontal, 16)
         .padding(.top, 8)
-        .viewerChrome(isVisible: chromeVisible)
+        .mobileControlVisibility(chromeVisible)
         .accessibilityLabel(String(localized: "viewer.series_button \(count)"))
         .accessibilityHint(String(localized: "viewer.series_button_hint"))
         .accessibilityIdentifier("viewer.seriesButton")
@@ -759,11 +758,12 @@ struct MobilePhotoViewer: View {
         }
         .disabled(viewerMutationDisabled)
         .accessibilityLabel(title)
+        .accessibilityIdentifier("viewer.mutation")
     }
 
     private func viewerMutationTitle(_ action: ViewerMutationAction) -> String {
         switch action {
-        case .moveToTrash: String(localized: "viewer.move_to_trash_action")
+        case .moveToTrash: L10n.string("action.delete")
         case .restore: String(localized: "viewer.restore_action")
         case .saveToLibrary: L10n.string("library.save_to_library")
         }
@@ -831,6 +831,7 @@ struct MobilePhotoViewer: View {
         Button(role: action == .moveToTrash ? .destructive : nil, action: requestViewerMutation) {
             Label(viewerMutationTitle(action), systemImage: viewerMutationSystemImage(action))
         }
+        .accessibilityIdentifier("viewer.mutation")
         .disabled(viewerMutationDisabled)
     }
 
@@ -988,7 +989,7 @@ struct MobilePhotoViewer: View {
             if mutations.needsBurstReread {
                 rereadBurst(for: item) {
                     if self.mutations?.needsBurstReread == true {
-                        selection.actionError = MobileSelectionError(message: String(localized: "viewer.trash_failed"))
+                        selection.actionError = MobileSelectionError(message: L10n.string("trash.delete_failed"))
                     } else {
                         prepareViewerTrash()
                     }
@@ -1006,7 +1007,7 @@ struct MobilePhotoViewer: View {
     private func prepareViewerTrash() {
         guard let mutations, let item = mutations.moveToTrashItem else { return }
         selection.selected = [item.uid]
-        selection.requestTrash(in: libraryModel, burstMessage: mutations.burstMessage)
+        selection.requestTrash(in: libraryModel, items: [item], burstMessage: mutations.burstMessage)
     }
 
     /// Copies the shared photo into the own library. The result message confirms the copy or names the failure.
@@ -1047,7 +1048,7 @@ struct MobilePhotoViewer: View {
     }
 
     private func confirmMoveToTrash(_ request: MobileLibraryModel.TrashRequest) {
-        selection.performTrash(request, in: libraryModel, failureMessage: String(localized: "viewer.trash_failed")) {
+        selection.performTrash(request, in: libraryModel) {
             uids in
             guard let uid = uids.first else { return }
             viewerRouter.noteCompletedMutation(uid: uid)
@@ -1192,10 +1193,15 @@ struct MobilePhotoViewer: View {
             // Recently Deleted and shared albums only browse a series; "Keep Only Favorites" needs the own library.
             let canKeepOnlyFavorites =
                 inLibrary ? await libraryModel.canKeepOnlySeriesFavorites(seriesUIDs: seriesUIDs) : false
-            guard currentBaseItem?.uid == base.uid, seriesModel == nil else { return }
-            seriesModel = MobileSeriesFavoritesModel(
+            let model = MobileSeriesFavoritesModel(
                 request: request,
                 canKeepOnlyFavorites: canKeepOnlyFavorites,
+                committedFavorites: {
+                    guard let dissolution = libraryModel.facade?.seriesDissolution else {
+                        throw SeriesDissolutionError.libraryUnavailable
+                    }
+                    return try await dissolution.committedFavorites(for: base.uid)
+                },
                 keepOnlyFavorites: { favoriteUIDs, onProgress in
                     try await libraryModel.keepOnlySeriesFavorites(
                         seriesMainUID: base.uid,
@@ -1215,6 +1221,9 @@ struct MobilePhotoViewer: View {
                     dismiss()
                 }
             )
+            await model.restoreCommittedFavorites()
+            guard currentBaseItem?.uid == base.uid, seriesModel == nil else { return }
+            seriesModel = model
         }
     }
 
@@ -2058,7 +2067,7 @@ private struct MobileVideoPage: View {
                         onPinchEnded: handlePinchEnded
                     )
                     MobileVideoPlaybackButtons(transport: transport)
-                        .viewerChrome(isVisible: chromeVisible)
+                        .mobileControlVisibility(chromeVisible)
                         // The pager hosts the page, so the animation of the viewer does not reach it.
                         .animation(MobileViewerMotionPolicy.chrome(reduceMotion: reduceMotion), value: chromeVisible)
                 } else if let poster {

@@ -158,6 +158,8 @@ final class SeriesDissolutionTests: XCTestCase {
             XCTFail("the second favorite fails")
         } catch {}
 
+        let recorded = try await makeOrchestrator().committedFavorites(for: main)
+        XCTAssertNil(recorded, "a partial copy still allows a different selection")
         // The user answers the failure with Cancel.
         try await makeOrchestrator().abandon(seriesMainUID: main)
 
@@ -998,9 +1000,14 @@ final class SeriesDissolutionTests: XCTestCase {
         }
         XCTAssertEqual(try journalStore.journal(forSeries: main)?.phase, .trashingSeries)
 
-        let outcomes = try await makeOrchestrator().resumePending()
+        let reopened = makeOrchestrator()
+        let recorded = try await reopened.committedFavorites(for: main)
+        XCTAssertEqual(recorded, [member("m2")])
+        let outcomes = try await reopened.resumePending()
         XCTAssertEqual(outcomes.count, 1)
         XCTAssertNoThrow(try XCTUnwrap(outcomes.first).result.get())
+        let finished = try await reopened.committedFavorites(for: main)
+        XCTAssertNil(finished)
         XCTAssertEqual(server.uploads.count, 1, "the resume never copies again")
         XCTAssertEqual(try journalStore.pendingJournals(), [])
     }

@@ -1,6 +1,7 @@
 import Foundation
 import PhotosCore
 import ProtonAuth
+import ProtonDriveSDK
 import Testing
 
 @testable import ProtonDriveBackend
@@ -120,25 +121,60 @@ struct AccountDataRefreshRetryTests {
             "the real session store read back the replacement before publication")
         #expect(try fixture.store.load() == fixture.session.current)
         #expect(fixture.session.authorization().generation == 1)
-        #expect(await fixture.session.refreshToken(after: 0))
+        #expect(await fixture.session.refreshToken(after: 0) == .refreshed)
         #expect(fixture.requestCount(for: AccountDataRefreshFixture.refreshPath) == 1)
     }
 
-    @Test func theSDKStillReceivesTheOriginal401AfterATemporaryRefreshFailure() async throws {
-        let fixture = try AccountDataRefreshFixture(refresh: .http(503))
+    @Test(arguments: [503, 401])
+    func aSharedAlbumOpenDistinguishesAnUnavailableRefreshFromRejection(refreshStatus: Int) async throws {
+        let fixture = try AccountDataRefreshFixture(refresh: .http(refreshStatus), rejectsDriveRequests: true)
+        defer { fixture.close() }
+        let client = try await EncryptedMemoriesClient.testClient(
+            session: fixture.session, governor: fixture.session.requestGovernor,
+            protocols: [AccountDataRefreshHTTP.self])
+        let catalog = SDKAlbumCatalogBackend(client: client)
+
+        let failure = await fixture.failure {
+            _ = try await catalog.librarySourceItems(for: .init(volumeID: "shared-volume", nodeID: "album"))
+        }
+        let error = try #require(failure as? ProtonDriveSDKError)
+        let rejected = refreshStatus == 401
+        #expect(LibraryOpenFailurePresentation(for: error).isRetryable == !rejected)
+        #expect(ProtonFailureClassifier.isUnauthorized(error) == rejected)
+        #expect(ProtonFailureClassifier.requestFailure(error) == (rejected ? .authentication : .network))
+        #expect(error.underlyingHTTPNetworkError?.httpCode != 401)
+        #expect(fixture.requestCount(for: AccountDataRefreshFixture.refreshPath) == 1)
+        #expect(fixture.session.current == fixture.initial)
+        #expect(try fixture.store.load() == fixture.initial)
+    }
+
+    @Test func anSDKWriteStillReceivesTheOriginal401AfterATemporaryRefreshFailure() async throws {
+        let fixture = try AccountDataRefreshFixture(refresh: .http(503), rejectsDriveRequests: true)
         defer { fixture.close() }
         let client = SDKHttpClient(
             driveSession: fixture.session, requestGovernor: fixture.session.requestGovernor,
             urlProtocolClasses: [AccountDataRefreshHTTP.self])
 
         let response = try await client.requestDriveApi(
-            method: "GET", relativePath: "/drive/tests/open", content: Data(), headers: []
+            method: "POST", relativePath: "/drive/tests/open", content: Data(), headers: []
         ).get()
 
         #expect(response.statusCode == 401)
         #expect(response.data == Data(AccountDataRefreshFixture.unauthorizedBody.utf8))
         #expect(fixture.requestCount(for: "/drive/tests/open") == 1)
-        #expect(fixture.requestCount(for: AccountDataRefreshFixture.refreshPath) == 1)
+
+        let sdk = try await EncryptedMemoriesClient.testClient(
+            session: fixture.session, governor: fixture.session.requestGovernor,
+            protocols: [AccountDataRefreshHTTP.self])
+        let catalog = SDKAlbumCatalogBackend(client: sdk)
+        let failure = await fixture.failure {
+            try await catalog.leaveSharedAlbum(.init(volumeID: "shared-volume", nodeID: "album"))
+        }
+        let error = try #require(failure as? ProtonDriveSDKError)
+        #expect(error.underlyingHTTPNetworkError?.httpCode == 401)
+        #expect(!ProtonFailureClassifier.isUnauthorized(error))
+        #expect(fixture.driveWriteCount == 2, "one direct POST and one native write, with no replay")
+        #expect(fixture.requestCount(for: AccountDataRefreshFixture.refreshPath) == 2)
         #expect(fixture.session.current == fixture.initial)
     }
 

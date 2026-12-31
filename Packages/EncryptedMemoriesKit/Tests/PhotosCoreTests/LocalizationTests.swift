@@ -7,6 +7,39 @@ import XCTest
 /// *translations that ship*, not whatever language the test process happens to run in. The runtime
 /// checks additionally prove the package bundle advertises both languages and falls back to English.
 final class LocalizationTests: XCTestCase {
+    func testDeleteQuestionMatchesTheFrozenItems() throws {
+        func item(_ type: String) -> PhotoItem {
+            PhotoItem(uid: PhotoUID(volumeID: "v", nodeID: type), captureTime: .distantPast, mediaType: type)
+        }
+        let photo = item("image/jpeg")
+        let video = item("video/quicktime")
+        XCTAssertEqual(L10n.deleteTitle(items: [photo]), L10n.string("trash.delete_one"))
+        XCTAssertEqual(L10n.deleteTitle(items: [video]), L10n.string("trash.delete_video"))
+        XCTAssertEqual(L10n.deleteTitle(items: [photo, video]), L10n.string("trash.delete_items \(2)"))
+        XCTAssertEqual(L10n.deleteTitle(items: [item("application/octet-stream")]), L10n.string("trash.delete_item"))
+        XCTAssertEqual(L10n.deleteTitle(items: [photo], count: 2), L10n.string("trash.delete_items \(2)"))
+        XCTAssertEqual(L10n.deleteSelectionLabel(count: 1), L10n.string("selection.delete_one"))
+        XCTAssertEqual(L10n.deleteSelectionLabel(count: 2), L10n.string("selection.delete_other \(2)"))
+        let copy = [
+            ("trash.delete_video", "Delete Video?", "Video löschen?"),
+            ("trash.delete_item", "Delete Item?", "Objekt löschen?"),
+            ("trash.delete_items %lld", "Delete %lld Items?", "%lld Objekte löschen?"),
+            ("selection.delete_one", "Delete Selection, 1 Item", "Auswahl löschen, 1 Objekt"),
+            ("selection.delete_other %lld", "Delete Selection, %lld Items", "Auswahl löschen, %lld Objekte"),
+            ("trash.delete_one", "Delete Photo?", "Foto löschen?"),
+            ("trash.delete_other %lld", "Delete %lld Photos?", "%lld Fotos löschen?"),
+            (
+                "trash.message_one", "You can find it in Recently Deleted afterwards.",
+                "Du findest es danach in „Zuletzt gelöscht“."
+            ),
+            (
+                "trash.message_other", "You can find them in Recently Deleted afterwards.",
+                "Du findest sie danach in „Zuletzt gelöscht“."
+            ),
+        ]
+        try checkCopy(copy)
+    }
+
     func testAppLockCopyResolvesInEnglishAndGerman() throws {
         let copy = [
             (
@@ -31,6 +64,10 @@ final class LocalizationTests: XCTestCase {
                 "Lege ein Anmeldepasswort fest, um dies zu nutzen."
             ),
         ]
+        try checkCopy(copy)
+    }
+
+    private func checkCopy(_ copy: [(String, String, String)]) throws {
         for (language, index) in [("en", 1), ("de", 2)] {
             let path = try XCTUnwrap(L10n.resourceBundle.path(forResource: language, ofType: "lproj"), language)
             let bundle = try XCTUnwrap(Bundle(path: path), language)
@@ -162,14 +199,7 @@ final class LocalizationTests: XCTestCase {
                     + "diesem Gerät, außerhalb der Ende-zu-Ende-Verschlüsselung. Sie werden gelöscht, wenn du das "
                     + "ausschaltest."
             ),
-            (
-                "settings.privacy_widgets_app_lock", "Widgets show their photos even while the app is locked.",
-                "Widgets zeigen ihre Fotos auch, während die App gesperrt ist."
-            ),
-            (
-                "widget.off", "Turn on widgets in the app's privacy settings.",
-                "Schalte Widgets in den Datenschutz-Einstellungen der App ein."
-            ),
+            ("widget.off", "Open the app to set up this widget.", "Öffne die App, um das Widget einzurichten."),
             (
                 "widget.onthisday.no_earlier_photos", "No memories from earlier years yet",
                 "Noch keine Erinnerungen aus früheren Jahren"
@@ -238,9 +268,9 @@ final class LocalizationTests: XCTestCase {
             ("albumsync.bulk_title_other %@", "Restore %@ photos?", "%@ Fotos wiederherstellen?"),
             (
                 "albumsync.bulk_message",
-                "Photos that are still in the Proton Drive trash are restored. Album sync then adds them to the album. "
+                "Photos that are still in Recently Deleted are restored. Album sync then adds them to the album. "
                     + "Photos that were deleted permanently stay unchanged.",
-                "Fotos, die noch im Proton-Papierkorb liegen, werden wiederhergestellt. Die Album-Synchronisierung "
+                "Fotos, die noch in „Zuletzt gelöscht“ liegen, werden wiederhergestellt. Die Album-Synchronisierung "
                     + "fügt sie danach zum Album hinzu. Endgültig gelöschte Fotos bleiben unverändert."
             ),
             (
@@ -271,8 +301,8 @@ final class LocalizationTests: XCTestCase {
             ("viewer.revert_original_title", "Revert to Original", "Zum Original zurückkehren"),
             (
                 "viewer.revert_original_message",
-                "The original becomes a new photo. The edited version moves to the Trash.",
-                "Das Original wird ein neues Foto. Die bearbeitete Version wandert in den Papierkorb."
+                "The original becomes a new photo. The edited version moves to Recently Deleted.",
+                "Das Original wird ein neues Foto. Die bearbeitete Version kommt in „Zuletzt gelöscht“."
             ),
             ("viewer.revert_original_confirm", "Revert", "Zurückkehren"),
             (
@@ -542,7 +572,6 @@ final class LocalizationTests: XCTestCase {
                 "App", appCatalog,
                 [
                     "login.tagline", "settings.library_tab", "menu.upload_photos",
-                    "alert.trash_confirmation_title_other %lld",
                     "a11y.download_count_selected_originals %lld",
                 ]
             ),
@@ -551,23 +580,24 @@ final class LocalizationTests: XCTestCase {
                 [
                     "tab.collections", "loading.library_title", "loading.preparing_count %lld",
                     "auth.sign_in_prompt",
-                    "viewer.share_action", "viewer.move_to_trash_action", "viewer.restore_action",
+                    "viewer.share_action", "viewer.restore_action",
                 ]
             ),
             (
                 "Package", packageCatalog,
                 [
-                    "tag.favorites", "collections.all_photos", "collections.map", "collections.section_albums",
+                    "action.delete", "trash.delete_other %lld",
+                    "tag.favorites", "library.view_all_photos", "collections.map", "collections.section_albums",
                     "collections.section_media_types", "collections.section_utilities", "collections.trash",
-                    "error.video.not_a_video", "upload.state_queued",
+                    "error.video.unsupported_codec", "upload.state_queued",
                     "upload.queue_stats %lld %lld %lld", "action.retry", "infopanel.dimensions",
                     "empty.no_photos_title", "empty.trash_title", "library.title", "action.cancel",
                     "settings.photos_backup_explainer", "map.empty_message", "selection.select_items",
                     "auth.progress_waiting_for_browser", "sign_out.confirmation_title %@",
                     "sign_out.confirmation_message", "brand.independence_notice",
                     "login.account_requirement", "settings.tip_jar_title",
-                    "settings.bug_report_action", "settings.bug_report_privacy",
-                    "settings.bug_report_download", "settings.bug_report_support",
+                    "settings.bug_report_action", "settings.bug_report_instructions",
+                    "settings.bug_report_download",
                     "settings.bug_report_support_failed",
                     "device.requires_metal3 %@",
                     "device.unsupported_reassurance", "device.unsupported_title",

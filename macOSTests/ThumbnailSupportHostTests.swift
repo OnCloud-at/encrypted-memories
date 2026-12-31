@@ -122,7 +122,7 @@ final class ThumbnailSupportHostTests: XCTestCase {
         XCTAssertEqual(status.previewCacheSizeBytes, previewBytes)
         XCTAssertEqual(status.originalsCacheSizeBytes, originalBytes + 31)
         XCTAssertEqual(status.totalCacheSizeBytes, thumbnailBytes + previewBytes + originalBytes + 31)
-        await manager.purgeOriginalsCache().value
+        await manager.deleteOfflineCache().value
         XCTAssertEqual(manager.status.originalsCacheSizeBytes, 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: blocks.path))
         manager.prepareForAccountTeardown()
@@ -145,7 +145,7 @@ final class ThumbnailSupportHostTests: XCTestCase {
         manager.configure(session: session("old"))
         manager.prepareForAccountTeardown()
         await manager.stopForAccountTeardown()
-        let removals = [manager.deleteOfflineCache(), manager.purgeOriginalsCache()]
+        let removal = manager.deleteOfflineCache()
 
         // No suspension until the next session has stored its files: the removals start after the handover.
         manager.configure(session: session("next"))
@@ -154,7 +154,7 @@ final class ThumbnailSupportHostTests: XCTestCase {
         manager.originalsCache.storeToDisk(Data([2]), for: uid)
         let blocks = try storeBlocks()
         defer { try? FileManager.default.removeItem(at: blocks) }
-        for removal in removals { await removal.value }
+        await removal.value
 
         XCTAssertEqual(manager.previewCache.diskData(for: uid), Data([1]))
         XCTAssertEqual(manager.originalsCache.diskData(for: uid), Data([2]))

@@ -34,17 +34,20 @@ final class AccountDataRefreshFixture: @unchecked Sendable {
     private let host: String
     private let rejectRenewedToken: Bool
     private let rejectedAccountPath: String
+    private let rejectsDriveRequests: Bool
     private let lock = NSLock()
     private var refresh: RefreshReply
-    private var requests: [(path: String, authorization: String?)] = []
+    private var requests: [(path: String, method: String?, authorization: String?)] = []
 
     init(
         refresh: RefreshReply, rejectRenewedToken: Bool = false,
-        rejectedAccountPath: String = AccountDataRefreshFixture.usersPath
+        rejectedAccountPath: String = AccountDataRefreshFixture.usersPath,
+        rejectsDriveRequests: Bool = false
     ) throws {
         self.refresh = refresh
         self.rejectRenewedToken = rejectRenewedToken
         self.rejectedAccountPath = rejectedAccountPath
+        self.rejectsDriveRequests = rejectsDriveRequests
         let identifier = UUID().uuidString.lowercased()
         let host = "\(identifier).account-open.invalid"
         self.host = host
@@ -81,6 +84,14 @@ final class AccountDataRefreshFixture: @unchecked Sendable {
 
     func requestCount(for path: String) -> Int { lock.withLock { requests.filter { $0.path == path }.count } }
 
+    var driveWriteCount: Int {
+        lock.withLock {
+            requests.count {
+                $0.path.hasPrefix("/drive/") && ["POST", "PUT", "PATCH", "DELETE"].contains($0.method ?? "")
+            }
+        }
+    }
+
     func authorizations(for path: String) -> [String?] {
         lock.withLock { requests.filter { $0.path == path }.map(\.authorization) }
     }
@@ -98,7 +109,7 @@ final class AccountDataRefreshFixture: @unchecked Sendable {
         lock.withLock {
             let path = request.url!.path
             let authorization = request.value(forHTTPHeaderField: "Authorization")
-            requests.append((path, authorization))
+            requests.append((path, request.httpMethod, authorization))
             switch path {
             case Self.refreshPath:
                 switch refresh {
@@ -122,6 +133,8 @@ final class AccountDataRefreshFixture: @unchecked Sendable {
                 if !rejectRenewedToken, authorization == "Bearer fixture-renewed-access" {
                     return .http(200, #"{"User":{"Keys":[]}}"#)
                 }
+                return .http(401, Self.unauthorizedBody)
+            case _ where rejectsDriveRequests && path.hasPrefix("/drive/"):
                 return .http(401, Self.unauthorizedBody)
             default:
                 Issue.record("unexpected fixture endpoint: \(path)")

@@ -23,6 +23,24 @@ public enum L10n {
         Bundle.module.localizedString(forKey: key, value: key, table: nil)
     }
 
+    /// Freeze the title alongside the request. A missing item cannot prove the whole selection is photos.
+    public static func deleteTitle(items: [PhotoItem], count: Int? = nil) -> String {
+        let count = count ?? items.count
+        if count == 1, items.first?.isVideo == true { return string("trash.delete_video") }
+        if items.count == count, items.allSatisfy({ $0.mediaType.hasPrefix("image/") }) {
+            return count == 1 ? string("trash.delete_one") : string("trash.delete_other \(count)")
+        }
+        return count == 1 ? string("trash.delete_item") : string("trash.delete_items \(count)")
+    }
+
+    public static func deleteSelectionLabel(count: Int) -> String {
+        count == 1 ? string("selection.delete_one") : string("selection.delete_other \(count)")
+    }
+
+    public static func deleteMessage(count: Int) -> String {
+        count == 1 ? string("trash.message_one") : string("trash.message_other")
+    }
+
     /// Shared selection-toolbar copy so every native shell uses the same pluralization and prompt.
     public static func selectionCenterText(selectedCount: Int) -> String {
         switch max(0, selectedCount) {

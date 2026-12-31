@@ -3480,6 +3480,8 @@ private final class PageSteps {
 }
 
 private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Sendable {
+    func pendingMergeCount() -> Int? { 0 }
+
     func confirmNoPendingMerges() async -> Bool { true }
     func excludingMerges(_ body: () async throws -> Void) async throws { try await body() }
     struct Merge: Equatable {

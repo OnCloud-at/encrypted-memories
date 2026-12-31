@@ -108,6 +108,30 @@ import TimelineCore
     }
 
     @Test(.hostedTimeLimit)
+    func aCollectionRefreshKeepsHiddenPhotosOutOfTheDeleteQuestion() {
+        let visible = PhotoItem(
+            uid: PhotoUID(volumeID: "fixture", nodeID: "shown"),
+            captureTime: .distantPast, mediaType: "image/jpeg")
+        let hidden = PhotoUID(volumeID: "fixture", nodeID: "no-longer-shown")
+        let snapshot = TimelineSnapshot(orderedItems: [visible])
+        let model = MobileLibraryModel()
+        let selection = MobileGridSelectionController()
+        selection.toggleMode(reduceMotion: true)
+
+        selection.replace(with: [visible.uid, hidden])
+        selection.requestTrash(in: model, shownIn: snapshot)
+        #expect(selection.selected == [visible.uid])
+        #expect(selection.trashRequest?.uids == [visible.uid])
+        #expect(selection.trashRequest?.title == L10n.deleteTitle(items: [visible]))
+
+        selection.trashRequest = nil
+        selection.replace(with: [hidden])
+        selection.requestTrash(in: model, shownIn: snapshot)
+        #expect(selection.selected.isEmpty)
+        #expect(selection.trashRequest == nil)
+    }
+
+    @Test(.hostedTimeLimit)
     func aPhotoTrashedDuringARefreshStaysHidden() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
         defer { fixture.removeCache() }

@@ -162,7 +162,7 @@ final class AppModel {
             resumeEditedOriginalReverts()
         }
     }
-    @ObservationIgnored private let duplicatesLifetime = ExactDuplicatesAccountLifetime()
+    @ObservationIgnored let duplicatesLifetime = ExactDuplicatesAccountLifetime()
     /// The resume of interrupted reverts to original at app start. It finishes only the trash step of a confirmed
     /// copy and never makes a copy. A new account or a sign-out replaces or cancels it.
     @ObservationIgnored private let editedRevertResume = EditedOriginalRevertResumeSlot()

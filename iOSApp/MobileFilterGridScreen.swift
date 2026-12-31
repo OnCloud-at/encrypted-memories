@@ -10,6 +10,7 @@ import TimelineCore
 import TimelineUIKitFeature
 import UIKit
 import UploadCore
+import UploadFeature
 
 /// Presents the shared timeline grid for a `PhotoFilter` route. The route supplies the title and data source.
 struct MobileFilterGridScreen: View {
@@ -31,7 +32,7 @@ struct MobileFilterGridScreen: View {
     @State private var smartCollections = SmartCollectionModel()
     @State private var selection = MobileGridSelectionController()
     @State private var contextMenu = MobileGridContextMenuController()
-    @State private var confirmEmptyTrash = false
+    @State private var emptyPrompt: RecentlyDeletedEmptying.Prompt?
     @State private var confirmDeleteAlbum = false
     @State private var isDeletingAlbum = false
     @State private var isRestoring = false
@@ -47,11 +48,8 @@ struct MobileFilterGridScreen: View {
 
     private enum Phase: Equatable {
         case loading, loaded
-        case failed(String)
-
-        var isFailure: Bool {
-            if case .failed = self { true } else { false }
-        }
+        case collectionFailed
+        case failed(message: String, retryable: Bool)
     }
 
     /// The open smart collection; nil on every other route.
@@ -79,7 +77,9 @@ struct MobileFilterGridScreen: View {
 
     var body: some View {
         alertContent
-            .mobileGridContextMenu(contextMenu, model: model, onRemoved: removeContextItems)
+            .mobileGridContextMenu(
+                contextMenu, model: model, shown: { isShownForDeletion }, onRemoved: removeContextItems
+            )
             .task(id: filter) {
                 guard let id = filter.smartCollection else {
                     snapshotReconciler.reset()
@@ -95,10 +95,11 @@ struct MobileFilterGridScreen: View {
                 reconcileCompletedViewerMutation(mutation)
             }
             .onChange(of: networkMonitor.didRecentlyRestoreConnection) { _, restored in
-                guard restored, phase.isFailure else { return }
+                guard restored, case .failed(_, true) = phase else { return }
                 Task { await load() }
             }
             .onDisappear {
+                emptyPrompt = nil
                 snapshotReconciler.invalidatePendingWork()
                 showAlbumPicker = false
                 showAlbumPhotoActions = false
@@ -118,8 +119,12 @@ struct MobileFilterGridScreen: View {
         .mobileAlbumPicker(isPresented: $showAlbumPicker, picker: albumPicker)
     }
 
+    private var libraryLoadFailure: (message: String, retryable: Bool)? {
+        collection != nil && model.snapshot.isEmpty ? model.loadState.failure : nil
+    }
+
     @ViewBuilder private var gridContent: some View {
-        if collection != nil, model.snapshot.isEmpty, let failure = model.loadState.failure {
+        if let failure = libraryLoadFailure {
             // Without the library, nobody knows which photos the collection holds.
             LibraryLoadErrorView(message: failure.message, retryable: failure.retryable) {
                 Task { await model.retry() }
@@ -139,20 +144,16 @@ struct MobileFilterGridScreen: View {
         switch phase {
         case .loading:
             GridLoadingMark()
-        case .failed where collection != nil:
+        case .collectionFailed:
             LibraryLoadErrorView {
                 guard let id = filter.smartCollection else { return }
                 Task { await smartCollections.refresh(id, in: model.smartSearch) }
             }
-        case .failed(let message):
-            ContentUnavailableView {
-                Label(String(localized: "albums.detail_load_failed"), systemImage: "exclamationmark.icloud")
-            } description: {
-                Text(message)
-            } actions: {
-                RetryButton(.prominent) { Task { await load() } }
-            }
-            .remoteFailure(.prominent)
+        case .failed(let message, let retryable):
+            LibraryLoadErrorView(
+                title: L10n.string("error.load_photos_title"), message: message, retryable: retryable
+            ) { Task { await load() } }
+            .remoteFailure(.prominent, retryable: retryable)
         case .loaded:
             if isRouteEmpty {
                 LibraryEmptyView(copy: emptyCopy)
@@ -198,7 +199,8 @@ struct MobileFilterGridScreen: View {
     private var selectionDialogContent: some View {
         navigationContent
             .mobileSharePresentation(selection: selection)
-            .mobileSelectionAlerts(selection: selection, onConfirmTrash: performTrash)
+            .mobileSelectionAlerts(
+                selection: selection, shown: { isShownForDeletion }, onConfirmTrash: performTrash)
     }
 
     private var alertContent: some View {
@@ -212,14 +214,10 @@ struct MobileFilterGridScreen: View {
                 },
                 grid: addPhotosGrid
             )
-            .alert(L10n.string("trash.empty_title"), isPresented: $confirmEmptyTrash) {
-                Button(L10n.string("trash.empty_confirm"), role: .destructive) {
-                    Task { await emptyTrash() }
-                }
-                Button(L10n.string("action.cancel"), role: .cancel) {}
-            } message: {
-                Text(L10n.string("trash.empty_message"))
-            }
+            .emptyTrashAlert(
+                $emptyPrompt, lifetime: model.duplicatesLifetime, includesProtonTrash: !snapshot.isEmpty,
+                duplicates: model.duplicateFinder, directory: model.facade?.accountDataDirectory
+            ) { Task { await emptyTrash() } }
             .alert(L10n.string("albums.delete_title"), isPresented: $confirmDeleteAlbum) {
                 Button(L10n.string("albums.delete_action"), role: .destructive) {
                     Task { await deleteAlbum() }
@@ -247,8 +245,8 @@ struct MobileFilterGridScreen: View {
                 Button(L10n.string("albums.remove_photos_action")) {
                     removeSelectedFromAlbum()
                 }
-                Button(L10n.string("albums.move_photos_to_trash"), role: .destructive) {
-                    selection.requestTrash(in: model)
+                Button(L10n.string("action.delete"), role: .destructive) {
+                    requestSelectedTrash()
                 }
                 Button(L10n.string("action.cancel"), role: .cancel) {}
             } message: {
@@ -299,7 +297,7 @@ struct MobileFilterGridScreen: View {
                 }
                 .disabled(selection.selected.isEmpty || selection.isBusy || isRestoring)
                 .accessibilityLabel(String(localized: "trash.restore_a11y"))
-                .mobileSelectionItemVisibility(selection.isSelecting)
+                .mobileControlVisibility(selection.isSelecting)
             }
             .sharedBackgroundVisibility(selection.isSelecting ? .automatic : .hidden)
             .mobileVisibilityPriority(.high)
@@ -312,7 +310,7 @@ struct MobileFilterGridScreen: View {
                 onShare: startShare,
                 onTrash: {
                     if albumID == nil {
-                        selection.requestTrash(in: model)
+                        requestSelectedTrash()
                     } else {
                         showAlbumPhotoActions = true
                     }
@@ -343,7 +341,7 @@ struct MobileFilterGridScreen: View {
             }
         } else if case .album = filter {
             albumActionsMenu
-        } else if filter == .trash, isEmptyingTrash {
+        } else if filter == .trash, isEmptyingTrash || emptyPrompt == .checking {
             ProgressSpinner()
         } else if filter == .trash {
             Menu {
@@ -357,7 +355,7 @@ struct MobileFilterGridScreen: View {
                 Divider()
 
                 Button(role: .destructive) {
-                    confirmEmptyTrash = true
+                    emptyPrompt = .checking
                 } label: {
                     Label(L10n.string("trash.empty_button"), systemImage: "trash.slash")
                 }
@@ -421,7 +419,8 @@ struct MobileFilterGridScreen: View {
             phase = .loaded
         } catch {
             guard !Task.isCancelled, snapshotReconciler.isCurrent(token) else { return }
-            phase = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+            let failure = MobileLibraryModel.loadFailure(for: error)
+            phase = .failed(message: failure.message, retryable: failure.retryable)
         }
     }
 
@@ -429,11 +428,11 @@ struct MobileFilterGridScreen: View {
     private func show(_ collection: ShownSmartCollection) async {
         guard !Task.isCancelled else { return }
         guard collection.content != .failed else {
-            phase = .failed("")
+            phase = .collectionFailed
             return
         }
         guard let photos = collection.photos, !model.loadState.isLoading else {
-            if phase.isFailure { phase = .loading }
+            if phase == .collectionFailed { phase = .loading }
             return
         }
         await snapshotReconciler.prepareAndPublish {
@@ -473,6 +472,16 @@ struct MobileFilterGridScreen: View {
     /// Selected photos of this route, including photos deleted before upload.
     private func routeItems(_ uids: Set<PhotoUID>) -> [PhotoItem] {
         snapshot.items(withUIDs: uids) + pendingTrash.items.filter { uids.contains($0.uid) }
+    }
+
+    private func isShownForDeletion(_ uid: PhotoUID) -> Bool {
+        phase == .loaded && libraryLoadFailure == nil && model.thumbnailFeed != nil
+            && viewerRouter.presentation == nil && snapshot.index(of: uid) != nil
+    }
+
+    private func requestSelectedTrash() {
+        guard phase == .loaded, libraryLoadFailure == nil, model.thumbnailFeed != nil else { return }
+        selection.requestTrash(in: model, shownIn: snapshot)
     }
 
     private func removeContextItems(_ uids: Set<PhotoUID>) {
@@ -578,8 +587,7 @@ struct MobileFilterGridScreen: View {
             snapshotReconciler.reset()
             phase = .loaded
         } catch {
-            actionErrorTitle = L10n.string("trash.empty_failed_title")
-            actionError = L10n.string(dynamicKey: RecentlyDeletedEmptying.failureMessageKey(for: error))
+            emptyPrompt = .failure(error)
         }
     }
 }

@@ -1,6 +1,227 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "selection.delete_other %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Selection, %lld Items"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auswahl löschen, %lld Objekte"
+          }
+        }
+      }
+    },
+    "selection.delete_one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Selection, 1 Item"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auswahl löschen, 1 Objekt"
+          }
+        }
+      }
+    },
+    "trash.delete_items %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete %lld Items?"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld Objekte löschen?"
+          }
+        }
+      }
+    },
+    "trash.delete_item": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Item?"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Objekt löschen?"
+          }
+        }
+      }
+    },
+    "trash.delete_video": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Video?"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Video löschen?"
+          }
+        }
+      }
+    },
+    "settings.clear_cache_message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Photos and videos load again from Proton Drive when you open them."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fotos und Videos werden beim Öffnen erneut aus Proton Drive geladen."
+          }
+        }
+      }
+    },
+    "trash.delete_failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deletion did not finish."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Löschen wurde nicht abgeschlossen."
+          }
+        }
+      }
+    },
+    "trash.message_other": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can find them in Recently Deleted afterwards."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Du findest sie danach in „Zuletzt gelöscht“."
+          }
+        }
+      }
+    },
+    "trash.message_one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can find it in Recently Deleted afterwards."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Du findest es danach in „Zuletzt gelöscht“."
+          }
+        }
+      }
+    },
+    "trash.delete_other %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete %lld Photos?"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld Fotos löschen?"
+          }
+        }
+      }
+    },
+    "trash.delete_one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Photo?"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Foto löschen?"
+          }
+        }
+      }
+    },
+    "action.delete": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Löschen"
+          }
+        }
+      }
+    },
+    "error.load_photos_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't Load Photos"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fotos konnten nicht geladen werden"
+          }
+        }
+      }
+    },
     "albumsync.bulk_action %@": {
       "extractionState": "manual",
       "localizations": {
@@ -58,13 +279,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Photos that are still in the Proton Drive trash are restored. Album sync then adds them to the album. Photos that were deleted permanently stay unchanged."
+            "value": "Photos that are still in Recently Deleted are restored. Album sync then adds them to the album. Photos that were deleted permanently stay unchanged."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fotos, die noch im Proton-Papierkorb liegen, werden wiederhergestellt. Die Album-Synchronisierung fügt sie danach zum Album hinzu. Endgültig gelöschte Fotos bleiben unverändert."
+            "value": "Fotos, die noch in „Zuletzt gelöscht“ liegen, werden wiederhergestellt. Die Album-Synchronisierung fügt sie danach zum Album hinzu. Endgültig gelöschte Fotos bleiben unverändert."
           }
         }
       }
@@ -1186,12 +1407,6 @@
       "localizations": {
         "de": { "stringUnit": { "state": "translated", "value": "Informationen" } },
         "en": { "stringUnit": { "state": "translated", "value": "Info" } }
-      }
-    },
-    "contextmenu.trash": {
-      "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "In den Papierkorb" } },
-        "en": { "stringUnit": { "state": "translated", "value": "Move to Trash" } }
       }
     },
     "contextmenu.restore": {
@@ -3330,42 +3545,6 @@
         }
       }
     },
-    "error.video.not_a_video": {
-      "extractionState": "manual",
-      "comment": "Shown when an item isn’t actually a video.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This is not a video."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dies ist kein Video."
-          }
-        }
-      }
-    },
-    "error.video.metadata_unavailable": {
-      "extractionState": "manual",
-      "comment": "Video metadata could not be resolved.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Video information could not be loaded."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Video-Informationen konnten nicht geladen werden."
-          }
-        }
-      }
-    },
     "error.video.unsupported_codec": {
       "extractionState": "manual",
       "comment": "AVFoundation can’t decode the codec.",
@@ -3380,204 +3559,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Dieses Videoformat wird nicht unterstützt."
-          }
-        }
-      }
-    },
-    "error.video.stream_unavailable": {
-      "extractionState": "manual",
-      "comment": "Backend exposes no stream URL.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No stream is available for this video."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Für dieses Video ist kein Stream verfügbar."
-          }
-        }
-      }
-    },
-    "error.video.range_not_supported": {
-      "extractionState": "manual",
-      "comment": "Backend can’t serve byte ranges.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This video can’t be streamed."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dieses Video kann nicht gestreamt werden."
-          }
-        }
-      }
-    },
-    "error.video.decryption_failed": {
-      "extractionState": "manual",
-      "comment": "A block failed to decrypt.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The video couldn’t be decrypted."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Video konnte nicht entschlüsselt werden."
-          }
-        }
-      }
-    },
-    "error.video.malformed_content": {
-      "extractionState": "manual",
-      "comment": "The stored description of the video contradicts itself; a new attempt does not change it.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This video’s data is damaged."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die Daten dieses Videos sind beschädigt."
-          }
-        }
-      }
-    },
-    "error.video.network_unavailable": {
-      "extractionState": "manual",
-      "comment": "Network/transport error.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No network connection."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keine Netzwerkverbindung."
-          }
-        }
-      }
-    },
-    "error.video.auth_expired": {
-      "extractionState": "manual",
-      "comment": "Auth token expired.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Your session has expired. Please sign in again."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die Sitzung ist abgelaufen. Bitte erneut anmelden."
-          }
-        }
-      }
-    },
-    "error.video.quota_rate_limited": {
-      "extractionState": "manual",
-      "comment": "Server returned 429 / quota.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Proton is busy right now."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Proton ist gerade ausgelastet."
-          }
-        }
-      }
-    },
-    "error.video.local_file_error": {
-      "extractionState": "manual",
-      "comment": "Local cache/temp file error.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The video file couldn’t be read."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die Videodatei konnte nicht gelesen werden."
-          }
-        }
-      }
-    },
-    "error.video.player_item_failed": {
-      "extractionState": "manual",
-      "comment": "Generic AVPlayerItem failure.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The video couldn’t be played."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Video konnte nicht abgespielt werden."
-          }
-        }
-      }
-    },
-    "error.video.timed_out": {
-      "extractionState": "manual",
-      "comment": "Player stalled past the watchdog deadline.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Loading the video timed out."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Zeitüberschreitung beim Laden des Videos."
-          }
-        }
-      }
-    },
-    "error.video.unknown": {
-      "extractionState": "manual",
-      "comment": "Unclassified playback failure.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The video couldn’t be played."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Video konnte nicht abgespielt werden."
           }
         }
       }
@@ -4265,13 +4246,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Deleted photos will appear here before they are permanently removed."
+            "value": "Deleted photos appear here."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Gelöschte Fotos erscheinen hier, bevor sie endgültig entfernt werden."
+            "value": "Gelöschte Fotos erscheinen hier."
           }
         }
       }
@@ -4839,16 +4820,16 @@
     "error.series_copy_not_confirmed": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "A saved favorite could not be confirmed. The burst was not moved to the trash." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Ein gesicherter Favorit konnte nicht bestätigt werden. Die Serie wurde nicht in den Papierkorb bewegt." } }
+        "en": { "stringUnit": { "state": "translated", "value": "A saved favorite could not be confirmed. The burst was not moved to Recently Deleted." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ein gesicherter Favorit konnte nicht bestätigt werden. Die Serie wurde nicht nach „Zuletzt gelöscht“ verschoben." } }
       }
     },
     "error.series_trash_not_confirmed": {
       "extractionState": "manual",
       "comment": "The trash request returned, but the burst photos were still in the library.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The burst could not be moved to the trash. Your favorites are saved, and the app tries again." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Die Serie konnte nicht in den Papierkorb bewegt werden. Die Favoriten sind gesichert, die App versucht es erneut." } }
+        "en": { "stringUnit": { "state": "translated", "value": "The burst could not be moved to Recently Deleted. Your favorites are saved, and the app tries again." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die Serie konnte nicht nach „Zuletzt gelöscht“ verschoben werden. Die Favoriten sind gesichert, die App versucht es erneut." } }
       }
     },
     "error.upload_file_missing %@": {
@@ -5468,13 +5449,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "More album actions" } },
         "de": { "stringUnit": { "state": "translated", "value": "Weitere Albumaktionen" } }
-      }
-    },
-    "albums.move_photos_to_trash": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "In Papierkorb verschieben" } },
-        "en": { "stringUnit": { "state": "translated", "value": "Move to Trash" } }
       }
     },
     "albums.remove_photos_action": {
@@ -6245,7 +6219,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Papierkorb leeren"
+            "value": "„Zuletzt gelöscht“ leeren"
           }
         }
       }
@@ -6287,8 +6261,8 @@
     "trash.empty_blocked_merge_message": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Recently Deleted cannot be emptied while a duplicate merge is being checked." } },
-        "de": { "stringUnit": { "state": "translated", "value": "„Zuletzt gelöscht“ kann während der Prüfung einer Duplikatzusammenführung nicht geleert werden." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Merged duplicates are still being checked. You can empty afterwards." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Zusammengeführte Duplikate werden noch geprüft. Danach kannst du leeren." } }
       }
     },
     "trash.empty_blocked_journal_message": {
@@ -6310,7 +6284,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Papierkorb konnte nicht geleert werden"
+            "value": "„Zuletzt gelöscht“ konnte nicht geleert werden"
           }
         }
       }
@@ -6344,7 +6318,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Papierkorb endgültig leeren?"
+            "value": "„Zuletzt gelöscht“ leeren?"
           }
         }
       }
@@ -6384,15 +6358,15 @@
     "settings.bug_report_action": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Report a bug" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Report a Problem" } },
         "de": { "stringUnit": { "state": "translated", "value": "Fehler melden" } }
       }
     },
     "settings.bug_report_instructions": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Download the support file, then open Support. Describe the problem in GitHub Issues and attach the file." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Lade die Supportdatei herunter und öffne danach Support. Beschreibe den Fehler in GitHub Issues und hänge die Datei an." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Describe the problem on GitHub and check the support file before attaching it publicly." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Beschreibe den Fehler auf GitHub und prüfe die Supportdatei, bevor du sie öffentlich anhängst." } }
       }
     },
     "settings.bug_report_download": {
@@ -6426,8 +6400,8 @@
     "settings.privacy_map_explanation": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "When off, maps and place names stop contacting Apple. Coordinates remain encrypted on this device." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Ausgeschaltet kontaktieren Karten und Ortsnamen Apple nicht mehr. Koordinaten bleiben verschlüsselt auf diesem Gerät." } }
+        "en": { "stringUnit": { "state": "translated", "value": "The map and place names come from Apple. When off, both disappear from the app." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Karte und Ortsnamen kommen von Apple. Ausgeschaltet verschwinden beide aus der App." } }
       }
     },
     "settings.privacy_app_lock_require_method %@": {
@@ -6664,14 +6638,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Widgets zeigen Fotos aus deiner Mediathek, auch bei gesperrter App. Dafür liegen kleine Kopien auf diesem Gerät, außerhalb der Ende-zu-Ende-Verschlüsselung. Sie werden gelöscht, wenn du das ausschaltest." } }
       }
     },
-    "settings.privacy_widgets_app_lock": {
-      "comment": "Shown under the Widgets switch while App Lock is on.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Widgets show their photos even while the app is locked." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Widgets zeigen ihre Fotos auch, während die App gesperrt ist." } }
-      }
-    },
     "settings.privacy_policy": {
       "extractionState": "manual",
       "localizations": {
@@ -6693,32 +6659,11 @@
         "de": { "stringUnit": { "state": "translated", "value": "Eingeschaltet enthalten geteilte und exportierte Kopien keine üblichen GPS-Metadaten. Originale bleiben unverändert." } }
       }
     },
-    "settings.bug_report_privacy": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The file contains app and performance state, but no filenames, photo identifiers, searches, paths, or photo contents. Review it before attaching it to a public issue." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Die Datei enthält App- und Leistungszustände, aber keine Dateinamen, Foto-IDs, Suchtexte, Pfade oder Fotoinhalte. Prüfe sie, bevor du sie an ein öffentliches Issue anhängst." } }
-      }
-    },
-    "settings.bug_report_support": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Support" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Support" } }
-      }
-    },
     "settings.bug_report_support_failed": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Support couldn’t be opened." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Support konnte nicht geöffnet werden." } }
-      }
-    },
-    "settings.bug_report_title": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Report a bug" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Fehler melden" } }
+        "en": { "stringUnit": { "state": "translated", "value": "GitHub couldn’t be opened." } },
+        "de": { "stringUnit": { "state": "translated", "value": "GitHub konnte nicht geöffnet werden." } }
       }
     },
     "albums.leave_shared_action": {
@@ -6738,8 +6683,8 @@
     "albums.leave_shared_message": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "This shared album will be removed from your library. Its owner keeps the album and photos." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Dieses geteilte Album wird aus deiner Mediathek entfernt. Eigentümer und Fotos bleiben erhalten." } }
+        "en": { "stringUnit": { "state": "translated", "value": "The album leaves your library. You need a new invitation to come back." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Das Album verschwindet aus deiner Mediathek. Zurück kommst du nur mit einer neuen Einladung." } }
       }
     },
     "albums.leave_shared_title": {
@@ -6910,24 +6855,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Das Bearbeiten geteilter Alben wird von dieser App noch nicht unterstützt." } }
       }
     },
-    "collections.all_photos": {
-      "extractionState": "manual",
-      "comment": "Sidebar item for the whole library.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "All Photos"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Alle Fotos"
-          }
-        }
-      }
-    },
     "collections.loading_shared_albums": {
       "extractionState": "manual",
       "localizations": {
@@ -7086,8 +7013,8 @@
     "settings.tip_jar_footer": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Tips are optional. Every app feature remains free and open source." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Trinkgelder sind freiwillig. Alle App-Funktionen bleiben kostenlos und Open Source." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Tips are optional." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Trinkgelder sind freiwillig." } }
       }
     },
     "settings.tip_jar_help": {
@@ -8067,8 +7994,8 @@
       "comment": "Message of the confirmation alert of the revert to original. The trash word is the one that the app uses elsewhere.",
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The original becomes a new photo. The edited version moves to the Trash." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Das Original wird ein neues Foto. Die bearbeitete Version wandert in den Papierkorb." } }
+        "en": { "stringUnit": { "state": "translated", "value": "The original becomes a new photo. The edited version moves to Recently Deleted." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Das Original wird ein neues Foto. Die bearbeitete Version kommt in „Zuletzt gelöscht“." } }
       }
     },
     "viewer.revert_original_confirm": {
@@ -8289,8 +8216,8 @@
       "comment": "Shown in a widget while the Widgets switch in the app's privacy settings is off or nobody is signed in. A tap on the widget opens these privacy settings.",
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Turn on widgets in the app's privacy settings." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Schalte Widgets in den Datenschutz-Einstellungen der App ein." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Open the app to set up this widget." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Öffne die App, um das Widget einzurichten." } }
       }
     },
     "widget.onthisday.open_app": {

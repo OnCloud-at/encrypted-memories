@@ -475,12 +475,13 @@ final class MobileLibraryUITests: XCTestCase {
         let tryAgain = app.buttons["Try again"]
         XCTAssertTrue(
             tryAgain.waitForHostedExistence(), "a failure that a new attempt can change offers no Try again")
-        XCTAssertTrue(app.staticTexts["The video couldn’t be played."].exists, "the silent retry did not run")
-        XCTAssertFalse(app.staticTexts["Proton is busy right now."].exists, "the rate limit showed a message")
+        XCTAssertTrue(app.staticTexts["viewer.playback.unknown"].exists, "the silent retry did not run")
+        XCTAssertFalse(app.staticTexts["viewer.playback.quotaOrRateLimited"].exists, "the rate limit showed a message")
 
+        keepScreenshot("Playback failure with retry")
         tryAgain.tap()
         XCTAssertTrue(
-            app.staticTexts["The video couldn’t be decrypted."].waitForHostedExistence(),
+            app.staticTexts["viewer.playback.decryptionFailed"].waitForHostedExistence(),
             "Try again did not prepare the video again")
         XCTAssertFalse(app.buttons["Try again"].exists, "a failure that no new attempt changes still offers Try again")
     }
@@ -504,9 +505,11 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(
             app.buttons["Try again"].waitForHostedExistence(), "the video shows no failure after the repeat")
         XCTAssertTrue(
-            app.staticTexts["The video couldn’t be played."].exists,
+            app.staticTexts["viewer.playback.unknown"].exists,
             "the card does not show the failure of the second attempt")
-        XCTAssertFalse(app.staticTexts["No network connection."].exists, "the network failure showed before the repeat")
+        XCTAssertFalse(
+            app.staticTexts["viewer.playback.networkUnavailable"].exists, "the network failure showed before the repeat"
+        )
     }
 
     func testTheAlbumButtonOfTheViewerAddsTheOpenPhotoToAnAlbum() throws {
@@ -679,10 +682,10 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(showOriginal.waitForHostedExistence())
         showOriginal.tap()
         XCTAssertTrue(badge.waitForHostedExistence())
-        let trash = app.buttons["Move to Trash"].firstMatch
+        let trash = app.buttons["viewer.mutation"].firstMatch
         XCTAssertTrue(trash.waitForHostedExistence())
         trash.tap()
-        let confirm = app.alerts.buttons["Move to Trash"].firstMatch
+        let confirm = app.alerts.buttons["trash.confirmDelete"].firstMatch
         XCTAssertTrue(confirm.waitForHostedExistence(timeout: XCUIApplication.dialogWaitTimeout))
         confirm.tap()
         XCTAssertTrue(firstPhoto.waitForHostedExistence())
@@ -716,7 +719,7 @@ final class MobileLibraryUITests: XCTestCase {
 
         XCTAssertTrue(wait(for: selectedPhoto, "isSelected == true"), "the tapped photo is not selected")
         XCTAssertTrue(app.buttons["Share selected items"].waitForHostedExistence())
-        XCTAssertTrue(app.buttons["Move selected items to Trash"].isEnabled)
+        XCTAssertTrue(app.buttons["selection.delete"].isEnabled)
 
         app.buttons["Done"].tap()
         XCTAssertTrue(app.buttons["Select"].waitForHostedExistence())
@@ -1032,6 +1035,20 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(close.waitForHostedExistence())
         close.tap()
         XCTAssertTrue(firstPhoto.waitForHostedExistence())
+    }
+
+    func testReportingAProblemDoesNotRequireSavingAFileFirst() {
+        launch()
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        app.settingsButton.tap()
+        let report = app.buttons["settings.reportBug"]
+        let save = app.buttons["settings.saveSupportFile"]
+        app.scrollIntoView(save)
+        XCTAssertTrue(save.waitForHostedExistence())
+        XCTAssertTrue(report.waitForHostedExistence())
+        XCTAssertTrue(report.isEnabled)
+        XCTAssertTrue(save.isEnabled)
+        keepScreenshot("Report a problem and save a support file")
     }
 
     func testPrivacyPreviewSwitchPersistsAfterClosingSettings() throws {

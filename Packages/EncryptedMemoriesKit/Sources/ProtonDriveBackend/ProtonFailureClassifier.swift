@@ -77,12 +77,8 @@ enum ProtonFailureClassifier {
         if isUnauthorized(error) { return .authentication }
         if let temporary = temporaryAPIError(error) { return temporary.failureCause }
         if case .timedOut? = error as? ProtonAuthError { return .network }
-        if let sdkError = error as? ProtonDriveSDKError {
-            if sdkError.underlyingAPINetworkError?.httpCode == 401
-                || sdkError.underlyingHTTPNetworkError?.errorType == .userAuthenticationError
-            {
-                return .authentication
-            }
+        if (error as? ProtonDriveSDKError)?.underlyingHTTPNetworkError?.errorType == .userAuthenticationError {
+            return .authentication
         }
         if BackupSyncRunner.isTransientNetwork(error) || relatedTransferSignal(error) is URLError { return .network }
         let mapped = uploadError(from: error, filename: "")
@@ -104,8 +100,12 @@ enum ProtonFailureClassifier {
     }
 
     static func isUnauthorized(_ error: any Error) -> Bool {
-        guard case .apiError(let code, _)? = error as? ProtonAuthError else { return false }
-        return code == 401
+        if case .apiError(let code, _)? = error as? ProtonAuthError { return code == 401 }
+        if (error as? ProtonDriveSDKError)?.underlyingAPINetworkError?.httpCode == 401 { return true }
+        let rejectedRefresh = SDKHttpClient.rejectedReadRefresh
+        return firstSDKValue(error) { sdkError in
+            sdkError.type == rejectedRefresh.domain && sdkError.primaryCode == rejectedRefresh.code ? true : nil
+        } ?? false
     }
 
     /// Device enumeration only accepts a status from the outer SDK API error.

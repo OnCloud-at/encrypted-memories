@@ -43,8 +43,7 @@ final class MobileAppLockUITests: XCTestCase {
         attachScreenshot("Privacy app lock")
     }
 
-    /// The Widgets switch is off by default and says what it stores; while App Lock is on, it also says that widgets
-    /// keep showing their photos.
+    /// The same storage and visibility notice appears once before, during and after App Lock.
     func testWidgetsSwitchShowsTheAppLockWarning() {
         launch(result: "success")
         waitForLibrary()
@@ -56,16 +55,21 @@ final class MobileAppLockUITests: XCTestCase {
         XCTAssertTrue(widget.waitForHostedExistence(), "Privacy must offer the Widgets switch")
         XCTAssertEqual(widget.label, "Widgets")
         XCTAssertEqual(widget.value as? String, "0", "widgets stay off until the person turns them on")
-        // XCUITest refuses identifiers longer than 128 characters, so the long footer is matched by its label.
-        let footerText =
-            "Widgets show photos from your library, also while the app is locked. Small copies are stored on this "
-            + "device outside the end-to-end encryption. They are deleted when you turn this off."
-        let footer = app.staticTexts.matching(NSPredicate(format: "label == %@", footerText)).firstMatch
+        let footer = app.staticTexts["settings.privacy.widgets.footer"]
         // On a small display the widget footer and the App Lock rows lie below the visible part of the list.
         app.scrollIntoView(footer)
-        XCTAssertTrue(footer.exists)
-        let warning = app.staticTexts["Widgets show their photos even while the app is locked."]
-        XCTAssertFalse(warning.exists, "the App Lock warning shows only while App Lock is on")
+        func checkNotice() {
+            XCTAssertTrue(footer.waitForHostedExistence())
+            XCTAssertEqual(
+                footer.label,
+                "Widgets show photos from your library, also while the app is locked. Small copies are stored on this "
+                    + "device outside the end-to-end encryption. They are deleted when you turn this off.")
+            let notices = app.staticTexts.matching(
+                NSPredicate(
+                    format: "label CONTAINS[c] %@ AND label CONTAINS[c] %@", "Widgets", "while the app is locked"))
+            XCTAssertEqual(notices.count, 1)
+        }
+        checkNotice()
 
         app.scrollIntoView(widget)
         let widgetThumb = widget.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
@@ -78,16 +82,15 @@ final class MobileAppLockUITests: XCTestCase {
         let protectionThumb = protection.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
         protectionThumb.tap()
         XCTAssertEqual(protection.wait(until: "value == '1'", timeout: 5), .completed)
-        for _ in 0..<3 where !warning.exists { app.swipeDown() }
-        XCTAssertTrue(warning.waitForHostedExistence())
+        app.scrollIntoView(footer)
+        checkNotice()
         attachScreenshot("Privacy Widgets with App Lock")
 
         app.scrollIntoView(protection)
         protectionThumb.tap()
         XCTAssertEqual(protection.wait(until: "value == '0'", timeout: 5), .completed)
-        for _ in 0..<3 where !footer.exists { app.swipeDown() }
-        XCTAssertTrue(footer.exists)
-        XCTAssertFalse(warning.exists, "the App Lock warning goes when App Lock goes off")
+        app.scrollIntoView(footer)
+        checkNotice()
     }
 
     func testSuccessfulLaunchAuthenticationRevealsTheLibrary() {

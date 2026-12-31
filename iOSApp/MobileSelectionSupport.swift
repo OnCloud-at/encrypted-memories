@@ -1,6 +1,8 @@
+import DesignSystemCore
 import Observation
 import PhotosCore
 import SwiftUI
+import TimelineCore
 import UIKit
 
 /// One iOS/iPadOS selection state machine shared by the main timeline, collection grids and map results.
@@ -105,14 +107,19 @@ final class MobileGridSelectionController {
         }
     }
 
-    func requestTrash(in model: MobileLibraryModel, burstMessage: String? = nil) {
+    func requestTrash(in model: MobileLibraryModel, items: [PhotoItem]? = nil, burstMessage: String? = nil) {
         guard !selected.isEmpty, !isBusy else { return }
-        trashRequest = model.prepareTrash(selected, burstMessage: burstMessage)
+        trashRequest = model.prepareTrash(selected, items: items, burstMessage: burstMessage)
+    }
+
+    func requestTrash(in model: MobileLibraryModel, shownIn snapshot: TimelineSnapshot) {
+        guard !isBusy else { return }
+        selected = TimelineSnapshot.retainedSelection(selected, in: snapshot)
+        requestTrash(in: model, items: snapshot.items(withUIDs: selected))
     }
 
     func performTrash(
         _ request: MobileLibraryModel.TrashRequest, in model: MobileLibraryModel,
-        failureMessage: String = String(localized: "selection.trash_failed"),
         onSuccess: @escaping @MainActor (Set<PhotoUID>) async -> Void = { _ in }
     ) {
         guard !request.uids.isEmpty, !isBusy else { return }
@@ -124,7 +131,7 @@ final class MobileGridSelectionController {
                 await onSuccess(request.uids)
                 finish()
             } catch {
-                actionError = MobileSelectionError(message: failureMessage)
+                actionError = MobileSelectionError(message: L10n.string("trash.delete_failed"))
             }
         }
     }
@@ -195,10 +202,8 @@ struct MobilePartialShare: Identifiable {
 /// decisions, so the system alert treatment is the consistent platform contract on both form factors.
 @MainActor
 private struct MobileSelectionAlertsModifier: ViewModifier {
-    let selection: MobileGridSelectionController
-    let trashTitle: String
-    let trashMessage: String
-    let trashConfirm: String
+    @Bindable var selection: MobileGridSelectionController
+    let shown: () -> ((PhotoUID) -> Bool)?
     let onConfirmTrash: (MobileLibraryModel.TrashRequest) -> Void
 
     func body(content: Content) -> some View {
@@ -223,20 +228,10 @@ private struct MobileSelectionAlertsModifier: ViewModifier {
                         ? String(localized: "selection.share_partial_space \(info.failed)")
                         : String(localized: "selection.share_partial_message \(info.failed)"))
             }
-            .alert(
-                trashTitle,
-                isPresented: Binding(
-                    get: { selection.trashRequest != nil },
-                    set: { if !$0 { selection.trashRequest = nil } }
-                ), presenting: selection.trashRequest
-            ) { request in
-                Button(trashConfirm, role: .destructive) {
-                    onConfirmTrash(request)
-                }
-                Button(L10n.string("action.cancel"), role: .cancel) {}
-            } message: { request in
-                Text(request.burstMessage ?? trashMessage)
-            }
+            .photoDeletionAlert(
+                $selection.trashRequest, shown: { _ in shown() },
+                onRefused: { selection.actionError = MobileSelectionError(message: $0) }, confirm: onConfirmTrash
+            )
             .alert(
                 selection.actionError?.message ?? "",
                 isPresented: Binding(
@@ -253,18 +248,12 @@ extension View {
     /// Installs the selection controller's two binary confirmations and action error exactly once.
     @MainActor
     func mobileSelectionAlerts(
-        selection: MobileGridSelectionController,
-        trashTitle: String = String(localized: "selection.trash_title"),
-        trashMessage: String = String(localized: "selection.trash_message"),
-        trashConfirm: String = String(localized: "selection.trash_confirm"),
+        selection: MobileGridSelectionController, shown: @escaping () -> ((PhotoUID) -> Bool)?,
         onConfirmTrash: @escaping (MobileLibraryModel.TrashRequest) -> Void
     ) -> some View {
         modifier(
             MobileSelectionAlertsModifier(
-                selection: selection,
-                trashTitle: trashTitle,
-                trashMessage: trashMessage,
-                trashConfirm: trashConfirm,
+                selection: selection, shown: shown,
                 onConfirmTrash: onConfirmTrash
             ))
     }

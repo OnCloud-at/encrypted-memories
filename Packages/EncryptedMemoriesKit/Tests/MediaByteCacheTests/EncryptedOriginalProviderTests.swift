@@ -160,6 +160,87 @@ private final class ProgressBox: @unchecked Sendable {
         #expect(cache.diskData(for: uid("photo")) == spy.bytes)
     }
 
+    @Test func aPausedWriteDoesNotTrimOlderOriginals() async throws {
+        let runtime = LibraryRuntimeState()
+        let root = uniqueRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = ThumbnailCache(
+            namespace: "test", derivative: "original", rootDirectory: root, runtimeState: runtime)
+        let old = uid("older")
+        let bytes = Data("old".utf8)
+        cache.storeToDisk(bytes, for: old)
+        let provider = EncryptedOriginalProvider(
+            media: SpyMediaProvider(bytes: bytes), cache: cache, policy: .persisting)
+        runtime.update { $0.storagePressure = .low }
+        let result = try await provider.data(
+            for: uid("new"), limit: { _, _ in Issue.record("a paused write must not trim older copies") },
+            decode: { $0 }, load: { bytes })
+        await result.persist?()
+        #expect(result.decoded == bytes)
+        #expect(cache.diskData(for: old) == bytes)
+        #expect(!cache.has(uid("new")))
+        runtime.update { $0.storagePressure = .normal }
+        try FileManager.default.removeItem(at: root)
+        let failed = try await provider.data(
+            for: uid("new"), limit: { _, _ in Issue.record("a failed write must not trim older copies") },
+            decode: { $0 }, load: { bytes })
+        await failed.persist?()
+        #expect(failed.decoded == bytes)
+        #expect(!cache.has(uid("new")))
+    }
+
+    @Test func cancellingDuringDecodeLeavesTheDiskUntouched() async throws {
+        let root = uniqueRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = ThumbnailCache(namespace: "test", derivative: "original", rootDirectory: root)
+        let provider = EncryptedOriginalProvider(
+            media: SpyMediaProvider(bytes: Data("new".utf8)), cache: cache, policy: .persisting)
+        let photo = uid("cancelled")
+        let decoding = AsyncStream<Void>.makeStream()
+        let resume = DispatchSemaphore(value: 0)
+        let task = Task {
+            defer { decoding.continuation.finish() }
+            let result = try await provider.originalBytes(for: photo, onProgress: { _ in }) { bytes in
+                decoding.continuation.yield()
+                resume.wait()
+                return bytes
+            }
+            await result.persist?()
+            return result.decoded
+        }
+        for await _ in decoding.stream { break }
+        task.cancel()
+        resume.signal()
+        _ = try await task.value
+        #expect(!cache.has(photo))
+    }
+
+    @Test func aClearDuringTheCacheLookupRejectsTheMissWriter() async throws {
+        let root = uniqueRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = ThumbnailCache(namespace: "test", derivative: "preview", rootDirectory: root)
+        let photo = uid("cleared-during-lookup")
+        cache.storeToDisk(Data("bad".utf8), for: photo)
+        let spy = SpyMediaProvider(bytes: Data("network".utf8))
+        let provider = EncryptedOriginalProvider(media: spy, cache: cache, policy: .persisting)
+        let lookup = AsyncStream<Void>.makeStream()
+        let resume = DispatchSemaphore(value: 0)
+        let read = Task {
+            defer { lookup.continuation.finish() }
+            return try await provider.preview(for: photo) { bytes -> String? in
+                if bytes == spy.bytes { return "network" }
+                lookup.continuation.yield()
+                resume.wait()
+                return nil
+            }
+        }
+        for await _ in lookup.stream { break }
+        await cache.clear()
+        resume.signal()
+        #expect(try await read.value == "network")
+        #expect(cache.diskData(for: photo) == nil)
+    }
+
     /// Read-only policy reuses a warm cache without growing it on a miss.
     @Test func readOnlyPolicyDoesNotStoreOnMiss() async throws {
         let cache = makeCache()

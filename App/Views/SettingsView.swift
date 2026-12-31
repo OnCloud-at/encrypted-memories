@@ -120,7 +120,18 @@ struct SettingsView: View {
                 .init(id: .privacy, title: L10n.string("settings.privacy_tab"), systemImage: "hand.raised") {
                     Form {
                         PrivacySettingsContent()
-                        BugReportSettingsSection()
+                        BugReportSection { data in
+                            let panel = NSSavePanel()
+                            panel.nameFieldStringValue = "Encrypted-Memories-Support.json"
+                            panel.canCreateDirectories = true
+                            guard panel.runModal() == .OK, let url = panel.url else { return .dismissed }
+                            let hasScopedAccess = url.startAccessingSecurityScopedResource()
+                            defer {
+                                if hasScopedAccess { url.stopAccessingSecurityScopedResource() }
+                            }
+                            try OriginalExportWriter.writeData(data, to: url)
+                            return .delivered
+                        }
                     }
                     .formStyle(.grouped)
                 })
@@ -136,8 +147,6 @@ struct SettingsView: View {
 // MARK: - Folder backup
 
 private struct BackupSettingsTab: View {
-    @AppStorage(AppSettingsKey.folderBackupFullDiskAccessIntroduced)
-    private var didIntroduceFullDiskAccess = false
     let backup: FolderBackupController
     let photoBackup: PhotoLibraryBackupController?
     let albumSync: AlbumSyncController?
@@ -178,9 +187,6 @@ private struct BackupSettingsTab: View {
             Section {
                 if backup.folders.isEmpty {
                     Text("settings.backup_no_folders")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Text("settings.backup_full_disk_access_setup")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -230,7 +236,7 @@ private struct BackupSettingsTab: View {
                         .disabled(backup.isSyncing)
                     }
                 }
-                Button("settings.backup_add_folder") { beginFolderSelection() }
+                Button("settings.backup_add_folder", action: pickFolder)
                     .disabled(backup.isSyncing)
                 if let message = backup.lastMessage {
                     Text(message)
@@ -369,22 +375,6 @@ private struct BackupSettingsTab: View {
         }
     }
 
-    private func beginFolderSelection() {
-        guard !didIntroduceFullDiskAccess else {
-            pickFolder()
-            return
-        }
-
-        didIntroduceFullDiskAccess = true
-        let settingsURL = URL(
-            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
-        )
-        guard let settingsURL, NSWorkspace.shared.open(settingsURL) else {
-            pickFolder()
-            return
-        }
-    }
-
     private func pickFolder() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -475,26 +465,12 @@ private struct SupportSettingsTab: View {
 private struct LibrarySettingsTab: View {
     @State private var offline = OfflineLibraryManager.shared
     @State private var confirmDelete = false
-    @State private var confirmDisableOffline = false
     @State private var deleting = false
     @State private var cacheSize: Int64 = 0
-    @State private var originalsSize: Int64 = 0
     @State private var storagePressure: LibraryStoragePressure = .normal
 
     var body: some View {
         Form {
-            Section {
-                Toggle(isOn: Binding(get: { offline.offlineEnabled }, set: { setOffline($0) })) {
-                    Text("settings.offline_library_toggle")
-                }
-                Text("settings.offline_library_help")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } header: {
-                Text("settings.library_offline_section")
-            }
-
             Section {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -515,10 +491,6 @@ private struct LibrarySettingsTab: View {
                     }
                     .disabled(deleting)
                 }
-                Text("settings.cache_deletion_help")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             } header: {
                 Text("settings.storage_section")
             } footer: {
@@ -534,43 +506,15 @@ private struct LibrarySettingsTab: View {
         }
         .alert("alert.delete_offline_cache_title", isPresented: $confirmDelete) {
             Button(L10n.string("action.cancel"), role: .cancel) {}
-            Button("action.delete", role: .destructive) { delete() }
+            Button(L10n.string("action.delete"), role: .destructive) { delete() }
         } message: {
-            Text("alert.delete_offline_cache_message \(L10n.fileSize(cacheSize))")
-        }
-        .alert("settings.disable_offline_title", isPresented: $confirmDisableOffline) {
-            Button(L10n.string("action.cancel"), role: .cancel) {}
-            Button("settings.disable_offline_confirm", role: .destructive) { disableOffline() }
-        } message: {
-            Text("settings.disable_offline_message \(L10n.fileSize(originalsSize))")
-        }
-    }
-
-    private func setOffline(_ on: Bool) {
-        if on {
-            offline.setOfflineEnabled(true)
-            return
-        }
-        if originalsSize > 0 {
-            confirmDisableOffline = true
-        } else {
-            disableOffline()
-        }
-    }
-
-    private func disableOffline() {
-        offline.setOfflineEnabled(false)
-        let removal = offline.purgeOriginalsCache()
-        Task {
-            await removal.value
-            await refreshSize()
+            Text(L10n.string("settings.clear_cache_message"))
         }
     }
 
     private func refreshSize() async {
         let status = await OfflineLibraryManager.shared.refreshStatus()
         cacheSize = status.totalCacheSizeBytes
-        originalsSize = status.originalsCacheSizeBytes
     }
 
     private func delete() {
@@ -951,96 +895,5 @@ private struct LabsSettingsTab: View {
             LabsSettingsSection()
         }
         .formStyle(.grouped)
-    }
-}
-
-// MARK: - Report a problem
-
-/// The entry to the support report, at the bottom of the Privacy tab.
-private struct BugReportSettingsSection: View {
-    @State private var showsBugReport = false
-
-    var body: some View {
-        Section {
-            Button {
-                showsBugReport = true
-            } label: {
-                Label(L10n.string("settings.bug_report_action"), systemImage: "ladybug")
-            }
-            .sheet(isPresented: $showsBugReport) {
-                MacBugReportSheet()
-            }
-        } footer: {
-            Text(L10n.string("settings.bug_report_privacy"))
-        }
-    }
-}
-
-private struct MacBugReportSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var preparation = SupportReportPreparation()
-    @State private var errorMessage: String?
-
-    private static let issueURL = URL(
-        string: "https://github.com/OnCloud-at/encrypted-memories/issues"
-    )!
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(L10n.string("settings.bug_report_title"))
-                .font(.title2.bold())
-
-            Text(L10n.string("settings.bug_report_instructions"))
-                .fixedSize(horizontal: false, vertical: true)
-            Text(L10n.string("settings.bug_report_privacy"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if let errorMessage {
-                Text(errorMessage).font(.caption).foregroundStyle(.red)
-            }
-            HStack {
-                Button(L10n.string("action.done"), role: .cancel) { dismiss() }
-                Spacer()
-                Button {
-                    Task { await exportSupportReport() }
-                } label: {
-                    if preparation.isPreparing {
-                        ProgressSpinner()
-                    } else {
-                        Text(L10n.string("settings.bug_report_download"))
-                    }
-                }
-                .disabled(preparation.isPreparing)
-                Button(L10n.string("settings.bug_report_support")) {
-                    if !NSWorkspace.shared.open(Self.issueURL) {
-                        errorMessage = L10n.string("settings.bug_report_support_failed")
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-            }
-        }
-        .padding(24)
-        .frame(width: 460)
-    }
-
-    @MainActor private func exportSupportReport() async {
-        let outcome = await preparation.prepare(
-            onStart: { errorMessage = nil },
-            deliver: { data in
-                let panel = NSSavePanel()
-                panel.nameFieldStringValue = "Encrypted-Memories-Support.json"
-                panel.canCreateDirectories = true
-                guard panel.runModal() == .OK, let url = panel.url else { return .dismissed }
-                let hasScopedAccess = url.startAccessingSecurityScopedResource()
-                defer {
-                    if hasScopedAccess { url.stopAccessingSecurityScopedResource() }
-                }
-                try OriginalExportWriter.writeData(data, to: url)
-                return .delivered
-            })
-        if outcome == .failed {
-            errorMessage = L10n.string("settings.bug_report_export_failed")
-        }
     }
 }

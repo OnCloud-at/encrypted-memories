@@ -226,7 +226,7 @@ public struct SeriesDissolutionResumeOutcome: Sendable {
 // MARK: - Orchestrator
 
 /// Runs "Keep Only Favorites" for a series: journal, copy every favorite, verify, carry over the favorite tag and
-/// the albums, then trash the series. "Keep Everything" makes no backend call and never reaches this type.
+/// the albums, then trash the series.
 ///
 /// Every entry point runs inside the account's shutdown gate. Account teardown cancels and joins the running
 /// operation before the sign-out purge, so no journal file or duplicate lookup outlives the account.
@@ -281,6 +281,16 @@ public actor SeriesDissolutionOrchestrator {
         }
     }
 
+    /// Only the final step commits the selection. Earlier copies can still be abandoned.
+    public func committedFavorites(for main: PhotoUID) async throws -> [PhotoUID]? {
+        try await admission.withAdmission { [journalStore] in
+            guard let journal = try journalStore.journal(forSeries: main), journal.phase == .trashingSeries else {
+                return nil
+            }
+            return journal.favorites.map(\.memberUID)
+        }
+    }
+
     /// Copies every favorite into a standalone photo and then moves the whole series to the trash.
     /// Returns the standalone photos and how many members stayed in the library without a reported role.
     /// Safe to call again after any failure or crash.
@@ -301,7 +311,7 @@ public actor SeriesDissolutionOrchestrator {
         }
     }
 
-    /// Drops the operation of a series that the user left after a failure: Cancel, "Keep Everything" or closing
+    /// Drops the operation of a series that the user left after a failure: Cancel or closing
     /// the mode. Only a journal that still copies favorites is removed. The series is untouched in that phase,
     /// and copies that are already confirmed stay as standalone photos; no photo is deleted. A journal in the
     /// trash step stays, because the user's consent and the copies are final there.

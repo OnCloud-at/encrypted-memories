@@ -23,13 +23,13 @@ final class MobileRevertToOriginalUITests: XCTestCase {
         static let english = Copy(
             language: "en", showOriginal: "Show Original", command: "Revert to Original\u{2026}",
             title: "Revert to Original",
-            message: "The original becomes a new photo. The edited version moves to the Trash.",
+            message: "The original becomes a new photo. The edited version moves to Recently Deleted.",
             confirm: "Revert", cancel: "Cancel", failure: "The original couldn\u{2019}t be restored.", ok: "OK",
             close: "Close")
         static let german = Copy(
             language: "de", showOriginal: "Original zeigen",
             command: "Zum Original zur\u{FC}ckkehren \u{2026}", title: "Zum Original zur\u{FC}ckkehren",
-            message: "Das Original wird ein neues Foto. Die bearbeitete Version wandert in den Papierkorb.",
+            message: "Das Original wird ein neues Foto. Die bearbeitete Version kommt in „Zuletzt gelöscht“.",
             confirm: "Zur\u{FC}ckkehren", cancel: "Abbrechen",
             failure: "Das Original konnte nicht wiederhergestellt werden.", ok: "OK", close: "Schlie\u{DF}en")
     }
@@ -88,7 +88,9 @@ final class MobileRevertToOriginalUITests: XCTestCase {
         command.tap()
         let alert = app.alerts[copy.title]
         XCTAssertTrue(alert.waitForHostedExistence(), "the confirmation did not appear")
-        XCTAssertTrue(alert.staticTexts[copy.message].exists, "the confirmation shows the frozen message")
+        XCTAssertTrue(
+            alert.staticTexts.allElementsBoundByIndex.contains { $0.label == copy.message },
+            "the confirmation shows the frozen message")
         XCTAssertEqual(
             Set(distinctButtons(of: alert)), [copy.confirm, copy.cancel], "the confirmation has these two buttons")
         return (more, alert)
@@ -132,6 +134,7 @@ final class MobileRevertToOriginalUITests: XCTestCase {
     func testGermanConfirmationShowsTheFrozenTextAndCancelChangesNothing() throws {
         launch(.german)
         let (more, alert) = try presentConfirmation(.german)
+        keepScreenshot("Revert to original")
 
         try app.tapDialogButton(Copy.german.cancel)
 

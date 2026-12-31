@@ -49,6 +49,27 @@ public struct AppBuildInfo: Sendable, Equatable {
         return releases.appendingPathComponent("tag").appendingPathComponent("v\(version)")
     }
 
+    /// The option titles in the bug form. Only the platform and public versions go into the address.
+    public enum Platform: String, Sendable { case macOS, iPhone, iPad }
+
+    public func bugReportURL(
+        platform: Platform, system: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+    ) -> URL {
+        let name =
+            switch platform {
+            case .macOS: "macOS"
+            case .iPhone: "iOS"
+            case .iPad: "iPadOS"
+            }
+        let os = "\(name) \(system.majorVersion).\(system.minorVersion).\(system.patchVersion)"
+        return Self.sourceRepositoryURL.appending(path: "issues/new").appending(queryItems: [
+            URLQueryItem(name: "template", value: "bug_report.yml"),
+            URLQueryItem(name: "app_version", value: "\(version ?? "") (\(build ?? ""))"),
+            URLQueryItem(name: "os_version", value: os),
+            URLQueryItem(name: "platform", value: platform.rawValue),
+        ])
+    }
+
     /// "Version 1.2.3" for Settings. The build number stays in the support diagnostics.
     public var localizedVersion: String {
         L10n.string("settings.version \(version ?? "—")")

@@ -1,7 +1,22 @@
 import AlbumCore
 import Foundation
+import MLSearchCore
 import Observation
 import PhotosCore
+import UploadCore
+
+public extension CollectionsCatalog {
+    @MainActor init(
+        albums: AlbumActionCoordinator?, search: MLSmartSearchSnapshot?, duplicates: ExactDuplicatesModel?,
+        showsLibrary: Bool = false, showsMap: Bool = false
+    ) {
+        self.init(
+            showsAlbums: albums?.showsAlbumsSection == true,
+            showsSharedAlbums: albums?.showsSharedAlbumsSection == true,
+            smartCollections: search?.smartCollections ?? [], offersSmartSearch: search?.canBeTurnedOn == true,
+            duplicateCount: duplicates?.collectionBadge, showsLibrary: showsLibrary, showsMap: showsMap)
+    }
+}
 
 public struct AlbumActionFailure: Identifiable, Sendable, Equatable {
     public let id = UUID()

@@ -95,14 +95,9 @@ public final class PhotoViewerModel {
     private let burstProvider: BurstGroupProvider?
     private let previewCache: ThumbnailCache?
     private let previewProvider: EncryptedOriginalProvider
-    /// Encrypted disk cache for full-resolution originals (offline library). Viewer page appearance does not read
-    /// this whole-file representation; explicit unbounded fallback loads may write it when enabled.
-    private let originalsCache: ThumbnailCache?
-    /// Whether to persist newly-downloaded originals through the whole-file path of the Offline Library.
-    private let cacheOriginals: Bool
+    private let originalProvider: EncryptedOriginalProvider?
     /// Stable leases for every cache owned by this viewer. They fail closed when account configuration changes.
     private let previewSessionLease: CacheWriterGeneration.SessionToken?
-    private let originalsSessionLease: CacheWriterGeneration.SessionToken?
     private let sessionCache: ThumbnailCache?
     private let sessionLease: CacheWriterGeneration.SessionToken?
     package private(set) var loadTask: Task<Void, Never>?
@@ -153,7 +148,6 @@ public final class PhotoViewerModel {
         hasKnownLocation: @escaping @MainActor (PhotoUID) -> Bool = { _ in false },
         burstProvider: BurstGroupProvider? = nil,
         previewCache: ThumbnailCache? = nil, originalsCache: ThumbnailCache? = nil,
-        cacheOriginals: Bool = false,
         allowsVisibleDuplicateThumbnails: Bool = false,
         editedOriginalProvider: (any EditedPhotoOriginalProviding)? = nil,
         editedPhotoReverter: (any EditedPhotoReverting)? = nil,
@@ -198,10 +192,10 @@ public final class PhotoViewerModel {
         self.onRevertFailedAfterClose = onRevertFailedAfterClose
         self.previewCache = previewCache
         self.previewProvider = EncryptedOriginalProvider(media: media, cache: previewCache, policy: .persisting)
-        self.originalsCache = originalsCache
-        self.cacheOriginals = cacheOriginals
+        originalProvider = originalsCache.map {
+            EncryptedOriginalProvider(media: media, cache: $0, policy: .persisting)
+        }
         self.previewSessionLease = previewCache?.captureSessionLease()
-        self.originalsSessionLease = originalsCache?.captureSessionLease()
         self.sessionCache = originalsCache ?? previewCache
         self.sessionLease = (originalsCache ?? previewCache)?.captureSessionLease()
         Self.prepareFullImageCache(cache: self.sessionCache, lease: self.sessionLease)
@@ -212,7 +206,7 @@ public final class PhotoViewerModel {
 
     private func sessionIsCurrent() -> Bool {
         let previewCurrent = Self.leaseIsCurrent(previewSessionLease, in: previewCache)
-        let originalsCurrent = Self.leaseIsCurrent(originalsSessionLease, in: originalsCache)
+        let originalsCurrent = originalProvider?.leaseIsCurrent() ?? true
         let sessionCurrent = Self.leaseIsCurrent(sessionLease, in: sessionCache)
         return previewCurrent && originalsCurrent && sessionCurrent
     }
@@ -885,21 +879,16 @@ public final class PhotoViewerModel {
                 ref.value?.updateDownloadProgress(sample.fraction, for: item, generation: generation)
             }
         }
-        // Without a writer generation, a local pending original neither reads nor fills the originals cache.
-        let originalWriterGeneration = item.uid.isLocalPending ? nil : originalsCache?.captureWriterGeneration()
         do {
             let full: NSImage?
-            let data: Data?
-            if useOfflineOriginalCache,
-                let cached = await cachedOriginalImage(
-                    for: item,
-                    maxPixelSize: maxPixelSize,
-                    writerGeneration: originalWriterGeneration
-                )
-            {
-                full = cached
-                data = nil
-            } else if let originalByteStreamer, !(cacheOriginals && useOfflineOriginalCache) {
+            var persist: EncryptedOriginalProvider.Write?
+            if useOfflineOriginalCache, !item.uid.isLocalPending, let originalProvider {
+                let result = try await originalProvider.originalBytes(for: item.uid, onProgress: reportProgress) {
+                    Self.decodeFullImage($0, maxPixelSize: maxPixelSize)
+                }
+                full = result.decoded
+                persist = result.persist
+            } else if let originalByteStreamer {
                 let cg = try await ViewerFullImageDecoder.decodeStreamedCGImage(
                     from: originalByteStreamer,
                     uid: item.uid,
@@ -907,10 +896,8 @@ public final class PhotoViewerModel {
                     onProgress: reportProgress
                 )
                 full = cg.map(Self.appKitImage)
-                data = nil
             } else {
                 let original = try await media.originalData(for: item.uid, onProgress: reportProgress)
-                data = original
                 full = await Task.detached(priority: .userInitiated) {
                     Self.decodeFullImage(original, maxPixelSize: maxPixelSize)
                 }.value
@@ -929,17 +916,7 @@ public final class PhotoViewerModel {
                 originalLoadFailed = false
                 video.reset()
                 Self.cacheFullImage(full, pixelSize: loadedSharpPixelSize, for: item.uid)
-                // The opt-in Offline Library path keeps the encrypted complete original. Default viewing uses
-                // bounded streaming and never allocates this whole plaintext value.
-                if let data, cacheOriginals, let oc = originalsCache, let originalWriterGeneration {
-                    let uid = item.uid
-                    Task.detached {
-                        guard oc.storeToDisk(data, for: uid, ifCurrent: originalWriterGeneration) == .stored else {
-                            return
-                        }
-                        oc.enforceOriginalsLimit(ifCurrent: originalWriterGeneration)
-                    }
-                }
+                await persist?()
             } else {
                 requestedSharpPixelSize = loadedSharpPixelSize
                 originalLoadFailed = true
@@ -958,28 +935,6 @@ public final class PhotoViewerModel {
             originalLoadFailed = true
             // Keep showing the best interim image (thumbnail/preview).
         }
-    }
-
-    private func cachedOriginalImage(
-        for item: PhotoItem,
-        maxPixelSize: Int?,
-        writerGeneration: CacheWriterGeneration.Token?
-    ) async -> NSImage? {
-        guard let originalsCache, let writerGeneration else { return nil }
-        let uid = item.uid
-        let cached = await Task.detached(priority: .userInitiated) { () -> NSImage? in
-            guard originalsCache.isCurrentWriterGeneration(writerGeneration),
-                let data = originalsCache.diskData(for: uid),
-                let image = Self.decodeFullImage(data, maxPixelSize: maxPixelSize),
-                originalsCache.isCurrentWriterGeneration(writerGeneration)
-            else { return nil }
-            _ = originalsCache.touch(uid, ifCurrent: writerGeneration)
-            return image
-        }.value
-        guard !Task.isCancelled, isDisplaying(item), sessionIsCurrent(),
-            originalsCache.isCurrentWriterGeneration(writerGeneration)
-        else { return nil }
-        return cached
     }
 
     /// Requests a bounded sharp representation after the user zooms. Page appearance never calls this method.

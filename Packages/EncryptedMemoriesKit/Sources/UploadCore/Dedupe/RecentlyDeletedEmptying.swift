@@ -9,41 +9,60 @@ public enum RecentlyDeletedEmptying {
         public init(reason: Reason = .unknown) { self.reason = reason }
     }
 
+    public enum Prompt: Equatable, Sendable {
+        case checking, confirm
+        case failed(PendingMergeCheck.Reason)
+
+        public static func prepare(
+            includesProtonTrash: Bool, checkingMergesWith duplicates: (any ExactDuplicateMerging)?,
+            accountDataDirectory: URL?
+        ) async -> Self {
+            guard includesProtonTrash else { return .confirm }
+            // Recovery may clear the only record needed if the kept copy disappears before confirmation.
+            if let error = blocker(duplicates, accountDataDirectory) { return .failed(error.reason) }
+            return .confirm
+        }
+
+        public static func failure(_ error: any Error) -> Self {
+            .failed((error as? PendingMergeCheck)?.reason ?? .unknown)
+        }
+    }
+
     public static func empty(
         _ trash: any TrashProvider, checkingMergesWith duplicates: (any ExactDuplicateMerging)?,
         accountDataDirectory: URL?, beforeEmpty: @MainActor () async throws -> Void = {}
     ) async throws {
-        let journal = accountDataDirectory.map { ExactDuplicateMergeJournalFileStore(accountDataDirectory: $0) }
-        func blocked() -> PendingMergeCheck {
-            guard let journal else { return PendingMergeCheck() }
-            if journal.cannotBeRead() { return PendingMergeCheck(reason: .journalUnreadable) }
-            if let pending = journal.pendingMerges(), !pending.isEmpty {
-                return PendingMergeCheck(reason: .mergeWaits)
-            }
-            return PendingMergeCheck()
+        func perform() async throws {
+            try Task.checkCancellation()
+            try await beforeEmpty()
+            try Task.checkCancellation()
+            try await trash.emptyTrash()
         }
+
+        // Recheck under exclusion and hold it through both removals. Account recovery can also run after a refusal.
         if let duplicates {
             try await duplicates.excludingMerges {
-                guard await duplicates.confirmNoPendingMerges() else { throw blocked() }
-                try Task.checkCancellation()
-                try await beforeEmpty()
-                try Task.checkCancellation()
-                try await trash.emptyTrash()
+                guard await duplicates.confirmNoPendingMerges() else {
+                    throw blocker(duplicates, accountDataDirectory) ?? PendingMergeCheck()
+                }
+                try await perform()
             }
-            return
+        } else {
+            if let error = blocker(nil, accountDataDirectory) { throw error }
+            try await perform()
         }
-        guard journal?.confirmsNoOpenMerge() ?? true else { throw blocked() }
-        try Task.checkCancellation()
-        try await beforeEmpty()
-        try Task.checkCancellation()
-        try await trash.emptyTrash()
     }
 
-    public static func failureMessageKey(for error: any Error) -> String {
-        switch (error as? PendingMergeCheck)?.reason {
-        case .mergeWaits: "trash.empty_blocked_merge_message"
-        case .journalUnreadable: "trash.empty_blocked_journal_message"
-        case .unknown, nil: "trash.empty_failed_message"
+    private static func blocker(_ duplicates: (any ExactDuplicateMerging)?, _ directory: URL?) -> PendingMergeCheck? {
+        let count: Int?
+        if let duplicates {
+            count = duplicates.pendingMergeCount()
+        } else if let directory {
+            count = ExactDuplicateMergeJournalFileStore(accountDataDirectory: directory).pendingMerges()?.count
+        } else {
+            return PendingMergeCheck()
         }
+        guard let count else { return PendingMergeCheck(reason: .journalUnreadable) }
+        return count == 0 ? nil : PendingMergeCheck(reason: .mergeWaits)
     }
 }

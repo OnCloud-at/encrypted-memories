@@ -367,7 +367,7 @@ final class MobileLibraryModel {
     }
     /// The Duplicates screen of this account. Nil while the account cannot merge duplicates.
     private(set) var duplicates: ExactDuplicatesModel?
-    @ObservationIgnored private let duplicatesLifetime = ExactDuplicatesAccountLifetime()
+    @ObservationIgnored let duplicatesLifetime = ExactDuplicatesAccountLifetime()
     /// Merge All goes on in the background, with the progress on a system card (#1991).
     @ObservationIgnored private var mergeTask: ContinuedProcessingTask?
 
@@ -387,7 +387,7 @@ final class MobileLibraryModel {
     }
 
     /// The merger of the Duplicates screen, which Empty Recently Deleted asks before it deletes anything.
-    @ObservationIgnored private var duplicateFinder: (any ExactDuplicateMerging)?
+    @ObservationIgnored private(set) var duplicateFinder: (any ExactDuplicateMerging)?
     /// Shared create/list/add state machine used by every native album presentation in this session.
     private(set) var albumActions: AlbumActionCoordinator?
     /// Account-scoped Photos-library backup controller shared with macOS.
@@ -673,7 +673,8 @@ final class MobileLibraryModel {
         start(session: session, store: store)
     }
 
-    struct TrashRequest {
+    struct TrashRequest: PhotoDeletionRequest {
+        let title: String
         let uids: Set<PhotoUID>
         let burstMessage: String?
         fileprivate let owner: MobileLibraryMutationLease?
@@ -681,9 +682,10 @@ final class MobileLibraryModel {
     }
 
     /// Capture the selection before presenting the alert. Its photos can finish backup while it is open.
-    func prepareTrash(_ uids: Set<PhotoUID>, burstMessage: String? = nil) -> TrashRequest {
+    func prepareTrash(_ uids: Set<PhotoUID>, items: [PhotoItem]? = nil, burstMessage: String? = nil) -> TrashRequest {
         let local = uids.filter(\.isLocalPending)
         return TrashRequest(
+            title: L10n.deleteTitle(items: items ?? selectedItems(uids), count: uids.count),
             uids: uids, burstMessage: burstMessage, owner: currentMutationLease(),
             pending: local.isEmpty ? nil : pendingGrid?.prepareDeletion(Array(local)))
     }
@@ -1800,13 +1802,18 @@ final class MobileLibraryModel {
         }
     }
 
+    static func loadFailure(for error: any Error) -> (message: String, retryable: Bool) {
+        let failure = LibraryOpenFailurePresentation(for: error)
+        return (failure.message, failure.isRetryable)
+    }
+
     /// Opening the account failed before a timeline model existed, so this model shows the failure itself.
     private func handleAccountOpenFailure(_ error: Error, session: ProtonSession, loadGeneration: Int) {
         guard !Task.isCancelled, loadGeneration == loadToken, self.session == session else { return }
         if isRecoveringScope { isRecoveringScope = false }
-        let failure = LibraryOpenFailurePresentation(for: error)
+        let failure = Self.loadFailure(for: error)
         hostLoadState = LibraryLoadPolicy.reduce(
-            hostLoadState, .failed(message: failure.message, retryable: failure.isRetryable))
+            hostLoadState, .failed(message: failure.message, retryable: failure.retryable))
         initialLibraryLoadSettled = true
     }
 

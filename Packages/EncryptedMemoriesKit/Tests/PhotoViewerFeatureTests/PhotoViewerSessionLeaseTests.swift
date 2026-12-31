@@ -83,7 +83,8 @@ final class PhotoViewerSessionLeaseTests: XCTestCase {
     /// A return to a photo shows the preview of the first visit at once and does not decode it again.
     func testAViewerWhoseCachesKeepTheirAccountKeepsThePreviewAndReadsTheOriginal() async {
         let media = CountingMedia()
-        let model = makeModel(media: media, previewCache: makeCache(), originalsCache: makeCache())
+        let originals = makeCache()
+        let model = makeModel(media: media, previewCache: makeCache(), originalsCache: originals)
         model.start()
         for await loads in Observations({ model.finishedLoadCount }) where loads == 1 { break }
         let preview = model.image
@@ -91,10 +92,19 @@ final class PhotoViewerSessionLeaseTests: XCTestCase {
         model.next()
         model.previous()
         XCTAssertTrue(model.image === preview)
+        model.requestOriginal()
+        await model.loadTask?.value
+        XCTAssertTrue(model.isSharp)
+        XCTAssertEqual(media.originalReads, 1)
+        XCTAssertEqual(originals.diskData(for: model.current.uid), Self.onePixelPNG)
+        model.stop()
 
-        let reads = await originalReads(of: model, media: media)
-
-        XCTAssertEqual(reads, 1)
+        let reopened = makeModel(media: media, previewCache: nil, originalsCache: originals)
+        reopened.requestOriginal()
+        await reopened.loadTask?.value
+        XCTAssertTrue(reopened.isSharp)
+        XCTAssertEqual(media.originalReads, 1, "the stored original opens without a second download")
+        reopened.stop()
     }
 
     func testAnAccountChangeOfThePreviewCacheStopsTheViewer() async {
@@ -149,6 +159,8 @@ final class PhotoViewerSessionLeaseTests: XCTestCase {
             let model = makeModel(media: media, previewCache: makeCache(), originalsCache: originals)
             XCTAssertEqual(counter.total, 2, "the viewer captures the lease of the originals cache twice")
 
+            model.start()
+            XCTAssertEqual(model.startedLoadCount, 0, "the stale viewer must not even start loading a preview")
             let reads = await originalReads(of: model, media: media)
 
             XCTAssertEqual(reads, 0)

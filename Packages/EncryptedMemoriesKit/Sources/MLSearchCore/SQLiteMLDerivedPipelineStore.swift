@@ -1211,16 +1211,7 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
             guard SQLiteBinding.bindText(insert, 1, identifier), sqlite3_step(insert) == SQLITE_DONE else { return nil }
         }
 
-        var select: OpaquePointer?
-        guard
-            prepare(
-                "SELECT account_key FROM ml_derived_accounts WHERE account_identifier=?;",
-                &select
-            )
-        else { return nil }
-        defer { sqlite3_finalize(select) }
-        guard SQLiteBinding.bindText(select, 1, identifier), sqlite3_step(select) == SQLITE_ROW else { return nil }
-        return sqlite3_column_int64(select, 0)
+        return try? existingAccountKeyLocked(identifier: identifier)
     }
 
     private func existingAccountKeyLocked(identifier: String) throws -> Int64? {

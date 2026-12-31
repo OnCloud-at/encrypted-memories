@@ -14,6 +14,10 @@ final class LibraryOpenFailurePresentationTests: XCTestCase {
 
         XCTAssertEqual(presentation.message, L10n.string("auth.sign_in_again"))
         XCTAssertFalse(presentation.isRetryable)
+        for wrapped in [true, false] {
+            let error = ProtonFailureTestFixture.api(httpCode: 401, wrapped: wrapped)
+            XCTAssertEqual(LibraryOpenFailurePresentation(for: error), presentation)
+        }
         XCTAssertNotEqual(presentation.message, "auth.sign_in_again", "the key exists in the catalog")
     }
 

@@ -77,13 +77,6 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertEqual(element.waitUntilGone(timeout: 20), .completed, message)
     }
 
-    private func keepScreenshot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
     func testRetryReloadsDuplicatesAfterAnInvalidatingMergeFailedToReload() {
         openDuplicates(
             fixture: "-EncryptedMemoriesDuplicatesFixture", extra: ["-EncryptedMemoriesDuplicatesReloadFailure"])
@@ -357,14 +350,15 @@ final class MobileDuplicatesUITests: XCTestCase {
         keepScreenshot("duplicates-ios-differing-list")
         copy.tap()
 
-        let trash = app.buttons["Move to Trash"].firstMatch
-        XCTAssertTrue(trash.waitForHostedExistence(), "the library viewer offers Move to Trash")
+        let trash = app.buttons["viewer.mutation"].firstMatch
+        XCTAssertTrue(trash.waitForHostedExistence(), "the library viewer offers deletion")
         XCTAssertFalse(app.buttons["duplicates.viewer.keep"].exists, "no merge tool for differing copies")
         XCTAssertFalse(app.buttons["duplicates.viewer.merge"].exists, "no merge tool for differing copies")
         keepScreenshot("duplicates-ios-differing-viewer")
         trash.tap()
-        let confirm = app.alerts.buttons["Move to Trash"].firstMatch
+        let confirm = app.alerts.buttons["trash.confirmDelete"].firstMatch
         XCTAssertTrue(confirm.waitForHostedExistence(), "the existing confirmation asks first")
+        keepScreenshot("Delete photo")
         confirm.tap()
 
         waitUntilGone(copy, "the differing group leaves")
@@ -448,12 +442,12 @@ final class MobileDuplicatesUITests: XCTestCase {
         // The action below the group opens its first copy, as a tap on that copy does.
         app.tapOnScreen(app.buttons["duplicates.possible.compare.0"])
 
-        let trash = app.buttons["Move to Trash"].firstMatch
-        XCTAssertTrue(trash.waitForHostedExistence(), "the library viewer offers Move to Trash")
+        let trash = app.buttons["viewer.mutation"].firstMatch
+        XCTAssertTrue(trash.waitForHostedExistence(), "the library viewer offers deletion")
         XCTAssertFalse(app.buttons["duplicates.viewer.keep"].exists, "no merge tool for different files")
         XCTAssertFalse(app.buttons["duplicates.viewer.merge"].exists, "no merge tool for different files")
         trash.tap()
-        let confirm = app.alerts.buttons["Move to Trash"].firstMatch
+        let confirm = app.alerts.buttons["trash.confirmDelete"].firstMatch
         XCTAssertTrue(confirm.waitForHostedExistence(), "the existing confirmation asks first")
         confirm.tap()
 

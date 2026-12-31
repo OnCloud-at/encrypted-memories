@@ -76,6 +76,10 @@ public enum PhotoFilter: Equatable, Hashable, Sendable {
         return nil
     }
 
+    public func isUnavailableSmartCollection(in available: [SmartCollectionID]) -> Bool {
+        smartCollection.map { !available.contains($0) } ?? false
+    }
+
     /// Whether selecting this route should load timeline sections into the Metal grid.
     public var hasTimeline: Bool {
         switch self {
@@ -103,7 +107,7 @@ public extension PhotoFilter {
     /// The name of the route in lists and in its navigation bar.
     var title: String {
         switch self {
-        case .all: L10n.string("collections.all_photos")
+        case .all: L10n.string("library.view_all_photos")
         case .tag(let tag): tag.title
         case .albums: L10n.string("collections.section_albums")
         case .sharedAlbums: L10n.string("collections.section_shared_with_me")

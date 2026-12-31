@@ -42,28 +42,17 @@ public enum VideoPlaybackError: Error, Equatable, Sendable {
     /// Anything not otherwise classified - `detail` carries the original description.
     case unknown(detail: String?)
 
-    /// Readable, user-facing message, localized via the package String Catalog.
-    public var userMessage: String {
+    /// Only show a detail when it explains what the person can do.
+    public var userMessage: String? {
         switch self {
-        case .notVideo: return L10n.string("error.video.not_a_video")
-        case .metadataUnavailable: return L10n.string("error.video.metadata_unavailable")
-        case .unsupportedCodec: return L10n.string("error.video.unsupported_codec")
-        case .streamURLUnavailable: return L10n.string("error.video.stream_unavailable")
-        case .rangeNotSupported: return L10n.string("error.video.range_not_supported")
-        case .decryptionFailed: return L10n.string("error.video.decryption_failed")
-        case .malformedContent: return L10n.string("error.video.malformed_content")
-        case .networkUnavailable: return L10n.string("error.video.network_unavailable")
-        case .authExpired: return L10n.string("error.video.auth_expired")
-        case .quotaOrRateLimited: return L10n.string("error.video.quota_rate_limited")
-        case .localFileError: return L10n.string("error.video.local_file_error")
-        case .playerItemFailed: return L10n.string("error.video.player_item_failed")
-        case .timedOut: return L10n.string("error.video.timed_out")
-        case .unknown: return L10n.string("error.video.unknown")
+        case .unsupportedCodec: L10n.string("error.video.unsupported_codec")
+        case .authExpired: LibraryLoadFailureMessage.rejectedSession
+        default: nil
         }
     }
 
-    /// Stable token for the `[VideoViewer]`/`[VideoPlayer]` diagnostic `error=` field.
-    public var token: String {
+    /// The stable cause, without diagnostics, for the failure card's accessibility identifier.
+    package var cause: String {
         switch self {
         case .notVideo: return "notVideo"
         case .metadataUnavailable: return "metadataUnavailable"
@@ -76,9 +65,17 @@ public enum VideoPlaybackError: Error, Equatable, Sendable {
         case .authExpired: return "authExpired"
         case .quotaOrRateLimited: return "quotaOrRateLimited"
         case .localFileError: return "localFileError"
-        case .playerItemFailed(let d): return "playerItemFailed(\(d ?? "-"))"
+        case .playerItemFailed: return "playerItemFailed"
         case .timedOut: return "timedOut"
-        case .unknown(let d): return "unknown(\(d ?? "-"))"
+        case .unknown: return "unknown"
+        }
+    }
+
+    /// Stable token for the `[VideoViewer]`/`[VideoPlayer]` diagnostic `error=` field.
+    public var token: String {
+        switch self {
+        case .playerItemFailed(let detail), .unknown(let detail): "\(cause)(\(detail ?? "-"))"
+        default: cause
         }
     }
 

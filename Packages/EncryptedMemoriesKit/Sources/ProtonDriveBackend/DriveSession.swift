@@ -119,7 +119,7 @@ final class DriveSession: @unchecked Sendable {
                 beforeSend: beforeSend,
                 retryAfterRateLimit: { _ in try makeRequest() },
                 refreshAfterUnauthorized: { attempt in
-                    let outcome = await self.refreshOutcome(after: attempt.credentialGeneration)
+                    let outcome = await self.refreshToken(after: attempt.credentialGeneration)
                     if let count = stopAfterRefresh {
                         throw UploadError.retryableBackend(
                             code: 401, message: DriveBatchActionError.message(failed: count, total: count))
@@ -145,13 +145,9 @@ final class DriveSession: @unchecked Sendable {
 
     // MARK: - Token refresh
 
-    /// True when credentials newer than `generation` exist. Current credentials join the one refresh in flight
-    /// or start it. Replaced credentials never start a refresh: they wait for a running one, else retry at once.
-    func refreshToken(after generation: UInt64) async -> Bool {
-        await refreshOutcome(after: generation) == .refreshed
-    }
-
-    private func refreshOutcome(after generation: UInt64) async -> TokenRefreshOutcome {
+    /// Current credentials join or start a single refresh. Replaced credentials can use the newer credentials
+    /// when no refresh is running. Only a rejected refresh proves the session was refused.
+    func refreshToken(after generation: UInt64) async -> TokenRefreshOutcome {
         let flight: (id: UInt64, task: Task<TokenRefreshOutcome, Never>)? = lock.withLock {
             guard generation == credentialGeneration else { return refreshFlight.running }
             return refreshFlight.join { Task { await self.performRefresh() } }
