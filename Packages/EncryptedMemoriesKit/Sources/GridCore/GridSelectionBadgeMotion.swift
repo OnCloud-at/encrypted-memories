@@ -146,11 +146,8 @@ public struct GridSelectionBadgeMotion {
     private func presentation(now: Double) -> CGRect {
         guard isAnimating else { return target }
         let t = CGFloat(min(1, max(0, (now - startedAt) / Self.duration)))
-        let eased = gridSmoothstep(t)
-        return CGRect(
-            x: source.minX + (target.minX - source.minX) * eased,
-            y: source.minY + (target.minY - source.minY) * eased,
-            width: target.width, height: target.height)
+        return gridInterpolatedRect(
+            from: CGRect(origin: source.origin, size: target.size), to: target, progress: gridSmoothstep(t))
     }
 }
 

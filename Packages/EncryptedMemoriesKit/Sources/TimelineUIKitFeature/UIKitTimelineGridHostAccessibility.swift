@@ -107,7 +107,9 @@
                             container: container,
                             uid: uid,
                             activate: { [weak self] item, selectionMode in
-                                guard let self else { return false }
+                                guard let self,
+                                    (self.container as? UIKitTimelineGridHostView)?.blocksPhotoPress() != true
+                                else { return false }
                                 if selectionMode {
                                     self.onToggleSelection?(item)
                                 } else {

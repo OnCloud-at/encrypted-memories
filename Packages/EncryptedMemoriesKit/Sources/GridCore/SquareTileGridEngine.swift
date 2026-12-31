@@ -11,39 +11,6 @@ import CoreGraphics
 //
 // Media fitting belongs to `TileContentFitter`; slot geometry does not depend on media aspect.
 
-/// Classification for an adjacent-level transition. The engine stores the value; transition effects live outside
-/// the geometry engine.
-public enum GridTransitionKind: String, Equatable, Sendable {
-    /// Normal photo-to-photo levels: the focus row re-lays out around the cursor.
-    case focusRowRelayout
-    /// Transition from the last normal photo level to the first dense square overview.
-    case overviewWarp
-    /// Within the dense square overview: zoom between the two overview densities.
-    case denseOverviewZoom
-}
-
-public enum GridLevelSemanticRole: String, Equatable, Sendable {
-    /// Regular photo/video thumbnails. They may be shown aspect-fit or square-cropped inside the square slot.
-    case aspectThumbnail
-    /// Dense overview levels. They are square-fill-only and typically carry date labels.
-    case squareOverview
-}
-
-public extension GridTransitionKind {
-    static func semantic(from lower: GridLevelSemanticRole, to upper: GridLevelSemanticRole) -> GridTransitionKind? {
-        switch (lower, upper) {
-        case (.aspectThumbnail, .aspectThumbnail):
-            return .focusRowRelayout
-        case (.aspectThumbnail, .squareOverview):
-            return .overviewWarp
-        case (.squareOverview, .squareOverview):
-            return .denseOverviewZoom
-        case (.squareOverview, .aspectThumbnail):
-            return nil
-        }
-    }
-}
-
 public struct GridLevelMetrics: Equatable, Sendable {
     public let levelID: Int
     /// Runtime column count for this level. The count changes on zoom, not on resize.
@@ -53,16 +20,10 @@ public struct GridLevelMetrics: Equatable, Sendable {
     public let interSectionSpacing: CGFloat
     public let monthLabels: Bool
     public let supportedContentModes: Set<TileContentDisplayMode>
-    public let transitionKindToNext: GridTransitionKind?
-
-    public var semanticRole: GridLevelSemanticRole {
-        supportedContentModes.contains(.aspectFitInsideSquare) ? .aspectThumbnail : .squareOverview
-    }
 
     public init(
         levelID: Int, nominalColumns: Int, gap: CGFloat, monthLabels: Bool,
         supportedContentModes: Set<TileContentDisplayMode> = [.squareFillCrop],
-        transitionKindToNext: GridTransitionKind? = nil,
         headerHeight: CGFloat = 0, interSectionSpacing: CGFloat = 0
     ) {
         self.levelID = levelID
@@ -70,7 +31,6 @@ public struct GridLevelMetrics: Equatable, Sendable {
         self.gap = gap
         self.monthLabels = monthLabels
         self.supportedContentModes = supportedContentModes
-        self.transitionKindToNext = transitionKindToNext
         self.headerHeight = headerHeight
         self.interSectionSpacing = interSectionSpacing
     }
@@ -218,21 +178,6 @@ public struct SquareTileGridEngine: Equatable, Sendable {
     public func clampLevel(_ l: Int) -> Int { min(max(l, 0), levels.count - 1) }
     public func metrics(level: Int) -> GridLevelMetrics { levels[clampLevel(level)] }
 
-    /// The transition kind for the ADJACENT step between `a` and `b` (keyed off the lower level's
-    /// `transitionKindToNext`). nil if the two levels are not adjacent (`|a-b| != 1`). Pure.
-    public func adjacentTransitionKind(_ a: Int, _ b: Int) -> GridTransitionKind? {
-        guard abs(a - b) == 1 else { return nil }
-        return metrics(level: min(a, b)).transitionKindToNext
-    }
-
-    /// Whether the adjacent step between `a` and `b` uses the overview dissolve path.
-    public func isOverviewBoundary(_ a: Int, _ b: Int) -> Bool {
-        switch adjacentTransitionKind(a, b) {
-        case .overviewWarp, .denseOverviewZoom: return true
-        default: return false
-        }
-    }
-
     /// Returns the preferred content mode when supported, or square fill for square-only levels.
     public func effectiveContentMode(preferred: TileContentDisplayMode, level: Int) -> TileContentDisplayMode {
         metrics(level: level).supportedContentModes.contains(preferred) ? preferred : .squareFillCrop
@@ -255,15 +200,6 @@ public struct SquareTileGridEngine: Equatable, Sendable {
         let g = max(0, gap)
         let w = max(1, width)
         return max(1, (w - g * (c - 1)) / c)
-    }
-
-    /// Picks the column count whose width-filled slot is closest to `side`. The live over-zoom path uses this
-    /// calculation between integer detents.
-    public static func columnsForFixedSide(side: CGFloat, gap: CGFloat, width: CGFloat) -> Int {
-        let s = max(1, side)
-        let g = max(0, gap)
-        let w = max(1, width)
-        return max(1, Int(((w + g) / (s + g)).rounded()))
     }
 
     // MARK: global index and section/item coordinates
@@ -492,10 +428,10 @@ public struct SquareTileGridEngine: Equatable, Sendable {
     /// grid must share the exact same scroll Y, including at library edges where cursor anchoring is impossible.
     public func clampScrollOffsetY(
         _ y: CGFloat, level: Int, width: CGFloat,
-        viewportHeight: CGFloat, columnPhase: Int? = nil
+        viewportHeight: CGFloat, columnPhase: Int? = nil, minimumScrollY: CGFloat = 0
     ) -> CGFloat {
-        let maxY = max(0, contentSize(level: level, width: width, columnPhase: columnPhase).height - viewportHeight)
-        return min(max(0, y), maxY)
+        let height = contentSize(level: level, width: width, columnPhase: columnPhase).height
+        return min(max(minimumScrollY, y), max(minimumScrollY, height - viewportHeight))
     }
 
     /// One item's square content-space frame at a settled level (nil if out of range).

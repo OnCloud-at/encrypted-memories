@@ -445,7 +445,7 @@ struct MetalProductionGridView: NSViewRepresentable {
         /// Opens a photo of the grid. The viewer covers the grid, so the scroll date label leaves at once.
         func openPhoto(_ uid: PhotoUID) {
             guard let item = allItems.first(where: { $0.uid == uid }) else { return }
-            host?.scrollDateLabel?.hideForRoute()
+            host?.scrollDateLabel?.hide()
             onOpen?(item, allItems)
         }
 

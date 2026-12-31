@@ -47,6 +47,59 @@ import Testing
     }
 
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func twoPhotosThatExchangeShareOneFrameWithoutDistortion() throws {
+        let cache = try #require(makeCache())
+        let wide = uid("wide")
+        let tall = uid("tall")
+        let ram: [PhotoUID: CGImage] = [
+            wide: try #require(makeImage(width: 64, height: 32)), tall: try #require(makeImage(width: 32, height: 64)),
+        ]
+        _ = MetalGridFrameComposer.stream(
+            cache: cache, visibleIDs: [wide, tall], overscanIDs: [],
+            effectiveUploadPixels: 64, allowUpgrade: false, now: 0,
+            hasImage: { ram[$0] != nil }, canRetry: { _ in true }, provideImage: { ram[$0] }
+        )
+        let whole = TileContentDisplayTransition(from: .aspectFitInsideSquare, to: .aspectFitInsideSquare, progress: 0)
+        let slot = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let quads = MetalGridFrameComposer.buildZoomGroups(
+            frame: GridZoomFrame(
+                draws: [GridZoomDraw(index: 0, rect: slot, incoming: 1, exchange: 0.5)], content: whole),
+            flatUIDs: [wide, tall], cache: cache, cornerRadius: 6, decorations: nil
+        ).groups.flatMap(\.quads)
+        // Half way between a frame of 100 x 50 and one of 50 x 100: both photos fill 75 x 75, each cropped on its
+        // long side only. The old photo is the opaque base, the new one lies over it with its share.
+        #expect(quads.map(\.mode) == [.textured, .textured])
+        #expect(quads.allSatisfy { $0.rect == CGRect(x: 12.5, y: 12.5, width: 75, height: 75) })
+        #expect(quads.map(\.alpha) == [1, 0.5])
+        #expect(quads[0].uvMin == SIMD2(0.25, 0) && quads[0].uvMax == SIMD2(0.75, 1))
+        #expect(quads[1].uvMin == SIMD2(0, 0.25) && quads[1].uvMax == SIMD2(1, 0.75))
+
+        let transition = TileContentDisplayTransition(from: .squareFillCrop, to: .aspectFitInsideSquare, progress: 0.5)
+        func firstPhoto(incoming: Int?) throws -> MetalGridQuad {
+            let frame = GridZoomFrame(
+                draws: [GridZoomDraw(index: 0, rect: slot, incoming: incoming)], content: transition)
+            return try #require(
+                MetalGridFrameComposer.buildZoomGroups(
+                    frame: frame, flatUIDs: [wide, tall], cache: cache, cornerRadius: 6, decorations: nil
+                ).groups.flatMap(\.quads).first)
+        }
+        let single = try firstPhoto(incoming: nil)
+        let exchanging = try firstPhoto(incoming: 1)
+        #expect(single.rect == exchanging.rect && single.uvMin == exchanging.uvMin && single.uvMax == exchanging.uvMax)
+        #expect(abs(single.uvMin.x - 1.0 / 6) < 1e-6)
+
+        for pair in [[wide, uid("missing")], [uid("missing"), tall]] {
+            let frame = GridZoomFrame(
+                draws: [GridZoomDraw(index: 0, rect: slot, incoming: 1, exchange: 0.25)], content: whole)
+            let mixed = MetalGridFrameComposer.buildZoomGroups(
+                frame: frame, flatUIDs: pair, cache: cache, cornerRadius: 6, decorations: nil
+            ).groups.flatMap(\.quads)
+            #expect(mixed.map(\.mode) == [.thumbnailPlaceholder, .textured])
+            #expect(mixed.last?.alpha == (pair.first == wide ? 0.75 : 0.25))
+        }
+    }
+
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
     func visiblePlaceholderReplacementFadesButPreparedOverscanDoesNot() throws {
         let cache = try #require(makeCache())
         let image = try #require(makeImage())
@@ -88,13 +141,26 @@ import Testing
 
         // The first pass intentionally prioritizes missing visible media. A following pass may upload the
         // prepared overscan tile, but it must remain immediately opaque when it later enters the viewport.
-        _ = MetalGridFrameComposer.stream(
-            cache: cache, visibleIDs: [visible], overscanIDs: [overscan],
-            effectiveUploadPixels: 64, allowUpgrade: false, now: 200,
-            hasImage: { ram[$0] != nil }, canRetry: { _ in true }, provideImage: { ram[$0] }
-        )
+        let next = uid("missing-overscan")
+        func prepare() -> [PhotoUID] {
+            MetalGridFrameComposer.stream(
+                cache: cache, visibleIDs: [visible], overscanIDs: [overscan, next],
+                effectiveUploadPixels: 64, allowUpgrade: false, now: 200,
+                hasImage: { ram[$0] != nil }, canRetry: { _ in true }, provideImage: { ram[$0] }
+            ).warm
+        }
+        #expect(prepare() == [next])
         #expect(cache.isResident(overscan))
         #expect(cache.thumbnailRevealOpacity(for: overscan, now: 200) == 1)
         #expect(!cache.hasActiveThumbnailReveal(in: [overscan], now: 200))
+
+        cache.setResidencyPressureScale(0)
+        #expect(!cache.isResident(overscan))
+        #expect(prepare().isEmpty)
+        #expect(cache.isResident(visible))
+        #expect(!cache.isResident(overscan))
+        cache.setResidencyPressureScale(1)
+        #expect(prepare() == [next])
+        #expect(cache.isResident(overscan))
     }
 }

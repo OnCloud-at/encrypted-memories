@@ -639,6 +639,7 @@ public actor ThumbnailFeedCore {
         let clamped = min(1, max(0, scale))
         decoded.setCostLimit(max(1, Int(Double(configuration.decodedMemoryBudgetBytes) * clamped)))
         if purge { decoded.removeAll() }
+        unfetchable.failedUpgrades(ifViewportChanged: { true })
         // Eviction is not completed viewport work. Permit the next host demand to retry, without
         // immediately refilling memory while the governor is asking consumers to release it.
         visibleDiskDemandInbox.invalidate()
@@ -938,6 +939,10 @@ public actor ThumbnailFeedCore {
     /// A time-limited refusal must never settle an analysis stage.
     package nonisolated func hasLastingRefusal(_ uid: PhotoUID) -> Bool {
         readAllowed(uid) && unfetchable.refusal(for: uid) == .lasting
+    }
+
+    package nonisolated func failedUpgrades(ifViewportChanged changed: () -> Bool) -> Set<PhotoUID> {
+        unfetchable.failedUpgrades(ifViewportChanged: changed)
     }
 
     public func cacheState(
@@ -1252,6 +1257,7 @@ public actor ThumbnailFeedCore {
         prefetchDecodeStarted += 1
         diagnostics.increment("thumb.ramDecodeStarted")
         guard let image = tile.decoded else {
+            unfetchable.failUpgrade(tile.uid, limit: configuration.priorityQueueLimit)
             diagnostics.increment("thumb.diskDecodeFailed")
             diagnostics.increment("thumb.ramDecodeFailed")
             recordError("decode failed for \(tile.uid.cacheKey)")
@@ -1267,7 +1273,8 @@ public actor ThumbnailFeedCore {
     public func warmDecoded(
         _ requests: [ThumbnailRequest],
         priority requestedPriority: ThumbnailPriority,
-        limit: Int
+        limit: Int,
+        useRequestedPixels: Bool = false
     ) async -> WarmDecodedResult {
         let targets = Array(
             requests.lazy
@@ -1306,7 +1313,7 @@ public actor ThumbnailFeedCore {
             // for this request (shared `ThumbnailDecodeUpgradePolicy` hysteresis). A materially larger ask
             // re-decodes the same UID sharper, in place - this is what lets a zoomed-in grid level sharpen
             // tiles that were first decoded for a denser level.
-            let pixels = effectiveDecodePixels(for: request)
+            let pixels = useRequestedPixels ? visibleDecodePixels(for: request) : effectiveDecodePixels(for: request)
             if decoded.hasAdequateEntry(for: request.uid, requestedPixels: Int(pixels)) {
                 diagnostics.increment("thumb.ramDecodedHit")
                 alreadyDecoded += 1
@@ -1380,6 +1387,9 @@ public actor ThumbnailFeedCore {
                                 decodedFromDisk += 1
                             } else {
                                 missing += 1
+                                if requestedPriority == .visibleNow {
+                                    unfetchable.failUpgrade(tile.uid, limit: configuration.priorityQueueLimit)
+                                }
                                 diagnostics.increment("thumb.diskDecodeFailed")
                                 diagnostics.increment("thumb.ramDecodeFailed")
                                 recordError("decode failed for \(tile.uid.cacheKey)")
@@ -1996,6 +2006,7 @@ public actor ThumbnailFeedCore {
             lastRetentionScope = request.retentionScope
             // A failed cleanup commits nothing in the cache; its retry must take the full path again.
             lastCacheReconciliationFailed = cacheResult == .ioFailure
+            unfetchable.failedUpgrades(ifViewportChanged: { true })
 
             if keepsCrawl {
                 extendCrawl(with: request)
@@ -2584,6 +2595,7 @@ public actor ThumbnailFeedCore {
                     await self?.publishMemoryOnlyArrival(image, for: uid, writerGeneration: writerGeneration) ?? false
                 }
             )
+            let visible = visiblePriorityUIDs
             releasePriorityReservations(for: chunk, generation: generation)
             if let lateLoader = snapshot.lateLoader {
                 timedOutLoaders += 1
@@ -2604,6 +2616,10 @@ public actor ThumbnailFeedCore {
             prefetchDownloadCompleted += reportedDelivered.count
             recordCheckpointPresent(Array(snapshot.storedOnDisk), writerGeneration: writerGeneration)
             let undelivered = chunk.filter { !snapshot.delivered.contains($0) }
+            for uid in undelivered where visible.contains(uid) && readAllowed(uid) {
+                if case .finished(let result) = snapshot.resolution, result.withheldUIDs.contains(uid) { continue }
+                unfetchable.failUpgrade(uid, limit: configuration.priorityQueueLimit)
+            }
             let reportedUndelivered = undelivered.filter(isReportedForPrefetch)
             prefetchFailed += reportedUndelivered.count
             var networkSuspect = false  // batch/timeout/unreported failures point at transport, not content
@@ -3043,6 +3059,7 @@ public actor ThumbnailFeedCore {
             priority: priority,
             writerGeneration: writerGeneration,
             sessionLease: ownerSessionLease,
+            visible: visiblePriorityUIDs,
             forceAuthentication: forceAuthentication
         )
         guard generation == prefetchGeneration,
@@ -3056,11 +3073,16 @@ public actor ThumbnailFeedCore {
         return probes
     }
 
+    private var visiblePriorityUIDs: Set<PhotoUID> {
+        Set(priorityReservations.lazy.filter { $0.priority == .visibleNow }.map(\.uid))
+    }
+
     private nonisolated func probeUsableDisk(
         _ uids: [PhotoUID],
         priority: ThumbnailPriority,
         writerGeneration: CacheWriterGeneration.Token,
         sessionLease: CacheWriterGeneration.SessionToken,
+        visible: Set<PhotoUID>,
         forceAuthentication: Bool
     ) async -> [DiskProbe]? {
         let cache = self.cache
@@ -3085,10 +3107,9 @@ public actor ThumbnailFeedCore {
                 #if DEBUG
                     testingHooks.beforeDiskProbe()
                 #endif
-                let usable =
-                    forceAuthentication
-                    ? cache.hasAuthenticatedDiskData(uid)
-                    : cache.hasUsableDiskData(uid)
+                // A visible request can reach admission before its disk warm reads and removes a corrupt blob.
+                let authenticate = forceAuthentication || visible.contains(uid)
+                let usable = authenticate ? cache.hasAuthenticatedDiskData(uid) : cache.hasUsableDiskData(uid)
                 probes.append(DiskProbe(uid: uid, usable: usable))
             }
             return probes
@@ -3459,6 +3480,7 @@ public actor ThumbnailFeedCore {
     ) -> DecodedThumbnail? {
         guard ownerLeaseIsCurrent(), readAllowed(uid, access: access) else { return nil }
         decoded.set(image, for: uid, decodePixelCap: decodePixelCap)
+        unfetchable.clearUpgradeFailure(uid)
         guard ownerLeaseIsCurrent() else {
             decoded.removeAll()
             return nil
@@ -4314,6 +4336,7 @@ private final class UnfetchableThumbnailBox: @unchecked Sendable {
     private let lock = NSLock()
     private let clock: @Sendable () -> Date
     private var ids: Set<PhotoUID> = []
+    private var upgradeFailures: Set<PhotoUID> = []
     /// When a held refusal lapses. A lapsed entry stays in `ids` until the next refusal or clear, but no read sees it.
     private var lapseAt: [PhotoUID: Date] = [:]
     /// Photos that joined within `recentJoinRefusalWindow`, and how often their refusal lapsed since. A crawl
@@ -4393,6 +4416,27 @@ private final class UnfetchableThumbnailBox: @unchecked Sendable {
         lock.withLock {
             ids.removeAll(keepingCapacity: true)
             lapseAt.removeAll(keepingCapacity: true)
+        }
+    }
+
+    /// A failed upgrade stops the renderer waiting without treating a transport failure as a backend refusal.
+    func failUpgrade(_ uid: PhotoUID, limit: Int) {
+        lock.withLock {
+            guard !upgradeFailures.contains(uid) else { return }
+            if upgradeFailures.count >= limit { upgradeFailures.removeFirst() }
+            upgradeFailures.insert(uid)
+        }
+    }
+
+    func clearUpgradeFailure(_ uid: PhotoUID) {
+        lock.withLock { _ = upgradeFailures.remove(uid) }
+    }
+
+    @discardableResult
+    func failedUpgrades(ifViewportChanged changed: () -> Bool) -> Set<PhotoUID> {
+        lock.withLock {
+            if !upgradeFailures.isEmpty, changed() { upgradeFailures.removeAll(keepingCapacity: true) }
+            return upgradeFailures
         }
     }
 

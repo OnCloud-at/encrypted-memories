@@ -15,12 +15,6 @@ package enum TimelineGridProfileConfigurationError: Error, CustomStringConvertib
     case invalidGap(profileID: String, level: Int, value: CGFloat)
     case emptySupportedContentModes(profileID: String, level: Int)
     case invalidContentMode(profileID: String, level: Int, value: String)
-    case transitionOnLastLevel(profileID: String, level: Int)
-    case invalidTransitionKind(profileID: String, level: Int, value: String)
-    case transitionDoesNotMatchLevelSemantics(
-        profileID: String, level: Int, configured: GridTransitionKind, derived: GridTransitionKind)
-    case cannotDeriveSemanticTransition(
-        profileID: String, level: Int, from: GridLevelSemanticRole, to: GridLevelSemanticRole)
     case emptySelectionProfileID(index: Int)
     case unknownSelectionProfileID(String)
     case invalidSelectionWidth(profileID: String, field: String, value: CGFloat)
@@ -52,16 +46,6 @@ package enum TimelineGridProfileConfigurationError: Error, CustomStringConvertib
             return "grid profile \(profileID) level \(level) has no supported content modes"
         case .invalidContentMode(let profileID, let level, let value):
             return "grid profile \(profileID) level \(level) has invalid content mode \(value)"
-        case .transitionOnLastLevel(let profileID, let level):
-            return "grid profile \(profileID) last level \(level) must not define transitionKindToNext"
-        case .invalidTransitionKind(let profileID, let level, let value):
-            return "grid profile \(profileID) level \(level) has invalid transition kind \(value)"
-        case .transitionDoesNotMatchLevelSemantics(let profileID, let level, let configured, let derived):
-            return
-                "grid profile \(profileID) level \(level) transition \(configured.rawValue) does not match semantic transition \(derived.rawValue)"
-        case .cannotDeriveSemanticTransition(let profileID, let level, let from, let to):
-            return
-                "grid profile \(profileID) level \(level) cannot derive transition from \(from.rawValue) to \(to.rawValue)"
         case .emptySelectionProfileID(let index):
             return "grid profile selection rule at index \(index) has an empty profile id"
         case .unknownSelectionProfileID(let id):
@@ -155,26 +139,12 @@ package struct TimelineGridProfileConfiguration: Equatable {
         var levels: [GridLevelMetrics] = []
         levels.reserveCapacity(dto.levels.count)
         for (index, level) in dto.levels.enumerated() {
-            let nextLevel = index + 1 < dto.levels.count ? dto.levels[index + 1] : nil
-            levels.append(
-                try buildLevel(
-                    profileID: id,
-                    index: index,
-                    level: level,
-                    nextLevel: nextLevel,
-                    levelCount: dto.levels.count
-                ))
+            levels.append(try buildLevel(profileID: id, index: index, level: level))
         }
         return GridLevelProfile(id: id, levels: levels, defaultLevel: dto.defaultLevel)
     }
 
-    private static func buildLevel(
-        profileID: String,
-        index: Int,
-        level: LevelDTO,
-        nextLevel: LevelDTO?,
-        levelCount: Int
-    ) throws -> GridLevelMetrics {
+    private static func buildLevel(profileID: String, index: Int, level: LevelDTO) throws -> GridLevelMetrics {
         guard level.id == index else {
             throw TimelineGridProfileConfigurationError.invalidLevelID(
                 profileID: profileID, expected: index, actual: level.id)
@@ -190,25 +160,12 @@ package struct TimelineGridProfileConfiguration: Equatable {
             throw TimelineGridProfileConfigurationError.invalidGap(profileID: profileID, level: index, value: level.gap)
         }
         let supportedModes = try supportedContentModes(profileID: profileID, index: index, level: level)
-        let currentRole = semanticRole(supportedModes: supportedModes)
-        let nextRole = try nextLevel.map { next in
-            semanticRole(supportedModes: try supportedContentModes(profileID: profileID, index: index + 1, level: next))
-        }
-        let transition = try transitionKind(
-            profileID: profileID,
-            index: index,
-            levelCount: levelCount,
-            raw: level.transitionKindToNext,
-            currentRole: currentRole,
-            nextRole: nextRole
-        )
         return GridLevelMetrics(
             levelID: level.id,
             nominalColumns: level.nominalColumns,
             gap: level.gap,
             monthLabels: level.monthLabels,
             supportedContentModes: supportedModes,
-            transitionKindToNext: transition
         )
     }
 
@@ -226,52 +183,6 @@ package struct TimelineGridProfileConfiguration: Equatable {
                 }
                 return mode
             })
-    }
-
-    private static func semanticRole(supportedModes: Set<TileContentDisplayMode>) -> GridLevelSemanticRole {
-        supportedModes.contains(.aspectFitInsideSquare) ? .aspectThumbnail : .squareOverview
-    }
-
-    private static func transitionKind(
-        profileID: String,
-        index: Int,
-        levelCount: Int,
-        raw: String?,
-        currentRole: GridLevelSemanticRole,
-        nextRole: GridLevelSemanticRole?
-    ) throws -> GridTransitionKind? {
-        if index == levelCount - 1 {
-            guard raw == nil else {
-                throw TimelineGridProfileConfigurationError.transitionOnLastLevel(profileID: profileID, level: index)
-            }
-            return nil
-        }
-        guard let nextRole,
-            let derived = GridTransitionKind.semantic(from: currentRole, to: nextRole)
-        else {
-            throw TimelineGridProfileConfigurationError.cannotDeriveSemanticTransition(
-                profileID: profileID,
-                level: index,
-                from: currentRole,
-                to: nextRole ?? currentRole
-            )
-        }
-        guard let raw else {
-            return derived
-        }
-        guard let kind = GridTransitionKind(rawValue: raw) else {
-            throw TimelineGridProfileConfigurationError.invalidTransitionKind(
-                profileID: profileID, level: index, value: raw)
-        }
-        guard kind == derived else {
-            throw TimelineGridProfileConfigurationError.transitionDoesNotMatchLevelSemantics(
-                profileID: profileID,
-                level: index,
-                configured: kind,
-                derived: derived
-            )
-        }
-        return kind
     }
 
     private static func buildSelectionRules(
@@ -345,5 +256,4 @@ private struct LevelDTO: Decodable {
     let gap: CGFloat
     let monthLabels: Bool
     let supportedContentModes: [String]
-    let transitionKindToNext: String?
 }

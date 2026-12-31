@@ -52,52 +52,15 @@ package enum MetalGridFrameComposer {
         return (visible, overscan)
     }
 
-    /// The id drawn by a transition draw when it is visible: opaque enough, inside the viewport, and in range.
-    private static func visibleID<ID>(
-        of draw: GridTransitionDraw, flatUIDs: [ID], viewport: CGRect, inset: CGFloat
-    ) -> ID? {
-        guard draw.alpha > 0, draw.rect.offsetBy(dx: inset, dy: 0).intersects(viewport),
-            flatUIDs.indices.contains(draw.index)
-        else { return nil }
-        return flatUIDs[draw.index]
-    }
-
-    package static func visibleIDs<ID>(
-        draws: [GridTransitionDraw], flatUIDs: [ID], viewportSize: CGSize, inset: CGFloat = 0
-    ) -> [ID] {
-        let viewport = CGRect(origin: .zero, size: viewportSize)
-        return draws.compactMap { visibleID(of: $0, flatUIDs: flatUIDs, viewport: viewport, inset: inset) }
-    }
-
-    /// Counts the visible transition tiles that are still loading, without building a list.
-    package static func visibleLoadingCount<ID>(
-        draws: [GridTransitionDraw], flatUIDs: [ID], viewportSize: CGSize, inset: CGFloat = 0,
-        isLoading: (ID) -> Bool
-    ) -> Int {
-        let viewport = CGRect(origin: .zero, size: viewportSize)
-        var count = 0
+    /// The photos of a zoom frame, in draw order. A slot in an exchange holds two.
+    package static func visibleIDs<ID>(draws: [GridZoomDraw], flatUIDs: [ID]) -> [ID] {
+        var ids: [ID] = []
+        ids.reserveCapacity(draws.count)
         for draw in draws {
-            if let id = visibleID(of: draw, flatUIDs: flatUIDs, viewport: viewport, inset: inset), isLoading(id) {
-                count += 1
-            }
+            if flatUIDs.indices.contains(draw.index) { ids.append(flatUIDs[draw.index]) }
+            if let incoming = draw.incoming, flatUIDs.indices.contains(incoming) { ids.append(flatUIDs[incoming]) }
         }
-        return count
-    }
-
-    /// Counts the loading tiles of the visible dissolve layers (a layer with zero opacity does not count).
-    package static func visibleLoadingCount<ID>(
-        source: [GridRenderSlot], target: [GridRenderSlot], targetOpacity: Double,
-        flatUIDs: [ID], viewportSize: CGSize, isLoading: (ID) -> Bool
-    ) -> Int {
-        let viewport = CGRect(origin: .zero, size: viewportSize)
-        func count(_ slots: [GridRenderSlot]) -> Int {
-            var count = 0
-            for slot in slots where flatUIDs.indices.contains(slot.index) && slot.rect.intersects(viewport) {
-                if isLoading(flatUIDs[slot.index]) { count += 1 }
-            }
-            return count
-        }
-        return (targetOpacity < 1 ? count(source) : 0) + (targetOpacity > 0 ? count(target) : 0)
+        return ids
     }
 
     /// Keep only the slots that actually intersect the viewport. Overscan feeds streaming, not drawing.
@@ -118,8 +81,7 @@ package enum MetalGridFrameComposer {
     ///
     /// Set the cap, pin visible IDs, upload visible tiles, upgrade deferred residents, and select off-main warm work.
     ///
-    /// While a visible tile is missing and can still be fetched, only the visible tiles are pinned. The overscan band
-    /// stays evictable, so textures of another zoom level cannot block the visible upload. Otherwise the nearest
+    /// Skip overscan during critical pressure or while a visible tile still needs an upload. Otherwise the nearest
     /// overscan is pinned too, within `cache.maxSafePinnedCount`.
     ///
     /// At critical memory pressure the decoded tier keeps one image, so the sources of two upgrades evict each other
@@ -135,23 +97,27 @@ package enum MetalGridFrameComposer {
         hasImage: (ID) -> Bool,
         canRetry: (ID) -> Bool,
         needsSharperSource: (ID) -> Bool = { _ in false },
+        failedUpgrades: (_ ifViewportChanged: () -> Bool) -> Set<ID> = { _ in [] },
         provideImage: (ID) -> CGImage?,
         signposts: MetalGridComposeSignposts = MetalGridComposeSignposts()
     ) -> StreamResult<ID> {
         // Level-aware upload size first: `maxSafePinnedCount` reads the effective cap, so setting it here lets
         // dense zoom levels pin far more (cheap) visible tiles within the same byte budget.
+        let previousUploadPixels = cache.effectiveMaxTexturePixels
         cache.setEffectiveMaxTexturePixels(effectiveUploadPixels)
+        let failures = failedUpgrades {
+            !cache.matchesVisibleDemand(visibleIDs, previousUploadPixels: previousUploadPixels)
+        }
         let allowUpgrade = allowUpgrade && cache.residencyPressureScale > 0
-        let visibleMissing = visibleIDs.contains { !cache.isResident($0) && canRetry($0) }
+        let visibleOnly =
+            cache.residencyPressureScale == 0 || visibleIDs.contains { !cache.isResident($0) && canRetry($0) }
         // Pinning is clamped to what the byte budget can guarantee (visible first, then nearest overscan).
         let window = GridTextureStreamingPolicy.window(
-            visibleIDs: visibleIDs, overscanIDs: overscanIDs,
-            maxPinned: cache.maxSafePinnedCount, pinOverscan: !visibleMissing
+            visibleIDs: visibleIDs, overscanIDs: visibleOnly ? [] : overscanIDs, maxPinned: cache.maxSafePinnedCount
         )
-        cache.beginFrame(pinned: window.pinned)
-        let priority = visibleMissing ? visibleIDs : window.priority
+        cache.beginFrame(pinned: window.pinned, visibleIDs: visibleIDs)
         var wanted: [ID] = []
-        for uid in priority where !cache.isResident(uid) && hasImage(uid) { wanted.append(uid) }
+        for uid in window.priority where !cache.isResident(uid) && hasImage(uid) { wanted.append(uid) }
         let upgradeCandidates =
             allowUpgrade ? visibleIDs.filter { cache.residentTextureNeedsMeaningfulUpgrade($0) } : []
         signposts.uploadInterval {
@@ -164,36 +130,34 @@ package enum MetalGridFrameComposer {
         // A pending photo's new revision replaces its texture in place, also while scrolling.
         let staleVisible = visibleIDs.filter { cache.isStale($0) }
         if !staleVisible.isEmpty { cache.replaceStaleResident(staleVisible) { provideImage($0) } }
-        // Settled only: after fresh uploads spend their share of the budget, grow any visible texture still
-        // below the current cap (carried over from a denser level) to full crispness, in place.
-        if allowUpgrade {
-            signposts.upgradeInterval {
-                cache.upgradeUndersizedResident(upgradeCandidates) { provideImage($0) }
-            }
-        }
         var warm: [ID] = []
         var queuedWarm = Set<ID>()
         func appendWarm(_ uid: ID) {
             guard queuedWarm.insert(uid).inserted else { return }
             warm.append(uid)
         }
-        for uid in priority where !cache.isResident(uid) && !cache.isInFlight(uid) && !hasImage(uid) && canRetry(uid) {
+        for uid in window.priority
+        where !cache.isResident(uid) && !cache.isInFlight(uid) && !hasImage(uid) && canRetry(uid) {
             appendWarm(uid)
         }
         for uid in staleVisible where cache.isStale(uid) && !hasImage(uid) && canRetry(uid) { appendWarm(uid) }
-        var pendingVisibleQualityUpgrade = cache.pendingUpgradesThisFrame
+        var pendingVisibleQualityUpgrade = false
         if allowUpgrade {
             for uid in upgradeCandidates where cache.residentTextureNeedsMeaningfulUpgrade(uid) {
-                // A low-res resident keeps drawing while its RAM decode is missing OR materially below the
-                // effective cap; request the source so a settled sparse frame can replace it with a sharp
-                // texture. If the source is present at its adequate cap (source-limited included), or the
-                // pinned floor cannot fit the replacement, there is no retryable work.
-                guard !hasImage(uid) || needsSharperSource(uid), canRetry(uid) else { continue }
+                // Check RAM before trying the upload. A decode arriving during selection can then either
+                // upload now or get the next frame, without a late RAM check canceling that frame.
+                guard !failures.contains(uid), canRetry(uid), needsSharperSource(uid) || !hasImage(uid) else {
+                    continue
+                }
                 appendWarm(uid)
                 pendingVisibleQualityUpgrade = true
             }
+            signposts.upgradeInterval {
+                cache.upgradeUndersizedResident(upgradeCandidates) { provideImage($0) }
+            }
         }
-        return StreamResult(warm: warm, pendingVisibleQualityUpgrade: pendingVisibleQualityUpgrade)
+        return StreamResult(
+            warm: warm, pendingVisibleQualityUpgrade: pendingVisibleQualityUpgrade || cache.pendingUpgradesThisFrame)
     }
 
     // MARK: - Render group assembly (resident/placeholder draw + production decorations)
@@ -202,6 +166,9 @@ package enum MetalGridFrameComposer {
         var index: Int
         var rect: CGRect
         var alpha: Float
+        /// The photo that takes the slot over, and its share.
+        var incoming: Int?
+        var exchange: Float = 0
     }
 
     /// Build the settled-grid render groups for a set of slots at an explicit display mode (the canonical
@@ -236,36 +203,32 @@ package enum MetalGridFrameComposer {
         )
     }
 
-    /// Build one interactive zoom frame through the same image + decoration composition used by settled
-    /// frames. `GridTransitionDraw.alpha` is applied to the thumbnail and every one of its decorations, so
-    /// duration/RAW labels remain attached to their moving media instead of disappearing for the gesture.
+    /// Builds one frame of a level change through the composition of the settled frame. The alpha of a slot
+    /// applies to its photo and to every decoration of it, so the labels stay on their photo while it moves.
     @MainActor
-    package static func buildTransitionGroups<ID: Hashable & Sendable>(
-        draws: [GridTransitionDraw],
+    package static func buildZoomGroups<ID: Hashable & Sendable>(
+        frame: GridZoomFrame,
         flatUIDs: [ID],
         cache: MetalGridTextureCache<ID>,
-        displayMode: TileContentDisplayMode,
         cornerRadius: CGFloat,
         decorations: MetalGridDecorations<ID>?,
-        rectTransform: (CGRect) -> CGRect = { $0 },
         now: Double = .greatestFiniteMagnitude,
         placeholderPulse: MetalGridPlaceholderPulse = MetalGridPlaceholderPulse(),
         canRetryPlaceholder: (ID) -> Bool = { _ in true }
     ) -> (groups: [MetalGridRenderGroup], realCount: Int) {
         buildGroups(
-            compositionSlots: draws.map {
+            compositionSlots: frame.draws.map {
                 CompositionSlot(
-                    index: $0.index,
-                    rect: rectTransform($0.rect),
-                    alpha: Float(max(0, min(1, $0.alpha)))
-                )
+                    index: $0.index, rect: $0.rect, alpha: Float($0.alpha), incoming: $0.incoming,
+                    exchange: Float($0.exchange))
             },
             flatUIDs: flatUIDs,
             cache: cache,
-            displayMode: displayMode,
+            displayMode: frame.content.to,
             cornerRadius: cornerRadius,
             decorations: decorations,
-            contentTransition: nil,
+            contentTransition: frame.content.from == frame.content.to ? nil : frame.content,
+            contentTransitionIsLinear: true,
             now: now,
             placeholderPulse: placeholderPulse,
             canRetryPlaceholder: canRetryPlaceholder
@@ -281,6 +244,7 @@ package enum MetalGridFrameComposer {
         cornerRadius: CGFloat,
         decorations: MetalGridDecorations<ID>?,
         contentTransition: TileContentDisplayTransition?,
+        contentTransitionIsLinear: Bool = false,
         now: Double,
         placeholderPulse: MetalGridPlaceholderPulse,
         canRetryPlaceholder: (ID) -> Bool
@@ -300,10 +264,82 @@ package enum MetalGridFrameComposer {
             [(uid: ID, index: Int, slot: CGRect, frame: CGRect, resident: Bool, radius: Float, alpha: Float)] =
                 []
         let sharedLight = placeholderPulse.lightPosition(now: now)
+        // The fitter is the only thing that sees media aspect; the slot is square regardless. The rounded
+        // thumbnail sits directly on the uniform background (no per-cell card), so gaps + aspectFit
+        // letterbox show the same surface.
+        let progress =
+            contentTransition.map {
+                contentTransitionIsLinear ? $0.progress : gridSmoothstep($0.progress)
+            } ?? 0
+        let from = contentTransition?.from ?? displayMode
+        let to = contentTransition?.to ?? displayMode
+        let fixedMode = from == to || progress == 0 ? from : (progress == 1 ? to : nil)
+        func contentRect(_ texture: MTLTexture?, in cell: CGRect) -> CGRect {
+            guard let texture, fixedMode != .squareFillCrop else { return cell }
+            let whole = TileContentFitter.fit(
+                slotRect: cell, mediaPixelSize: CGSize(width: texture.width, height: texture.height), mode: .aspectFit
+            ).contentRect
+            if fixedMode == .aspectFitInsideSquare { return whole }
+            return gridInterpolatedRect(
+                from: from == .squareFillCrop ? cell : whole, to: to == .squareFillCrop ? cell : whole,
+                progress: progress)
+        }
+        func layout(_ texture: MTLTexture, in cell: CGRect) -> TileContentLayout {
+            let size = CGSize(width: texture.width, height: texture.height)
+            if let fixedMode {
+                return TileContentFitter.fit(slotRect: cell, mediaPixelSize: size, displayMode: fixedMode)
+            }
+            return TileContentFitter.fit(
+                slotRect: contentRect(texture, in: cell), mediaPixelSize: size, mode: .aspectFill)
+        }
+        func placeholder(in cell: CGRect, radius: Float, alpha: Float, uid: ID) -> MetalGridQuad {
+            let animate = placeholderPulse.isAnimating && canRetryPlaceholder(uid)
+            return MetalGridQuad(
+                rect: cell, radius: radius, alpha: alpha,
+                color: placeholderPulse.colors, mode: .thumbnailPlaceholder,
+                borderWidth: animate ? sharedLight : MetalGridPlaceholderPulse.staticLight
+            )
+        }
         for s in compositionSlots where s.index >= 0 && s.index < flatUIDs.count {
             let uid = flatUIDs[s.index]
             let cell = s.rect  // viewport-space, ALWAYS square (engine guarantee)
             let r = Self.cellRadius(base: cornerRadius, cell: cell)
+            if let incoming = s.incoming, flatUIDs.indices.contains(incoming) {
+                // Two photos exchange in this slot. They share one frame that changes from the shape of the
+                // old photo to the shape of the new one, and each fills that frame. The old photo is the opaque
+                // base and the new photo lies over it with its share, which gives the exact mix.
+                let next = flatUIDs[incoming]
+                let source = cache.isResident(uid) ? cache.texture(for: uid) : nil
+                let target = cache.isResident(next) ? cache.texture(for: next) : nil
+                let shared = gridInterpolatedRect(
+                    from: contentRect(source, in: cell), to: contentRect(target, in: cell),
+                    progress: CGFloat(s.exchange))
+                var opaque = source != nil && target != nil
+                func append(_ texture: MTLTexture?, uid: ID, index: Int, share: Float, base: Bool) {
+                    if let texture {
+                        cache.noteUsed(uid)
+                        let reveal = cache.thumbnailRevealOpacity(for: uid, now: now)
+                        if base, reveal < 1 { opaque = false }
+                        let cover = TileContentFitter.fit(
+                            slotRect: shared, mediaPixelSize: CGSize(width: texture.width, height: texture.height),
+                            mode: .aspectFill)
+                        images.append(
+                            MetalGridQuad(
+                                rect: shared, uvMin: cover.uvMin, uvMax: cover.uvMax, radius: r,
+                                alpha: s.alpha * (base ? 1 : share) * reveal))
+                        imageTextures.append(texture)
+                        realCount += 1
+                    }
+                    if decorations != nil {
+                        pendingDecorations.append(
+                            (uid, index, cell, texture == nil ? cell : shared, texture != nil, r, s.alpha * share))
+                    }
+                }
+                append(source, uid: uid, index: s.index, share: 1 - s.exchange, base: opaque)
+                append(target, uid: next, index: incoming, share: s.exchange, base: false)
+                if !opaque { placeholders.append(placeholder(in: cell, radius: r, alpha: s.alpha, uid: uid)) }
+                continue
+            }
             var displayed = cell
             let hasThumbnail = cache.isResident(uid)
             let drawAlpha: Float
@@ -311,20 +347,7 @@ package enum MetalGridFrameComposer {
                 cache.noteUsed(uid)
                 drawAlpha = s.alpha * cache.thumbnailRevealOpacity(for: uid, now: now)
                 let texture = cache.texture(for: uid)
-                // The fitter is the only thing that sees media aspect; the slot is square regardless. The rounded
-                // thumbnail sits directly on the uniform background (no per-cell card), so gaps + aspectFit
-                // letterbox show the same surface.
-                let mediaSize = CGSize(width: texture.width, height: texture.height)
-                let fit: TileContentLayout
-                if let contentTransition {
-                    let source = TileContentFitter.fit(
-                        slotRect: cell, mediaPixelSize: mediaSize, displayMode: contentTransition.from)
-                    let target = TileContentFitter.fit(
-                        slotRect: cell, mediaPixelSize: mediaSize, displayMode: contentTransition.to)
-                    fit = Self.interpolate(source, target, progress: contentTransition.progress)
-                } else {
-                    fit = TileContentFitter.fit(slotRect: cell, mediaPixelSize: mediaSize, displayMode: displayMode)
-                }
+                let fit = layout(texture, in: cell)
                 displayed = fit.contentRect
                 images.append(
                     MetalGridQuad(
@@ -341,13 +364,7 @@ package enum MetalGridFrameComposer {
             }
             if !hasThumbnail || drawAlpha < s.alpha {
                 let placeholderAlpha = hasThumbnail ? max(0, s.alpha - drawAlpha) : s.alpha
-                let animate = placeholderPulse.isAnimating && canRetryPlaceholder(uid)
-                placeholders.append(
-                    MetalGridQuad(
-                        rect: cell, radius: r, alpha: placeholderAlpha,
-                        color: placeholderPulse.colors, mode: .thumbnailPlaceholder,
-                        borderWidth: animate ? sharedLight : MetalGridPlaceholderPulse.staticLight
-                    ))
+                placeholders.append(placeholder(in: cell, radius: r, alpha: placeholderAlpha, uid: uid))
             }
             if decorations != nil {
                 pendingDecorations.append((uid, s.index, cell, displayed, hasThumbnail, r, drawAlpha))
@@ -422,26 +439,6 @@ package enum MetalGridFrameComposer {
             groups.append(MetalGridRenderGroup(source: .sharedTexture(texture), quads: checkFilledQuads))
         }
         return (groups, realCount)
-    }
-
-    private static func interpolate(
-        _ source: TileContentLayout,
-        _ target: TileContentLayout,
-        progress: CGFloat
-    ) -> TileContentLayout {
-        let p = Float(gridSmoothstep(progress))
-        let cg = CGFloat(p)
-        let rect = CGRect(
-            x: source.contentRect.minX + (target.contentRect.minX - source.contentRect.minX) * cg,
-            y: source.contentRect.minY + (target.contentRect.minY - source.contentRect.minY) * cg,
-            width: source.contentRect.width + (target.contentRect.width - source.contentRect.width) * cg,
-            height: source.contentRect.height + (target.contentRect.height - source.contentRect.height) * cg
-        )
-        return TileContentLayout(
-            contentRect: rect,
-            uvMin: source.uvMin + (target.uvMin - source.uvMin) * p,
-            uvMax: source.uvMax + (target.uvMax - source.uvMax) * p
-        )
     }
 
     /// The slot-size-derived card corner radius (shared `GridCornerRadiusPolicy`): tiny dense cells draw

@@ -8,25 +8,11 @@ import simd
 ///
 /// Platform adapters own view hosting and convert their drawable surface into `MetalGridDrawableTarget`.
 package final class MetalGridRenderer {
-    private let device: MTLDevice
+    private let allocate: (Int) -> MTLBuffer?
     private let commandQueue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
     private let sampler: MTLSamplerState
-    /// Frozen zoom layers include the gaps and placeholders from the previous appearance.
-    package var clearColor: MTLClearColor {
-        didSet { dissolveCache.invalidate() }
-    }
-    /// Two-texture linear-mix pipeline for overview dissolves. Nil when shader setup fails.
-    private let compositePipeline: MTLRenderPipelineState?
-    /// `true` when the dissolve composite pipeline could not be built. Dissolves then draw the target layer
-    /// directly; the platform adapter reports this through its diagnostics.
-    package let compositePipelineUnavailable: Bool
-    /// Offscreen source and target render targets used by `renderLayerDissolve`.
-    private var layerA: MTLTexture?
-    private var layerB: MTLTexture?
-    /// Which frozen dissolve layers actually need re-rasterizing this frame (pure state machine); a steady
-    /// scrub reuses both offscreen textures and only re-runs the cheap composite.
-    private var dissolveCache = DissolveLayerCache()
+    package var clearColor: MTLClearColor
 
     package private(set) var lastEncodeMs: Double = 0
     package private(set) var lastGpuMs: Double = 0
@@ -41,7 +27,7 @@ package final class MetalGridRenderer {
     /// `MTLBuffer` per group every frame, each frame packs all groups' vertices into one growable,
     /// reused buffer (per-group byte offsets) drawn from a 3-deep ring. `frameBoundary` bounds the CPU
     /// to `maxInFlight` frames ahead of the GPU so a pooled buffer is never overwritten while a prior
-    /// frame still reads it. The offscreen dissolve path keeps simple per-group allocation (transient).
+    /// frame still reads it.
     private static let maxInFlight = 3
     private let frameBoundary = DispatchSemaphore(value: maxInFlight)
     private var vertexPool: [MTLBuffer?] = Array(repeating: nil, count: maxInFlight)
@@ -60,8 +46,11 @@ package final class MetalGridRenderer {
     }
     private struct Uniforms { var viewportSize: SIMD2<Float> }
 
-    package init?(device: MTLDevice, clearColor: MTLClearColor = MetalGridRenderPalette.clearColor) {
-        self.device = device
+    package init?(
+        device: MTLDevice, clearColor: MTLClearColor = MetalGridRenderPalette.clearColor,
+        allocate: ((Int) -> MTLBuffer?)? = nil
+    ) {
+        self.allocate = allocate ?? { device.makeBuffer(length: $0, options: .storageModeShared) }
         self.clearColor = clearColor
         guard let queue = device.makeCommandQueue() else { return nil }
         self.commandQueue = queue
@@ -80,23 +69,6 @@ package final class MetalGridRenderer {
             descriptor.colorAttachments[0].sourceAlphaBlendFactor = .one
             descriptor.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
             self.pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
-
-            // Composite pipeline: opaque (no blending) fullscreen linear mix of two layer textures.
-            let composite: MTLRenderPipelineState?
-            if let cv = library.makeFunction(name: "metalGridCompositeVertex"),
-                let cf = library.makeFunction(name: "metalGridCompositeFragment")
-            {
-                let cd = MTLRenderPipelineDescriptor()
-                cd.vertexFunction = cv
-                cd.fragmentFunction = cf
-                cd.colorAttachments[0].pixelFormat = .bgra8Unorm
-                cd.colorAttachments[0].isBlendingEnabled = false
-                composite = try? device.makeRenderPipelineState(descriptor: cd)
-            } else {
-                composite = nil
-            }
-            self.compositePipeline = composite
-            self.compositePipelineUnavailable = composite == nil
 
             let sd = MTLSamplerDescriptor()
             sd.minFilter = .linear
@@ -120,34 +92,38 @@ package final class MetalGridRenderer {
         let start = CFAbsoluteTimeGetCurrent()
         defer { lastEncodeMs = (CFAbsoluteTimeGetCurrent() - start) * 1000 }
         guard let commandBuffer = commandQueue.makeCommandBuffer() else { return false }
+        let count = groups.reduce(0) { $0 + $1.quads.count }
+        let boundaryWaitStarted = CFAbsoluteTimeGetCurrent()
+        frameBoundary.wait()
+        lastFrameBoundaryWaitMs = (CFAbsoluteTimeGetCurrent() - boundaryWaitStarted) * 1000
+        // Never submit a clear pass in place of a frame that could not grow its vertex buffer.
+        let slot = frameCounter % Self.maxInFlight
+        let buffer = pooledBuffer(slot: slot, byteCount: count * 6 * MemoryLayout<Vertex>.stride)
+        guard count == 0 || buffer != nil else {
+            frameBoundary.signal()
+            return false
+        }
         let pass = target.renderPassDescriptor
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].clearColor = clearColor
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
-            commandBuffer.commit()
+            frameBoundary.signal()
             return false
         }
-        // Claim a pool slot only once we're committed to drawing (the guards above can early-return without
-        // a matching signal). The completion handler releases it when the GPU is done with this frame.
-        let boundaryWaitStarted = CFAbsoluteTimeGetCurrent()
-        frameBoundary.wait()
-        lastFrameBoundaryWaitMs = (CFAbsoluteTimeGetCurrent() - boundaryWaitStarted) * 1000
         frameCounter &+= 1
-        let slot = frameCounter % Self.maxInFlight
         commandBuffer.addCompletedHandler { [frameBoundary] _ in frameBoundary.signal() }
         configure(encoder, viewportSize: viewportSize)
-        let (drawCalls, instances, textureBinds) = encode(groups: groups, into: encoder, pooledSlot: slot)
+        let (drawCalls, instances, textureBinds) = encode(groups: groups, into: encoder, buffer: buffer)
         encoder.endEncoding()
         pendingGpuCommandBuffers.append(commandBuffer)
         present(commandBuffer, to: target)
         lastDrawCalls = drawCalls
         lastInstanceCount = instances
         lastTextureBinds = textureBinds
-        return instances == groups.reduce(0) { $0 + $1.quads.count }
+        return instances == count
     }
 
-    /// Set the shared per-frame state (pipeline, sampler, viewport uniforms) on an encoder. Used by the
-    /// normal `render(...)` AND the offscreen layer passes, so both rasterise identically.
+    /// Set the shared per-frame state (pipeline, sampler, viewport uniforms) on an encoder.
     private func configure(_ encoder: MTLRenderCommandEncoder, viewportSize: CGSize) {
         var uniforms = Uniforms(
             viewportSize: SIMD2(Float(max(viewportSize.width, 1)), Float(max(viewportSize.height, 1))))
@@ -157,68 +133,24 @@ package final class MetalGridRenderer {
     }
 
     /// Encode all groups from back to front on an already-configured encoder. Returns draw calls, instances, and binds.
-    /// Pure w.r.t. the encoder - identical work whether the target is the drawable or an offscreen texture.
-    ///
-    /// `pooledSlot` selects the vertex storage. A non-nil slot writes each group's vertices directly into
-    /// the reused ring buffer at precomputed offsets. `nil` uses the offscreen dissolve path with per-group
-    /// arrays and a fresh shared buffer. Both paths preserve group order, draw order, and draw-call,
-    /// instance, and texture-bind counts.
-    @discardableResult
     private func encode(
-        groups: [MetalGridRenderGroup], into encoder: MTLRenderCommandEncoder, pooledSlot: Int? = nil
+        groups: [MetalGridRenderGroup], into encoder: MTLRenderCommandEncoder, buffer: MTLBuffer?
     ) -> (Int, Int, Int) {
+        guard let buffer else { return (0, 0, 0) }
         let stride = MemoryLayout<Vertex>.stride
-        // Group metadata only (no vertices yet): source order preserved; each non-empty group reserves a
-        // contiguous `quadCount * 6`-vertex run, its start offset recorded up front so the pooled and
-        // per-group paths bind identical byte offsets.
-        var planned: [(group: MetalGridRenderGroup, vertexOffset: Int)] = []
-        planned.reserveCapacity(groups.count)
-        var totalVerts = 0
-        for group in groups where !group.quads.isEmpty {
-            planned.append((group, totalVerts))
-            totalVerts += group.quads.count * 6
-        }
-        guard totalVerts > 0 else { return (0, 0, 0) }
-
-        // Steady path: grow the ring slot once, then write each quad's six vertices straight into it.
-        let packed: MTLBuffer?
-        if let slot = pooledSlot {
-            let buffer = pooledBuffer(slot: slot, byteCount: totalVerts * stride)
-            packed = buffer
-            if let buffer {
-                let base = buffer.contents().assumingMemoryBound(to: Vertex.self)
-                for (group, vertexOffset) in planned {
-                    var cursor = base.advanced(by: vertexOffset)
-                    for q in group.quads {
-                        writeQuad(q, into: cursor)
-                        cursor = cursor.advanced(by: 6)
-                    }
-                }
-            }
-        } else {
-            packed = nil  // per-group allocation below
-        }
-
+        var cursor = buffer.contents().assumingMemoryBound(to: Vertex.self)
+        var vertexOffset = 0
         var drawCalls = 0
         var instances = 0
         var textureBinds = 0
-        for (group, vertexOffset) in planned {
+        for group in groups where !group.quads.isEmpty {
             let quadCount = group.quads.count
-            let buffer: MTLBuffer
-            let byteOffset: Int
-            if let pooled = packed {
-                buffer = pooled
-                byteOffset = vertexOffset * stride
-            } else {
-                var verts: [Vertex] = []
-                verts.reserveCapacity(quadCount * 6)
-                for q in group.quads { appendQuad(into: &verts, q) }
-                guard let b = device.makeBuffer(bytes: verts, length: stride * verts.count, options: .storageModeShared)
-                else { continue }
-                buffer = b
-                byteOffset = 0
+            for quad in group.quads {
+                writeQuad(quad, into: cursor)
+                cursor = cursor.advanced(by: 6)
             }
-            encoder.setVertexBuffer(buffer, offset: byteOffset, index: 0)
+            encoder.setVertexBuffer(buffer, offset: vertexOffset * stride, index: 0)
+            vertexOffset += quadCount * 6
             switch group.source {
             case .sharedTexture(let texture):
                 encoder.setFragmentTexture(texture, index: 0)
@@ -244,114 +176,12 @@ package final class MetalGridRenderer {
     /// The ring buffer for `slot`, grown (doubling) when the frame needs more than it currently holds.
     /// Bound by the `frameBoundary` semaphore, so the slot's prior frame has finished reading before reuse.
     private func pooledBuffer(slot: Int, byteCount: Int) -> MTLBuffer? {
+        guard byteCount > 0 else { return nil }
         if let existing = vertexPool[slot], existing.length >= byteCount { return existing }
         let capacity = max(byteCount, (vertexPool[slot]?.length ?? 0) * 2)
-        let buffer = device.makeBuffer(length: capacity, options: .storageModeShared)
+        guard let buffer = allocate(capacity) else { return nil }
         vertexPool[slot] = buffer
         return buffer
-    }
-
-    // MARK: - Overview layer dissolve (offscreen, two-layer linear cross-dissolve)
-
-    private func ensureLayerTextures(width: Int, height: Int) {
-        if let a = layerA, a.width == width, a.height == height, layerB != nil { return }
-        guard width > 0, height > 0 else { return }
-        let d = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
-        d.usage = [.renderTarget, .shaderRead]
-        d.storageMode = .private
-        layerA = device.makeTexture(descriptor: d)
-        layerB = device.makeTexture(descriptor: d)
-    }
-
-    /// A new dissolve plan began (fresh begin): re-raster both layers on the next frame even if nothing has
-    /// streamed in, so the new plan's geometry replaces the previous plan's frozen layers.
-    @MainActor package func invalidateDissolveLayers() { dissolveCache.invalidate() }
-
-    /// The dissolve committed/finished: drop the two offscreen textures (their GPU memory returns once the last
-    /// in-flight command buffer that references them completes) and reset the layer cache.
-    @MainActor package func endLayerDissolve() {
-        layerA = nil
-        layerB = nil
-        dissolveCache.release()
-    }
-
-    /// Whether optional presentation pipelines are available.
-    package var hasAuxiliaryPipelines: Bool { compositePipeline != nil }
-
-    private func encodeLayerPass(
-        into cmd: MTLCommandBuffer, texture: MTLTexture,
-        groups: [MetalGridRenderGroup], viewportSize: CGSize
-    ) -> (Int, Int, Int) {
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = texture
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].clearColor = clearColor
-        pass.colorAttachments[0].storeAction = .store
-        guard let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { return (0, 0, 0) }
-        configure(enc, viewportSize: viewportSize)
-        let stats = encode(groups: groups, into: enc)
-        enc.endEncoding()
-        return stats
-    }
-
-    /// Renders two settled layers to offscreen targets and composites them with `A·(1−t) + B·t`. The cache
-    /// re-rasterizes only invalidated layers; steady progress runs the fullscreen composite only.
-    @MainActor
-    package func renderLayerDissolve(
-        to target: MetalGridDrawableTarget, viewportSize: CGSize,
-        redrawSource: Bool, redrawTarget: Bool,
-        sourceGroups: () -> [MetalGridRenderGroup],
-        targetGroups: () -> [MetalGridRenderGroup], t: Float
-    ) {
-        drainCompletedGpuTimings()
-        lastFrameBoundaryWaitMs = 0
-        let start = CFAbsoluteTimeGetCurrent()
-        defer { lastEncodeMs = (CFAbsoluteTimeGetCurrent() - start) * 1000 }
-        guard let composite = compositePipeline,
-            let cmd = commandQueue.makeCommandBuffer()
-        else {
-            render(to: target, viewportSize: viewportSize, groups: targetGroups())
-            return
-        }
-        let width = Int(target.pixelSize.width)
-        let height = Int(target.pixelSize.height)
-        ensureLayerTextures(width: width, height: height)
-        guard let texA = layerA, let texB = layerB else {
-            render(to: target, viewportSize: viewportSize, groups: targetGroups())
-            return  // safe fallback
-        }
-        // Decide which layers to draw. A layer-texture resize invalidates both cached layers.
-        let draw = dissolveCache.plan(
-            redrawSource: redrawSource, redrawTarget: redrawTarget, width: width, height: height)
-        var sourceStats = (0, 0, 0)
-        var targetStats = (0, 0, 0)
-        if draw.source {
-            sourceStats = encodeLayerPass(into: cmd, texture: texA, groups: sourceGroups(), viewportSize: viewportSize)
-        }
-        if draw.target {
-            targetStats = encodeLayerPass(into: cmd, texture: texB, groups: targetGroups(), viewportSize: viewportSize)
-        }
-        let drawablePass = target.renderPassDescriptor
-        drawablePass.colorAttachments[0].loadAction = .clear
-        drawablePass.colorAttachments[0].clearColor = clearColor
-        guard let enc = cmd.makeRenderCommandEncoder(descriptor: drawablePass) else {
-            cmd.commit()
-            return
-        }
-        enc.setRenderPipelineState(composite)
-        enc.setFragmentTexture(texA, index: 0)
-        enc.setFragmentTexture(texB, index: 1)
-        enc.setFragmentSamplerState(sampler, index: 0)
-        var tt = max(0, min(1, t))
-        enc.setFragmentBytes(&tt, length: MemoryLayout<Float>.stride, index: 0)
-        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)  // fullscreen triangle
-        enc.endEncoding()
-        pendingGpuCommandBuffers.append(cmd)
-        present(cmd, to: target)
-        lastDrawCalls = sourceStats.0 + targetStats.0 + 1
-        lastInstanceCount = sourceStats.1 + targetStats.1
-        lastTextureBinds = sourceStats.2 + targetStats.2 + 2
     }
 
     @MainActor
@@ -394,8 +224,7 @@ package final class MetalGridRenderer {
     }
 
     /// The six triangle vertices for one quad (two triangles: tl,bl,tr / tr,bl,br), the single source of the
-    /// renderer's vertex layout. Shared by the pooled direct-write path (`writeQuad`) and the transient
-    /// per-group path (`appendQuad`) so both emit byte-identical geometry.
+    /// renderer's vertex layout.
     private func quadVertices(_ q: MetalGridQuad) -> (Vertex, Vertex, Vertex, Vertex, Vertex, Vertex) {
         let x0 = Float(q.rect.minX)
         let y0 = Float(q.rect.minY)
@@ -415,12 +244,6 @@ package final class MetalGridRenderer {
         let bl = v(x0, y1, q.uvMin.x, q.uvMax.y, 0, h)
         let br = v(x1, y1, q.uvMax.x, q.uvMax.y, w, h)
         return (tl, bl, tr, tr, bl, br)
-    }
-
-    /// Append one quad's six vertices to a growable array - the transient offscreen dissolve path.
-    private func appendQuad(into verts: inout [Vertex], _ q: MetalGridQuad) {
-        let (a, b, c, d, e, f) = quadVertices(q)
-        verts.append(contentsOf: [a, b, c, d, e, f])
     }
 
     /// Write one quad's six vertices directly into pooled ring-buffer memory (six contiguous `Vertex` slots
@@ -557,28 +380,5 @@ package final class MetalGridRenderer {
                 return float4(t.rgb * coverage, t.a * coverage);
             }
         }
-
-        // Overview layer dissolve composite: mix two complete grid layers over the same background.
-        struct CompositeOut { float4 position [[position]]; float2 uv; };
-        vertex CompositeOut metalGridCompositeVertex(uint vid [[vertex_id]]) {
-            float2 pos[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
-            float2 p = pos[vid];
-            CompositeOut o;
-            o.position = float4(p, 0.0, 1.0);
-            o.uv = float2((p.x + 1.0) * 0.5, 1.0 - (p.y + 1.0) * 0.5);   // texel-centre exact at matching resolution
-            return o;
-        }
-        fragment float4 metalGridCompositeFragment(
-            CompositeOut in [[stage_in]],
-            texture2d<float> texA [[texture(0)]],
-            texture2d<float> texB [[texture(1)]],
-            constant float &t [[buffer(0)]],
-            sampler s [[sampler(0)]]
-        ) {
-            float4 a = texA.sample(s, in.uv);
-            float4 b = texB.sample(s, in.uv);
-            return float4(mix(a.rgb, b.rgb, t), 1.0);
-        }
-
         """
 }

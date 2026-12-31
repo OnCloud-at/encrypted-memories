@@ -26,12 +26,8 @@ package struct MetalGridPlaceholderPulse {
     private var sweepStartedAt: Double?
     package private(set) var reduceMotion: Bool
     package private(set) var isAnimating = false
-    /// The animating state flipped during the latest update, so frozen layers draw once more.
-    package private(set) var changed = false
 
     package init(reduceMotion: Bool = false) { self.reduceMotion = reduceMotion }
-
-    package var needsLayerRedraw: Bool { isAnimating || changed }
 
     /// The light position every animating tile draws at `now`; `staticLight` while no sweep runs.
     package func lightPosition(now: Double) -> Float {
@@ -48,7 +44,6 @@ package struct MetalGridPlaceholderPulse {
     }
 
     package mutating func update(loadingCount: Int, now: Double) {
-        let was = isAnimating
         if loadingCount > 0, now.isFinite {
             if sweepStartedAt == nil { sweepStartedAt = now }
         } else {
@@ -60,7 +55,6 @@ package struct MetalGridPlaceholderPulse {
         } else {
             isAnimating = false
         }
-        changed = isAnimating != was
     }
 
     package mutating func update<ID>(visible: [ID], now: Double, isLoading: (ID) -> Bool) {
@@ -73,6 +67,5 @@ package struct MetalGridPlaceholderPulse {
     package mutating func restart() {
         sweepStartedAt = nil
         isAnimating = false
-        changed = false
     }
 }

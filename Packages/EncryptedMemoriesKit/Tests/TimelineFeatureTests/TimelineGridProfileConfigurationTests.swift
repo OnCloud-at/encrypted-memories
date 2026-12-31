@@ -13,7 +13,7 @@ import TimelineCore
                 [
                     "id": "broken",
                     "defaultLevel": 3,
-                    "levels": [level(id: 0, columns: 1, transition: nil)],
+                    "levels": [level(id: 0, columns: 1)],
                 ]
             ],
         ])
@@ -23,57 +23,6 @@ import TimelineCore
             Issue.record("invalid default level must be rejected")
         } catch let error as TimelineGridProfileConfigurationError {
             #expect(error.description.contains("default level"))
-        }
-    }
-
-    @Test func omittedIntermediateTransitionIsDerivedFromLevelSemantics() throws {
-        let data = try plistData([
-            "defaultProfileID": "regular",
-            "profiles": [
-                [
-                    "id": "regular",
-                    "defaultLevel": 0,
-                    "levels": [
-                        level(
-                            id: 0, columns: 3, transition: nil,
-                            supportedContentModes: ["aspectFitInsideSquare", "squareFillCrop"]),
-                        level(
-                            id: 1, columns: 5, transition: nil,
-                            supportedContentModes: ["aspectFitInsideSquare", "squareFillCrop"]),
-                    ],
-                ]
-            ],
-        ])
-
-        let config = try TimelineGridProfileConfiguration.load(data: data)
-        let profile = try #require(config.profile(id: "regular"))
-        #expect(profile.metrics(level: 0).transitionKindToNext == .focusRowRelayout)
-    }
-
-    @Test func explicitTransitionMustMatchLevelSemantics() throws {
-        let data = try plistData([
-            "defaultProfileID": "regular",
-            "profiles": [
-                [
-                    "id": "regular",
-                    "defaultLevel": 0,
-                    "levels": [
-                        level(
-                            id: 0, columns: 3, transition: "denseOverviewZoom",
-                            supportedContentModes: ["aspectFitInsideSquare", "squareFillCrop"]),
-                        level(
-                            id: 1, columns: 5, transition: nil,
-                            supportedContentModes: ["aspectFitInsideSquare", "squareFillCrop"]),
-                    ],
-                ]
-            ],
-        ])
-
-        do {
-            _ = try TimelineGridProfileConfiguration.load(data: data)
-            Issue.record("semantic transition mismatches must be rejected")
-        } catch let error as TimelineGridProfileConfigurationError {
-            #expect(error.description.contains("does not match semantic transition focusRowRelayout"))
         }
     }
 
@@ -124,28 +73,19 @@ import TimelineCore
                 [
                     "id": "regular",
                     "defaultLevel": 0,
-                    "levels": [level(id: 0, columns: 1, transition: nil)],
+                    "levels": [level(id: 0, columns: 1)],
                 ]
             ],
         ]
     }
 
-    private func level(
-        id: Int,
-        columns: Int,
-        transition: String?,
-        supportedContentModes: [String] = ["squareFillCrop"]
-    ) -> [String: Any] {
-        var result: [String: Any] = [
+    private func level(id: Int, columns: Int) -> [String: Any] {
+        [
             "id": id,
             "nominalColumns": columns,
             "gap": 0,
             "monthLabels": false,
-            "supportedContentModes": supportedContentModes,
+            "supportedContentModes": ["squareFillCrop"],
         ]
-        if let transition {
-            result["transitionKindToNext"] = transition
-        }
-        return result
     }
 }

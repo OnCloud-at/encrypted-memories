@@ -13,6 +13,9 @@ protocol MetalGridDataSource: AnyObject {
     var flatUIDs: [PhotoUID] { get }
     /// Cheap "is a RAM image ready?" check (no decode/conversion) - drives upload selection.
     func hasImage(for uid: PhotoUID) -> Bool
+    /// True when RAM has an image whose decode is too small for the settled tile.
+    func needsSharperSource(for uid: PhotoUID, pixels: Int) -> Bool
+    func failedUpgrades(ifViewportChanged changed: () -> Bool) -> Set<PhotoUID>
     /// True when a missing thumbnail can still make progress through disk/network/decode. Backend-refused
     /// thumbnails draw as stable placeholders and must not keep the display link or warm queue alive.
     func canRetryThumbnail(for uid: PhotoUID) -> Bool
@@ -23,7 +26,7 @@ protocol MetalGridDataSource: AnyObject {
     func warm(_ requests: [ThumbnailRequest])
     /// Decode the given UIDs into RAM as a prefetch independent of moving-viewport demand. Lets a pinch's target
     /// level be warmed at segment-build time. Default: no-op.
-    func prefetchWarm(_ uids: [PhotoUID])
+    func prefetchWarm(_ requests: [ThumbnailRequest])
     /// Main-actor notification after an async warm pass may have made new RAM images visible.
     var onImagesAvailable: (() -> Void)? { get set }
     /// Shared duration/RAW metadata already mapped into GridCore's platform-neutral overlay value.
@@ -49,7 +52,9 @@ extension MetalGridDataSource {
     func retireLocalDemand() {}
     func resolveOverlays(for uids: [PhotoUID]) {}
     func canRetryThumbnail(for uid: PhotoUID) -> Bool { true }
-    func prefetchWarm(_ uids: [PhotoUID]) {}  // only the real source decodes; test sources opt out
+    func needsSharperSource(for uid: PhotoUID, pixels: Int) -> Bool { false }
+    func failedUpgrades(ifViewportChanged changed: () -> Bool) -> Set<PhotoUID> { [] }
+    func prefetchWarm(_ requests: [ThumbnailRequest]) {}  // only the real source decodes; test sources opt out
     func setUserInteractionActive(_ active: Bool, owner: ThumbnailInteractionOwner) {}
 }
 
@@ -106,7 +111,7 @@ final class RealMetalGridDataSource: MetalGridDataSource {
     }
 
     func endVisibleDemand() {
-        feed.submitVisibleDiskDecodeDemand([])
+        warm([])
     }
 
     func retireLocalDemand() {
@@ -129,6 +134,14 @@ final class RealMetalGridDataSource: MetalGridDataSource {
 
     func hasImage(for uid: PhotoUID) -> Bool { feed.memoryCGImage(for: uid) != nil }
 
+    func needsSharperSource(for uid: PhotoUID, pixels: Int) -> Bool {
+        feed.feedCore.decodedNeedsSharperSource(uid, forPixels: pixels)
+    }
+
+    func failedUpgrades(ifViewportChanged changed: () -> Bool) -> Set<PhotoUID> {
+        feed.feedCore.failedUpgrades(ifViewportChanged: changed)
+    }
+
     func canRetryThumbnail(for uid: PhotoUID) -> Bool {
         !feed.isKnownUnfetchable(uid)
     }
@@ -139,11 +152,12 @@ final class RealMetalGridDataSource: MetalGridDataSource {
 
     /// Anticipatory decode of an entire target set into RAM, independent of moving-viewport demand. Used to warm
     /// a pinch's target level at segment-build time. Idempotent; rapid level-chaining cancels the superseded ask.
-    func prefetchWarm(_ uids: [PhotoUID]) {
-        guard !uids.isEmpty else { return }
+    func prefetchWarm(_ requests: [ThumbnailRequest]) {
         prefetchTask?.cancel()
+        guard !requests.isEmpty else { return }
         prefetchTask = Task { [weak self, feed] in
-            _ = await feed.warmDecoded(uids, limit: uids.count)
+            _ = await feed.feedCore.warmDecoded(
+                requests, priority: .zoomAnchorAndFocusRow, limit: requests.count, useRequestedPixels: true)
             if Task.isCancelled { return }
             await MainActor.run { self?.onImagesAvailable?() }
         }
@@ -159,7 +173,7 @@ final class RealMetalGridDataSource: MetalGridDataSource {
                 duplicateFiltered += 1
                 return false
             }
-            guard feed.memoryCGImage(for: request.uid) == nil else {
+            guard needsSource(request) else {
                 residentFiltered += 1
                 return false
             }
@@ -182,7 +196,7 @@ final class RealMetalGridDataSource: MetalGridDataSource {
             ], throttleSeconds: 0.10, throttleKey: "warm")
         // Empty demand also replaces the prior network viewport so a route/geometry transition cannot later
         // enqueue thumbnails that are no longer visible.
-        networkDebouncer.note(incoming.map(\.uid), at: CACurrentMediaTime())
+        networkDebouncer.note(incoming, at: CACurrentMediaTime())
         scheduleSettleCheck()
         guard !incoming.isEmpty else { return }
         // Record demand synchronously before any actor hop so the background crawl yields immediately.
@@ -193,32 +207,36 @@ final class RealMetalGridDataSource: MetalGridDataSource {
     /// `.visibleNow` so they interrupt the crawl. Self-terminating: re-arms only while the viewport is still
     /// in flux. Disk decode remains immediate and independent of this network boundary.
     private func scheduleSettleCheck() {
-        guard !settleCheckScheduled else { return }
+        guard !settleCheckScheduled, networkDebouncer.hasPendingUnflushed() else { return }
         settleCheckScheduled = true
         let window = networkDebouncer.settleWindow
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(window + 0.02))
             guard let self else { return }
             self.settleCheckScheduled = false
-            guard let settled = self.networkDebouncer.flushIfStable(at: CACurrentMediaTime()) else {
-                // Re-arm from the debouncer's pending state so a fast scroll's final viewport is emitted even
-                // when no later display-link tick arrives.
-                if self.networkDebouncer.hasPendingUnflushed() { self.scheduleSettleCheck() }
-                return
-            }
-            let missing = settled.filter {
-                self.feed.memoryCGImage(for: $0) == nil && !self.feed.isKnownUnfetchable($0)
-            }
-            PhotoDiagnostics.shared.emitDebug(
-                "ThumbSchedule",
-                [
-                    "action": "settled",
-                    "settled": "\(settled.count)",
-                    "missing": "\(missing.count)",
-                ], throttleSeconds: 0.10, throttleKey: "settled")
-            Task { [feed = self.feed] in
-                _ = await feed.replaceVisiblePriorityDemand(missing)
-            }
+            _ = await self.flushSettledDemand(at: CACurrentMediaTime())
+            // A fast scroll's final viewport may settle without another display tick.
+            self.scheduleSettleCheck()
         }
+    }
+
+    private func needsSource(_ request: ThumbnailRequest) -> Bool {
+        !hasImage(for: request.uid) || needsSharperSource(for: request.uid, pixels: request.pixelSize)
+    }
+
+    /// The viewport is settled once, even if it stays on screen for many frames.
+    func flushSettledDemand(at time: TimeInterval) async -> Int? {
+        guard let settled = networkDebouncer.flushIfStable(at: time) else { return nil }
+        let missing = settled.compactMap { request in
+            needsSource(request) && canRetryThumbnail(for: request.uid) ? request.uid : nil
+        }
+        PhotoDiagnostics.shared.emitDebug(
+            "ThumbSchedule",
+            [
+                "action": "settled",
+                "settled": "\(settled.count)",
+                "missing": "\(missing.count)",
+            ], throttleSeconds: 0.10, throttleKey: "settled")
+        return await feed.replaceVisiblePriorityDemand(missing)
     }
 }

@@ -37,3 +37,21 @@ public struct GridRenderBounds: Equatable, Sendable {
         }
     }
 }
+
+/// A renderable square slot in viewport coordinates - exactly what the Metal renderer draws. Produced by
+/// the settled `GridFramePlan` (mapped from `GridSlot.viewportRect`).
+/// Deliberately distinct from the engine's `GridSlot`, whose `slotRect` is content-space: keeping a separate
+/// type means viewport-space and content-space rects are never conflated under one name.
+public struct GridRenderSlot: Equatable, Sendable {
+    public let index: Int  // Global flat item index used for UID lookup.
+    public let column: Int
+    public let row: Int
+    public let rect: CGRect  // viewport-space, always square
+
+    public init(index: Int, column: Int, row: Int, rect: CGRect) {
+        self.index = index
+        self.column = column
+        self.row = row
+        self.rect = rect
+    }
+}

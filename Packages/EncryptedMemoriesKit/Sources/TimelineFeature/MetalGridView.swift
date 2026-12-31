@@ -43,6 +43,9 @@ final class MetalGridDocumentSpacer: NSView {
     /// before - drag-out must not change background-press behavior.
     var onDragThresholdArbiter: ((NSEvent, CGPoint) -> Bool)?
 
+    /// Reject the whole press, even if the zoom finishes between mouse-down and mouse-up.
+    var blocksPhotoActions: (() -> Bool)?
+    var hasPendingPress: Bool { mouseDownPoint != nil && !isDragSession }
     private var mouseDownPoint: CGPoint?
     private var mouseDownClickCount = 0
     private var mouseDownModifiers: GridClickModifiers = []
@@ -57,7 +60,7 @@ final class MetalGridDocumentSpacer: NSView {
 
     override func mouseDown(with event: NSEvent) {
         // Defer the click DECISION to mouse-up: a press that turns into a drag becomes a marquee, not a click.
-        mouseDownPoint = convert(event.locationInWindow, from: nil)
+        mouseDownPoint = blocksPhotoActions?() == true ? nil : convert(event.locationInWindow, from: nil)
         mouseDownClickCount = event.clickCount
         mouseDownModifiers = MetalGridInteractionController.modifiers(from: event)
         isMarqueeing = false

@@ -76,10 +76,12 @@
 
         // MARK: - UIGestureRecognizerDelegate
 
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            host?.blocksPhotoPress() == false
+        }
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let host, !host.scrollView.isDecelerating, host.zoomTransaction == nil,
-                host.pinchStartLevel == nil
-            else { return false }
+            guard let host, !host.scrollView.isDecelerating else { return false }
             if gestureRecognizer === pan {
                 let translation = pan.translation(in: host)
                 guard abs(translation.x) > abs(translation.y) else { return false }
@@ -126,7 +128,7 @@
         /// coordinates. The recognizers call this; hosted tests call it directly because UIKit touches cannot be
         /// synthesized there.
         func begin(anchorPoint: CGPoint, fingerLocation: CGPoint) {
-            guard let host, let context = host.currentGridContext(),
+            guard let host, !host.blocksPhotoPress(), let context = host.currentGridContext(),
                 let anchor = GridSwipeSelection<PhotoUID>.index(
                     at: anchorPoint, engine: context.engine, level: context.level, width: host.bounds.width,
                     columnPhase: host.committedPhase, itemCount: host.itemUIDs.count),

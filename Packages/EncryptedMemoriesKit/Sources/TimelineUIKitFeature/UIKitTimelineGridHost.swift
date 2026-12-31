@@ -385,41 +385,23 @@
         /// The stored level of the current profile, read once so that a zoom in another grid cannot move this one.
         private var startLevel = 0
         var levelDefaults = UserDefaults.standard
-        /// The level captured at pinch-gesture start (the cumulative-scale reference).
-        var pinchStartLevel: Int?
-        /// Engine-owned live pinch transaction. This mirrors the macOS grid path at the Core boundary: the item under
-        /// the fingers is captured once, then every live frame is resolved by `GridZoomTransaction` instead of discrete
-        /// per-change reflow.
-        var zoomTransaction: GridZoomTransaction?
-        var zoomTransactionLevel: CGFloat = 0
-        var pinchLockedOffsetY: CGFloat?
-        /// Optional cursor-aligned column phase committed after a live pinch. Settled iOS layout must use it everywhere
-        /// the macOS layout does (rendering, hit-testing, content size), or the release seam can jump horizontally.
+        /// One level change from the first input to the settled level. The level, the column phase and the scroll
+        /// offset are committed as soon as the target level is known; the session draws until it rests there.
+        var zoom: GridZoomSession?
+        /// True from the first input of a level change until the settled level is on screen.
+        var isZoomActive: Bool { zoom != nil }
+        /// Keep actions blocked through a missed drawable or failed encoding of the settled grid.
+        var zoomActions = GridZoomActionGate()
+
+        func blocksPhotoPress() -> Bool { zoomActions.blocksPress(requestFrame: requestRender) }
+
+        /// The level that a pinch started from (the reference of the cumulative scale). Nil without a pinch.
+        var pinchBase: Double?
+        /// The scroll offset that a level change holds.
+        var zoomLockedOffsetY: CGFloat?
+        /// Optional cursor-aligned column phase committed after a level change. Settled iOS layout must use it
+        /// everywhere the macOS layout does (rendering, hit-testing, content size).
         var committedPhase: Int?
-        var commitBridgeTransaction: GridZoomTransaction?
-        var commitBridgeLevel = 0
-        var commitBridgeScrollY: CGFloat = 0
-        var commitBridgePhase: Int?
-        var commitBridgeStart: CFTimeInterval = 0
-        /// Same shared presentation lattice macOS uses for focus-row levels. iOS owns only gesture/lifecycle
-        /// plumbing; GridCore owns the reversible alpha/geometry plan so photos crossfade instead of popping.
-        var gridTransition = GridTransitionController()
-        var pinchDriver = PinchLiveZoomDriver()
-        enum PinchMode { case undecided, lattice, reflow, overviewDissolve }
-        var pinchMode: PinchMode = .undecided
-        var pinchSettling = false
-        var pinchBuiltSegment: (Int, Int)?
-        var pinchChainBand: (lo: Int, hi: Int) = (0, 0)
-        var pinchPrevSampleTime: CFTimeInterval = 0
-        var pinchAdvancePrevTime: CFTimeInterval = 0
-        var pinchOverviewSource = 0
-        var pinchOverviewTarget = 0
-        var pinchOverviewQ: Double = 0
-        var pinchOverviewSettleFrom: Double = 0
-        var pinchOverviewSettleTo: Double = 0
-        var pinchOverviewSettleStart: CFTimeInterval = 0
-        let pinchOverviewSettleDuration: CFTimeInterval = 0.16
-        var overviewDissolve: OverviewLayerDissolvePlan?
         var displayMode: TileContentDisplayMode = .initial
         private var fillOrder: GridFillOrder = .newestBottomTrailing
         /// Selection state, mirrored from SwiftUI each `configure`. In selection mode a tap toggles a cell instead of
@@ -456,6 +438,7 @@
         /// `.nearViewportScrollAhead` priority and never runs while visible warm work is pending.
         var aheadWarmTask: Task<Void, Never>?
         var aheadWarmInFlight = false
+        var pendingZoomWarm: [Int] = []
         var lastAheadKey = ""
         /// True while a `warmDecoded` pass is running, so passes never stack. The warm gate reissues a pass when the
         /// still-missing visible set changes or `warmNeedsRepass` is raised by an arrival or demand move, so a tile
@@ -548,6 +531,8 @@
         private var placeholderPulse = MetalGridPlaceholderPulse(reduceMotion: UIAccessibility.isReduceMotionEnabled)
         private var gridAccent = MetalGridAccent(.white)
         private var placeholderScroll = MetalGridPlaceholderScrollTracker<PhotoUID>()
+
+        var reducesGridMotion: Bool { placeholderPulse.reduceMotion }
 
         func setPlaceholderReduceMotion(_ enabled: Bool) {
             if placeholderPulse.setReduceMotion(enabled) { requestRender() }
@@ -857,7 +842,7 @@
             if let level, level != levelOverride {
                 interactiveLevel = nil
                 committedPhase = nil
-                cancelLiveZoomState()
+                endZoom()
                 profileLevelMemory.reset()
             }
             self.levelOverride = level
@@ -867,7 +852,7 @@
                 swipeSelection.cancel()
                 resizeAnchorItemID = nil
                 if !isOrderCorrection { committedPhase = nil }
-                cancelLiveZoomState()
+                endZoom()
                 itemIndexByUID = Dictionary(
                     itemUIDs.enumerated().map { ($0.element, $0.offset) },
                     uniquingKeysWith: { _, latest in latest }
@@ -893,8 +878,7 @@
         }
 
         private var canRefineOrder: Bool {
-            !pinchInputActive && !pinchSettling && zoomTransaction == nil && commitBridgeTransaction == nil
-                && !gridTransition.isActive && overviewDissolve == nil
+            !pinchInputActive && zoom == nil
         }
 
         /// A scroll inspects only visible slots. The pending array shares its storage with the publication.
@@ -1237,6 +1221,7 @@
         /// Stop the render loop and drop all in-flight warm work - used both when the view leaves its window and
         /// when the tab deactivates. Visible cache/textures stay resident, so returning redraws immediately.
         private func suspendRenderLoop() {
+            textureCache?.evictToBudget(visibleOnly: true)
             if firstContentPending { invalidateFirstContentForSource() }
             placeholderScroll.reset()
             placeholderPulse.restart()
@@ -1250,10 +1235,9 @@
             if let feedCore = thumbnailFeed?.feedCore {
                 Task { await feedCore.endLocalVisibleDemand() }
             }
-            cancelLiveZoomState()
+            endZoom()
             swipeSelection.cancel()
             scrollInputActive = false
-            pinchInputActive = false
             updateFeedInteractionState()
             warmGeneration &+= 1  // retire the cancelled pass so its late completion can't touch a newer one
             warmInFlight = false  // never leave the warm gate latched shut after a suspend cancels the pass
@@ -1312,8 +1296,7 @@
             scrollDateLabel.attach(to: self, scrollView: scrollView)
 
             // Tap-to-open and pinch-to-change-density ride on the scroll surface so they coexist with the pan/scroll
-            // gesture. The tap requires no movement (never fights a scroll); the pinch drives an engine-owned
-            // `GridZoomTransaction` through shared GridCore geometry - no bespoke iOS layout math.
+            // gesture. The pinch drives the shared grid session.
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
             tap.delegate = self
             scrollView.addGestureRecognizer(tap)
@@ -1394,9 +1377,6 @@
             guard isMetal3Capable else { return }
             self.device = device
             renderer = MetalGridRenderer(device: device)
-            if renderer?.compositePipelineUnavailable == true {
-                PhotoDiagnostics.shared.emit("MetalGridRenderer", ["compositePipeline": "unavailable"])
-            }
             metalView.configure(device: device)
             refreshTextureCacheIfNeeded()
         }
@@ -1515,6 +1495,7 @@
                 !itemUIDs.isEmpty
             else { return }
 
+            endZoom()
             // When the content fits within one screen (few photos - e.g. a small map cluster), there is no
             // real scroll room: `resolvedContentSize` floors the height to `bounds.height + 1`, so
             // `maxContentOffsetY` is a ~1pt phantom that would scroll the first row UP under the navigation
@@ -1617,6 +1598,7 @@
         /// Moves the viewport for the host itself. `hostAnimatedScrollActive` is set after the call: when a new animation
         /// replaces a running one, UIKit ends the old one inside the call and its callback clears that flag.
         func setHostContentOffsetY(_ y: CGFloat, animated: Bool) {
+            endZoom()
             isApplyingScrollJump = true
             defer { isApplyingScrollJump = false }
             isApplyingProgrammaticScroll = true
@@ -1691,6 +1673,7 @@
                     columnPhase: committedPhase
                 )
             else { return }
+            if marksTimelineAsScrolled { endZoom() }
             let targetY = min(max(rect.minY - anchor.topOffset, -safeAreaInsets.top), maxContentOffsetY)
             isApplyingProgrammaticScroll = true
             scrollView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
@@ -1807,9 +1790,7 @@
         /// is gated off during interaction (so it does not churn uploads or drop frames mid-gesture) and back on once
         /// the grid settles. This schedules the shared composer upgrade.
         private var isInteracting: Bool {
-            scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating || pinchStartLevel != nil
-                || zoomTransaction != nil || commitBridgeTransaction != nil
-                || gridTransition.isActive || overviewDissolve != nil || pinchSettling
+            scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating || zoom != nil
         }
 
         /// The grid profile for the current layout size, rebuilt only when that size changes (never mid-scroll).
@@ -1825,7 +1806,7 @@
             let previousLayoutSize = cachedProfileLayoutSize
             if previousProfile != nil {
                 committedPhase = nil
-                cancelLiveZoomState()
+                endZoom()
             }
             let profile = requestedProfile ?? profileAdapter.profile(for: self)
             if let previousProfile, previousProfile.id != profile.id,
@@ -1913,7 +1894,6 @@
                 return
             }
             activeDisplayFrame = frame
-            advancePinchSettleIfNeeded()
             advanceTopAccessoryMotionIfNeeded()
             let outcome = renderNow()
             activeDisplayFrame = nil
@@ -1948,11 +1928,7 @@
             if scrollView.isDragging || scrollInputActive {
                 return .dragging
             }
-            if pinchStartLevel != nil || zoomTransaction != nil || commitBridgeTransaction != nil
-                || gridTransition.isActive || overviewDissolve != nil || pinchSettling || topAccessory.isMoving
-            {
-                return .animating
-            }
+            if zoom != nil || topAccessory.isMoving { return .animating }
             return .idle
         }
 
@@ -1977,65 +1953,15 @@
             let level = activeLevel(profile: profile)
             let engine = currentEngine(profile: profile)
 
-            if let dissolve = overviewDissolve {
-                return renderOverviewDissolve(
-                    renderer: renderer,
-                    textureCache: textureCache,
-                    plan: dissolve,
-                    viewportSize: viewportSize
-                )
-            }
-
-            if gridTransition.isActive {
-                return renderTransitionFrame(
-                    renderer: renderer,
-                    textureCache: textureCache,
-                    viewportSize: viewportSize
-                )
-            }
-
-            if let tx = commitBridgeTransaction {
-                let elapsed = max(0, CACurrentMediaTime() - commitBridgeStart)
-                if elapsed < GridZoomCommitBridge.duration {
-                    let slots = GridZoomCommitBridge.frame(
-                        transaction: tx,
-                        engine: engine,
-                        targetLevel: commitBridgeLevel,
-                        viewportSize: viewportSize,
-                        scrollY: commitBridgeScrollY,
-                        overscan: overscan,
-                        progress: CGFloat(elapsed / GridZoomCommitBridge.duration),
-                        columnPhase: commitBridgePhase
-                    )
-                    let metrics = engine.resolvedMetrics(level: commitBridgeLevel, width: bounds.width)
-                    return renderSlotFrame(
-                        renderer: renderer,
-                        textureCache: textureCache,
-                        slots: slots,
-                        slotSidePoints: metrics.slotSide,
-                        viewportSize: viewportSize,
-                        allowUpgrade: false,
-                        reportFirstContent: false,
-                        forcePendingWork: true
-                    )
+            if var session = zoom {
+                let frame = session.frame(at: CACurrentMediaTime())
+                if frame.isSettled {
+                    endZoom()
+                } else {
+                    zoom = session
+                    return renderZoomFrame(
+                        frame, renderer: renderer, textureCache: textureCache, viewportSize: viewportSize)
                 }
-                commitBridgeTransaction = nil
-                commitBridgeStart = 0
-            }
-
-            if let tx = zoomTransaction {
-                let frame = tx.frame(
-                    continuousLevel: zoomTransactionLevel, viewportSize: viewportSize, overscan: overscan)
-                return renderSlotFrame(
-                    renderer: renderer,
-                    textureCache: textureCache,
-                    slots: frame.visibleSlots,
-                    slotSidePoints: frame.slotSide,
-                    viewportSize: viewportSize,
-                    allowUpgrade: false,
-                    reportFirstContent: false,
-                    forcePendingWork: false
-                )
             }
 
             let plan = engine.framePlan(
@@ -2055,9 +1981,7 @@
                 slots: renderSlots(from: plan.visibleSlots),
                 slotSidePoints: plan.slotSide,
                 viewportSize: viewportSize,
-                allowUpgrade: !isInteracting,
-                reportFirstContent: true,
-                forcePendingWork: false
+                allowUpgrade: !isInteracting
             )
             // Settled frames only: pre-decode the next rows in the user's travel direction from disk to RAM so
             // resuming the scroll lands on RAM-ready tiles. Never during interaction, never over visible work.
@@ -2067,33 +1991,32 @@
             return outcome
         }
 
-        private func renderTransitionFrame(
+        private func renderZoomFrame(
+            _ frame: GridZoomFrame,
             renderer: MetalGridRenderer,
             textureCache: MetalGridTextureCache<PhotoUID>,
             viewportSize: CGSize
         ) -> GridRenderOutcome {
             let cpuPreparationStarted = CACurrentMediaTime()
-            let now = CACurrentMediaTime()
-            let draws = gridTransition.currentDraws()
-            guard !draws.isEmpty else { return .drawn(hasPendingWork: false) }
-            let slotSide = draws.reduce(CGFloat(64)) { partial, draw in
+            let now = cpuPreparationStarted
+            let slotSide = frame.draws.reduce(CGFloat(64)) { partial, draw in
                 max(partial, max(draw.rect.width, draw.rect.height))
             }
-            let uids = uniqueUIDs(
-                draws.compactMap { draw -> PhotoUID? in
-                    draw.index >= 0 && draw.index < itemUIDs.count ? itemUIDs[draw.index] : nil
-                })
-            streamTransitionTextures(uids: uids, slotSidePoints: slotSide, textureCache: textureCache)
-            placeholderPulse.update(
-                loadingCount: MetalGridFrameComposer.visibleLoadingCount(
-                    draws: draws, flatUIDs: itemUIDs, viewportSize: viewportSize
-                ) { isLoadingPlaceholder($0, isResident: textureCache.isResident) },
-                now: now)
-            let groups = MetalGridFrameComposer.buildTransitionGroups(
-                draws: draws,
+            let uploadPixels = uploadPixels(slotSidePoints: slotSide, textureCache: textureCache)
+            var pinned = Set<PhotoUID>()
+            let uids = MetalGridFrameComposer.visibleIDs(draws: frame.draws, flatUIDs: itemUIDs)
+                .filter { pinned.insert($0).inserted }
+            if !uids.isEmpty {
+                let feed = thumbnailFeed
+                textureCache.setEffectiveMaxTexturePixels(uploadPixels)
+                textureCache.beginFrame(pinned: pinned)
+                textureCache.uploadVisible(wanted: uids) { feed?.memoryCGImage(for: $0) }
+            }
+            updatePlaceholderPulse(visibleUIDs: uids, isResident: textureCache.isResident, now: now)
+            let groups = MetalGridFrameComposer.buildZoomGroups(
+                frame: frame,
                 flatUIDs: itemUIDs,
                 cache: textureCache,
-                displayMode: displayMode,
                 cornerRadius: GridVisualConstants.thumbnailCornerRadius,
                 decorations: productionDecorations(),
                 now: now,
@@ -2101,35 +2024,18 @@
                 canRetryPlaceholder: canRetryPlaceholder
             ).groups
             textureCache.evictToBudget()
+            let (missing, ramReadyMissing) = missingRetryableTiles(in: uids, isResident: textureCache.isResident)
+            scheduleZoomWarm(pair: frame.warm, missing: missing, pixelSize: uploadPixels)
             guard let acquisition = acquireDrawableTarget() else { return .noDrawable }
             let cpuPreparationMs = (acquisition.startedAt - cpuPreparationStarted) * 1000
             guard renderer.render(to: acquisition.target, viewportSize: viewportSize, groups: groups) else {
                 return .encodingFailed
             }
-            return finishTransitionDraw(
-                uids: uids, slotSidePoints: slotSide, textureCache: textureCache, renderer: renderer,
-                cpuPreparationMs: cpuPreparationMs, drawableWaitMs: acquisition.waitMs, now: now)
-        }
-
-        /// Shared tail of every transition/dissolve frame: warm the still-missing tiles at the transition's
-        /// upload size, record the draw, and keep ticking only while settle/warm/upload progress is possible.
-        private func finishTransitionDraw(
-            uids: [PhotoUID],
-            slotSidePoints: CGFloat,
-            textureCache: MetalGridTextureCache<PhotoUID>,
-            renderer: MetalGridRenderer,
-            cpuPreparationMs: Double,
-            drawableWaitMs: Double,
-            now: Double = CACurrentMediaTime()
-        ) -> GridRenderOutcome {
-            let (missing, ramReadyMissing) = missingRetryableTiles(in: uids, isResident: textureCache.isResident)
-            scheduleWarmIfNeeded(
-                missing, pixelSize: transitionUploadPixels(slotSidePoints: slotSidePoints, textureCache: textureCache))
             perf.noteDraw(
                 visible: uids.count, missing: missing.count,
                 ramHitGpuMiss: ramReadyMissing, saturated: textureCache.residencySaturatedThisFrame,
                 cache: textureCache, cpuPreparationMs: cpuPreparationMs,
-                drawableWaitMs: drawableWaitMs, frameBoundaryWaitMs: renderer.lastFrameBoundaryWaitMs,
+                drawableWaitMs: acquisition.waitMs, frameBoundaryWaitMs: renderer.lastFrameBoundaryWaitMs,
                 rendererEncodeMs: renderer.lastEncodeMs, gpuMs: renderer.lastCompletedGpuMs)
             let activeReveal =
                 textureCache.hasActiveThumbnailReveal(in: uids, now: now)
@@ -2138,96 +2044,11 @@
             let uploadsProgressing = MetalGridFrameComposer.hasProgressingVisibleUploads(
                 cache: textureCache, ramReadyMissing: ramReadyMissing)
             return .drawn(
-                hasPendingWork: pinchSettling || activeReveal || placeholderPulse.isAnimating || uploadsProgressing)
+                hasPendingWork: zoom?.isAnimating == true || activeReveal || placeholderPulse.isAnimating
+                    || uploadsProgressing)
         }
 
-        private func renderOverviewDissolve(
-            renderer: MetalGridRenderer,
-            textureCache: MetalGridTextureCache<PhotoUID>,
-            plan: OverviewLayerDissolvePlan,
-            viewportSize: CGSize
-        ) -> GridRenderOutcome {
-            let cpuPreparationStarted = CACurrentMediaTime()
-            let now = CACurrentMediaTime()
-            let sourceSlots = renderSlots(from: plan.source.visibleSlots)
-            let targetSlots = renderSlots(from: plan.target.visibleSlots)
-            let allSlots = sourceSlots + targetSlots
-            let uids = uniqueUIDs(
-                allSlots.compactMap { slot -> PhotoUID? in
-                    slot.index >= 0 && slot.index < itemUIDs.count ? itemUIDs[slot.index] : nil
-                })
-            let slotSide = allSlots.reduce(CGFloat(64)) { partial, slot in
-                max(partial, max(slot.rect.width, slot.rect.height))
-            }
-            let sourceResidentBefore = residentSlotCount(sourceSlots, textureCache: textureCache)
-            let targetResidentBefore = residentSlotCount(targetSlots, textureCache: textureCache)
-            streamTransitionTextures(uids: uids, slotSidePoints: slotSide, textureCache: textureCache)
-            let sourceResidentAfter = residentSlotCount(sourceSlots, textureCache: textureCache)
-            let targetResidentAfter = residentSlotCount(targetSlots, textureCache: textureCache)
-            placeholderPulse.update(
-                loadingCount: MetalGridFrameComposer.visibleLoadingCount(
-                    source: sourceSlots, target: targetSlots, targetOpacity: plan.targetOpacity,
-                    flatUIDs: itemUIDs, viewportSize: viewportSize
-                ) { isLoadingPlaceholder($0, isResident: textureCache.isResident) },
-                now: now)
-            textureCache.evictToBudget()
-            let sourceGroups = MetalGridFrameComposer.buildGroups(
-                slots: MetalGridFrameComposer.viewportDrawSlots(sourceSlots, viewportSize: viewportSize),
-                flatUIDs: itemUIDs,
-                cache: textureCache,
-                displayMode: plan.sourceDisplayMode,
-                cornerRadius: GridVisualConstants.thumbnailCornerRadius,
-                decorations: productionDecorations(animateSelectionBadges: false),
-                now: now,
-                placeholderPulse: placeholderPulse,
-                canRetryPlaceholder: canRetryPlaceholder
-            ).groups
-            let targetGroups = MetalGridFrameComposer.buildGroups(
-                slots: MetalGridFrameComposer.viewportDrawSlots(targetSlots, viewportSize: viewportSize),
-                flatUIDs: itemUIDs,
-                cache: textureCache,
-                displayMode: plan.targetDisplayMode,
-                cornerRadius: GridVisualConstants.thumbnailCornerRadius,
-                decorations: productionDecorations(animateSelectionBadges: false),
-                now: now,
-                placeholderPulse: placeholderPulse,
-                canRetryPlaceholder: canRetryPlaceholder
-            ).groups
-            let activeReveal =
-                textureCache.hasActiveThumbnailReveal(in: uids, now: now)
-                || uploadBadgeAnimator.isAnimating(uids, now: now)
-            guard let acquisition = acquireDrawableTarget() else { return .noDrawable }
-            let cpuPreparationMs = (acquisition.startedAt - cpuPreparationStarted) * 1000
-            renderer.renderLayerDissolve(
-                to: acquisition.target,
-                viewportSize: viewportSize,
-                redrawSource: sourceResidentAfter != sourceResidentBefore || activeReveal
-                    || placeholderPulse.needsLayerRedraw,
-                redrawTarget: targetResidentAfter != targetResidentBefore || activeReveal
-                    || placeholderPulse.needsLayerRedraw,
-                sourceGroups: { sourceGroups },
-                targetGroups: { targetGroups },
-                t: Float(plan.targetOpacity)
-            )
-            return finishTransitionDraw(
-                uids: uids, slotSidePoints: slotSide, textureCache: textureCache, renderer: renderer,
-                cpuPreparationMs: cpuPreparationMs, drawableWaitMs: acquisition.waitMs, now: now)
-        }
-
-        private func streamTransitionTextures(
-            uids: [PhotoUID],
-            slotSidePoints: CGFloat,
-            textureCache: MetalGridTextureCache<PhotoUID>
-        ) {
-            guard !uids.isEmpty else { return }
-            let feed = thumbnailFeed
-            let uploadPixels = transitionUploadPixels(slotSidePoints: slotSidePoints, textureCache: textureCache)
-            textureCache.setEffectiveMaxTexturePixels(uploadPixels)
-            textureCache.beginFrame(pinned: Set(uids))
-            textureCache.uploadVisible(wanted: uids) { feed?.memoryCGImage(for: $0) }
-        }
-
-        func transitionUploadPixels(
+        private func uploadPixels(
             slotSidePoints: CGFloat,
             textureCache: MetalGridTextureCache<PhotoUID>
         ) -> Int {
@@ -2244,23 +2065,10 @@
             slots.map { GridRenderSlot(index: $0.index, column: $0.column, row: $0.row, rect: $0.viewportRect) }
         }
 
-        private func residentSlotCount(_ slots: [GridRenderSlot], textureCache: MetalGridTextureCache<PhotoUID>) -> Int
-        {
-            slots.reduce(into: 0) { count, slot in
-                guard slot.index >= 0, slot.index < itemUIDs.count else { return }
-                if textureCache.isResident(itemUIDs[slot.index]) { count += 1 }
-            }
-        }
-
         private lazy var composeSignposts = MetalGridComposeSignposts(
             uploadInterval: { PhotoPerformanceSignposts.grid.interval("streamTextures.upload", $0) },
             upgradeInterval: { PhotoPerformanceSignposts.grid.interval("streamTextures.upgrade", $0) }
         )
-
-        func uniqueUIDs(_ uids: [PhotoUID]) -> [PhotoUID] {
-            var seen = Set<PhotoUID>()
-            return uids.filter { seen.insert($0).inserted }
-        }
 
         private func renderSlotFrame(
             renderer: MetalGridRenderer,
@@ -2268,19 +2076,11 @@
             slots: [GridRenderSlot],
             slotSidePoints: CGFloat,
             viewportSize: CGSize,
-            allowUpgrade: Bool,
-            reportFirstContent: Bool,
-            forcePendingWork: Bool
+            allowUpgrade: Bool
         ) -> GridRenderOutcome {
             let cpuPreparationStarted = CACurrentMediaTime()
             let now = CACurrentMediaTime()
-            let uploadPixels = GridTextureUploadSizing.uploadPixels(
-                slotSidePoints: slotSidePoints,
-                backingScale: metalView.metalLayer.contentsScale,
-                headroom: 1.15,
-                floor: 64,
-                cap: textureCache.maxTexturePixels
-            )
+            let uploadPixels = uploadPixels(slotSidePoints: slotSidePoints, textureCache: textureCache)
 
             // Same universal composition sequence the macOS host uses (MetalGridFrameComposer), so a
             // streaming/rendering fix lands on both platforms at once. This host owns only the iOS plumbing:
@@ -2298,6 +2098,7 @@
                 hasImage: { feed?.memoryCGImage(for: $0) != nil },
                 canRetry: { !(feed?.isKnownUnfetchable($0) ?? false) },
                 needsSharperSource: { feed?.decodedNeedsSharperSource($0, forPixels: uploadPixels) ?? false },
+                failedUpgrades: { feed?.feedCore.failedUpgrades(ifViewportChanged: $0) ?? [] },
                 provideImage: { feed?.memoryCGImage(for: $0) },
                 signposts: composeSignposts
             )
@@ -2326,16 +2127,15 @@
                 return .encodingFailed
             }
 
+            zoomActions.isBlocked = false
             let (missingVisible, ramReadyMissing) = missingRetryableTiles(
                 in: ids.visible, isResident: textureCache.isResident)
             // The first resident visible thumbnail tells the shell to lift the loading UI onto the grid, so a failing
             // byte route still reaches the shell as a load failure. Remaining thumbnails load there.
             // One-shot per content set; deferred to the next runloop tick so it never mutates observed shell
             // state during a SwiftUI update pass (renderNow can run inside updateUIView and layoutSubviews).
-            if reportFirstContent {
-                reportFirstRenderedContent(
-                    visibleUIDs: ids.visible, isResident: textureCache.isResident, frameEncoded: true)
-            }
+            reportFirstRenderedContent(
+                visibleUIDs: ids.visible, isResident: textureCache.isResident, frameEncoded: true)
             // Warm still-missing visible tiles and the composer's warm list, which, when settled,
             // adds the sources of undersized resident textures whose RAM decode was evicted, so the upgrade can
             // re-decode and sharpen instead of the loop spinning on a pending upgrade it can never satisfy. Mirrors
@@ -2349,8 +2149,7 @@
             // (scroll and zoom re-arm on their own).
             let canMakeProgress = !textureCache.residencySaturatedThisFrame
             let hasPendingWork =
-                forcePendingWork
-                || placeholderPulse.isAnimating
+                placeholderPulse.isAnimating
                 || textureCache.hasActiveThumbnailReveal(in: ids.visible, now: now)
                 || uploadBadgeAnimator.isAnimating(ids.visible, now: now)
                 || selectionBadgeAnimationActive
@@ -2431,31 +2230,21 @@
 
         @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
             // A tap that merely halts a decelerating scroll must not also open/select a photo.
-            guard gesture.state == .ended, !scrollView.isDecelerating, zoomTransaction == nil,
-                let ctx = currentGridContext()
-            else { return }
-            // contentView spans the full content size at origin .zero, so its coordinate space IS the engine's
-            // content space (y down, origin at the library top).
-            let contentPoint = gesture.location(in: contentView)
-            guard
-                let slot = ctx.engine.hitTest(
-                    contentPoint: contentPoint,
-                    level: ctx.level,
-                    width: bounds.width,
-                    columnPhase: committedPhase
-                ),
-                slot.index >= 0, slot.index < items.count
-            else { return }
-            // In selection mode a tap toggles the cell (and never opens the viewer); otherwise it opens.
+            guard gesture.state == .ended, !scrollView.isDecelerating else { return }
+            tapPhoto(at: gesture.location(in: contentView))
+        }
+
+        func tapPhoto(at contentPoint: CGPoint) {
+            guard let item = item(at: contentPoint) else { return }
             if selectionMode {
-                onToggleSelection?(items[slot.index])
+                onToggleSelection?(item)
             } else {
-                openPhoto(items[slot.index])
+                openPhoto(item)
             }
         }
 
         func item(at contentPoint: CGPoint) -> PhotoItem? {
-            guard let context = currentGridContext(),
+            guard !blocksPhotoPress(), let context = currentGridContext(),
                 let slot = context.engine.hitTest(
                     contentPoint: contentPoint,
                     level: context.level,
@@ -2467,16 +2256,12 @@
             return items[slot.index]
         }
 
-        private func productionDecorations(animateSelectionBadges: Bool = true) -> MetalGridDecorations<PhotoUID> {
+        private func productionDecorations() -> MetalGridDecorations<PhotoUID> {
             // One time for the whole frame, so every badge of the frame animates in step.
             let frameTime = CACurrentMediaTime()
             selectionBadgeMotions = selectionBadgeMotions.filter { selectionBadgeSeen.contains($0.key) }
             selectionBadgeSeen.removeAll(keepingCapacity: true)
             selectionBadgeAnimationActive = false
-            if !animateSelectionBadges {
-                // Dissolve layers have different geometry for the same UID. Their compositor owns the transition.
-                selectionBadgeMotions.removeAll(keepingCapacity: true)
-            }
             var decorations = MetalGridDecorations<PhotoUID>(
                 accent: gridAccent,
                 selectionMode: selectionMode,
@@ -2489,19 +2274,17 @@
                     uploadBadgeAnimator.frame(for: uid, target: badge, now: frameTime)
                 },
                 reservedRegions: reservedRegionLayout, selectionBadgeLayout: selectionBadgeLayout)
-            if animateSelectionBadges {
-                decorations.selectionBadgeFrame = {
-                    [self] uid, tile, side, inset, regions, occupied, neighbors, row, layout in
-                    selectionBadgeSeen.insert(uid)
-                    var motion = selectionBadgeMotions[uid] ?? GridSelectionBadgeMotion()
-                    let rect = motion.frame(
-                        tile: tile, side: side, inset: inset, regions: regions, avoiding: occupied,
-                        neighboringTiles: neighbors, row: row, layout: layout, now: frameTime,
-                        reduceMotion: UIAccessibility.isReduceMotionEnabled)
-                    selectionBadgeMotions[uid] = motion
-                    selectionBadgeAnimationActive = selectionBadgeAnimationActive || motion.isAnimating
-                    return rect
-                }
+            decorations.selectionBadgeFrame = {
+                [self] uid, tile, side, inset, regions, occupied, neighbors, row, layout in
+                selectionBadgeSeen.insert(uid)
+                var motion = selectionBadgeMotions[uid] ?? GridSelectionBadgeMotion()
+                let rect = motion.frame(
+                    tile: tile, side: side, inset: inset, regions: regions, avoiding: occupied,
+                    neighboringTiles: neighbors, row: row, layout: layout, now: frameTime,
+                    reduceMotion: UIAccessibility.isReduceMotionEnabled)
+                selectionBadgeMotions[uid] = motion
+                selectionBadgeAnimationActive = selectionBadgeAnimationActive || motion.isAnimating
+                return rect
             }
             return decorations
         }
@@ -2555,6 +2338,8 @@
             // A touch interrupts a jump animation without an end callback; the person's scrolling starts here.
             hostAnimatedScrollActive = false
             systemScrollToTopActive = false
+            // A new scroll after a pinch or a command ends the motion; the size is committed already.
+            if pinchBase == nil { endZoom() }
             placeholderScroll.began(visibleIDs: visiblePlaceholderUIDs())
             scrollInputActive = true
             updateFeedInteractionState()
@@ -2567,9 +2352,8 @@
             // assignment calls this method again with the stopped offset; UIKit rounds it to a device pixel, so half a
             // device pixel past an end counts as the end.
             if scrollDateLabel.indicatorDragObserver.isHoldingThumb {
-                let range = self.scrollView.verticalOffsetRange
                 let offset = scrollView.contentOffset.y
-                let stopped = min(max(offset, range.lowerBound), range.upperBound)
+                let stopped = self.scrollView.clampedVerticalOffset(offset)
                 if abs(stopped - offset) > 0.5 / max(traitCollection.displayScale, 1) {
                     scrollView.contentOffset.y = stopped
                     return
@@ -2580,8 +2364,14 @@
                 hostAnimatedScrollActive = false
                 systemScrollToTopActive = false
             }
-            if let lockedY = pinchLockedOffsetY {
-                let clamped = min(max(lockedY, 0), maxContentOffsetY)
+            // A page key or an indicator drag can move the viewport without starting a pan.
+            if zoomLockedOffsetY != nil, pinchBase == nil, !isApplyingProgrammaticScroll,
+                scrollDateLabelMovement.isSystemAnimation || scrollDateLabel.indicatorDragObserver.isHoldingThumb
+            {
+                endZoom()
+            }
+            if let lockedY = zoomLockedOffsetY {
+                let clamped = self.scrollView.clampedVerticalOffset(lockedY)
                 if abs(scrollView.contentOffset.y - clamped) > 0.5 {
                     isApplyingProgrammaticScroll = true
                     scrollView.setContentOffset(CGPoint(x: 0, y: clamped), animated: false)
@@ -2635,6 +2425,7 @@
         }
 
         public func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+            endZoom()
             systemScrollToTopActive = true  // A status-bar tap marks a jump; the date label starts its fade-out.
             return true
         }
@@ -2673,9 +2464,7 @@
         var scrollDateLabelHostState: TimelineScrollDateLabelHostState {
             TimelineScrollDateLabelHostState(
                 hasWindow: window != nil, isActive: framePump.isActive, isBackgrounded: sceneIsBackgrounded,
-                isTransforming: pinchInputActive || pinchStartLevel != nil || pinchLockedOffsetY != nil
-                    || zoomTransaction != nil || commitBridgeTransaction != nil || gridTransition.isActive
-                    || overviewDissolve != nil || pinchSettling,
+                isTransforming: pinchInputActive || zoom != nil,
                 hasItems: !itemUIDs.isEmpty,
                 isScrollable: scrollView.contentSize.height + scrollView.contentInset.top
                     + scrollView.contentInset.bottom > bounds.height + 1)
@@ -2717,6 +2506,10 @@
     }
 
     extension UIKitTimelineGridHostView: UIGestureRecognizerDelegate {
+        public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            !(gestureRecognizer is UITapGestureRecognizer && blocksPhotoPress())
+        }
+
         /// Let tap / pinch coexist with the scroll view's own pan (and each other) - a two-finger pinch and a
         /// one-finger scroll never contend, and a tap requires no movement. A swipe selection is exclusive, so a
         /// pinch cannot start while a range is being selected.

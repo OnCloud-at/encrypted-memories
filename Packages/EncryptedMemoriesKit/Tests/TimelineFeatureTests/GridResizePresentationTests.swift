@@ -151,8 +151,8 @@ import TimelineCore
     // A square tile stays square at any scale and its size follows the width ratio (× k).
     @Test func scalePreservesSquareTilesAtWidthRatio() {
         for k in [CGFloat(0.4), 0.75, 1.0, 1.6] {
-            let out = MetalGridCoordinator.presentationScaledRect(
-                CGRect(x: 137, y: 421, width: 200, height: 200), scale: k, insetX: 0, anchorY: 400)
+            let out = gridScaledRect(
+                CGRect(x: 137, y: 421, width: 200, height: 200), scale: k, around: CGPoint(x: 0, y: 400))
             #expect(abs(out.width - out.height) < eps, "tile must stay square at scale \(k)")
             #expect(abs(out.width - 200 * k) < eps, "tile size must scale by the width ratio")
         }
@@ -161,7 +161,7 @@ import TimelineCore
     // k = 1 is the identity, so the gesture-start frame equals the settled grid.
     @Test func unitScaleIsIdentity() {
         let r = CGRect(x: 312, y: 47, width: 180, height: 180)
-        let out = MetalGridCoordinator.presentationScaledRect(r, scale: 1, insetX: 24, anchorY: 450)
+        let out = gridScaledRect(r, scale: 1, around: CGPoint(x: 24, y: 450))
         #expect(
             abs(out.minX - r.minX) < eps && abs(out.minY - r.minY) < eps && abs(out.width - r.width) < eps
                 && abs(out.height - r.height) < eps)
@@ -170,8 +170,8 @@ import TimelineCore
     // The content left edge stays at the inset anchor.
     @Test func leftEdgeHeldAtInset() {
         let inset: CGFloat = 50
-        let out = MetalGridCoordinator.presentationScaledRect(
-            CGRect(x: inset, y: 400, width: 200, height: 200), scale: 0.6, insetX: inset, anchorY: 400)
+        let out = gridScaledRect(
+            CGRect(x: inset, y: 400, width: 200, height: 200), scale: 0.6, around: CGPoint(x: inset, y: 400))
         #expect(abs(out.minX - inset) < eps, "the content origin edge must stay pinned at the inset")
     }
 
@@ -181,18 +181,18 @@ import TimelineCore
         // A cell centered on the viewport remains centered at every scale.
         let centreCell = CGRect(x: 0, y: viewportHeight / 2 - 50, width: 100, height: 100)
         for k in [CGFloat(0.5), 1.0, 1.6] {
-            let out = MetalGridCoordinator.presentationScaledRect(
-                centreCell, scale: k, insetX: 0, anchorY: viewportHeight / 2)
+            let out = gridScaledRect(
+                centreCell, scale: k, around: CGPoint(x: 0, y: viewportHeight / 2))
             #expect(
                 abs(out.midY - viewportHeight / 2) < eps,
                 "the centre row must stay at the viewport centre at scale \(k)")
         }
         // A row above the centre moves further up on a scale-up and toward the centre on a scale-down (symmetric).
         let above = CGRect(x: 0, y: 100, width: 100, height: 100)
-        let up = MetalGridCoordinator.presentationScaledRect(
-            above, scale: 1.5, insetX: 0, anchorY: viewportHeight / 2)
-        let down = MetalGridCoordinator.presentationScaledRect(
-            above, scale: 0.5, insetX: 0, anchorY: viewportHeight / 2)
+        let up = gridScaledRect(
+            above, scale: 1.5, around: CGPoint(x: 0, y: viewportHeight / 2))
+        let down = gridScaledRect(
+            above, scale: 0.5, around: CGPoint(x: 0, y: viewportHeight / 2))
         #expect(up.minY < above.minY, "a scale-up pushes an above-centre row further up")
         #expect(down.minY > above.minY, "a scale-down pulls an above-centre row toward the centre")
     }
@@ -202,8 +202,8 @@ import TimelineCore
     @Test func scaledContentFillsCurrentWidth() {
         // start layout width 1280 (no inset); narrow to 960, so k = 0.75. A cell at the right edge (maxX = 1280).
         let k: CGFloat = 960.0 / 1280.0
-        let rightCell = MetalGridCoordinator.presentationScaledRect(
-            CGRect(x: 1080, y: 0, width: 200, height: 200), scale: k, insetX: 0, anchorY: 400)
+        let rightCell = gridScaledRect(
+            CGRect(x: 1080, y: 0, width: 200, height: 200), scale: k, around: CGPoint(x: 0, y: 400))
         #expect(
             abs(rightCell.maxX - 960) < eps,
             "the content right edge must map to the new content width (fills, no gutter)")

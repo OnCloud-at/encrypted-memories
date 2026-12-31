@@ -13,6 +13,8 @@ package final class MetalGridTextureCache<ID: Hashable & Sendable> {
     /// Whether the GPU supports sampler channel swizzles required by the direct-upload path.
     private let supportsTextureSwizzle: Bool
     private var lru: GridTextureResidencyPolicy<ID>
+    /// Keep the frame's visible IDs so pressure can shed overscan even when the display link is idle.
+    private var visibleIDs: [ID]?
     private var textures: [ID: MTLTexture] = [:]
     /// Start time for a real texture that replaced a visible placeholder. This is tied to the actual GPU
     /// residency transition, not to a platform view callback, so every Metal grid gets the same reveal.
@@ -116,7 +118,8 @@ package final class MetalGridTextureCache<ID: Hashable & Sendable> {
 
     // MARK: - Per-frame lifecycle
 
-    package func beginFrame(pinned: Set<ID>) {
+    package func beginFrame(pinned: Set<ID>, visibleIDs: [ID]? = nil) {
+        self.visibleIDs = visibleIDs
         lru.beginFrame(pinned: pinned)
         uploadsThisFrame = 0
         uploadBytesThisFrame = 0
@@ -129,6 +132,10 @@ package final class MetalGridTextureCache<ID: Hashable & Sendable> {
         normalizedUploadsThisFrame = 0
         residencySaturatedThisFrame = false
         pendingUpgradesThisFrame = false
+    }
+
+    package func matchesVisibleDemand(_ ids: [ID], previousUploadPixels: Int) -> Bool {
+        effectiveMaxTexturePixels == previousUploadPixels && visibleIDs == ids
     }
 
     /// Set the per-frame effective upload cap (derived by the coordinator from the on-screen slot size at the
@@ -313,17 +320,18 @@ package final class MetalGridTextureCache<ID: Hashable & Sendable> {
         )
     }
 
-    /// Evict offscreen LRU textures down to the count + byte budget and release their GPU memory. Under
-    /// memory pressure (`residencyPressureScale < 1`) the ceiling is scaled down; the visible pinned set
-    /// is never evicted, so the grid stays drawable. At full scale this is the original budget eviction.
-    package func evictToBudget() {
+    /// On suspension or critical pressure, discard overscan and older frames. A one-time trim leaves
+    /// the governor's scale intact so the next visible frame can preload again.
+    package func evictToBudget(visibleOnly: Bool = false) {
         let start = ContinuousClock.now
+        let scale = visibleOnly ? 0 : residencyPressureScale
+        if visibleOnly, let visibleIDs { lru.beginFrame(pinned: lru.pinned.intersection(visibleIDs)) }
         let evicted: [ID]
-        if residencyPressureScale >= 1 {
+        if scale >= 1 {
             evicted = lru.evictToBudget()
         } else {
-            let maxCount = Int(Double(budget.maxCachedTextures) * residencyPressureScale)
-            let maxCost = Int(Double(budget.maxResidentBytes) * residencyPressureScale)
+            let maxCount = Int(Double(budget.maxCachedTextures) * scale)
+            let maxCost = Int(Double(budget.maxResidentBytes) * scale)
             evicted = lru.evictToReducedBudget(maxCount: maxCount, maxCost: maxCost)
         }
         for id in evicted {
@@ -391,7 +399,7 @@ package final class MetalGridTextureCache<ID: Hashable & Sendable> {
         let clamped = min(1, max(0, scale))
         guard clamped != residencyPressureScale else { return }
         residencyPressureScale = clamped
-        evictToBudget()
+        evictToBudget(visibleOnly: clamped == 0)
     }
 
     // MARK: - Texture creation

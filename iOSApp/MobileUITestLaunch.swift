@@ -145,6 +145,7 @@ import TimelineCore
                 UIKitTimelineScrollDateLabelTesting.launchArgument)
             // The owner can inspect the long library without resetting saved preferences.
             if !usesLargeGridFixture {
+                UserDefaults.standard.removeObject(forKey: AppSettingsKey.gridLevels)
                 UserDefaults.standard.removeObject(forKey: AppSettingsKey.blurAppPreview)
                 UserDefaults.standard.removeObject(forKey: AppSettingsKey.removeLocationWhenSharing)
                 UserDefaults.standard.removeObject(forKey: AppSettingsKey.mapAndPlacesEnabled)

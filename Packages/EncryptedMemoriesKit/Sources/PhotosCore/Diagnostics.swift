@@ -417,8 +417,6 @@ public final class PhotoDiagnostics: @unchecked Sendable {
             allowedFields = ["operation", "status"]
         case "MLCatalogRefresh":
             allowedFields = ["errorKind"]
-        case "MetalGridRenderer":
-            allowedFields = ["compositePipeline"]
         default:
             return nil
         }
