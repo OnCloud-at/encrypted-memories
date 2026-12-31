@@ -28,7 +28,7 @@ import UploadFeature
 struct MainView: View {
     @AppStorage(AppSettingsKey.mapAndPlacesEnabled) private var mapAndPlacesEnabled =
         AppSettingsDefault.mapAndPlacesEnabled
-    @AppStorage(AppSettingsKey.sidebarMediaTypesExpanded) private var mediaTypesExpanded = false
+    @AppStorage(AppSettingsKey.sidebarMediaTypesExpanded) private var mediaTypesExpanded = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
     @Environment(\.undoManager) private var undoManager

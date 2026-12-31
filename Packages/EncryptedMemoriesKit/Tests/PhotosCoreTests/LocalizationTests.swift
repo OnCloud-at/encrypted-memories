@@ -229,7 +229,7 @@ final class LocalizationTests: XCTestCase {
                 ),
                 (
                     "error.series_library_unavailable", "The library is not available right now.",
-                    "Die Bibliothek ist gerade nicht verfügbar."
+                    "Die Mediathek ist gerade nicht verfügbar."
                 ),
             ], in: packageCatalog)
         try assertCopy(
@@ -337,7 +337,7 @@ final class LocalizationTests: XCTestCase {
             ("counts.indexed %@", "%@ photos and videos prepared", "%@ Fotos und Videos vorbereitet"),
             (
                 "counts.preparing_backup_index %@", "Preparing backup index: %@",
-                "Sicherungsindex wird vorbereitet: %@"
+                "Backup-Index wird vorbereitet: %@"
             ),
         ]
         try assertCopy(texts, in: packageCatalog)
@@ -389,7 +389,7 @@ final class LocalizationTests: XCTestCase {
     /// Pins the approved text of the large first backup guide (#275), with the singular and plural detail.
     func testFirstBackupGuideCopyUsesTheApprovedEnglishAndGermanText() throws {
         let texts: [(String, String, String)] = [
-            ("backup.phase_first_completed", "First backup complete", "Erste Sicherung abgeschlossen"),
+            ("backup.phase_first_completed", "First backup complete", "Erstes Backup abgeschlossen"),
             (
                 "backup.hint_large_backup", "Faster with the app open and on Wi-Fi.",
                 "Schneller, wenn die App geöffnet ist und WLAN nutzt."
@@ -466,7 +466,7 @@ final class LocalizationTests: XCTestCase {
             ("backup.phase_waiting_wifi", "Waiting for Wi-Fi", "Wartet auf WLAN"),
             (
                 "backup.detail_waiting_wifi", "Cellular data is off for backups.",
-                "Mobile Daten sind für Sicherungen aus."
+                "Mobile Daten sind für Backups aus."
             ),
         ]
         try assertCopy(texts, in: packageCatalog)

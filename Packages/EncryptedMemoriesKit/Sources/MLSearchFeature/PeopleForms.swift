@@ -234,11 +234,13 @@ private struct MergeChoices: View {
         _ key: WritableKeyPath<FacePersonDetails, T?>, _ details: FacePersonDetails, _ values: Set<T>, title: String
     ) -> some View {
         if values.count > 1, let value = details[keyPath: key] {
+            let selected = choices[keyPath: key] == value
             Button {
                 choices[keyPath: key] = value
             } label: {
-                Label(title, systemImage: choices[keyPath: key] == value ? "checkmark.circle.fill" : "circle")
+                Label(title, systemImage: selected ? "checkmark.circle.fill" : "circle")
             }
+            .accessibilityAddTraits(selected ? .isSelected : [])
         }
     }
 }
