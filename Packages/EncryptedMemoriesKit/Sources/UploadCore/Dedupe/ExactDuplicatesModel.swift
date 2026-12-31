@@ -64,9 +64,9 @@ public protocol ExactDuplicateMerging: Sendable {
     /// Checks the merges that an earlier failure or the end of the process left open, and restores a copy of a group
     /// that has none in the library. Reads nothing from the server while no merge is open.
     func resolvePendingMerges() async
-    /// Reads the journal without resolving or clearing any intent. Nil means the record is unreadable.
-    func pendingMergeCount() -> Int?
-    /// Checks the open merges and answers whether none is left. False while the journal cannot be read or a merge still
+    /// Counts open merges in this volume without recovery. Unknown scope blocks. Nil means unreadable.
+    func pendingMergeCount() async -> Int?
+    /// Checks whether any open merge remains in this volume. False while the journal cannot be read or a merge still
     /// waits for its check: emptying Recently Deleted then could delete the last copy of a group for good.
     func confirmNoPendingMerges() async -> Bool
     /// Runs `body`, which empties Recently Deleted, while no merge runs, and holds new merges until it ends.
@@ -74,7 +74,12 @@ public protocol ExactDuplicateMerging: Sendable {
 }
 
 extension ExactDuplicateFinder: ExactDuplicateMerging {
-    public func pendingMergeCount() -> Int? { mergeJournal.pendingMerges()?.count }
+    public func pendingMergeCount() async -> Int? {
+        guard let intents = mergeJournal.pendingMerges() else { return nil }
+        guard !intents.isEmpty else { return 0 }
+        guard let volume = try? await remote.ownPhotosVolumeID(), !volume.isEmpty else { return intents.count }
+        return intents.count { $0.volumeID.isEmpty || $0.volumeID == volume }
+    }
 }
 
 extension ExactDuplicateMerging {

@@ -2992,7 +2992,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         try Task.checkCancellation()
         var failure: DriveBatchActionError?
         do {
-            try await driveSession.trash(volumeID: root.volumeID, linkIDs: uids.map(\.nodeID), beforeSend: beforeSend)
+            try await driveSession.trash(
+                volumeID: root.volumeID, linkIDs: uids.map(\.nodeID), requiresFreshProof: !byPerson,
+                beforeSend: beforeSend)
         } catch let error as DriveBatchActionError {
             failure = error
         }

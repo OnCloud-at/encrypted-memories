@@ -2624,10 +2624,10 @@ public struct ExactDuplicateFinder: Sendable {
         return .finished
     }
 
-    /// Runs `resolvePendingMerges()` and answers true only when the journal is readable and holds no merge afterwards.
+    /// After recovery, only a readable journal with no merge in this volume permits emptying.
     public func confirmNoPendingMerges() async -> Bool {
         await resolvePendingMerges()
-        return mergeJournal.confirmsNoOpenMerge()
+        return await pendingMergeCount() == 0
     }
 
     /// Checks the merges that a failed trash, a failed read, or the end of the process left in `mergeJournal`.
@@ -3276,17 +3276,21 @@ public struct ExactDuplicateFinder: Sendable {
             }
         }
         let keeper = intent.kept
-        func keeperRequirements(_ snapshot: ExactDuplicateMergeIntent) -> RecoveryRequirements {
+        func keeperRequirements(
+            _ snapshot: ExactDuplicateMergeIntent, protectingDetails: Bool
+        ) -> RecoveryRequirements {
             let known = snapshot.recoveryRequirements?[keeper] ?? RecoveryRequirements()
-            if protectKeeper { return known }
+            if protectingDetails { return known }
             return RecoveryRequirements(
                 files: known.files, namedRelatedLinks: known.namedRelatedLinks, relatedDetails: known.relatedDetails)
         }
         func preservesKeeper(
             _ snapshot: ExactDuplicateMergeIntent, in copies: [String: RecoveryCopy], sameEpoch: Bool
         ) -> Bool {
-            let required = keeperRequirements(snapshot)
-            if !protectKeeper && required.namedRelatedLinks.isEmpty
+            // With every original back, a permanently deleted keeper needs its files, not its own metadata.
+            let protectingDetails = protectKeeper && mains[keeper] != nil
+            let required = keeperRequirements(snapshot, protectingDetails: protectingDetails)
+            if !protectingDetails && required.namedRelatedLinks.isEmpty
                 && required.files.allSatisfy({ $0.link == keeper })
             {
                 return true
@@ -3303,7 +3307,7 @@ public struct ExactDuplicateFinder: Sendable {
             let waived =
                 copy.compound.main.linkID == keeper && mains[keeper]?.isActive == true
                 ? snapshot.waivedDetails ?? [] : []
-            var planned = keeperRequirements(snapshot)
+            var planned = keeperRequirements(snapshot, protectingDetails: protectKeeper)
             planned.files.insert(.init(link: keeper, hash: snapshot.contentHash))
             for member in snapshot.members {
                 let required = snapshot.recoveryRequirements?[member.link]?.waiving(waived, on: member.link)
