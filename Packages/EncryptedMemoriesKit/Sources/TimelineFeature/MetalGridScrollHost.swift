@@ -1042,6 +1042,7 @@ final class MetalGridScrollHost: NSView {
         if window != nil, lastViewportScreenFrame != .zero, coordinator.beginZoom(holding: gridCentre, trigger: trigger)
         {
             guard let scrollY = coordinator.stepZoom(to: newLevel) else { return }  // a pinch holds the grid
+            scrollDateLabel?.hide()
             detachBottomPin()
             applyCommittedZoomScroll(scrollY)
         } else {

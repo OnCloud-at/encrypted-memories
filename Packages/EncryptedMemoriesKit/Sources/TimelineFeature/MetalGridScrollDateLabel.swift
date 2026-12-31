@@ -169,8 +169,7 @@ final class MetalGridScrollDateLabelPresenter {
         session.viewportMoved(movement, offsetY: Double(offsetY))
     }
 
-    /// A photo opens over the grid: the label leaves at once.
-    func hideForRoute() { controller.hide() }
+    func hide() { controller.hide() }
 
     func setAnchor(flatIndex: Int?) { session.setAnchor(flatIndex: flatIndex) }
 

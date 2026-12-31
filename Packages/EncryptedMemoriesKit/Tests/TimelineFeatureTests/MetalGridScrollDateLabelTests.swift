@@ -668,6 +668,11 @@ struct MetalGridScrollDateLabelTests {
         try await fixture.flick()
         #expect(!label.view.isHidden && label.view.alphaValue == 1, "Reduce Motion shows at once")
         #expect(label.view.layer?.animationKeys()?.isEmpty ?? true, "no fade")
+
+        fixture.host.coordinator.setPlaceholderReduceMotion(true)
+        fixture.host.setLevel(2)
+        #expect(fixture.host.coordinator.level == 2 && !fixture.host.coordinator.isZoomActive)
+        #expect(label.view.isHidden, "An immediate zoom clears the previous scroll date")
     }
 
     @Test func theLabelTakesNoClicksIsNoAccessibilityElementAndFollowsTheSystemAppearance() async throws {
@@ -732,6 +737,7 @@ struct MetalGridScrollDateLabelTests {
             label = presenter ?? MetalGridScrollDateLabelPresenter()
             host.installScrollDateLabel(label)
             host.layoutSubtreeIfNeeded()
+            host.coordinator.setPlaceholderReduceMotion(false)
             // A photo of May 2026 near the top, unless the grid stays at the newest edge where it opens.
             if !startsAtNewest, count > 1_300 { host.scrollToFlatIndex(1_300) }
         }
