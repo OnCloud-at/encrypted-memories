@@ -83,22 +83,35 @@ extension DriveSessionStubSuite {
             #expect(try condition())
         }
 
-        @Test(arguments: [false, true])
-        func emptyingRequiresAReadableJournalWithoutFrameDuties(unreadable: Bool) async throws {
+        @Test(arguments: ["unreadable", "current", "unknown", "previous"])
+        func emptyingChecksOnlyTheCurrentVolume(duty: String) async throws {
             let directory = try TrashedSeriesRestoreJournalTests.Directory()
             defer { directory.remove() }
-            if unreadable {
+            if duty == "unreadable" {
                 try FileManager.default.createDirectory(at: directory.database, withIntermediateDirectories: false)
             } else {
                 _ = try seeded(directory.url)
             }
             let fixture = try await RestoreWithoutTrashListingTests.Fixture(
                 frameTrashTime: 1001, ownedDirectory: directory.url)
+            if duty == "previous" || duty == "unknown" {
+                let id = duty == "previous" ? "new-volume" : ""
+                let share = #"{"ShareID":"share","VolumeID":"\#(id)","LinkID":"root","State":1}"#
+                StubURLProtocol.route("GET /drive/shares", json: #"{"Code":1000,"Shares":[\#(share)]}"#)
+            }
+            let volume = try await fixture.bridge.ownPhotosVolumeID()
             let before = StubURLProtocol.requests().count
-            await #expect(throws: TrashedSeriesRestoreJournal.unavailable) { try await fixture.bridge.emptyTrash() }
-            #expect(StubURLProtocol.requests().count == before)
+            if duty == "previous" {
+                #expect(volume == "new-volume")
+                // The SDK reaches the unconfigured endpoint only after the local check admits Empty.
+                await #expect(throws: (any Error).self) { try await fixture.bridge.emptyTrash() }
+                #expect(StubURLProtocol.requests().count > before)
+            } else {
+                await #expect(throws: TrashedSeriesRestoreJournal.unavailable) { try await fixture.bridge.emptyTrash() }
+                #expect(StubURLProtocol.requests().count == before)
+            }
             await fixture.bridge.shutdown()
-            if !unreadable { #expect(try records(directory.url).count == 1) }
+            if duty != "unreadable" { #expect(try records(directory.url).count == 1) }
         }
 
         @Test func aFailedFrameRestoreSurvivesRealAccountCloseAndReconstruction() async throws {
@@ -385,7 +398,7 @@ extension DriveSessionStubSuite {
             let missing = PhotoUID(volumeID: main.volumeID, nodeID: "missing")
             StubURLProtocol.route(
                 route, json: #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":1000}}]}"#)
-            await #expect(throws: TrashedSeriesRestoreJournal.unavailable) { try await fixture.bridge.trash([main]) }
+            try await fixture.bridge.trash([main])
             #expect(await fixture.effects.trash([main]) == .done)
             StubURLProtocol.route(
                 route,
