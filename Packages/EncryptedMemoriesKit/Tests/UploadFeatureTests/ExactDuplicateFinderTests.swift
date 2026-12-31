@@ -3143,8 +3143,9 @@ final class ExactDuplicateFinderTests: XCTestCase {
             trashedCompoundRewrite: { link, copy in link == first.nodeID ? plain : copy })
         for _ in 0..<3 { await finder(checker: hidden).resolvePendingMerges() }
         XCTAssertTrue((sources + [kept]).allSatisfy { state(of: $0) == .active })
-        XCTAssertEqual(mergeJournal.pendingMerges()?.first?.recoveryRequirements?[first.nodeID]?.namedRelatedLinks,
-                       [child.nodeID])
+        XCTAssertEqual(
+            mergeJournal.pendingMerges()?.first?.recoveryRequirements?[first.nodeID]?.namedRelatedLinks,
+            [child.nodeID])
         base.refusedRestores = []
         let identities = CountingIdentityStore(base: store)
         identities.ownersUnknown = true
@@ -3153,11 +3154,12 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let unknown = await finder(identities: identities).confirmNoPendingMerges()
         XCTAssertFalse(unknown)
         XCTAssertEqual(store.record(for: owner)?.remoteLinkID, kept.nodeID)
-        base.omitVisibility(of: [sources[1].nodeID])
-        let missing = await finder.confirmNoPendingMerges()
+        let proved = try XCTUnwrap(mergeJournal.pendingMerges()?.first)
+        var incomplete = finder(checker: CopyBoundaryChecker(base: base, malformedVisibilityFor: sources[1].nodeID))
+        incomplete.keptReadRetryDelay = .zero
+        let missing = await incomplete.confirmNoPendingMerges()
         XCTAssertFalse(missing)
         XCTAssertEqual(store.record(for: video)?.remoteLinkID, child.nodeID)
-        base.omitVisibility(of: [])
         let manifest = try XCTUnwrap(store)
         let late = row("late", names: sources[1].nodeID, contentHash: content)
         let binding = try XCTUnwrap(manifest.record(for: late))
@@ -3177,6 +3179,15 @@ final class ExactDuplicateFinderTests: XCTestCase {
         for source in [owner, video, late] { XCTAssertNil(store.record(for: source)?.remoteLinkID) }
         XCTAssertEqual(store.record(for: other)?.remoteLinkID, "unrelated")
         XCTAssertEqual(store.record(for: foreign), foreignRow)
+
+        // A proven carrier can still settle the job if an original is permanently gone.
+        for gone in [sources[2], kept] {
+            XCTAssertTrue(mergeJournal.record([proved]))
+            base.personTrash(gone)
+            base.personEmptyTrash()
+            let resolved = await finder.confirmNoPendingMerges()
+            XCTAssertTrue(resolved, gone.nodeID)
+        }
         XCTAssertTrue(trashCalls.isEmpty)
         XCTAssertLessThanOrEqual(base.largestVisibilityRead, count)
     }
@@ -4363,7 +4374,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
     func testLargeGroupKeepsTheWholeGroupsBestCopyAcrossRequests() async throws {
         let copies = server.seedLinks(digests: Array(repeating: digest("still"), count: 150))
         let kept = try XCTUnwrap(copies.last)
-        server.decorate(kept, inSharedAlbum: false)
+        server.decorate(kept)
+        server.fileIntoSharedAlbum(copies[1])
         server.setStoredDetails([orientation], of: kept)
         indexServer()
         let group = try await onlyGroup()
@@ -4510,6 +4522,33 @@ final class ExactDuplicateFinderTests: XCTestCase {
             XCTFail("The merge moved one copy")
         }
         XCTAssertEqual(state(of: restored), .active)
+        for failLast in [false, true] {
+            let library = EditScenarioServer()
+            server = library
+            library.seedLinks(digests: Array(repeating: digest("a"), count: 52))
+            indexServer()
+            let large = try await onlyGroup()
+            let requests = try await marked(large)
+            let winner = try XCTUnwrap(requests.first?.kept)
+            let others = large.members.filter { $0 != winner }
+            let last = try XCTUnwrap(others.last)
+            let between = AfterTrashRemote(base: library) {
+                if failLast {
+                    library.failNextTrash()
+                } else if library.links.contains(where: { $0.linkID == last.nodeID && $0.state == .trashed }) {
+                    library.personRestore(others[0])
+                }
+            }
+            let result = await finder(remote: between).merge(requests)
+            guard case .success(.merged(_, let moved, let stayed)) = result.first else {
+                XCTFail("Report the confirmed part of the merge")
+                continue
+            }
+            let active = failLast ? last : others[0]
+            XCTAssertEqual(state(of: active), .active)
+            XCTAssertEqual(moved, others.filter { $0 != active })
+            XCTAssertEqual(Set(stayed.keys), [active])
+        }
     }
 
     func testATrashThatLeavesADuplicateInTheLibraryStillReportsTheFailure() async throws {
