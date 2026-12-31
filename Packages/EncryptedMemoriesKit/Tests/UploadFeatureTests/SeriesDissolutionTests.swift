@@ -884,15 +884,15 @@ final class SeriesDissolutionTests: XCTestCase {
         // The earlier attempt moved part of the trash set before it stopped.
         server.markTrashed(["m1", "m3"])
 
+        server.afterTrash = { [weak server] _ in server?.restoreFromTrash("m3") }
         let outcomes = try await makeOrchestrator().resumePending()
-
-        XCTAssertNoThrow(try XCTUnwrap(outcomes.first).result.get())
-        XCTAssertEqual(
-            server.trashCalls.map { $0.map(\.nodeID) }, [["m2", "m4"]], "a trashed photo is never sent again")
-        XCTAssertEqual(server.trashListingNodeIDs, ["m1", "m2", "m3", "m4"])
+        XCTAssertThrowsError(try XCTUnwrap(outcomes.first).result.get())
+        XCTAssertEqual(server.trashCalls.map { $0.map(\.nodeID) }, [["m2", "m4"]])
+        XCTAssertEqual(server.trashListingNodeIDs, ["m1", "m2", "m4"])
+        XCTAssertNotNil(try journalStore.journal(forSeries: main))
     }
 
-    func testEachBatchRequiresTheSavedSelectionAndEveryCopy() async throws {
+    private func savedLargeSeries() throws -> SeriesDissolutionJournal {
         let photos = (1...51).map { member("p\($0)") }
         for photo in photos {
             server.addRemoteRow(
@@ -903,6 +903,25 @@ final class SeriesDissolutionTests: XCTestCase {
             seriesMainUID: photos[0], seriesUIDs: photos, favorites: [.init(memberUID: photos[50], copyUID: copy)],
             phase: .trashingSeries)
         try journalStore.save(saved)
+        return saved
+    }
+
+    func testAFirstBatchMemberRestoredDuringTheLastRequestKeepsTheSeriesPending() async throws {
+        let saved = try savedLargeSeries()
+        let photos = saved.seriesUIDs
+        server.afterTrash = { [weak server] batch in
+            if batch.contains(photos[50]) { server?.restoreFromTrash(photos[1].nodeID) }
+        }
+        let result = try await makeOrchestrator().resumePending()
+        XCTAssertThrowsError(try XCTUnwrap(result.first).result.get())
+        XCTAssertEqual(server.trashCalls.map(\.count), [50, 1])
+        XCTAssertEqual(try journalStore.journal(forSeries: photos[0]), saved)
+    }
+
+    func testEachBatchRequiresTheSavedSelectionAndEveryCopy() async throws {
+        let saved = try savedLargeSeries()
+        let photos = saved.seriesUIDs
+        let copy = member("m1")
         server.afterTrash = { [weak server] _ in server?.markTrashed([copy.nodeID]) }
         let result = try await makeOrchestrator().resumePending()
         XCTAssertThrowsError(try XCTUnwrap(result.first).result.get())

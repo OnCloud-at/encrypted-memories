@@ -260,7 +260,7 @@ final class PendingBackupHandoffChainTests: XCTestCase {
         XCTAssertEqual(fixture.state, pending)
         XCTAssertEqual(
             fixture.store.beginRemoteOperation(
-                .remoteTrash, for: [pending], checkedTrash: [fixture.original: .active]),
+                .remoteTrash, for: [pending], checkedTrash: [fixture.original: .removed]),
             [])
         XCTAssertEqual(fixture.state?.remote, fixture.latest)
         try fixture.complete(fixture.latest)

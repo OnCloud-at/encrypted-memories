@@ -1162,19 +1162,15 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
         writeTrashMetadata(key: Self.trashProofKey(for: key, remote: remote), generation: 1)
     }
 
-    /// Ends a trash duty without sending it. A fresh observation settles a lost reply. An active photo may have
-    /// been restored elsewhere, so only another delete can move it again. Without upload proof and without an
-    /// observation, keep the old restore target if the request may have run.
-    /// A later target of the same delete takes over as after a confirmed move.
-    private func endTrashLocked(
-        _ state: PendingSourceState, observed: PendingTrashObservation? = nil
-    ) -> Bool {
+    /// A confirmed removal settles a lost reply. Without upload proof, keep the old restore target
+    /// if the request may have run. The next target of the same delete takes over in either case.
+    private func endTrashLocked(_ state: PendingSourceState, removed: Bool = false) -> Bool {
         guard let remote = state.remote else { return true }
         guard
             execute(
                 """
                 UPDATE source_state
-                SET needs_remote_trash=0, remote_trashed=CASE WHEN remote_op='remoteTrash' THEN ? ELSE 0 END,
+                SET needs_remote_trash=0, remote_trashed=CASE WHEN remote_op='remoteTrash' THEN 1 ELSE 0 END,
                     remote_volume_id=CASE WHEN remote_op='remoteTrash' THEN remote_volume_id END,
                     remote_link_id=CASE WHEN remote_op='remoteTrash' THEN remote_link_id END,
                     listed_in_trash=?, remote_op=NULL, attempts=0
@@ -1183,17 +1179,16 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                   AND (remote_op IS NULL OR remote_op IN (\(Self.sqlList(PendingSourceEffect.self))));
                 """,
                 bind: { stmt in
-                    sqlite3_bind_int(stmt, 1, observed == .active ? 0 : 1)
-                    sqlite3_bind_int(stmt, 2, observed == nil ? 1 : 0)
-                    try bindKey(stmt, state.key, from: 3)
-                    sqlite3_bind_int64(stmt, 5, state.generation)
-                    try connection.bindText(stmt, 6, remote.nodeID)
-                    try connection.bindText(stmt, 7, remote.volumeID)
+                    sqlite3_bind_int(stmt, 1, removed ? 0 : 1)
+                    try bindKey(stmt, state.key, from: 2)
+                    sqlite3_bind_int64(stmt, 4, state.generation)
+                    try connection.bindText(stmt, 5, remote.nodeID)
+                    try connection.bindText(stmt, 6, remote.volumeID)
                 })
         else { return false }
         guard sqlite3_changes(db) > 0 else { return true }
         guard clearOperationBinding(for: state.key) else { return false }
-        if observed != nil, !completeTrashDutyLocked(for: state.key, remote: remote, generation: state.generation) {
+        if removed, !completeTrashDutyLocked(for: state.key, remote: remote, generation: state.generation) {
             return false
         }
         switch nextTrashTargetLocked(for: state.key, generation: state.generation, after: remote) {
@@ -1226,8 +1221,8 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                                     effect, key: state.key, generation: state.generation, linkID: remote.nodeID,
                                     volumeID: remote.volumeID)
                             else { return false }
-                            if sent {
-                                if let answer = checkedTrash[remote], !endTrashLocked(state, observed: answer) {
+                            if sent, checkedTrash[remote] != .active {
+                                if checkedTrash[remote] == .removed, !endTrashLocked(state, removed: true) {
                                     return false
                                 }
                                 continue

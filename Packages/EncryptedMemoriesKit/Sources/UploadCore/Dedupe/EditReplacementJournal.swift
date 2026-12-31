@@ -230,12 +230,15 @@ public final class EditReplacementJournalFileStore: EditReplacementJournaling, @
     /// One store for each journal in the process. Two stores of one log would write over each other's lines.
     /// Nil when the journal exists but cannot be read.
     public static func shared(accountDataDirectory: URL) -> EditReplacementJournalFileStore? {
+        try? open(accountDataDirectory)
+    }
+
+    /// Damage disables replacement. I/O failures must leave scope recovery pending until the log can be scrubbed.
+    package static func open(_ accountDataDirectory: URL) throws -> EditReplacementJournalFileStore? {
         let key = accountDataDirectory.standardizedFileURL.resolvingSymlinksInPath().path
-        return registryLock.withLock {
+        return try registryLock.withLock {
             if let store = registry[key]?.store { return store }
-            guard let store = EditReplacementJournalFileStore(accountDataDirectory: accountDataDirectory) else {
-                return nil
-            }
+            guard let store = try EditReplacementJournalFileStore(opening: accountDataDirectory) else { return nil }
             registry[key] = WeakStore(store: store)
             SupportDiagnosticsSources.shared.registerEditReplacements(store, key: key)
             return store
@@ -264,10 +267,17 @@ public final class EditReplacementJournalFileStore: EditReplacementJournaling, @
 
     /// Nil when the journal exists but cannot be read. Edits then keep their earlier uploads instead of losing the
     /// photos that still wait for their replacement. The app opens it through `shared(accountDataDirectory:)`.
-    init?(
+    convenience init?(
         accountDataDirectory: URL, fileSystem: any DurableFileSystem = LocalDurableFileSystem(),
         scheduleCompaction: @escaping CompactionScheduler = onUtilityQueue
     ) {
+        try? self.init(opening: accountDataDirectory, fileSystem: fileSystem, scheduleCompaction: scheduleCompaction)
+    }
+
+    private init?(
+        opening accountDataDirectory: URL, fileSystem: any DurableFileSystem = LocalDurableFileSystem(),
+        scheduleCompaction: @escaping CompactionScheduler = onUtilityQueue
+    ) throws {
         let logURL = accountDataDirectory.appendingPathComponent(Self.logFileName)
         self.logURL = logURL
         self.scheduleCompaction = scheduleCompaction
@@ -276,20 +286,18 @@ public final class EditReplacementJournalFileStore: EditReplacementJournaling, @
         let earlierURL = accountDataDirectory.appendingPathComponent(Self.fileName)
         defer { Self.placeBarrier(at: earlierURL, whenLogExists: logURL, fileSystem: fileSystem) }
         if FileManager.default.fileExists(atPath: logURL.path) {
-            guard let data = try? Data(contentsOf: logURL), let replay = Self.replay(data) else { return nil }
+            guard let replay = Self.replay(try Data(contentsOf: logURL)) else { return nil }
             entries = replay.entries
             lineCount = replay.lines
             // A write that stopped halfway leaves a line without its end. The next line would join it.
-            if replay.tornTail {
-                guard (try? rewrite()) != nil else { return nil }
-            }
+            if replay.tornTail { try rewrite() }
         } else if FileManager.default.fileExists(atPath: earlierURL.path) {
-            guard let data = try? Data(contentsOf: earlierURL),
-                let decoded = try? JSONDecoder().decode([String: EditReplacementJournalEntry].self, from: data)
+            let data = try Data(contentsOf: earlierURL)
+            guard let decoded = try? JSONDecoder().decode([String: EditReplacementJournalEntry].self, from: data)
             else { return nil }
             entries = decoded
             lineCount = 0
-            guard (try? rewrite()) != nil else { return nil }
+            try rewrite()
         } else {
             entries = [:]
             lineCount = 0
@@ -552,6 +560,24 @@ public final class EditReplacementJournalFileStore: EditReplacementJournaling, @
             at: logURL.deletingLastPathComponent().appendingPathComponent(Self.fileName), whenLogExists: logURL,
             fileSystem: fileSystem)
         return data
+    }
+
+    /// The account stays signed in, but links and consent to upload a particular revision belong to the old scope.
+    package func retainLocalChoicesForScopeRecovery() throws {
+        try lock.withLock {
+            guard !log.writeFailed else { throw UploadError.internalFailure(.editJournalNotWritten) }
+            let kept = entries.compactMapValues {
+                $0.keptDeleted == true ? EditReplacementJournalEntry(keptDeleted: true) : nil
+            }
+            try log.replace(with: Self.sortedLines(of: kept))
+            entries = kept
+            lineCount = kept.count
+            pendingDecisionKeys = []
+            compactionDelta = nil
+            try fileSystem.replace(
+                logURL.deletingLastPathComponent().appendingPathComponent(Self.fileName), with: Self.earlierBuildBarrier
+            )
+        }
     }
 
     /// Stops every later compaction, and waits for a running one to finish its replacement, so no compaction writes the

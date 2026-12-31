@@ -205,18 +205,33 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// Only complete Restore discovery grants this cache authority. Display listings never populate it.
     private var checkedSeriesRestoreCandidates: [PhotoUID: [PhotoUID]]?
 
-    /// Keeps local exclusions, hidden memories and pending duplicate recovery for the signed-in account.
+    /// Keeps local decisions and recovery duties for the signed-in account.
     static func purgeMetadataForScopeRecovery(
         uid: String, policy: ProtonDriveBackendPolicy, purgeCaches: () -> Bool = { true }
     ) -> Bool {
         let directory = LibraryDatabaseLocation.accountDirectory(uid: uid, in: policy.libraryDatabaseBaseDirectory)
         let name = PendingBackupManifestStore.databaseFileName
-        let pendingFamily: Set<String> = [name, name + "-journal", name + "-wal", name + "-shm"]
-        var kept = pendingFamily
+        func databaseFiles(_ name: String) -> Set<String> {
+            [name, name + "-journal", name + "-wal", name + "-shm"]
+        }
+        let pendingFamily = databaseFiles(name)
+        var kept = pendingFamily.union(databaseFiles(TrashedSeriesRestoreJournal.fileName))
         do {
             let files = Set(try FileManager.default.contentsOfDirectory(atPath: directory.path))
             let journal = ExactDuplicateMergeJournalFileStore(accountDataDirectory: directory)
             kept.formUnion(try journal.filesToKeepForScopeRecovery())
+            let edits: Set<String> = [
+                EditReplacementJournalFileStore.fileName, EditReplacementJournalFileStore.logFileName,
+            ]
+            if !files.isDisjoint(with: edits) {
+                do {
+                    // As before, purge a damaged log so pending merges still have a working journal.
+                    if let store = try EditReplacementJournalFileStore.open(directory) {
+                        try store.retainLocalChoicesForScopeRecovery()
+                        kept.formUnion(edits)
+                    }
+                } catch { return false }
+            }
             let family = files.intersection(pendingFamily)
             if !family.isEmpty {
                 // An unreadable database or an orphan sidecar does not prove that the local exclusions are absent.
@@ -2941,12 +2956,12 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
 
     /// The person moves photos to the trash.
     func trash(_ uids: [PhotoUID]) async throws {
-        try await moveToTrash(uids)
+        try await moveToTrash(uids, byPerson: true)
     }
 
     /// Pending deletions need the transport's proof when a request never started.
     func trashPending(_ uids: [PhotoUID]) async throws {
-        try await moveToTrash(uids) { _ in try Task.checkCancellation() }
+        try await moveToTrash(uids, byPerson: true) { _ in try Task.checkCancellation() }
     }
 
     /// The backup moves the photos that an edit replaced to the trash. This is no deletion by the person.
@@ -2955,31 +2970,43 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         try await requestGovernor.causes.run(.backup) { try await moveToTrash(uids) }
     }
 
-    private func moveToTrash(_ uids: [PhotoUID], beforeSend: (@Sendable ([String]) throws -> Void)? = nil) async throws
-    {
+    private func moveToTrash(
+        _ uids: [PhotoUID], byPerson: Bool = false, beforeSend: (@Sendable ([String]) throws -> Void)? = nil
+    ) async throws {
         try await withOpenSession(cause: .trashWrite) { bridge in
             try await bridge.seriesRestoreReplay.exclusive {
-                try await bridge.moveToTrashImpl(uids, beforeSend: beforeSend)
+                try await bridge.moveToTrashImpl(uids, byPerson: byPerson, beforeSend: beforeSend)
             }
         }
     }
 
-    private func moveToTrashImpl(_ uids: [PhotoUID], beforeSend: (@Sendable ([String]) throws -> Void)?) async throws {
+    private func moveToTrashImpl(
+        _ uids: [PhotoUID], byPerson: Bool, beforeSend: (@Sendable ([String]) throws -> Void)?
+    ) async throws {
         let root = try await resolvePhotosRoot()
         guard !root.volumeID.isEmpty, uids.allSatisfy({ $0.volumeID == root.volumeID }) else {
             throw DriveBridgeError.noPhotosShare
         }
         checkedSeriesRestoreCandidates = nil
-        try await seriesRestoreReplay.forget(Set(uids))
+        let pending = try await seriesRestoreReplay.prepareTrash(Set(uids), byPerson: byPerson)
         try Task.checkCancellation()
+        var failure: DriveBatchActionError?
         do {
             try await driveSession.trash(volumeID: root.volumeID, linkIDs: uids.map(\.nodeID), beforeSend: beforeSend)
         } catch let error as DriveBatchActionError {
-            let moved = uids.filter { error.failure(for: [$0.nodeID]) == nil }
-            if !moved.isEmpty { await recordTrashed(moved, volumeID: root.volumeID) }
-            throw error
+            failure = error
         }
-        await recordTrashed(uids, volumeID: root.volumeID)
+        let moved = failure.map { error in uids.filter { error.failure(for: [$0.nodeID]) == nil } } ?? uids
+        if !moved.isEmpty {
+            await recordTrashed(moved, volumeID: root.volumeID)
+            if !pending.isEmpty {
+                do { try await seriesRestoreReplay.confirmTrash(Set(moved), pending: pending) } catch {
+                    // A local failure after dispatch cannot turn a confirmed move into an unsent request.
+                    DebugLog.log("trash: series settlement deferred after confirmed move")
+                }
+            }
+        }
+        if let failure { throw failure }
     }
 
     private func recordTrashed(_ uids: [PhotoUID], volumeID: String) async {
@@ -3146,7 +3173,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     }
 
     private func emptySeriesTrashImpl() async throws {
-        _ = try await resolvePhotosRoot()
+        let volumeID = try await resolvePhotosRoot().volumeID
+        guard !volumeID.isEmpty, let journal = seriesRestoreReplay.journal,
+            try journal.records().allSatisfy({ $0.main.volumeID != volumeID })
+        else { throw TrashedSeriesRestoreJournal.unavailable }
         try await SDKCancellableOperation.run { [photosClient = photosClient] cancellationToken in
             try await photosClient.emptyTrash(cancellationToken: cancellationToken)
         } cancel: { [photosClient = photosClient] cancellationToken in
@@ -3156,15 +3186,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         recentlyDeleted.emptied()
         recentlyDeletedStore.save(recentlyDeleted.persisted)
         await reportRecentlyDeleted()
-        // A successful Empty Trash permanently deletes every unresolved trashed frame of these generations.
-        if let journal = seriesRestoreReplay.journal {
-            do {
-                for var record in try journal.records() {
-                    record.frames = []
-                    try journal.update(record)
-                }
-            } catch { DebugLog.log("restore: Empty Trash settlement deferred") }
-        }
     }
 
     // MARK: - Recently Deleted
@@ -4019,9 +4040,9 @@ extension DriveSDKBridge: ExactDuplicateRemote {
         }
     }
 
-    /// The person merges duplicates, so the duplicates take the person's trash path.
+    /// A merge must not interrupt a pending series restore.
     func trashDuplicates(_ uids: [PhotoUID]) async throws {
-        try await requestGovernor.causes.run(.duplicatesMerge) { try await trash(uids) }
+        try await requestGovernor.causes.run(.duplicatesMerge) { try await moveToTrash(uids) }
     }
 
     func restoreDuplicates(_ uids: [PhotoUID]) async throws {
