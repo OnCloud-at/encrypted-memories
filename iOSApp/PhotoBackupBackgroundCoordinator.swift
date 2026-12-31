@@ -17,6 +17,9 @@ final class PhotoBackupBackgroundCoordinator {
     private var applicationIsForegroundActive = false
     private var backupIsActivelyProcessing = false
     private var continuedBackupObserver: Task<Void, Never>?
+    #if DEBUG
+        var submitProcessingForTesting: (() -> Void)?
+    #endif
 
     nonisolated static let processingTaskIdentifier = "at.oncloud.encryptedmemories.photo-backup.processing"
     private var schedulingStopped = false
@@ -50,6 +53,12 @@ final class PhotoBackupBackgroundCoordinator {
         guard !schedulingStopped, !BackupLocalDataPurge.isPurgePending(),
             controller?.requestsBackgroundBackup != false
         else { return }
+        #if DEBUG
+            if let submitProcessingForTesting {
+                submitProcessingForTesting()
+                return
+            }
+        #endif
         var earliestBeginDate: Date?
         if let date = controller?.nextAutomaticAttemptAt, date > Date() {
             earliestBeginDate = date
