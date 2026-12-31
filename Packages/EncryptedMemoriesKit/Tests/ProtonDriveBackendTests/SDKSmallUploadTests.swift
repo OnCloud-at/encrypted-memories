@@ -168,9 +168,9 @@ struct SDKSmallUploadTests {
         )
         let session = makeSession()
 
-        let refreshed = await session.refreshToken(after: session.authorization().generation)
+        let outcome = await session.refreshToken(after: session.authorization().generation)
 
-        #expect(!refreshed, "a redirect is not a refreshed token")
+        #expect(outcome == .unavailable)
         #expect(
             SmallUploadURLProtocol.requests.map(\.path) == [SmallUploadURLProtocol.refreshPath],
             "the refresh token must never be sent to the redirect target")
@@ -527,11 +527,11 @@ struct SDKSmallUploadTests {
     }
 
     @Test(arguments: [false, true])
-    func bufferedFailedRefreshReturnsTheOriginalUnauthorizedResult(sdk: Bool) async throws {
+    func aBufferedWriteKeepsTheOriginal401WhenRefreshIsRejected(sdk: Bool) async throws {
         SmallUploadURLProtocol.reset(
             uploadStatuses: [401, 200], refresh: (401, "{}"))
         let session = makeSession()
-        let result = await bufferedResult(session, sdk: sdk, method: "GET", safe: true)
+        let result = await bufferedResult(session, sdk: sdk, method: "POST", safe: false)
         expectResult(result, sdk: sdk, status: 401)
         #expect(SmallUploadURLProtocol.uploads.count == 1)
         #expect(SmallUploadURLProtocol.refreshes.count == 1)

@@ -101,7 +101,11 @@ enum ProtonFailureClassifier {
 
     static func isUnauthorized(_ error: any Error) -> Bool {
         if case .apiError(let code, _)? = error as? ProtonAuthError { return code == 401 }
-        return (error as? ProtonDriveSDKError)?.underlyingAPINetworkError?.httpCode == 401
+        if (error as? ProtonDriveSDKError)?.underlyingAPINetworkError?.httpCode == 401 { return true }
+        let rejectedRefresh = SDKHttpClient.rejectedReadRefresh
+        return firstSDKValue(error) { sdkError in
+            sdkError.type == rejectedRefresh.domain && sdkError.primaryCode == rejectedRefresh.code ? true : nil
+        } ?? false
     }
 
     /// Device enumeration only accepts a status from the outer SDK API error.
