@@ -27,12 +27,19 @@ final class MobilePeopleUITests: XCTestCase {
         chooseContact.tap()
         let contacts = app.navigationBars["Contacts"]
         XCTAssertTrue(contacts.waitForHostedExistence())
-        let picker = try app.snapshot()
-        let cancel = try XCTUnwrap(
-            Self.contactCancelFrame(in: picker), "The Contacts picker must show its Cancel action")
-        app.coordinate(withNormalizedOffset: .zero).withOffset(
-            CGVector(dx: cancel.midX - picker.frame.minX, dy: cancel.midY - picker.frame.minY)
-        ).tap()
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            // The iPad picker is a native popover with Cancel in its own navigation bar.
+            let cancel = contacts.buttons["Cancel"]
+            XCTAssertTrue(cancel.waitForHostedExistence())
+            cancel.tap()
+        } else {
+            let picker = try app.snapshot()
+            let cancel = try XCTUnwrap(
+                Self.contactCancelFrame(in: picker), "The Contacts picker must show its Cancel action")
+            app.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: cancel.midX - picker.frame.minX, dy: cancel.midY - picker.frame.minY)
+            ).tap()
+        }
         XCTAssertTrue(contacts.waitForHostedDisappearance())
         XCTAssertTrue(field.waitForHostedExistence())
         XCTAssertEqual(field.value as? String, "Mila")
