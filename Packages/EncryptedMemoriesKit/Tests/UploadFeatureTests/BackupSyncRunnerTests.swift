@@ -10197,22 +10197,24 @@ extension BackupSyncRunnerTests {
                 in: queueStore, now: clock.now, deferringGraceVideos: deferredVideos))
         XCTAssertEqual(PhotoLibraryBackupController.nextDueDelay(in: queueStore, now: clock.now), 0)
 
-        let suiteName = "grace-video-request-\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let controllerQueue = try XCTUnwrap(
-            UploadBackupSyncQueueManifestStore(
-                url: tempDir.appendingPathComponent(PhotoLibraryBackupController.queueDatabaseFileName)))
-        XCTAssertTrue(controllerQueue.upsert(videos[0]))
-        controllerQueue.close()
-        let controller = PhotoLibraryBackupController(
-            configuration: .init(accountDataDirectory: tempDir, databasePolicy: .conservative, defaults: defaults),
-            identityResolver: nil, uploader: uploader)
-        controller.setEnabledForTesting()
-        let scheduler = BackgroundWorkScheduler(runtimeState: LibraryRuntimeState())
-        scheduler.accountStarted([controller.backgroundWorkUnit(owner: .iOSBackgroundTask)])
-        XCTAssertTrue(scheduler.needsWindow(.photoBackup))
-        await controller.shutdown()
+        #if DEBUG
+            let suiteName = "grace-video-request-\(UUID())"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let controllerQueue = try XCTUnwrap(
+                UploadBackupSyncQueueManifestStore(
+                    url: tempDir.appendingPathComponent(PhotoLibraryBackupController.queueDatabaseFileName)))
+            XCTAssertTrue(controllerQueue.upsert(videos[0]))
+            controllerQueue.close()
+            let controller = PhotoLibraryBackupController(
+                configuration: .init(accountDataDirectory: tempDir, databasePolicy: .conservative, defaults: defaults),
+                identityResolver: nil, uploader: uploader)
+            controller.setEnabledForTesting()
+            let scheduler = BackgroundWorkScheduler(runtimeState: LibraryRuntimeState())
+            scheduler.accountStarted([controller.backgroundWorkUnit(owner: .iOSBackgroundTask)])
+            XCTAssertTrue(scheduler.needsWindow(.photoBackup))
+            await controller.shutdown()
+        #endif
 
         for entry in videos.dropFirst() + [laterRevision] {
             XCTAssertTrue(queueStore.remove(source: entry.source, revision: entry.revision))
