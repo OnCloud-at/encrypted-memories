@@ -255,6 +255,14 @@ final class PrivacyExportPolicyTests: XCTestCase {
             XCTAssertEqual(written.pathExtension, ext)
             XCTAssertNil(gpsProperties(at: written), ext)
         }
+
+        // AVIF has no lossless copy, so its matte is rendered again.
+        let matte = directory.appendingPathComponent("with-matte.avif")
+        try makeMattePhoto(at: matte, type: UTType("public.avif")!)
+        let written = try await LocationSanitizedCopy.write(
+            from: matte, to: directory.appendingPathComponent("shared-matte.avif"))
+        XCTAssertNil(gpsProperties(at: written))
+        XCTAssertEqual(auxiliaryTypes(at: written), auxiliaryTypes(at: matte))
     }
 
     /// A photo format that ImageIO reads but cannot write, like RAW, DNG, or WebP, leaves as a JPEG without location.
@@ -271,6 +279,93 @@ final class PrivacyExportPolicyTests: XCTestCase {
         XCTAssertNil(iptcCity(at: written))
         XCTAssertEqual(lensModel(at: written), Self.lensModel)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("IMG_0001.dng").path))
+    }
+
+    func testRemovingLocationNeverFlattensASpatialPhoto() async throws {
+        let directory = try makeDirectory()
+        let original = directory.appendingPathComponent("spatial.heic")
+        try makeSpatialPhoto(at: original)
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(original as CFURL, nil))
+        XCTAssertNotNil(gpsProperties(at: original))
+        XCTAssertEqual(auxiliaryTypes(at: original).count, 2)
+
+        let shared = try await LocationSanitizedCopy.write(
+            from: original, to: directory.appendingPathComponent("shared.heic"))
+        let rendered = try LocationSanitizedCopy.render(
+            source, as: UTType.heic.identifier as CFString, to: directory.appendingPathComponent("rendered.heic"),
+            keeping: true)
+        for url in [shared, rendered] {
+            let copy = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+            XCTAssertEqual(CGImageSourceGetCount(copy), 2)
+            XCTAssertNil(gpsProperties(at: url))
+            XCTAssertEqual(auxiliaryTypes(at: url), auxiliaryTypes(at: original))
+            let properties = CGImageSourceCopyProperties(copy, nil) as? [CFString: Any]
+            let groups = properties?[kCGImagePropertyGroups] as? [[CFString: Any]]
+            XCTAssertEqual(groups?.first?[kCGImagePropertyGroupImageIndexRight] as? Int, 1)
+            XCTAssertEqual(CGImageSourceGetPrimaryImageIndex(copy), 1)
+        }
+        // Rendering keeps the depth settings and drops the GPS fields that a depth map can carry.
+        let copy = try XCTUnwrap(CGImageSourceCreateWithURL(rendered as CFURL, nil))
+        let info = CGImageSourceCopyAuxiliaryDataInfoAtIndex(copy, 0, kCGImageAuxiliaryDataTypeDepth)
+        let metadata = try XCTUnwrap((info as? [CFString: Any])?[kCGImageAuxiliaryDataInfoMetadata])
+        let xmp = try XCTUnwrap(CGImageMetadataCreateXMPData(metadata as! CGImageMetadata, nil) as Data?)
+        XCTAssertTrue(String(decoding: xmp, as: UTF8.self).contains("SimulatedAperture"))
+        XCTAssertFalse(String(decoding: xmp, as: UTF8.self).contains("GPSLatitude"))
+
+        do {
+            _ = try await LocationSanitizedCopy.write(
+                from: original, to: directory.appendingPathComponent("flat.dng"), writableImageTypes: [])
+            XCTFail("A JPEG cannot keep both eyes")
+        } catch is LocationSanitizedCopy.Failure {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("flat.jpg").path))
+        }
+
+        // A copy that lost a part is no copy.
+        for missing in [kCGImagePropertyGroups, kCGImagePropertyHEIFDictionary] {
+            let incomplete = directory.appendingPathComponent("incomplete-\(missing).heic")
+            try makeSpatialPhoto(at: incomplete, gps: false, omitting: missing)
+            XCTAssertThrowsError(
+                try LocationSanitizedCopy.verifyCopy(of: source, at: incomplete, keeping: true), "\(missing)")
+        }
+        // Neither is one that lists a type without handing out its data. ImageIO cannot read back auxiliary data that
+        // it wrote with a foreign qualifier.
+        let xml = """
+            <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description xmlns:a="http://ns.apple.com/depthData/1.0/" xmlns:t="http://example.com/t/">
+            <a:Quality rdf:parseType="Resource"><rdf:value>high</rdf:value><t:Note>1</t:Note></a:Quality>
+            </rdf:Description></rdf:RDF></x:xmpmeta>
+            """
+        let unreadable = directory.appendingPathComponent("unreadable.heic")
+        try makeSpatialPhoto(
+            at: unreadable, gps: false,
+            depthMetadata: try XCTUnwrap(CGImageMetadataCreateFromXMPData(Data(xml.utf8) as CFData)))
+        XCTAssertEqual(auxiliaryTypes(at: unreadable), auxiliaryTypes(at: original))
+        XCTAssertThrowsError(try LocationSanitizedCopy.verifyCopy(of: source, at: unreadable, keeping: true))
+
+        // Without location nothing is rewritten, not even a photo that could not be rendered.
+        let kept = try await LocationSanitizedCopy.write(
+            from: unreadable, to: directory.appendingPathComponent("kept.heic"))
+        XCTAssertEqual(try Data(contentsOf: kept), try Data(contentsOf: unreadable))
+        let plain = try await LocationSanitizedCopy.write(
+            from: unreadable, to: directory.appendingPathComponent("free.dng"), writableImageTypes: [])
+        XCTAssertEqual(plain.lastPathComponent, "free.jpg")
+
+        // Newer cameras list auxiliary types that ImageIO does not expose. Only the lossless copy keeps them.
+        let styles = directory.appendingPathComponent("styles.heic")
+        let matte = "urn:com:apple:photo:2019:aux:semanticskinmatte"
+        try makeMattePhoto(at: styles, renaming: (matte, "tag:apple.com,2023:photo:aux:styledeltamap"))
+        let lossless = try await LocationSanitizedCopy.write(
+            from: styles, to: directory.appendingPathComponent("lossless.heic"))
+        XCTAssertNil(gpsProperties(at: lossless))
+        XCTAssertEqual(auxiliaryTypes(at: lossless), ["tag:apple.com,2023:photo:aux:styledeltamap"])
+        let flat = try await LocationSanitizedCopy.write(
+            from: styles, to: directory.appendingPathComponent("flat-matte.dng"), writableImageTypes: [])
+        XCTAssertEqual(flat.lastPathComponent, "flat-matte.jpg")
+        let listed = try XCTUnwrap(CGImageSourceCreateWithURL(styles as CFURL, nil))
+        XCTAssertThrowsError(
+            try LocationSanitizedCopy.render(
+                listed, as: UTType.heic.identifier as CFString, to: directory.appendingPathComponent("r.heic"),
+                keeping: true))
     }
 
     func testOutputNamesFollowTheFormatThatLeaves() {
@@ -379,6 +474,95 @@ final class PrivacyExportPolicyTests: XCTestCase {
         }
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
+    }
+
+    private func makeSpatialPhoto(
+        at url: URL, gps: Bool = true, omitting missing: CFString? = nil, depthMetadata: CGImageMetadata? = nil
+    ) throws {
+        let still = url.deletingLastPathComponent().appendingPathComponent("eye.jpg")
+        try makeImage(at: still, type: .jpeg, gps: gps)
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(still as CFURL, nil))
+        let writer = try XCTUnwrap(
+            CGImageDestinationCreateWithURL(url as CFURL, UTType.heic.identifier as CFString, 2, nil))
+        for eye in 0...1 {
+            let group: [CFString: Any] = [
+                kCGImagePropertyGroupIndex: 0, kCGImagePropertyGroupType: kCGImagePropertyGroupTypeStereoPair,
+                (eye == 0 ? kCGImagePropertyGroupImageIsLeftImage : kCGImagePropertyGroupImageIsRightImage): true,
+                kCGImagePropertyGroupImageDisparityAdjustment: 100,
+            ]
+            let camera: [CFString: Any] = [
+                kIIOMetadata_CameraExtrinsicsKey: [
+                    kIIOCameraExtrinsics_Position: [0.064 * Double(eye), 0, 0],
+                    kIIOCameraExtrinsics_Rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+                ],
+                kIIOMetadata_CameraModelKey: [
+                    kIIOCameraModel_Intrinsics: [64, 0, 32, 0, 64, 32, 0, 0, 1],
+                    kIIOCameraModel_ModelType: kIIOCameraModelType_SimplifiedPinhole,
+                ] as [CFString: Any],
+            ]
+            var options: [CFString: Any] = [
+                kCGImagePropertyGroups: group, kCGImagePropertyHEIFDictionary: camera,
+            ]
+            if eye == 1 { options[kCGImagePropertyPrimaryImage] = 1 }
+            if let missing { options[missing] = nil }
+            CGImageDestinationAddImageFromSource(writer, source, 0, options as CFDictionary)
+            guard eye == 0 else { continue }
+            let xml = """
+                <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description xmlns:a="http://ns.apple.com/depthBlurEffect/1.0/" a:SimulatedAperture="4.5"
+                    xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="12,0N"/>
+                </rdf:RDF></x:xmpmeta>
+                """
+            let depth = try XCTUnwrap(depthMetadata ?? CGImageMetadataCreateFromXMPData(Data(xml.utf8) as CFData))
+            addAuxiliary(to: writer, kCGImageAuxiliaryDataTypeDepth, kCVPixelFormatType_DepthFloat16, 128, depth)
+            addAuxiliary(
+                to: writer, kCGImageAuxiliaryDataTypeHDRGainMap, kCVPixelFormatType_OneComponent8, 64,
+                CGImageMetadataCreateMutable())
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+    }
+
+    private func addAuxiliary(
+        to writer: CGImageDestination, _ kind: CFString, _ format: OSType, _ stride: Int, _ metadata: CGImageMetadata
+    ) {
+        let info: [CFString: Any] = [
+            kCGImageAuxiliaryDataInfoData: Data(repeating: 60, count: stride * 64),
+            kCGImageAuxiliaryDataInfoDataDescription: [
+                kCGImagePropertyWidth: 64, kCGImagePropertyHeight: 64, kCGImagePropertyBytesPerRow: stride,
+                kCGImagePropertyPixelFormat: Int(format),
+            ],
+            kCGImageAuxiliaryDataInfoMetadata: metadata,
+        ]
+        CGImageDestinationAddAuxiliaryDataInfo(writer, kind, info as CFDictionary)
+    }
+
+    private func auxiliaryTypes(at url: URL) -> Set<String> {
+        let source = CGImageSourceCreateWithURL(url as CFURL, nil)
+        let properties = source.flatMap { CGImageSourceCopyProperties($0, nil) as? [CFString: Any] }
+        let contents = properties?[kCGImagePropertyFileContentsDictionary] as? [CFString: Any]
+        let images = contents?[kCGImagePropertyImages] as? [[CFString: Any]]
+        let entries = images?.flatMap { $0[kCGImagePropertyAuxiliaryData] as? [[CFString: Any]] ?? [] } ?? []
+        return Set(entries.compactMap { $0[kCGImagePropertyAuxiliaryDataType] as? String })
+    }
+
+    /// Writes a picture with GPS and a skin matte. `renaming` replaces an identifier everywhere, such as the matte type.
+    private func makeMattePhoto(
+        at url: URL, type: UTType = .heic, renaming: (old: String, new: String)? = nil
+    ) throws {
+        let still = url.deletingLastPathComponent().appendingPathComponent("matte.jpg")
+        try makeImage(at: still, type: .jpeg, gps: true)
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(still as CFURL, nil))
+        let writer = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
+        CGImageDestinationAddImageFromSource(writer, source, 0, nil)
+        addAuxiliary(
+            to: writer, kCGImageAuxiliaryDataTypeSemanticSegmentationSkinMatte, kCVPixelFormatType_OneComponent8, 64,
+            CGImageMetadataCreateMutable())
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+        guard let renaming else { return }
+        var bytes = try Data(contentsOf: url)
+        let replacement = Data(renaming.new.utf8) + Data(count: renaming.old.utf8.count - renaming.new.utf8.count)
+        while let range = bytes.range(of: Data(renaming.old.utf8)) { bytes.replaceSubrange(range, with: replacement) }
+        try bytes.write(to: url)
     }
 
     private func gpsProperties(at url: URL) -> [CFString: Any]? {

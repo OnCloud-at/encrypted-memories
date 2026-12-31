@@ -9,6 +9,9 @@ import OSLog
 /// - A photo with location in a format that ImageIO can write gets a lossless copy without the location tags.
 /// - A photo in a format that ImageIO cannot write (RAW, DNG, WebP, HEIF, JPEG XL) always leaves as a JPEG that is
 ///   rendered from its pixels, like Apple Photos shares RAW photos. The file name then ends in `.jpg`.
+/// - A photo with location in a format that ImageIO can write keeps its stereo pair and its auxiliary images, such as
+///   depth, mattes and HDR gain maps, or fails. A format that it cannot write leaves as a JPEG of the primary image
+///   without them; only a stereo pair fails there.
 /// - A video with location gets a passthrough copy without its location keys. A container other than MOV, MP4, or
 ///   M4V becomes MOV.
 /// - A file that neither ImageIO nor AVFoundation can read fails; the original bytes never leave unchecked.
@@ -94,19 +97,24 @@ public enum LocationSanitizedCopy {
     private static func writeImage(
         _ source: CGImageSource, type: CFString, writable: Bool, original: URL, to destination: URL
     ) throws -> URL {
-        guard writable else { return try render(source, as: "public.jpeg" as CFString, to: jpegURL(destination)) }
+        guard writable else {
+            // A JPEG holds one image, so it cannot take both eyes of a stereo pair whose location must go.
+            guard !hasImageLocation(source) || !hasStereoPair(source) else { throw Failure.unsupportedFormat }
+            return try render(source, as: "public.jpeg" as CFString, to: jpegURL(destination), keeping: false)
+        }
         guard hasImageLocation(source) else {
             try FileManager.default.copyItem(at: original, to: destination)
             return destination
         }
+        let keeping = hasExtras(source)
         // Some containers keep GPS outside the metadata that the lossless copy replaces. Each step is checked, and
         // the next one runs only when the location is still there: lossless copy, the same format rendered again,
         // then a JPEG.
-        if (try? copyLosslessly(source, type: type, to: destination)) != nil { return destination }
+        if (try? copyLosslessly(source, type: type, to: destination, keeping: keeping)) != nil { return destination }
         try? FileManager.default.removeItem(at: destination)
-        if (try? render(source, as: type, to: destination)) != nil { return destination }
+        if (try? render(source, as: type, to: destination, keeping: keeping)) != nil { return destination }
         try? FileManager.default.removeItem(at: destination)
-        return try render(source, as: "public.jpeg" as CFString, to: jpegURL(destination))
+        return try render(source, as: "public.jpeg" as CFString, to: jpegURL(destination), keeping: keeping)
     }
 
     private static func jpegURL(_ destination: URL) -> URL {
@@ -117,7 +125,9 @@ public enum LocationSanitizedCopy {
     ///
     /// `kCGImageMetadataShouldExcludeGPS` keeps GPS in HEIC and drops the EXIF and the Apple maker note of a JPEG,
     /// which breaks the Live Photo pairing, so the copy replaces the metadata instead.
-    private static func copyLosslessly(_ source: CGImageSource, type: CFString, to destination: URL) throws {
+    private static func copyLosslessly(
+        _ source: CGImageSource, type: CFString, to destination: URL, keeping: Bool
+    ) throws {
         guard
             let writer = CGImageDestinationCreateWithURL(
                 destination as CFURL, type, CGImageSourceGetCount(source), nil)
@@ -130,21 +140,47 @@ public enum LocationSanitizedCopy {
             _ = error?.takeRetainedValue()
             throw Failure.copyFailed
         }
-        try verifyNoImageLocation(at: destination)
+        try verifyCopy(of: source, at: destination, keeping: keeping)
     }
 
-    /// Renders the primary image in `type` with every metadata tag except the location.
-    private static func render(_ source: CGImageSource, as type: CFString, to output: URL) throws -> URL {
-        let index = CGImageSourceGetPrimaryImageIndex(source)
-        guard let image = CGImageSourceCreateImageAtIndex(source, index, nil),
-            let writer = CGImageDestinationCreateWithURL(output as CFURL, type, 1, nil)
+    /// Renders the primary image in `type` with every metadata tag except the location. `keeping` renders every image
+    /// with its stereo group, camera data and auxiliary images, and fails when one of them is lost.
+    static func render(_ source: CGImageSource, as type: CFString, to output: URL, keeping: Bool) throws -> URL {
+        let primary = CGImageSourceGetPrimaryImageIndex(source)
+        let indices = keeping ? 0..<CGImageSourceGetCount(source) : primary..<primary + 1
+        guard let writer = CGImageDestinationCreateWithURL(output as CFURL, type, indices.count, nil)
         else { throw Failure.unsupportedFormat }
         do {
-            CGImageDestinationAddImageAndMetadata(
-                writer, image, try cleanedMetadata(of: source, at: index),
-                [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
+            for index in indices {
+                guard let image = CGImageSourceCreateImageAtIndex(source, index, nil)
+                else { throw Failure.unsupportedFormat }
+                var options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.95]
+                if keeping {
+                    options[kCGImagePropertyHEIFDictionary] = camera(source, at: index)
+                    // ImageIO reads the primary image from the options of that image, not from the destination.
+                    if index == primary { options[kCGImagePropertyPrimaryImage] = primary }
+                    for var group in imageGroups(source) {
+                        let left = group[kCGImagePropertyGroupImageIndexLeft] as? Int == index
+                        guard left || group[kCGImagePropertyGroupImageIndexRight] as? Int == index else { continue }
+                        group[left ? kCGImagePropertyGroupImageIsLeftImage : kCGImagePropertyGroupImageIsRightImage] =
+                            true
+                        options[kCGImagePropertyGroups] = group
+                    }
+                }
+                CGImageDestinationAddImageAndMetadata(
+                    writer, image, try cleanedMetadata(of: source, at: index), options as CFDictionary)
+                guard keeping else { continue }
+                for kind in auxiliaryTypes(source, at: index) {
+                    // ImageIO lists some types without handing out their data. The check below refuses that copy.
+                    guard var info = auxiliary(source, at: index, kind) else { continue }
+                    if let metadata = info[kCGImageAuxiliaryDataInfoMetadata] {
+                        info[kCGImageAuxiliaryDataInfoMetadata] = try withoutLocation(metadata as! CGImageMetadata)
+                    }
+                    CGImageDestinationAddAuxiliaryDataInfo(writer, kind as CFString, info as CFDictionary)
+                }
+            }
             guard CGImageDestinationFinalize(writer) else { throw Failure.copyFailed }
-            try verifyNoImageLocation(at: output)
+            try verifyCopy(of: source, at: output, keeping: keeping)
         } catch {
             try? FileManager.default.removeItem(at: output)
             throw error
@@ -157,6 +193,10 @@ public enum LocationSanitizedCopy {
         guard let metadata = CGImageSourceCopyMetadataAtIndex(source, index, nil) else {
             return CGImageMetadataCreateMutable()
         }
+        return try withoutLocation(metadata)
+    }
+
+    private static func withoutLocation(_ metadata: CGImageMetadata) throws -> CGMutableImageMetadata {
         guard let cleaned = CGImageMetadataCreateMutableCopy(metadata) else { throw Failure.copyFailed }
         for path in locationTagPaths(in: metadata) { CGImageMetadataRemoveTagWithPath(cleaned, nil, path as CFString) }
         return cleaned
@@ -184,9 +224,62 @@ public enum LocationSanitizedCopy {
         return false
     }
 
-    private static func verifyNoImageLocation(at url: URL) throws {
+    /// A copy carries no location and, with `keeping`, still every image and extra of `source`.
+    static func verifyCopy(of source: CGImageSource, at url: URL, keeping: Bool) throws {
         guard let output = CGImageSourceCreateWithURL(url as CFURL, nil) else { throw Failure.copyFailed }
         guard !hasImageLocation(output) else { throw Failure.locationRemains }
+        guard !keeping || keepsExtras(output, of: source) else { throw Failure.copyFailed }
+    }
+
+    private static func keepsExtras(_ output: CGImageSource, of source: CGImageSource) -> Bool {
+        let count = CGImageSourceGetCount(source)
+        return CGImageSourceGetCount(output) == count
+            && CGImageSourceGetPrimaryImageIndex(output) == CGImageSourceGetPrimaryImageIndex(source)
+            && imageGroups(output) as NSArray == imageGroups(source) as NSArray
+            && (0..<count).allSatisfy { index in
+                let kinds = auxiliaryTypes(source, at: index)
+                return camera(output, at: index) == camera(source, at: index)
+                    && auxiliaryTypes(output, at: index) == kinds
+                    && kinds.allSatisfy {
+                        auxiliary(source, at: index, $0) == nil || auxiliary(output, at: index, $0) != nil
+                    }
+            }
+    }
+
+    /// An image group, such as a stereo pair, or auxiliary images.
+    private static func hasExtras(_ source: CGImageSource) -> Bool {
+        !imageGroups(source).isEmpty
+            || (0..<CGImageSourceGetCount(source)).contains { !auxiliaryTypes(source, at: $0).isEmpty }
+    }
+
+    private static func hasStereoPair(_ source: CGImageSource) -> Bool {
+        imageGroups(source).contains {
+            $0[kCGImagePropertyGroupType] as? String == kCGImagePropertyGroupTypeStereoPair as String
+        }
+    }
+
+    private static func imageGroups(_ source: CGImageSource) -> [[CFString: Any]] {
+        let properties = CGImageSourceCopyProperties(source, nil) as? [CFString: Any]
+        return properties?[kCGImagePropertyGroups] as? [[CFString: Any]] ?? []
+    }
+
+    private static func camera(_ source: CGImageSource, at index: Int) -> NSDictionary? {
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+        return properties?[kCGImagePropertyHEIFDictionary] as? NSDictionary
+    }
+
+    /// The auxiliary types that ImageIO lists for an image, including those whose data it does not hand out.
+    private static func auxiliaryTypes(_ source: CGImageSource, at index: Int) -> Set<String> {
+        let properties = CGImageSourceCopyProperties(source, nil) as? [CFString: Any]
+        let contents = properties?[kCGImagePropertyFileContentsDictionary] as? [CFString: Any]
+        let images = contents?[kCGImagePropertyImages] as? [[CFString: Any]]
+        let image = images?.first { $0[kCGImagePropertyImageIndex] as? Int == index }
+        let entries = image?[kCGImagePropertyAuxiliaryData] as? [[CFString: Any]] ?? []
+        return Set(entries.compactMap { $0[kCGImagePropertyAuxiliaryDataType] as? String })
+    }
+
+    private static func auxiliary(_ source: CGImageSource, at index: Int, _ kind: String) -> [CFString: Any]? {
+        CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, index, kind as CFString) as? [CFString: Any]
     }
 
     private static func hasLocation(_ properties: [CFString: Any]?) -> Bool {
