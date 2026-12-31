@@ -172,19 +172,10 @@ public struct EditedPhotoReplacement: Sendable {
                 }
             }
 
-            func isEditFile(_ file: UploadRemoteCompound.File) -> Bool {
-                guard let rows = owners[file.linkID], !rows.isEmpty else { return false }
-                return rows.allSatisfy {
-                    guard owns($0), UploadRemoteReplacementSafety.isEditRole($0.resource),
-                        let record = identities.record(for: $0), record.provesUpload
-                    else { return false }
-                    return record.remoteLinkID == file.linkID && record.contentHash == file.contentHash
-                }
-            }
             let safe =
                 own || fromIndex
                 ? UploadRemoteReplacementSafety.preserves(
-                    earlier, with: newer, originalHashes: hashes, isEditFile: isEditFile, undo: !edited)
+                    earlier, with: newer, originalHashes: hashes, owners: owners, owns: owns, undo: !edited, own: own)
                 : UploadRemoteReplacementSafety.keepsEveryFile(of: earlier, under: newer)
             return safe ? .move(earlier, newer) : .keep
         }
@@ -372,7 +363,7 @@ enum UploadRemoteReplacementSafety {
 
     static func preserves(
         _ target: UploadRemoteCompound, with replacement: UploadRemoteCompound, originalHashes: Set<String>,
-        isEditFile: (UploadRemoteCompound.File) -> Bool, undo: Bool
+        owners: [String: [UploadSourceIdentity]], owns: (UploadSourceIdentity) -> Bool, undo: Bool, own: Bool
     ) -> Bool {
         guard hasAnchor(target, originalHashes: originalHashes) else { return false }
         let wasEdit = !originalHashes.contains(target.main.contentHash)
@@ -380,13 +371,17 @@ enum UploadRemoteReplacementSafety {
         var used: Set<String> = []
         for file in target.related {
             if contentTwin(of: file, among: files, used: &used) != nil { continue }
-            // Changed bytes may replace an edit resource only when both sides belong to this edit.
-            guard wasEdit, isEditFile(file) else { return false }
-            if undo { continue }
-            guard !files.contains(where: { $0.contentHash == file.contentHash }) else { return false }
+            // Undo deliberately removes the adjustment recipe of this edit, never an unknown attachment.
+            if undo && wasEdit && owners[file.linkID]?.contains(where: { owns($0) && isEditRole($0.resource) }) == true
+            {
+                continue
+            }
+            guard wasEdit, !files.contains(where: { $0.contentHash == file.contentHash }) else { return false }
             let derived = replacement.related.filter { candidate in
                 candidate.nameHash == file.nameHash && candidate.mimeType == file.mimeType
-                    && isEditFile(candidate)
+                    && owners[candidate.linkID]?.contains {
+                        owns($0) && (isEditRole($0.resource) || (own && $0.resource.hasPhotoKitRole(in: ["other"])))
+                    } == true
             }
             guard derived.count == 1, let match = derived.first, used.insert(match.linkID).inserted else {
                 return false
