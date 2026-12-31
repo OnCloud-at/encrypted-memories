@@ -3824,7 +3824,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertTrue(unanswered.needsRemoteTrash, "a photo without an answer must try again")
         XCTAssertEqual(unanswered.attempts, 1)
 
-        // The move applied, but its answer was lost. After restart the first read cannot establish its effect.
+        // The first read after restart cannot establish whether the unanswered moves applied.
         let relations = FakeChecker()
         relations.linkVisibilityByID["link-draft"] = .init(
             isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, isExplicitDraft: true)
@@ -3857,24 +3857,21 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertGreaterThan(waiting.nextAttemptAt, unresolved.nextAttemptAt)
         XCTAssertEqual(effects.trashed.count, 1)
 
-        // Another device restored the photo in the meantime. Only a fresh delete may move it again.
+        // The original delete still applies to an active upload, even if another device restored it.
         await coordinator.close()
         relations.deletionMetadata = .init(states: [:], complete: true)
         relations.linkVisibilityByID[remote.nodeID] = .init(
             isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
         coordinator = makeCoordinator(relations: relations, clock: ResultWriteClock(waiting.nextAttemptAt))
         await coordinator.start()
-        let kept = try XCTUnwrap(store.sourceState(for: unanswered.key))
+        let retried = try XCTUnwrap(store.sourceState(for: unanswered.key))
         XCTAssertFalse(try XCTUnwrap(store.sourceState(for: key("gone"))).needsRemoteTrash)
         XCTAssertTrue(try XCTUnwrap(store.sourceState(for: key("draft"))).needsRemoteTrash)
-        XCTAssertEqual(kept.desired, .excluded)
-        XCTAssertNil(kept.remoteOperation)
-        XCTAssertFalse(kept.needsRemoteTrash)
-        XCTAssertFalse(kept.remoteTrashed)
-        XCTAssertEqual(effects.trashed.count, 1)
-        await coordinator.exclude([unanswered.key.localUID])
+        XCTAssertEqual(retried.desired, .excluded)
+        XCTAssertNil(retried.remoteOperation)
+        XCTAssertFalse(retried.needsRemoteTrash)
+        XCTAssertTrue(retried.remoteTrashed)
         XCTAssertEqual(effects.trashed.dropFirst(), [[remote]])
-        XCTAssertTrue(try XCTUnwrap(store.sourceState(for: unanswered.key)).remoteTrashed)
     }
 
     func testFailedRemovalStaysDueAndRetries() async throws {
