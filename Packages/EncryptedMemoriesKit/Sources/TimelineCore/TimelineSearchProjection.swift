@@ -1,3 +1,4 @@
+import Observation
 import PhotosCore
 
 public struct TimelineSearchProjectionKey: Hashable, Sendable {
@@ -190,14 +191,27 @@ public actor TimelineSearchProjectionCoordinator {
 
 /// The file names a search projection needs: the backend's name index while a text query is active, and nil
 /// otherwise. An empty query ends the search in the backend too, so no decrypted names stay outside a search.
-public enum TimelineFileNameSearchSource {
-    public static func names(forQuery query: String, from backend: Any?) async -> PhotoNameIndex? {
-        guard let provider = backend as? any PhotoNameSearchProvider else { return nil }
-        guard !TimelineSearchQuery(query).isEmpty else {
-            await provider.endPhotoNameSearch()
-            return nil
+@MainActor @Observable public final class TimelineFileNameSearchSource {
+    public private(set) var index: PhotoNameIndex?
+    private var resolvedQuery = ""
+
+    public init() {}
+
+    /// A result without the requested names could permanently drop a matching selection.
+    public func isPending(for query: String) -> Bool { resolvedQuery != query }
+
+    public func load(forQuery query: String, from backend: Any?) async {
+        let provider = backend as? any PhotoNameSearchProvider
+        let names: PhotoNameIndex?
+        if TimelineSearchQuery(query).isEmpty {
+            await provider?.endPhotoNameSearch()
+            names = nil
+        } else {
+            names = await provider?.photoNameIndex()
         }
-        return await provider.photoNameIndex()
+        guard !Task.isCancelled else { return }
+        index = names
+        resolvedQuery = query
     }
 }
 

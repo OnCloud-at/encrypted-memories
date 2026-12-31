@@ -156,6 +156,7 @@ struct MetalProductionGridView: NSViewRepresentable {
             coord?.onSelectionChange?(set)
         }
         coord.selection = selection
+        proxy?.clearSelection = { [weak selection] in selection?.clear() }
         host.setPhotoContextMenu(
             available: { [weak coord] in coord?.contextMenuForPhotos != nil },
             makeMenu: { [weak coord] uid in
@@ -234,6 +235,7 @@ struct MetalProductionGridView: NSViewRepresentable {
         coord.contextMenuForPhotos = allowsPhotoActions ? contextMenuForPhotos : nil
         coord.onSelectionChange = allowsPhotoActions ? onSelectionChange : nil
         coord.onDragOutFailed = onDragOutFailed
+        if host.coordinator.selectionMode && !selectionMode { coord.selection?.clear() }
         coord.interaction?.selectionMode = selectionMode
         coord.selectionResultReady = selectionResultReady
         configurePhotoActions(host: host, coordinator: coord)
@@ -251,7 +253,6 @@ struct MetalProductionGridView: NSViewRepresentable {
                 MetalGridProductionAdapter.makeDataSource(
                     sections: sections, feed: feed, metadataProvider: metadataProvider)
             })
-        if personResultID != nil, host.coordinator.selectionMode && !selectionMode { coord.selection?.clear() }
         host.coordinator.setSelectionMode(selectionMode)
         host.coordinator.setFavorites(favoriteUIDs)
         let previousBadges = host.coordinator.uploadBadges

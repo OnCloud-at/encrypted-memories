@@ -49,7 +49,7 @@ public struct TimelineView: View {
     /// The list that `searchProjection` belongs to.
     @State private var projectedListID: AnyHashable?
     @State private var searchCoordinator: TimelineSearchProjectionCoordinator
-    @State private var photoNames: PhotoNameIndex?
+    @State private var photoNames = TimelineFileNameSearchSource()
     @State private var monthMarkers: [TimelineDateMarker] = []
     @State private var monthMarkerRevision: Int?
     /// The trailing width the date scrubber covers right now; the scroll date label stays left of it.
@@ -232,7 +232,7 @@ public struct TimelineView: View {
         .librarySurfaceBackground()
         .task { await model.load() }
         .task(id: projectionQuery) {
-            photoNames = await TimelineFileNameSearchSource.names(forQuery: projectionQuery, from: metadataProvider)
+            await photoNames.load(forQuery: projectionQuery, from: metadataProvider)
         }
         .task(id: searchProjectionRequest) { await resolveSearchProjection() }
         .task(id: markerRequest) { await resolveMonthMarkers(for: markerRequest) }
@@ -302,7 +302,7 @@ public struct TimelineView: View {
             sourceRevision: model.contentRevision,
             query: projectionQuery,
             context: TimelineSearchContext(
-                activeFilter: model.filter, favoriteUIDs: favoriteUIDs, photoNames: photoNames),
+                activeFilter: model.filter, favoriteUIDs: favoriteUIDs, photoNames: photoNames.index),
             semanticMatches: pickedPerson != nil || requiredUIDs == nil ? semanticMatches : nil,
             refinement: refinement,
             requiredUIDs: requiredUIDs,
@@ -314,12 +314,13 @@ public struct TimelineView: View {
     }
 
     private var searchProjectionRequest: TimelineSearchProjectionKey? {
-        guard hasSearchQuery, !isSearchPending, !awaitsCollection else { return nil }
+        guard hasSearchQuery, !isSearchPending, !awaitsCollection, !photoNames.isPending(for: projectionQuery)
+        else { return nil }
         return searchKey
     }
 
     private var resolvedSearchProjection: TimelineSearchProjection? {
-        guard hasSearchQuery, !awaitsCollection, searchProjection?.key == searchKey else { return nil }
+        guard let request = searchProjectionRequest, searchProjection?.key == request else { return nil }
         return searchProjection
     }
 

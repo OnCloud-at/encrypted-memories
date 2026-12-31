@@ -122,15 +122,59 @@ import Testing
                 func isShown(_ uid: PhotoUID) -> Bool {
                     proxy.showsDeletionTargets && proxy.containsItem?(uid) == true
                 }
+                var toolbar = Set<PhotoUID>()
+                root.rootView = TimelineView(
+                    model: model, feed: feed, proxy: proxy, selectionMode: true, onSelectionChange: { toolbar = $0 })
+                try await waitUntil { host()?.coordinator.selectionMode == true }
+                let grid = try #require(host())
+                func click(_ uid: PhotoUID) throws {
+                    let rect = try #require(grid.coordinator.cellContentRect(forUID: uid))
+                    grid.onCellClick?(CGPoint(x: rect.midX, y: rect.midY), 1, [])
+                }
+                try click(target)
+                try click(excluded)
+                try #require(toolbar == [target, excluded])
+                // Adding the selection to an album ends selection before the next filter is applied.
+                toolbar.removeAll()
+                root.rootView = TimelineView(
+                    model: model, feed: feed, proxy: proxy, onSelectionChange: { toolbar = $0 })
+                try await waitUntil { !grid.coordinator.selectionMode }
+                #expect(grid.coordinator.selectedUIDs.isEmpty)
+
                 let collection = ShownSmartCollection(id: .pets, content: .photos([target], isComplete: true))
                 var selected: Set = [target, excluded]
                 root.rootView = TimelineView(
-                    model: model, feed: feed, proxy: proxy, collection: collection,
+                    model: model, feed: feed, proxy: proxy, collection: collection, onSelectionChange: { toolbar = $0 },
                     onProjection: { selected = TimelineSnapshot.retainedSelection(selected, in: $0) })
                 try await waitUntil { isShown(target) && !isShown(excluded) }
+                #expect(toolbar.isEmpty)
                 #expect(selected == [target])
                 #expect(PhotoDeletionPolicy.allows([target], shown: isShown))
                 #expect(!PhotoDeletionPolicy.allows([target, excluded], shown: isShown))
+
+                // A pointer selection can also finish without ever entering checkmark mode.
+                try click(target)
+                try #require(toolbar == [target])
+                proxy.clearSelection?()
+                #expect(grid.coordinator.selectedUIDs.isEmpty)
+                #expect(toolbar.isEmpty)
+
+                let names = AsyncStream<PhotoNameIndex>.makeStream()
+                defer { names.continuation.finish() }
+                func search(selecting: Bool) -> TimelineFeature.TimelineView {
+                    TimelineView(
+                        model: model, feed: feed, proxy: proxy, searchText: "Strand.jpg", selectionMode: selecting,
+                        metadataProvider: DelayedNames(index: names.stream),
+                        onProjection: { selected = TimelineSnapshot.retainedSelection(selected, in: $0) })
+                }
+                root.rootView = search(selecting: false)
+                try await waitUntil { !proxy.showsDeletionTargets }
+                root.rootView = search(selecting: true)
+                try await waitUntil { host() == nil || host()?.coordinator.selectionMode == true }
+                #expect(selected == [target])
+                names.continuation.yield(PhotoNameIndex(names: [target: "Strand.jpg"], revision: 1))
+                try await waitUntil { isShown(target) && !isShown(excluded) }
+                #expect(selected == [target], "A matching photo stays selected while its file name loads")
 
                 await model.select(album)
                 root.rootView = TimelineView(
@@ -393,6 +437,13 @@ import Testing
     let root = timelineFeatureTestCacheRoot("visible")
     return ThumbnailFeed(
         cache: ThumbnailCache(namespace: namespace, rootDirectory: root), loader: VisibleContentThumbnailLoader())
+}
+
+private struct DelayedNames: PhotoNameSearchProvider, PhotoMetadataProvider {
+    let index: AsyncStream<PhotoNameIndex>
+    func photoNameIndex() async -> PhotoNameIndex { await index.first { _ in true } ?? .empty }
+    func endPhotoNameSearch() async {}
+    func metadata(for uid: PhotoUID) async throws -> PhotoMetadata { throw CancellationError() }
 }
 
 private final class VisibleContentRepository: PhotosRepository, @unchecked Sendable {

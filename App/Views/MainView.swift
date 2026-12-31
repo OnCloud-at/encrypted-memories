@@ -1006,6 +1006,7 @@ struct MainView: View {
 
     /// The grid's feedback after the selection joined an album: the selection ends.
     private func endSelection() {
+        activeGridProxy.clearSelection?()
         selectionMode = false
         selectedUIDs.removeAll()
     }
