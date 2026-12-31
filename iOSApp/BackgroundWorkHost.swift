@@ -80,6 +80,7 @@ final class BackgroundWorkHost: BackgroundWindowRequesting {
         case .smartSearch: "at.oncloud.encryptedmemories.smart-search.processing"
         case .libraryRefresh: "at.oncloud.encryptedmemories.photo-backup.refresh"
         case .continuedBackup: PhotoBackupContinuedTask.identifierPrefix
+        case .duplicatesMerge: ContinuedProcessingTask.duplicatesMergePrefix
         }
     }
 

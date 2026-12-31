@@ -97,22 +97,6 @@ struct PhotoBackupAccessNote: View {
     }
 }
 
-extension PhotoLibraryBackupController {
-    func enableFromUserAction() async {
-        await enableBackup()
-        #if os(iOS)
-            if isEnabled, !isShutDown { PhotoBackupBackgroundCoordinator.shared.backupResumed(controller: self) }
-        #endif
-    }
-
-    func disableFromUserAction() {
-        #if os(iOS)
-            PhotoBackupBackgroundCoordinator.shared.backupStopped()
-        #endif
-        disableBackup()
-    }
-}
-
 /// The release belongs to the window that claimed it.
 struct ReleaseIntroductionSheet: ViewModifier {
     let ready: Bool

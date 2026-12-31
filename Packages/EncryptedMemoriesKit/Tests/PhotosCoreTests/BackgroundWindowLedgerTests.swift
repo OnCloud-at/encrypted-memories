@@ -381,6 +381,15 @@ final class BackgroundWindowLedgerTests: XCTestCase {
         XCTAssertEqual(BackgroundWindowOutcome.allCases.count, 9)
     }
 
+    func testTheEndOfTheWorkMapsExpiryFirstThenCompletion() {
+        XCTAssertEqual(BackgroundWindowOutcome.afterWork(didExpire: false, didComplete: true), .ran)
+        XCTAssertEqual(BackgroundWindowOutcome.afterWork(didExpire: false, didComplete: false), .failed)
+        XCTAssertEqual(BackgroundWindowOutcome.afterWork(didExpire: true, didComplete: false), .expired)
+        XCTAssertEqual(
+            BackgroundWindowOutcome.afterWork(didExpire: true, didComplete: true), .expired,
+            "a window that expired never counts as a run, even when its work returned")
+    }
+
     // MARK: - The end of a window
 
     func testAWindowEndsOnceItRecordsOneOutcomeAndTellsTheOSOnce() {
