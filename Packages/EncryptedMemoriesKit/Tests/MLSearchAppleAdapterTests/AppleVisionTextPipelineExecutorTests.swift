@@ -139,7 +139,7 @@ import Vision
         let first = await quantum()
         #expect(first.reason == .inputReleased && first.progress.retryPending == (allPages ? 0 : 1))
         let second = await quantum(maximumAssets: allPages ? 2 : 1)
-        if allPages { _ = await quantum() }
+        if allPages { #expect(await quantum().reason == .retryPending) }
         let waiting = await quantum()
         #expect(waiting.reason == .retryPending && !waiting.progress.isComplete)
         #expect(second.progress.retryPending == (allPages ? 1 : 2))
