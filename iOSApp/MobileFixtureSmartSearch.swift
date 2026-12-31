@@ -52,7 +52,11 @@ import PhotosCore
         }
 
         func availableBackends() -> Set<MLSearchBackend> { [] }
-        func smartCollections() -> [SmartCollectionID] { SmartCollectionID.allCases }
+        func smartCollections() -> [SmartCollectionID] {
+            // Smart Search is on at first sign-in, before the first collection has appeared.
+            if ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesIntroductionFirstSignIn") { return [] }
+            return SmartCollectionID.allCases
+        }
         func smartCollectionResults(for id: SmartCollectionID) -> MLDerivedStageResults? {
             MLDerivedStageResults(uids: id == .pets ? pets : [], isComplete: true)
         }

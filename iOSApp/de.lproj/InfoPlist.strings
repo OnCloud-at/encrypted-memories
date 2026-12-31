@@ -1,1 +1,3 @@
 "NSFaceIDUsageDescription" = "Die App verwendet Face ID, um deine Mediathek zu entsperren.";
+"NSMotionUsageDescription" = "Mit den Bewegungsdaten folgt die Feier-Animation der Haltung deines Geräts.";
+"NSPhotoLibraryUsageDescription" = "Encrypted Memories sichert die Fotos und Videos deiner Mediathek Ende-zu-Ende-verschlüsselt in Proton Drive. Der Zugriff wird erst angefragt, wenn du die Sicherung einschaltest.";

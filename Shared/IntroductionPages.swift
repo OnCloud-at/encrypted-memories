@@ -263,22 +263,26 @@ private struct WelcomePhotoWall: View {
 enum ReleaseIntroduction {
     static let number = 1
 
-    static func pictures(search: MLSmartSearchController?) -> [ReleasePage.Picture] {
+    static func pictures(search: MLSmartSearchController?, isFirstTour: Bool) -> [ReleasePage.Picture] {
         #if os(macOS)
-            let collections = ReleasePage.Picture(collectionsScene, "intro.sidebar", "intro.covers")
+            let title = L10n.string(isFirstTour ? "intro.sidebar_title" : "intro.sidebar")
+            let collections = ReleasePage.Picture(collectionsScene, title, "intro.covers")
         #else
-            let collections = ReleasePage.Picture(collectionsScene, "intro.collections", "intro.albums")
+            let title = isFirstTour ? String(localized: "tab.collections") : L10n.string("intro.collections")
+            let collections = ReleasePage.Picture(collectionsScene, title, "intro.albums")
         #endif
-        let pets = SmartCollectionID.pets.title
-        let documents = SmartCollectionID.documents.title
-        let searchPicture: ReleasePage.Picture? =
-            search?.snapshot.smartCollections.isEmpty == false && search?.snapshot.hasUsableCatalog == true
-            ? .init(searchScene(enabled: true), "smartcollections.section", "intro.smart \(pets) \(documents)")
-            : offersSearchSetup(search)
-                ? .init(searchScene(enabled: false), "intro.off", "intro.recognition")
-                : nil
-        let duplicates = ReleasePage.Picture(duplicatesScene, "duplicates.title", "intro.duplicates")
-        let backup = ReleasePage.Picture(backupScene, "intro.backup", "intro.backup_summary", offersBackup: true)
+        var searchPicture: ReleasePage.Picture?
+        let enabled = search?.snapshot.isEnabled == true
+        if enabled || offersSearchSetup(search) {
+            let pets = SmartCollectionID.pets.title
+            let documents = SmartCollectionID.documents.title
+            searchPicture = .init(
+                searchScene, L10n.string("intro.people_collections"),
+                enabled ? "intro.smart \(pets) \(documents)" : "intro.recognition")
+        }
+        let duplicates = ReleasePage.Picture(duplicatesScene, L10n.string("duplicates.title"), "intro.duplicates")
+        let backup = ReleasePage.Picture(
+            backupScene, L10n.string("intro.backup"), "intro.backup_summary", offersBackup: true)
         return [collections, searchPicture, duplicates, backup].compactMap { $0 }
     }
 
@@ -313,16 +317,13 @@ enum ReleaseIntroduction {
             ]), steps: [.scattered, arranged], ambient: "beach", controls: controls)
     }
 
-    private static func searchScene(enabled: Bool) -> IntroductionScene {
+    private static var searchScene: IntroductionScene {
         let pets = IntroductionScene.Caption(title: SmartCollectionID.pets.title, symbol: "pawprint")
         let documents = IntroductionScene.Caption(title: SmartCollectionID.documents.title, symbol: "doc.text")
         let people = IntroductionScene.Caption(title: L10n.string("people.title"), symbol: "person.2")
         let animals = ["dog", "cat", "kitten", "puppy"]
         let papers = ["receipt", "ticket", "letter", "receipt2"]
-        let groups =
-            enabled
-            ? [animals, papers, ["lake", "tulip", "coffee", "balloon"]]
-            : [["hike", "hikers", "walk"], animals, papers, ["lake", "tulip"]]
+        let groups = [["hike", "hikers", "walk"], animals, papers, ["lake", "tulip"]]
         let mixed = (0..<(groups.map(\.count).max() ?? 0)).flatMap { rank in
             groups.indices.compactMap { group -> IntroductionScene.Item? in
                 guard groups[group].indices.contains(rank) else { return nil }
@@ -330,7 +331,7 @@ enum ReleaseIntroduction {
             }
         }
         return IntroductionScene(
-            items: mixed, steps: [.grid, .piles(enabled ? [pets, documents] : [people, pets, documents])],
+            items: mixed, steps: [.grid, .piles([people, pets, documents])],
             ambient: "lake")
     }
 
@@ -365,13 +366,13 @@ enum ReleaseIntroduction {
 struct ReleasePage: View {
     struct Picture {
         fileprivate let scene: IntroductionScene
-        let title: String.LocalizationValue
+        let title: String
         let detail: String.LocalizationValue
 
         let offersBackup: Bool
 
         fileprivate init(
-            _ scene: IntroductionScene, _ title: String.LocalizationValue, _ detail: String.LocalizationValue,
+            _ scene: IntroductionScene, _ title: String, _ detail: String.LocalizationValue,
             offersBackup: Bool = false
         ) {
             self.scene = scene
@@ -382,6 +383,7 @@ struct ReleasePage: View {
     }
 
     let pictures: [Picture]
+    let isFirstTour: Bool
     let backup: PhotoLibraryBackupController?
     let close: () -> Void
     @Environment(\.dynamicTypeSize) private var type
@@ -442,8 +444,10 @@ struct ReleasePage: View {
     private var page: some View {
         VStack(alignment: leading ? .leading : .center, spacing: 12) {
             HStack {
-                Text(L10n.string("intro.new")).font(.footnote.weight(.semibold))
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility1).foregroundStyle(.secondary)
+                if !isFirstTour {
+                    Text(L10n.string("intro.new")).font(.footnote.weight(.semibold))
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button(L10n.string("infopanel.close"), systemImage: "xmark", action: close)
                     .labelStyle(.iconOnly)
@@ -509,7 +513,7 @@ struct ReleasePage: View {
                             && backup?.accessState == .full
                     )
                     .frame(height: artworkHeight(available: proxy.size.height))
-                    Text(L10n.string(picture.title)).font(.title.bold()).accessibilityAddTraits(.isHeader)
+                    Text(picture.title).font(.title.bold()).accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("introduction.title.\(position)")
                     Text(L10n.string(picture.detail)).foregroundStyle(.secondary)
                     if picture.offersBackup, let backup {

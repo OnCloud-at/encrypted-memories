@@ -1,1 +1,2 @@
 "NSContactsUsageDescription" = "Die App übernimmt Name, Spitzname und Geburtstag des Kontakts, den du wählst.";
+"NSPhotoLibraryUsageDescription" = "Encrypted Memories sichert die Fotos und Videos deiner Mediathek Ende-zu-Ende-verschlüsselt in Proton Drive. Der Zugriff wird erst angefragt, wenn du die Sicherung einschaltest.";

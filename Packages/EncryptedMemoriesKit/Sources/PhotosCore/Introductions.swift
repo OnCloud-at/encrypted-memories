@@ -17,6 +17,9 @@ public final class Introductions {
 
     public var releaseTakesPriority: Bool { releasePending }
 
+    /// A first sign-in records the day alone. An existing library starts at release zero.
+    public var isFirstTour: Bool { seen == nil }
+
     public func claimRelease(for window: UUID) -> Bool {
         guard releasePending, releaseOwner == nil else { return false }
         releaseOwner = window
@@ -72,8 +75,8 @@ public final class Introductions {
     }
 
     public func signedIn(at now: Date) {
-        guard existingLibrary != nil, firstSignIn == nil else { return }
-        record(0, at: now)
+        guard let existingLibrary, firstSignIn == nil else { return }
+        record(existingLibrary ? 0 : nil, at: now)
     }
 
     public func releaseAppeared() {
@@ -81,15 +84,17 @@ public final class Introductions {
         record(release, at: day)
     }
 
-    private func record(_ number: Int, at now: Date) {
+    private func record(_ number: Int?, at now: Date) {
         seen = number
         firstSignIn = now
-        defaults.set(["release": number, "day": now], forKey: Self.key)
+        var history: [String: Any] = ["day": now]
+        history["release"] = number
+        defaults.set(history, forKey: Self.key)
     }
 
     public func offer(session: AppRouteSessionState, external: Bool, libraryReady: Bool = false) -> Offer? {
         guard let existingLibrary else { return nil }
-        if session == .signedOut { return !external && !existingLibrary && seen == nil ? .welcome : nil }
+        if session == .signedOut { return !external && !existingLibrary && firstSignIn == nil ? .welcome : nil }
         return session == .usable && libraryReady && releaseOwner == nil && releasePending ? .release : nil
     }
 }

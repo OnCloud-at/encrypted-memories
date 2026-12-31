@@ -9029,6 +9029,13 @@
         "de": { "stringUnit": { "state": "translated", "value": "Alben stehen oben, darunter Medienarten und Werkzeuge." } }
       }
     },
+    "intro.sidebar_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sidebar" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Seitenleiste" } }
+      }
+    },
     "intro.sidebar": {
       "extractionState": "manual",
       "localizations": {
@@ -9046,11 +9053,11 @@
     "intro.smart %@ %@": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "They fill by themselves: %@, %@." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Füllen sich von selbst: %@, %@." } }
+        "en": { "stringUnit": { "state": "translated", "value": "They fill by themselves: %@, %@. The app now recognises faces on your device and groups your photos by person. None of this leaves your device." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Füllen sich von selbst: %@, %@. Die App erkennt jetzt Gesichter auf deinem Gerät und gruppiert deine Fotos nach Personen. Nichts davon verlässt dein Gerät." } }
       }
     },
-    "intro.off": {
+    "intro.people_collections": {
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "People and Smart Collections" } },

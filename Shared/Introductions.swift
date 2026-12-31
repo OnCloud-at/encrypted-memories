@@ -106,23 +106,28 @@ struct ReleaseIntroductionSheet: ViewModifier {
     @State private var window = UUID()
     @State private var isPresented = false
     @State private var presentingHistory: Introductions?
+    @State private var isFirstTour = false
     @State private var pictures: [ReleasePage.Picture] = []
     #if os(macOS)
         @State private var quittingWindow: NSWindow?
     #endif
 
     private var canShow: Bool {
-        ready && phase == .active && IntroductionLaunch.admitted
-            && IntroductionLaunch.history?.offer(
+        guard ready, phase == .active, IntroductionLaunch.admitted,
+            IntroductionLaunch.history?.offer(
                 session: AppRoutes.inbox.session, external: AppRoutes.inbox.hasExternalArrival,
                 libraryReady: true) == .release
+        else { return false }
+        // The controller starts with a placeholder until it reads the saved switch.
+        guard let snapshot = smartSearch()?.snapshot else { return true }
+        return snapshot.hasRestoredState || snapshot.removal == .unknown
     }
 
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: $isPresented, onDismiss: releaseClaim) {
                 ReleasePage(
-                    pictures: pictures,
+                    pictures: pictures, isFirstTour: isFirstTour,
                     backup: backup,
                     close: { isPresented = false }
                 )
@@ -145,7 +150,8 @@ struct ReleaseIntroductionSheet: ViewModifier {
                     return
                 }
                 presentingHistory = history
-                pictures = ReleaseIntroduction.pictures(search: smartSearch())
+                isFirstTour = history.isFirstTour
+                pictures = ReleaseIntroduction.pictures(search: smartSearch(), isFirstTour: isFirstTour)
                 isPresented = true
             }
             .onChange(of: IntroductionLaunch.admitted) { _, admitted in
