@@ -19,12 +19,11 @@ final class MobileLibraryUITests: XCTestCase {
     /// Device Hub sets the native pose manually; this test verifies the long library and real dense scrolling.
     func testLargeGridFixtureRetainsSelectionWhileDenseRowScrolls() throws {
         launch("-EncryptedMemoriesLargeGridFixture", "-EncryptedMemoriesDenseGridSmoke")
-        XCTAssertTrue(firstPhoto.waitForHostedExistence())
-        let firstPosition = firstPhoto.value as? String ?? ""
-        let positionDigits = firstPosition.filter(\.isNumber)
+        // The grid still moves to its newest edge when its first cells appear, so wait for the last position.
+        let newest = app.descendants(matching: .any).matching(NSPredicate(format: "value == '3,601 of 3,601'"))
         XCTAssertTrue(
-            positionDigits.hasSuffix("3601"),
-            "Six sections contain 3,600 photos and the existing video; position=\(firstPosition)")
+            newest.firstMatch.waitForHostedExistence(),
+            "Six sections contain 3,600 photos and the existing video, and the grid opens at the newest")
         app.buttons["Select"].tap()
         let window = app.windows.firstMatch
         let windowSnapshot = try window.snapshot()
