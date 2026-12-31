@@ -373,13 +373,13 @@ enum UploadRemoteReplacementSafety {
         var used: Set<String> = []
         for file in target.related {
             if contentTwin(of: file, among: files, used: &used) != nil { continue }
+            if owners[file.linkID]?.contains(where: { !isEditRole($0.resource) }) == true { return false }
             // Undo deliberately removes the adjustment recipe of this edit, never an unknown attachment.
             if undo && wasEdit && owners[file.linkID]?.contains(where: { owns($0) && isEditRole($0.resource) }) == true
             {
                 continue
             }
             guard wasEdit, !files.contains(where: { $0.contentHash == file.contentHash }) else { return false }
-            if owners[file.linkID]?.contains(where: { !isEditRole($0.resource) }) == true { return false }
             let derived = replacement.related.filter { candidate in
                 candidate.nameHash == file.nameHash && candidate.mimeType == file.mimeType
                     && owners[candidate.linkID]?.contains {

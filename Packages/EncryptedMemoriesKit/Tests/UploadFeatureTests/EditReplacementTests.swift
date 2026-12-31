@@ -1794,6 +1794,19 @@ final class EditReplacementTests: XCTestCase {
         XCTAssertEqual(remote.trashCalls, [[old]])
     }
 
+    func testUndoKeepsAnAdjustmentThatAlsoBelongsToAnotherResource() async throws {
+        _ = row(.photoKit(role: "adjustmentData", ordinal: 0), at: "old-file")
+        _ = row(.photoKit(role: "other", ordinal: 0), at: "old-file")
+        try journal.recordUpload(edited: true, for: asset)
+        let (_, remote) = supersede("old", related: ["old-original", "old-file"])
+        checker.compoundsByMainLinkID["new"] = compound("new", related: [:])
+
+        let result = try await makeReplacement(remote).replaceSuperseded(
+            of: asset, with: new, edited: false, holdsOriginal: true)
+        XCTAssertEqual(result, .kept)
+        XCTAssertTrue(remote.trashCalls.isEmpty)
+    }
+
     func testRowsThatNameATrashedPhotoNoLongerProveABackup() async throws {
         let adjustments = row(.photoKit(role: "adjustmentData", ordinal: 0), at: "old-adjustments")
         let (old, remote) = supersede("old", related: ["old-adjustments"])
