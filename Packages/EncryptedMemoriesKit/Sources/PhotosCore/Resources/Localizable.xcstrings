@@ -1945,13 +1945,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Gerade nichts zum Ausprobieren" } }
       }
     },
-    "labs.empty_message": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "New features show up here when they’re ready. Check back soon." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Neue Funktionen erscheinen hier, sobald sie bereit sind. Schau bald wieder vorbei." } }
-      }
-    },
     "settings.summary_on": {
       "extractionState": "manual",
       "comment": "Short trailing value of a settings row.",
@@ -6713,15 +6706,36 @@
     "settings.bug_report_instructions": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Describe the problem on GitHub and check the support file before attaching it publicly." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Beschreibe den Fehler auf GitHub und prüfe die Supportdatei, bevor du sie öffentlich anhängst." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Contains no photos or filenames. Check it before attaching it publicly." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Enthält keine Fotos und Dateinamen. Prüfe sie, bevor du sie öffentlich anhängst." } }
       }
     },
     "settings.bug_report_download": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Download support file" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Supportdatei herunterladen" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Download …" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Herunterladen …" } }
+      }
+    },
+    "settings.help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Help" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Hilfe" } }
+      }
+    },
+    "settings.bug_report_github": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Report on GitHub" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Auf GitHub melden" } }
+      }
+    },
+    "settings.bug_report_support_file": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Support File" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Supportdatei" } }
       }
     },
     "settings.bug_report_export_failed": {
@@ -6729,6 +6743,156 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "The support report couldn’t be created." } },
         "de": { "stringUnit": { "state": "translated", "value": "Der Supportbericht konnte nicht erstellt werden." } }
+      }
+    },
+    "settings.photos_backup_scope": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "What Gets Backed Up" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Was gesichert wird" } }
+      }
+    },
+    "settings.backup_sync_now": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Back up now" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Jetzt sichern" } }
+      }
+    },
+    "settings.sign_out": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sign Out …" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Abmelden …" } }
+      }
+    },
+    "settings.photos_backup_section": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Photo Library" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Foto-Mediathek" } }
+      }
+    },
+    "settings.backup_tab": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Backup" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Backup" } }
+      }
+    },
+    "settings.account_tab": {
+      "extractionState": "manual",
+      "comment": "Settings tab label for account-level settings.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proton Account"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proton-Konto"
+          }
+        }
+      }
+    },
+    "settings.storage_unavailable": {
+      "extractionState": "manual",
+      "comment": "Fallback text when account storage quota is not available yet.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Storage information is not available yet."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speicherinformationen sind noch nicht verfügbar."
+          }
+        }
+      }
+    },
+    "settings.account_email": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Angemeldet als"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signed In As"
+          }
+        }
+      }
+    },
+    "settings.storage": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speicher"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Storage"
+          }
+        }
+      }
+    },
+    "settings.storage_usage %@ %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ von %2$@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ of %2$@"
+          }
+        }
+      }
+    },
+    "settings.about": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "About" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Info" } }
+      }
+    },
+    "settings.release_notes": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Release Notes" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Versionshinweise" } }
+      }
+    },
+    "settings.privacy_app_lock": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "App Lock" } },
+        "de": { "stringUnit": { "state": "translated", "value": "App-Sperre" } }
+      }
+    },
+    "settings.privacy_places": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Places" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Orte" } }
       }
     },
     "settings.privacy_tab": {
@@ -6748,8 +6912,8 @@
     "settings.privacy_map_explanation": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The map and place names come from Apple. When off, both disappear from the app." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Karte und Ortsnamen kommen von Apple. Ausgeschaltet verschwinden beide aus der App." } }
+        "en": { "stringUnit": { "state": "translated", "value": "The map and place names come from Apple." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Karte und Ortsnamen kommen von Apple." } }
       }
     },
     "settings.privacy_app_lock_require_method %@": {
@@ -6972,6 +7136,13 @@
     },
     "settings.privacy_widgets": {
       "comment": "Switch in Settings > Privacy that lets the app's widgets keep small copies of photos on this device, outside the end-to-end encryption of the library.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Show Photos in Widgets" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Fotos in Widgets zeigen" } }
+      }
+    },
+    "settings.privacy_widgets_section": {
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Widgets" } },

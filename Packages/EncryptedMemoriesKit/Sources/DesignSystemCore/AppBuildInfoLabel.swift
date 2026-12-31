@@ -10,7 +10,7 @@ struct SettingsFooterContent {
     let items: [Item]
 
     init(info: AppBuildInfo) {
-        var items: [Item] = [.link(info.localizedVersion, info.releaseURL)]
+        var items: [Item] = [.text(info.localizedVersion)]
         if let commit = info.shortCommit, let url = info.commitURL {
             items.append(.link(commit, url))
         }

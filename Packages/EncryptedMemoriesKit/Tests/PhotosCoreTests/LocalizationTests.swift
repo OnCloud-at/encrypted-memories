@@ -190,7 +190,7 @@ final class LocalizationTests: XCTestCase {
     /// outside the end-to-end encryption of the library.
     func testWidgetCopyUsesItsEnglishAndGermanText() throws {
         let texts: [(String, String, String)] = [
-            ("settings.privacy_widgets", "Widgets", "Widgets"),
+            ("settings.privacy_widgets", "Show Photos in Widgets", "Fotos in Widgets zeigen"),
             (
                 "settings.privacy_widgets_footer",
                 "Widgets show photos from your library, also while the app is locked. Small copies are stored on this "
@@ -571,7 +571,7 @@ final class LocalizationTests: XCTestCase {
             (
                 "App", appCatalog,
                 [
-                    "login.tagline", "settings.library_tab", "menu.upload_photos",
+                    "login.tagline", "menu.upload_photos",
                     "a11y.download_count_selected_originals %lld",
                 ]
             ),
@@ -593,6 +593,8 @@ final class LocalizationTests: XCTestCase {
                     "upload.queue_stats %lld %lld %lld", "action.retry", "infopanel.dimensions",
                     "empty.no_photos_title", "empty.trash_title", "library.title", "action.cancel",
                     "settings.photos_backup_explainer", "map.empty_message", "selection.select_items",
+                    "settings.sign_out", "settings.account_tab", "settings.backup_tab", "settings.about",
+                    "settings.photos_backup_scope", "settings.release_notes",
                     "auth.progress_waiting_for_browser", "sign_out.confirmation_title %@",
                     "sign_out.confirmation_message", "brand.independence_notice",
                     "login.account_requirement", "settings.tip_jar_title",

@@ -85,6 +85,7 @@ public final class PhotoLibraryBackupController {
         /// The installed build. A new build reopens the photos that Proton refused until the backup stopped.
         var appBuild: String? = AppBuildInfo().build
         var currentAccessState: () -> PhotoBackupAccessState = PhotoLibraryAuthorization.currentState
+        var requestAccess: () async -> PhotoBackupAccessState = PhotoLibraryAuthorization.request
         #if DEBUG
             public mutating func useProblemListFixture() {
                 currentAccessState = { .full }
@@ -183,6 +184,19 @@ public final class PhotoLibraryBackupController {
             && pendingStoreIsReady
     }
 
+    public enum SettingsAction: Equatable {
+        case resume, pause, backUpNow
+    }
+
+    public func settingsAction(isAvailable: Bool) -> SettingsAction? {
+        guard isEnabled, isAvailable else { return nil }
+        if isUserPaused { return .resume }
+        if isSyncing { return .pause }
+        return accessState.allowsBackup ? .backUpNow : nil
+    }
+
+    public func canChangeConsent(isAvailable: Bool) -> Bool { isEnabled || (isAvailable && !accessState.isDenied) }
+
     /// Without readable exclusions a photo that the person excluded or deleted could upload.
     private var pendingStoreIsReady: Bool {
         requiresPendingStore ? pendingStore?.isOperational() == true : pendingStore?.isOperational() != false
@@ -230,6 +244,7 @@ public final class PhotoLibraryBackupController {
     private var changeSubscription: PhotoLibraryChangeMonitor.Subscription?
     private let monitor: PhotoLibraryChangeMonitor
     private let currentAccessState: () -> PhotoBackupAccessState
+    private let requestAccess: () async -> PhotoBackupAccessState
     private let changeSleep: @Sendable (UInt64) async throws -> Void
     private let defaults: UserDefaults
     private let appBuild: String?
@@ -383,6 +398,7 @@ public final class PhotoLibraryBackupController {
     ) {
         self.identityResolver = identityResolver
         currentAccessState = configuration.currentAccessState
+        requestAccess = configuration.requestAccess
         accessiblePhotos = configuration.accessiblePhotos
         changeSleep = configuration.changeSleep
         let directory = configuration.accountDataDirectory
@@ -853,7 +869,7 @@ public final class PhotoLibraryBackupController {
     /// starts the first pass. Call only from an explicit user action - the UI must explain what
     /// will happen before invoking this.
     public func enableBackup() async {
-        accessState = await PhotoLibraryAuthorization.request()
+        accessState = await requestAccess()
         guard accessState.allowsBackup else { return }
         isEnabled = true
         defaults.set(true, forKey: Self.enabledDefaultsKey)

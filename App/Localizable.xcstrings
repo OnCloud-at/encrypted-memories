@@ -52,34 +52,12 @@
         }
       }
     },
-    "%@ / %@": {
-      "comment": "Used and total Proton storage.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%1$@ / %2$@" } },
-        "de": { "stringUnit": { "state": "translated", "value": "%1$@ / %2$@" } }
-      }
-    },
     "%lld/%lld": {
       "comment": "Compact current and total count.",
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "%1$lld/%2$lld" } },
         "de": { "stringUnit": { "state": "translated", "value": "%1$lld/%2$lld" } }
-      }
-    },
-    "settings.photos_backup_section": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Photos Library" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Foto-Mediathek" } }
-      }
-    },
-    "settings.backup_tab": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Backup" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Backup" } }
       }
     },
     "settings.backup_folders_section": {
@@ -258,13 +236,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Backup is unavailable on this device." } },
         "de": { "stringUnit": { "state": "translated", "value": "Das Backup ist auf diesem Gerät nicht verfügbar." } }
-      }
-    },
-    "settings.backup_sync_now": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Back up now" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Jetzt sichern" } }
       }
     },
     "settings.albumsync_section": {
@@ -1068,42 +1039,6 @@
         }
       }
     },
-    "settings.library_tab": {
-      "extractionState": "manual",
-      "comment": "Settings tab label.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Library"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mediathek"
-          }
-        }
-      }
-    },
-    "settings.account_tab": {
-      "extractionState": "manual",
-      "comment": "Settings tab label for account-level settings.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Proton Account"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Proton-Konto"
-          }
-        }
-      }
-    },
     "sidebar.settings": {
       "extractionState": "manual",
       "comment": "Title of the macOS Settings window.",
@@ -1124,74 +1059,37 @@
     },
     "settings.offline_cache_label": {
       "extractionState": "manual",
-      "comment": "Label for the cache-size row.",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline Cache"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline-Cache"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Offline Copies" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Offline-Kopien" } }
       }
     },
     "settings.delete_offline_cache_button": {
       "extractionState": "manual",
-      "comment": "Destructive button to clear the cache.",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delete Offline Cache…"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline-Cache löschen …"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Delete …" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Löschen …" } }
+      }
+    },
+    "settings.this_mac": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This Mac" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Dieser Mac" } }
+      }
+    },
+    "settings.offline_cache_detail": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Encrypted copies on this Mac. They download again when you view them." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Kopien auf diesem Mac, verschlüsselt. Sie werden beim Ansehen neu geladen." } }
       }
     },
     "settings.sign_out_help": {
       "extractionState": "manual",
-      "comment": "Explains the sign-out button in Settings.",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Logs out of the Proton account on this Mac and removes its local data."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Meldet das Proton-Konto auf diesem Mac ab und entfernt dessen lokale Daten."
-          }
-        }
-      }
-    },
-    "settings.account_section": {
-      "extractionState": "manual",
-      "comment": "Settings section header for account actions.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Proton Account"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Proton-Konto"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Signing out also removes this account’s local data." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Abmelden entfernt auch die lokalen Daten dieses Kontos." } }
       }
     },
     "alert.delete_offline_cache_title": {
@@ -1244,42 +1142,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Offline"
-          }
-        }
-      }
-    },
-    "settings.storage_used": {
-      "extractionState": "manual",
-      "comment": "Label for used/total storage.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Used"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Belegt"
-          }
-        }
-      }
-    },
-    "settings.storage_unavailable": {
-      "extractionState": "manual",
-      "comment": "Fallback text when account storage quota is not available yet.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Storage information is not available yet."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Speicherinformationen sind noch nicht verfügbar."
           }
         }
       }

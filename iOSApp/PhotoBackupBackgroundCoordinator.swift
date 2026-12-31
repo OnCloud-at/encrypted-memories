@@ -65,6 +65,9 @@ final class PhotoBackupBackgroundCoordinator {
     private var backupIsActivelyProcessing = false
     private var schedulingStopped = false
     private var continuedBackupObserver: Task<Void, Never>?
+    #if DEBUG
+        var submitProcessingForTesting: (() -> Void)?
+    #endif
 
     private init() {}
 
@@ -235,6 +238,12 @@ final class PhotoBackupBackgroundCoordinator {
     /// same identifier; errors are logged rather than silently turning background backup into a no-op.
     func scheduleProcessingCatchUp(controller: PhotoLibraryBackupController? = nil) {
         guard !schedulingStopped, !BackupLocalDataPurge.isPurgePending() else { return }
+        #if DEBUG
+            if let submitProcessingForTesting {
+                submitProcessingForTesting()
+                return
+            }
+        #endif
         var earliestBeginDate: Date?
         if let date = controller?.nextAutomaticAttemptAt, date > Date() {
             earliestBeginDate = date

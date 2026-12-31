@@ -10,10 +10,11 @@ import PrivacyFeature
 import ProtonDriveBackend
 import SwiftUI
 import TimelineCore
+import UIKit
 
 /// A Settings page that a route opens.
 enum MobileSettingsPage: Hashable {
-    case privacy, smartSearch
+    case privacy, smartSearch, about
 }
 
 /// Account, library status, cache and sign-out settings for the mobile app.
@@ -33,7 +34,6 @@ struct MobileSettingsScreen: View {
     @State private var isClearingCache = false
     @State private var confirmSignOut = false
     @State private var confirmClearCache = false
-    @State private var supportExport: MobileSharePayload?
     let showsDismissButton: Bool
 
     init(showsDismissButton: Bool = false) {
@@ -44,19 +44,7 @@ struct MobileSettingsScreen: View {
         @Bindable var sceneContext = sceneContext
         NavigationStack(path: $sceneContext.settingsPath) {
             List {
-                accountSection
-                tipJarSection
-                featuresSection
-                privacySection
-                labsSection
-                cacheSection
-                BugReportSection { data in
-                    guard let url = await MobileMediaExporter.exportSupportReport(data) else { return .failed }
-                    supportExport = MobileSharePayload(urls: [url])
-                    return .delivered
-                }
-                signOutSection
-                brandFooter
+                ForEach(SettingsArea.allCases, id: \.self, content: section)
             }
             .mobileNavigationTitle(String(localized: "tab.settings"))
             .observesStoragePressure($storagePressure)
@@ -98,12 +86,13 @@ struct MobileSettingsScreen: View {
             } message: {
                 Text(L10n.string("settings.clear_cache_message"))
             }
-            .mobileSharePresentation(payload: $supportExport)
             .navigationDestination(for: MobileSettingsPage.self) { page in
                 switch page {
                 case .privacy:
                     Form { PrivacySettingsContent(gate: MobileAppProtection.gate) }
                         .navigationTitle(L10n.string("settings.privacy_tab"))
+                case .about:
+                    MobileAboutScreen()
                 case .smartSearch:
                     if let smartSearch = libraryModel.smartSearch {
                         List { SmartSearchSettingsSection(controller: smartSearch) }
@@ -118,78 +107,64 @@ struct MobileSettingsScreen: View {
 
     // MARK: - Sections
 
-    /// Account identity and storage quota when the backend has decoded them.
-    @ViewBuilder private var accountSection: some View {
-        if account.primaryEmail != nil || (account.driveUsedSpaceBytes != nil && account.driveMaxSpaceBytes != nil) {
-            Section(String(localized: "settings.section_account")) {
-                if let email = account.primaryEmail {
-                    LabeledContent(String(localized: "settings.account_email")) {
-                        Text(email).foregroundStyle(ProtonColor.textWeak)
-                    }
+    @ViewBuilder private func section(_ area: SettingsArea) -> some View {
+        switch area {
+        case .account:
+            SettingsAccountSection(
+                email: account.primaryEmail, used: account.driveUsedSpaceBytes, maximum: account.driveMaxSpaceBytes)
+            signOutSection
+        case .support:
+            Section {
+                NavigationLink {
+                    MobileTipJarScreen()
+                } label: {
+                    Label(area.title, systemImage: area.symbol)
                 }
-                if let used = account.driveUsedSpaceBytes,
-                    let max = account.driveMaxSpaceBytes,
-                    max > 0
-                {
-                    let quota = ProtonStorageQuotaFormatter.presentation(
-                        usedBytes: used,
-                        maximumBytes: max
-                    )
-                    VStack(alignment: .leading, spacing: 6) {
-                        LabeledContent(String(localized: "settings.storage")) {
-                            Text(String(localized: "settings.storage_usage \(quota.used) \(quota.maximum)"))
-                                .monospacedDigit()
-                                .foregroundStyle(ProtonColor.textWeak)
-                        }
-                        ActivityProgressBar(
-                            fraction: Double(min(used, max)) / Double(max),
-                            accessibilityLabel: String(localized: "settings.storage"))
-                    }
-                }
+                .accessibilityIdentifier("settings.support")
             }
-        }
-    }
-
-    private var tipJarSection: some View {
-        Section {
-            NavigationLink {
-                MobileTipJarScreen()
-            } label: {
-                Label(L10n.string("settings.tip_jar_title"), systemImage: "heart")
-            }
-        }
-    }
-
-    /// User-facing product features live under one stable heading on iPhone and iPad. Each entry opens
-    /// its own screen and shows its state as a short value.
-    @ViewBuilder private var featuresSection: some View {
-        let smartSearch = libraryModel.smartSearch
-        let photoBackup = libraryModel.photoBackup
-        let albumSync = libraryModel.albumSync
-        let hiddenMemories = libraryModel.onThisDayHiddenMemories.memories(for: libraryModel.onThisDayAccount)
-        if smartSearch != nil || photoBackup != nil || albumSync != nil || hiddenMemories != nil {
-            Section(String(localized: "settings.section_features")) {
-                if let smartSearch {
+        case .backup:
+            backupSection
+        case .library:
+            cacheSection
+        case .smartSearch:
+            if let smartSearch = libraryModel.smartSearch {
+                Section {
                     NavigationLink(value: MobileSettingsPage.smartSearch) {
                         LabeledContent {
                             Text(onOffSummary(smartSearch.snapshot.isEnabled))
                                 .foregroundStyle(ProtonColor.textWeak)
                         } label: {
-                            Label(MLSmartSearchPresentation.productName, systemImage: "sparkle.magnifyingglass")
+                            Label(area.title, systemImage: area.symbol)
                         }
                     }
                 }
-                if let photoBackup {
+            }
+        case .privacy:
+            Section {
+                NavigationLink(value: MobileSettingsPage.privacy) { Label(area.title, systemImage: area.symbol) }
+            }
+        case .about:
+            Section {
+                NavigationLink(value: MobileSettingsPage.about) {
+                    Label(area.title, systemImage: area.symbol)
+                }
+                .accessibilityIdentifier("settings.about")
+            }
+        }
+    }
+
+    @ViewBuilder private var backupSection: some View {
+        if libraryModel.photoBackup != nil || libraryModel.albumSync != nil {
+            Section {
+                if let photoBackup = libraryModel.photoBackup {
                     NavigationLink {
                         MobileBackupScreen(
-                            controller: photoBackup,
-                            uploadCoordinator: libraryModel.facade?.uploadCoordinator
-                        )
+                            controller: photoBackup, uploadCoordinator: libraryModel.facade?.uploadCoordinator)
                     } label: {
                         MobileBackupSettingsLabel(controller: photoBackup)
                     }
                 }
-                if let albumSync {
+                if let albumSync = libraryModel.albumSync {
                     NavigationLink {
                         MobileAlbumSyncScreen(controller: albumSync)
                     } label: {
@@ -204,31 +179,12 @@ struct MobileSettingsScreen: View {
                         .accessibilityIdentifier("albumsync.settings")
                     }
                 }
-                if let hiddenMemories {
-                    NavigationLink {
-                        OnThisDayHiddenMemoriesSettings(
-                            memories: hiddenMemories, thumbnails: libraryModel.thumbnailFeed?.feedCore
-                        )
-                        .navigationTitle(L10n.string("onthisday.title"))
-                    } label: {
-                        Label(L10n.string("onthisday.title"), systemImage: "calendar")
-                    }
-                    .accessibilityIdentifier("onThisDay.settings")
-                }
             }
         }
     }
 
     private func onOffSummary(_ isOn: Bool) -> String {
         isOn ? L10n.string("settings.summary_on") : L10n.string("settings.summary_off")
-    }
-
-    private var privacySection: some View {
-        Section {
-            NavigationLink(value: MobileSettingsPage.privacy) {
-                Label(L10n.string("settings.privacy_tab"), systemImage: "hand.raised")
-            }
-        }
     }
 
     private func albumSyncSummary(_ albumSync: AlbumSyncController) -> String {
@@ -241,20 +197,20 @@ struct MobileSettingsScreen: View {
         return String(localized: "settings.albumsync_summary \(albumSync.selectedAlbums.count)")
     }
 
-    /// Features to try before release. Labs stays visible when it offers nothing.
-    private var labsSection: some View {
-        Section {
-            NavigationLink {
-                MobileLabsScreen()
-            } label: {
-                Label(L10n.string("labs.title"), systemImage: "flask")
-            }
-        }
-    }
-
     /// Size of the encrypted caches on disk and the clear action.
     @ViewBuilder private var cacheSection: some View {
         Section {
+            if let hiddenMemories = libraryModel.onThisDayHiddenMemories.memories(for: libraryModel.onThisDayAccount) {
+                NavigationLink {
+                    OnThisDayHiddenMemoriesView(
+                        memories: hiddenMemories, thumbnails: libraryModel.thumbnailFeed?.feedCore
+                    )
+                    .navigationTitle(L10n.string("onthisday.title"))
+                } label: {
+                    OnThisDayHiddenMemoriesLabel(memories: hiddenMemories)
+                }
+                .accessibilityIdentifier("onThisDay.settings")
+            }
             LabeledContent(String(localized: "settings.cache_size")) {
                 Text(L10n.fileSize(cacheSize))
                     .monospacedDigit()
@@ -271,7 +227,7 @@ struct MobileSettingsScreen: View {
             }
             .disabled(isClearingCache)
         } header: {
-            Text(String(localized: "settings.section_cache"))
+            Text(SettingsArea.library.title)
         } footer: {
             if storagePressure != .normal {
                 Text(L10n.string("settings.storage_pressure"))
@@ -284,26 +240,8 @@ struct MobileSettingsScreen: View {
             Button(role: .destructive) {
                 confirmSignOut = true
             } label: {
-                Label(L10n.string("action.sign_out"), systemImage: "rectangle.portrait.and.arrow.right")
+                Label(L10n.string("settings.sign_out"), systemImage: "rectangle.portrait.and.arrow.right")
             }
-        }
-    }
-
-    @ViewBuilder private var brandFooter: some View {
-        Section {
-            EmptyView()
-        } footer: {
-            HStack {
-                Spacer()
-                VStack(spacing: 8) {
-                    Text(ProductBrand.displayName)
-                        .font(.footnote)
-                        .foregroundStyle(ProtonColor.textHint)
-                    AppBuildInfoLabel()
-                }
-                Spacer()
-            }
-            .padding(.top, 12)
         }
     }
 
@@ -349,11 +287,25 @@ private struct MobileTipJarScreen: View {
     }
 }
 
-private struct MobileLabsScreen: View {
+private struct MobileAboutScreen: View {
+    private static let appIcon: Image? = {
+        let icons = Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons") as? [String: Any]
+        let primary = icons?["CFBundlePrimaryIcon"] as? [String: Any]
+        guard let name = (primary?["CFBundleIconFiles"] as? [String])?.first else { return nil }
+        return UIImage(named: name).map(Image.init(uiImage:))
+    }()
+
+    @State private var supportExport: MobileSharePayload?
+
     var body: some View {
-        List {
-            LabsSettingsSection()
+        Form {
+            SettingsAboutSections(icon: Self.appIcon) { data in
+                guard let url = await MobileMediaExporter.exportSupportReport(data) else { return .failed }
+                supportExport = MobileSharePayload(urls: [url])
+                return .delivered
+            }
         }
-        .mobileNavigationTitle(L10n.string("labs.title"))
+        .mobileNavigationTitle(SettingsArea.about.title)
+        .mobileSharePresentation(payload: $supportExport)
     }
 }

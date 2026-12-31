@@ -99,10 +99,11 @@ final class MobileAppRouteUITests: XCTestCase {
         let settings = app.settingsButton
         XCTAssertTrue(settings.waitForHostedExistence())
         settings.tap()
-        let labs = app.buttons["Labs"]
-        XCTAssertTrue(labs.waitForHostedExistence())
-        labs.tap()
-        XCTAssertTrue(app.navigationBars["Labs"].waitForHostedExistence(), "Labs did not open")
+        let about = app.buttons["settings.about"]
+        app.scrollIntoView(about)
+        XCTAssertTrue(about.waitForHostedExistence())
+        about.tap()
+        XCTAssertTrue(app.navigationBars["About"].waitForHostedExistence(), "About did not open")
 
         try app.openThroughTheSystem("encryptedmemories://settings/privacy")
         assertThePrivacySettingsShowTheWidgetsSwitch()

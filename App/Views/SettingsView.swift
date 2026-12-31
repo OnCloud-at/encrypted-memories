@@ -19,6 +19,9 @@ import UploadFeature
 /// Native macOS settings window.
 struct SettingsView: View {
     @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var paneHeight: CGFloat?
+    @State private var showsHiddenMemories = false
     @AppStorage(AppSettingsKey.mapAndPlacesEnabled) private var mapAndPlacesEnabled =
         AppSettingsDefault.mapAndPlacesEnabled
 
@@ -35,13 +38,13 @@ struct SettingsView: View {
 
     var body: some View {
         @Bindable var appModel = appModel
-        VStack(spacing: 0) {
-            MacSettingsTabs(tabs: tabs, selectedTab: $appModel.selectedSettingsTab)
-            Divider()
-            AppBuildInfoLabel()
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 7)
+        MacSettingsTabs(areas: areas, selectedArea: $appModel.selectedSettingsTab, content: pane) { height in
+            guard height != paneHeight else { return }
+            withAnimation(reduceMotion || paneHeight == nil ? nil : .smooth(duration: 0.25)) {
+                paneHeight = height
+            }
         }
+        .frame(width: MacSettingsTabs.width, height: paneHeight)
         .navigationTitle("sidebar.settings")
         .onChange(of: mapAndPlacesEnabled) { _, enabled in
             if !enabled {
@@ -49,8 +52,6 @@ struct SettingsView: View {
                 Task { await NativePlaceNameResolver.shared.cancelPending() }
             }
         }
-        // Leave room for all German tab titles in the native toolbar.
-        .frame(width: 660, height: 520)
         .task {
             await refreshAccountInfo()
             while !Task.isCancelled {
@@ -61,86 +62,86 @@ struct SettingsView: View {
         }
     }
 
-    private var tabs: [MacSettingsTabs.Tab] {
-        var tabs: [MacSettingsTabs.Tab] = []
-        if isAccountAvailable {
-            tabs.append(
-                .init(id: .account, title: String(localized: "settings.account_tab"), systemImage: "person.crop.circle")
-                {
-                    AccountSettingsTab(signOut: {
-                        dismissWindow()
-                        signOut()
-                    })
-                })
+    private var areas: [SettingsArea] {
+        SettingsArea.allCases.filter {
+            switch $0 {
+            case .support, .about: true
+            case .backup: isAccountAvailable && backup != nil
+            case .smartSearch: isAccountAvailable && smartSearch != nil
+            default: isAccountAvailable
+            }
         }
-        tabs.append(
-            .init(id: .support, title: L10n.string("settings.support_tab"), systemImage: "heart") {
-                SupportSettingsTab()
-            })
-        if isAccountAvailable {
-            tabs.append(
-                .init(
-                    id: .library, title: String(localized: "settings.library_tab"),
-                    systemImage: "photo.on.rectangle.angled"
-                ) {
-                    LibrarySettingsTab()
-                })
-            if let memories = appModel.onThisDayHiddenMemories.memories(for: appModel.onThisDayAccount) {
-                tabs.append(
-                    .init(id: .onThisDay, title: L10n.string("onthisday.title"), systemImage: "calendar") {
-                        OnThisDayHiddenMemoriesSettings(
-                            memories: memories, thumbnails: appModel.libraryWindowThumbnails)
-                    })
+    }
+
+    private func pane(_ area: SettingsArea) -> AnyView {
+        AnyView(Form { sections(area) }.formStyle(.grouped))
+    }
+
+    @ViewBuilder private func sections(_ area: SettingsArea) -> some View {
+        switch area {
+        case .account:
+            AccountSettingsTab {
+                dismissWindow()
+                signOut()
             }
-            if let smartSearch {
-                tabs.append(
-                    .init(
-                        id: .smartSearch, title: MLSmartSearchPresentation.productName,
-                        systemImage: "sparkle.magnifyingglass"
-                    ) {
-                        Form {
-                            SmartSearchSettingsSection(controller: smartSearch)
-                        }
-                        .formStyle(.grouped)
-                    })
+        case .support:
+            Section {
+                TipJarView()
+            } header: {
+                Text(L10n.string("settings.tip_jar_title"))
+            } footer: {
+                Text(L10n.string("settings.tip_jar_footer"))
             }
+        case .backup:
             if let backup {
-                tabs.append(
-                    .init(
-                        id: .backup, title: String(localized: "settings.backup_tab"),
-                        systemImage: "arrow.triangle.2.circlepath.icloud"
-                    ) {
-                        BackupSettingsTab(
-                            backup: backup, photoBackup: photoBackup, albumSync: albumSync,
-                            uploadCoordinator: uploadCoordinator, appModel: appModel
-                        )
-                    })
+                BackupSettingsTab(
+                    backup: backup, photoBackup: photoBackup, albumSync: albumSync,
+                    uploadCoordinator: uploadCoordinator, appModel: appModel)
             }
-            tabs.append(
-                .init(id: .privacy, title: L10n.string("settings.privacy_tab"), systemImage: "hand.raised") {
-                    Form {
-                        PrivacySettingsContent()
-                        BugReportSection { data in
-                            let panel = NSSavePanel()
-                            panel.nameFieldStringValue = "Encrypted-Memories-Support.json"
-                            panel.canCreateDirectories = true
-                            guard panel.runModal() == .OK, let url = panel.url else { return .dismissed }
-                            let hasScopedAccess = url.startAccessingSecurityScopedResource()
-                            defer {
-                                if hasScopedAccess { url.stopAccessingSecurityScopedResource() }
-                            }
-                            try OriginalExportWriter.writeData(data, to: url)
-                            return .delivered
+        case .library:
+            if let memories = appModel.onThisDayHiddenMemories.memories(for: appModel.onThisDayAccount) {
+                Section(L10n.string("onthisday.title")) {
+                    Button {
+                        showsHiddenMemories = true
+                    } label: {
+                        HStack {
+                            OnThisDayHiddenMemoriesLabel(memories: memories)
+                            Image(systemName: "chevron.right").accessibilityHidden(true)
                         }
+                        .contentShape(Rectangle())
                     }
-                    .formStyle(.grouped)
-                })
-            tabs.append(
-                .init(id: .labs, title: L10n.string("labs.title"), systemImage: "flask") {
-                    LabsSettingsTab()
-                })
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("onThisDay.settings")
+                    .sheet(isPresented: $showsHiddenMemories) {
+                        VStack(alignment: .trailing) {
+                            OnThisDayHiddenMemoriesView(
+                                memories: memories, thumbnails: appModel.libraryWindowThumbnails)
+                            Button(L10n.string("action.done")) { showsHiddenMemories = false }
+                                .keyboardShortcut(.cancelAction)
+                                .padding([.trailing, .bottom])
+                        }
+                        .frame(minWidth: 480, minHeight: 360)
+                        .environment(\.isScrollEnabled, true)
+                    }
+                }
+            }
+            LibrarySettingsTab()
+        case .smartSearch:
+            if let smartSearch { SmartSearchSettingsSection(controller: smartSearch) }
+        case .privacy:
+            PrivacySettingsContent()
+        case .about:
+            SettingsAboutSections(icon: Image(nsImage: NSApplication.shared.applicationIconImage)) { data in
+                let panel = NSSavePanel()
+                panel.nameFieldStringValue = "Encrypted-Memories-Support.json"
+                panel.canCreateDirectories = true
+                guard panel.runModal() == .OK, let url = panel.url else { return .dismissed }
+                let hasScopedAccess = url.startAccessingSecurityScopedResource()
+                defer { if hasScopedAccess { url.stopAccessingSecurityScopedResource() } }
+                try OriginalExportWriter.writeData(data, to: url)
+                return .delivered
+            }
         }
-        return tabs
     }
 }
 
@@ -169,12 +170,12 @@ private struct BackupSettingsTab: View {
     }
 
     var body: some View {
-        Form {
+        Group {
             if let photoBackup {
                 Section {
                     PhotoLibraryBackupSection(controller: photoBackup)
                 } header: {
-                    Text("settings.photos_backup_section")
+                    Text(L10n.string("settings.photos_backup_scope"))
                 }
             }
             if let albumSync {
@@ -194,7 +195,7 @@ private struct BackupSettingsTab: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(folder.shownPath)
-                                .font(.system(size: 12))
+                                .font(.subheadline)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             if backup.skippedCount.showsIncompleteNotice(for: folder) {
@@ -215,7 +216,7 @@ private struct BackupSettingsTab: View {
                                         Text("settings.backup_folder_waits_for_other_folder_before")
                                     }
                                 }
-                                .font(.system(size: 11))
+                                .font(.footnote)
                                 .foregroundStyle(.orange)
                             }
                         }
@@ -238,9 +239,25 @@ private struct BackupSettingsTab: View {
                 }
                 Button("settings.backup_add_folder", action: pickFolder)
                     .disabled(backup.isSyncing)
+                    .alert(
+                        connectedDriveQuestion.map { Text("settings.backup_folder_use_drive_title \($0.folderPath)") }
+                            ?? Text(""),
+                        isPresented: Binding(
+                            get: { connectedDriveQuestion != nil }, set: { if !$0 { connectedDriveQuestion = nil } }),
+                        presenting: connectedDriveQuestion
+                    ) { question in
+                        Button(L10n.string("action.cancel"), role: .cancel) {}
+                        Button("settings.backup_folder_use_drive_confirm") { backup.useConnectedDrive(question) }
+                    } message: { question in
+                        switch question.notBackedUpCount {
+                        case nil: Text("settings.backup_folder_use_drive_message")
+                        case 0?: Text("settings.backup_folder_use_drive_message_none")
+                        case let count?: Text("settings.backup_folder_use_drive_message \(count)")
+                        }
+                    }
                 if let message = backup.lastMessage {
                     Text(message)
-                        .font(.system(size: 11))
+                        .font(.footnote)
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -274,6 +291,10 @@ private struct BackupSettingsTab: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("backup.excludedPhotos")
+                    .sheet(isPresented: $showsExcludedPhotos) {
+                        MacExcludedPhotosSheet(appModel: appModel, thumbnail: excludedThumbnail)
+                            .environment(\.isScrollEnabled, true)
+                    }
                 } footer: {
                     Text(L10n.string("settings.backup_excluded_footer"))
                 }
@@ -282,25 +303,6 @@ private struct BackupSettingsTab: View {
             BackupMobileDataSection(onChange: { photoBackup?.mobileDataSettingDidChange() })
 
             if let uploadCoordinator { ManualUploadSection(uploadCoordinator) }
-        }
-        .formStyle(.grouped)
-        .sheet(isPresented: $showsExcludedPhotos) {
-            MacExcludedPhotosSheet(appModel: appModel, thumbnail: excludedThumbnail)
-        }
-        .alert(
-            connectedDriveQuestion.map { Text("settings.backup_folder_use_drive_title \($0.folderPath)") } ?? Text(""),
-            isPresented: Binding(
-                get: { connectedDriveQuestion != nil }, set: { if !$0 { connectedDriveQuestion = nil } }),
-            presenting: connectedDriveQuestion
-        ) { question in
-            Button(L10n.string("action.cancel"), role: .cancel) {}
-            Button("settings.backup_folder_use_drive_confirm") { backup.useConnectedDrive(question) }
-        } message: { question in
-            switch question.notBackedUpCount {
-            case nil: Text("settings.backup_folder_use_drive_message")
-            case 0?: Text("settings.backup_folder_use_drive_message_none")
-            case let count?: Text("settings.backup_folder_use_drive_message \(count)")
-            }
         }
     }
 
@@ -316,11 +318,11 @@ private struct BackupSettingsTab: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(display.localizedHeadline)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.subheadline.weight(.medium))
                 BackupWaitExplanation(display)
                 if let detail = display.localizedFolderDetail {
                     Text(detail)
-                        .font(.system(size: 11).monospacedDigit())
+                        .font(.footnote.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
             }
@@ -328,7 +330,7 @@ private struct BackupSettingsTab: View {
             if backup.isSyncing {
                 Button("settings.backup_stop") { backup.stopSync() }
             } else {
-                Button("settings.backup_sync_now") { backup.syncNow() }
+                Button(L10n.string("settings.backup_sync_now")) { backup.syncNow() }
                     .disabled(backup.folders.isEmpty)
             }
         }
@@ -340,7 +342,7 @@ private struct BackupSettingsTab: View {
             }
             if let name = status.currentItemName {
                 Text(name)
-                    .font(.system(size: 11))
+                    .font(.footnote)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -370,7 +372,7 @@ private struct BackupSettingsTab: View {
                     Text(L10n.string("backup.detail_attention \(status.listedParked)"))
                 }
             }
-            .font(.system(size: 11).monospacedDigit())
+            .font(.footnote.monospacedDigit())
             .foregroundStyle(.secondary)
         }
     }
@@ -391,72 +393,22 @@ private struct BackupSettingsTab: View {
 
 private struct AccountSettingsTab: View {
     let signOut: () -> Void
-
     @State private var account = AccountInfo.shared
     @State private var confirmSignOut = false
 
     var body: some View {
-        Form {
+        Group {
+            SettingsAccountSection(
+                email: account.primaryEmail, used: account.driveUsedSpaceBytes, maximum: account.driveMaxSpaceBytes)
             Section {
-                if let used = account.driveUsedSpaceBytes,
-                    let max = account.driveMaxSpaceBytes,
-                    max > 0
-                {
-                    let quota = ProtonStorageQuotaFormatter.presentation(
-                        usedBytes: used,
-                        maximumBytes: max
-                    )
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("settings.storage_used").font(.system(size: 12, weight: .medium))
-                            Spacer()
-                            Text("\(quota.used) / \(quota.maximum)")
-                                .font(.system(size: 11).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        ActivityProgressBar(
-                            fraction: Double(min(used, max)) / Double(max),
-                            accessibilityLabel: String(localized: "settings.storage_used"))
-                    }
-                } else {
-                    Text("settings.storage_unavailable")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
+                Button(L10n.string("settings.sign_out"), role: .destructive) { confirmSignOut = true }
+                    .signOutConfirmation(isPresented: $confirmSignOut, onConfirm: signOut)
             } header: {
-                Text("settings.storage_section")
-            }
-
-            Section {
-                Button(L10n.string("action.sign_out"), role: .destructive) { confirmSignOut = true }
-                Text("settings.sign_out_help")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } header: {
-                Text("settings.account_section")
-            }
-        }
-        .formStyle(.grouped)
-        .signOutConfirmation(isPresented: $confirmSignOut, onConfirm: signOut)
-    }
-}
-
-// MARK: - Support
-
-private struct SupportSettingsTab: View {
-    var body: some View {
-        Form {
-            Section {
-                TipJarView()
-                    .padding(.vertical, 8)
-            } header: {
-                Text(L10n.string("settings.tip_jar_title"))
+                Text("settings.this_mac")
             } footer: {
-                Text(L10n.string("settings.tip_jar_footer"))
+                Text("settings.sign_out_help")
             }
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -470,45 +422,41 @@ private struct LibrarySettingsTab: View {
     @State private var storagePressure: LibraryStoragePressure = .normal
 
     var body: some View {
-        Form {
-            Section {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("settings.offline_cache_label").font(.system(size: 12, weight: .medium))
-                        Text(L10n.fileSize(cacheSize))
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button(role: .destructive) {
-                        confirmDelete = true
-                    } label: {
-                        if deleting {
-                            ProgressSpinner()
-                        } else {
-                            Text("settings.delete_offline_cache_button")
-                        }
-                    }
-                    .disabled(deleting)
+        Section {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("settings.offline_cache_label").font(.subheadline.weight(.medium))
+                    Text(L10n.fileSize(cacheSize))
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
-            } header: {
-                Text("settings.storage_section")
-            } footer: {
-                if storagePressure != .normal {
-                    Text(L10n.string("settings.storage_pressure"))
+                Spacer()
+                Button(role: .destructive) {
+                    confirmDelete = true
+                } label: {
+                    if deleting {
+                        ProgressSpinner()
+                    } else {
+                        Text("settings.delete_offline_cache_button")
+                    }
+                }
+                .disabled(deleting)
+                .alert("alert.delete_offline_cache_title", isPresented: $confirmDelete) {
+                    Button(L10n.string("action.cancel"), role: .cancel) {}
+                    Button(L10n.string("action.delete"), role: .destructive) { delete() }
+                } message: {
+                    Text(L10n.string("settings.clear_cache_message"))
                 }
             }
+        } header: {
+            Text("settings.storage_section")
+        } footer: {
+            Text("settings.offline_cache_detail")
+            if storagePressure != .normal { Text(L10n.string("settings.storage_pressure")) }
         }
-        .formStyle(.grouped)
         .observesStoragePressure($storagePressure)
         .task(id: offline.diskCaches) {
             await offline.diskCaches.followDiskChanges { await refreshSize() }
-        }
-        .alert("alert.delete_offline_cache_title", isPresented: $confirmDelete) {
-            Button(L10n.string("action.cancel"), role: .cancel) {}
-            Button(L10n.string("action.delete"), role: .destructive) { delete() }
-        } message: {
-            Text(L10n.string("settings.clear_cache_message"))
         }
     }
 
@@ -535,87 +483,67 @@ private struct PhotoLibraryBackupSection: View {
     @State private var showFailedList = false
 
     var body: some View {
+        let isAvailable = controller.isAvailable
         Group {
-            if !controller.isAvailable {
+            PhotoLibraryBackupToggle(controller, isAvailable: isAvailable)
+            if !isAvailable {
                 Text("settings.backup_unavailable")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-            } else if !controller.isEnabled {
-                Text(L10n.string("settings.photos_backup_explainer"))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    if controller.accessState.isDenied {
-                        PhotoBackupAccessNote(access: controller.accessState).font(.system(size: 11))
-                    }
-                    Spacer()
-                    Button(L10n.string("settings.photos_backup_enable")) {
-                        Task { await controller.enableFromUserAction() }
-                    }
-                }
             } else {
-                let display = rowModel.displayed
-                // Icon, headline, and action share the headline's first line; details stay below.
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    BackupStatusIcon(display.accessory)
-                        .frame(width: 18, height: 20, alignment: .center)
+                if !controller.isEnabled {
+                    Text(L10n.string("settings.photos_backup_explainer"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if controller.accessState.isDenied {
+                        PhotoBackupAccessNote(access: controller.accessState).font(.footnote)
+                    }
+                } else {
+                    let display = rowModel.displayed
+                    // Icon, headline, and action share the headline's first line; details stay below.
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        BackupStatusIcon(display.accessory)
+                            .frame(width: 18, height: 20, alignment: .center)
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(display.localizedHeadline)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(ProtonColor.textNorm)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .contentTransition(.opacity)
-                        let details = BackupStatusDetails(display) { showFailedList = true }
-                        details
-                        BackupWaitExplanation(display)
-                        details.warning
-                        if let hint = display.localizedLargeBackupHint {
-                            // A large first backup runs: what makes it faster on a Mac (#275).
-                            Text(hint)
-                                .font(.caption)
-                                .foregroundStyle(ProtonColor.textWeak)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(display.localizedHeadline)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(ProtonColor.textNorm)
                                 .fixedSize(horizontal: false, vertical: true)
-                                .transition(.opacity.combined(with: .move(edge: .top)))
+                                .contentTransition(.opacity)
+                            let details = BackupStatusDetails(display) { showFailedList = true }
+                            details
+                            BackupWaitExplanation(display)
+                            details.warning
+                            if let hint = display.localizedLargeBackupHint {
+                                // A large first backup runs: what makes it faster on a Mac (#275).
+                                Text(hint)
+                                    .font(.caption)
+                                    .foregroundStyle(ProtonColor.textWeak)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
+                            }
+                            details.links
+                            details.progress.controlSize(.small).padding(.top, 3)
+                                .accessibilityHidden(display.progressFraction == nil)
                         }
-                        details.links
-                        details.progress.controlSize(.small).padding(.top, 3)
-                            .accessibilityHidden(display.progressFraction == nil)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .sheet(isPresented: $showFailedList) {
+                            MacFailedBackupSheet(source: .backup(controller))
+                        }
 
-                    VStack(alignment: .trailing, spacing: 8) {
-                        if controller.isUserPaused {
-                            Button(L10n.string("settings.photos_backup_resume")) {
-                                Task { await controller.resumeBackup() }
-                            }
-                        } else if controller.isSyncing {
-                            Button(L10n.string("settings.photos_backup_pause")) { controller.pauseBackup() }
-                        } else {
-                            Button("settings.backup_sync_now") {
-                                Task { await controller.retryFailedAndSync() }
-                            }
-                        }
+                        PhotoLibraryBackupActionButton(controller, isAvailable: isAvailable)
                     }
-                }
-                if display.asksForPhotoAccess || controller.accessState == .limited {
-                    PhotoBackupAccessNote(access: display.asksForPhotoAccess ? .denied : controller.accessState)
-                        .font(.system(size: 11))
-                }
-                if let message = controller.lastMessage {
-                    Text(message)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                HStack {
-                    Spacer()
-                    Button(L10n.string("settings.photos_backup_disable")) { controller.disableFromUserAction() }
-                        .controlSize(.small)
-                }
-                .sheet(isPresented: $showFailedList) {
-                    MacFailedBackupSheet(source: .backup(controller))
+                    if display.asksForPhotoAccess || controller.accessState == .limited {
+                        PhotoBackupAccessNote(access: display.asksForPhotoAccess ? .denied : controller.accessState)
+                            .font(.footnote)
+                    }
+                    if let message = controller.lastMessage {
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
         }
@@ -666,6 +594,7 @@ private struct MacFailedBackupSheet: View {
                 .listThumbnail(for:)
         )
         .frame(minWidth: 700, idealWidth: 800, minHeight: 420, idealHeight: 550)
+        .environment(\.isScrollEnabled, true)
     }
 }
 
@@ -696,12 +625,12 @@ private struct AlbumSyncSection: View {
             }
             if controller.accessState.isDenied {
                 Text("settings.photos_backup_denied_macos")
-                    .font(.system(size: 11))
+                    .font(.footnote)
                     .foregroundStyle(.orange)
             }
             if let message = controller.lastMessage {
                 Text(message)
-                    .font(.system(size: 11))
+                    .font(.footnote)
                     .foregroundStyle(controller.lastMessageStyle == .information ? Color.secondary : Color.red)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -721,6 +650,7 @@ private struct AlbumSyncSection: View {
             }
             .sheet(isPresented: $showPicker) {
                 AlbumPickerSheet(controller: controller)
+                    .environment(\.isScrollEnabled, true)
             }
             .sheet(
                 isPresented: Binding(
@@ -740,7 +670,7 @@ private struct AlbumSyncSection: View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(album.title)
-                    .font(.system(size: 12))
+                    .font(.subheadline)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 HStack(spacing: 6) {
@@ -754,7 +684,7 @@ private struct AlbumSyncSection: View {
                         } label: {
                             HStack(spacing: 2) {
                                 Text(album.localizedRowStatusDescription)
-                                Image(systemName: "chevron.right").font(.system(size: 9))
+                                Image(systemName: "chevron.right").font(.caption2)
                             }
                             .foregroundStyle(album.statusColor(isActive: isActive))
                         }
@@ -765,7 +695,7 @@ private struct AlbumSyncSection: View {
                             .foregroundStyle(album.statusColor(isActive: isActive))
                     }
                 }
-                .font(.system(size: 11).monospacedDigit())
+                .font(.footnote.monospacedDigit())
                 .foregroundStyle(.secondary)
             }
             Spacer()
@@ -792,7 +722,7 @@ private struct AlbumSyncSection: View {
         VStack(alignment: .leading, spacing: 4) {
             if let detail = controller.progress.localizedDetail {
                 Text(detail)
-                    .font(.system(size: 11).monospacedDigit())
+                    .font(.footnote.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             ProgressSpinner()
@@ -841,7 +771,7 @@ private struct AlbumPickerSheet: View {
                                 .truncationMode(.middle)
                             Spacer()
                             Text(L10n.string("settings.albumsync_photo_count \(album.assetCount)"))
-                                .font(.system(size: 11).monospacedDigit())
+                                .font(.footnote.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -854,7 +784,7 @@ private struct AlbumPickerSheet: View {
 
             HStack {
                 Text(L10n.string("settings.albumsync_picker_selected \(draft.count)"))
-                    .font(.system(size: 11).monospacedDigit())
+                    .font(.footnote.monospacedDigit())
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button(L10n.string("action.cancel")) { dismiss() }
@@ -884,16 +814,5 @@ private struct AlbumPickerSheet: View {
                 if checked { draft.insert(id) } else { draft.remove(id) }
             }
         )
-    }
-}
-
-// MARK: - Labs
-
-private struct LabsSettingsTab: View {
-    var body: some View {
-        Form {
-            LabsSettingsSection()
-        }
-        .formStyle(.grouped)
     }
 }

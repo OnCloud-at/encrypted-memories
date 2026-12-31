@@ -1188,9 +1188,16 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             controller.syncNow()
             await controller.retryFailedAndSync()
 
-            XCTAssertFalse(controller.isAvailable)
+            let isAvailable = controller.isAvailable
+            XCTAssertFalse(isAvailable)
             XCTAssertFalse(controller.isSyncing)
+            XCTAssertNil(controller.settingsAction(isAvailable: isAvailable))
             XCTAssertEqual(controller.lastMessage, L10n.string("backup.error_local_state_unavailable"))
+            XCTAssertTrue(controller.canChangeConsent(isAvailable: isAvailable))
+            controller.disableBackup()
+            XCTAssertFalse(controller.isEnabled)
+            XCTAssertFalse(controller.canChangeConsent(isAvailable: isAvailable))
+            XCTAssertFalse(defaults.bool(forKey: "photoBackup.enabled.v1"))
             await controller.shutdown()
         }
 
@@ -3170,6 +3177,10 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertEqual(
                 BackupSettingsSummary(isAvailable: true, isEnabled: true, isUserPaused: false, display: display),
                 .incomplete)
+            XCTAssertNil(
+                controller.settingsAction(isAvailable: controller.isAvailable),
+                "Settings must not offer a manual pass without Photos access")
+            await controller.retryFailedAndSync()
             XCTAssertEqual(launch.scan.starts.count, 0, "no pass runs without the access")
             await controller.shutdown()
         }

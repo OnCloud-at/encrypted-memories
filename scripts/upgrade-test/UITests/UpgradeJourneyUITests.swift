@@ -88,7 +88,7 @@ final class UpgradeJourneyUITests: XCTestCase {
         static let largerThumbnails = "Larger thumbnails"
         /// `library.title` (en), PhotosCore Localizable.xcstrings.
         static let libraryMenu = "Library"
-        /// `settings.backup_tab` (en) in App/Localizable.xcstrings; `settings.section_backup` (en) in iOSApp.
+        /// `settings.backup_tab` (en), PhotosCore Localizable.xcstrings.
         static let backupTab = "Backup"
         /// `a11y.photo` (en) plus the capture date, PhotosCore Localizable.xcstrings: "Photo, <date>".
         static let photoLabelPrefix = "Photo, "
@@ -102,6 +102,7 @@ final class UpgradeJourneyUITests: XCTestCase {
         static let done = "Done"
         /// Accessibility identifier of the Smart Search switch in MLSearchFeature, not a localized string.
         static let smartSearchToggle = "smartsearch.toggle"
+        static let backupToggle = "backup.photos.toggle"
         /// `library.title_activity` (en), PhotosCore Localizable.xcstrings; the library title while it updates.
         static let libraryUpdatingTitle = "Library is updating"
     }
@@ -701,7 +702,8 @@ final class UpgradeJourneyUITests: XCTestCase {
                     + "frame empty=\(tab.frame.isEmpty)")
             let acknowledged = {
                 if title == JourneyStrings.backupTab {
-                    return tab.isSelected || settings.buttons[JourneyStrings.enableBackup].exists
+                    return settings.switches[JourneyStrings.backupToggle].exists
+                        || settings.buttons[JourneyStrings.enableBackup].exists
                         || settings.buttons[JourneyStrings.turnOffBackup].exists
                 }
                 return settings.switches[JourneyStrings.smartSearchToggle].exists
@@ -728,19 +730,36 @@ final class UpgradeJourneyUITests: XCTestCase {
 
         #endif
         if point.hasPrefix("backup.") {
+            let toggle = app.switches[JourneyStrings.backupToggle]
             let enable = app.buttons[JourneyStrings.enableBackup]
+            let turnOff = app.buttons[JourneyStrings.turnOffBackup]
+            let historicalControl = verifiesUpgrade ? turnOff : enable
+            XCTAssertTrue(
+                Self.waitUntil({ toggle.exists || historicalControl.exists }, timeout: Self.mustAppearTimeout),
+                "The Photos backup control is missing")
             if verifiesUpgrade {
-                XCTAssertFalse(enable.exists, "The saved backup preference was lost")
+                if toggle.exists {
+                    XCTAssertTrue(Self.switchIsEnabled(toggle.value), "The saved backup preference was lost")
+                } else {
+                    XCTAssertTrue(turnOff.exists, "The saved backup preference was lost")
+                }
                 let settled = app.staticTexts[JourneyStrings.completedBackupHeadline]
                 XCTAssertTrue(Self.appears(settled, timeout: 180), "Backup remains unfinished after the upgrade")
             } else {
-                XCTAssertTrue(Self.appears(enable))
+                if toggle.exists {
+                    XCTAssertEqual(String(describing: toggle.value ?? ""), "0", "Backup must start off before consent")
+                }
                 #if os(macOS)
+                    let control = toggle.exists ? toggle : enable
                     try uncover(
-                        enable, in: app.windows[JourneyStrings.settingsTitle], name: JourneyStrings.enableBackup)
-                    enable.click()
+                        control, in: app.windows[JourneyStrings.settingsTitle], name: control.label)
+                    control.click()
                 #else
-                    enable.tap()
+                    if toggle.exists {
+                        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+                    } else {
+                        enable.tap()
+                    }
                 #endif
             }
         } else {

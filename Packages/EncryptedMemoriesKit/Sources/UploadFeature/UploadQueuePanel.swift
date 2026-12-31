@@ -28,7 +28,9 @@ public struct ManualUploadSection: View {
                     }
                 }
                 Button(L10n.string("upload.queue_title")) { showsQueue = true }
-                    .popover(isPresented: $showsQueue) { UploadQueuePanel(coordinator: coordinator) }
+                    .popover(isPresented: $showsQueue) {
+                        UploadQueuePanel(coordinator: coordinator).environment(\.isScrollEnabled, true)
+                    }
             }
         }
     }
@@ -160,12 +162,21 @@ public struct UploadQueuePanel: View {
                 title: nil, detail: L10n.string("upload.state_uploading \(Int(p * 100))"), fraction: p,
                 accessibilityName: item.displayName)
         } else {
-            Text(item.statusLabel)
-                .remoteFailure(.compact, retryable: item.offersRemoteRetry && item.state != .cancelled)
+            let status = Self.status(for: item, isOnline: NetworkMonitor.shared.canAttemptRequest)
+            Text(status.message)
                 .font(.caption)
                 .foregroundStyle(color(for: item.state))
                 .lineLimit(2)
+            if let hint = status.hint {
+                Text(hint).font(.caption).foregroundStyle(.secondary)
+            }
         }
+    }
+
+    static func status(for item: UploadItem, isOnline: Bool) -> (message: String, hint: String?) {
+        let offline = RetryButton.waitsForConnection(
+            retryable: item.offersRemoteRetry && item.state != .cancelled, needsNetwork: true, online: isOnline)
+        return (item.statusLabel, offline ? L10n.string("offline.content_title") : nil)
     }
 
     @ViewBuilder private func icon(for item: UploadItem) -> some View {

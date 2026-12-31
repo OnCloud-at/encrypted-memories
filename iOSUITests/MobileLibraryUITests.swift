@@ -1072,10 +1072,24 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(firstPhoto.waitForHostedExistence())
     }
 
-    func testReportingAProblemDoesNotRequireSavingAFileFirst() {
+    func testReportingAProblemDoesNotRequireSavingAFileFirst() throws {
         launch()
         XCTAssertTrue(firstPhoto.waitForHostedExistence())
         app.settingsButton.tap()
+        let support = app.buttons["settings.support"]
+        XCTAssertTrue(support.waitForHostedExistence())
+        keepScreenshot("Settings with Support near the top")
+        let about = app.buttons["settings.about"]
+        app.scrollIntoView(about)
+        XCTAssertTrue(about.waitForHostedExistence())
+        about.tap()
+        let name = app.staticTexts["Encrypted Memories"]
+        XCTAssertTrue(name.waitForHostedExistence())
+        keepScreenshot("About with the app icon")
+        // The icon is decorative and has no accessibility element. Sample its teal background beside the title.
+        let iconPoint = CGPoint(x: name.frame.minX - 20, y: name.frame.midY)
+        let pixel = try app.screenshotPixel(at: iconPoint, in: app.windows.firstMatch.frame)
+        XCTAssertGreaterThan(Int(pixel[1]) - Int(pixel[0]), 25, "About must show the app icon beside its name")
         let report = app.buttons["settings.reportBug"]
         let save = app.buttons["settings.saveSupportFile"]
         app.scrollIntoView(save)
@@ -1083,6 +1097,17 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(report.waitForHostedExistence())
         XCTAssertTrue(report.isEnabled)
         XCTAssertTrue(save.isEnabled)
+        save.tap()
+        let sharePreview = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Encrypted-Memories-Support")
+        ).firstMatch
+        XCTAssertTrue(sharePreview.waitForHostedExistence(), "The support file must open in the native share sheet")
+        keepScreenshot("Support file share sheet")
+        // The file preview is at the top of the native card. Tap outside the card without choosing an activity.
+        sharePreview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+            .withOffset(CGVector(dx: 0, dy: -72)).tap()
+        XCTAssertTrue(sharePreview.waitForHostedDisappearance())
+        XCTAssertTrue(report.waitForHostedExistence())
         keepScreenshot("Report a problem and save a support file")
     }
 

@@ -25,6 +25,9 @@ public struct TipJarView: View {
                 .foregroundStyle(ProtonColor.textWeak)
 
             storeContent
+                #if os(macOS)
+                    .frame(minHeight: 40 * CGFloat(productIdentifiers.count))
+                #endif
         }
         .task { await loadProducts() }
     }

@@ -53,7 +53,7 @@ final class MobileAppLockUITests: XCTestCase {
         privacy.tap()
         let widget = app.switches["settings.privacy.widgets"]
         XCTAssertTrue(widget.waitForHostedExistence(), "Privacy must offer the Widgets switch")
-        XCTAssertEqual(widget.label, "Widgets")
+        XCTAssertEqual(widget.label, "Show Photos in Widgets")
         XCTAssertEqual(widget.value as? String, "0", "widgets stay off until the person turns them on")
         let footer = app.staticTexts["settings.privacy.widgets.footer"]
         // On a small display the widget footer and the App Lock rows lie below the visible part of the list.

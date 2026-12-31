@@ -12,26 +12,16 @@ public struct LabsSettingsSection: View {
     public var body: some View {
         Section {
             if features.isEmpty {
-                ContentUnavailableView {
-                    Label {
-                        // The title wraps instead of truncating in long languages and large text sizes.
-                        Text(L10n.string("labs.empty_title"))
-                            .fixedSize(horizontal: false, vertical: true)
-                    } icon: {
-                        Image(systemName: "flask")
-                    }
-                } description: {
-                    Text(L10n.string("labs.empty_message"))
-                }
-                // A macOS grouped form does not give the view the full row, which leaves it off-center.
-                .frame(maxWidth: .infinity)
+                Text(L10n.string("labs.empty_title")).foregroundStyle(.secondary)
             } else {
                 ForEach(features) { feature in
                     LabFeatureToggle(feature: feature)
                 }
             }
+        } header: {
+            Text(L10n.string("labs.title"))
         } footer: {
-            Text(L10n.string("labs.intro"))
+            if !features.isEmpty { Text(L10n.string("labs.intro")) }
         }
     }
 }
