@@ -72,6 +72,11 @@ final class ProjectHygieneTests: XCTestCase {
         let translations = try XCTUnwrap(
             PropertyListSerialization.propertyList(from: Data(contentsOf: german), format: nil) as? [String: String]
         )
+        let macGerman = try Data(contentsOf: appDir.appendingPathComponent("de.lproj/InfoPlist.strings"))
+        let macTranslations = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: macGerman, format: nil) as? [String: String])
+        XCTAssertNotNil(translations["NSMotionUsageDescription"])
+        XCTAssertNotNil(macTranslations["NSPhotoLibraryUsageDescription"])
         XCTAssertEqual(
             translations["NSFaceIDUsageDescription"], "Die App verwendet Face ID, um deine Mediathek zu entsperren."
         )

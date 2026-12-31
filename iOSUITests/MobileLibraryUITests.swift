@@ -71,6 +71,8 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(next.waitForHostedExistence(), "The update appears while the backup is running")
         let title = app.staticTexts["introduction.title.0"]
         XCTAssertTrue(title.waitForHostedExistence())
+        XCTAssertEqual(title.label, "Sammlungen, neu geordnet")
+        XCTAssertTrue(app.staticTexts["Neu in dieser Version"].exists)
         title.swipeLeft()
         let picture = app.scrollViews["introduction.picture.1"]
         XCTAssertTrue(picture.waitForHostedExistence())
@@ -112,6 +114,7 @@ final class MobileLibraryUITests: XCTestCase {
         app = UITestApplication.make()
         app.launchArguments += [
             "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesIntroductionFirstSignIn",
+            "-EncryptedMemoriesSmartCollectionsFixture",
             "-EncryptedMemoriesIntroductionReset", "-AppleLanguages", "(de)", "-AppleLocale", "de_AT",
         ]
         app.resetAuthorizationStatus(for: .photos)
@@ -119,8 +122,19 @@ final class MobileLibraryUITests: XCTestCase {
 
         let next = app.buttons["introduction.next"]
         XCTAssertTrue(next.waitForHostedExistence())
+        let title = app.staticTexts["introduction.title.0"]
+        XCTAssertTrue(title.waitForHostedExistence())
+        XCTAssertEqual(title.label, "Sammlungen")
+        XCTAssertFalse(app.staticTexts["Neu in dieser Version"].exists)
         next.tap()
-        XCTAssertTrue(app.staticTexts["introduction.title.1"].waitForHostedExistence())
+        let people = app.staticTexts["introduction.title.1"]
+        XCTAssertTrue(people.waitForHostedExistence())
+        XCTAssertEqual(people.label, "Personen und intelligente Sammlungen")
+        let detail = app.scrollViews["introduction.picture.1"]
+        let recognition = NSPredicate(format: "label CONTAINS %@", "Gesichter auf deinem Gerät")
+        XCTAssertTrue(detail.staticTexts.matching(recognition).firstMatch.waitForHostedExistence())
+        next.tap()
+        XCTAssertTrue(app.staticTexts["introduction.title.2"].waitForHostedExistence())
         next.tap()
 
         let backup = app.switches["introduction.backup"]
