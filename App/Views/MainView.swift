@@ -1560,8 +1560,7 @@ struct MainView: View {
     }
 
     private var gridFillOrder: GridFillOrder {
-        selection == .all && committedSearchText.isEmpty && searchPerson == nil && !activeRefinement.isActive
-            ? .newestBottomTrailing : .topLeading
+        showsUnfilteredLibrary ? .library : .topLeading
     }
 
     /// Filters apply to the Mediathek only; albums and smart collections keep their own contents.

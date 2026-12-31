@@ -314,7 +314,7 @@ struct MetalProductionGridView: NSViewRepresentable {
         }
         switch initialViewportPlacement {
         case .automatic:
-            return gridFillOrder == .newestBottomTrailing ? .newest : .oldest
+            return gridFillOrder.opensAtNewest ? .newest : .oldest
         case .newest:
             return .newest
         case .oldest:

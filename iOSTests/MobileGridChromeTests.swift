@@ -1,10 +1,12 @@
 import DesignSystemCore
+import GridCore
 import MediaByteCache
 import MediaCacheCore
 import MediaCacheUIKitAdapter
 import MediaFeedCore
 import PhotosCore
 import SwiftUI
+import TimelineUIKitAdapter
 import UIKit
 import XCTest
 
@@ -95,6 +97,276 @@ final class MobileGridChromeTests: XCTestCase {
             XCTAssertEqual(grid.scrollView.contentInset.top, safeTop, accuracy: 0.5, evidence)
             bar?.removeFromSuperview()
         }
+
+        grid.configure(
+            items: Array(items.prefix(1)), contentRevision: 2, thumbnailFeed: feed, level: 0, fillOrder: .library)
+        let fit = try XCTUnwrap(grid.accessibilityFramePlan())
+        XCTAssertEqual(fit.visibleSlots.first { $0.index == 0 }?.column, 0)
+        XCTAssertEqual(grid.scrollView.verticalOffsetRange.lowerBound, grid.scrollView.verticalOffsetRange.upperBound)
+        let anchor = try XCTUnwrap(grid.currentScrollAnchor())
+
+        grid.frame.size.height = fit.contentSize.height - fit.slotSide / 4
+        grid.setNeedsLayout()
+        grid.layoutIfNeeded()
+        XCTAssertGreaterThan(
+            grid.scrollView.verticalOffsetRange.upperBound, grid.scrollView.verticalOffsetRange.lowerBound)
+        let resizedAnchor = try XCTUnwrap(grid.currentScrollAnchor())
+        XCTAssertEqual(resizedAnchor.itemID, anchor.itemID)
+        XCTAssertEqual(resizedAnchor.topOffset, anchor.topOffset, accuracy: 1)
+
+        // Keep the viewport's bottom aligned with the window so a bar can occupy it without changing the safe area.
+        let bottom = try XCTUnwrap(fit.visibleSlots.first { $0.index == 0 }?.slotRect.maxY)
+        let height = ceil(bottom + 24)
+        grid.frame = CGRect(x: bounds.minX, y: bounds.maxY - height, width: bounds.width, height: height)
+        let bar = UITabBar(frame: CGRect(x: 0, y: bounds.maxY - 72, width: bounds.width, height: 72))
+        bar.items = [UITabBarItem(title: "Library", image: nil, tag: 0)]
+        bar.isHidden = true
+        controller.view.addSubview(bar)
+        grid.setNeedsLayout()
+        grid.layoutIfNeeded()
+        let unchangedBounds = grid.bounds
+        let unchangedSafeArea = grid.safeAreaInsets
+        XCTAssertGreaterThan(unchangedSafeArea.bottom, 24)
+        XCTAssertEqual(grid.accessibilityFramePlan()?.visibleSlots.first { $0.index == 0 }?.column, 0)
+
+        let originalSlot = try XCTUnwrap(grid.accessibilityFramePlan()?.visibleSlots.first?.viewportRect)
+        grid.selectionMode = true
+        bar.isHidden = false
+        window.layoutIfNeeded()
+        grid.setNeedsLayout()
+        grid.layoutIfNeeded()
+        XCTAssertEqual(grid.bounds, unchangedBounds)
+        XCTAssertEqual(grid.safeAreaInsets, unchangedSafeArea)
+        XCTAssertEqual(grid.scrollView.contentInset.bottom, unchangedSafeArea.bottom, accuracy: 1)
+        XCTAssertGreaterThan(fit.columns, 1)
+        XCTAssertEqual(grid.accessibilityFramePlan()?.visibleSlots.first?.viewportRect, originalSlot)
+        XCTAssertGreaterThan(
+            grid.scrollView.verticalOffsetRange.upperBound, grid.scrollView.verticalOffsetRange.lowerBound)
+
+        grid.selectionMode = false
+        bar.isHidden = true
+        grid.setNeedsLayout()
+        grid.layoutIfNeeded()
+        XCTAssertEqual(grid.bounds, unchangedBounds)
+        XCTAssertEqual(grid.safeAreaInsets, unchangedSafeArea)
+        XCTAssertEqual(grid.scrollView.contentInset.bottom, 0, accuracy: 1)
+        XCTAssertEqual(grid.accessibilityFramePlan()?.visibleSlots.first { $0.index == 0 }?.column, 0)
+
+        // Start with the bar present, then select. Removing its inset must also keep the photo still.
+        bar.isHidden = false
+        grid.frame.origin.y -= 1
+        grid.frame.size.height += 1
+        grid.setNeedsLayout()
+        grid.layoutIfNeeded()
+        let withBar = try XCTUnwrap(grid.accessibilityFramePlan()?.visibleSlots.first)
+        XCTAssertEqual(withBar.column, fit.columns - 1)
+        grid.selectionMode = true
+        bar.isHidden = true
+        grid.setNeedsLayout()
+        grid.layoutIfNeeded()
+        XCTAssertEqual(grid.accessibilityFramePlan()?.visibleSlots.first?.viewportRect, withBar.viewportRect)
+        grid.selectionMode = false
+
+        // A fitting grid at offset zero shares both ends. Shortening it must keep the first photo in place.
+        bar.isHidden = false
+        grid.frame = CGRect(x: bounds.minX, y: bounds.maxY - 600, width: 896, height: 600)
+        grid.setNeedsLayout()
+        grid.layoutIfNeeded()
+        func loadRows(_ count: Int, startingAt start: Int = 0, selecting: Bool = false, provisional: Bool = false) {
+            grid.configure(
+                items: Array(items[start..<(start + count)]), contentRevision: UInt64(count), thumbnailFeed: feed,
+                level: 0, gridProfile: UIKitTimelineGridProfileAdapter().profile(forBounds: grid.bounds),
+                fillOrder: .library, selectionMode: selecting, isProvisionalPresentation: provisional)
+        }
+        loadRows(8)
+        let twoRows = try XCTUnwrap(grid.accessibilityFramePlan())
+        XCTAssertEqual(twoRows.columns, 4)
+        XCTAssertGreaterThan(grid.scrollView.contentInset.bottom, 0)
+        XCTAssertEqual(grid.scrollView.verticalOffsetRange, 0...0)
+        let fittedFrame = grid.frame
+
+        grid.frame.origin.y += 250
+        grid.frame.size.height = 350
+        grid.setNeedsLayout()
+        grid.layoutIfNeeded()
+        XCTAssertGreaterThan(grid.scrollView.verticalOffsetRange.upperBound, 0)
+        XCTAssertEqual(grid.scrollView.contentOffset.y, 0, accuracy: 1)
+        XCTAssertEqual(grid.currentScrollAnchor()?.itemID, items[0].uid)
+
+        let shortenedFrame = grid.frame
+        grid.frame = fittedFrame
+        grid.setNeedsLayout()
+        grid.layoutIfNeeded()
+        XCTAssertEqual(grid.scrollView.verticalOffsetRange, 0...0)
+        grid.scrollToLatest()
+        grid.frame = shortenedFrame
+        grid.setNeedsLayout()
+        grid.layoutIfNeeded()
+        XCTAssertEqual(grid.scrollView.contentOffset.y, grid.scrollView.verticalOffsetRange.upperBound, accuracy: 1)
+        let newestAfterRetap = try XCTUnwrap(grid.accessibilityFramePlan()?.visibleSlots.first { $0.index == 7 })
+        XCTAssertLessThanOrEqual(
+            newestAfterRetap.viewportRect.maxY, grid.bounds.height - grid.scrollView.contentInset.bottom + 1)
+
+        // Without a bottom bar the safe area still belongs to the previous photo-anchor calculation.
+        bar.isHidden = true
+        grid.frame = CGRect(x: bounds.minX, y: bounds.maxY - 600, width: 896, height: 600)
+        grid.setNeedsLayout()
+        grid.layoutIfNeeded()
+        loadRows(40)
+        grid.scrollToLatest(animated: false)
+        XCTAssertEqual(grid.scrollView.contentInset.bottom, 0)
+        XCTAssertGreaterThan(grid.safeAreaInsets.bottom, 2)
+        let newestOffset = grid.scrollView.contentOffset.y
+        XCTAssertEqual(newestOffset, 1_650, accuracy: 1)
+        let photo = try XCTUnwrap(grid.currentScrollAnchor())
+        XCTAssertEqual(photo.itemID, items[32].uid)
+        grid.frame.origin.y += 250
+        grid.frame.size.height = 350
+        grid.setNeedsLayout()
+        grid.layoutIfNeeded()
+        XCTAssertEqual(grid.scrollView.contentOffset.y, newestOffset, accuracy: 1)
+        XCTAssertEqual(grid.currentScrollAnchor()?.itemID, photo.itemID)
+
+        // The first photo of a row may change on upload. The scroll view stays where it is.
+        loadRows(41)
+        grid.restoreScrollAnchor(.init(itemID: items[9].uid, topOffset: 0))
+        XCTAssertEqual(grid.scrollView.contentOffset.y, 675, accuracy: 1)
+        loadRows(42)
+        XCTAssertEqual(grid.scrollView.contentOffset.y, 675, accuracy: 1)
+
+        // A fresh library barely overflowing below the navigation bar still opens at the top.
+        controller.additionalSafeAreaInsets = UIEdgeInsets(
+            top: 80 - window.safeAreaInsets.top, left: 0, bottom: 0, right: 0)
+        grid.frame = CGRect(x: 0, y: 0, width: 896, height: 720)
+        window.layoutIfNeeded()
+        grid.setNeedsLayout()
+        grid.layoutIfNeeded()
+        loadRows(0)
+        loadRows(9)
+        XCTAssertEqual(grid.scrollView.contentOffset.y, -80, accuracy: 1)
+        XCTAssertEqual(grid.currentScrollAnchor()?.itemID, items[0].uid)
+        grid.scrollToLatest(animated: false)
+        XCTAssertEqual(grid.scrollView.contentOffset.y, 1, accuracy: 0.1)
+        XCTAssertTrue(grid.scrollView.verticalOffsetRange.contains(grid.scrollView.contentOffset.y))
+
+        // A late tab bar follows the newest row until a selection swap needs to keep the current photo.
+        controller.additionalSafeAreaInsets = .zero
+        grid.frame = CGRect(x: 0, y: bounds.maxY - 770, width: 896, height: 720)
+        bar.frame.origin.y = grid.frame.maxY - bar.frame.height
+        func showBar(_ visible: Bool, safeBottom: CGFloat? = nil) {
+            controller.additionalSafeAreaInsets.bottom = safeBottom ?? (visible ? 122 : 0)
+            bar.isHidden = !visible
+            window.layoutIfNeeded()
+            grid.setNeedsLayout()
+            grid.layoutIfNeeded()
+        }
+        showBar(false)
+        loadRows(0)
+        loadRows(40)
+        XCTAssertEqual(grid.scrollView.contentOffset.y, 1_530, accuracy: 1)
+        showBar(true)
+        XCTAssertEqual(grid.scrollView.contentOffset.y, grid.scrollView.verticalOffsetRange.upperBound, accuracy: 1)
+
+        loadRows(40, selecting: true)
+        showBar(false)
+        grid.scrollToLatest(animated: false)
+        XCTAssertEqual(grid.safeAreaInsets.bottom, 0, accuracy: 1)
+        let formerBottom = grid.scrollView.contentOffset.y
+        let last = try XCTUnwrap(grid.accessibilityFramePlan()?.visibleSlots.last)
+        loadRows(40)
+        showBar(true)
+        XCTAssertGreaterThan(grid.safeAreaInsets.bottom, 72)
+        XCTAssertGreaterThan(grid.scrollView.verticalOffsetRange.upperBound, formerBottom)
+        XCTAssertEqual(grid.accessibilityFramePlan()?.visibleSlots.last?.viewportRect, last.viewportRect)
+
+        // A new list uses the normal bar even when it arrived after layout.
+        loadRows(9)
+        grid.scrollToTop()
+        let first = try XCTUnwrap(grid.accessibilityFramePlan()?.visibleSlots.first)
+        XCTAssertEqual(first.column, 3)
+        loadRows(9, selecting: true)
+        showBar(false)
+        XCTAssertEqual(grid.safeAreaInsets.bottom, 0, accuracy: 1)
+        XCTAssertEqual(grid.accessibilityFramePlan()?.visibleSlots.first?.viewportRect, first.viewportRect)
+
+        // The photos can arrive before the normal tab bar, at the same window size.
+        loadRows(0)
+        loadRows(9)
+        XCTAssertEqual(grid.accessibilityFramePlan()?.visibleSlots.last?.column, 0)
+        showBar(true)
+        XCTAssertGreaterThan(grid.scrollView.verticalOffsetRange.upperBound, 0)
+        grid.scrollToLatest(animated: false)
+        let newest = try XCTUnwrap(grid.accessibilityFramePlan()?.visibleSlots.last)
+        XCTAssertEqual(newest.index, 8)
+        XCTAssertEqual(newest.column, 3)
+
+        // Zoom back into overflow. The last photo follows the centre column instead of starting a fitted row.
+        let suite = UUID().uuidString
+        grid.levelDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { grid.levelDefaults.removePersistentDomain(forName: suite) }
+        grid.zoomOutOneStep()
+        grid.endZoom()
+        grid.zoomInOneStep()
+        grid.endZoom()
+        let zoomed = try XCTUnwrap(grid.accessibilityFramePlan()?.visibleSlots.last)
+        XCTAssertEqual(zoomed.index, newest.index)
+        XCTAssertEqual(zoomed.column, 1)
+
+        // Done can lay out the grid before the tab bar has returned.
+        loadRows(9, selecting: true)
+        showBar(false)
+        loadRows(9)
+        grid.setNeedsLayout()
+        grid.layoutIfNeeded()
+        XCTAssertEqual(grid.accessibilityFramePlan()?.visibleSlots.last?.column, zoomed.column)
+        controller.additionalSafeAreaInsets.bottom = 122
+        window.layoutIfNeeded()
+        XCTAssertEqual(grid.accessibilityFramePlan()?.visibleSlots.last?.column, zoomed.column)
+        showBar(true)
+        XCTAssertEqual(grid.accessibilityFramePlan()?.visibleSlots.last?.column, zoomed.column)
+
+        // On iPad the selection toolbar changes the safe area, but there is no bottom bar to change the inset.
+        // More rows keep the grid scrollable without that bar.
+        showBar(false, safeBottom: 122)
+        loadRows(13)
+        grid.scrollToLatest(animated: false)
+        grid.zoomOutOneStep()
+        grid.endZoom()
+        grid.zoomInOneStep()
+        grid.endZoom()
+        let column = try XCTUnwrap(grid.accessibilityFramePlan()?.visibleSlots.last).column
+        loadRows(13, selecting: true)
+        showBar(false, safeBottom: 176)
+        loadRows(13)
+        showBar(false, safeBottom: 122)
+        XCTAssertEqual(grid.accessibilityFramePlan()?.visibleSlots.last?.column, column)
+
+        func resizeLibrary(to height: CGFloat) {
+            grid.frame = CGRect(x: 0, y: 0, width: 896, height: height)
+            grid.setNeedsLayout()
+            grid.layoutIfNeeded()
+        }
+        showBar(false, safeBottom: 0)
+        loadRows(0)
+        resizeLibrary(to: 440)
+        loadRows(12)
+        grid.scrollToLatest(animated: false)
+        XCTAssertGreaterThan(grid.scrollView.contentOffset.y, 0)
+        resizeLibrary(to: 840)
+        let fittedRange = grid.scrollView.verticalOffsetRange
+        XCTAssertEqual(fittedRange.lowerBound, fittedRange.upperBound, accuracy: 1)
+        resizeLibrary(to: 440)
+        XCTAssertEqual(grid.scrollView.contentOffset.y, grid.scrollView.verticalOffsetRange.upperBound, accuracy: 1)
+        XCTAssertTrue(grid.accessibilityFramePlan()?.visibleSlots.contains { $0.index == 11 } == true)
+
+        loadRows(0)
+        resizeLibrary(to: 540)
+        loadRows(8, startingAt: 1, provisional: true)
+        XCTAssertEqual(grid.accessibilityFramePlan()?.visibleSlots.count, 8)
+        loadRows(9, provisional: true)
+        XCTAssertEqual(grid.scrollView.contentOffset.y, grid.scrollView.verticalOffsetRange.upperBound, accuracy: 1)
+        let newestAfterPrepend = try XCTUnwrap(grid.accessibilityFramePlan()?.visibleSlots.first { $0.index == 8 })
+        XCTAssertLessThanOrEqual(newestAfterPrepend.viewportRect.maxY, grid.bounds.height + 1)
     }
 
     @MainActor func testSelectionChromePreservesGridAndFloatingNavigation() async throws {
@@ -124,13 +396,14 @@ final class MobileGridChromeTests: XCTestCase {
         let window = hosted.window
         window.overrideUserInterfaceStyle = .dark
         window.rootViewController = UIHostingController(
-            rootView: ChromeProbeShell(items: items, feed: feed, state: state))
+            rootView: ChromeProbeShell(items: items, feed: feed, state: state, fillOrder: .library))
         window.makeKeyAndVisible()
         defer {
             descendants(window).compactMap { $0 as? UIKitTimelineGridHostView }.forEach { $0.setActive(false) }
             hosted.close()
         }
         var originalGrid: UIKitTimelineGridHostView?
+        var originalPhoto: GridSlot?
         var initialHorizontalSafeBottom: CGFloat?
         for (step, isSelecting) in [false, false, false, true, false].enumerated() {
             state.isSelecting = isSelecting
@@ -148,6 +421,13 @@ final class MobileGridChromeTests: XCTestCase {
             }
             XCTAssertEqual(grid.scrollView.topEdgeEffect.style, .soft)
             try await Task.sleep(for: .seconds(1))
+            let photo = try XCTUnwrap(grid.accessibilityFramePlan()?.visibleSlots.first)
+            if step == 2 {
+                originalPhoto = photo
+            } else if let originalPhoto {
+                XCTAssertEqual(photo.index, originalPhoto.index)
+                XCTAssertEqual(photo.viewportRect, originalPhoto.viewportRect)
+            }
             let tabBars = descendants(window).compactMap { $0 as? UITabBar }
             print(
                 "issue921 selection step=\(step) safeBottom=\(grid.safeAreaInsets.bottom) inset=\(grid.scrollView.contentInset.bottom)"
@@ -250,6 +530,7 @@ struct ChromeProbeShell: View {
     let items: [PhotoItem]
     let feed: UIKitThumbnailFeed
     let state: ChromeProbeState
+    var fillOrder: GridFillOrder = .topLeading
     @Environment(\.verticalBarEdge) private var verticalBarEdge
 
     var body: some View {
@@ -257,7 +538,7 @@ struct ChromeProbeShell: View {
             Tab("Mediathek", systemImage: "photo.on.rectangle") {
                 NavigationStack {
                     UIKitTimelineGrid(
-                        items: items, thumbnailFeed: feed, level: 0, fillOrder: .topLeading,
+                        items: items, thumbnailFeed: feed, level: 0, fillOrder: fillOrder,
                         selectionMode: state.isSelecting
                     )
                     .ignoresSafeArea()

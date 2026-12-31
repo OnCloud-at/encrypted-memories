@@ -95,12 +95,48 @@ public struct GridSectionHeader: Equatable, Sendable {
 }
 
 public enum GridFillOrder: Equatable, Sendable {
-    /// Timeline order for the main library: oldest is allowed to occupy the leading partial row, newest lands in
+    /// The unfiltered library fills from the top left when all photos fit, otherwise from the newest edge.
+    case library
+    /// Fixed chronological order: oldest is allowed to occupy the leading partial row, newest lands in
     /// the bottom-trailing corner when the viewport opens at the latest end.
     case newestBottomTrailing
     /// Reading order for bounded routes such as Trash, albums, and smart filters: first item starts top-leading,
     /// sparse final rows remain trailing-empty instead of floating to the right/top.
     case topLeading
+
+    package var opensAtNewest: Bool { self != .topLeading }
+}
+
+/// One settled placement. Fitting discards the zoom column, even if the next resize overflows again.
+package enum GridPlacement: Equatable, Sendable {
+    case automatic, fitted
+    case zoom(Int)
+
+    package var phase: Int? {
+        switch self {
+        case .fitted: 0
+        case .automatic: nil
+        case .zoom(let column): column
+        }
+    }
+
+    /// Resolve only when the viewport, level or content changes. The final gap alone never causes overflow.
+    package mutating func height(
+        in engine: SquareTileGridEngine, level: Int, width: CGFloat, viewport: CGFloat
+    ) -> CGFloat {
+        guard engine.fillOrder == .library, engine.sectionCounts.count == 1, engine.totalItems > 0 else {
+            return engine.contentSize(level: level, width: width, columnPhase: phase).height
+        }
+        let natural = engine.contentSize(level: level, width: width, columnPhase: 0).height
+        let fitted = natural - max(0, engine.metrics(level: level).gap)
+        if fitted <= viewport {
+            self = .fitted
+            return fitted
+        }
+        if self == .fitted { self = .automatic }
+        guard case .zoom(let column) = self, column != 0 else { return natural }
+        return engine.contentSize(level: level, width: width, columnPhase: column).height
+    }
 }
 
 /// Complete renderable plan for one frame. Renderers convert its visible slots and headers to quads.
@@ -353,11 +389,11 @@ public struct SquareTileGridEngine: Equatable, Sendable {
             let emptyTopLeft: Int
             if singleSection, let phase = columnPhase, count > 0 {
                 emptyTopLeft = ((phase % columns) + columns) % columns  // cursor-aligned wrap (0…cols-1)
-                rows = (count + emptyTopLeft + columns - 1) / columns
+                rows = geometry.rows(for: count, phase: emptyTopLeft)
             } else {
-                rows = count > 0 ? (count + columns - 1) / columns : 0
+                rows = geometry.rows(for: count)
                 switch fillOrder {
-                case .newestBottomTrailing:
+                case .library, .newestBottomTrailing:
                     emptyTopLeft = rows * columns - count  // bottom-right anchoring (main timeline)
                 case .topLeading:
                     emptyTopLeft = 0
@@ -431,7 +467,14 @@ public struct SquareTileGridEngine: Equatable, Sendable {
         viewportHeight: CGFloat, columnPhase: Int? = nil, minimumScrollY: CGFloat = 0
     ) -> CGFloat {
         let height = contentSize(level: level, width: width, columnPhase: columnPhase).height
-        return min(max(minimumScrollY, y), max(minimumScrollY, height - viewportHeight))
+        return Self.clampScrollOffsetY(
+            y, height: height, viewportHeight: viewportHeight, minimumScrollY: minimumScrollY)
+    }
+
+    static func clampScrollOffsetY(
+        _ y: CGFloat, height: CGFloat, viewportHeight: CGFloat, minimumScrollY: CGFloat
+    ) -> CGFloat {
+        min(max(minimumScrollY, y), max(minimumScrollY, height - viewportHeight))
     }
 
     /// One item's square content-space frame at a settled level (nil if out of range).

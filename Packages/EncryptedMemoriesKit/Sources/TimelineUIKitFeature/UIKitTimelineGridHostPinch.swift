@@ -85,7 +85,7 @@
                 engine: context.engine, bounds: { _ in GridRenderBounds(fullWidth: width) },
                 viewportHeight: bounds.height, minimumScrollY: scrollView.verticalOffsetRange.lowerBound,
                 bottomInset: scrollView.adjustedContentInset.bottom,
-                start: GridZoomState(level: context.level, columnPhase: committedPhase, scrollY: scrollY),
+                start: GridZoomState(level: context.level, placement: placement, scrollY: scrollY),
                 anchor: point, preferredMode: displayMode, reduceMotion: reducesGridMotion)
             guard zoom != nil else { return false }
             swipeSelection.cancel()
@@ -100,7 +100,7 @@
         /// there.
         private func commitZoom() {
             guard let target = zoom?.targetLevel, let state = zoom?.state(forLevel: target) else { return }
-            committedPhase = state.columnPhase
+            placement = state.placement
             if state.level != currentGridContext()?.level { adoptZoomedLevel(state.level) }
             if zoom?.isSettled == true { endZoom() } else { zoomLockedOffsetY = state.scrollY }
             refreshContentSize()

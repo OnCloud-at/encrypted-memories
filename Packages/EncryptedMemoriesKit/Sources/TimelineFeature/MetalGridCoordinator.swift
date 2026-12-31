@@ -118,16 +118,17 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     /// Called when a level change settles or is interrupted.
     var onZoomSettled: (() -> Void)?
 
-    // MARK: - Camera column phase
-    //
-    // During a live zoom, the phase places the anchor in the cursor's column and persists across settled
-    // queries. A nil phase selects the canonical bottom-right fill order.
-    private var committedPhase: Int?
-    func currentPhase() -> Int? { committedPhase }
-    /// Explicit navigation starts from the canonical phase and accepts fresh scroll input.
+    private var placement = GridPlacement.automatic {
+        didSet {
+            if presentationResizeActive, placement != oldValue { presentationSnapshotSlots = [] }
+        }
+    }
+
+    func currentPhase() -> Int? { placement.phase }
+
     func resetForNavigation() {
         endZoom()
-        committedPhase = nil
+        placement = .automatic
         requestRedraw()
     }
 
@@ -354,7 +355,7 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
             sectionCounts: dataSource.sectionCounts, profile: gridProfile, fillOrder: fillOrder)
         next.topInset = topBarInset
         engine = next
-        if !preservingColumnPhase { committedPhase = nil }  // A prior phase may not fit changed membership.
+        if !preservingColumnPhase { placement = .automatic }
     }
 
     func flatIndex(forUID uid: PhotoUID) -> Int? { indexByUID[uid] }
@@ -433,7 +434,7 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
         guard
             let session = GridZoomSession(
                 engine: engine, bounds: renderBounds(forLevel:), viewportHeight: clip.bounds.height,
-                start: GridZoomState(level: level, columnPhase: currentPhase(), scrollY: scrollY), anchor: point,
+                start: GridZoomState(level: level, placement: placement, scrollY: scrollY), anchor: point,
                 preferredMode: preferredNormalLevelContentMode, reduceMotion: placeholderPulse.reduceMotion)
         else { return false }
         zoomActions.isBlocked = true
@@ -503,7 +504,7 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
 
     private func commitZoom(toLevel target: Int) -> CGFloat? {
         guard let state = zoom.session?.state(forLevel: target) else { return nil }
-        committedPhase = state.columnPhase
+        placement = state.placement
         zoom.lock?.origin = CGPoint(x: 0, y: state.scrollY)
         level = state.level
         if zoom.session?.isSettled == true { endZoom(.settled) }
@@ -731,13 +732,14 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
         guard width > 1 else { return .zero }
         // Height follows layout width. The document view remains full-width so pointer events cover the rendered
         // surface; the host excludes the obstructed region.
-        let height = engine.contentSize(level: level, width: width, columnPhase: currentPhase()).height
+        let height = placement.height(
+            in: engine, level: level, width: width, viewport: clipView?.bounds.height ?? 0)
         return CGSize(width: fullViewportWidth, height: height)
     }
 
     // MARK: - Resize presentation (window edge and sidebar)
     //
-    // Width changes retain the current level's fixed columns and phase, whether a window edge or a sidebar moves. Resolve only visible rows with
+    // Width changes retain the current level's fixed column count. Resolve only visible rows with
     // canonical gaps and the release camera, including rows exposed beyond the initial snapshot. Height-only
     // changes slide that snapshot. Thumbnail streaming remains live throughout either presentation.
 
@@ -839,6 +841,7 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     /// Scroll of a width or corner resize at `width`. A resize that began at the newest end stays at the end of the
     /// content; any other keeps the captured item in the center.
     func windowResizeReleaseScrollY(width: CGFloat? = nil) -> CGFloat {
+        if placement == .fitted { return 0 }
         guard presentationResizeBottomPinned, let view = metalView else { return centerAnchoredScroll(width: width) }
         return engine.clampScrollOffsetY(
             .greatestFiniteMagnitude, level: level, width: width ?? layoutWidth, viewportHeight: view.bounds.height,
@@ -850,6 +853,18 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
         presentationResizeActive = false
         presentationSnapshotSlots = []
         presentationVerticalShift = 0
+    }
+
+    /// A size change can invalidate the original columns. Resolve before both the live draw and its release.
+    func updatePresentationHeight() -> CGFloat {
+        let width = presentationBounds(width: fullViewportWidth).layoutWidth
+        return placement.height(in: engine, level: level, width: width, viewport: viewportSize.height)
+    }
+
+    private func presentationBounds(width: CGFloat) -> GridRenderBounds {
+        GridRenderBounds(
+            fullWidth: width, leadingInset: leadingInset(forLevel: level, sidebar: presentationSidebarInset),
+            trailingInset: gridHorizontalMargin(forLevel: level))
     }
 
     /// Presents the window-resize snapshot geometry while keeping thumbnail streaming live.
@@ -894,24 +909,25 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     /// Height-only dragging retains its existing counter-scroll presentation.
     func resizePresentationSlots(viewportSize: CGSize) -> [GridRenderSlot] {
         let viewportHeight = viewportSize.height
-        let inset = leadingInset(forLevel: level, sidebar: presentationSidebarInset)
-        // Subtract the right gutter too (the left gutter is already folded into `inset`): otherwise the snapshot
-        // scales to fill width−inset and the standard outer margin vanishes during the drag (photos stick to the
-        // right edge), then snaps back when the settled grid (which has the margin) renders on release.
-        let curLayoutW = max(1, viewportSize.width - inset - gridHorizontalMargin(forLevel: level))
-        if abs(curLayoutW - presentationStartLayoutWidth) > 0.5 {
-            let scrollY = windowResizeReleaseScrollY(width: curLayoutW)
+        let bounds = presentationBounds(width: viewportSize.width)
+        let inset = bounds.leadingInset
+        let curLayoutW = bounds.layoutWidth
+        let widthChanged = abs(curLayoutW - presentationStartLayoutWidth) > 0.5
+        if widthChanged || presentationSnapshotSlots.isEmpty {
+            let scrollY = widthChanged ? windowResizeReleaseScrollY(width: curLayoutW) : presentationStartScrollY
             // A fixed-column plan preserves placement and covers rows newly exposed by a large shrink.
             // Query only the viewport plus bounded overscan; never resolve each captured item separately.
             let plan = engine.framePlan(
                 level: level, viewportSize: CGSize(width: curLayoutW, height: viewportHeight),
                 scrollOffset: CGPoint(x: 0, y: scrollY),
                 overscan: max(budget.overscanFraction, 1.5) * viewportHeight, columnPhase: currentPhase())
-            return plan.visibleSlots.map { slot in
+            let slots = plan.visibleSlots.map { slot in
                 GridRenderSlot(
                     index: slot.index, column: slot.column, row: slot.row,
                     rect: slot.viewportRect.offsetBy(dx: inset, dy: 0))
             }
+            if widthChanged { return slots }
+            presentationSnapshotSlots = slots
         }
         let k = curLayoutW / max(1, presentationStartLayoutWidth)
         let dy = presentationVerticalShift  // VERTICAL counter-scroll (pure-vertical only); tiles keep their size
@@ -944,6 +960,7 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     // MARK: - MTKViewDelegate
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        guard fillOrder != .library || !presentationResizeActive else { return }
         onContentSizeChange?(contentSize())
     }
 

@@ -58,15 +58,15 @@ package struct GridZoomTuning: Equatable, Sendable {
     package static let `default` = GridZoomTuning()
 }
 
-/// Level, column phase and scroll offset of a settled grid.
+/// Level, placement and scroll offset of a settled grid.
 package struct GridZoomState: Equatable, Sendable {
     package var level: Int
-    package var columnPhase: Int?
+    package var placement: GridPlacement
     package var scrollY: CGFloat
 
-    package init(level: Int, columnPhase: Int?, scrollY: CGFloat) {
+    package init(level: Int, placement: GridPlacement, scrollY: CGFloat) {
         self.level = level
-        self.columnPhase = columnPhase
+        self.placement = placement
         self.scrollY = scrollY
     }
 }
@@ -163,7 +163,7 @@ package struct GridZoomSession: Sendable {
         guard
             let item = engine.anchorItem(
                 nearContentPoint: CGPoint(x: anchor.x - own.leadingInset, y: anchor.y + start.scrollY),
-                level: start.level, width: own.layoutWidth, columnPhase: start.columnPhase)
+                level: start.level, width: own.layoutWidth, columnPhase: start.placement.phase)
         else { return nil }
         self.engine = engine
         self.bounds = all
@@ -186,23 +186,26 @@ package struct GridZoomSession: Sendable {
     /// True while the picture changes without input.
     package var isAnimating: Bool { !isSettled && !fingerDown }
 
-    /// The settled grid of a level in this session: the held photo stays under the anchor point.
+    /// A fitting library starts at the first photo. Otherwise the zoom holds the photo at the anchor point.
     package func state(forLevel lv: Int) -> GridZoomState {
         if lv == start.level { return start }
         let own = bounds[lv]
         let width = own.layoutWidth
         let point = CGPoint(x: anchorPoint.x - own.leadingInset, y: anchorPoint.y)
         let column = engine.cursorColumn(viewportX: point.x, level: lv, width: width)
-        let phase = engine.columnPhase(forItem: heldIndex, targetColumn: column, level: lv, width: width)
+        var placement = GridPlacement.zoom(
+            engine.columnPhase(forItem: heldIndex, targetColumn: column, level: lv, width: width))
+        let height = placement.height(
+            in: engine, level: lv, width: width, viewport: viewport.height - bottomInset + minimumScrollY)
+        if placement == .fitted { return GridZoomState(level: lv, placement: placement, scrollY: minimumScrollY) }
         let y = engine.anchoredScrollOffset(
             flatIndex: heldIndex, localFraction: anchorFraction, viewportPoint: point, level: lv, width: width,
-            columnPhase: phase
+            columnPhase: placement.phase
         ).y
         return GridZoomState(
-            level: lv, columnPhase: phase,
-            scrollY: engine.clampScrollOffsetY(
-                y, level: lv, width: width, viewportHeight: viewport.height - bottomInset, columnPhase: phase,
-                minimumScrollY: minimumScrollY))
+            level: lv, placement: placement,
+            scrollY: SquareTileGridEngine.clampScrollOffsetY(
+                y, height: height, viewportHeight: viewport.height - bottomInset, minimumScrollY: minimumScrollY))
     }
 
     // MARK: Input
@@ -411,7 +414,7 @@ package struct GridZoomSession: Sendable {
             let plan = engine.framePlan(
                 level: lv, viewportSize: own.viewport(height: viewport.height),
                 scrollOffset: CGPoint(x: 0, y: state.scrollY), overscan: tuning.overscan * viewport.height,
-                columnPhase: state.columnPhase)
+                columnPhase: state.placement.phase)
             guard let held = plan.visibleSlots.first(where: { $0.index == heldIndex }) else { return nil }
             var slots = [Key: (index: Int, rect: CGRect)](minimumCapacity: plan.visibleSlots.count)
             for slot in plan.visibleSlots {
