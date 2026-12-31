@@ -6,8 +6,9 @@ public protocol DuplicateTrashFailure: Error {
     func failure(for links: Set<String>) -> (any Error)?
 }
 
-/// Remote reads, related-file transfers and the trash write of the duplicate merge.
-public protocol ExactDuplicateRemote: PhotoCarryOverRemote, PhotoTagAdding {
+public protocol RelatedFileTransferring: Sendable {
+    /// The sharing state and the size of each photo, from one node read for each photo. A trash ends the sharing.
+    func nodeFacts(of uids: [PhotoUID]) async throws -> [PhotoUID: ExactDuplicateNodeFacts]
     /// Downloads one related file into caller-owned staging and returns its source metadata. The caller owns cleanup.
     func downloadRelatedFile(
         _ uid: PhotoUID, to destination: URL, allowsExpensiveNetwork: Bool
@@ -15,6 +16,10 @@ public protocol ExactDuplicateRemote: PhotoCarryOverRemote, PhotoTagAdding {
     /// Uploads staged bytes as a related file of the kept main, with the supplied integrity digest.
     /// The conformer reserves the network using `request.allowsExpensiveNetwork`.
     func uploadRelatedFile(_ request: PhotoUploadRequest) async throws -> PhotoUID
+}
+
+/// Remote reads, related-file transfers and the trash write of the duplicate merge.
+public protocol ExactDuplicateRemote: PhotoCarryOverRemote, PhotoTagAdding, RelatedFileTransferring {
     /// Moves the duplicates to the Proton trash on the path of the person's own trash, so Recently Deleted shows them.
     func trashDuplicates(_ uids: [PhotoUID]) async throws
     /// Restores photos that a merge moved to the trash, on the path of the person's own restore.
@@ -23,8 +28,6 @@ public protocol ExactDuplicateRemote: PhotoCarryOverRemote, PhotoTagAdding {
     func captureDates(of uids: [PhotoUID]) async -> [PhotoUID: Date]
     /// The photos of the device's stored timeline, without a request. Nil while no stored timeline can be read.
     func libraryItems() async -> [PhotoItem]?
-    /// The sharing state and the size of each photo, from one node read for each photo. A trash ends the sharing.
-    func nodeFacts(of uids: [PhotoUID]) async throws -> [PhotoUID: ExactDuplicateNodeFacts]
     /// Backend-specific signals that interrupt a whole read, even when reported for one photo.
     func requestFailure(_ error: any Error) -> FailureCause?
     func rankingFacts(of uids: [PhotoUID]) async throws -> DuplicateRankingFacts
@@ -2053,56 +2056,21 @@ public struct ExactDuplicateFinder: Sendable {
         for file in copy.missing {
             try Task.checkCancellation()
             defer { run.finishFile() }
-            guard let tags = file.tags, tags.allSatisfy({ PhotoTag(rawValue: $0) != nil }) else {
+            guard let tags = file.copyTags else {
                 throw ExactDuplicateRelatedFileTransferError.copyFailed(.integrity)
             }
             let current = try await copyContext(copy, under: plan)
             guard Self.missingRelated(copy.source, under: current).contains(where: { $0.linkID == file.linkID }) else {
                 continue
             }
-            try await checkCopyNetwork()
-            let folder = BackupLocalDataPurge.relatedFileStagingDirectory(temporaryDirectory: relatedFileStagingParent)
-            do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) } catch {
-                throw ExactDuplicateRelatedFileTransferError.copyFailed(.staging)
-            }
-            let destination = folder.appendingPathComponent(UUID().uuidString)
-            var ownsCompletedDownload = false
-            do {
-                let metadata = try await RelatedFileTransferProgress.$report.withValue(run.transfer(from: 0)) {
-                    try await remote.downloadRelatedFile(
-                        PhotoUID(volumeID: copy.member.volumeID, nodeID: file.linkID), to: destination,
-                        allowsExpensiveNetwork: true)
-                }
-                ownsCompletedDownload = true
-                try Task.checkCancellation()
-                let staged = try ExactDuplicateStagedFile.read(at: destination)
-                let contentHash = try await checker.contentHash(
-                    forSHA1Hex: UploadContentSHA1.hexString(digest: staged.sha1))
-                guard contentHash == file.contentHash else {
-                    throw ExactDuplicateRelatedFileTransferError.copyFailed(.integrity)
-                }
-                // The final read follows staging and hashing, so another device's new twin suppresses this upload.
+            try await remote.copyRelatedFile(
+                file, tags: tags, to: plan.kept, checker: checker,
+                folder: BackupLocalDataPurge.relatedFileStagingDirectory(temporaryDirectory: relatedFileStagingParent),
+                checkNetwork: checkCopyNetwork, progress: run.transfer
+            ) {
                 let fresh = try await copyContext(copy, under: plan)
-                if Self.missingRelated(copy.source, under: fresh).contains(where: { $0.linkID == file.linkID }) {
-                    let request = PhotoUploadRequest(
-                        queueItemID: UUID(), cancellationToken: UUID(), fileURL: destination,
-                        name: metadata.filename, mediaType: metadata.mediaType, fileSize: staged.fileSize,
-                        captureTime: metadata.captureTime, modificationDate: metadata.modificationDate,
-                        tags: tags.sorted(), additionalMetadata: metadata.additionalMetadata, expectedSHA1: staged.sha1,
-                        mainPhotoUID: plan.kept)
-                    try await checkCopyNetwork()
-                    try Task.checkCancellation()
-                    _ = try await RelatedFileTransferProgress.$report.withValue(run.transfer(from: 0.5)) {
-                        try await remote.uploadRelatedFile(request)
-                    }
-                    try Task.checkCancellation()
-                }
-            } catch {
-                // Only a returned, completed download receipt grants caller ownership. Rejections touch nothing.
-                if ownsCompletedDownload { try discardOwnedRelatedFile(destination) }
-                throw error
+                return Self.missingRelated(copy.source, under: fresh).contains { $0.linkID == file.linkID }
             }
-            try discardOwnedRelatedFile(destination)
         }
         return try await verifiedTwins(copy, under: plan)
     }
@@ -2149,12 +2117,6 @@ public struct ExactDuplicateFinder: Sendable {
     private func checkCopyNetwork() async throws {
         try await ConnectionLossWait.shared.untilConnected()
         try ExactDuplicateRelatedFileTransfer.requireMergeNetwork(copyNetwork())
-    }
-
-    private func discardOwnedRelatedFile(_ file: URL) throws {
-        do { try ExactDuplicateRelatedFileTransfer().discard(file) } catch {
-            throw ExactDuplicateRelatedFileTransferError.copyFailed(.cleanup)
-        }
     }
 
     /// The same local guard admits copy work and decides the final verified row moves.

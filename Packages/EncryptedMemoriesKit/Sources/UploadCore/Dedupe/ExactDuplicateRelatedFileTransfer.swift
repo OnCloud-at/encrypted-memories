@@ -33,6 +33,70 @@ public struct ExactDuplicateStagedFile: Sendable, Equatable {
     }
 }
 
+extension UploadRemoteCompound.File {
+    var copyTags: Set<Int>? {
+        guard let tags, tags.allSatisfy({ PhotoTag(rawValue: $0) != nil }) else { return nil }
+        return tags
+    }
+}
+
+extension RelatedFileTransferring {
+    func copyRelatedFile(
+        _ file: UploadRemoteCompound.File, tags: Set<Int>, to main: PhotoUID, checker: any UploadDuplicateChecking,
+        folder: URL, checkNetwork: () async throws -> Void = {},
+        progress: ((Double) -> @Sendable (Int64, Int64) -> Void)? = nil,
+        stillMissing: @Sendable () async throws -> Bool
+    ) async throws {
+        try await checkNetwork()
+        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) } catch {
+            throw ExactDuplicateRelatedFileTransferError.copyFailed(.staging)
+        }
+        let destination = folder.appendingPathComponent(UUID().uuidString)
+        var ownsCompletedDownload = false
+        do {
+            let metadata = try await RelatedFileTransferProgress.$report.withValue(progress?(0)) {
+                try await downloadRelatedFile(
+                    PhotoUID(volumeID: main.volumeID, nodeID: file.linkID), to: destination,
+                    allowsExpensiveNetwork: true)
+            }
+            ownsCompletedDownload = true
+            try Task.checkCancellation()
+            let staged = try ExactDuplicateStagedFile.read(at: destination)
+            let contentHash = try await checker.contentHash(
+                forSHA1Hex: UploadContentSHA1.hexString(digest: staged.sha1))
+            guard contentHash == file.contentHash else {
+                throw ExactDuplicateRelatedFileTransferError.copyFailed(.integrity)
+            }
+            // The final read follows staging and hashing, so another device's new twin suppresses this upload.
+            if try await stillMissing() {
+                let request = PhotoUploadRequest(
+                    queueItemID: UUID(), cancellationToken: UUID(), fileURL: destination,
+                    name: metadata.filename, mediaType: metadata.mediaType, fileSize: staged.fileSize,
+                    captureTime: metadata.captureTime, modificationDate: metadata.modificationDate,
+                    tags: tags.sorted(), additionalMetadata: metadata.additionalMetadata, expectedSHA1: staged.sha1,
+                    mainPhotoUID: main)
+                try await checkNetwork()
+                try Task.checkCancellation()
+                _ = try await RelatedFileTransferProgress.$report.withValue(progress?(0.5)) {
+                    try await uploadRelatedFile(request)
+                }
+                try Task.checkCancellation()
+            }
+        } catch {
+            // Only a returned, completed download receipt grants caller ownership. Rejections touch nothing.
+            if ownsCompletedDownload { try discardOwnedRelatedFile(destination) }
+            throw error
+        }
+        try discardOwnedRelatedFile(destination)
+    }
+
+    private func discardOwnedRelatedFile(_ file: URL) throws {
+        do { try ExactDuplicateRelatedFileTransfer().discard(file) } catch {
+            throw ExactDuplicateRelatedFileTransferError.copyFailed(.cleanup)
+        }
+    }
+}
+
 /// Owns transient plaintext only inside the app's temp store. It never moves or trashes a remote source.
 public struct ExactDuplicateRelatedFileTransfer: Sendable {
     public typealias ByteConsumer = @Sendable (Data) async throws -> Void

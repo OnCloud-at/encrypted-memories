@@ -28,6 +28,8 @@ public struct EditedOriginalRevertJournal: Codable, Sendable, Equatable {
     public var restoredName: String?
     /// The standalone photo that holds the restored original. Nil until it is confirmed.
     public var copyUID: PhotoUID?
+    /// Once the edit leaves the library its related files can no longer prove the RAW copy.
+    public var rawContentHash: String?
     /// True once the copy carries the edited photo's favorite tag. The tag is written once.
     public var favoriteDone: Bool
     /// Albums of the own library that already contain the copy. One entry per confirmed album write.
@@ -60,6 +62,7 @@ public struct EditedOriginalRevertJournal: Codable, Sendable, Equatable {
         originalLinkID = try container.decode(String.self, forKey: .originalLinkID)
         restoredName = try container.decodeIfPresent(String.self, forKey: .restoredName)
         copyUID = try container.decodeIfPresent(PhotoUID.self, forKey: .copyUID)
+        rawContentHash = try container.decodeIfPresent(String.self, forKey: .rawContentHash)
         favoriteDone = try container.decodeIfPresent(Bool.self, forKey: .favoriteDone) ?? false
         addedAlbumIDs = try container.decodeIfPresent([String].self, forKey: .addedAlbumIDs) ?? []
         phase = try container.decode(Phase.self, forKey: .phase)

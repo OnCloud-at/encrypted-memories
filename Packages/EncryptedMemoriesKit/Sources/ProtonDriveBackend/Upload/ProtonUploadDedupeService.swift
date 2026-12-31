@@ -305,8 +305,9 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         try await compounds(of: [linkID], trashed: [], strict: false)[linkID]?.compound
     }
 
-    func editCompounds(earlier: String, replacement: String, own: Bool) async throws -> [String: UploadRemoteCompound] {
-        let pair = [earlier, replacement]
+    func editCompounds(earlier: String?, replacement: String, own: Bool) async throws -> [String: UploadRemoteCompound]
+    {
+        let pair = [earlier, replacement].compactMap { $0 }
         let read = try await readCompounds(pair, trashed: [], strict: false, library: own ? pair : [replacement])
         let files = read.compactMapValues(\.compound)
         return files.count == pair.count ? files : [:]

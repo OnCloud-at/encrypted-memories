@@ -20,6 +20,16 @@ final class EditedPhotoOriginalTests: XCTestCase {
         for base in adjustmentBaseNames(original: "IMG_0001.HEIC", render: "IMG_0001.heic", ext: "heic") {
             try assertFindsOriginal(photo([original, render, adjustments, base]))
         }
+        // An independent picture can have the same name as an unnamed adjustment base.
+        for extra in [
+            Resource(role: .adjustmentBasePhoto, originalFilename: "", mimeType: "image/jpeg"),
+            Resource(
+                role: .alternatePhoto, originalFilename: "IMG_0001.adjustmentBasePhoto.jpg", mimeType: "image/jpeg"),
+        ] {
+            XCTAssertThrowsError(try found(photo([original, render, adjustments, extra]))) {
+                XCTAssertEqual($0 as? EditedOriginalRevert.RevertError, .copyNotConfirmed)
+            }
+        }
     }
 
     func testAnEditedRAWPlusJPEGPairFindsTheJPEGAndNeverTheRAWFile() throws {
@@ -29,6 +39,11 @@ final class EditedPhotoOriginalTests: XCTestCase {
         for base in adjustmentBaseNames(original: "IMG_0004.JPG", render: "IMG_0004.jpg", ext: "jpg") {
             try assertFindsOriginal(photo([original, raw, render, adjustments, base]))
         }
+        let cameraRAW = try EditedPhotoOriginal.rawCompanion(
+            mainName: "IMG_0004.jpg", original: "IMG_0004-originalPhoto-1.JPG",
+            related: files(["IMG_0004-originalPhoto-1.JPG", "IMG_0004.NEF", "Adjustments.AAE"]),
+            isAdditionalRAW: { $0 == "nef" })
+        XCTAssertEqual(cameraRAW, "IMG_0004.NEF")
     }
 
     func testAnEditedVideoFindsItsOriginal() throws {
@@ -77,6 +92,15 @@ final class EditedPhotoOriginalTests: XCTestCase {
         XCTAssertEqual(
             EditedPhotoOriginal.linkID(mainName: "IMG_1.heic", isVideo: false, related: related),
             "IMG_1-originalPhoto-1.heic")
+        for extras in [
+            ["IMG_1.JPG"], ["another.PNG"], ["IMG_1.DNG", "other.dng"],
+            ["another.adjustmentBasePhoto.jpg"], ["IMG_1.adjustmentBaseVideo.jpg"], ["IMG_1.adjustmentBasePhoto.png"],
+        ] {
+            XCTAssertThrowsError(
+                try EditedPhotoOriginal.rawCompanion(
+                    mainName: "IMG_1.heic", original: "IMG_1-originalPhoto-1.heic",
+                    related: files(["IMG_1-originalPhoto-1.heic", "Adjustments.plist"] + extras)))
+        }
     }
 
     func testWithoutAdjustmentDataNoFileIsTheOriginal() {
@@ -107,7 +131,7 @@ final class EditedPhotoOriginalTests: XCTestCase {
     /// The adjustment base image under the name Photos is assumed to use, and under the names of the original and of
     /// the uploaded photo. The backup renames a clash, so none of them may hide the original.
     private func adjustmentBaseNames(original: String, render: String, ext: String) -> [Resource] {
-        ["penultimateFullSizeRender.\(ext)", original, render].map {
+        ["penultimateFullSizeRender.\(ext)", "AdjustmentBase.\(ext)", original, render].map {
             Resource(role: .adjustmentBasePhoto, originalFilename: $0)
         }
     }
@@ -129,8 +153,13 @@ final class EditedPhotoOriginalTests: XCTestCase {
         let related = plan.secondaries.map {
             EditedPhotoOriginal.RelatedFile(linkID: "\($0.role.rawValue)#\($0.ordinal)", name: $0.uploadFilename)
         }
-        return EditedPhotoOriginal.linkID(
-            mainName: plan.primary.uploadFilename, isVideo: info.isVideo, related: related)
+        let main = plan.primary.uploadFilename
+        let original = EditedPhotoOriginal.linkID(mainName: main, isVideo: info.isVideo, related: related)
+        if let original {
+            let raw = try EditedPhotoOriginal.rawCompanion(mainName: main, original: original, related: related)
+            XCTAssertEqual(raw, related.first { $0.linkID.hasPrefix("alternatePhoto#") }?.linkID)
+        }
+        return original
     }
 
     private func assertFindsOriginal(

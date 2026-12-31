@@ -147,6 +147,7 @@ public enum BackupLocalDataPurge {
         }
         roots.append(fm.temporaryDirectory.appendingPathComponent("ShareExports", isDirectory: true))
         roots.append(relatedFileStagingDirectory())
+        roots.append(revertStagingDirectory)
         // Decrypted originals that a drag-out staged for another app.
         roots.append(DragOutStager.sharedStagingDirectory())
         // Database copies that a stopped recovery inspection left.
@@ -155,6 +156,9 @@ public enum BackupLocalDataPurge {
         if let widgetFolder { roots.append(widgetFolder) }
         return roots
     }
+
+    /// Duplicate batches empty their staging folder. They must leave a concurrent revert alone.
+    package static var revertStagingDirectory: URL { relatedFileStagingDirectory().appendingPathExtension("revert") }
 
     /// The one folder for the related-file copies of the duplicate merge. Each merge batch empties it before its first
     /// copy, and sign-out removes it.

@@ -948,8 +948,8 @@ public protocol UploadDuplicateChecking: Sendable {
     func externalIdentifier(ofMainLink linkID: String) async throws -> (identifier: String?, complete: Bool)
     /// Live complete compound metadata. Missing or unreadable evidence returns nil.
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound?
-    /// Both sides of an edit. Ignore trashed attachments on the replacement and on a proven own upload.
-    func editCompounds(earlier: String, replacement: String, own: Bool) async throws -> [String: UploadRemoteCompound]
+    /// Omit the earlier photo after trash. Ignore trashed attachments on the replacement and a proven own upload.
+    func editCompounds(earlier: String?, replacement: String, own: Bool) async throws -> [String: UploadRemoteCompound]
     /// A complete compound for a source that is in the trash. Nil when its files or tags cannot be proved.
     func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound?
     /// One stage of a merge. Strict reads require agreeing Photos and link metadata, including the main role.
@@ -989,6 +989,12 @@ public protocol UploadDuplicateChecking: Sendable {
 }
 
 extension Dictionary where Key == String, Value == RemoteLinkVisibility {
+    func confirmsBackup(_ photo: UploadRemoteCompound) -> Bool {
+        let main = photo.main.linkID
+        return confirmsBackup(main: main, related: photo.related.map(\.linkID))
+            && (self[main]?.relatedPhotoLinkIDs.map { $0 == photo.allRelatedLinkIDs } ?? true)
+    }
+
     package func confirmsBackup(
         main: String, related: some Sequence<String>, rejectDraftMain: Bool = true
     ) -> Bool {
@@ -1071,9 +1077,11 @@ public extension UploadDuplicateChecking {
     }
 
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? { nil }
-    func editCompounds(earlier: String, replacement: String, own: Bool) async throws -> [String: UploadRemoteCompound] {
+    func editCompounds(earlier: String?, replacement: String, own: Bool) async throws -> [String: UploadRemoteCompound]
+    {
         var pair: [String: UploadRemoteCompound] = [:]
-        for id in [earlier, replacement] { pair[id] = try await compound(ofMainLink: id) }
+        if let earlier { pair[earlier] = try await compound(ofMainLink: earlier) }
+        pair[replacement] = try await compound(ofMainLink: replacement)
         return pair
     }
     func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound? { nil }

@@ -95,6 +95,7 @@ final class EditedOriginalRevertTests: XCTestCase {
     }
 
     func testCrashDuringCopyResumesWithoutDuplicateUpload() async throws {
+        server.addRAW()
         server.failUploadOnce()
         do {
             try await performRevert()
@@ -107,9 +108,52 @@ final class EditedOriginalRevertTests: XCTestCase {
         XCTAssertTrue(server.trashCalls().isEmpty)
 
         let copyUID = try await performRevert()
-        XCTAssertNotNil(copyUID)
+        XCTAssertEqual(server.rawUploads.map(\.mainPhotoUID), [copyUID])
         XCTAssertNil(try journalStore.journal(forEditedMain: editedMain))
         XCTAssertEqual(server.trashCalls().count, 1)
+    }
+
+    func testRevertKeepsTheRAWUnderTheRestoredJPEGAcrossInterruptions() async throws {
+        server.addRAW()
+        server.seedStandaloneCopy(nodeID: "album-copy", contentHash: "ch-computed")
+        for failure in FakeRevertRemote.Interruption.allCases {
+            server.interruption = failure
+            if failure == .beforeTrash { server.failTrashOnce() }
+            do {
+                _ = try await makeOrchestrator().revert(
+                    editedMain: editedMain, original: original, restoredName: "edit (original).jpg")
+                XCTFail("the interrupted operation must stay pending")
+            } catch {}
+            let saved = try XCTUnwrap(try journalStore.journal(forEditedMain: editedMain))
+            XCTAssertEqual(saved.phase, failure == .beforeTrash ? .trashingEdit : .copying)
+            XCTAssertTrue(server.trashCalls().isEmpty)
+            XCTAssertEqual(server.uploadNames(), ["edit (original).jpg"])
+            let uploaded = failure == .afterUpload || failure == .beforeTrash
+            XCTAssertEqual(server.rawUploads.count, uploaded ? 1 : 0, "\(failure)")
+            if let file = server.stagedRAW { XCTAssertFalse(FileManager.default.fileExists(atPath: file.path)) }
+            if failure == .beforeUpload { XCTAssertNotNil(server.stagedRAW) }
+            if failure == .shared { XCTAssertNil(server.stagedRAW) }
+            if failure == .afterUpload {
+                let pending = try await makeOrchestrator().resumePending()
+                XCTAssertTrue(pending.isEmpty)
+                XCTAssertEqual(server.rawUploads.count, 1)
+            }
+        }
+        let upload = try XCTUnwrap(server.rawUploads.first)
+        XCTAssertEqual(upload.name, "edit.DNG")
+        XCTAssertEqual(upload.mainPhotoUID?.nodeID, "copy-0")
+        XCTAssertNotNil(upload.expectedSHA1)
+        server.setMainPhoto(ofLinkID: "raw-copy", toMainID: "elsewhere")
+        let unproven = try await makeOrchestrator().resumePending()
+        XCTAssertThrowsError(try XCTUnwrap(unproven.first).result.get())
+        XCTAssertTrue(server.trashCalls().isEmpty)
+        XCTAssertNotNil(try journalStore.journal(forEditedMain: editedMain))
+        server.setMainPhoto(ofLinkID: "raw-copy", toMainID: "copy-0")
+        let resumed = try await makeOrchestrator().resumePending()
+        XCTAssertEqual(try XCTUnwrap(resumed.first).result.get().nodeID, "copy-0")
+        XCTAssertEqual(server.trashCalls(), [[editedMain]])
+        XCTAssertEqual(server.rawUploads.count, 1)
+        XCTAssertNil(try journalStore.journal(forEditedMain: editedMain))
     }
 
     func testCrashDuringTrashStepResumesWithoutReupload() async throws {
@@ -673,6 +717,15 @@ final class EditedOriginalRevertTests: XCTestCase {
     /// already-trashed photo a second time; the guard that reads the main's state before the call is what
     /// stops the repeat.
     func testATrashThatCommitsBeforeAFailingCallResumesWithoutRetrashing() async throws {
+        server.addRAW()
+        server.seedStandaloneCopy(nodeID: "saved", contentHash: "ch-computed")
+        let earlier = EditedOriginalRevertJournal(
+            editedMainUID: editedMain, originalLinkID: original.nodeID, restoredName: "IMG_0001 (original).heic",
+            copyUID: server.uid("saved"), favoriteDone: true, addedAlbumIDs: ["album"], phase: .trashingEdit)
+        try journalStore.save(earlier)
+        _ = try await makeOrchestrator().resumePending()
+        XCTAssertEqual(try journalStore.journal(forEditedMain: editedMain), earlier)
+        XCTAssertTrue(server.uploadNames().isEmpty)
         server.failAfterTrashCommitOnce()
 
         do {
@@ -683,9 +736,23 @@ final class EditedOriginalRevertTests: XCTestCase {
         let journal = try XCTUnwrap(try journalStore.journal(forEditedMain: editedMain))
         XCTAssertEqual(journal.phase, .trashingEdit)
 
+        XCTAssertEqual(journal.copyUID?.nodeID, "copy-0")
+        XCTAssertEqual(server.rawUploads.count, 1)
+        server.setMainPhoto(ofLinkID: "raw-copy", toMainID: "elsewhere")
+        let missing = try await makeOrchestrator().resumePending()
+        XCTAssertThrowsError(try XCTUnwrap(missing.first).result.get())
+        XCTAssertEqual(try journalStore.journal(forEditedMain: editedMain), journal)
+        server.setMainPhoto(ofLinkID: "raw-copy", toMainID: "copy-0")
+        var differentRAW = journal
+        differentRAW.rawContentHash = "different"
+        try journalStore.save(differentRAW)
+        let changed = try await makeOrchestrator().resumePending()
+        XCTAssertThrowsError(try XCTUnwrap(changed.first).result.get())
+        XCTAssertEqual(try journalStore.journal(forEditedMain: editedMain), differentRAW)
+        try journalStore.save(journal)
         let outcomes = try await makeOrchestrator().resumePending()
         XCTAssertEqual(outcomes.count, 1)
-        XCTAssertNoThrow(try outcomes.first!.result.get())
+        XCTAssertNoThrow(try XCTUnwrap(outcomes.first).result.get())
 
         XCTAssertEqual(server.trashCalls().count, 1, "an already-trashed main is never trashed again")
         XCTAssertNil(try journalStore.journal(forEditedMain: editedMain))
@@ -858,12 +925,12 @@ final class EditedOriginalRevertTests: XCTestCase {
         server.seedStandaloneCopy(nodeID: "copy-1", contentHash: "ch-computed")
         server.markTrashed(nodeID: "copy-1")
         server.markTrashed(nodeID: "edited")
-        try journalStore.save(
-            EditedOriginalRevertJournal(
-                editedMainUID: editedMain, originalLinkID: original.nodeID,
-                restoredName: "IMG_0001 (original).heic",
-                copyUID: server.uid("copy-1"), favoriteDone: true, addedAlbumIDs: ["album1", "album2"],
-                phase: .repointingDevice))
+        var saved = EditedOriginalRevertJournal(
+            editedMainUID: editedMain, originalLinkID: original.nodeID, restoredName: "IMG_0001 (original).heic",
+            copyUID: server.uid("copy-1"), favoriteDone: true, addedAlbumIDs: ["album1", "album2"],
+            phase: .repointingDevice)
+        saved.rawContentHash = "ch-computed"
+        try journalStore.save(saved)
 
         let outcomes = try await makeOrchestrator().resumePending()
 
@@ -1272,10 +1339,89 @@ private final class FakeRevertRemote: EditedOriginalRevertRemote, SeriesAlbumCar
 
     var chosenOriginal: PhotoUID?
     var nameReadError: (any Error)?
-    func editedRevertNames(main: PhotoUID, original: PhotoUID) async throws -> EditedPhotoRevertNames? {
+    enum Interruption: CaseIterable {
+        case shared, wrongJPEG, missingTags, detachedRAW, changedMembers
+        case changedAfterDownload, beforeUpload, unconfirmed, afterUpload, beforeTrash
+    }
+    var interruption: Interruption?
+    var rawUploads: [PhotoUploadRequest] = []
+    var stagedRAW: URL?
+
+    func addRAW() {
+        _originalSource = .init(
+            filename: "edit.jpg", mediaType: "image/jpeg", captureTime: .distantPast,
+            modificationDate: .distantPast, additionalMetadata: [])
+        nodes["raw"] = ("edit.DNG", .active, nil, contentHashForUploaded)
+        nodes["added"] = ("added.jpg", .active, nil, "extra")
+        relatedFileMains["added"] = "edited"
+        relatedFileMains["raw"] = "edited"
+        relatedFileMains["original"] = "edited"
+    }
+
+    func downloadRelatedFile(
+        _ uid: PhotoUID, to destination: URL, allowsExpensiveNetwork: Bool
+    ) async throws -> SeriesMemberSource {
+        XCTAssertEqual(uid.nodeID, "raw")
+        try Data("raw".utf8).write(to: destination)
+        stagedRAW = destination
+        return SeriesMemberSource(
+            filename: "edit.DNG", mediaType: "image/x-adobe-dng", captureTime: .distantPast,
+            modificationDate: .distantPast, additionalMetadata: [])
+    }
+
+    func uploadRelatedFile(_ request: PhotoUploadRequest) async throws -> PhotoUID {
+        if interruption == .beforeUpload { throw CancellationError() }
+        if interruption == .unconfirmed { return PhotoUID(volumeID: ownVolumeID, nodeID: "unconfirmed") }
+        rawUploads.append(request)
+        nodes["raw-copy"] = ("edit.DNG", .active, nil, contentHashForUploaded)
+        relatedFileMains["raw-copy"] = request.mainPhotoUID?.nodeID
+        if interruption == .afterUpload { throw URLError(.timedOut) }
+        return PhotoUID(volumeID: ownVolumeID, nodeID: "raw-copy")
+    }
+
+    func compound(ofMainLink id: String) async throws -> UploadRemoteCompound? {
+        id == "album-copy" ? nil : libraryCompound(id)
+    }
+
+    func editCompounds(earlier: String?, replacement: String, own: Bool) async throws -> [String: UploadRemoteCompound]
+    {
+        var pair = [replacement: libraryCompound(replacement)]
+        if let earlier { pair[earlier] = try await compound(ofMainLink: earlier) }
+        return pair
+    }
+
+    private func libraryCompound(_ id: String) -> UploadRemoteCompound {
+        func file(_ link: String) -> UploadRemoteCompound.File {
+            var hash = link.hasPrefix("raw") ? contentHashForUploaded : (link == "edited" ? "edit" : "jpeg")
+            if interruption == .wrongJPEG && link == "copy-0" { hash = "another" }
+            if interruption == .changedAfterDownload && link == "raw" && stagedRAW != nil { hash = "changed" }
+            return .init(
+                linkID: link, contentHash: hash, nameHash: link, mimeType: "image/jpeg",
+                tags: interruption == .missingTags ? nil : [])
+        }
+        var children = id == "edited" ? ["original", "raw"] : []
+        if id == "copy-0", !rawUploads.isEmpty { children = ["raw-copy"] }
+        if interruption == .changedMembers && id == "edited" { children.append("added") }
+        return .init(
+            main: file(id), related: children.map(file), tags: [], externalIdentifier: nil,
+            captureDate: nil, modificationDate: nil, allRelatedLinkIDs: id == "album-copy" ? ["deleted"] : nil)
+    }
+
+    func nodeFacts(of uids: [PhotoUID]) async throws -> [PhotoUID: ExactDuplicateNodeFacts] {
+        let album = SeriesAlbumReference(volumeID: ownVolumeID, albumID: "album")
+        return Dictionary(
+            uniqueKeysWithValues: uids.map {
+                let albums = ["album-copy", "saved"].contains($0.nodeID) ? [album] : []
+                return ($0, .init(isShared: interruption == .shared, byteSize: 1, albums: albums))
+            })
+    }
+
+    func editedRevertNames(main: PhotoUID, original: PhotoUID) async throws -> EditedPhotoRevertSelection? {
         if let nameReadError { throw nameReadError }
         if let chosenOriginal, original != chosenOriginal { return nil }
-        return .init(main: "edit.jpg", original: "edit.heic")
+        let related = try await relatedPhotoLinkIDs(ofMainLinkID: main.nodeID)
+        let raw = related.contains("raw") ? "raw" : nil
+        return (.init(main: "edit.jpg", original: raw == nil ? "edit.heic" : "edit-originalPhoto-1.jpg"), related, raw)
     }
 
     func originalSource(for uid: PhotoUID) async throws -> SeriesMemberSource {
@@ -1362,7 +1508,7 @@ private final class FakeRevertRemote: EditedOriginalRevertRemote, SeriesAlbumCar
     func relatedPhotoLinkIDs(ofMainLinkID mainLinkID: String) async throws -> Set<String> {
         lock.withLock {
             guard mainLinkID == "edited" else { return [] }
-            return [chosenOriginal?.nodeID ?? "original"]
+            return nodes["raw"] == nil ? [chosenOriginal?.nodeID ?? "original"] : ["original", "raw"]
         }
     }
 
@@ -1377,7 +1523,7 @@ private final class FakeRevertRemote: EditedOriginalRevertRemote, SeriesAlbumCar
             var result: [String: RemoteLinkVisibility] = [:]
             for id in linkIDs {
                 if let node = nodes[id] {
-                    let withheld = _withheldRoleNodeIDs.contains(id)
+                    let withheld = _withheldRoleNodeIDs.contains(id) || (interruption == .detachedRAW && id == "raw")
                     result[id] = RemoteLinkVisibility(
                         isActive: node.state == .active,
                         mainPhotoLinkID: withheld ? nil : relatedFileMains[id], hasExplicitState: true,

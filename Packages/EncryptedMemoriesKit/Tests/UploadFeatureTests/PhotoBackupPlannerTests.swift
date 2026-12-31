@@ -85,6 +85,10 @@ final class PhotoBackupPlannerTests: XCTestCase {
             "the untouched original and edit metadata must remain attached to the compound"
         )
         XCTAssertEqual(PhotoBackupAssetPlanner.candidate(for: asset)?.snapshot.resourceCount, 3)
+        var unnamed = asset
+        unnamed.resources.append(.init(role: .adjustmentBasePhoto, originalFilename: "", mimeType: "image/jpeg"))
+        let withBase = try XCTUnwrap(PhotoBackupAssetPlanner.exportPlan(for: unnamed))
+        XCTAssertEqual(withBase.secondaries.last?.uploadFilename, "IMG_1234.adjustmentBasePhoto.jpg")
     }
 
     func testRawAlternateIsBackedUpAsPartOfTheCompound() throws {

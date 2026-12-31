@@ -293,24 +293,6 @@ final class UploadManagerDedupeTests: XCTestCase {
         XCTAssertTrue(uploader.startedOrder.isEmpty, "a failed duplicate check must not upload blindly")
     }
 
-    func testDraftDuplicateFailsRetryablyInsteadOfClaimingBackedUp() async throws {
-        let urls = try makeTempFiles(["draft.jpg"], in: tempDir)
-        let uploader = MockUploader()
-        let resolver = FakeIdentityResolver()
-        resolver.decisionsByFilename["draft.jpg"] = .skip(.draftExists, remoteLinkID: "draft-link")
-        let manager = UploadManager(uploader: uploader, identityResolver: resolver)
-
-        await manager.enqueueFiles(urls, destination: .library)
-        let items = await waitForAllTerminal(manager)
-
-        guard case .failed(let message) = items[0].state else {
-            return XCTFail("expected failed draft state, got \(items[0].state)")
-        }
-        XCTAssertFalse(message.isEmpty)
-        XCTAssertTrue(uploader.startedOrder.isEmpty, "a draft blocker must never upload blindly")
-        XCTAssertEqual(UploadQueuePresentation.rowActions(for: items[0], capabilities: .unavailable), [.retry])
-    }
-
     /// The text that a blocked upload shows for each reason is the localized text of the app (#1159).
     func testABlockedDuplicateCheckFailsTheItemWithTheTextOfItsReason() async throws {
         let cases: [(name: String, decision: UploadDuplicateDecision, text: String)] = [
@@ -325,7 +307,8 @@ final class UploadManagerDedupeTests: XCTestCase {
             let urls = try makeTempFiles([testCase.name], in: tempDir)
             let resolver = FakeIdentityResolver()
             resolver.decisionsByFilename[testCase.name] = testCase.decision
-            let manager = UploadManager(uploader: MockUploader(), identityResolver: resolver)
+            let uploader = MockUploader()
+            let manager = UploadManager(uploader: uploader, identityResolver: resolver)
 
             await manager.enqueueFiles(urls, destination: .library)
             let items = await waitForAllTerminal(manager)
@@ -334,6 +317,17 @@ final class UploadManagerDedupeTests: XCTestCase {
                 return XCTFail("expected failed, got \(items[0].state) for \(testCase.name)")
             }
             XCTAssertEqual(message, testCase.text, testCase.name)
+            XCTAssertTrue(uploader.startedOrder.isEmpty)
+            if case .skip(.draftExists, _) = testCase.decision {
+                XCTAssertFalse(message.isEmpty)
+                XCTAssertEqual(UploadQueuePresentation.rowActions(for: items[0], capabilities: .unavailable), [.retry])
+                resolver.decisionsByFilename[testCase.name] = .uploadReplacingDraft
+                uploader.remoteCapacityBytes = 0
+                await manager.retry(items[0].id)
+                let retried = await waitForAllTerminal(manager)
+                XCTAssertEqual(retried[0].state, .completed)
+                XCTAssertEqual(uploader.requests.map(\.overrideExistingDraft), [true])
+            }
             await manager.shutdown()
         }
     }

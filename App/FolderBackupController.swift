@@ -197,7 +197,6 @@ final class FolderBackupController {
 
     func removeFolder(_ id: WatchedFolder.ID) {
         registry.remove(id)
-        skippedCount.remove(id)
         persistFolders()
         refreshFolderAccess()
         reconcileQueueWithRegisteredFolders()
@@ -346,6 +345,7 @@ final class FolderBackupController {
     }
 
     private func persistFolders() {
+        skippedCount.reconcile(folders)
         // The saved list is now the registry, also an empty one after the last folder was removed.
         UserDefaults.standard.set(registry.bookmarks, forKey: Self.foldersDefaultsKey)
         UserDefaults.standard.set(registry.pathsToSave, forKey: Self.pathsDefaultsKey)
@@ -443,23 +443,17 @@ final class FolderBackupController {
                 self?.applyResolution(.resolved(path: url.path, isStale: false), to: folder.id)
                 do {
                     _ = try await engine.scan(FolderBackupCatalog(folder: url, skippedFiles: skippedFiles))
+                    try Task.checkCancellation()
                     self?.recordScan(folder.id, failed: false)
-                } catch is CancellationError {
-                    self?.finishScanPhase(stopped: true)
-                    await self?.finishSync(runID: runID)
-                    return
-                } catch let error as FolderEnumerationError {
-                    guard !Task.isCancelled else {
+                } catch {
+                    guard !Task.isCancelled, !(error is CancellationError) else {
                         self?.finishScanPhase(stopped: true)
                         await self?.finishSync(runID: runID)
                         return
                     }
-                    self?.reportFolderEnumerationError(error, folder: folder, root: url)
-                } catch {
-                    guard !Task.isCancelled else {
-                        self?.finishScanPhase(stopped: true)
-                        await self?.finishSync(runID: runID)
-                        return
+                    if let error = error as? FolderEnumerationError {
+                        self?.reportFolderEnumerationError(error, folder: folder, root: url)
+                        continue
                     }
                     self?.recordFolderEnumerationFailure(
                         folder.id,
@@ -552,6 +546,7 @@ final class FolderBackupController {
     private func recordScan(_ id: WatchedFolder.ID, failed: Bool) {
         guard let scanSkippedFiles else { return }
         skippedCount.record(id, in: scanSkippedFiles, failed: failed)
+        skippedCount.reconcile(folders)
         status = skippedCount.applied(to: status, needsAttention: registry.needsAttention)
     }
 

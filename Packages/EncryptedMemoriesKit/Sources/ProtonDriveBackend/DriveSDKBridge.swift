@@ -5,6 +5,7 @@ import PhotosCore
 import ProtonAuth
 import ProtonDriveSDK
 import Synchronization
+import UniformTypeIdentifiers
 import UploadCore
 
 private typealias LibraryPhotoTag = PhotosCore.PhotoTag
@@ -2357,13 +2358,13 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     }
 
     /// The viewer can be stale. Prove the original against every current name, including on resume.
-    func editedRevertNames(main: PhotoUID, original: PhotoUID) async throws -> EditedPhotoRevertNames? {
+    func editedRevertNames(main: PhotoUID, original: PhotoUID) async throws -> EditedPhotoRevertSelection? {
         try await withOpenSession(cause: .carryOver) { bridge in
             try await bridge.editedRevertNamesImpl(main: main, original: original)
         }
     }
 
-    private func editedRevertNamesImpl(main: PhotoUID, original: PhotoUID) async throws -> EditedPhotoRevertNames? {
+    private func editedRevertNamesImpl(main: PhotoUID, original: PhotoUID) async throws -> EditedPhotoRevertSelection? {
         let root = try await resolvePhotosRoot()
         guard main.volumeID == root.volumeID, original.volumeID == root.volumeID,
             let shareID = photosShareID
@@ -2381,7 +2382,11 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             let mainName = files[main.nodeID]?.name, let originalName = files[original.nodeID]?.name
         else { throw AlbumReadIncompleteError() }
         guard selected == original.nodeID else { return nil }
-        return EditedPhotoRevertNames(main: mainName, original: originalName)
+        let raw = try EditedPhotoOriginal.rawCompanion(
+            mainName: mainName, original: selected,
+            related: related.map { .init(linkID: $0, name: files[$0]?.name) },
+            isAdditionalRAW: { UTType(filenameExtension: $0)?.conforms(to: .rawImage) == true })
+        return (.init(main: mainName, original: originalName), Set(related), raw)
     }
 
     /// A listing without the given photos: its sections, and the burst entries that the burst catalog reads. A kept
@@ -4167,7 +4172,7 @@ extension DriveSDKBridge: SeriesDissolutionRemote {
     nonisolated func makeEditedPhotoReverter(revert: EditedOriginalRevert) -> EditedPhotoRevertService {
         EditedPhotoRevertService(
             revert: revert, originals: self,
-            names: { [self] main, original in try await editedRevertNames(main: main, original: original) })
+            names: { [self] main, original in try await editedRevertNames(main: main, original: original)?.names })
     }
 }
 
