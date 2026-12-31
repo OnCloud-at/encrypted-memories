@@ -167,6 +167,15 @@ public actor MLSmartSearchLifecycle {
     /// Bumped on every activation/deactivation; in-flight queries from an older generation
     /// discard their results.
     private var sessionGeneration: UInt64 = 0
+
+    private struct SimilarPhotosQuery: Equatable {
+        let uid: PhotoUID
+        let library: UUID
+        let session: UInt64
+        let index: MLSearchSuggestionCacheIdentity
+    }
+
+    private var lastSimilarPhotos: (query: SimilarPhotosQuery, answer: [PhotoUID])?
     /// Retires every first-paint lease when a purge removes the record, also when Smart Search was already off and
     /// the search state stays the same. Every other removal changes the search state, which ends the lease too.
     private var firstPaintGeneration: UInt64 = 0
@@ -1302,6 +1311,7 @@ public actor MLSmartSearchLifecycle {
     /// Release the derived-resource caches and, through the session, the prompt-embedding cache and the model
     /// residency under memory pressure.
     public func releaseMemory() async {
+        lastSimilarPhotos = nil
         peopleInventoryCache = nil
         await deps.releaseDerivedResources()
         await deps.faces?.releaseMemory()
@@ -1338,6 +1348,35 @@ public actor MLSmartSearchLifecycle {
             try await session.similarPhotoUIDs(
                 to: uid, limit: limit, isEligible: isEligible, shouldContinue: isAdmitted)
         }.answer
+    }
+
+    func similarPhotoUIDs(to uid: PhotoUID, in library: TimelineSnapshot) async throws -> [PhotoUID] {
+        let query = suggestionCacheIdentity().flatMap { index in
+            index.indexGeneration.flatMap { generation in
+                generation == 0
+                    ? nil
+                    : SimilarPhotosQuery(
+                        uid: uid, library: library.identity, session: sessionGeneration, index: index)
+            }
+        }
+        let isEligible: @Sendable (PhotoUID) -> Bool = { library.index(of: $0) != nil }
+        let cached = lastSimilarPhotos.flatMap { $0.query == query ? $0.answer : nil }
+        let answer = try await guardedQuery { session, isAdmitted in
+            try Task.checkCancellation()
+            guard isAdmitted() else { throw CancellationError() }
+            if let cached { return cached }
+            return try await session.similarPhotoUIDs(
+                to: uid, limit: MLSemanticSearchEngine.similarPhotosLimit,
+                isEligible: isEligible, shouldContinue: isAdmitted)
+        }.answer
+        try Task.checkCancellation()
+        if let query, suggestionCacheLeaseIsCurrent(identity: query.index, generation: query.session) {
+            lastSimilarPhotos = (query, answer)
+        } else if cached != nil {
+            // The index changed while admission was suspended. Read the current index through the same gate.
+            return try await similarPhotoUIDs(to: uid, isEligible: isEligible)
+        }
+        return answer
     }
 
     /// Runs one query that a person waits for, and returns it with the library inventory after it. Results from a
@@ -2809,6 +2848,7 @@ public actor MLSmartSearchLifecycle {
     }
 
     private func teardownSession() async {
+        lastSimilarPhotos = nil
         sessionGeneration &+= 1
         activeIndexPassID = nil
         acceptedIndexProgressSettled = 0
