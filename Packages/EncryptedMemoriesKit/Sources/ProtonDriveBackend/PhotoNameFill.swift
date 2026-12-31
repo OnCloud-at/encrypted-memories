@@ -30,14 +30,6 @@ enum PhotoNameFill {
         return names
     }
 
-    /// The backfill reads only while the app is active in the foreground on a reachable network that is neither
-    /// constrained (Low Data Mode) nor expensive (cellular or a personal hotspot).
-    static func permits(_ runtime: LibraryRuntimeSnapshot) -> Bool {
-        let network = runtime.network
-        return runtime.executionOpportunity == .foregroundActive && network.isDetermined && network.isReachable
-            && !network.isConstrained && !network.isExpensive
-    }
-
     /// Reads the names of the given photos that have no stored name. It stops without an error when `permits`
     /// turns false and continues in a later pass. `nameKey` is asked once, before the first request, and only when
     /// a name is missing; nil (the key is unavailable) ends the backfill for this pass.
@@ -62,7 +54,10 @@ enum PhotoNameFill {
                 return outcome
             }
             if decrypt == nil { decrypt = try await nameKey() }
-            guard let decrypt else { return outcome }
+            guard let decrypt, permits() else {
+                outcome.deferred = true
+                return outcome
+            }
             let batch = Array(missing[start..<min(start + size, missing.count)])
             let token = store.forgetToken
             let links = try await ProtonRequestContext.$priority.withValue(.maintenance) {
@@ -97,17 +92,25 @@ enum PhotoNameFillError: Error {
 final class PhotoNameBackfillQueue: @unchecked Sendable {
     private let lock = NSLock()
     private var task: Task<Void, Never>?
+    private var completion: WorkCompletion?
     private var closed = false
+
+    var isRunning: Bool { lock.withLock { task != nil } }
 
     func schedule(_ operation: @escaping @Sendable () async -> Void) {
         lock.withLock {
             guard !closed else { return }
             let previous = task
             previous?.cancel()
-            task = Task(priority: .background) {
+            let completion = WorkCompletion()
+            self.completion = completion
+            task = Task(priority: .background) { [weak self] in
+                defer { completion.finish() }
                 await previous?.value
-                guard !Task.isCancelled else { return }
-                await operation()
+                if !Task.isCancelled { await operation() }
+                self?.lock.withLock {
+                    if self?.completion === completion { self?.task = nil }
+                }
             }
         }
     }
@@ -125,5 +128,10 @@ final class PhotoNameBackfillQueue: @unchecked Sendable {
     func wait() async {
         let current = lock.withLock { task }
         await current?.value
+    }
+
+    func waitOrCancellation() async {
+        let current = lock.withLock { completion }
+        await current?.wait()
     }
 }

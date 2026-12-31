@@ -107,7 +107,7 @@
             )
             await feed.startPrefetch(uids)
             if isTimeout {
-                try await ThumbnailFeedCoreTests.waitForCrawl(feed)
+                try await ThumbnailFeedCoreTests.waitForHeldCrawl(feed)
                 _ = await feed.replaceVisiblePriorityDemand(uids)
             }
             if let disabledLoader {
@@ -132,10 +132,9 @@
                 await lateLoader.release()
             }
             if scenario == .disabled {
-                // Disabled prefetch makes waitForCrawl return immediately; stop and join the retired worker.
                 await feed.stopPrefetchAndWait()
             } else {
-                try await ThumbnailFeedCoreTests.waitForCrawl(feed)
+                try await ThumbnailFeedCoreTests.waitForHeldCrawl(feed)
             }
             if scenario == .late {
                 XCTAssertTrue(uids.allSatisfy { cache.hasUsableDiskData($0) }, "late bytes were persisted")
@@ -145,7 +144,7 @@
                 let queued = scenario == .skipped ? uids : []
                 _ = await feed.replaceVisiblePriorityDemand(
                     queued + [PhotoUID(volumeID: "summary", nodeID: "sentinel")])
-                try await ThumbnailFeedCoreTests.waitForCrawl(feed)
+                try await ThumbnailFeedCoreTests.waitForHeldCrawl(feed)
             }
             let requests = await loader.requests
             XCTAssertEqual(requests, scenario == .skipped || scenario == .late ? 2 : 1)

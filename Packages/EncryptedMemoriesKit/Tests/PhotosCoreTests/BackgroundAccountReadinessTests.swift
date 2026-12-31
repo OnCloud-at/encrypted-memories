@@ -73,14 +73,4 @@ import Testing
         #expect(!BackgroundWindowOutcome.endedAtOnceLocked.reportsSuccess, "the OS hears failure, as before")
         #expect(!BackgroundWindowOutcome.noAccount.reportsSuccess)
     }
-
-    @Test func aPassThatWaitedForTheNetworkUntilTheWindowEndedRecordsNoNetwork() {
-        let after = BackgroundWindowOutcome.afterWork(didExpire:didComplete:waitedForNetwork:)
-        #expect(after(true, false, true) == .noNetwork, "the window expired while its pass waited for the path")
-        #expect(after(false, true, true) == .noNetwork)
-        #expect(after(true, false, false) == .expired)
-        #expect(after(false, true, false) == .ran)
-        #expect(BackgroundWindowOutcome.noNetwork.afterTheEndWait(didExpire: true) == .noNetwork)
-        #expect(!BackgroundWindowOutcome.noNetwork.reportsSuccess, "the OS hears failure, as for the expiry before")
-    }
 }

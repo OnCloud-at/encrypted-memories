@@ -4,7 +4,6 @@ import DesignSystemCore
 import Foundation
 import LibrarySourceRuntime
 import MLSearchAppleAdapter
-import MLSearchBackgroundAppleAdapter
 import MLSearchCore
 import MLSearchFeature
 import MapUIKitAdapter
@@ -448,9 +447,8 @@ final class MobileLibraryModel {
     /// refresh without reloading the whole timeline.
     private(set) var albumCatalogRevision = 0
     /// Account-scoped Smart Search session. MLSearchCore owns lifecycle decisions.
-    @ObservationIgnored private let smartSearchSession = AppleSmartSearchSession(
-        backgroundHost: AppleSmartSearchBackgroundCoordinator.shared
-    )
+    @ObservationIgnored let smartSearchSession = AppleSmartSearchSession()
+    @ObservationIgnored private let smartSearchGrace = BackgroundGrace(name: "SmartSearchDrain")
     var smartSearch: MLSmartSearchController? { smartSearchSession.controller }
 
     /// Finds the similar photos for the Info of a library viewer.
@@ -539,6 +537,11 @@ final class MobileLibraryModel {
     private let libraryRefreshCoalescer = LibraryRefreshCoalescer()
     private let uploadRefreshCoordinator = TimelineUploadRefreshCoordinator(policy: .backupUploads)
     private(set) var applicationIsActive = true
+    /// The widget exporter belongs to the account runtime, which sets its share of the background windows here.
+    @ObservationIgnored var widgetBackgroundWork: BackgroundWorkUnit?
+    @ObservationIgnored private var placesWindowIsOpen = false
+    /// A background window started the crawl; the app pauses it when it is active again, until the Map opens.
+    @ObservationIgnored private var placesCrawlBelongsToWindow = false
     private(set) var isRefreshingLibrary = false
     /// Wakes analysis-only presentation after a source inventory becomes readable.
     private(set) var sourceAnalysisRevision: UInt64 = 0
@@ -1190,6 +1193,10 @@ final class MobileLibraryModel {
     /// Lifecycle-only platform seam. Detection cadence and failure backoff remain shared TimelineCore policy.
     func setApplicationActive(_ active: Bool, returnsFromBackground: Bool = false) {
         applicationIsActive = active
+        if active, placesCrawlBelongsToWindow {
+            placesCrawlBelongsToWindow = false
+            locationCrawl.pause()
+        }
         if active, initialLibraryLoadSettled {
             startLibraryChangeMonitorIfPossible(personAwaitsLibrary: returnsFromBackground)
         } else {
@@ -1358,6 +1365,7 @@ final class MobileLibraryModel {
 
     /// Starts one resumable, low-priority GPS crawl when the Map first opens.
     func startLocationCrawlIfNeeded() {
+        if applicationIsActive { placesCrawlBelongsToWindow = false }
         guard
             MapAndPlacesPolicy.allowsLocationCrawl(
                 enabled: MapAndPlacesPolicy.isEnabled(), itemCount: items.count),
@@ -1372,7 +1380,9 @@ final class MobileLibraryModel {
                 accountUID: accountUID,
                 location: LocationCrawl.metadataProbe(backend),
                 visibleDemand: { await feed?.hasVisibleThumbnailPressure() ?? false },
-                yieldsAlways: { [weak self] in await MainActor.run { !(self?.applicationIsActive ?? false) } },
+                yieldsAlways: { [weak self] in
+                    await MainActor.run { self.map { !$0.applicationIsActive && !$0.placesWindowIsOpen } ?? true }
+                },
                 log: { DebugLog.log($0) },
                 isCurrent: { [weak self] in loadGeneration == self?.loadToken && self?.session?.uid == accountUID },
                 restartForNewerInventory: { [weak self] in self?.startLocationCrawlIfNeeded() }
@@ -1413,6 +1423,65 @@ final class MobileLibraryModel {
             feed: feed.feedCore,
             databasePolicy: client.accountDatabasePolicy
         )
+    }
+
+    /// Hands the current library to the suggestions. A window and a background launch without a scene share it.
+    func updateSearchSuggestions() {
+        let showsPlaces = MapAndPlacesPolicy.isEnabled()
+        let inBackground = LibraryRuntimeState.shared.snapshot().executionOpportunity == .backgroundPermitted
+        let currentInventory =
+            initialLibraryLoadSettled && primaryInventoryAuthority == .authoritative
+            && !isRefreshingLibrary && !isRecoveringScope && !isSigningOut
+        searchSuggestions.update(
+            sections: sections, timelineRevision: timelineRevision, favoriteUIDs: favoriteUIDs,
+            coordinates: MapAndPlacesPolicy.suggestionCoordinates(locationIndex.coordinates, enabled: showsPlaces),
+            smartSearch: smartSearch,
+            libraryIsSettled: inBackground ? currentInventory : allowsAutomaticSuggestionRefresh,
+            cacheContentIsSettled: inBackground
+                ? currentInventory && favoriteFilterAvailability == .available : allowsSuggestionCacheRestore,
+            firstPaintIsSettled: allowsFirstPaintSuggestions,
+            inventoryAuthority: primaryInventoryAuthority,
+            inventoryAuthorityRevision: primaryInventoryAuthorityRevision,
+            placeRevision: showsPlaces ? locationIndex.placeRevision : nil,
+            locationEvidence: showsPlaces ? locationIndex.placeEvidence() : nil,
+            previewWarmer: thumbnailFeed.map { feed in { await feed.warmCachedImages($0) } })
+    }
+
+    /// Connects the current account and scene to the shared work units.
+    private func backgroundWorkUnits(
+        photoBackup: PhotoLibraryBackupController, backend: any PhotosBackend, feed: UIKitThumbnailFeed
+    ) -> [BackgroundWorkUnit] {
+        let units = [
+            photoBackup.backgroundWorkUnit(
+                owner: .iOSBackgroundTask, endShortGrace: { PhotoBackupBackgroundGrace.shared.end() }),
+            backend.timelineBackgroundWork(),
+            feed.feedCore.backgroundWorkUnit(
+                isOwed: { [weak self] in self?.isThumbnailPrefetchLoading == true },
+                waitForStart: { [weak self] in await self?.timeline?.waitForWholeLibraryCrawlStart() }),
+            smartSearchSession.backgroundWorkUnit,
+            searchSuggestions.backgroundWorkUnit { [weak self] in self?.updateSearchSuggestions() },
+            locationCrawl.backgroundWorkUnit(
+                canCrawl: { [weak self] in
+                    guard let self else { return false }
+                    return LibraryRuntimeState.shared.snapshot().executionOpportunity == .backgroundPermitted
+                        && !items.isEmpty
+                },
+                setWindowOpen: { [weak self] open in
+                    guard let self else { return }
+                    if open, !locationCrawl.isStarted { placesCrawlBelongsToWindow = true }
+                    placesWindowIsOpen = open
+                },
+                start: { [weak self] in self?.startLocationCrawlIfNeeded() }),
+        ]
+        return units + [widgetBackgroundWork].compactMap(\.self)
+    }
+
+    /// Smart Search keeps its execution time in the foreground. In the background, the short grace lets the running index
+    /// step end; then only a background window continues the index.
+    func setSmartSearchForeground(_ isForeground: Bool) {
+        let change = smartSearchSession.setForeground(isForeground)
+        guard !isForeground else { return smartSearchGrace.end() }
+        smartSearchGrace.hold { await change?() }
     }
 
     private func configureSourceAnalysis(client: ProtonClientFacade, feed: UIKitThumbnailFeed) {
@@ -1504,8 +1573,7 @@ final class MobileLibraryModel {
         replaceDuplicates(using: nil)
         facade = nil
         albumActions = nil
-        PhotoBackupBackgroundCoordinator.shared.backupStopped()
-        photoBackup = nil
+        detachBackgroundBackup()
         albumSync = nil
         thumbnailFeed = nil
         #if DEBUG
@@ -1519,6 +1587,12 @@ final class MobileLibraryModel {
             preconditionFailure("Duplicate transient retry owner identifier")
         }
         _ = await coordinator.teardown()
+    }
+
+    private func detachBackgroundBackup() {
+        BackgroundWorkScheduler.shared.stop()
+        PhotoBackupBackgroundCoordinator.shared.detach()
+        photoBackup = nil
     }
 
     private func teardown() {
@@ -1541,8 +1615,7 @@ final class MobileLibraryModel {
         replaceDuplicates(using: nil)
         facade = nil
         albumActions = nil
-        PhotoBackupBackgroundCoordinator.shared.backupStopped()
-        photoBackup = nil
+        detachBackgroundBackup()
         albumSync = nil
         albumCatalogRevision = 0
         retireTimeline(keepingItVisible: false)
@@ -1775,6 +1848,9 @@ final class MobileLibraryModel {
                 UIKitMemoryPressureCoordinator.shared.attachFeed(feed)
                 self.configureSourceAnalysis(client: client, feed: feed)
                 self.configureSmartSearch(session: session, client: client, feed: feed)
+                BackgroundWorkScheduler.shared.accountStarted(
+                    self.backgroundWorkUnits(photoBackup: photoBackup, backend: backend, feed: feed)
+                ) { [weak self] in await self?.loadTask?.value }
                 // No current flow is known to hand back a non-empty pair here. A pair that a replacing start left is
                 // closed here, after every assignment of this block. The guard re-checks the load, as the guard after
                 // the earlier await does.

@@ -37,14 +37,10 @@ import Testing
         defer { try? FileManager.default.removeItem(at: directory) }
         let nodeIDs = (0..<1_000).map { "n\($0)" }
         let server = FakeServer()
-        var allowed = 3
 
         let first = try await PhotoNameFill.backfill(
             nodeIDs: nodeIDs, volumeID: "vol", store: store,
-            permits: {
-                allowed -= 1
-                return allowed >= 0
-            },
+            permits: { server.requested.count < 450 },
             nameKey: { Self.decrypt }, fetch: { try await server.fetch($0) })
         #expect(first.requests == 3)
         #expect(first.deferred)
@@ -55,20 +51,23 @@ import Testing
         #expect(Set(server.requested).count == 1_000)
     }
 
-    @Test func aWithdrawnPermissionStopsBeforeAnyRequest() async throws {
+    @Test(arguments: [false, true])
+    func aWithdrawnPermissionStopsBeforeAnyRequest(initiallyAllowed: Bool) async throws {
         let (store, directory) = try makeStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let server = FakeServer()
 
         let outcome = try await PhotoNameFill.backfill(
-            nodeIDs: ["n1"], volumeID: "vol", store: store, permits: { false },
+            nodeIDs: ["n1"], volumeID: "vol", store: store,
+            permits: { initiallyAllowed && server.keyReads == 0 },
             nameKey: {
-                Issue.record("no key read without permission")
+                server.keyReads += 1
                 return Self.decrypt
             },
             fetch: { try await server.fetch($0) })
 
         #expect(outcome == PhotoNameFill.Outcome(requests: 0, recorded: 0, superseded: 0, deferred: true))
+        #expect(server.keyReads == (initiallyAllowed ? 1 : 0))
         #expect(server.requested.isEmpty)
     }
 
@@ -124,22 +123,6 @@ import Testing
                 PhotoUID(volumeID: "vol", nodeID: "a"): "IMG_a.HEIC",
                 PhotoUID(volumeID: "vol", nodeID: "c"): "IMG_c.HEIC",
             ])
-    }
-
-    @Test(arguments: [
-        (LibraryExecutionOpportunity.foregroundActive, LibraryNetworkState(), true),
-        (.foregroundInactive, LibraryNetworkState(), false),
-        (.backgroundPermitted, LibraryNetworkState(), false),
-        (.foregroundActive, LibraryNetworkState(isConstrained: true), false),
-        (.foregroundActive, LibraryNetworkState(isExpensive: true), false),
-        (.foregroundActive, LibraryNetworkState(isReachable: false), false),
-        (.foregroundActive, LibraryNetworkState.undetermined, false),
-    ])
-    func theBackfillRunsOnlyInTheForegroundOnAnOrdinaryNetwork(
-        opportunity: LibraryExecutionOpportunity, network: LibraryNetworkState, expected: Bool
-    ) {
-        let runtime = LibraryRuntimeSnapshot(network: network, executionOpportunity: opportunity)
-        #expect(PhotoNameFill.permits(runtime) == expected)
     }
 
     private func backfill(
@@ -206,7 +189,9 @@ import Testing
             order.withLock { $0.append("first ended cancelled") }
         }
         for await _ in started { break }
-        queue.schedule { order.withLock { $0.append("second") } }
+        queue.schedule {
+            order.withLock { $0.append("second") }
+        }
         await queue.wait()
         let observed = order.withLock { $0 }
         #expect(observed == ["first ended cancelled", "second"])
@@ -223,7 +208,9 @@ import Testing
         }
         for await _ in started { break }
         queue.close()
-        queue.schedule { ran.withLock { $0.append("after close") } }
+        queue.schedule {
+            ran.withLock { $0.append("after close") }
+        }
         await queue.wait()
         let observed = ran.withLock { $0 }
         #expect(observed == ["cancelled"])

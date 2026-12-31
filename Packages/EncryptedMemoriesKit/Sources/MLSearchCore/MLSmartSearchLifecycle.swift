@@ -524,6 +524,11 @@ public actor MLSmartSearchLifecycle {
 
     public func currentSnapshot() -> MLSmartSearchSnapshot { makeSnapshot() }
 
+    package var restoredEnablement: Bool? {
+        guard started, operation != .unknown, !isShutDown, persistent.pendingOperation != .purge else { return nil }
+        return persistent.isEnabled
+    }
+
     /// Reading completed suggestions requires no model inference or automatic-work permit.
     /// The durable index generation survives relaunch; the separate session generation fences writes.
     public func suggestionCacheAccess() -> MLSearchSuggestionCacheAccess? {
@@ -715,7 +720,7 @@ public actor MLSmartSearchLifecycle {
 
     /// Restore persisted state, finish any journaled operation, and resume work. Idempotent.
     public func start() async {
-        guard !started, !isShutDown else { return }
+        guard !isShutDown, !started || operation == .unknown else { return }
         started = true
         guard deps.featureAvailability == .available else {
             phase = .disabled
@@ -1265,7 +1270,7 @@ public actor MLSmartSearchLifecycle {
     /// coalesce on that loop; cancellation removes only this waiter, never another owner's work.
     public func performBackgroundCatchUp() async -> MLBackgroundProcessingResult {
         guard !isShutDown, !Task.isCancelled else { return .cancelled }
-        guard operation != .unknown, persistent.pendingOperation == nil else { return .deferred }
+        guard restoredEnablement != nil, persistent.pendingOperation == nil else { return .deferred }
         guard persistent.isEnabled else { return .complete }
         guard indexingExecutionIsAllowed, hasIndexWork || !activationTasks.isEmpty else { return .deferred }
         let id = UUID()

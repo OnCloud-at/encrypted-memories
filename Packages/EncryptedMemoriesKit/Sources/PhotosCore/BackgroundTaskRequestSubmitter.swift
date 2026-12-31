@@ -105,11 +105,13 @@ public final class BackgroundTaskRequestSubmitter {
     /// the one `deadline`, by default after `endOfWindowWaitLimit`. Returns false when the deadline ended it.
     @discardableResult
     public func pendingSubmissionsEnded(
+        also others: [BackgroundTaskRequestSubmitter] = [],
         deadline: @escaping @Sendable () async -> Void = BackgroundTaskRequestSubmitter.defaultDeadline
     ) async -> Bool {
         let shared = Deadline(deadline)
         defer { shared.cancel() }
-        while let next = unfinished.min(by: { $0.key < $1.key })?.value {
+        let submitters = [self] + others
+        while let next = submitters.lazy.compactMap({ $0.unfinished.min { $0.key < $1.key }?.value }).first {
             guard await shared.race(next) else {
                 diagnostics.increment(Self.endWaitTimedOutKey)
                 return false
@@ -151,7 +153,7 @@ public final class BackgroundTaskRequestSubmitter {
 }
 
 /// One deadline that several waits race against. A wait that starts after the deadline ended loses at once.
-private final class Deadline: @unchecked Sendable {
+final class Deadline: @unchecked Sendable {
     private let lock = NSLock()
     private var ended = false
     private var waiting: [FirstResult<Bool>] = []

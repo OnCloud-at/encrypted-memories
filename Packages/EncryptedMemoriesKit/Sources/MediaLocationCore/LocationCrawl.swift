@@ -46,6 +46,7 @@ public enum LocationProbeResult: Equatable, Sendable {
 /// Platform adapters provide only the inventory, metadata probe, and lifecycle demand signal.
 public actor LocationCrawl {
     private var task: Task<Void, Never>?
+    private var runCompletion: WorkCompletion?
     private var taskToken: UInt64 = 0
     private var lifecycleGeneration: UInt64 = 0
     private var generation: UInt64 = 0
@@ -88,6 +89,7 @@ public actor LocationCrawl {
         index: PhotoLocationIndex,
         store: PhotoLocationStore,
         shouldYield: @escaping @Sendable () async -> Bool = { false },
+        hostPauses: @escaping @Sendable () async -> Bool = { false },
         isThrottled: @escaping @Sendable () async -> Bool = { false },
         stateCanEndTheWait: @escaping @Sendable () async -> Bool = { false },
         waitWhileYielding: (@Sendable (Duration) async throws -> Void)? = nil,
@@ -114,7 +116,10 @@ public actor LocationCrawl {
             return await self.isCurrent(generation: runGeneration, accountUID: accountUID)
         }
         taskToken &+= 1
+        let completion = WorkCompletion()
+        runCompletion = completion
         task = Task {
+            defer { completion.finish() }
             func current() async -> Bool {
                 guard !Task.isCancelled else { return false }
                 return await isCurrent()
@@ -247,6 +252,11 @@ public actor LocationCrawl {
 
             while true {
                 while nextIndex < pending.count {
+                    // The process may end during a pause of the host, for example after a background window.
+                    if sinceSave > 0, await hostPauses() {
+                        sinceSave = 0
+                        guard batch.isEmpty ? true : await mergeNow(), await persistIfCurrent() else { return }
+                    }
                     guard await waitUntilReady(scanned: progress.scanned, total: progress.total) else { return }
                     let uid = pending[nextIndex]
                     nextIndex += 1
@@ -324,6 +334,13 @@ public actor LocationCrawl {
         }
     }
 
+    /// Returns when the running crawl ended.
+    func waitForRun() async { await runCompletion?.wait() }
+
+    #if DEBUG
+        var runWaiterCount: Int { runCompletion?.waiterCount ?? 0 }
+    #endif
+
     public func cancel() async {
         lifecycleGeneration &+= 1
         await retireCurrentTask()
@@ -342,6 +359,7 @@ public actor LocationCrawl {
         await activeTask?.value
         if taskToken == activeTaskToken {
             task = nil
+            runCompletion = nil
         }
     }
 }
@@ -353,7 +371,11 @@ public extension LocationCrawl {
     ) -> @Sendable (PhotoUID) async -> LocationProbeResult {
         { uid in
             do {
-                let m = try await metadata.metadata(for: uid)
+                let m = try await LibraryBackgroundWindowPermit.step(
+                    .places, LibraryBackgroundWorkTuning.metadataRequest
+                ) {
+                    try await metadata.metadata(for: uid)
+                }
                 if m.hasLocation, let latitude = m.latitude, let longitude = m.longitude {
                     return .found(latitude: latitude, longitude: longitude)
                 }
@@ -389,7 +411,7 @@ struct LocationCrawlYieldWait {
 }
 
 /// What the GPS crawl does now: it follows the shared rule for background location work
-/// (`LibraryWorkloadGovernorPolicy`, workload `.backgroundLocationCrawl`) with the live runtime state and the grid's
+/// (`LibraryResourcePolicy.lanes`, work `.locationCrawl`) with the live runtime state and the grid's
 /// demand, and it yields to a host that pauses it. The rule alone decides which signal counts.
 struct LocationCrawlYield: Sendable {
     let runtimeState: LibraryRuntimeState
@@ -397,7 +419,6 @@ struct LocationCrawlYield: Sendable {
     let visibleDemand: @Sendable () async -> Bool
     private let sleep: @Sendable (Duration) async throws -> Void
     private let updates: @Sendable () -> AsyncStream<LibraryRuntimeSnapshot>
-    private let governor = LibraryWorkloadGovernorPolicy()
 
     init(
         runtimeState: LibraryRuntimeState,
@@ -415,13 +436,16 @@ struct LocationCrawlYield: Sendable {
 
     func yields() async -> Bool {
         if await yieldsAlways() { return true }
-        return await budget(hasVisibleMediaDemand: await visibleDemand()).shouldYield
+        let demand = await visibleDemand()
+        var snapshot = runtimeState.snapshot()
+        snapshot.hasVisibleMediaDemand = demand
+        return LibraryResourcePolicy.lanes(for: .locationCrawl, snapshot) == 0
     }
 
     /// Whether the crawl runs slowly: serious heat stretches the pause between two photos. Only the heat counts here,
     /// so this check does not ask for the grid's demand.
     func isThrottled() async -> Bool {
-        await budget(hasVisibleMediaDemand: false).isThrottled
+        runtimeState.snapshot().thermalLevel == .serious
     }
 
     /// Whether the device state alone keeps the crawl waiting, so that `waitForChange` ends the wait when the state
@@ -449,15 +473,5 @@ struct LocationCrawlYield: Sendable {
             _ = try await group.next()
             group.cancelAll()
         }
-    }
-
-    private func budget(hasVisibleMediaDemand: Bool) async -> LibraryWorkloadBudget {
-        let snapshot = runtimeState.snapshot()
-        return governor.budget(
-            for: .backgroundLocationCrawl,
-            signals: LibraryWorkloadSignals(
-                thermalLevel: snapshot.thermalLevel, isLowPowerMode: snapshot.isLowPowerMode,
-                hasVisibleMediaDemand: hasVisibleMediaDemand,
-                hasActiveUserInitiatedTransfer: snapshot.activeUserTransferCount > 0))
     }
 }

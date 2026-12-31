@@ -23,10 +23,14 @@ public struct URLSessionMLModelArtifactTransport: MLModelArtifactTransport {
         private static let chunkByteCount: Int64 = 8 << 20
     #endif
     private let downloadClient: RangeDownloadClient
-
+    private let runtimeState: LibraryRuntimeState
     private let automaticWork: (@Sendable () -> Bool)?
 
-    public init(session: URLSession = MLModelNetworkSession.shared, automaticWork: (@Sendable () -> Bool)? = nil) {
+    public init(
+        session: URLSession = MLModelNetworkSession.shared, runtimeState: LibraryRuntimeState = .shared,
+        automaticWork: (@Sendable () -> Bool)? = nil
+    ) {
+        self.runtimeState = runtimeState
         self.automaticWork = automaticWork
         let configuration = session.configuration
         if automaticWork != nil {
@@ -70,12 +74,14 @@ public struct URLSessionMLModelArtifactTransport: MLModelArtifactTransport {
             MLModelRequestIdentity.apply(to: &request)
 
             let (chunk, start) = (request, offset)
-            let (temporaryURL, response) = try await ConnectionLossWait.shared.read {
+            let (temporaryURL, response) = try await ConnectionLossWait(state: runtimeState).read {
                 if automaticWork?() == false { throw CancellationError() }
                 return try await downloadClient.download(
-                    for: chunk, startingOffset: start, expectedByteCount: expectedByteCount, progress: progress)
+                    for: chunk, startingOffset: start, expectedByteCount: expectedByteCount,
+                    rangeByteCount: end - start + 1, runtime: runtimeState, progress: progress)
             }
             defer { try? fm.removeItem(at: temporaryURL) }
+            try Task.checkCancellation()
             if automaticWork?() == false { throw CancellationError() }
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             guard MLModelRequestIdentity.isExactEndpoint(http.url, expected: url) else {
@@ -225,6 +231,44 @@ private final class RangeProgressReporter: @unchecked Sendable {
     }
 }
 
+/// Tracks the task while Foundation converts a checked data response into a download.
+private final class RangeTask: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionTask
+    private var isStarted = false
+    private var isCancelled = false
+
+    init(_ task: URLSessionTask) { self.task = task }
+
+    func start() {
+        let (task, cancelled) = lock.withLock {
+            isStarted = true
+            return (task, isCancelled)
+        }
+        if cancelled { task.cancel() } else { task.resume() }
+    }
+
+    func replace(with task: URLSessionTask) {
+        let cancelled = lock.withLock {
+            self.task = task
+            return isCancelled
+        }
+        if cancelled { task.cancel() }
+    }
+
+    func cancel() {
+        let task: URLSessionTask? = lock.withLock {
+            isCancelled = true
+            return isStarted ? self.task : nil
+        }
+        task?.cancel()
+    }
+
+    func checkCancellation() throws {
+        if lock.withLock({ isCancelled }) { throw CancellationError() }
+    }
+}
+
 /// Owns the classic URLSession download-task bridge. Unlike the async convenience return value,
 /// its download delegate receives periodic byte callbacks while Foundation writes to disk.
 private final class RangeDownloadClient: @unchecked Sendable {
@@ -250,67 +294,139 @@ private final class RangeDownloadClient: @unchecked Sendable {
         for request: URLRequest,
         startingOffset: Int64,
         expectedByteCount: Int64,
+        rangeByteCount: Int64,
+        runtime: LibraryRuntimeState,
         progress: @escaping @Sendable (Int64, Int64?) async -> Void
     ) async throws -> (URL, URLResponse) {
-        let task = session.downloadTask(with: request)
+        try Task.checkCancellation()
+        let snapshot = runtime.snapshot()
+        guard LibraryResourcePolicy.lanes(for: .modelDownload, snapshot) > 0 else { throw CancellationError() }
+        let isBackground = snapshot.executionOpportunity >= .backgroundPermitted
+        var request = request
+        if isBackground {
+            request.allowsCellularAccess = false
+            request.allowsExpensiveNetworkAccess = false
+            request.allowsConstrainedNetworkAccess = false
+        }
+        // Check the response before the system downloads a body for a background range.
+        let task: URLSessionTask = isBackground ? session.dataTask(with: request) : session.downloadTask(with: request)
         task.delegate = RedirectRefusingTaskDelegate.shared
-        return try await withTaskCancellationHandler {
+        let control = RangeTask(task)
+        let watch = Task {
+            for await snapshot in runtime.updates() {
+                if LibraryResourcePolicy.lanes(for: .modelDownload, snapshot) == 0
+                    || (!isBackground && snapshot.executionOpportunity >= .backgroundPermitted)
+                {
+                    control.cancel()
+                    return
+                }
+            }
+        }
+        defer { watch.cancel() }
+        let result: (URL, URLResponse) = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 delegate.register(
                     task: task,
-                    startingOffset: startingOffset,
-                    expectedByteCount: expectedByteCount,
-                    progress: progress,
-                    continuation: continuation
+                    download: .init(
+                        continuation: continuation,
+                        reporter: .init(
+                            startingOffset: startingOffset, expectedByteCount: expectedByteCount, progress: progress),
+                        control: control, byteLimit: isBackground ? rangeByteCount : nil,
+                        allowsFullResponse: startingOffset == 0 && expectedByteCount <= rangeByteCount)
                 )
-                task.resume()
+                control.start()
             }
         } onCancel: {
-            task.cancel()
+            control.cancel()
+        }
+        do {
+            let current = runtime.snapshot()
+            guard LibraryResourcePolicy.lanes(for: .modelDownload, current) > 0,
+                isBackground || current.executionOpportunity < .backgroundPermitted
+            else { throw CancellationError() }
+            try control.checkCancellation()
+            return result
+        } catch {
+            try? FileManager.default.removeItem(at: result.0)
+            throw error
         }
     }
 }
 
-private final class RangeDownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+private final class RangeDownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, URLSessionDataDelegate,
+    @unchecked Sendable
+{
     private let automaticWork: (@Sendable () -> Bool)?
     init(automaticWork: (@Sendable () -> Bool)?) { self.automaticWork = automaticWork }
 
-    private final class PendingDownload: @unchecked Sendable {
+    final class PendingDownload: @unchecked Sendable {
         let continuation: CheckedContinuation<(URL, URLResponse), any Error>
         let reporter: RangeProgressReporter
+        let control: RangeTask
+        let byteLimit: Int64?
+        let allowsFullResponse: Bool
         var downloadedURL: URL?
         var fileError: (any Error)?
 
         init(
             continuation: CheckedContinuation<(URL, URLResponse), any Error>,
-            reporter: RangeProgressReporter
+            reporter: RangeProgressReporter,
+            control: RangeTask,
+            byteLimit: Int64?,
+            allowsFullResponse: Bool
         ) {
             self.continuation = continuation
             self.reporter = reporter
+            self.control = control
+            self.byteLimit = byteLimit
+            self.allowsFullResponse = allowsFullResponse
         }
     }
 
     private let lock = NSLock()
     private var pending: [Int: PendingDownload] = [:]
 
-    func register(
-        task: URLSessionDownloadTask,
-        startingOffset: Int64,
-        expectedByteCount: Int64,
-        progress: @escaping @Sendable (Int64, Int64?) async -> Void,
-        continuation: CheckedContinuation<(URL, URLResponse), any Error>
+    func register(task: URLSessionTask, download: PendingDownload) {
+        lock.withLock { pending[task.taskIdentifier] = download }
+    }
+
+    func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
     ) {
-        let reporter = RangeProgressReporter(
-            startingOffset: startingOffset,
-            expectedByteCount: expectedByteCount,
-            progress: progress
-        )
-        lock.withLock {
-            pending[task.taskIdentifier] = PendingDownload(
-                continuation: continuation,
-                reporter: reporter
-            )
+        guard let download = lock.withLock({ pending[dataTask.taskIdentifier] }) else {
+            return completionHandler(.cancel)
         }
+        guard let http = response as? HTTPURLResponse else {
+            download.fileError = URLError(.badServerResponse)
+            return completionHandler(.cancel)
+        }
+        switch http.statusCode {
+        case 206: break
+        case 200 where download.allowsFullResponse: break
+        case 200:
+            // Leave any saved ranges for a foreground request.
+            return completionHandler(.cancel)
+        default:
+            download.fileError = MLArtifactTransportError.httpStatus(http.statusCode)
+            return completionHandler(.cancel)
+        }
+        if let limit = download.byteLimit, response.expectedContentLength > limit {
+            download.fileError = MLArtifactTransportError.responseTooLarge
+            return completionHandler(.cancel)
+        }
+        completionHandler(.becomeDownload)
+    }
+
+    func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask, didBecome downloadTask: URLSessionDownloadTask
+    ) {
+        let download = lock.withLock {
+            let download = pending.removeValue(forKey: dataTask.taskIdentifier)
+            pending[downloadTask.taskIdentifier] = download
+            return download
+        }
+        download?.control.replace(with: downloadTask)
     }
 
     func urlSession(
@@ -325,6 +441,11 @@ private final class RangeDownloadSessionDelegate: NSObject, URLSessionDownloadDe
             return
         }
         let download = lock.withLock { pending[downloadTask.taskIdentifier] }
+        if let limit = download?.byteLimit, totalBytesWritten > limit {
+            download?.fileError = MLArtifactTransportError.responseTooLarge
+            downloadTask.cancel()
+            return
+        }
         _ = download?.reporter.enqueue(responseByteCount: totalBytesWritten)
     }
 
@@ -354,7 +475,7 @@ private final class RangeDownloadSessionDelegate: NSObject, URLSessionDownloadDe
         let response = task.response
         Task {
             await finalReport.value
-            if let error {
+            if let error = download.fileError ?? error {
                 if let downloadedURL = download.downloadedURL {
                     try? FileManager.default.removeItem(at: downloadedURL)
                 }
@@ -363,8 +484,6 @@ private final class RangeDownloadSessionDelegate: NSObject, URLSessionDownloadDe
                 } else {
                     download.continuation.resume(throwing: error)
                 }
-            } else if let fileError = download.fileError {
-                download.continuation.resume(throwing: fileError)
             } else if let downloadedURL = download.downloadedURL, let response {
                 download.continuation.resume(returning: (downloadedURL, response))
             } else {

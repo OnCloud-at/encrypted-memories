@@ -1270,7 +1270,7 @@ import Vision
     }
 
     /// A purge whose journal could not be written leaves the files on disk. Its saved rows stay closed.
-    @Test func anUnfinishedPurgeKeepsTheSavedRowsClosed() async throws {
+    @MainActor @Test func anUnfinishedPurgeKeepsTheSavedRowsClosed() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ml-lifecycle-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -1279,15 +1279,61 @@ import Vision
             catalog: .init(entries: []), payloads: [:], assets: [], root: root, stateStoreOverride: flaky,
             suggestionCacheEnabled: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        @MainActor final class Requests: BackgroundWindowRequesting {
+            var pending = false
+            func submit(_ kind: BackgroundWindowKind, earliestBegin: Date?) {
+                if kind == .smartSearch { pending = true }
+            }
+            func cancel(_ kind: BackgroundWindowKind) {
+                if kind == .smartSearch { pending = false }
+            }
+            func submissionsEnded(outcome: BackgroundWindowOutcome) async {}
+            func backupEnded(_ kind: BackgroundWindowKind, outcome: BackgroundWindowOutcome) async {}
+        }
+        let scheduler = BackgroundWorkScheduler(runtimeState: LibraryRuntimeState())
+        let requests = Requests()
+        scheduler.requester = requests
+        let controller = MLSmartSearchController(lifecycle: harness.lifecycle, backgroundScheduler: scheduler)
+        scheduler.accountStarted([
+            BackgroundWorkUnit(
+                .searchIndex,
+                requests: { [weak controller] in
+                    controller?.needsBackgroundWindow == true ? [.smartSearch: .distantPast] : [:]
+                }, state: { _ in .idle }, run: { _ in .notNeeded })
+        ])
+        func demandChanged() -> AsyncStream<Void> {
+            AsyncStream<Void> { end in
+                withObservationTracking {
+                    _ = controller.needsBackgroundWindow
+                } onChange: {
+                    end.finish()
+                }
+            }
+        }
+        #expect(requests.pending)
+        let restored = demandChanged()
         await harness.lifecycle.start()
+        for await _ in restored {}
+        #expect(!requests.pending, "confirmed off cancels the startup request")
         let lease = try #require(await harness.lifecycle.firstPaintAccess())
         try await lease.save(Data("rows".utf8))
         flaky.setFailing(true)
+        let failedPurge = demandChanged()
         await harness.lifecycle.disableAndPurge()
         #expect(
             FileManager.default.fileExists(
                 atPath: root.appendingPathComponent("suggestions-first-paint-v1.enc").path))
         #expect(await harness.lifecycle.firstPaintAccess() == nil)
+        let windows = MLSmartSearchExecutionWindows(lifecycle: harness.lifecycle, isForeground: false)
+        #expect(await windows.runWindow() == .notNeeded)
+        for await _ in failedPurge {}
+        #expect(await controller.lifecycleActor.restoredEnablement == nil, "a pending purge keeps its next window")
+        #expect(requests.pending)
+        flaky.setFailing(false)
+        let finishedPurge = demandChanged()
+        await harness.lifecycle.retry()
+        for await _ in finishedPurge {}
+        #expect(!requests.pending, "turning search off cancels its request when the purge finishes")
         await harness.lifecycle.shutdown()
     }
 
@@ -1380,6 +1426,7 @@ import Vision
         catalogRefreshInterval: Duration = .seconds(15 * 60),
         suggestionCacheEnabled: Bool = false,
         freeSpace: FreeSpace? = nil,
+        releaseDerivedResources: @escaping @Sendable () async -> Void = {},
         restBetweenFaceSweeps: Duration = .zero,
         permitsFaceDownload: @escaping @Sendable () -> Bool = { true },
         makeFaceAnalyzer: (@Sendable (MLInstalledModel) async throws -> any FaceAnalyzer)? = nil
@@ -1443,6 +1490,7 @@ import Vision
                 allowsDeveloperModels: allowsDeveloperModels,
                 featureAvailability: featureAvailability,
                 indexingCapacityProfile: indexingCapacityProfile,
+                releaseDerivedResources: releaseDerivedResources,
                 suggestionCache: suggestionCacheEnabled
                     ? MLSearchSuggestionCache(layout: layout, accountIdentifier: "fixture", cipher: SuggestionCipher())
                     : nil,
@@ -3435,6 +3483,81 @@ import Vision
         #expect(harness.storeProvider.store.count(for: entry.descriptor) == 2)
         #expect(harness.provider.embedder.callCount(first) == 1)
         #expect(harness.provider.embedder.callCount(second) == 1)
+        await harness.lifecycle.shutdown()
+    }
+
+    @MainActor @Test func theIndexRunsInTheBackgroundOnlyWhileAWindowIsOpen() async throws {
+        let payload = Data("background-model".utf8)
+        let (entry, url) = downloadableEntry(id: "background-model", payload: payload)
+        let first = uid("first")
+        let second = uid("second")
+        let released = Completion()
+        let harness = try makeHarness(
+            catalog: MLModelCatalog(entries: [entry]), payloads: [url: payload], assets: [first],
+            releaseDerivedResources: { released.mark() })
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        let windows = MLSmartSearchExecutionWindows(lifecycle: harness.lifecycle, isForeground: false)
+        await harness.lifecycle.start()
+        await windows.setForeground(false)()
+        await harness.lifecycle.enable(with: entry.id)
+        #expect(harness.provider.embedder.totalCalls == 0, "no window is open")
+
+        await harness.provider.embedder.blockNextEmbedding()
+        let expired = Task { await windows.runWindow() }
+        await harness.provider.embedder.waitUntilEmbeddingStarted()
+        expired.cancel()
+        #expect(await expired.value == .interrupted)
+        #expect(!released.isDone, "the running step still owns the model")
+        await harness.provider.embedder.releaseEmbedding()
+        await windows.setForeground(false)()
+        #expect(released.isDone, "the expired window released the model after the step ended")
+
+        #expect(await windows.runWindow() == .ran)
+        #expect(harness.storeProvider.store.count(for: entry.descriptor) == 1)
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred, "the closed window ends the index")
+
+        // The person opens the app while a window runs: its end leaves the index running.
+        harness.assets.set([first, second])
+        await harness.lifecycle.noteLibraryChanged()
+        async let window = windows.runWindow()
+        windows.setForeground(true)
+        _ = await window
+        #expect(await harness.lifecycle.performBackgroundCatchUp() == .complete)
+        #expect(harness.provider.embedder.callCount(second) == 1)
+        await harness.lifecycle.shutdown()
+    }
+
+    /// iOS starts the app without a scene: the index is on, but the photo library is not loaded yet.
+    @MainActor @Test func aWindowOfABackgroundLaunchIndexesThePhotosThatLoadDuringIt() async throws {
+        let payload = Data("background-model".utf8)
+        let (entry, url) = downloadableEntry(id: "background-model", payload: payload)
+        let photo = uid("photo")
+        let harness = try makeHarness(
+            catalog: MLModelCatalog(entries: [entry]), payloads: [url: payload], assets: [photo])
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        harness.assets.beginHydration()
+        let windows = MLSmartSearchExecutionWindows(lifecycle: harness.lifecycle, isForeground: false)
+        await harness.lifecycle.start()
+        await windows.setForeground(false)()
+        await harness.lifecycle.enable(with: entry.id)
+        let scheduler = BackgroundWorkScheduler(runtimeState: LibraryRuntimeState())
+        scheduler.accountStarted(
+            [BackgroundWorkUnit(.searchIndex, state: { _ in .ready }, run: { _ in await windows.runWindow() })]
+        ) {
+            harness.assets.set([photo])
+            await harness.lifecycle.noteLibraryChanged()
+        }
+
+        #expect(await scheduler.run(.smartSearch) == .ran)
+        #expect(harness.provider.embedder.callCount(photo) == 1)
+
+        harness.assets.beginHydration()
+        await harness.lifecycle.noteLibraryChanged()
+        scheduler.accountStarted([
+            BackgroundWorkUnit(.searchIndex, state: { _ in .ready }, run: { _ in await windows.runWindow() })
+        ])
+        #expect(await scheduler.run(.smartSearch) == .notNeeded, "an unhydrated library offers no work on this visit")
+        #expect(await harness.lifecycle.restoredEnablement == true, "this visit cannot turn Smart Search off")
         await harness.lifecycle.shutdown()
     }
 

@@ -68,7 +68,15 @@ public final class OnThisDayWidgetExporter {
     public static let retryLimit = 3
     public static let retryDelay: Duration = .seconds(40)
 
+    /// How long a background window waits for the photos of a new day. They come from the loaded library.
+    public static let windowExportLimit: Duration = .seconds(10)
+
     private let worker: Worker
+    private let now: () -> Date
+    private let calendar: () -> Calendar
+    private let windowDeadline: @Sendable () async -> Void
+    /// Runs after each export while a background window waits for one.
+    private var windowExportCompletion: WorkCompletion?
     private let defaults: UserDefaults
     private let thumbnail: CachedThumbnail
     private let reloadTimelines: () -> Void
@@ -118,9 +126,15 @@ public final class OnThisDayWidgetExporter {
         now: @escaping () -> Date = Date.init,
         calendar: @escaping () -> Calendar = { Calendar.current },
         observesSystemChanges: Bool = true,
-        retryDelay: Duration = OnThisDayWidgetExporter.retryDelay
+        retryDelay: Duration = OnThisDayWidgetExporter.retryDelay,
+        windowDeadline: @escaping @Sendable () async -> Void = {
+            try? await Task.sleep(for: OnThisDayWidgetExporter.windowExportLimit)
+        }
     ) {
         worker = Worker(store: store, defaults: defaults)
+        self.now = now
+        self.calendar = calendar
+        self.windowDeadline = windowDeadline
         self.defaults = defaults
         self.thumbnail = thumbnail
         self.reloadTimelines = reloadTimelines
@@ -188,7 +202,8 @@ public final class OnThisDayWidgetExporter {
 
     /// Follows the account and the library model it shows.
     public func follow(timeline: TimelineViewModel?, account: Account) {
-        if account != self.account {
+        let changedAccount = account != self.account
+        if changedAccount {
             isErased = false
             // Every sign-out turns the switch off, also one that the app did not start, so the next account decides
             // itself. A start that could not read the saved session is no sign-out and keeps the switch, but only for
@@ -198,6 +213,7 @@ public final class OnThisDayWidgetExporter {
         self.timeline = timeline
         self.account = account
         update()
+        if changedAccount, case .signedIn = account { BackgroundWorkScheduler.shared.requestWindows() }
     }
 
     /// The scene became active: a day that ended in the background is replaced, and an incomplete export or a failed
@@ -347,6 +363,7 @@ public final class OnThisDayWidgetExporter {
         isEnabled = enabled
         isErased = false
         preparedAccountID = nil
+        BackgroundWorkScheduler.shared.requestWindows()
     }
 
     // MARK: Queue
@@ -507,6 +524,7 @@ public final class OnThisDayWidgetExporter {
         guard run == exportRun, request == lastRequest else { return }
         exportTask = nil
         lastExportIncomplete = result.missing || result.failed
+        windowExportCompletion?.finish()
         guard result.missing, !result.failed, tries < Self.retryLimit else { return }
         let retryDelay = retryDelay
         retryTask = Task { [weak self] in
@@ -515,6 +533,52 @@ public final class OnThisDayWidgetExporter {
             self.retryTask = nil
             self.startExport(request, tries: tries + 1)
         }
+    }
+
+    // MARK: Background window
+
+    /// The widget's short background visit checks whether the day changed or an export needs another try.
+    public var backgroundWorkUnit: BackgroundWorkUnit {
+        BackgroundWorkUnit(
+            .widget,
+            requests: { [weak self] in
+                guard let self else { return [:] }
+                if account == .unknown || account == .sessionUnreadable { return [.libraryRefresh: nil] }
+                return isEnabled ? [.libraryRefresh: .distantPast] : [:]
+            },
+            state: { [weak self] _ in
+                guard let self else { return .blocked }
+                guard isEnabled else { return account == .unknown ? .blocked : .idle }
+                guard case .signedIn = account else { return .blocked }
+                guard windowExportCompletion != nil || exportTask != nil || needsNewDayExport else { return .idle }
+                return .ready
+            },
+            run: { [weak self] _ in await self?.exportNewDay() ?? .notNeeded })
+    }
+
+    private var needsNewDayExport: Bool {
+        guard let lastRequest else { return true }
+        return lastExportIncomplete || lastRequest.timeZone != calendar().timeZone || !lastRequest.day.contains(now())
+    }
+
+    private func exportNewDay() async -> BackgroundWorkUnit.End {
+        if let completion = windowExportCompletion {
+            await completion.wait()
+        } else {
+            let completion = WorkCompletion()
+            windowExportCompletion = completion
+            let deadline = Task { [windowDeadline] in
+                await windowDeadline()
+                completion.finish()
+            }
+            defer {
+                deadline.cancel()
+                windowExportCompletion = nil
+            }
+            if exportTask == nil { sceneDidBecomeActive() }
+            await completion.wait()
+        }
+        return Task.isCancelled ? .interrupted : .ran
     }
 
     // MARK: Selection

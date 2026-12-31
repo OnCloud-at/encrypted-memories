@@ -617,6 +617,15 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     // Async like the requirement: a direct call would otherwise reach the empty default of the protocol.
     func personAwaitsLibrary() async { continuityRecovery.listAtOnce() }
 
+    nonisolated var isPreparingLibraryMetadata: Bool {
+        metadataReconciliation.hasPass || photoNameBackfill.isRunning
+    }
+
+    func waitForLibraryMetadata() async {
+        await metadataReconciliation.waitForCurrentPassOrCancellation()
+        if !Task.isCancelled { await photoNameBackfill.waitOrCancellation() }
+    }
+
     func loadTimeline() async throws -> [TimelineSection] {
         try await withOpenSession(cause: .timelineFull) { bridge in
             try await bridge.loadTimelineSnapshotImpl().sections
@@ -2490,7 +2499,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             let outcome = try await PhotoNameFill.backfill(
                 nodeIDs: items.compactMap { $0.uid.volumeID == context.volumeID ? $0.uid.nodeID : nil },
                 volumeID: context.volumeID, store: store,
-                permits: { !self.isShutDown && PhotoNameFill.permits(LibraryRuntimeState.shared.snapshot()) },
+                permits: {
+                    !self.isShutDown && LibraryRuntimeState.shared.snapshot().executionOpportunity.permitsLibraryStep
+                },
                 nameKey: {
                     // The stream source keeps the root key for the session, so a key read after a pass sends no
                     // request.
@@ -2501,7 +2512,13 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     let crypto = self.crypto
                     return { try? crypto.decryptName($0, parent: key) }
                 },
-                fetch: { try await self.driveSession.fetchPhotoLinksMetadata(shareID: context.shareID, linkIDs: $0) })
+                fetch: { linkIDs in
+                    try await LibraryBackgroundWindowPermit.step(.timeline, LibraryBackgroundWorkTuning.metadataRequest)
+                    {
+                        try await self.driveSession.fetchPhotoLinksMetadata(
+                            shareID: context.shareID, linkIDs: linkIDs)
+                    }
+                })
             if outcome.requests > 0 {
                 DebugLog.log(
                     "timeline: file names read requests=\(outcome.requests) superseded=\(outcome.superseded) "

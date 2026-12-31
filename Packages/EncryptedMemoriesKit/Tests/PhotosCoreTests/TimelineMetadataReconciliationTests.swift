@@ -1,5 +1,6 @@
 import Foundation
 import SQLiteTestSupport
+import Synchronization
 import XCTest
 
 @testable import PhotosCore
@@ -24,7 +25,8 @@ final class TimelineMetadataReconciliationTests: XCTestCase {
     // MARK: - Background window
 
     private func runtimeState(_ opportunity: LibraryExecutionOpportunity) -> LibraryRuntimeState {
-        LibraryRuntimeState(initial: LibraryRuntimeSnapshot(executionOpportunity: opportunity))
+        LibraryRuntimeState(
+            initial: LibraryRuntimeSnapshot(executionOpportunity: opportunity, backgroundTurns: [.timeline]))
     }
 
     /// A coordinator of its own per test, which follows the runtime state as the app's shared one does.
@@ -50,6 +52,28 @@ final class TimelineMetadataReconciliationTests: XCTestCase {
         XCTAssertTrue(released, "the pass gave the permit back")
         let started = await log.count
         XCTAssertEqual(started, 1)
+
+        let duringGrant = runtimeState(.backgroundPermitted)
+        let ticks = Mutex(0)
+        let revoking = LibraryResourceCoordinator(
+            runtimeState: duringGrant,
+            monotonicNow: {
+                let tick = ticks.withLock { count in
+                    count += 1
+                    return count
+                }
+                if tick == 2 { duringGrant.update { $0.thermalLevel = .critical } }
+                return 0
+            })
+        let waiting = TimelineMetadataReconciliation(
+            runtimeState: duringGrant, coordinator: revoking, taskPriority: .userInitiated)
+        let refused = PassLog()
+        waiting.schedule(inventory(2)) { await refused.start($0) }
+        let gaveItBack = await waitFor { await revoking.metrics().permitsReleased > 0 }
+        XCTAssertTrue(gaveItBack, "the turn reached the permit before losing it")
+        waiting.retire()
+        let startedAfterWithdrawal = await refused.count
+        XCTAssertEqual(startedAfterWithdrawal, 0, "a withdrawn permit cannot start the pass")
     }
 
     func testAPassWaitsWhileTheAppIsSuspended() async {
@@ -78,7 +102,7 @@ final class TimelineMetadataReconciliationTests: XCTestCase {
             for thermalLevel in [LibraryThermalLevel.nominal, .fair, .serious, .critical] {
                 let snapshot = LibraryRuntimeSnapshot(thermalLevel: thermalLevel, executionOpportunity: opportunity)
                 XCTAssertEqual(
-                    TimelineMetadataReconciliation.passMayRun(snapshot),
+                    LibraryResourcePolicy.lanes(for: .timelineOrderPass, snapshot) > 0,
                     opportunity != .suspended && thermalLevel != .critical,
                     "\(opportunity) at \(thermalLevel)")
             }
@@ -140,20 +164,22 @@ final class TimelineMetadataReconciliationTests: XCTestCase {
             runtimeState: state, coordinator: coordinator, taskPriority: .userInitiated)
         let log = PassLog()
         let firstRunning = AsyncTestSignal()
-        let releaseFirst = AsyncTestSignal()
+        let firstStopped = AsyncTestSignal()
         let operation: @Sendable (TimelineMetadataReconciliation.Pass) async -> Void = { pass in
             await log.start(pass)
             if pass.inventory.items.count == 2 {
                 firstRunning.fire()
-                _ = await releaseFirst.wait(limit: Self.hangLimit)
+                // The page loop of the bridge stops when the app enters the background.
+                _ = await AsyncTestSignal().wait(limit: Self.hangLimit)
+                if Task.isCancelled { firstStopped.fire() }
             }
         }
         reconciliation.schedule(inventory(2), operation: operation)
         await awaitWindowEvent(firstRunning, "the first pass")
-        state.update { $0.executionOpportunity = .backgroundPermitted }
         reconciliation.schedule(inventory(3), operation: operation)
-        releaseFirst.fire()
+        state.update { $0.executionOpportunity = .backgroundPermitted }
         await joinCurrentPass(reconciliation)
+        XCTAssertTrue(firstStopped.hasFired)
         let started = await log.count
         XCTAssertEqual(started, 2)
         let acquired = await coordinator.metrics().permitsAcquired
@@ -628,7 +654,7 @@ private actor OrderLog {
 }
 
 /// Returns when the awaiting task is cancelled.
-private func waitUntilCancelled() async {
+func waitUntilCancelled() async {
     await AsyncTestSignal().wait()
 }
 

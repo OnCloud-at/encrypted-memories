@@ -38,6 +38,7 @@ import Testing
 
     private func makeCheck(_ scheduler: Scheduler) -> PhotoBackupProcessingRequestCheck {
         PhotoBackupProcessingRequestCheck(
+            identifier: PhotoBackupBackgroundCoordinator.processingTaskIdentifier,
             pendingIdentifiers: { await scheduler.identifiers() },
             submit: { scheduler.submit() })
     }
@@ -67,7 +68,7 @@ import Testing
         var processingRequests = 0
         coordinator.submitProcessingForTesting = { processingRequests += 1 }
         defer {
-            coordinator.backupStopped()
+            coordinator.detach()
             coordinator.submitProcessingForTesting = nil
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: directory)
@@ -81,14 +82,14 @@ import Testing
         await toggle.enableBackup()
         #expect(controller.isEnabled)
         let earlierRequests = processingRequests
-        coordinator.applicationDidEnterBackground(controller: controller)
+        coordinator.applicationDidEnterBackground()
         #expect(processingRequests == earlierRequests + 1)
         await controller.shutdown()
     }
 
     @Test func aPendingRequestStaysAndNothingNewIsSubmitted() async {
         let scheduler = Scheduler(pending: [PhotoBackupBackgroundCoordinator.processingTaskIdentifier])
-        await makeCheck(scheduler).run()
+        await makeCheck(scheduler).workEnded(.libraryRefresh, outcome: .ran)
 
         #expect(scheduler.queryCount == 1, "the scheduler was asked once for its pending requests")
         #expect(scheduler.submittedCount == 0, "the existing request stays and nothing new is submitted")
@@ -96,9 +97,9 @@ import Testing
 
     @Test func withoutAPendingRequestExactlyOneRequestIsSubmitted() async {
         // The refresh request is no processing request, so it does not count as pending.
-        for pending in [[], [PhotoBackupBackgroundCoordinator.refreshTaskIdentifier]] {
+        for pending in [[], [BackgroundWorkHost.identifier(of: .libraryRefresh)]] {
             let scheduler = Scheduler(pending: pending)
-            await makeCheck(scheduler).run()
+            await makeCheck(scheduler).workEnded(.libraryRefresh, outcome: .ran)
 
             #expect(scheduler.queryCount == 1, "the scheduler was asked once for its pending requests")
             #expect(scheduler.submittedCount == 1, "one new request is submitted")
@@ -109,12 +110,13 @@ import Testing
     @Test func aSchedulerThatDoesNotAnswerInTimeStillGetsARequest() async {
         let scheduler = Scheduler(pending: nil)
         let check = PhotoBackupProcessingRequestCheck(
+            identifier: PhotoBackupBackgroundCoordinator.processingTaskIdentifier,
             pendingIdentifiers: { await scheduler.identifiers() },
             answerDeadline: {},
             submit: { scheduler.submit() })
         defer { scheduler.releaseHeldAnswer() }
 
-        await check.run()
+        await check.workEnded(.libraryRefresh, outcome: .ran)
 
         #expect(scheduler.submittedCount == 1, "the limit ended the wait, so a request is submitted anyway")
     }

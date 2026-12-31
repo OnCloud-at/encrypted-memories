@@ -105,6 +105,16 @@ public enum LibraryExecutionOpportunity: Int, Sendable, Comparable, Equatable {
     case backgroundPermitted = 2
     case suspended = 3
 
+    package var permitsForegroundLibraryStep: Bool {
+        #if os(macOS)
+            self < .backgroundPermitted
+        #else
+            self == .foregroundActive
+        #endif
+    }
+
+    package var permitsLibraryStep: Bool { self == .backgroundPermitted || permitsForegroundLibraryStep }
+
     public static func < (lhs: LibraryExecutionOpportunity, rhs: LibraryExecutionOpportunity) -> Bool {
         lhs.rawValue < rhs.rawValue
     }
@@ -120,8 +130,13 @@ public struct LibraryRuntimeSnapshot: Sendable, Equatable {
     public var memoryHeadroom: LibraryMemoryHeadroom
     public var storagePressure: LibraryStoragePressure
     public var isLowPowerMode: Bool
+    /// The device is charging or full. iPhone and iPad publish their measured state.
+    public var isOnExternalPower: Bool
     public var network: LibraryNetworkState
     public var executionOpportunity: LibraryExecutionOpportunity
+    /// The work that a background window runs now. Only `BackgroundWorkScheduler` writes it. In the background, work of
+    /// the library runs only while its rank is in this set.
+    public var backgroundTurns: Set<BackgroundWorkRank>
     public var hasVisibleMediaDemand: Bool
     public var hasActiveUserInteraction: Bool
     public var activeUserTransferCount: Int
@@ -137,8 +152,10 @@ public struct LibraryRuntimeSnapshot: Sendable, Equatable {
         memoryHeadroom: LibraryMemoryHeadroom = .unknown,
         storagePressure: LibraryStoragePressure = .normal,
         isLowPowerMode: Bool = false,
+        isOnExternalPower: Bool = true,
         network: LibraryNetworkState = LibraryNetworkState(),
         executionOpportunity: LibraryExecutionOpportunity = .foregroundActive,
+        backgroundTurns: Set<BackgroundWorkRank> = [],
         hasVisibleMediaDemand: Bool = false,
         hasActiveUserInteraction: Bool = false,
         activeUserTransferCount: Int = 0,
@@ -153,8 +170,10 @@ public struct LibraryRuntimeSnapshot: Sendable, Equatable {
         self.memoryHeadroom = memoryHeadroom
         self.storagePressure = storagePressure
         self.isLowPowerMode = isLowPowerMode
+        self.isOnExternalPower = isOnExternalPower
         self.network = network
         self.executionOpportunity = executionOpportunity
+        self.backgroundTurns = backgroundTurns
         self.hasVisibleMediaDemand = hasVisibleMediaDemand
         self.hasActiveUserInteraction = hasActiveUserInteraction
         self.activeUserTransferCount = max(0, activeUserTransferCount)
@@ -178,7 +197,11 @@ public final class LibraryRuntimeState: @unchecked Sendable {
     /// The process state starts without a network path: a backup that must not use mobile data waits until the
     /// first path arrives.
     public static func makeProcessState() -> LibraryRuntimeState {
-        LibraryRuntimeState(initial: LibraryRuntimeSnapshot(network: .undetermined))
+        #if os(iOS)
+            LibraryRuntimeState(initial: LibraryRuntimeSnapshot(isOnExternalPower: false, network: .undetermined))
+        #else
+            LibraryRuntimeState(initial: LibraryRuntimeSnapshot(network: .undetermined))
+        #endif
     }
 
     private let lock = NSLock()
@@ -269,6 +292,7 @@ public final class LibraryRuntimeState: @unchecked Sendable {
                     memoryHeadroom: old.memoryHeadroom,
                     storagePressure: old.storagePressure,
                     isLowPowerMode: old.isLowPowerMode,
+                    isOnExternalPower: old.isOnExternalPower,
                     network: old.network,
                     executionOpportunity: old.executionOpportunity,
                     generation: generation
@@ -303,6 +327,24 @@ public final class LibraryRuntimeState: @unchecked Sendable {
                 guard let self else { return }
                 self.endActivity(id)
             })
+    }
+
+    #if DEBUG
+        @TaskLocal package static var observedContinuingUserTransfer: (@Sendable () -> Void)?
+    #endif
+
+    /// Returns when the person's transfers ended. Between two files of one selection no transfer runs for a moment, so
+    /// the end counts only when none runs after `pause` either.
+    public func userTransfersEnded(
+        pause: @Sendable () async -> Void = { try? await Task.sleep(for: .seconds(1)) }
+    ) async {
+        for await current in updates() where current.activeUserTransferCount == 0 {
+            await pause()
+            if snapshot().activeUserTransferCount == 0 { return }
+            #if DEBUG
+                Self.observedContinuingUserTransfer?()
+            #endif
+        }
     }
 
     private func endActivity(_ id: UUID) {

@@ -1,5 +1,4 @@
 import Foundation
-import PhotosCore
 import SQLite3
 import SQLiteTestSupport
 import UploadFeature
@@ -7,6 +6,7 @@ import XCTest
 import os
 
 @testable import PhotoLibraryBackupAdapter
+@testable import PhotosCore
 @testable import UploadCore
 
 @MainActor
@@ -873,13 +873,12 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertEqual(
                 controller.activeExecutionRunID, "carried", "the run keeps its lock while its writer retires")
 
-            let settled = CompletionLatch()
-            let waiter = Task.immediate { @MainActor in
+            let settled = WorkCompletion()
+            let waiter = Task.immediate {
                 await controller.waitUntilRunSettled("carried")
-                await settled.markCompleted()
+                settled.finish()
             }
-            let settledWhileRetiring = await settled.isCompleted()
-            XCTAssertFalse(settledWhileRetiring, "the run has not settled while its writer retires")
+            XCTAssertFalse(settled.isFinished, "the run has not settled while its writer retires")
 
             await writer.release()
             await writerTask.value
@@ -1276,11 +1275,23 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let fixture = try makeControllerFixture(prefix: "photo-backup-activation-paused", enabled: true)
             defer { fixture.cleanup() }
             fixture.controller.setAccessStateForTesting(.full)
+            let scheduler = BackgroundWorkScheduler(runtimeState: LibraryRuntimeState())
+            let backup = fixture.controller.backgroundWorkUnit(owner: .iOSBackgroundTask)
+            scheduler.accountStarted([backup])
             fixture.controller.pauseBackup()
-
             fixture.controller.applicationDidBecomeActive()
 
             XCTAssertFalse(fixture.controller.isSyncing)
+            XCTAssertFalse(scheduler.needsWindow(.photoBackup))
+            XCTAssertFalse(scheduler.needsWindow(.libraryRefresh))
+            scheduler.accountStarted([
+                backup,
+                BackgroundWorkUnit(
+                    .widget, requests: { [.libraryRefresh: .distantPast] }, state: { _ in .ready }, run: { _ in .ran }),
+            ])
+            XCTAssertTrue(scheduler.needsWindow(.libraryRefresh))
+            await fixture.controller.resumeBackup()
+            XCTAssertTrue(scheduler.needsWindow(.photoBackup))
             await fixture.controller.shutdown()
         }
 
@@ -2010,9 +2021,8 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let runs = PassCounter()
             let windowEnds = PassCounter()
             let window = Task { @MainActor in
-                let end = await controller.backgroundCatchUp(owner: .iOSBackgroundTask) { _ in _ = runs.increment() }
+                await controller.backgroundCatchUp(owner: .iOSBackgroundTask) { _ in _ = runs.increment() }
                 _ = windowEnds.increment()
-                return end
             }
 
             _ = await waitUntil { controller.deferredStartWaiterCountForTesting == 1 && firstPathWait.isWaiting }
@@ -2029,8 +2039,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertEqual(scans.count, 1, "the deferred pass scanned inside the window")
             XCTAssertEqual(runs.count, 1, "the window received exactly one run")
             XCTAssertEqual(owners.values, [.iOSBackgroundTask], "the pass keeps the kind of the background window")
-            let end = await window.value
-            XCTAssertEqual(end, .done, "the pass ran after the path came or the first-path wait ended")
+            await window.value
             XCTAssertEqual(windowEnds.count, 1, "the window ends exactly once")
             followUps.release()
             await controller.shutdown()
@@ -2200,9 +2209,10 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             signals.setAppInBackground(true)
             signals.setWaitsForWiFi(false)
 
-            await controller.backgroundCatchUp(owner: .iOSBackgroundTask)
+            let outcome = await controller.backgroundCatchUp(owner: .iOSBackgroundTask)
 
             XCTAssertFalse(controller.isSyncing, "another run holds the lock")
+            XCTAssertEqual(outcome, .notNeeded)
             XCTAssertTrue(controller.isManualWiFiRetryPendingForTesting, "a declined start keeps the person's retry")
             XCTAssertTrue(lock.release(runID: "other-live-run"))
             await controller.shutdown()
@@ -2692,7 +2702,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let controller = fixture.controller
             fixture.scan.open.value = true
             let scan = await controller.backgroundRefreshScan()
-            XCTAssertEqual(scan, .scanned)
+            XCTAssertEqual(scan, .ran)
             guard controller.installSyncRunForTesting(runID: "submitted", task: Task {}) else {
                 XCTFail("the submitted run must be active before delivery")
                 await controller.shutdown()
@@ -3406,7 +3416,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
 
             let end = await controller.backgroundRefreshScan()
 
-            XCTAssertEqual(end, .scanned)
+            XCTAssertEqual(end, .ran)
             XCTAssertEqual(owners.values, [.iOSRefreshTask])
             XCTAssertEqual(controller.reconcileStartsForTesting, 0, "the runner never drains, so nothing uploads")
             XCTAssertEqual(try queueSummary(fixture), before, "the photo still waits")
@@ -3445,7 +3455,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
 
             let end = await controller.backgroundRefreshScan()
 
-            XCTAssertEqual(end, .scanned)
+            XCTAssertEqual(end, .ran)
             XCTAssertEqual(controller.consecutiveNoProgressRunsForTesting, 0, "a scan is no pass without progress")
             let passStarted = await waitUntil { followUps.isHolding }
             XCTAssertTrue(passStarted, "the person's pass starts after the scan")
@@ -3466,7 +3476,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
 
             let end = await controller.backgroundRefreshScan()
 
-            XCTAssertEqual(end, .scanned, "a scan needs no network")
+            XCTAssertEqual(end, .ran, "a scan needs no network")
             XCTAssertEqual(scans.count, 1)
             XCTAssertEqual(controller.deferredStartWaiterCountForTesting, 0)
             await controller.shutdown()
@@ -3508,7 +3518,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
 
             fixture.scan.open.value = true
             let scan = await controller.backgroundRefreshScan()
-            XCTAssertEqual(scan, .scanned)
+            XCTAssertEqual(scan, .ran)
             XCTAssertFalse(controller.status.hasOutstandingWork)
             XCTAssertFalse(fixture.fixture.defaults.bool(forKey: legacyAnswer))
 
@@ -3546,7 +3556,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await continuation.value
             let result = await refresh.value
             XCTAssertEqual(scanWasCancelled, false)
-            XCTAssertEqual(result, .scanned)
+            XCTAssertEqual(result, .ran)
             await controller.shutdown()
         }
 
@@ -3568,10 +3578,22 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             if !running { release.value = true }
             runtime.update { $0.executionOpportunity = .backgroundPermitted }
 
-            let end = await controller.backgroundRefreshScan()
+            let widgetRuns = PassCounter()
+            let scheduler = BackgroundWorkScheduler(runtimeState: runtime)
+            scheduler.accountStarted([
+                controller.backgroundWorkUnit(owner: .iOSBackgroundTask),
+                BackgroundWorkUnit(
+                    .widget, state: { _ in .ready },
+                    run: { _ in
+                        _ = widgetRuns.increment()
+                        return .ran
+                    }),
+            ])
+            let end = await scheduler.run(.libraryRefresh)
 
-            XCTAssertEqual(end, .notNeeded, "the running pass scans too")
-            XCTAssertEqual(scans.count, 1, "never a second scan")
+            XCTAssertEqual(end, .ran)
+            XCTAssertEqual(widgetRuns.count, 1, "the refresh renews the widget during the long backup")
+            XCTAssertEqual(scans.count, 1, "the running pass already scans")
             release.value = true
             await controller.waitForSyncRunCompletionForTesting()
             await controller.shutdown()
@@ -3614,9 +3636,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                 owners.record(await MainActor.run { controller.executionOwnerForTesting })
                 _ = try await engine.enqueueBatch([photo])
             }
-            let events = WindowEvents()
-
-            let outcome = await runRefreshWindow(events: events, wait: .ready(controller))
+            let outcome = await runRefreshWindow(controller)
 
             XCTAssertEqual(outcome, .ran)
             XCTAssertEqual(owners.values, [.iOSRefreshTask])
@@ -3628,7 +3648,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertEqual(controller.deferredStartOwnerForTesting, deferred ? .foreground : nil)
             XCTAssertEqual(
                 controller.deferredStartWaiterCountForTesting, 0, "the refresh scan never waits for the path")
-            XCTAssertEqual(events.values, ["next", "account", "wait", "long window"])
             await controller.shutdown()
         }
 
@@ -3652,9 +3671,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                 }
             }
             let before = try queueSummary(fixture)
-            let events = WindowEvents()
-
-            let outcome = await runRefreshWindow(events: events, wait: .ready(controller))
+            let outcome = await runRefreshWindow(controller)
 
             XCTAssertEqual(outcome, .ran)
             XCTAssertEqual(owners.values, [.iOSRefreshTask])
@@ -3662,6 +3679,52 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertEqual(controller.deferredStartOwnerForTesting, .foreground, "the full pass stays pending")
             XCTAssertEqual(try queueSummary(fixture), before)
             XCTAssertFalse(controller.isAutoResumeScheduledForTesting)
+            await controller.shutdown()
+        }
+
+        func testAShortWindowWhoseScanFailedIsNoRun() async throws {
+            let fixture = try makeRefreshFixture(prefix: "refresh-window-failed-scan")
+            defer { fixture.cleanup() }
+            fixture.controller.replaceScanForTesting { throw CocoaError(.fileReadUnknown) }
+            let outcome = await runRefreshWindow(fixture.controller)
+            XCTAssertEqual(outcome, .failed)
+            XCTAssertFalse(outcome.reportsSuccess)
+            await fixture.controller.shutdown()
+        }
+
+        func testTheEndOfAWindowStopsThePassItCarries() async throws {
+            let runtime = LibraryRuntimeState.makeProcessState()
+            let fixture = try makeRefreshFixture(prefix: "window-end-stops-pass", runtime: runtime)
+            defer { fixture.cleanup() }
+            let controller = fixture.controller
+            let scheduler = BackgroundWorkScheduler(runtimeState: runtime)
+            scheduler.accountStarted([controller.backgroundWorkUnit(owner: .iOSBackgroundTask)])
+            let cases: [(BackgroundWindowKind, Bool)] = [
+                (.photoBackup, false), (.libraryRefresh, false), (.photoBackup, true),
+            ]
+            for (kind, returns) in cases {
+                let started = WorkCompletion()
+                let release = WorkCompletion()
+                controller.replaceScanForTesting {
+                    started.finish()
+                    await release.wait()
+                    XCTAssertEqual(Task.isCancelled, !returns)
+                    try Task.checkCancellation()
+                }
+                let window = Task { await scheduler.run(kind) }
+                await started.wait()
+                let runID = try XCTUnwrap(controller.activeExecutionRunID)
+                if returns { runtime.update { $0.executionOpportunity = .foregroundInactive } }
+                window.cancel()
+                _ = await window.value
+                if returns {
+                    XCTAssertEqual(controller.activeExecutionRunID, runID)
+                    XCTAssertFalse(controller.isRunnerStopPendingForTesting)
+                }
+                release.finish()
+                await controller.waitUntilRunSettled(runID)
+                XCTAssertFalse(controller.isSyncing)
+            }
             await controller.shutdown()
         }
 
@@ -3698,7 +3761,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
 
             let end = await controller.backgroundRefreshScan()
 
-            XCTAssertEqual(end, .scanned, "the refresh window scans")
+            XCTAssertEqual(end, .ran, "the refresh window scans")
             XCTAssertEqual(owners.values, [.iOSRefreshTask])
             XCTAssertEqual(controller.deferredStartOwnerForTesting, .foreground, "the person's pass still waits")
             XCTAssertFalse(controller.isSyncing)
@@ -3715,7 +3778,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
 
             let end = await controller.backgroundRefreshScan()
 
-            XCTAssertEqual(end, .scanned)
+            XCTAssertEqual(end, .ran)
             XCTAssertEqual(controller.reconcileStartsForTesting, 0, "the runner never drains, so nothing uploads")
             XCTAssertEqual(try queueSummary(parked.fixture), before, "the photo still waits")
             await controller.shutdown()
@@ -3745,7 +3808,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             parked.runtime.update { $0.executionOpportunity = .foregroundActive }
             release.value = true
             let refreshEnd = await refresh.value
-            XCTAssertEqual(refreshEnd, .scanned)
+            XCTAssertEqual(refreshEnd, .ran)
 
             let started = await waitUntil { followUps.isHolding }
             XCTAssertTrue(started, "the person's pass runs after the scan")
@@ -3818,35 +3881,68 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             return ParkedVisitPass(fixture: fixture, runtime: runtime)
         }
 
-        /// The long window expired while the scan it stopped came to its end: it starts no pass.
-        func testAnExpiredLongWindowStartsNoPassAfterTheRefreshScanEnded() async throws {
-            let fixture = try makeRefreshFixture(prefix: "refresh-scan-yield-expired")
+        func testALongWindowDoesNotInterruptAShortScan() async throws {
+            try await checkLongWindowAfterScan(losesWiFi: false)
+            try await checkLongWindowAfterScan(losesWiFi: true)
+        }
+
+        private func checkLongWindowAfterScan(losesWiFi: Bool) async throws {
+            let runtime = LibraryRuntimeState.makeProcessState()
+            let fixture = try makeRefreshFixture(prefix: "refresh-scan-running", runtime: runtime)
             defer { fixture.cleanup() }
             let controller = fixture.controller
-            let scans = PassCounter()
-            let release = LockedFlag(false)
+            let started = WorkCompletion()
+            let release = WorkCompletion()
             controller.replaceScanForTesting {
-                // The first scan ends only when the test releases it, also after a stop.
-                if scans.increment() == 1 {
-                    while !release.value { try? await Task.sleep(for: .milliseconds(10)) }
-                }
+                started.finish()
+                await release.wait()
+                XCTAssertFalse(Task.isCancelled)
             }
-            let refresh = Task { @MainActor in await controller.backgroundRefreshScan() }
-            let scanning = await waitUntil { scans.count == 1 }
-            XCTAssertTrue(scanning)
-            let window = Task { @MainActor in await controller.backgroundCatchUp(owner: .iOSBackgroundTask) }
-            let stopping = await waitUntil { controller.isRunnerStopPendingForTesting }
-            XCTAssertTrue(stopping, "the long window stopped the scan")
+            let refresh = Task { await controller.backgroundRefreshScan() }
+            await started.wait()
+            let completion = try XCTUnwrap(controller.refreshScanCompletionForTesting)
+            XCTAssertEqual(controller.windowState(isShort: false), .ready)
 
-            // The iOS expiration handler cancels the long window's work while it waits for the scan's end.
-            window.cancel()
-            release.value = true
+            let scheduler = BackgroundWorkScheduler(runtimeState: runtime)
+            scheduler.accountStarted([
+                controller.backgroundWorkUnit(owner: .iOSBackgroundTask),
+                BackgroundWorkUnit(
+                    .timeline, needsLibrary: false,
+                    state: { _ in runtime.snapshot().network.isExpensive ? .ready : .idle },
+                    run: { _ in
+                        XCTAssertEqual(controller.reconcileStartsForTesting, 0)
+                        runtime.update { $0.network.isExpensive = false }
+                        return .ran
+                    }),
+            ])
+            let ended = WorkCompletion()
+            let upload = Task {
+                defer { ended.finish() }
+                return await scheduler.run(.photoBackup)
+            }
+            while completion.waiterCount == 0, !ended.isFinished { await Task.yield() }
+            XCTAssertEqual(completion.waiterCount, 1)
 
-            let end = await window.value
-            XCTAssertEqual(end, .done)
-            _ = await refresh.value
-            XCTAssertEqual(controller.reconcileStartsForTesting, 0, "an expired window starts no pass")
-            XCTAssertEqual(scans.count, 1)
+            let writer = NonCooperativeWriterLatch()
+            if losesWiFi {
+                runtime.update { $0.network.isExpensive = true }
+            } else {
+                controller.instantWorkRetirementTimeout = .zero
+                XCTAssertTrue(controller.installInstantWorkTaskForTesting(makeNonCooperativeWriter(writer)))
+                await writer.waitUntilBlocked()
+            }
+            release.finish()
+            let refreshEnd = await refresh.value
+            XCTAssertEqual(refreshEnd, .ran)
+            if !losesWiFi {
+                XCTAssertTrue(controller.isRetiringInstantWorkForTesting)
+                XCTAssertFalse(completion.isFinished, "the scan still owns the run lock")
+                await writer.release()
+            }
+            let outcome = await upload.value
+            XCTAssertEqual(outcome, .ran)
+            XCTAssertFalse(runtime.snapshot().network.isExpensive)
+            XCTAssertEqual(controller.reconcileStartsForTesting, 1)
             await controller.shutdown()
         }
 
@@ -3876,7 +3972,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
 
             let end = await controller.backgroundRefreshScan()
 
-            XCTAssertEqual(end, .scanned)
+            XCTAssertEqual(end, .ran)
             XCTAssertEqual(owners.values, [.manual, .iOSRefreshTask])
 
             // The app is in the foreground, so the end of the scan starts the app's pass, which resumes the retry.
@@ -3888,51 +3984,11 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await controller.shutdown()
         }
 
-        private final class WindowEvents {
-            var values: [String] = []
-            var limit: Duration?
-        }
-
-        private func runRefreshWindow(
-            events: WindowEvents, lowPower: Bool = false, didExpire: (() -> Bool)? = nil,
-            wait: BackgroundAccountWait<PhotoLibraryBackupController>
-        ) async -> BackgroundWindowOutcome {
-            await PhotoLibraryRefreshWindow.run(
-                scheduleNext: { events.values.append("next") },
-                isLowPowerModeOn: { lowPower },
-                startAccount: { events.values.append("account") },
-                waitForController: { limit in
-                    events.values.append("wait")
-                    events.limit = limit
-                    return wait
-                },
-                didExpire: didExpire ?? { false },
-                backupStopped: { events.values.append("backup stopped") },
-                backupPaused: { events.values.append("backup paused") },
-                ensureLongWindowRequest: { events.values.append("long window") },
-                onRunStarted: { _ in })
-        }
-
-        func testARefreshWindowWithoutItsAccountRecordsWhy() async {
-            let locked = await runRefreshWindow(events: WindowEvents(), wait: .cannotRun(.endedAtOnceLocked))
-            XCTAssertEqual(locked, .endedAtOnceLocked)
-            let late = await runRefreshWindow(events: WindowEvents(), wait: .notReady)
-            XCTAssertEqual(late, .failed)
-            let expired = await runRefreshWindow(events: WindowEvents(), didExpire: { true }, wait: .notReady)
-            XCTAssertEqual(expired, .expired)
-        }
-
-        func testARefreshWindowThatExpiredAfterItsScanExpired() async throws {
-            let fixture = try makeRefreshFixture(prefix: "refresh-window-expired-after-scan")
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let expired = LockedFlag(false)
-            controller.replaceScanForTesting { expired.value = true }
-            let events = WindowEvents()
-            let outcome = await runRefreshWindow(events: events, didExpire: { expired.value }, wait: .ready(controller))
-            XCTAssertEqual(outcome, .expired, "an expiry decides first, as for every window")
-            XCTAssertFalse(events.values.contains("long window"), "an expired window ends at once")
-            await controller.shutdown()
+        /// Runs the backup's share of a short window through a scheduler of its own.
+        private func runRefreshWindow(_ controller: PhotoLibraryBackupController) async -> BackgroundWindowOutcome {
+            let scheduler = BackgroundWorkScheduler(runtimeState: LibraryRuntimeState())
+            scheduler.accountStarted([controller.backgroundWorkUnit(owner: .iOSBackgroundTask)])
+            return await scheduler.run(.libraryRefresh)
         }
 
         /// The window's end stops a scan while a scene is in the foreground and the queue is empty. The person's pass
@@ -3978,24 +4034,11 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             controller.stopBackgroundWindowRun(runID: runID)
 
             let end = await window.value
-            XCTAssertEqual(end, .stopped)
+            XCTAssertEqual(end, .interrupted)
             XCTAssertEqual(controller.consecutiveNoProgressRunsForTesting, 0)
             let passStarted = await waitUntil { controller.reconcileStartsForTesting == 1 }
             XCTAssertTrue(passStarted, "the person's pass starts after the stopped scan")
             await controller.shutdown()
-        }
-
-        func testARefreshWindowIsRecordedAsItsOwnKind() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-                "refresh-window-kind-\(UUID().uuidString)", isDirectory: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let ledger = BackgroundWindowLedger(
-                fileURL: directory.appendingPathComponent("windows.json"), isPurgePending: { false })
-            let heard = LockedFlag(true)
-            let completion = PhotoLibraryRefreshWindow.begin(ledger: ledger) { heard.value = $0 }
-            await completion.finish(.notNeeded, after: {})
-            XCTAssertEqual(ledger.displayRecords().map(\.kind), [.libraryRefresh])
-            XCTAssertEqual(ledger.supportSnapshot().counts.map(\.kind), [.libraryRefresh])
         }
 
         /// Records a remote index issue with a retry date in an hour, which holds every pass except an explicit one.
@@ -4106,7 +4149,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                 refresh.progressFraction, "Refresh admission must hide the previous known bar synchronously")
             XCTAssertNil(
                 refresh.localizedSubtitle, "Refresh admission must hide the previous known count synchronously")
-            XCTAssertEqual(end, .scanned)
+            XCTAssertEqual(end, .ran)
             await controller.waitForSyncRunCompletionForTesting()
             await controller.shutdown()
         }
@@ -4163,7 +4206,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                     if refreshOnly {
                         runtime.update { $0.executionOpportunity = .backgroundPermitted }
                         let end = await controller.backgroundRefreshScan()
-                        XCTAssertEqual(end, error is CancellationError ? .stopped : .failed)
+                        XCTAssertEqual(end, .interrupted)
                     } else {
                         controller.syncNow()
                         let ended = await waitUntil { !controller.isSyncing }
@@ -4780,7 +4823,7 @@ private final class FollowUpPassGate: @unchecked Sendable {
     }
 }
 
-private final class LockedFlag: @unchecked Sendable {
+final class LockedFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: Bool
 

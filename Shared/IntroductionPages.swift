@@ -554,7 +554,7 @@ struct ReleasePage: View {
                 enableBackup(controller)
             }
         } else {
-            controller.disableFromUserAction()
+            controller.disableBackup()
         }
     }
 
@@ -562,7 +562,7 @@ struct ReleasePage: View {
         guard !enablingBackup, IntroductionLaunch.admitted else { return }
         enablingBackup = true
         Task {
-            await controller.enableFromUserAction()
+            await controller.enableBackup()
             enablingBackup = false
         }
     }

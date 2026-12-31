@@ -1,5 +1,10 @@
 import Foundation
 
+/// A task was cancelled before it could enter its protected operation.
+package struct LibraryWorkAdmissionCancelled: Error {
+    package init() {}
+}
+
 public enum LibraryHeavyWorkload: String, Sendable, Equatable {
     case mlModelLoading
     case mlInference
@@ -8,9 +13,11 @@ public enum LibraryHeavyWorkload: String, Sendable, Equatable {
     case backupHashing
     case cryptoPreparation
     case videoDerivative
-    /// The timeline order pass and the thumbnail crawl ask for admission only in an iOS background window.
+    /// The timeline order pass, the thumbnail crawl and the library metadata ask only in an iOS background window.
     case timelineOrderPass
     case thumbnailCrawl
+    /// One request of file names or of places, in an iOS background window.
+    case libraryMetadata
 
     /// Automatic work that fills the disk pauses while storage is critical. Backup is excluded: it checks
     /// free space itself and tells the person that the device needs storage.
@@ -18,7 +25,7 @@ public enum LibraryHeavyWorkload: String, Sendable, Equatable {
         switch self {
         case .mlIndexing, .videoDerivative, .thumbnailCrawl: true
         case .mlModelLoading, .mlInference, .backupHashing, .backupMaterialization, .cryptoPreparation,
-            .timelineOrderPass:
+            .timelineOrderPass, .libraryMetadata:
             false
         }
     }
@@ -213,6 +220,11 @@ public struct LibraryResourceCoordinatorMetrics: Sendable, Equatable {
 public struct LibraryResourcePolicy: Sendable, Equatable {
     public init() {}
 
+    static func hasCriticalPressure(_ snapshot: LibraryRuntimeSnapshot) -> Bool {
+        snapshot.thermalLevel == .critical || snapshot.memoryPressure == .critical
+            || snapshot.memoryHeadroom == .critical
+    }
+
     public func budget(
         for request: LibraryWorkRequest,
         snapshot: LibraryRuntimeSnapshot,
@@ -245,9 +257,7 @@ public struct LibraryResourcePolicy: Sendable, Equatable {
         if snapshot.executionOpportunity == .suspended {
             return result(false, 0, .executionSuspended)
         }
-        if snapshot.thermalLevel == .critical || snapshot.memoryPressure == .critical
-            || snapshot.memoryHeadroom == .critical
-        {
+        if Self.hasCriticalPressure(snapshot) {
             return result(false, 0, .criticalPressure)
         }
         if snapshot.storagePressure == .critical, request.intent < .userInitiated,
@@ -270,7 +280,7 @@ public struct LibraryResourcePolicy: Sendable, Equatable {
                     switch request.workload {
                     case .backupMaterialization, .backupHashing, .cryptoPreparation: true
                     case .mlModelLoading, .mlInference, .mlIndexing, .videoDerivative, .timelineOrderPass,
-                        .thumbnailCrawl:
+                        .thumbnailCrawl, .libraryMetadata:
                         false
                     }
                 }()
@@ -296,7 +306,7 @@ public struct LibraryResourcePolicy: Sendable, Equatable {
                 guard request.intent >= .userInitiated else {
                     return result(false, 0, .lowPowerMode)
                 }
-            case .mlInference, .backupMaterialization, .backupHashing, .cryptoPreparation:
+            case .mlInference, .backupMaterialization, .backupHashing, .cryptoPreparation, .libraryMetadata:
                 break
             }
             return result(true, 1, .lowPowerMode)
@@ -649,13 +659,21 @@ public actor LibraryResourceCoordinator {
     }
 
     public func withHeavyPermit<T: Sendable>(
-        _ request: LibraryWorkRequest,
+        _ request: LibraryWorkRequest, identifyAdmissionCancellation: Bool = false,
         operation: @Sendable (LibraryWorkLease) async throws -> T
     ) async throws -> T {
         let permitID = UUID()
-        let lease = try await acquire(id: permitID, request: request)
+        let lease: LibraryWorkLease
+        do {
+            lease = try await acquire(id: permitID, request: request)
+        } catch is CancellationError where identifyAdmissionCancellation && Task.isCancelled {
+            throw LibraryWorkAdmissionCancelled()
+        }
         defer { release(id: permitID) }
-        try Task.checkCancellation()
+        if Task.isCancelled {
+            if identifyAdmissionCancellation { throw LibraryWorkAdmissionCancelled() }
+            throw CancellationError()
+        }
         return try await operation(lease)
     }
 

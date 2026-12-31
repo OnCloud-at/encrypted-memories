@@ -1,6 +1,44 @@
 import Foundation
 
-extension Task where Success: Sendable, Failure == any Error {
+/// One operation's completion. A cancelled observer removes only its own wait.
+package final class WorkCompletion: @unchecked Sendable {
+    private typealias Waiters = [UUID: AsyncStream<Void>.Continuation]
+    // Nil means the operation has finished.
+    private let lock = NSLock()
+    private var waiters: Waiters? = [:]
+
+    package init() {}
+
+    package var isFinished: Bool { lock.withLock { waiters == nil } }
+
+    package func wait() async {
+        let id = UUID()
+        let (ends, end) = AsyncStream<Void>.makeStream()
+        let registered = lock.withLock {
+            guard waiters != nil else { return false }
+            waiters?[id] = end
+            return true
+        }
+        guard registered else { return }
+        defer { lock.withLock { waiters?[id] = nil } }
+        var iterator = ends.makeAsyncIterator()
+        _ = await iterator.next()
+    }
+
+    package func finish() {
+        let completed = lock.withLock {
+            defer { waiters = nil }
+            return waiters
+        }
+        completed?.values.forEach { $0.finish() }
+    }
+
+    #if DEBUG
+        package var waiterCount: Int { lock.withLock { waiters?.count ?? 0 } }
+    #endif
+}
+
+extension Task where Success: Sendable {
     /// The task's result for one waiter. A cancelled waiter throws `CancellationError` at once; the task itself keeps
     /// running for its other waiters.
     package func valueUntilCancelled() async throws -> Success {
@@ -8,7 +46,7 @@ extension Task where Success: Sendable, Failure == any Error {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 guard waiter.attach(continuation) else { return }
-                Task<Void, Never> { waiter.resume(with: await self.result) }
+                Task<Void, Never> { waiter.resume(with: await self.result.mapError { $0 }) }
             }
         } onCancel: {
             waiter.cancel()

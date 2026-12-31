@@ -29,6 +29,37 @@ private final class Counter: @unchecked Sendable {
         #expect(state.snapshot().activeUserTransferCount == 0)
     }
 
+    #if DEBUG
+        @Test func aSelectionOfUploadsEndsOnlyAfterItsLastFile() async {
+            let state = LibraryRuntimeState()
+            let first = state.beginActivity(.userTransfer)
+            let pauses = Counter()
+            let (started, start) = AsyncStream<LibraryRuntimeActivityRegistration>.makeStream()
+            let (decisions, decide) = AsyncStream<Bool>.makeStream()
+            let observedWaiting: @Sendable () -> Void = { decide.yield(true) }
+            let ended = Task {
+                await LibraryRuntimeState.$observedContinuingUserTransfer.withValue(observedWaiting) {
+                    await state.userTransfersEnded {
+                        pauses.increment()
+                        guard pauses.value == 1 else { return }
+                        start.yield(state.beginActivity(.userTransfer))
+                        start.finish()
+                    }
+                }
+                decide.yield(false)
+            }
+            first.end()
+            var files = started.makeAsyncIterator()
+            let second = await files.next()
+            var waiter = decisions.makeAsyncIterator()
+            #expect(await waiter.next() == true, "the grace still holds while the second file runs")
+            #expect(state.snapshot().activeUserTransferCount == 1)
+            second?.end()
+            await ended.value
+            #expect(state.snapshot().activeUserTransferCount == 0)
+        }
+    #endif
+
     @Test func oldAccountActivityCannotEndNewAccountDemand() {
         let state = LibraryRuntimeState()
         let old = state.beginActivity(.videoPlayback)

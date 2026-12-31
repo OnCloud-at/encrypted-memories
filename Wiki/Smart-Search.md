@@ -23,6 +23,13 @@ The app shows **Text** only when its local Apple Vision index is available. Init
 
 Descriptive searches, for example beaches or dogs, use the chosen search model. The models come from a signed model catalog. Document, barcode, and similar-image pipelines are not separate user-selectable scopes in the current app.
 
+## Work in the background
+
+- **iPhone and iPad:** The app continues the index and the search suggestions in the background only while the device charges and the system gives the app time.
+- **Mac:** The app continues them while it runs, also behind other apps.
+
+On iPhone and iPad, a model download in the background waits for Wi-Fi. While the app is open, it also uses mobile data.
+
 ## Search suggestions
 
 When the search field is empty, Search suggests entries from your own library:

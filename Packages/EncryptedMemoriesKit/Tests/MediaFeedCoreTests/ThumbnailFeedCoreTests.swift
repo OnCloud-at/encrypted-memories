@@ -1485,40 +1485,6 @@ struct ThumbnailFeedCoreTests {
         #expect(await loader.recordedPriorities == [.visibleNow])
     }
 
-    @Test func crawlSleepsWhileTheDeviceIsNearlyFullAndResumesWhenStorageRecovers() async throws {
-        let crawled = [Self.uid("storage-crawl-a"), Self.uid("storage-crawl-b")]
-        let visible = Self.uid("storage-crawl-visible")
-        let loader = PriorityRecordingLoader(payload: Self.pngData(width: 24, height: 24))
-        let runtimeState = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(storagePressure: .critical))
-        let feed = ThumbnailFeedCore(
-            cache: Self.cache("storage-critical-crawl", runtimeState: runtimeState),
-            loader: loader,
-            configuration: Self.configuration(downloadConcurrencyLimit: 2, batchSize: 1)
-        )
-        await feed.startPrefetch(crawled)
-
-        let stopped = Counter()
-        let waiter = Task {
-            try await feed.waitForPrefetchToFinish()
-            stopped.increment()
-        }
-        try await Self.waitUntil { stopped.value() == 1 }
-        #expect(stopped.value() == 1, "the crawl workers stop instead of polling")
-        waiter.cancel()
-        _ = try? await waiter.value
-        #expect(await feed.hasPendingThumbnailWork())
-        #expect(await loader.recordedPriorities.isEmpty)
-
-        _ = await feed.requestPriority(visible)
-        try await Self.waitUntil { await loader.recordedPriorities.count == 1 }
-        #expect(await loader.recordedPriorities == [.visibleNow], "visible photos still load")
-
-        runtimeState.update { $0.storagePressure = .normal }
-        try await Self.waitUntil { await loader.recordedPriorities.count == 3 }
-        #expect(await loader.recordedPriorities == [.visibleNow, .idleLibraryCrawl, .idleLibraryCrawl])
-        await feed.stopPrefetchAndWait()
-    }
-
     /// A coordinator of its own per test, which follows the runtime state as the app's shared one does.
     private static func coordinator(_ state: LibraryRuntimeState) async -> LibraryResourceCoordinator {
         let coordinator = LibraryResourceCoordinator(runtimeState: state)
@@ -1534,7 +1500,7 @@ struct ThumbnailFeedCoreTests {
         }
         // The backup window of iOS runs the app in the background.
         let runtimeState = LibraryRuntimeState(
-            initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+            initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
         let coordinator = await Self.coordinator(runtimeState)
         // Two downloaders from the start: only the permit can keep the second batch out.
         let feed = ThumbnailFeedCore(
@@ -1569,16 +1535,7 @@ struct ThumbnailFeedCoreTests {
         )
         await feed.startPrefetch(crawled)
 
-        let stopped = Counter()
-        let waiter = Task {
-            try await feed.waitForPrefetchToFinish()
-            stopped.increment()
-        }
-        try await Self.waitUntil { stopped.value() == 1 }
-        waiter.cancel()
-        await Self.join(Task { _ = try? await waiter.value }, "the waiter ends")
-        // Nothing on screen asked for a photo, so only the hold keeps the crawl from loading.
-        try await Task.sleep(for: .milliseconds(200))
+        try await Self.waitForHeldCrawl(feed)
         #expect(await loader.recordedPriorities.isEmpty, "a suspended app loads nothing")
 
         runtimeState.update { $0.executionOpportunity = .foregroundActive }
@@ -1600,25 +1557,37 @@ struct ThumbnailFeedCoreTests {
         )
     }
 
-    @Test func aHotDeviceHoldsTheCrawlLoadsPhotosOnScreenAtOnceAndRunsAgainWhenItCoolsDown() async throws {
+    static func waitForHeldCrawl(_ feed: ThumbnailFeedCore) async throws {
+        #if DEBUG
+            let (stops, signal) = AsyncStream<Void>.makeStream()
+            feed.setWorkerBatchCompletionHookForTesting { signal.yield() }
+            defer { feed.setWorkerBatchCompletionHookForTesting(nil) }
+            var events = stops.makeAsyncIterator()
+            while await feed.downloadCountersForTesting().workersRunning {
+                try #require(await events.next() != nil)
+            }
+            await feed.waitForTimedOutLoaders()
+            try #require(await feed.crawlWakePendingForTesting())
+        #endif
+    }
+
+    @Test(arguments: [
+        LibraryRuntimeSnapshot(storagePressure: .critical),
+        LibraryRuntimeSnapshot(thermalLevel: .critical),
+        LibraryRuntimeSnapshot(memoryPressure: .critical),
+        LibraryRuntimeSnapshot(memoryHeadroom: .critical),
+    ])
+    func criticalPressureHoldsOnlyTheCrawlUntilRecovery(_ pressure: LibraryRuntimeSnapshot) async throws {
         let crawled = (0..<3).map { Self.uid("held-crawl-\($0)") }
         let visible = Self.uid("held-crawl-visible")
         let loader = LaneRecordingLoader(payload: Self.pngData(width: 24, height: 24))
-        let runtimeState = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(thermalLevel: .critical))
+        let runtimeState = LibraryRuntimeState(initial: pressure)
         let feed = Self.gatedFeed("held-crawl", runtimeState: runtimeState, loader: loader)
         await feed.startPrefetch(crawled)
 
         // The workers stop instead of polling, and nothing loads: nobody on screen asked for a photo.
-        let stopped = Counter()
-        let waiter = Task {
-            try await feed.waitForPrefetchToFinish()
-            stopped.increment()
-        }
-        try await Self.waitUntil { stopped.value() == 1 }
-        #expect(stopped.value() == 1, "the crawl workers stop while the device is critically hot")
-        waiter.cancel()
-        _ = try? await waiter.value
-        #expect(await loader.requests.isEmpty, "the crawl loads nothing")
+        try await Self.waitForHeldCrawl(feed)
+        try #require(await loader.requests.isEmpty, "the crawl loads nothing")
         #expect(await feed.hasPendingThumbnailWork(), "the crawl keeps its place")
 
         // A photo on screen loads at once.
@@ -1627,8 +1596,8 @@ struct ThumbnailFeedCoreTests {
         #expect(await loader.requests.map(\.priority) == [.visibleNow], "a photo on screen loads")
         #expect(await loader.requests.flatMap(\.uids) == [visible])
 
-        runtimeState.update { $0.thermalLevel = .nominal }
-        try await Self.waitUntil { await loader.requests.count == 4 }
+        runtimeState.update { $0 = .initial }
+        try await Self.waitForCrawl(feed)
         #expect(await loader.requests.dropFirst().map(\.priority) == Array(repeating: .idleLibraryCrawl, count: 3))
         #expect(Set(await loader.requests.flatMap(\.uids)) == Set(crawled + [visible]), "the crawl runs again")
         await feed.stopPrefetchAndWait()
@@ -1754,15 +1723,7 @@ struct ThumbnailFeedCoreTests {
             // sleeping workers find the crawl held, and every worker stops.
             setup.runtimeState.update { $0.thermalLevel = .critical }
             await setup.batches.open()
-            let stopped = Counter()
-            let waiter = Task {
-                try await setup.feed.waitForPrefetchToFinish()
-                stopped.increment()
-            }
-            try await Self.waitUntil { stopped.value() == 1 }
-            #expect(stopped.value() == 1, "the workers stop, also those that slept for a lane")
-            waiter.cancel()
-            _ = try? await waiter.value
+            try await Self.waitForHeldCrawl(setup.feed)
             #expect(await setup.feed.crawlLaneWaiterCountForTesting() == 0)
             #expect(await setup.loader.requests.count == 1, "the held crawl loads nothing more")
 
@@ -1857,14 +1818,7 @@ struct ThumbnailFeedCoreTests {
         // The device gets hot while the third batch loads: that batch ends, then the crawl stops.
         runtimeState.update { $0.thermalLevel = .critical }
         await thirdBatch.open()
-        let stopped = Counter()
-        let waiter = Task {
-            try await feed.waitForPrefetchToFinish()
-            stopped.increment()
-        }
-        try await Self.waitUntil { stopped.value() == 1 }
-        waiter.cancel()
-        _ = try? await waiter.value
+        try await Self.waitForHeldCrawl(feed)
         #expect(await loader.requests.flatMap(\.uids) == Array(crawled.prefix(3)), "the hot device holds the crawl")
 
         runtimeState.update { $0.thermalLevel = .nominal }
@@ -1909,20 +1863,19 @@ struct ThumbnailFeedCoreTests {
     @Test func lowPowerModeInABackgroundWindowKeepsTheCrawlWaitingWithoutPolling() async throws {
         let crawled = [Self.uid("low-power-crawl-a"), Self.uid("low-power-crawl-b")]
         let loader = PriorityRecordingLoader(payload: Self.pngData(width: 24, height: 24))
-        let runtimeState = LibraryRuntimeState(
-            initial: LibraryRuntimeSnapshot(isLowPowerMode: true, executionOpportunity: .backgroundPermitted))
-        let coordinator = await Self.coordinator(runtimeState)
-        let feed = ThumbnailFeedCore(
-            cache: Self.cache("low-power-crawl", runtimeState: runtimeState),
-            loader: loader,
-            configuration: Self.configuration(downloadConcurrencyLimit: 2, batchSize: 1),
-            resourceCoordinator: coordinator
-        )
+        let (feed, runtimeState, coordinator) = await Self.makeLowPowerFeed("low-power-crawl", loader: loader, lanes: 2)
         await feed.startPrefetch(crawled)
         // The workers wait in the coordinator's queue instead of polling.
         try await Self.waitUntil { await coordinator.waitingPermitCount == 2 }
         #expect(await coordinator.waitingPermitCount == 2)
         #expect(await loader.recordedPriorities.isEmpty, "Low Power Mode refuses the crawl in the background")
+        #if DEBUG
+            let window = Task { try await feed.waitForPrefetchToFinish() }
+            while await feed.prefetchWaiterCount == 0, !Task.isCancelled { await Task.yield() }
+            window.cancel()
+            await #expect(throws: CancellationError.self) { try await window.value }
+            #expect(await feed.prefetchWaiterCount == 0)
+        #endif
 
         // A photo on screen still loads, without the crawl's permit.
         let visible = Self.uid("low-power-crawl-visible")
@@ -1945,16 +1898,8 @@ struct ThumbnailFeedCoreTests {
             await firstLoadStarted.open()
             await firstLoad.wait()
         }
-        let runtimeState = LibraryRuntimeState(
-            initial: LibraryRuntimeSnapshot(isLowPowerMode: true, executionOpportunity: .backgroundPermitted))
-        let coordinator = await Self.coordinator(runtimeState)
         // One worker: after the first photo, the second one is already queued when the worker asks again.
-        let feed = ThumbnailFeedCore(
-            cache: Self.cache("low-power-visible", runtimeState: runtimeState),
-            loader: loader,
-            configuration: Self.configuration(downloadConcurrencyLimit: 1, batchSize: 1),
-            resourceCoordinator: coordinator
-        )
+        let (feed, _, coordinator) = await Self.makeLowPowerFeed("low-power-visible", loader: loader, lanes: 1)
         await feed.startPrefetch([Self.uid("low-power-visible-crawl")])
         try await Self.waitUntil { await coordinator.waitingPermitCount == 1 }
 
@@ -1969,6 +1914,20 @@ struct ThumbnailFeedCoreTests {
         await Self.join(Task { await feed.stopPrefetchAndWait() }, "the feed stops")
     }
 
+    private static func makeLowPowerFeed(
+        _ prefix: String, loader: PriorityRecordingLoader, lanes: Int
+    ) async -> (ThumbnailFeedCore, LibraryRuntimeState, LibraryResourceCoordinator) {
+        let runtime = LibraryRuntimeState(
+            initial: LibraryRuntimeSnapshot(
+                isLowPowerMode: true, executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
+        let coordinator = await Self.coordinator(runtime)
+        let feed = ThumbnailFeedCore(
+            cache: Self.cache(prefix, runtimeState: runtime), loader: loader,
+            configuration: Self.configuration(downloadConcurrencyLimit: lanes, batchSize: 1),
+            resourceCoordinator: coordinator)
+        return (feed, runtime, coordinator)
+    }
+
     @Test func aBackupItemTakesThePermitBeforeTheNextCrawlBatch() async throws {
         let crawled = [Self.uid("backup-first-a"), Self.uid("backup-first-b")]
         let events = EventOrder()
@@ -1977,7 +1936,7 @@ struct ThumbnailFeedCoreTests {
             if index == 0 { await firstBatch.wait() }
         }
         let runtimeState = LibraryRuntimeState(
-            initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+            initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
         let coordinator = await Self.coordinator(runtimeState)
         let feed = ThumbnailFeedCore(
             cache: Self.cache("backup-first", runtimeState: runtimeState),
@@ -2006,7 +1965,7 @@ struct ThumbnailFeedCoreTests {
         let crawled = [Self.uid("window-end-a"), Self.uid("window-end-b")]
         let loader = PriorityRecordingLoader(payload: Self.pngData(width: 24, height: 24))
         let runtimeState = LibraryRuntimeState(
-            initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+            initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
         let coordinator = await Self.coordinator(runtimeState)
         let backupEntered = OneShotGate()
         let backupRelease = OneShotGate()
@@ -2045,7 +2004,8 @@ struct ThumbnailFeedCoreTests {
             let crawled = [Self.uid("new-window-a"), Self.uid("new-window-b")]
             let loader = PriorityRecordingLoader(payload: Self.pngData(width: 24, height: 24))
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             let coordinator = await Self.coordinator(runtimeState)
             let backupEntered = OneShotGate()
             let backupRelease = OneShotGate()
@@ -2094,7 +2054,8 @@ struct ThumbnailFeedCoreTests {
         @Test func aSessionChangeDuringTheCoverageRefreshReleasesThePermitAndEndsTheWorker() async throws {
             let uid = Self.uid("refresh-session-change")
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             let coordinator = await Self.coordinator(runtimeState)
             let cache = Self.cache("refresh-session-change", runtimeState: runtimeState)
             // Nothing arrives, so the coverage stays incomplete and the end-of-crawl refresh scans the disk.
@@ -2159,7 +2120,8 @@ struct ThumbnailFeedCoreTests {
         @Test func aWindowWithoutAPermitRunsNoCoverageStep() async throws {
             let clock = MutableClock(Date(timeIntervalSince1970: 10_000))
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             let coordinator = await Self.coordinator(runtimeState)
             let cache = Self.cache("coverage-no-permit", runtimeState: runtimeState)
             let visible = Self.uid("coverage-no-permit-visible")
@@ -2216,7 +2178,8 @@ struct ThumbnailFeedCoreTests {
             let a = Self.uid("slot-first-a")
             let b = Self.uid("slot-first-b")
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             let coordinator = await Self.coordinator(runtimeState)
             let steps = Counter()
             let stepsBeforeSecondPhoto = ValueBox<Int>()
@@ -2259,7 +2222,8 @@ struct ThumbnailFeedCoreTests {
 
         @Test func twoWorkersInAWindowNeverExceedTheDownloadSlots() async throws {
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             let coordinator = await Self.coordinator(runtimeState)
             let loader = GatedLoader(payload: Self.pngData(width: 24, height: 24), gatedCalls: [0, 1])
             // Two workers, one slot.
@@ -2291,7 +2255,8 @@ struct ThumbnailFeedCoreTests {
             let clock = MutableClock(Date(timeIntervalSince1970: 50_000))
             let visible = Self.uid("slot-at-permit-visible")
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             // The photo on screen is the first load and stays open until the gate opens.
             let loader = GatedLoader(payload: Self.pngData(width: 24, height: 24), gatedCalls: [0])
             let feed = ThumbnailFeedCore(
@@ -2332,7 +2297,8 @@ struct ThumbnailFeedCoreTests {
 
         @Test func aStopWhileTheCrawlWaitsForThePermitStartsNoLoad() async throws {
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             let coordinator = await Self.coordinator(runtimeState)
             let loader = GatedLoader(payload: Self.pngData(width: 24, height: 24), gatedCalls: [0])
             let feed = ThumbnailFeedCore(
@@ -2383,7 +2349,8 @@ struct ThumbnailFeedCoreTests {
         @Test func aPhotoProbeThatEndsInAWindowRunsNoCoverageStepWithoutThePermit() async throws {
             let clock = MutableClock(Date(timeIntervalSince1970: 20_000))
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .foregroundActive))
+                initial: LibraryRuntimeSnapshot(executionOpportunity: .foregroundActive, backgroundTurns: [.thumbnails])
+            )
             let coordinator = await Self.coordinator(runtimeState)
             let cache = Self.cache("probe-into-window", runtimeState: runtimeState)
             let visible = Self.uid("probe-into-window-visible")
@@ -2508,7 +2475,8 @@ struct ThumbnailFeedCoreTests {
         @Test func aPhotoOnScreenDuringTheSlotWaitLoadsWithoutAPermitInLowPowerMode() async throws {
             let visible = Self.uid("slot-wait-visible")
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             let coordinator = await Self.coordinator(runtimeState)
             // The first crawl load ignores cancellation and keeps the only slot after its timeout until the gate opens.
             let loader = GatedLoader(payload: Self.pngData(width: 24, height: 24), gatedCalls: [0])
@@ -2566,18 +2534,20 @@ struct ThumbnailFeedCoreTests {
             let (feed, runtimeState, steps, uids) = await Self.suspendingCoverageFeed("coverage-stop-first")
             defer { feed.setCoverageScanStepHookForTesting(nil) }
             await feed.startPrefetch(uids)
-            try await Self.waitUntil {
-                let running = await feed.downloadCountersForTesting().workersRunning
-                return await feed.crawlWakePendingForTesting() && !running
-            }
+            try await Self.waitForHeldCrawl(feed)
             let starts = await feed.workerStartCountForTesting()
-            // A restart loop starts workers again within milliseconds; a slow machine can only hide one.
-            try await Task.sleep(for: .milliseconds(300))
-            #expect(await feed.workerStartCountForTesting() == starts, "no worker starts while the app is suspended")
+            // The queue is empty, but coverage still owes a check when the app returns.
+            let entered = WorkCompletion()
+            let unit = await feed.backgroundWorkUnit(isOwed: { true }, waitForStart: { entered.finish() })
+            let window = Task { await unit.run(.photoBackup) }
+            await entered.wait()
+            window.cancel()
+            #expect(await window.value == .interrupted)
+            #expect(await feed.prefetchWaiterCount == 0)
             #expect(steps.value() == 1)
 
             runtimeState.update { $0.executionOpportunity = .foregroundActive }
-            try await Self.waitUntil { steps.value() > 1 }
+            try await feed.waitForPrefetchToFinish()
             #expect(steps.value() > 1, "the coverage check goes on")
             #expect(await feed.workerStartCountForTesting() == starts + 1)
             await Self.join(Task { await feed.stopPrefetchAndWait() }, "the feed stops")
@@ -2587,7 +2557,8 @@ struct ThumbnailFeedCoreTests {
             let saved = Self.uid("empty-batch-saved")
             let next = Self.uid("empty-batch-next")
             let runtimeState = LibraryRuntimeState(
-                initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+                initial: LibraryRuntimeSnapshot(
+                    executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
             let cache = Self.cache("empty-batch", runtimeState: runtimeState)
             cache.storeToDisk(Self.pngData(width: 8, height: 8), for: saved)
             let loader = PriorityRecordingLoader(payload: Self.pngData(width: 24, height: 24))
@@ -2679,7 +2650,7 @@ struct ThumbnailFeedCoreTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let namespace = "killed-crawl-\(UUID().uuidString)"
         let runtimeState = LibraryRuntimeState(
-            initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
+            initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted, backgroundTurns: [.thumbnails]))
         func cache() -> ThumbnailCache {
             let cache = ThumbnailCache(namespace: namespace, rootDirectory: root, runtimeState: runtimeState)
             cache.configure(accountUID: "acct-A", key: feedCacheTestKey)
@@ -3240,18 +3211,55 @@ struct ThumbnailFeedCoreTests {
     @Test func prefetchCompletionWaitSettlesCachedAndUnavailableThumbnails() async throws {
         let cached = Self.uid("prefetch-cached")
         let unavailable = Self.uid("prefetch-unavailable")
-        let cache = Self.cache("prefetch-settled")
+        let runtime = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(memoryPressure: .critical))
+        let cache = Self.cache("prefetch-settled", runtimeState: runtime)
         cache.storeToDisk(Self.pngData(width: 8, height: 8), for: cached)
         let loader = RecordingLoader(itemErrors: [unavailable: "No thumbnail"])
         let feed = ThumbnailFeedCore(cache: cache, loader: loader, configuration: Self.configuration())
-        await feed.startPrefetch([cached, unavailable])
-        let completed = Counter()
+        let source = LibrarySource(id: SourceID("cached-library"), capabilities: .readThumbnail)
+        let graph = LibrarySourceGraph()
+        _ = graph.commitSourceSet([source], using: graph.beginSourceSetRefresh())
+        #expect(await feed.bindDerivedDataEpoch(graph.runtimeEpoch))
+        let stored = try #require(graph.installCachedInventory(Self.sourceItems([cached]), for: source.id))
+        _ = await feed.reconcile(
+            selected: stored.selectedScope, analysis: stored.analysisScope, retention: stored.thumbnailRetentionScope)
+        try await Self.waitForHeldCrawl(feed)
+        let completed = FlagBox()
         let waiter = Task {
             try await feed.waitForPrefetchToFinish()
-            completed.increment()
+            completed.set()
+            return feed.isKnownUnfetchable(unavailable)
         }
-        try await Self.waitUntil { completed.value() == 1 }
-        try await waiter.value
+        let lease = try #require(graph.beginRefresh(source.id))
+        let listing = try #require(
+            graph.commit(Self.sourceItems([cached, unavailable]), validationToken: nil, using: lease))
+        #if DEBUG
+            while await feed.prefetchWaiterCount == 0, !completed.isSet { await Task.yield() }
+            let committed = WorkCompletion()
+            let gate = BlockingDiskProbeHook()
+            feed.setSourceCacheReconciliationHookForTesting { _, _ in
+                committed.finish()
+                gate.wait()
+            }
+            defer {
+                gate.release.signal()
+                feed.setSourceCacheReconciliationHookForTesting(nil)
+            }
+        #endif
+        let replacement = Task {
+            await feed.reconcile(
+                selected: listing.selectedScope, analysis: listing.analysisScope,
+                retention: listing.thumbnailRetentionScope)
+        }
+        #if DEBUG
+            await committed.wait()
+            #expect(await feed.prefetchWaiterCount == 1, "The confirmed listing still owes its thumbnails")
+            gate.release.signal()
+        #endif
+        _ = await replacement.value
+        try await Self.waitForHeldCrawl(feed)
+        runtime.update { $0.memoryPressure = .normal }
+        #expect(try await waiter.value, "The caller sees the refusal from the confirmed inventory")
         #expect(await loader.requestCount() == 1, "Already cached photos must not download again")
         #expect(feed.isKnownUnfetchable(unavailable))
         await feed.stopPrefetchAndWait()
@@ -5045,9 +5053,10 @@ struct ThumbnailFeedCoreTests {
         await afterClearFeed.stopPrefetch()
     }
 
-    @Test func liveCacheClearRestartsCurrentCrawlWithoutStaleCoverage() async throws {
+    @MainActor @Test func liveCacheClearRestartsCurrentCrawlWithoutStaleCoverage() async throws {
         let uids = (0..<4).map { Self.uid("live-clear-\($0)") }
-        let cache = Self.cache("live-clear")
+        let runtime = LibraryRuntimeState()
+        let cache = Self.cache("live-clear", runtimeState: runtime)
         let loader = RecordingLoader(
             payloads: Dictionary(uniqueKeysWithValues: uids.map { ($0, Self.pngData(width: 8, height: 8)) })
         )
@@ -5055,16 +5064,22 @@ struct ThumbnailFeedCoreTests {
             cache: cache,
             loader: loader,
             configuration: Self.configuration(downloadConcurrencyLimit: 1, batchSize: 2),
-            coverageStore: Self.checkpointStore(for: cache)
+            coverageStore: Self.checkpointStore(for: cache),
+            resourceCoordinator: await Self.coordinator(runtime)
         )
 
         await feed.startPrefetch(uids)
-        try await Self.waitForCrawl(feed)
+        try await feed.waitForPrefetchToFinish()
         #expect(await loader.requestCount() == uids.count)
 
+        let unit = feed.backgroundWorkUnit(isOwed: { false }, waitForStart: {})
+        runtime.update { $0.executionOpportunity = .backgroundPermitted }
+        #expect(unit.state(.photoBackup) == .idle)
         await feed.clearCacheAndRestartPrefetch()
-        try await Self.waitUntil { await loader.requestCount() == uids.count * 2 }
-        try await Self.waitForCrawl(feed)
+        let scheduler = BackgroundWorkScheduler(runtimeState: runtime)
+        scheduler.accountStarted([unit])
+        #expect(await scheduler.run(.photoBackup) == .ran)
+        #expect(await loader.requestCount() == uids.count * 2)
 
         for uid in uids { #expect(cache.hasUsableDiskData(uid)) }
         #expect(uids.allSatisfy { cache.hasUsableDiskData($0) })
@@ -5886,7 +5901,8 @@ struct ThumbnailFeedCoreTests {
             )
 
             await feed.startPrefetch([uid])
-            try await Self.waitForCrawl(feed)
+            try await Self.waitForHeldCrawl(feed)
+            #expect(runtime.snapshot().executionOpportunity == .suspended)
             #expect(await loader.requests(for: uid) == 1)
             #expect(!cache.has(uid))
 
@@ -5898,12 +5914,12 @@ struct ThumbnailFeedCoreTests {
                 probing.set()
                 await feed.requestPriority(Self.uid("withheld-probe"))
             }
+            try await Self.waitForCrawl(feed)
             if disable {
-                try await Self.waitForCrawl(feed)
                 #expect(await loader.requests(for: uid) == 1, "disabling clears the pending retry")
                 #expect(!cache.has(uid))
             } else {
-                try await Self.waitUntil { cache.has(uid) }
+                #expect(cache.has(uid))
                 #expect(await loader.requests(for: uid) == 2, "the held retry reaches the loader")
             }
             await feed.stopPrefetchAndWait()

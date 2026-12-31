@@ -107,6 +107,7 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
         /// Throw `error` for the first `times` resolves, then behave like `.standard`. Models a PhotoKit read failure
         /// as the photo library resolver reports it.
         case failure(any Error, times: Int)
+        case cancelTaskWhileResolving
     }
 
     private let lock = NSLock()
@@ -119,6 +120,7 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
     private var modifiedOverrides: [String: Date] = [:]
     /// Secondary filenames per source id - resolved entries become Live-Photo-style compounds.
     private var secondaryNames: [String: [String]] = [:]
+    private var secondaryFileSizes: [String: Int64] = [:]
     private var metadataByIdentifier: [String: [PhotoUploadAdditionalMetadata]] = [:]
     private var deferredIdentifiers: Set<String> = []
     private var preparationProgressIdentifiers: Set<String> = []
@@ -165,6 +167,10 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
 
     func setSecondaries(_ names: [String], for identifier: String) {
         lock.withLock { secondaryNames[identifier] = names }
+    }
+
+    func setSecondaryFileSize(_ bytes: Int64, forName name: String) {
+        lock.withLock { secondaryFileSizes[name] = bytes }
     }
 
     /// Secondary resources other than the Live Photo video, by filename, for example the original of an edit.
@@ -360,6 +366,9 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
             if consumeFailure() { throw UploadError.sourceNotReady(id, until: until) }
         case .failure(let error, _):
             if consumeFailure() { throw error }
+        case .cancelTaskWhileResolving:
+            withUnsafeCurrentTask { $0?.cancel() }
+            throw CancellationError()
         case .standard, .needsFreeSpaceOnCopy:
             break
         }
@@ -472,7 +481,7 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
                         ),
                         fileURL: URL(fileURLWithPath: key),
                         filename: name,
-                        fileSize: 2,
+                        fileSize: lock.withLock { secondaryFileSizes[name] } ?? 2,
                         modificationDate: modified,
                         precomputedSHA1Digest: isDeferredSecondary ? Self.digest(seed: key) : nil
                     )
@@ -605,16 +614,33 @@ private final class OmissionNoteRecorder: BackupResourceResolving, @unchecked Se
 }
 
 /// Wraps a resolver and reports a file claim filter, as the resolver of the macOS folder backup does.
+private final class ClaimFilterReads: @unchecked Sendable {
+    private let lock = NSLock()
+    private var hasRead = false
+
+    func isAfterLookahead() -> Bool {
+        lock.withLock {
+            defer { hasRead = true }
+            return hasRead
+        }
+    }
+}
+
 private final class FileFilteringResolver: BackupResourceResolving, @unchecked Sendable {
     private let inner: any BackupResourceResolving
-    private let filter: BackupFileClaimFilter
+    private let filter: @Sendable () -> BackupFileClaimFilter?
 
     init(inner: any BackupResourceResolving, filter: BackupFileClaimFilter) {
+        self.inner = inner
+        self.filter = { filter }
+    }
+
+    init(inner: any BackupResourceResolving, filter: @escaping @Sendable () -> BackupFileClaimFilter?) {
         self.inner = inner
         self.filter = filter
     }
 
-    func fileClaimFilter() -> BackupFileClaimFilter? { filter }
+    func fileClaimFilter() -> BackupFileClaimFilter? { filter() }
 
     func resolve(_ entry: UploadBackupSyncQueueEntry) async throws -> BackupResolvedResource? {
         try await inner.resolve(entry)
@@ -810,38 +836,46 @@ final class SpyQueueStore: UploadBackupSyncQueueStore, @unchecked Sendable {
         try healthy { try inner.decisionEarliestEntry(in: state) }
     }
 
+    func deferGraceVideo(_ source: UploadSourceIdentity, pass: UUID) -> Bool {
+        inner.deferGraceVideo(source, pass: pass)
+    }
+
     func decisionNextRunnableDate(
-        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
+        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
+        deferringGraceVideos pass: UUID?
     ) throws -> Date? {
         if failsRunnableDateRead {
             lock.withLock { readFailed = true }
             throw SQLiteStoreUnknownReadError()
         }
         return try healthy {
-            try inner.decisionNextRunnableDate(excludingSourcesOf: excludedSources, admittingFiles: files)
+            try inner.decisionNextRunnableDate(
+                excludingSourcesOf: excludedSources, admittingFiles: files, deferringGraceVideos: pass)
         }
     }
 
     func claimRunnable(
         limit: Int, claimedAt: Date, excludingSourcesOf excludedSources: [UploadSourceIdentity],
-        admittingFiles files: BackupFileClaimFilter?
+        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos pass: UUID?
     ) -> [UploadBackupSyncQueueEntry]? {
         log.append("queue.claimRunnable")
         return inner.claimRunnable(
-            limit: limit, claimedAt: claimedAt, excludingSourcesOf: excludedSources, admittingFiles: files)
+            limit: limit, claimedAt: claimedAt, excludingSourcesOf: excludedSources, admittingFiles: files,
+            deferringGraceVideos: pass)
     }
 
     func addLocalReadFailureHints(_ sources: [UploadSourceIdentity]) -> Bool { acceptsLocalReadFailureHints }
 
     func decisionEntries(
         in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int,
-        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
+        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
+        deferringGraceVideos pass: UUID?
     ) throws -> [UploadBackupSyncQueueEntry] {
         if unknownRowReadStates.contains(state) { throw SQLiteStoreUnknownReadError() }
         return try healthy {
             try inner.decisionEntries(
                 in: state, updatedBefore: updatedBefore, limit: limit, excludingSourcesOf: excludedSources,
-                admittingFiles: files)
+                admittingFiles: files, deferringGraceVideos: pass)
         }
     }
 
@@ -971,25 +1005,33 @@ final class ReenqueueOnFirstRetryQueueStore: UploadBackupSyncQueueStore, @unchec
     func decisionEarliestEntry(in state: UploadBackupSyncQueueState) throws -> UploadBackupSyncQueueEntry? {
         try inner.decisionEarliestEntry(in: state)
     }
+    func deferGraceVideo(_ source: UploadSourceIdentity, pass: UUID) -> Bool {
+        inner.deferGraceVideo(source, pass: pass)
+    }
+
     func decisionNextRunnableDate(
-        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
+        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
+        deferringGraceVideos pass: UUID?
     ) throws -> Date? {
-        try inner.decisionNextRunnableDate(excludingSourcesOf: excludedSources, admittingFiles: files)
+        try inner.decisionNextRunnableDate(
+            excludingSourcesOf: excludedSources, admittingFiles: files, deferringGraceVideos: pass)
     }
     func claimRunnable(
         limit: Int, claimedAt: Date, excludingSourcesOf excludedSources: [UploadSourceIdentity],
-        admittingFiles files: BackupFileClaimFilter?
+        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos pass: UUID?
     ) -> [UploadBackupSyncQueueEntry]? {
         inner.claimRunnable(
-            limit: limit, claimedAt: claimedAt, excludingSourcesOf: excludedSources, admittingFiles: files)
+            limit: limit, claimedAt: claimedAt, excludingSourcesOf: excludedSources, admittingFiles: files,
+            deferringGraceVideos: pass)
     }
     func decisionEntries(
         in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int,
-        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
+        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?,
+        deferringGraceVideos pass: UUID?
     ) throws -> [UploadBackupSyncQueueEntry] {
         try inner.decisionEntries(
             in: state, updatedBefore: updatedBefore, limit: limit, excludingSourcesOf: excludedSources,
-            admittingFiles: files)
+            admittingFiles: files, deferringGraceVideos: pass)
     }
     func requeueStaleActive(before cutoff: Date, updatedAt: Date) -> Int? {
         inner.requeueStaleActive(before: cutoff, updatedAt: updatedAt)
@@ -2220,23 +2262,32 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(stalling.stalledResolveCount, 2)
     }
 
-    /// A stalled photo whose request now succeeds leaves nothing else waiting, so the next stalled photo runs in the
-    /// same pass (#1674).
+    /// A recovered photo leaves the next stalled photo its turn when only a grace-deferred video remains.
     func testAfterAStalledPhotoUploadsTheNextStalledPhotoRunsInTheSamePass() async throws {
-        let wait = stalledWait
-        let recovered = seedEntry("recovered.heic", ageSeconds: 600, lastError: wait)
-        let still = seedEntry("still.heic", lastError: wait)
+        let video = seedEntry(
+            "held.mov", ageSeconds: 900,
+            source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "held"))
+        let recovered = seedEntry("recovered.heic", ageSeconds: 600, lastError: stalledWait)
+        let still = seedEntry("still.heic", lastError: stalledWait)
         let stalling = StallingPhotoKitResolver(inner: resolver, stalled: [still.source.identifier])
+        let identity = FakeIdentityResolver()
         let runner = makeRunner(
-            resolver: stalling, retry: BackupRetryPolicy(), throttle: BackupThrottlePolicy(baseConcurrency: 1),
-            resourceCoordinator: LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()))
+            identityResolver: identity, resolver: stalling, retry: BackupRetryPolicy(),
+            throttle: BackupThrottlePolicy(baseConcurrency: 1),
+            resourceCoordinator: LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()),
+            throttleInputs: Self.inBackground,
+            isStandaloneVideo: { $0 == video.source },
+            primeLookahead: (window: 1, cadence: 1))
 
-        let endedByItself = await eligiblePassEndsByItself(runner)
+        _ = await runner.runUntilDrained(mode: .eligibleOnly, isInShortGrace: { true })
 
-        XCTAssertTrue(endedByItself)
+        XCTAssertEqual(
+            identity.primedFilenames, [["held.mov"], ["recovered.heic"], ["still.heic"]],
+            "the first prime can see the video, then the deferred video leaves room for both photos")
         XCTAssertEqual(stalling.resolveOrder, [recovered.source.identifier, still.source.identifier])
         XCTAssertEqual(state(of: recovered), .completed)
-        XCTAssertEqual(stalling.stalledResolveCount(of: still.source.identifier), 1, "nothing else waits, so it runs")
+        XCTAssertEqual(stalling.stalledResolveCount(of: still.source.identifier), 1)
+        XCTAssertEqual(try queueStore.entry(for: video.source, revision: video.revision), video)
     }
 
     /// Each pass may take one stalled photo again: the limit starts over with every pass (#1674).
@@ -3949,19 +4000,15 @@ final class BackupSyncRunnerTests: XCTestCase {
     func testRunningWaveFinishesThenNoNewUploadStartsOnExpensiveNetwork() async throws {
         let first = seedEntry("a-first.jpg")
         let second = seedEntry("b-second.jpg")
-        // Samples: the pass start, the first wave, the first transfer, the check after its wait for the network, then
-        // the next wave on cellular data.
-        let inputs = BackupThrottleSequence([
-            .unconstrained,
-            BackupThrottleInputs(),
-            BackupThrottleInputs(),
-            BackupThrottleInputs(),
-            BackupThrottleInputs(isNetworkExpensive: true, usesMobileData: false),
-        ])
+        let network = BackupNetworkBox(BackupThrottleInputs(usesMobileData: false))
+        let leaving = NetworkChangingUploader(inner: uploader) {
+            network.set(BackupThrottleInputs(isNetworkExpensive: true, usesMobileData: false))
+        }
 
         let progress = await makeRunner(
+            uploader: leaving,
             throttle: BackupThrottlePolicy(baseConcurrency: 1),
-            throttleInputs: { inputs.next() }
+            throttleInputs: { network.current }
         ).runUntilDrained(mode: .eligibleOnly)
 
         let states = [state(of: first), state(of: second)]
@@ -4494,6 +4541,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         events: (any BackupItemEventSink)? = nil,
         throttleInputs: @Sendable @escaping () -> BackupThrottleInputs = { .unconstrained },
         runtimeChanges: (@Sendable () -> AsyncStream<LibraryRuntimeSnapshot>)? = nil,
+        isStandaloneVideo: @escaping @Sendable (UploadSourceIdentity) -> Bool = { _ in false },
         schedulerClock: (any BackupSchedulerClock)? = nil,
         leavesOutMissingLivePhotoVideos: Bool = false,
         leavesOutMissingEditRecipes: Bool = false,
@@ -4525,6 +4573,7 @@ final class BackupSyncRunnerTests: XCTestCase {
             configuration: configuration,
             throttleInputs: throttleInputs,
             runtimeChanges: runtimeChanges,
+            isStandaloneVideo: isStandaloneVideo,
             clock: schedulerClock ?? clock,
             events: events,
             localReadFailureHints: localReadFailureHints,
@@ -6550,6 +6599,30 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(Set(fake.primedFilenames.first ?? []), Set(waiting), "the window holds the waiting photos")
     }
 
+    func testALostPathDuringClaimPreparationLeavesTheRowUnclaimed() async {
+        let entry = seedEntry("wait-for-next-turn.jpg")
+        var initial = BackupThrottleInputs()
+        initial.isAppInBackground = true
+        let runtime = BackupNetworkBox(initial)
+        let reads = ClaimFilterReads()
+        let filtered = FileFilteringResolver(inner: resolver) {
+            if reads.isAfterLookahead() {
+                var yielded = runtime.current
+                yielded.isNetworkAvailable = false
+                runtime.set(yielded)
+            }
+            return nil
+        }
+        let writes = BackupEventLog()
+        let queue = SpyQueueStore(inner: queueStore, log: writes)
+        let runner = makeRunner(resolver: filtered, queue: queue, throttleInputs: { runtime.current })
+        let end = await runner.runUntilDrained(mode: .eligibleOnly)
+        XCTAssertTrue(end.isPausedByPolicy)
+        XCTAssertNil(writes.firstIndex(of: "queue.claimRunnable"), "the lost path must prevent the claim itself")
+        XCTAssertEqual(state(of: entry), .discovered)
+        XCTAssertTrue(uploader.requests.isEmpty)
+    }
+
     /// A photo that the person dismissed needs a check and no duplicate check. It leaves the look-ahead before the
     /// window is cut, so the newer dismissed photos do not push the waiting photos of another state out of it.
     func testTheLookAheadWindowHoldsNoDismissedPhotoThatNeedsNoWarming() async throws {
@@ -7378,6 +7451,83 @@ final class BackupSyncRunnerTests: XCTestCase {
         let metrics = await coordinator.metrics()
         XCTAssertGreaterThanOrEqual(metrics.permitsAcquired, 2)
         XCTAssertEqual(metrics.permitsAcquired, metrics.permitsReleased)
+    }
+
+    func testCancellingBeforeMaterializationKeepsTheSavedClaim() async throws {
+        let entry = seedEntry(
+            "waiting-for-permit.jpg", attempts: 1,
+            source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "permit-photo"))
+        let proof = UploadRemoteCommitReconciliation(
+            source: entry.source,
+            identity: UploadIdentity(
+                correctedName: entry.originalFilename, nameHash: "nh", sha1Hex: String(repeating: "0", count: 40),
+                sha1Digest: Data(repeating: 0, count: 20), contentHash: "ch"),
+            receipt: UploadRemoteCommitReceipt(remoteVolumeID: "vol", remoteLinkID: "earlier-upload"))
+        XCTAssertTrue(
+            queueStore.markNeedsRemoteReconciliation(
+                source: entry.source, revision: entry.revision, reconciliation: proof, lastError: nil,
+                updatedAt: entry.updatedAt))
+        let before = try XCTUnwrap(queueStore.entry(for: entry.source, revision: entry.revision))
+        let (enqueues, enqueued) = AsyncStream<Void>.makeStream()
+        let runtimeState = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(thermalLevel: .critical))
+        let coordinator = LibraryResourceCoordinator(
+            runtimeState: runtimeState,
+            monotonicNow: {
+                enqueued.yield()
+                return 0
+            })
+        let inputs = BackupNetworkBox(BackupThrottleInputs(isAppInBackground: true))
+        let runner = makeRunner(
+            identityResolver: FakeIdentityResolver(), resourceCoordinator: coordinator,
+            throttleInputs: { inputs.current })
+        let pass = Task { await runner.runUntilDrained(mode: .eligibleOnly) }
+        defer { pass.cancel() }
+        var waiting = enqueues.makeAsyncIterator()
+        _ = await waiting.next()
+        XCTAssertEqual(state(of: entry), .checking)
+
+        pass.cancel()
+        _ = await pass.value
+
+        XCTAssertEqual(resolver.resolveCount(for: entry.source.identifier), 0)
+        XCTAssertTrue(uploader.requests.isEmpty)
+        XCTAssertEqual(try queueStore.entry(for: entry.source, revision: entry.revision), before)
+
+        #if DEBUG
+            let queue = queueStore!
+            let newer = UploadBackupSyncQueueEntry(
+                source: entry.source, revision: .init(rawValue: entry.revision.rawValue + 1),
+                originalFilename: entry.originalFilename, state: .checking, attempts: 2,
+                remoteCommitReconciliation: proof, updatedAt: clock.now)
+            let lateRunner = makeRunner(
+                identityResolver: FakeIdentityResolver(),
+                resourceCoordinator: LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()),
+                throttleInputs: { inputs.current })
+            let cancelAtRead: @Sendable () -> Void = {
+                _ = queue.upsert(newer)
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            await BackupSyncRunner.$beforeFirstResourceRead.withValue(cancelAtRead) {
+                _ = await lateRunner.runUntilDrained(mode: .eligibleOnly)
+            }
+            XCTAssertEqual(try queue.entry(for: entry.source, revision: entry.revision), before)
+            XCTAssertEqual(try queue.entry(for: newer.source, revision: newer.revision), newer)
+            XCTAssertEqual(resolver.resolveCount(for: entry.source.identifier), 0)
+            XCTAssertTrue(uploader.requests.isEmpty)
+
+            XCTAssertTrue(queue.remove(source: newer.source, revision: newer.revision))
+            resolver.set(.cancelTaskWhileResolving, for: entry.source.identifier)
+            let startedRunner = makeRunner(
+                identityResolver: FakeIdentityResolver(),
+                resourceCoordinator: LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()),
+                throttleInputs: { inputs.current })
+            _ = await startedRunner.runUntilDrained(mode: .eligibleOnly)
+            let ended = try XCTUnwrap(queue.entry(for: entry.source, revision: entry.revision))
+            XCTAssertEqual(resolver.resolveCount(for: entry.source.identifier), 1)
+            XCTAssertEqual(ended.state, .discovered, "an already started resolver uses ordinary requeueing")
+            XCTAssertNil(ended.remoteCommitReconciliation, "the pre-resolver restore no longer applies")
+            XCTAssertTrue(uploader.requests.isEmpty)
+        #endif
     }
 
     func testEnforcedCoordinatorDefersAutomaticBackupHeavyWorkUntilStableRecovery() async throws {
@@ -9963,6 +10113,126 @@ extension BackupSyncRunnerTests {
 
         _ = await runner.runUntilDrained(mode: .eligibleOnly)
         XCTAssertEqual(try hintedNames(in: hints), [], "the next pass removes the hints of backed-up photos")
+    }
+
+    func testABackgroundPassUploadsLargeVideosAndCompanions() async throws {
+        let bytes: Int64 = 600_000_001
+        var video = seedEntry("large.mov")
+        video.byteCount = bytes
+        XCTAssertTrue(queueStore.upsert(video))
+        let livePhoto = seedEntry("live.heic")
+        resolver.setSecondaries(["live.mov"], for: livePhoto.source.identifier)
+        resolver.setSecondaryFileSize(bytes, forName: "live.mov")
+        let runner = makeRunner(throttleInputs: Self.inBackground)
+
+        let progress = await runner.runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertEqual(Set(uploadOrder()), ["large.mov", "live.heic", "live.mov"])
+        assertEveryPhotoBackedUpOnce([video, livePhoto])
+        XCTAssertEqual(progress.waiting, 0)
+    }
+
+    @MainActor
+    func testGracePassLeavesVideosOwedAndReachesPhotosBehindThem() async throws {
+        let inGrace = LockedFlag(true)
+        let videos = (0..<65).map { index in
+            let name = "video-\(index).mov"
+            return seedEntry(
+                name, ageSeconds: 100,
+                source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: name))
+        }
+        let committed = seedEntry(
+            "saved.mov", source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "saved"))
+        let receipt = UploadRemoteCommitReconciliation(
+            source: committed.source,
+            identity: UploadIdentity(
+                correctedName: "saved.mov", nameHash: "nh", sha1Hex: String(repeating: "0", count: 40),
+                sha1Digest: Data(repeating: 0, count: 20), contentHash: "ch"),
+            receipt: UploadRemoteCommitReceipt(remoteVolumeID: "vol", remoteLinkID: "saved"))
+        checker.linkVisibilityByID["saved"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
+        XCTAssertTrue(
+            queueStore.markNeedsRemoteReconciliation(
+                source: committed.source, revision: committed.revision, reconciliation: receipt, lastError: nil,
+                updatedAt: committed.updatedAt))
+        let laterRevision = seedEntry(
+            "saved-again.mov", ageSeconds: 100, revisionOffset: 1, source: committed.source)
+        let pass = UUID()
+        XCTAssertTrue(queueStore.deferGraceVideo(committed.source, pass: pass))
+        XCTAssertTrue(queueStore.deferGraceVideo(videos[0].source, pass: pass))
+        let receipts = try queueStore.decisionEntries(
+            in: .needsRemoteReconciliation, updatedBefore: .distantFuture, limit: 1,
+            excludingSourcesOf: [], admittingFiles: nil, deferringGraceVideos: pass)
+        XCTAssertEqual(receipts.map(\.source), [committed.source])
+
+        let videoSources = Set((videos + [committed]).map(\.source))
+        let livePhoto = seedEntry(
+            "live.heic", source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "live"))
+        resolver.setSecondaries(["live.mov"], for: livePhoto.source.identifier)
+        let runner = makeRunner(
+            throttleInputs: Self.inBackground,
+            isStandaloneVideo: { videoSources.contains($0) })
+
+        let grace = await runner.runUntilDrained(mode: .eligibleOnly, isInShortGrace: { inGrace.value })
+
+        XCTAssertEqual(uploadOrder(), ["live.heic", "live.mov"])
+        XCTAssertEqual(state(of: committed), .completed)
+        XCTAssertTrue(grace.hasOutstandingWork)
+        XCTAssertFalse(grace.leavesNoUploadWork)
+        XCTAssertEqual(grace.waiting, 66)
+        XCTAssertEqual(resolver.resolveCount(for: videos[0].source.identifier), 0)
+        XCTAssertEqual(try queueStore.entry(for: videos[0].source, revision: videos[0].revision), videos[0])
+
+        let videosOnly = await runner.runUntilDrained(mode: .eligibleOnly, isInShortGrace: { inGrace.value })
+
+        XCTAssertEqual(uploadOrder(), ["live.heic", "live.mov"])
+        XCTAssertEqual(videosOnly.waiting, 66)
+        XCTAssertFalse(videosOnly.leavesNoUploadWork)
+        let deferredVideos = await runner.videosDeferredInCurrentGrace()
+        XCTAssertThrowsError(
+            try queueStore.decisionNextRunnableDate(
+                excludingSourcesOf: [], admittingFiles: nil, deferringGraceVideos: pass))
+        XCTAssertNil(
+            PhotoLibraryBackupController.nextDueDelay(
+                in: queueStore, now: clock.now, deferringGraceVideos: deferredVideos))
+        XCTAssertEqual(PhotoLibraryBackupController.nextDueDelay(in: queueStore, now: clock.now), 0)
+
+        #if DEBUG
+            let suiteName = "grace-video-request-\(UUID())"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let controllerQueue = try XCTUnwrap(
+                UploadBackupSyncQueueManifestStore(
+                    url: tempDir.appendingPathComponent(PhotoLibraryBackupController.queueDatabaseFileName)))
+            XCTAssertTrue(controllerQueue.upsert(videos[0]))
+            controllerQueue.close()
+            let controller = PhotoLibraryBackupController(
+                configuration: .init(accountDataDirectory: tempDir, databasePolicy: .conservative, defaults: defaults),
+                identityResolver: nil, uploader: uploader)
+            controller.setEnabledForTesting()
+            let scheduler = BackgroundWorkScheduler(runtimeState: LibraryRuntimeState())
+            scheduler.accountStarted([controller.backgroundWorkUnit(owner: .iOSBackgroundTask)])
+            XCTAssertTrue(scheduler.needsWindow(.photoBackup))
+            await controller.shutdown()
+        #endif
+
+        for entry in videos.dropFirst() + [laterRevision] {
+            XCTAssertTrue(queueStore.remove(source: entry.source, revision: entry.revision))
+        }
+
+        inGrace.value = false
+        let closing = MockUploader(deliverProgress: false, beforeNetworkReservation: { inGrace.value = true })
+        let late = makeRunner(
+            uploader: closing, throttleInputs: Self.inBackground,
+            isStandaloneVideo: { videoSources.contains($0) })
+        _ = await late.runUntilDrained(mode: .eligibleOnly, isInShortGrace: { inGrace.value })
+
+        XCTAssertTrue(closing.requests.isEmpty)
+        XCTAssertEqual(try queueStore.entry(for: videos[0].source, revision: videos[0].revision), videos[0])
+
+        inGrace.value = false
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+        assertEveryPhotoBackedUpOnce([videos[0], livePhoto])
     }
 
     /// A hint from an earlier background pass does not move its photo in the foreground, and no new hint is written.

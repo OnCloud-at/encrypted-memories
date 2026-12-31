@@ -53,6 +53,8 @@ If the backup of a photo was removed from Proton Drive, select the photo in the 
 
 On iPhone and iPad, background processing is scheduled with the operating system. iOS decides when background work runs, so backup is not guaranteed to be continuous after the app closes.
 
+Right after you leave the app on iPhone or iPad, backup only starts photos, including Live Photos. A video that is already uploading can still finish.
+
 ## Excluded from Backup
 
 Deleting a photo in the app before it was backed up takes it out of the backup for good on this device.

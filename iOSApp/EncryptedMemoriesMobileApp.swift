@@ -4,7 +4,6 @@ import DesignSystemUIKitAdapter
 import Foundation
 import GridCore
 import LibraryRuntimeAppleAdapter
-import MLSearchBackgroundAppleAdapter
 import MLSearchCore
 import MLSearchFeature
 import MapUIKitAdapter
@@ -31,10 +30,6 @@ struct EncryptedMemoriesMobileApp: App {
         if let domain = Bundle.main.bundleIdentifier {
             BackupLocalDataPurge.prepareRequestedResetForLaunch(persistentDomainName: domain)
         }
-        if BackupLocalDataPurge.isPurgePending() {
-            PhotoBackupBackgroundCoordinator.shared.backupStopped()
-            AppleSmartSearchBackgroundCoordinator.shared.stop()
-        }
         let metal3Supported = MobileMetal3Runtime.isSupported()
         self.metal3Supported = metal3Supported
         MobileBuildProvenanceLog.noteCurrentBuild()
@@ -48,7 +43,9 @@ struct EncryptedMemoriesMobileApp: App {
         // A background launch may connect no scene; its windows start the account through this one start.
         BackgroundLaunchAccountStart.shared.install { MobileAccountRuntime.shared.start() }
         PhotoBackupBackgroundCoordinator.shared.register()
-        AppleSmartSearchBackgroundCoordinator.shared.register()
+        BackgroundWorkHost.shared.register()
+        // A pending local reset revokes the requests of the last launch; the host above cancels them.
+        if BackupLocalDataPurge.isPurgePending() { BackgroundWorkScheduler.shared.stop() }
     }
 
     var body: some Scene {
@@ -65,13 +62,6 @@ struct EncryptedMemoriesMobileApp: App {
         .commands {
             MobileNavigationCommands()
         }
-    }
-
-    /// One shared reference for the BG task handler - the handler outlives any scene, so it must
-    /// not capture SwiftUI-owned state. Set by `MobileLibraryModel` when the account is ready.
-    @MainActor
-    static func currentPhotoBackup() -> PhotoLibraryBackupController? {
-        PhotoLibraryBackupSharedRef.shared.controller
     }
 }
 
@@ -449,23 +439,7 @@ private struct MobileMainTabView: View {
             .task(id: AppRoutes.inbox.pending) { await openPendingRoute() }
             .task(id: suggestionsRevision) {
                 updateSearchActivity()
-                libraryModel.searchSuggestions.update(
-                    sections: libraryModel.sections, timelineRevision: libraryModel.timelineRevision,
-                    favoriteUIDs: libraryModel.favoriteUIDs,
-                    coordinates: MapAndPlacesPolicy.suggestionCoordinates(
-                        libraryModel.locationIndex.coordinates, enabled: mapAndPlacesEnabled),
-                    smartSearch: libraryModel.smartSearch,
-                    libraryIsSettled: libraryModel.allowsAutomaticSuggestionRefresh,
-                    cacheContentIsSettled: libraryModel.allowsSuggestionCacheRestore,
-                    firstPaintIsSettled: libraryModel.allowsFirstPaintSuggestions,
-                    inventoryAuthority: libraryModel.primaryInventoryAuthority,
-                    inventoryAuthorityRevision: libraryModel.primaryInventoryAuthorityRevision,
-                    placeRevision: mapAndPlacesEnabled ? libraryModel.locationIndex.placeRevision : nil,
-                    locationEvidence: mapAndPlacesEnabled ? libraryModel.locationIndex.placeEvidence() : nil,
-                    previewWarmer: libraryModel.thumbnailFeed.map { feed -> SmartSearchDiscoveryModel.PreviewWarmer in
-                        { await feed.warmCachedImages($0) }
-                    }
-                )
+                libraryModel.updateSearchSuggestions()
             }
             .onChange(of: selection, initial: true) { _, _ in updateSearchActivity() }
             .onChange(of: mapAndPlacesEnabled) { _, enabled in

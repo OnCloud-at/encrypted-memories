@@ -55,6 +55,38 @@ import Testing
     }
 
     #if DEBUG
+        @Test(.timeLimit(.minutes(1)))
+        func cancellingWindowWaitsLeavesOneRunningCrawlWithNoWaiters() async throws {
+            let fixture = Fixture()
+            defer { fixture.remove() }
+            let crawl = LocationCrawl(throttle: .zero)
+            let session = fixture.session(crawl: crawl)
+            let (entered, signal) = AsyncStream<Void>.makeStream()
+            let (held, release) = AsyncStream<Void>.makeStream()
+            defer { release.finish() }
+            var start = fixture.start()
+            start.location = { _ in
+                signal.yield()
+                for await _ in held {}
+                return .noLocation
+            }
+            session.start(items: fixture.items, start)
+            var probe = entered.makeAsyncIterator()
+            try #require(await probe.next() != nil)
+
+            for _ in 0..<3 {
+                let window = Task { await session.scanEnded() }
+                while await crawl.runWaiterCount == 0, !Task.isCancelled { await Task.yield() }
+                window.cancel()
+                await window.value
+                #expect(await crawl.runWaiterCount == 0)
+                #expect(session.isStarted)
+            }
+            release.finish()
+            await session.scanEnded()
+            #expect(session.isComplete)
+        }
+
         @Test(.timeLimit(.minutes(1)), arguments: [false, true])
         func aSessionDefersInventoryPreparationAtCriticalHeat(afterPublication: Bool) async throws {
             let fixture = Fixture()

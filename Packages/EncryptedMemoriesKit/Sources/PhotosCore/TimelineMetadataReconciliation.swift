@@ -29,6 +29,7 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
             inventory: Inventory, signature: TimelineOrderMetadataStore.InventorySignature
         )?
     private var task: Task<Void, Never>?
+    private var completion: WorkCompletion?
     private var retired = false
     private let startGate: TimelineMetadataStartGate?
     private let runtimeState: LibraryRuntimeState
@@ -51,6 +52,8 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
 
     var heldSnapshotCount: Int { lock.withLock { heldSnapshots } }
 
+    package var hasPass: Bool { lock.withLock { task != nil } }
+
     /// Repeated offers for the active inventory do not repeat its metadata requests.
     public func schedule(
         _ inventory: Inventory, operation: @escaping @Sendable (Pass) async -> Void
@@ -71,17 +74,14 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
             activeSignature = signature
             input = inventory
             let runGeneration = generation
+            let completion = WorkCompletion()
+            self.completion = completion
             task = Task(priority: taskPriority) { [self] in
+                defer { completion.finish() }
                 await startGate?.wait()
                 // Only an owed pass waits: after the last pass, the task ends instead of waiting untracked.
-                while hasOwedInput(generation: runGeneration), let opportunity = await waitUntilAPassMayRun() {
-                    if opportunity == .backgroundPermitted {
-                        await runInBackgroundWindow(generation: runGeneration, operation: operation)
-                    } else {
-                        guard let pass = takeInput(generation: runGeneration) else { break }
-                        await operation(pass)
-                        finish(pass)
-                    }
+                while hasOwedInput(generation: runGeneration), await waitUntilAPassMayRun() {
+                    await runPass(generation: runGeneration, operation: operation)
                 }
             }
             return replacedTask
@@ -111,44 +111,52 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
         await current?.value
     }
 
+    package func waitForCurrentPassOrCancellation() async {
+        let current = lock.withLock { completion }
+        await current?.wait()
+    }
+
     /// A pass waits while the app is suspended and while the device is critically hot. A foreground app runs it,
     /// also when inactive; a background window of iOS runs it under the coordinator's permit. The runtime state
     /// yields its current snapshot first, so a change between the check and the subscription cannot be missed.
-    /// Returns the opportunity, or nil after cancellation.
-    private func waitUntilAPassMayRun() async -> LibraryExecutionOpportunity? {
+    /// False after cancellation.
+    private func waitUntilAPassMayRun() async -> Bool {
         for await snapshot in runtimeState.updates() {
-            if Self.passMayRun(snapshot) { return snapshot.executionOpportunity }
+            if LibraryResourcePolicy.lanes(for: .timelineOrderPass, snapshot) > 0 {
+                return true
+            }
             lock.withLock { heldSnapshots += 1 }
         }
-        return nil
+        return false
     }
 
-    /// At critical heat the system asks the app to stop all work that it can defer, and backup, the thumbnail crawl
-    /// and Smart Search have stopped or slowed down by then. A new pass would add its metadata requests and
-    /// decryption to that load, so it waits for the next runtime change. A running pass is never interrupted: it keeps
-    /// its pages, and the owed inventory stays for the pass that follows. The grid keeps its fallback order meanwhile.
-    static func passMayRun(_ snapshot: LibraryRuntimeSnapshot) -> Bool {
-        snapshot.executionOpportunity != .suspended && snapshot.thermalLevel != .critical
-    }
-
-    /// In a background window a pass runs only under the coordinator's single heavy permit, so a waiting backup item
-    /// goes first. When the permit yields or the window ends, the pass is cancelled; the operation stops at its next
-    /// page and keeps the pages it saved. The pass stays owed and runs again in the next window or in the foreground.
-    private func runInBackgroundWindow(
+    /// In the background a pass runs only in its turn and under the coordinator's single heavy permit, so a waiting
+    /// backup item goes first. When the permit yields, the turn ends or a foreground pass meets the background, the pass
+    /// is cancelled; the operation stops at its next page and keeps the pages it saved. The pass stays owed and runs
+    /// again in the next turn or in the foreground.
+    private func runPass(
         generation: UInt64, operation: @escaping @Sendable (Pass) async -> Void
     ) async {
-        guard
-            let permit = await LibraryBackgroundWindowPermit.acquire(
-                LibraryBackgroundWorkTuning.orderPass, coordinator: coordinator, runtimeState: runtimeState)
+        let permit = await LibraryBackgroundWindowPermit.acquire(
+            .timeline, LibraryBackgroundWorkTuning.orderPass, coordinator: coordinator, runtimeState: runtimeState)
+        defer { permit?.release() }
+        guard permit != nil || runtimeState.snapshot().executionOpportunity.permitsForegroundLibraryStep,
+            let pass = takeInput(generation: generation)
         else { return }
-        defer { permit.release() }
-        guard let pass = takeInput(generation: generation) else { return }
         let stopped = await withTaskGroup(of: Bool.self) { group in
-            group.addTask {
+            group.addTask { [runtimeState] in
+                let opportunity = runtimeState.snapshot().executionOpportunity
+                let canBegin = permit.map { !$0.mustStop } ?? opportunity.permitsForegroundLibraryStep
+                guard !Task.isCancelled, canBegin else { return true }
                 await operation(pass)
                 return false
             }
-            group.addTask { await permit.nextStop() != nil }
+            group.addTask { [runtimeState] in
+                if let permit { return await permit.nextStop() != nil }
+                for await snapshot in runtimeState.updates()
+                where !snapshot.executionOpportunity.permitsForegroundLibraryStep { return true }
+                return false
+            }
             // The first child that ends decides: the pass, or a stop that cancels it.
             let first = await group.next() ?? false
             group.cancelAll()

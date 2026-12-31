@@ -34,9 +34,7 @@ struct MobileBackupScreen: View {
     static func photosBackupToggle(
         controller: PhotoLibraryBackupController, isAvailable: Bool
     ) -> PhotoLibraryBackupToggle {
-        PhotoLibraryBackupToggle(
-            controller, isAvailable: isAvailable,
-            enableBackup: controller.enableFromUserAction, disableBackup: controller.disableFromUserAction)
+        PhotoLibraryBackupToggle(controller, isAvailable: isAvailable)
     }
 }
 
@@ -247,12 +245,8 @@ private struct MobilePhotoBackupSections: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            PhotoLibraryBackupActionButton(
-                controller, isAvailable: isAvailable,
-                onPause: { PhotoBackupBackgroundCoordinator.shared.backupPaused() },
-                onResume: { PhotoBackupBackgroundCoordinator.shared.backupResumed(controller: controller) }
-            )
-            .font(.footnote)
+            PhotoLibraryBackupActionButton(controller, isAvailable: isAvailable)
+                .font(.footnote)
         }
         .animation(
             reduceMotion ? nil : .smooth(duration: 0.28),

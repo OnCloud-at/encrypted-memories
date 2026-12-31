@@ -364,6 +364,12 @@ public actor ThumbnailFeedCore {
     private var sequential: [PhotoUID] = []
     private var sequentialIndex = 0
     private var workerTask: Task<Void, Never>?
+    /// The crawl can outlive a group of workers while it waits for a lane to reopen.
+    private nonisolated let crawl = LockedValue<WorkCompletion>()
+    private nonisolated var prefetchCompletion: WorkCompletion? {
+        get { crawl.value }
+        set { crawl.value = newValue }
+    }
     private var workersRunning: Bool { workerTask != nil }
     /// The fixed crawl workers are retained separately so restart/teardown can cancel each task directly.
     /// `workerTask` aggregates their completion and remains the single join handle.
@@ -372,7 +378,7 @@ public actor ThumbnailFeedCore {
     /// stay generation-fenced and non-blocking, while retry/sign-out can establish a hard ownership boundary.
     private var retiredWorkerTasks: [Task<Void, Never>] = []
     /// Explicit user interaction (scroll/pinch/drag), separate from viewport warm requests. Stored
-    /// outside actor isolation so shared workload governors can make a synchronous scheduling decision.
+    /// outside actor isolation so the shared resource policy can decide without an actor hop.
     private nonisolated let interactionState = InteractionStateBox()
     /// Feed-wide admission for decrypt + image decode. The actual blocking Foundation/CryptoKit/ImageIO work
     /// runs on `decodeExecutor`, never on Swift's cooperative executor.
@@ -1074,22 +1080,49 @@ public actor ThumbnailFeedCore {
         lastDemand.set(clock())
     }
 
+    /// Gives the whole-library thumbnail crawl time after the timeline has handed it an inventory.
+    @MainActor
+    public func backgroundWorkUnit(
+        isOwed: @escaping @MainActor () -> Bool, waitForStart: @escaping @MainActor () async -> Void
+    ) -> BackgroundWorkUnit {
+        BackgroundWorkUnit(
+            .thumbnails,
+            state: { [weak self, runtimeState = cache.runtimeState] in
+                BackgroundWorkUnit.libraryState(
+                    in: $0, work: .thumbnailCrawl, request: LibraryBackgroundWorkTuning.crawlBatch,
+                    isOwed: self?.prefetchCompletion != nil || isOwed(), runtime: runtimeState)
+            },
+            run: { [weak self] _ in
+                await waitForStart()
+                guard let self, (try? await waitForPrefetchToFinish()) != nil else { return .interrupted }
+                return Task.isCancelled ? .interrupted : .ran
+            })
+    }
+
     public func hasPendingThumbnailWork() -> Bool {
         guard prefetchEnabled else { return false }
         return !priority.isEmpty || sequentialIndex < sequential.count
     }
 
-    /// Waits for an already-started thumbnail crawl, including authenticated disk probes and its final
-    /// downloads. A drained queue alone is not completion: workers may still be writing the last batch.
+    /// Waits through pauses, retries and the final coverage check. The last download can outlive an empty queue.
     /// Cancelling the waiter leaves the feed running, so account teardown can join the caller before the feed.
     public func waitForPrefetchToFinish() async throws {
         while prefetchEnabled, ownerLeaseIsCurrent(),
-            workersRunning || hasUnfinishedBatches || timedOutLoaders > 0
+            prefetchCompletion != nil || hasUnfinishedBatches || timedOutLoaders > 0
         {
-            try await Task.sleep(for: .milliseconds(250))
+            if let prefetchCompletion {
+                await prefetchCompletion.wait()
+                try Task.checkCancellation()
+            } else {
+                try await Task.sleep(for: .milliseconds(250))
+            }
         }
         try Task.checkCancellation()
     }
+
+    #if DEBUG
+        var prefetchWaiterCount: Int { prefetchCompletion?.waiterCount ?? 0 }
+    #endif
 
     /// True only while the grid needs the backend: queued visible-priority work or live viewport demand.
     /// Unlike `hasPendingThumbnailWork()`, this excludes the whole-library
@@ -1516,7 +1549,7 @@ public actor ThumbnailFeedCore {
             await Self.beforeDirectDownloadForTesting?()
         #endif
         guard readAllowed(uid, access: access), !unfetchable.contains(uid) else { return nil }
-        let box = ByteBox()
+        let box = LockedValue<Data>()
         let cache = self.cache
         let writerGeneration = access?.cacheGeneration ?? cache.captureWriterGeneration()
         guard cache.isCurrentWriterGeneration(writerGeneration) else { return nil }
@@ -1526,11 +1559,11 @@ public actor ThumbnailFeedCore {
         let result: ThumbnailBatchLoadResult
         if let priorityLoader = loader as? any PriorityThumbnailBatchLoader {
             result = await priorityLoader.loadThumbnails(for: [uid], priority: .visibleNow) { loadedUID, data in
-                if loadedUID == uid { box.set(data) }
+                if loadedUID == uid { box.value = data }
             }
         } else {
             result = await loader.loadThumbnails(for: [uid]) { loadedUID, data in
-                if loadedUID == uid { box.set(data) }
+                if loadedUID == uid { box.value = data }
             }
         }
         guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(writerGeneration) else {
@@ -1667,17 +1700,8 @@ public actor ThumbnailFeedCore {
         prefetchReportingUIDs = reportingUIDs
         flushCheckpointUpdates()
         restorePriorityReservationsForRestart()
-        prefetchGeneration &+= 1
+        retireWorkers()
         let generation = prefetchGeneration
-        cancelCrawlWake()
-        let activeWorker = workerTask
-        workerTasks.forEach { $0.cancel() }
-        workerTasks.removeAll(keepingCapacity: false)
-        activeWorker?.cancel()
-        if let activeWorker {
-            retiredWorkerTasks.append(activeWorker)
-        }
-        workerTask = nil
         sequential = uids
         sequentialIndex = 0
 
@@ -1691,10 +1715,12 @@ public actor ThumbnailFeedCore {
             Set(coverageStore?.loadPresent(uids, for: coverageKey) ?? [])
         }.value
         guard generation == prefetchGeneration, prefetchEnabled else { return }
-        if let requiredSourceRevision {
-            guard lastAnalysisScope?.revision == requiredSourceRevision else { return }
+        guard requiredSourceRevision == nil || lastAnalysisScope?.revision == requiredSourceRevision,
+            cache.isCurrentWriterGeneration(cacheGeneration)
+        else {
+            if !workersRunning, crawlWakeTask == nil { finishPrefetch() }
+            return
         }
-        guard cache.isCurrentWriterGeneration(cacheGeneration) else { return }
 
         if diskPresenceGeneration != cacheGeneration {
             diskPresence.invalidate()
@@ -1728,6 +1754,7 @@ public actor ThumbnailFeedCore {
 
     private func stopPrefetch(preservingVisibleDemand: Bool) {
         if !preservingVisibleDemand {
+            finishPrefetch()
             visibleAccessLifetime.invalidate()
             for flight in previewDecodes.values { flight.task.cancel() }
             visibleDiskDemandInbox.cancel()
@@ -1738,16 +1765,7 @@ public actor ThumbnailFeedCore {
             refusalLapseWake = nil
         }
         flushCheckpointUpdates()
-        prefetchGeneration &+= 1
-        cancelCrawlWake()
-        let activeWorker = workerTask
-        workerTasks.forEach { $0.cancel() }
-        workerTasks.removeAll(keepingCapacity: false)
-        activeWorker?.cancel()
-        if let activeWorker {
-            retiredWorkerTasks.append(activeWorker)
-        }
-        workerTask = nil
+        retireWorkers()
         priority.removeAll()
         priorityByUID.removeAll()
         priorityReservations.removeAll(keepingCapacity: false)
@@ -1806,10 +1824,7 @@ public actor ThumbnailFeedCore {
 
             // A worker registers a cancellation-ignoring SDK loader after its bounded timeout.
             // Read this collection after the workers finish so no late native owner escapes.
-            let lateLoaders = Array(timedOutLoaderTasks.values)
-            for task in lateLoaders {
-                await task.value
-            }
+            await waitForTimedOutLoaders()
 
             let directLoads = retiredDirectDecodeTasks
             retiredDirectDecodeTasks.removeAll(keepingCapacity: false)
@@ -1831,6 +1846,10 @@ public actor ThumbnailFeedCore {
             else { continue }
             break
         }
+    }
+
+    func waitForTimedOutLoaders() async {
+        for task in timedOutLoaderTasks.values { await task.value }
     }
 
     /// Clears the encrypted thumbnail tier and its coverage state as one feed operation, then restarts the
@@ -1935,6 +1954,9 @@ public actor ThumbnailFeedCore {
                 // warm pass may have completed while authorization was still empty or workers were joined.
                 imagesAvailableWake.call()
             }
+            // A replacement keeps the same wait through the cache commit and worker restart.
+            // An empty or rejected listing may leave no worker to signal the end.
+            if !workersRunning, crawlWakeTask == nil { finishPrefetch() }
         }
         let incomingRevision = selectedScope.revision
         var request = incomingRequest
@@ -2117,7 +2139,7 @@ public actor ThumbnailFeedCore {
         // above the recrawl bar and never asks for the newcomer on its own.
         growthAddedSinceSettle.append(contentsOf: added)
         wakeWorkers(.coverage)
-        if crawlWakeTask == nil { startWorkers() }
+        startWorkers()
     }
 
     /// The coverage recheck reopens when a growth adds photos, but a large library still settles from the
@@ -2139,7 +2161,7 @@ public actor ThumbnailFeedCore {
         }
         guard !retry.isEmpty else { return }
         sequential.append(contentsOf: retry)
-        if crawlWakeTask == nil { startWorkers() }
+        startWorkers()
     }
 
     private func resumeSourceReconciliationWaiters(
@@ -2207,8 +2229,29 @@ public actor ThumbnailFeedCore {
         interactionState.activeOwnerCount()
     }
 
+    /// A restart replaces the workers and their wake, keeping the callers waiting for the new inventory.
+    private func retireWorkers() {
+        prefetchGeneration &+= 1
+        workerTasks.forEach { $0.cancel() }
+        workerTasks.removeAll(keepingCapacity: false)
+        for case let task? in [crawlWakeTask, workerTask] {
+            task.cancel()
+            retiredWorkerTasks.append(task)
+        }
+        crawlWakeTask = nil
+        workerTask = nil
+    }
+
+    private func finishPrefetch() {
+        prefetchCompletion?.finish()
+        prefetchCompletion = nil
+    }
+
     private func startWorkers() {
         guard !workersRunning else { return }
+        guard ownerLeaseIsCurrent() else { return finishPrefetch() }
+        if prefetchCompletion == nil { prefetchCompletion = WorkCompletion() }
+        guard !priority.isEmpty || crawlWakeTask == nil else { return }
         workerStarts &+= 1
         let generation = prefetchGeneration
         let workers: [Task<Void, Never>] = (0..<configuration.downloadConcurrencyLimit).map { _ in
@@ -2242,27 +2285,23 @@ public actor ThumbnailFeedCore {
         let crawlRemains =
             sequentialIndex < sequential.count || (prefetchEnabled && !withheldRetry.isEmpty)
             || (prefetchEnabled && !sequential.isEmpty && !coverageSettled)
-        // Workers of a session that ended would stop at once again; the new session's feed starts its own.
-        guard ownerLeaseIsCurrent() else { return }
-        if !priority.isEmpty || (crawlRemains && crawlWakeTask == nil) { startWorkers() }
+        if !priority.isEmpty || crawlRemains {
+            startWorkers()
+        } else if !sourceReconciliationInFlight {
+            finishPrefetch()
+        }
     }
 
-    /// How many crawl batches may run at once in the state of the device; none means that the crawl waits. It waits
-    /// while the device is nearly full, because the cache cannot keep what it downloads, while the app is suspended,
-    /// and while the device is critically hot. With a running upload, in Low Power Mode and while the device is
-    /// seriously hot, one batch runs. The network does not matter: the "Use Cellular Data" switch applies to backup
-    /// uploads only. Visible photos still load. In a background window of iOS the crawl also runs under the
-    /// coordinator's permit (`backgroundWindowPermit`).
+    /// The shared lane policy can pause the crawl while visible photos still load.
+    /// In an iOS background window the crawl also needs the coordinator's permit.
     private struct ThumbnailCrawlGate: Sendable {
-        let governor = LibraryWorkloadGovernorPolicy()
         let runtimeState: LibraryRuntimeState
         let laneLimit: Int
 
         func lanes(_ snapshot: LibraryRuntimeSnapshot) -> Int {
-            if snapshot.storagePressure == .critical || snapshot.executionOpportunity == .suspended { return 0 }
-            return governor.thumbnailCrawlBudget(
-                for: snapshot, hasRunningUpload: runtimeState.runningUploadCount() > 0, baseConcurrency: laneLimit
-            ).maxConcurrentItems
+            LibraryResourcePolicy.lanes(
+                for: .thumbnailCrawl, snapshot, hasRunningUpload: runtimeState.runningUploadCount() > 0, base: laneLimit
+            )
         }
     }
 
@@ -2352,14 +2391,14 @@ public actor ThumbnailFeedCore {
         if crawlLaneIsFree(crawlGate.lanes(snapshot)) { wakeWorkers(.lane) }
     }
 
-    /// In a background window every batch waits for the coordinator's single heavy permit, so a waiting backup item
-    /// goes first and batches run one at a time. Nil in the foreground, where the crawl runs as before, and when the
-    /// window ends during the wait.
+    /// In the background every batch waits for the crawl's turn and the coordinator's single heavy permit, so a waiting
+    /// backup item goes first and batches run one at a time. Nil in the foreground, where the crawl runs as before, and
+    /// when the window ends during the wait.
     private func backgroundWindowPermit() async -> LibraryBackgroundWindowPermit? {
         let id = UUID()
         let wait = Task { [resourceCoordinator, cache] in
             await LibraryBackgroundWindowPermit.acquire(
-                LibraryBackgroundWorkTuning.crawlBatch, coordinator: resourceCoordinator,
+                .thumbnails, LibraryBackgroundWorkTuning.crawlBatch, coordinator: resourceCoordinator,
                 runtimeState: cache.runtimeState)
         }
         windowPermitWaits[id] = wait
@@ -2415,13 +2454,6 @@ public actor ThumbnailFeedCore {
         guard generation == prefetchGeneration else { return }
         crawlWakeTask = nil
         startWorkers()
-    }
-
-    private func cancelCrawlWake() {
-        guard let crawlWakeTask else { return }
-        crawlWakeTask.cancel()
-        retiredWorkerTasks.append(crawlWakeTask)
-        self.crawlWakeTask = nil
     }
 
     private func worker(generation: UInt64) async {
@@ -4508,16 +4540,13 @@ private final class CancellableReadBox<Success: Sendable>: @unchecked Sendable {
     }
 }
 
-private final class ByteBox: @unchecked Sendable {
+private final class LockedValue<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var bytes: Data?
+    private var stored: Value?
 
-    func set(_ data: Data) {
-        lock.withLock { bytes = data }
-    }
-
-    var value: Data? {
-        lock.withLock { bytes }
+    var value: Value? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
     }
 }
 

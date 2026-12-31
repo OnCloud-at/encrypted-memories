@@ -4,7 +4,7 @@ import Foundation
 public enum BackgroundWindowKind: String, Codable, Sendable, CaseIterable, Comparable, BackgroundLogName {
     case photoBackup
     case smartSearch
-    /// The short app refresh task that only scans the photo library for the backup.
+    /// The short app refresh task: it scans the photo library for the backup and gives the widget its new day.
     case libraryRefresh
     /// The continued processing task carries a running photo backup (#1108).
     case continuedBackup
@@ -30,31 +30,21 @@ public enum BackgroundWindowOutcome: String, Codable, Sendable, CaseIterable, Co
     case failed
     /// The window found nothing to do: the feature was off or paused.
     case notNeeded
+    /// Work was left that could not run in this window, for example because the device was too warm.
+    case deferred
     /// The window's end was never recorded: it still runs, or its process ended first. Only the ledger writes it, for a
     /// window that has started; a handler never ends a window with it.
     case unfinished
 
     public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 
-    /// The window did its work or had none to do. The OS hears success only then.
-    public var reportsSuccess: Bool { self == .ran || self == .notNeeded }
+    /// The window ended by itself: it did its work, had none, or could do no more. The OS hears success only then.
+    public var reportsSuccess: Bool { self == .ran || self == .notNeeded || self == .deferred }
 
     /// The end of a window whose work started. An expiry decides first: a window that expired never counts as a run.
     public static func afterWork(didExpire: Bool, didComplete: Bool) -> Self {
         if didExpire { return .expired }
         return didComplete ? .ran : .failed
-    }
-
-    /// The end of a window whose work started. A pass that waited for the first network path until the window ended
-    /// records that, also when the window expired.
-    public static func afterWork(didExpire: Bool, didComplete: Bool, waitedForNetwork: Bool) -> Self {
-        waitedForNetwork ? .noNetwork : afterWork(didExpire: didExpire, didComplete: didComplete)
-    }
-
-    /// The outcome once the end's wait for the requests returned: a window that expired during that wait is recorded as
-    /// expired, not as a run. Other outcomes stay.
-    public func afterTheEndWait(didExpire: Bool) -> Self {
-        didExpire && (self == .ran || self == .notNeeded) ? .expired : self
     }
 }
 

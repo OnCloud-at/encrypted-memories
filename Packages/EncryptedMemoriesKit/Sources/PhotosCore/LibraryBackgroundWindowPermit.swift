@@ -14,48 +14,68 @@ public enum LibraryBackgroundWorkTuning {
         LibraryWorkRequest(workload: .timelineOrderPass, intent: intent, memoryClass: orderPassMemoryClass)
     }
 
+    public static var metadataRequest: LibraryWorkRequest {
+        LibraryWorkRequest(workload: .libraryMetadata, intent: intent, memoryClass: .small)
+    }
+
     public static var crawlBatch: LibraryWorkRequest {
         LibraryWorkRequest(workload: .thumbnailCrawl, intent: intent, memoryClass: crawlBatchMemoryClass)
     }
 }
 
 /// The coordinator's single heavy permit, held for one quantum of work in an iOS background window. Work in such a
-/// window runs only under this permit, so it never runs a heavy step beside another workload, and a waiting backup
-/// item takes the permit first. Foreground work does not use it.
+/// window runs only under this permit and only while the scheduler gives its rank the window, so it never runs a heavy
+/// step beside another workload, and a waiting backup item takes the permit first. Foreground work does not use it.
 public final class LibraryBackgroundWindowPermit: Sendable {
     /// Why the work of a permit must stop.
     public enum Stop: Sendable, Equatable {
         case yielded(LibraryWorkYieldReason)
-        /// The app returned to the foreground or was suspended.
+        /// The turn of the work ended, or the app returned to the foreground or was suspended.
         case windowEnded
     }
 
     public let lease: LibraryWorkLease
+    private let rank: BackgroundWorkRank
     private let runtimeState: LibraryRuntimeState
-    private let released: PermitSignal
+    private let released: WorkCompletion
 
-    private init(lease: LibraryWorkLease, runtimeState: LibraryRuntimeState, released: PermitSignal) {
+    private init(
+        lease: LibraryWorkLease, rank: BackgroundWorkRank, runtimeState: LibraryRuntimeState, released: WorkCompletion
+    ) {
         self.lease = lease
+        self.rank = rank
         self.runtimeState = runtimeState
         self.released = released
     }
 
-    deinit { released.fire() }
+    deinit { released.finish() }
 
-    /// Waits for the permit while the app stays in its background window. Nil in the foreground and while suspended,
-    /// when the window ends before the coordinator admits the work, and when the caller is cancelled. The wait never
-    /// polls: the coordinator admits waiters on its own runtime changes.
+    private static func hasTurn(_ rank: BackgroundWorkRank, _ snapshot: LibraryRuntimeSnapshot) -> Bool {
+        snapshot.executionOpportunity == .backgroundPermitted && snapshot.backgroundTurns.contains(rank)
+    }
+
+    /// Waits for the turn of `rank` and then for the permit while the app stays in the background. Nil in the foreground
+    /// and while suspended, when the window ends before the coordinator admits the work, and when the caller is
+    /// cancelled. The wait never polls: the coordinator admits waiters on its own runtime changes.
     public static func acquire(
-        _ request: LibraryWorkRequest, coordinator: LibraryResourceCoordinator, runtimeState: LibraryRuntimeState
+        _ rank: BackgroundWorkRank, _ request: LibraryWorkRequest, coordinator: LibraryResourceCoordinator,
+        runtimeState: LibraryRuntimeState
     ) async -> LibraryBackgroundWindowPermit? {
         guard runtimeState.snapshot().executionOpportunity == .backgroundPermitted else { return nil }
         let admission = PermitAdmission()
-        let released = PermitSignal()
+        let released = WorkCompletion()
         let holder = Task {
-            _ = try? await coordinator.withHeavyPermit(request) { lease in
-                // An admission that comes after the wait ended gives the permit back at once.
-                guard admission.admit(lease) else { return }
-                await released.wait()
+            var isOver = false
+            while !isOver, !Task.isCancelled {
+                for await snapshot in runtimeState.updates() where hasTurn(rank, snapshot) { break }
+                isOver =
+                    (try? await coordinator.withHeavyPermit(request) { lease in
+                        // The turn can end during the wait for the permit; the work then waits for its next turn.
+                        guard hasTurn(rank, runtimeState.snapshot()) else { return false }
+                        // An admission that comes after the wait ended gives the permit back at once.
+                        if admission.admit(lease) { await released.wait() }
+                        return true
+                    }) ?? true
             }
             admission.end()
         }
@@ -72,19 +92,36 @@ public final class LibraryBackgroundWindowPermit: Sendable {
         }
         window.cancel()
         guard let lease else { return nil }
-        return LibraryBackgroundWindowPermit(lease: lease, runtimeState: runtimeState, released: released)
+        return LibraryBackgroundWindowPermit(lease: lease, rank: rank, runtimeState: runtimeState, released: released)
     }
 
-    /// Waits until the work must stop: the lease yields, or the app leaves its background window. Nil when the caller
-    /// is cancelled.
+    /// Runs one short step of library work: under the permit while the app is in the background, directly otherwise.
+    public static func step<Value: Sendable>(
+        _ rank: BackgroundWorkRank, _ request: LibraryWorkRequest, coordinator: LibraryResourceCoordinator = .shared,
+        runtimeState: LibraryRuntimeState = .shared, isolation: isolated (any Actor)? = #isolation,
+        _ operation: () async throws -> Value
+    ) async throws -> Value {
+        while runtimeState.snapshot().executionOpportunity == .backgroundPermitted {
+            let permit = await acquire(rank, request, coordinator: coordinator, runtimeState: runtimeState)
+            defer { permit?.release() }
+            try Task.checkCancellation()
+            if permit?.mustStop == false { return try await operation() }
+        }
+        let opportunity = runtimeState.snapshot().executionOpportunity
+        guard opportunity.permitsForegroundLibraryStep else { throw CancellationError() }
+        try Task.checkCancellation()
+        return try await operation()
+    }
+
+    /// Waits until the work must stop: the lease yields, its turn ends, or the app leaves the background. Nil when the
+    /// caller is cancelled.
     public func nextStop() async -> Stop? {
         let lease = self.lease
-        let runtimeState = self.runtimeState
+        let (rank, runtimeState) = (self.rank, self.runtimeState)
         return await withTaskGroup(of: Stop?.self) { group in
             group.addTask { await lease.nextYield().map(Stop.yielded) }
             group.addTask {
-                for await snapshot in runtimeState.updates()
-                where snapshot.executionOpportunity != .backgroundPermitted {
+                for await snapshot in runtimeState.updates() where !Self.hasTurn(rank, snapshot) {
                     return .windowEnded
                 }
                 return nil
@@ -95,16 +132,15 @@ public final class LibraryBackgroundWindowPermit: Sendable {
         }
     }
 
-    /// True when the work must stop now: the lease yields, or the app left its background window. For a loop that
+    /// True when the work must stop now: the lease yields, its turn ended, or the app left the background. For a loop that
     /// checks at each step instead of waiting.
     public var mustStop: Bool {
-        !lease.shouldContinue() || runtimeState.snapshot().executionOpportunity != .backgroundPermitted
+        !lease.shouldContinue() || !Self.hasTurn(rank, runtimeState.snapshot())
     }
 
     /// Gives the permit back to the coordinator. Repeated calls are harmless.
-    public func release() { released.fire() }
+    public func release() { released.finish() }
 }
-
 /// The admission of one wait for the permit: the lease once the coordinator admits it, or nil when the wait ended.
 private final class PermitAdmission: @unchecked Sendable {
     private enum State {
@@ -156,33 +192,6 @@ private final class PermitAdmission: @unchecked Sendable {
                 }
             }
             if let ready { continuation.resume(returning: ready) }
-        }
-    }
-}
-
-/// Fires once; waiters before and after the firing return.
-private final class PermitSignal: @unchecked Sendable {
-    private let lock = NSLock()
-    private var fired = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func fire() {
-        let resumed = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
-            fired = true
-            defer { waiters = [] }
-            return waiters
-        }
-        resumed.forEach { $0.resume() }
-    }
-
-    func wait() async {
-        await withCheckedContinuation { continuation in
-            let ready = lock.withLock { () -> Bool in
-                if fired { return true }
-                waiters.append(continuation)
-                return false
-            }
-            if ready { continuation.resume() }
         }
     }
 }

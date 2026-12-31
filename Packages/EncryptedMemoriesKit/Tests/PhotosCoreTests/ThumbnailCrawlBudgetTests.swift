@@ -6,11 +6,8 @@ import Testing
 /// How many batches the thumbnail crawl may run at once in the foreground, from the runtime state of the device.
 @Suite("Thumbnail crawl budget")
 struct ThumbnailCrawlBudgetTests {
-    private let governor = LibraryWorkloadGovernorPolicy()
-
     private func lanes(_ snapshot: LibraryRuntimeSnapshot, upload: Bool = false, base: Int = 4) -> Int {
-        governor.thumbnailCrawlBudget(for: snapshot, hasRunningUpload: upload, baseConcurrency: base)
-            .maxConcurrentItems
+        LibraryResourcePolicy.lanes(for: .thumbnailCrawl, snapshot, hasRunningUpload: upload, base: base)
     }
 
     @Test func aDeviceWithoutPressureRunsEveryLane() {

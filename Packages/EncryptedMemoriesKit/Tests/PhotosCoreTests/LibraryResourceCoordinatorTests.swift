@@ -14,6 +14,7 @@ final class LibraryResourceCoordinatorTests: XCTestCase {
         state.update {
             $0.hasVisibleMediaDemand = true
             $0.activeUserTransferCount = 3
+            $0.isOnExternalPower = false
         }
         let updated = await iterator.next()
         XCTAssertEqual(updated?.activeUserTransferCount, 3)
@@ -24,6 +25,7 @@ final class LibraryResourceCoordinatorTests: XCTestCase {
         XCTAssertEqual(reset.generation, 1)
         XCTAssertFalse(reset.hasVisibleMediaDemand)
         XCTAssertEqual(reset.activeUserTransferCount, 0)
+        XCTAssertFalse(reset.isOnExternalPower)
     }
 
     func testPolicyMatrixProtectsCriticalAndVisibleWork() {
@@ -35,10 +37,12 @@ final class LibraryResourceCoordinatorTests: XCTestCase {
         XCTAssertFalse(policy.budget(for: interactive, snapshot: snapshot).isAdmitted)
 
         snapshot = LibraryRuntimeSnapshot(hasVisibleMediaDemand: true)
+        XCTAssertEqual(LibraryResourcePolicy.lanes(for: .searchIndex, snapshot), 0)
         XCTAssertFalse(policy.budget(for: automatic, snapshot: snapshot).isAdmitted)
         XCTAssertTrue(policy.budget(for: interactive, snapshot: snapshot).isAdmitted)
 
         snapshot = LibraryRuntimeSnapshot(thermalLevel: .serious)
+        XCTAssertEqual(LibraryResourcePolicy.lanes(for: .searchIndex, snapshot), 1)
         XCTAssertFalse(policy.budget(for: automatic, snapshot: snapshot).isAdmitted)
         XCTAssertEqual(policy.budget(for: interactive, snapshot: snapshot).maxItemsPerQuantum, 1)
         XCTAssertFalse(
@@ -53,6 +57,20 @@ final class LibraryResourceCoordinatorTests: XCTestCase {
             policy.budget(
                 for: LibraryWorkRequest(workload: .backupHashing, intent: .automatic), snapshot: snapshot
             ).isAdmitted)
+
+        snapshot = LibraryRuntimeSnapshot(isOnExternalPower: false)
+        XCTAssertEqual(LibraryResourcePolicy.lanes(for: .searchIndex, snapshot), 1)
+        for isCharging in [true, false] {
+            snapshot = LibraryRuntimeSnapshot(
+                isOnExternalPower: isCharging, network: LibraryNetworkState(usedInterfaces: [.wifi]),
+                executionOpportunity: .backgroundPermitted, backgroundTurns: [.searchIndex, .suggestions])
+            snapshot.network.isDetermined = false
+            XCTAssertEqual(LibraryResourcePolicy.lanes(for: .modelDownload, snapshot), 0)
+            snapshot.network.isDetermined = true
+            for work in [LibraryLaneWork.searchIndex, .modelDownload, .searchSuggestions] {
+                XCTAssertEqual(LibraryResourcePolicy.lanes(for: work, snapshot), isCharging ? 1 : 0, "\(work)")
+            }
+        }
     }
 
     func testRequestWithoutDemandPreservesLegacyBudget() {

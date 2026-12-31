@@ -71,6 +71,7 @@ public final class LocationCrawlSession {
     private let sleep: @Sendable (Duration) async throws -> Void
     private var generation: UInt64 = 0
     private var startTask: Task<Void, Never>?
+    private var startCompletion: WorkCompletion?
     private var privacyStopTask: Task<Void, Never>?
     private var inventoryItems: [PhotoItem]?
     private var inventoryTask: Task<LocationCrawlInventory?, Never>?
@@ -143,6 +144,47 @@ public final class LocationCrawlSession {
 
     /// The task that stops the crawl last (`pause()` or an empty library), for hosts that join it.
     public var stoppingTask: Task<Void, Never>? { privacyStopTask }
+
+    /// The crawl read the latest inventory and finished it.
+    public var isComplete: Bool {
+        isStarted && index.scanProgress.phase == .completed && index.scanProgress.failed == 0
+            && crawlInventoryRevision == inventoryRevision
+    }
+
+    /// Returns when the started crawl ended, or at once when the caller is cancelled.
+    public func scanEnded() async {
+        await startCompletion?.wait()
+        if !Task.isCancelled { await crawl.waitForRun() }
+    }
+
+    /// Continues the places crawl in long windows. The host supplies its scene state and starts the current inventory.
+    public func backgroundWorkUnit(
+        canCrawl: @escaping @MainActor () -> Bool, setWindowOpen: @escaping @MainActor (Bool) -> Void,
+        start: @escaping @MainActor () -> Void
+    ) -> BackgroundWorkUnit {
+        BackgroundWorkUnit(
+            .places,
+            state: { [weak self] kind in
+                guard let self, canCrawl(), isEnabled(), !isComplete else { return .idle }
+                return BackgroundWorkUnit.libraryState(
+                    in: kind, work: .locationCrawl, request: LibraryBackgroundWorkTuning.metadataRequest,
+                    isOwed: true, runtime: runtimeState)
+            },
+            run: { [weak self] _ in
+                guard let self, canCrawl() else { return .notNeeded }
+                if isStarted,
+                    index.scanProgress.phase == .failed
+                        || (index.scanProgress.phase == .completed && !isComplete)
+                {
+                    prepareRestart()
+                }
+                setWindowOpen(true)
+                defer { setWindowOpen(false) }
+                start()
+                await scanEnded()
+                return Task.isCancelled ? .interrupted : .ran
+            })
+    }
 
     /// Publishes the items for the next inventory read. Preparation waits for the device to cool if necessary.
     public func updateInventory(_ items: [PhotoItem]) {
@@ -354,7 +396,10 @@ public final class LocationCrawlSession {
         let yieldPolicy = LocationCrawlYield(
             runtimeState: runtimeState, yieldsAlways: start.yieldsAlways, visibleDemand: start.visibleDemand,
             sleep: sleep)
+        let completion = WorkCompletion()
+        startCompletion = completion
         startTask = Task { [weak self, previousStarter, previousPrivacyStop, awaiting] in
+            defer { completion.finish() }
             await previousPrivacyStop?.value
             await awaiting?.value
             await previousStarter?.value
@@ -394,6 +439,7 @@ public final class LocationCrawlSession {
                 index: index,
                 store: store,
                 shouldYield: { await yieldPolicy.yields() },
+                hostPauses: start.yieldsAlways,
                 isThrottled: { await yieldPolicy.isThrottled() },
                 stateCanEndTheWait: { await yieldPolicy.stateCanEndTheWait() },
                 waitWhileYielding: { try await yieldPolicy.waitForChange(upTo: $0) },
@@ -470,6 +516,7 @@ public final class LocationCrawlSession {
         generation &+= 1
         starter?.cancel()
         startTask = nil
+        startCompletion = nil
         isStarted = false
         inventoryAcceptance?.cancel()
         inventoryTask?.cancel()

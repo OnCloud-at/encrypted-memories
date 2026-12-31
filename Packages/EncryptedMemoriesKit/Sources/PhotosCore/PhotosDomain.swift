@@ -236,6 +236,9 @@ public final class ProvisionalTimelineDemand: @unchecked Sendable {
 public protocol PhotosRepository: Sendable {
     /// A person asked for the library: the next load lists it at once, where an automatic reload would have to wait.
     func personAwaitsLibrary() async
+    /// Joins the current timeline metadata pass without delaying its other observers when cancelled.
+    func waitForLibraryMetadata() async
+    var isPreparingLibraryMetadata: Bool { get }
     func loadTimeline() async throws -> [TimelineSection]
     /// Loads one authoritative inventory and its paired server revision as a single result. Repositories that
     /// cannot expose a revision may use the default nil token; cache validation will then fail closed.
@@ -258,7 +261,25 @@ public protocol PhotosRepository: Sendable {
 }
 
 public extension PhotosRepository {
+    /// The order pass and file-name fill use one turn to complete the loaded timeline.
+    @MainActor
+    func timelineBackgroundWork(runtime: LibraryRuntimeState = .shared) -> BackgroundWorkUnit {
+        BackgroundWorkUnit(
+            .timeline,
+            state: {
+                BackgroundWorkUnit.libraryState(
+                    in: $0, work: .timelineOrderPass, request: LibraryBackgroundWorkTuning.orderPass,
+                    isOwed: isPreparingLibraryMetadata, runtime: runtime)
+            },
+            run: { _ in
+                await waitForLibraryMetadata()
+                return Task.isCancelled ? .interrupted : .ran
+            })
+    }
+
     func personAwaitsLibrary() async {}
+    func waitForLibraryMetadata() async {}
+    var isPreparingLibraryMetadata: Bool { false }
 
     func loadTimelineSnapshot(
         onProvisional: @escaping @Sendable (ProvisionalTimelineSnapshot) async -> Void

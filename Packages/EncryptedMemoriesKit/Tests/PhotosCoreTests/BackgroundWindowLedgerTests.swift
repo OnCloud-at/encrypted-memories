@@ -377,8 +377,8 @@ final class BackgroundWindowLedgerTests: XCTestCase {
 
     func testTheOSHearsSuccessOnlyWhenTheWindowRanOrHadNothingToDo() {
         let successful = BackgroundWindowOutcome.allCases.filter(\.reportsSuccess)
-        XCTAssertEqual(Set(successful), [.ran, .notNeeded])
-        XCTAssertEqual(BackgroundWindowOutcome.allCases.count, 8)
+        XCTAssertEqual(Set(successful), [.ran, .notNeeded, .deferred])
+        XCTAssertEqual(BackgroundWindowOutcome.allCases.count, 9)
     }
 
     func testTheEndOfTheWorkMapsExpiryFirstThenCompletion() {
@@ -491,18 +491,10 @@ final class BackgroundWindowLedgerTests: XCTestCase {
         // The work finished uncancelled, so its success is true; the window expires while the end waits.
         await completion.finish(
             after: { completion.markExpired() },
-            deciding: { (BackgroundWindowOutcome.ran.afterTheEndWait(didExpire: completion.didExpire), true) })
+            deciding: { (completion.didExpire ? .expired : .ran, true) })
 
         XCTAssertEqual(ledger.displayRecords().map(\.outcome), [.expired], "the ledger records the expiry")
         XCTAssertEqual(reports.value, [true], "the OS hears the success of the finished work")
-    }
-
-    func testAnExpiryAfterTheWorkOnlyTurnsARunIntoAnExpiry() {
-        XCTAssertEqual(BackgroundWindowOutcome.ran.afterTheEndWait(didExpire: true), .expired)
-        XCTAssertEqual(BackgroundWindowOutcome.notNeeded.afterTheEndWait(didExpire: true), .expired)
-        XCTAssertEqual(BackgroundWindowOutcome.failed.afterTheEndWait(didExpire: true), .failed)
-        XCTAssertEqual(BackgroundWindowOutcome.ran.afterTheEndWait(didExpire: false), .ran)
-        XCTAssertEqual(BackgroundWindowOutcome.notNeeded.afterTheEndWait(didExpire: false), .notNeeded)
     }
 
     func testAHandlerCanKeepItsEarlierSuccessForAnOutcome() {

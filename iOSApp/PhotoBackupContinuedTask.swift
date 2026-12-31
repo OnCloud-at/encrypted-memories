@@ -20,7 +20,7 @@ final class PhotoBackupContinuedTask {
         onSlotReleased: { [weak self] in self?.releaseRun() },
         session: { [weak self] in
             guard let self, let controller = acceptedController,
-                PhotoLibraryBackupSharedRef.shared.controller === controller, let submittedRun
+                PhotoBackupBackgroundCoordinator.shared.controller === controller, let submittedRun
             else { return nil }
             BackgroundWorkLog.system.notice(.photoBackup, "continued.launched")
             return { completion, report in

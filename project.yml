@@ -140,8 +140,6 @@ targets:
       - package: EncryptedMemoriesKit
         product: MLSearchAppleAdapter
       - package: EncryptedMemoriesKit
-        product: MLSearchBackgroundAppleAdapter
-      - package: EncryptedMemoriesKit
         product: MLSearchFeature
       - package: EncryptedMemoriesKit
         product: OnThisDayWidgetWriter
@@ -292,8 +290,6 @@ targets:
         product: MLSearchCore
       - package: EncryptedMemoriesKit
         product: MLSearchAppleAdapter
-      - package: EncryptedMemoriesKit
-        product: MLSearchBackgroundAppleAdapter
       - package: EncryptedMemoriesKit
         product: MLSearchFeature
     settings:

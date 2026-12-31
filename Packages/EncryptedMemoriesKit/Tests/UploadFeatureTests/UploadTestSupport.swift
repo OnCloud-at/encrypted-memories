@@ -84,6 +84,7 @@ final class MockUploader: PhotoUploading, @unchecked Sendable {
     private let workDuration: Duration
     private let deliverProgress: Bool
     private let failNames: Set<String>
+    private let beforeNetworkReservation: @Sendable () -> Void
     /// Like the production uploader, one admission for every upload of this uploader.
     let admission = UploadNetworkAdmission()
     private var _uploadsWithoutTheirReservation: [String] = []
@@ -99,6 +100,7 @@ final class MockUploader: PhotoUploading, @unchecked Sendable {
 
     func reserveNetwork(allowsExpensiveNetwork: Bool) async throws -> UploadNetworkReservation {
         lock.withLock { _reserveCalls += 1 }
+        beforeNetworkReservation()
         let timeout = reservationTimeout
         let admission = admission
         return try await withThrowingTaskGroup(of: UploadNetworkReservation?.self) { group in
@@ -145,7 +147,8 @@ final class MockUploader: PhotoUploading, @unchecked Sendable {
         failNames: Set<String> = [],
         transientFailures: [String: Int] = [:],
         networkFailures: [String: Int] = [:],
-        serviceFailures: [String: Int] = [:]
+        serviceFailures: [String: Int] = [:],
+        beforeNetworkReservation: @escaping @Sendable () -> Void = {}
     ) {
         self.capabilities = capabilities
         self.workDuration = workDuration
@@ -154,6 +157,7 @@ final class MockUploader: PhotoUploading, @unchecked Sendable {
         self.transientFailures = transientFailures
         self.networkFailures = networkFailures
         self.serviceFailures = serviceFailures
+        self.beforeNetworkReservation = beforeNetworkReservation
     }
 
     private var _rejectedNames: Set<String> = []
@@ -371,10 +375,11 @@ extension UploadBackupSyncQueueStore {
     /// A store without a local read failure list claims in the normal order and knows nothing about the rows.
     func claimRunnableOrderingLocalReadFailuresLast(
         limit: Int, claimedAt: Date, excludingSourcesOf excludedSources: [UploadSourceIdentity],
-        admittingFiles files: BackupFileClaimFilter?
+        admittingFiles files: BackupFileClaimFilter?, deferringGraceVideos pass: UUID?
     ) -> [UploadBackupClaimedEntry]? {
         claimRunnable(
-            limit: limit, claimedAt: claimedAt, excludingSourcesOf: excludedSources, admittingFiles: files
+            limit: limit, claimedAt: claimedAt, excludingSourcesOf: excludedSources, admittingFiles: files,
+            deferringGraceVideos: pass
         )?.map {
             UploadBackupClaimedEntry(entry: $0, localReadFailure: .unknown)
         }

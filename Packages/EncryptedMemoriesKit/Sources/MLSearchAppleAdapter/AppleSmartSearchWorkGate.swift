@@ -3,7 +3,7 @@ import MLSearchCore
 import MediaFeedCore
 import PhotosCore
 
-/// Synchronous indexing gate over the shared workload governor.
+/// Synchronous indexing gate over the shared resource policy.
 ///
 /// Combines current system pressure with active and recent viewport demand. The grace period keeps indexing
 /// suspended until newly visible thumbnails have had time to arrive.
@@ -16,7 +16,6 @@ public final class AppleSmartSearchWorkGate: MLIndexingGovernor, @unchecked Send
     private let hostPermitsIndexing: @Sendable () -> Bool
     private let runtimeState: LibraryRuntimeState
     private let scheduleDemandRefresh: DemandRefreshScheduler
-    private let governor = LibraryWorkloadGovernorPolicy()
     private let refreshLock = NSLock()
     private var demandRefreshScheduled = false
     private let indexingWakeLock = NSLock()
@@ -69,7 +68,7 @@ public final class AppleSmartSearchWorkGate: MLIndexingGovernor, @unchecked Send
             if let runtimeObservation { return runtimeObservation }
             // The baseline is the state at registration, so a change before the task runs still wakes.
             let initial = runtimeState.snapshot()
-            wakePolicy = SmartSearchGateWakePolicy(permits: permits(GateInputs(initial)))
+            wakePolicy = SmartSearchGateWakePolicy(permits: permits(initial))
             let stream = updates()
             let observation = Task { [weak self] in
                 var couldTransfer = initial.network.permitsAutomaticModelTransfer
@@ -93,11 +92,11 @@ public final class AppleSmartSearchWorkGate: MLIndexingGovernor, @unchecked Send
     private func wakeForRuntimeChange(
         _ snapshot: LibraryRuntimeSnapshot, transferOpened: Bool
     ) -> (@Sendable () -> Void)? {
-        let permitted = permits(GateInputs(snapshot))
+        let permitted = permits(snapshot)
         return indexingWakeLock.withLock {
             // The gate can have closed again since this update; a wake against a closed gate finds nothing to do.
             let current = runtimeState.snapshot()
-            let openNow = permits(GateInputs(current))
+            let openNow = permits(current)
             let indexingOpened = wakePolicy?.runtimeChanged(permits: permitted, gateIsOpenNow: openNow) == true
             let downloadReady = transferOpened && openNow && current.network.permitsAutomaticModelTransfer
             return indexingOpened || downloadReady ? indexingWake : nil
@@ -109,7 +108,7 @@ public final class AppleSmartSearchWorkGate: MLIndexingGovernor, @unchecked Send
     private func noteClosedGate() -> (@Sendable () -> Void)? {
         indexingWakeLock.withLock {
             // The gate may have reopened after the loop read its inputs; the observer would not wake for that.
-            let reopened = permits(GateInputs(runtimeState.snapshot()))
+            let reopened = permits(runtimeState.snapshot())
             guard wakePolicy?.loopFoundGateClosed(currentPermits: reopened) == true else { return nil }
             return indexingWake
         }
@@ -129,22 +128,17 @@ public final class AppleSmartSearchWorkGate: MLIndexingGovernor, @unchecked Send
         guard hostPermitsIndexing() else { return false }
 
         let visibleDemand = publishCurrentVisibleDemand()
-        guard permits(GateInputs(runtimeState.snapshot(), visibleDemand: visibleDemand)) else {
+        var snapshot = runtimeState.snapshot()
+        snapshot.hasVisibleMediaDemand = visibleDemand
+        guard permits(snapshot) else {
             noteClosedGate()?()
             return false
         }
         return true
     }
 
-    private func permits(_ inputs: GateInputs) -> Bool {
-        let signals = LibraryWorkloadSignals(
-            thermalLevel: inputs.thermalLevel,
-            isLowPowerMode: inputs.isLowPowerMode,
-            hasVisibleMediaDemand: inputs.hasVisibleMediaDemand || inputs.isPlayingVideo || inputs.isSearching,
-            hasActiveUserInitiatedTransfer: inputs.hasUserTransfer
-        )
-        return inputs.admitsPreparation
-            && !governor.budget(for: .backgroundSemanticIndexing, signals: signals).shouldYield
+    private func permits(_ snapshot: LibraryRuntimeSnapshot) -> Bool {
+        LibraryResourcePolicy.lanes(for: .searchIndex, snapshot) > 0 && snapshot.permitsAutomaticModelPreparation
     }
 
     private func publishCurrentVisibleDemand() -> Bool {
@@ -165,27 +159,6 @@ public final class AppleSmartSearchWorkGate: MLIndexingGovernor, @unchecked Send
             guard let self else { return }
             self.refreshLock.withLock { self.demandRefreshScheduled = false }
             _ = self.publishCurrentVisibleDemand()
-        }
-    }
-
-    /// The runtime values that `permitsIndexing` reads.
-    private struct GateInputs {
-        let thermalLevel: LibraryThermalLevel
-        let admitsPreparation: Bool
-        let isLowPowerMode: Bool
-        let hasVisibleMediaDemand: Bool
-        let isPlayingVideo: Bool
-        let isSearching: Bool
-        let hasUserTransfer: Bool
-
-        init(_ snapshot: LibraryRuntimeSnapshot, visibleDemand: Bool? = nil) {
-            admitsPreparation = snapshot.permitsAutomaticModelPreparation
-            thermalLevel = snapshot.thermalLevel
-            isLowPowerMode = snapshot.isLowPowerMode
-            hasVisibleMediaDemand = visibleDemand ?? snapshot.hasVisibleMediaDemand
-            isPlayingVideo = snapshot.activeVideoPlaybackCount > 0
-            isSearching = snapshot.activeSearchCount > 0
-            hasUserTransfer = snapshot.activeUserTransferCount > 0
         }
     }
 

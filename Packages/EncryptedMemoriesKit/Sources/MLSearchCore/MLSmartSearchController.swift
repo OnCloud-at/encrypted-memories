@@ -36,12 +36,16 @@ public final class MLSmartSearchController {
     public private(set) var availableSearchScopes: [MLSearchScope] = [.all]
     /// The switch between a tap and the lifecycle's answer; it shows the tap at once and never an older state.
     public private(set) var startSwitch = MLSmartSearchStartSwitch()
+    package private(set) var needsBackgroundWindow = true
 
     @ObservationIgnored private let lifecycle: MLSmartSearchLifecycle
     @ObservationIgnored private let artifactAccess: MLScopedArtifactAccess
     @ObservationIgnored private var observationTask: Task<Void, Never>?
 
-    public init(lifecycle: MLSmartSearchLifecycle, artifactAccess: MLScopedArtifactAccess = .securityScoped) {
+    public init(
+        lifecycle: MLSmartSearchLifecycle, artifactAccess: MLScopedArtifactAccess = .securityScoped,
+        backgroundScheduler: BackgroundWorkScheduler? = nil
+    ) {
         self.lifecycle = lifecycle
         self.artifactAccess = artifactAccess
         observationTask = Task { [weak self, lifecycle] in
@@ -52,6 +56,13 @@ public final class MLSmartSearchController {
             defer { startupTask.cancel() }
             for await snapshot in snapshots {
                 guard let self else { break }
+                if let backgroundScheduler {
+                    let needsWindow = await lifecycle.restoredEnablement != false
+                    if self.needsBackgroundWindow != needsWindow {
+                        self.needsBackgroundWindow = needsWindow
+                        backgroundScheduler.requestWindows()
+                    }
+                }
                 self.apply(snapshot)
                 let scopes = await lifecycle.availableSearchScopes()
                 self.availableSearchScopes = scopes.isEmpty ? [.all] : scopes
