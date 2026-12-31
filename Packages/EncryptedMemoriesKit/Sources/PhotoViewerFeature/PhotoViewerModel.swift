@@ -462,9 +462,14 @@ public final class PhotoViewerModel {
                 pages, current: index, replacements: replacements, timeline: timeline,
                 canShowReplacement: { canShowReplacement?($0) ?? true })
         else { return }
-        let replacesCurrent = followed.pages.items[followed.current].uid != baseCurrent.uid
-        pages = followed.pages
-        index = followed.current
+        replacePages(followed.pages, current: followed.current)
+    }
+
+    /// Apply a nonempty page list, keeping the loaded image when the current photo is unchanged.
+    public func replacePages(_ pages: TimelineSnapshot, current: Int) {
+        let replacesCurrent = pages.items[current].uid != baseCurrent.uid
+        self.pages = pages
+        index = current
         guard replacesCurrent else { return }
         if stoppedOn != nil {
             burstSelection.reset()

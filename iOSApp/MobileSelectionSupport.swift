@@ -221,6 +221,7 @@ struct MobilePartialShare: Identifiable {
 /// decisions, so the system alert treatment is the consistent platform contract on both form factors.
 @MainActor
 private struct MobileSelectionAlertsModifier: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable var selection: MobileGridSelectionController
     let shown: () -> ((PhotoUID) -> Bool)?
     let onConfirmTrash: (MobileLibraryModel.TrashRequest) -> Void
@@ -230,8 +231,15 @@ private struct MobileSelectionAlertsModifier: ViewModifier {
             .alert(
                 L10n.string("selection.share_partial_title"),
                 isPresented: Binding(
-                    get: { selection.partialShare != nil },
-                    set: { if !$0 { selection.partialShare = nil } }
+                    get: {
+                        guard let partial = selection.partialShare else { return false }
+                        return partial.canShare == nil || scenePhase == .active
+                    },
+                    set: { isPresented in
+                        if !isPresented, selection.partialShare?.canShare == nil || scenePhase == .active {
+                            selection.partialShare = nil
+                        }
+                    }
                 ),
                 presenting: selection.partialShare
             ) { info in
@@ -359,6 +367,7 @@ enum MobileMediaExporter {
 /// traps when both transitions run together. This host stays in the SwiftUI hierarchy and lets
 /// UIKit own the activity controller's complete presentation lifecycle.
 struct MobileActivityPresenter: UIViewControllerRepresentable {
+    @Environment(\.scenePhase) private var scenePhase
     @Binding var payload: MobileSharePayload?
 
     @MainActor
@@ -464,11 +473,10 @@ struct MobileActivityPresenter: UIViewControllerRepresentable {
         }
 
         private func presentIfPossible(from presenter: HostController) {
-            guard activeController == nil,
-                presenter.viewIfLoaded?.window != nil,
-                presenter.presentedViewController == nil,
-                let pendingPayload,
-                let payloadBinding
+            guard activeController == nil, let pendingPayload, let payloadBinding,
+                let window = presenter.viewIfLoaded?.window,
+                pendingPayload.canShare == nil || window.windowScene?.activationState == .foregroundActive,
+                presenter.presentedViewController == nil
             else {
                 return
             }
@@ -517,7 +525,8 @@ struct MobileActivityPresenter: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ presenter: HostController, context: Context) {
-        context.coordinator.update(payload: payload, binding: $payload, presenter: presenter)
+        let canPresent = payload?.canShare == nil || scenePhase == .active
+        context.coordinator.update(payload: canPresent ? payload : nil, binding: $payload, presenter: presenter)
     }
 
     static func dismantleUIViewController(_ presenter: HostController, coordinator: Coordinator) {

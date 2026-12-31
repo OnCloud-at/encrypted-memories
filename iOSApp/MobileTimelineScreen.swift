@@ -221,7 +221,7 @@ struct MobileTimelineScreen: View {
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         sceneContext.onThisDay.model?.sceneDidBecomeActive()
-                    } else {
+                    } else if phase == .background {
                         selection.cancelGuardedShare()
                     }
                 }
@@ -358,6 +358,17 @@ struct MobileTimelineScreen: View {
             .sharedBackgroundVisibility(launchChromeVisible ? .automatic : .hidden)
             // Select/Done must stay in the bar on every bar axis: it is the only way to leave selection mode.
             .mobileVisibilityPriority(.highest)
+        }
+        if selection.isExporting, !selection.isSelecting {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(action: selection.cancelGuardedShare) {
+                    HStack {
+                        ProgressSpinner()
+                        Image(systemName: "xmark")
+                    }
+                }
+                .accessibilityLabel(L10n.string("action.cancel"))
+            }
         }
         // Keep all item identities mounted. The system can then morph the bar as one native transition.
         MobileSelectionToolbarItems(
@@ -724,11 +735,13 @@ struct MobileTimelineScreen: View {
         else { return nil }
         let canShare: @MainActor () -> Bool = {
             [weak model, weak timeline, weak viewerRouter, weak sceneContext, weak window] in
-            guard let timeline, let viewerRouter, let sceneContext, let window else { return false }
+            guard let timeline, let viewerRouter, let sceneContext, let window,
+                let activation = window.windowScene?.activationState
+            else { return false }
             return share.isCurrent && stillAdmitted() && model?.onThisDayAccount?.id == account
                 && model?.timeline === timeline && viewerRouter.presentation == nil
-                && !sceneContext.settingsPresented
-                && sceneContext.window === window && window.windowScene?.activationState == .foregroundActive
+                && !sceneContext.settingsPresented && sceneContext.window === window
+                && (activation == .foregroundActive || activation == .foregroundInactive)
         }
         guard canShare() else { return nil }
         return { [weak model, weak selection] in

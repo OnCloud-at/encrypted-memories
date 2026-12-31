@@ -137,8 +137,17 @@ import Testing
         let beforeHide = try #require(model.linkablePhotos)
         #expect(beforeHide.uids.contains(photo.uid))
         try #require(model.hide(photo.uid, in: stack.id) != nil)
-        #expect(OnThisDayWidgetRoute.acceptResolvedPhoto(photo.uid, in: model) == nil)
-        #expect(await open(photo.uid, in: model, key: key, folder: folder) == nil)
+        model.open(for: link(to: photo.uid, key: key))
+        let request = try #require(model.takeLink())
+        let snapshot = TimelineSnapshot(orderedItems: [photo])
+        model.update(library: OnThisDayLibrary(snapshot: snapshot, authority: .hydrating))
+        #expect(OnThisDayWidgetRoute.finishLookup(of: photo.uid, for: request, in: model) == nil)
+        #expect(model.pendingLink() == request)
+        #expect(!model.showsTargetUnavailable)
+
+        model.update(library: OnThisDayLibrary(snapshot: snapshot, authority: .authoritative))
+        #expect(OnThisDayWidgetRoute.finishLookup(of: photo.uid, for: request, in: model) == nil)
+        #expect(model.pendingLink() == nil)
         #expect(model.showsTargetUnavailable)
     }
 

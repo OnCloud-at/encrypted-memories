@@ -979,8 +979,8 @@ struct MobilePhotoViewer: View {
             let canShare: (@MainActor () -> Bool)? = memorySource.map { source in
                 { [weak source] in source?.visibleViewerItems(in: [page]).isEmpty == false }
             }
-            Self.exportViewerShare(
-                through: selection, items: items, backend: libraryModel.viewerMedia,
+            selection.startShare(
+                items: items, backend: libraryModel.viewerMedia,
                 failureMessage: failureMessage, canShare: canShare)
         case .burstReadFailed:
             // Nothing leaves the app for a burst the viewer could not read completely.
@@ -1176,14 +1176,6 @@ struct MobilePhotoViewer: View {
         apply(remaining)
     }
 
-    static func exportViewerShare(
-        through selection: MobileGridSelectionController, items: [PhotoItem],
-        backend: any OriginalFileProvider & PhotoMetadataProvider, failureMessage: String,
-        canShare: (@MainActor () -> Bool)?
-    ) {
-        selection.startShare(items: items, backend: backend, failureMessage: failureMessage, canShare: canShare)
-    }
-
     /// Swaps photos that the backup replaced for their replacement; see `ViewerReplacementFollow`.
     private func followLibraryReplacements() {
         guard followsLibraryReplacements else { return }
@@ -1207,27 +1199,14 @@ struct MobilePhotoViewer: View {
 
     private func removeHiddenMemories() {
         guard let memorySource else { return }
-        let visible = memorySource.visibleViewerItems(in: items)
-        guard visible.count < items.count else { return }
-        Self.updateMemoryPages(
-            visible, dismiss: { dismiss() },
-            replace: { visible in
-                let currentUID = currentBaseItem?.uid
-                let fallback = min(index, visible.count - 1)
-                pages = TimelineSnapshot(trustingOrderOf: visible)
-                itemsRevision &+= 1
-                index = currentUID.flatMap { pages.index(of: $0) } ?? max(0, fallback)
-            })
-    }
-
-    static func updateMemoryPages(
-        _ visible: [PhotoItem], dismiss: () -> Void, replace: ([PhotoItem]) -> Void
-    ) {
-        guard !visible.isEmpty else {
-            dismiss()
-            return
+        switch memorySource.viewerPageChange(in: items, current: index) {
+        case .unchanged: break
+        case .close: dismiss()
+        case .replace(let visible, let current):
+            pages = visible
+            itemsRevision &+= 1
+            index = current
         }
-        replace(visible)
     }
 
     /// Hardware-keyboard parity with the macOS viewer: arrow keys page, Escape closes. The buttons render

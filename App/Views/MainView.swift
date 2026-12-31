@@ -1649,6 +1649,15 @@ struct MainView: View {
         }
     }
 
+    private func removeHiddenViewerMemories() {
+        guard let source = onThisDay.model, let viewer = viewerModel, viewer.canShowReplacement != nil else { return }
+        switch source.viewerPageChange(in: viewer.items, current: viewer.index) {
+        case .unchanged: break
+        case .close: closePhoto()
+        case .replace(let pages, let current): viewer.replacePages(pages, current: current)
+        }
+    }
+
     private func toggleOnThisDay() {
         guard let model = onThisDay.model else { return }
         if model.isExpanded { closeOnThisDay() } else { openOnThisDay() }
@@ -2510,6 +2519,8 @@ struct MainView: View {
             let presentation = timelineModel.pendingPresentation
             startViewer?.followReplacements(presentation.replacements, in: presentation.snapshot)
         }
+        .onChange(of: onThisDay.model?.hiddenMemories.hiddenUIDs) { _, _ in removeHiddenViewerMemories() }
+        .onChange(of: onThisDay.model?.hiddenMemories.isUnknown) { _, _ in removeHiddenViewerMemories() }
         // Every path that closes or replaces the viewer of a group ends its group.
         .onChange(of: viewerModel.map(ObjectIdentifier.init)) { _, _ in
             if let group = duplicateViewerGroup, group.viewer == nil || group.viewer !== viewerModel {

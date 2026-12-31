@@ -59,8 +59,8 @@ struct MobileShareExportTests {
             let backend = ShareExportTestBackend()
             let selection = MobileGridSelectionController()
             var hidden: Set<PhotoUID> = []
-            MobilePhotoViewer.exportViewerShare(
-                through: selection, items: [exported], backend: backend, failureMessage: "Export failed",
+            selection.startShare(
+                items: [exported], backend: backend,
                 canShare: { !hidden.contains(memory.uid) })
             await backend.waitUntilBlocked()
             let directory = try #require(await backend.directory(for: exported.uid.nodeID))
@@ -74,14 +74,6 @@ struct MobileShareExportTests {
             #expect(selection.sharePayload == nil)
             #expect(!FileManager.default.fileExists(atPath: directory.path))
         }
-    }
-
-    @Test func hidingTheLastMemoryClosesWithoutReplacingThePages() {
-        var closed = false
-        var items = [item("last-memory")]
-        MobilePhotoViewer.updateMemoryPages([], dismiss: { closed = true }, replace: { items = $0 })
-        #expect(closed)
-        #expect(items.map(\.uid.nodeID) == ["last-memory"])
     }
 
     @Test func discardedPresentationOwnerDoesNotRetainExportOrLeavePlaintext() async throws {

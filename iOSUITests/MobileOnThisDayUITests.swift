@@ -155,6 +155,10 @@ final class MobileOnThisDayUITests: XCTestCase {
 
         XCTAssertEqual(app.onThisDayCard(yearsAgo: 1).waitUntilGone(timeout: 10), .completed, "the area did not close")
         let revealed = app.descendants(matching: .any)[gridLabel(forYearsAgo: 1, hour: 9)]
+        XCTAssertTrue(revealed.waitForHostedExistence(), "the revealed photo is not in the grid")
+        XCTAssertTrue(
+            waitUntil { self.app.liesOnScreenClearOfBars(revealed.frame) },
+            "the revealed photo is clipped or covered by a bar")
         app.tapOnScreen(revealed)
         XCTAssertTrue(app.buttons["Close"].waitForHostedExistence(), "the revealed photo did not open")
     }

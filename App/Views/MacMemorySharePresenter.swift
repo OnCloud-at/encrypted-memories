@@ -7,7 +7,7 @@ import PrivacyFeature
 /// A card action prepares one export, then presents AppKit's picker for the available originals.
 @MainActor
 @Observable
-final class MacMemorySharePresenter: NSObject, NSSharingServicePickerDelegate {
+final class MacMemorySharePresenter: NSObject, @MainActor NSSharingServicePickerDelegate {
     private(set) var isPreparing = false
     private let exporter = TemporaryOriginalExporter()
     private var request: Request?
@@ -35,12 +35,12 @@ final class MacMemorySharePresenter: NSObject, NSSharingServicePickerDelegate {
             self.isMenuVisible = isMenuVisible
         }
 
-        var canPresent: Bool {
+        func canPresent(requiresKeyWindow: Bool = true) -> Bool {
             guard let window, anchor?.window === window, window.isVisible, !window.isMiniaturized,
                 NSApp.isActive, NSApp.modalWindow == nil, isCurrent()
             else { return false }
             if let alert, window.attachedSheet === alert.window { return true }
-            return window.attachedSheet == nil && window.isKeyWindow
+            return window.attachedSheet == nil && (!requiresKeyWindow || window.isKeyWindow)
         }
     }
 
@@ -60,7 +60,9 @@ final class MacMemorySharePresenter: NSObject, NSSharingServicePickerDelegate {
                 anchor: anchor, window: window,
                 isCurrent: { selection.isCurrent && stillAdmitted() && isCurrentWindow() },
                 isMenuVisible: isMenuVisible)
-            guard request.canPresent else { return }
+            guard request.canPresent(requiresKeyWindow: false) else { return }
+            if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
+            guard request.canPresent() else { return }
             self.request = request
             observeAvailability(of: request, in: window, gate: gate)
             withObservationTracking {
@@ -114,7 +116,7 @@ final class MacMemorySharePresenter: NSObject, NSSharingServicePickerDelegate {
             request.task = nil
             let urlsByUID = Dictionary(uniqueKeysWithValues: result.files.map { ($0.uid, $0.url) })
             request.stagedURLs = items.compactMap { urlsByUID[$0.uid] }
-            guard request.canPresent, !request.isMenuVisible() else {
+            guard request.canPresent(), !request.isMenuVisible() else {
                 cancel()
                 return
             }
@@ -165,7 +167,7 @@ final class MacMemorySharePresenter: NSObject, NSSharingServicePickerDelegate {
     }
 
     private func showPicker(for request: Request) {
-        guard request.canPresent, !request.isMenuVisible(), let anchor = request.anchor else {
+        guard request.canPresent(), !request.isMenuVisible(), let anchor = request.anchor else {
             cancel()
             return
         }
@@ -174,11 +176,6 @@ final class MacMemorySharePresenter: NSObject, NSSharingServicePickerDelegate {
         let urls = request.stagedURLs
         request.stagedURLs = []
         let picker = NSSharingServicePicker(items: urls)
-        guard self.request === request else { return }
-        guard request.canPresent, !request.isMenuVisible() else {
-            cancel()
-            return
-        }
         picker.delegate = self
         request.picker = picker
         picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
@@ -191,7 +188,7 @@ final class MacMemorySharePresenter: NSObject, NSSharingServicePickerDelegate {
     }
 
     func cancelIfUnavailable() {
-        if let request, !request.canPresent { cancel() }
+        if let request, !request.canPresent() { cancel() }
     }
 
     func competingPopoverDidOpen() {

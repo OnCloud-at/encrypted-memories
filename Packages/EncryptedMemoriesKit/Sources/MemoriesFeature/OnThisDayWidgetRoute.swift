@@ -15,16 +15,6 @@ public enum OnThisDayWidgetRoute {
     /// How long a link waits for the day's memories after a start before it keeps the area open.
     public static let readinessTimeout: Duration = .seconds(10)
 
-    /// What a link names once the memories are ready.
-    private enum Resolution {
-        /// The photo of the token.
-        case photo(PhotoUID)
-        /// The complete library has no photo with the token that On This Day shows.
-        case gone
-        /// The token cannot be checked: no key, or the memories are not ready in time.
-        case unknown
-    }
-
     /// The photo of the link that waits in `model`, once; nil keeps the area open, with the notice when the photo is
     /// gone. A cancelled wait leaves the link for the next start of the area's task within the link's lifetime: SwiftUI
     /// also cancels the task when it starts it again, for example when the area's window shows, and the link must not
@@ -34,47 +24,41 @@ public enum OnThisDayWidgetRoute {
         timeout: Duration = readinessTimeout
     ) async -> PhotoUID? {
         guard let request = model.takeLink() else { return nil }
-        let resolution = await resolve(request, in: model, folder: folder, timeout: timeout)
-        guard !Task.isCancelled else {
-            model.releaseLink(request)
+        defer { model.releaseLink(request) }
+        guard let keys = await storedKeys(of: folder) else {
+            if !Task.isCancelled { _ = model.finishLink(request) }
             return nil
         }
-        guard model.finishLink(request) else { return nil }
-        switch resolution {
-        case .photo(let uid):
-            return acceptResolvedPhoto(uid, in: model)
-        case .gone:
-            model.showTargetUnavailable()
-            return nil
-        case .unknown:
-            return nil
-        }
+
+        let deadline = ContinuousClock.now + timeout
+        repeat {
+            await model.waitForLink(request, timeout: deadline - ContinuousClock.now)
+            guard !Task.isCancelled, model.pendingLink() == request else { return nil }
+            guard let photos = model.linkablePhotos else { break }
+            // Today's cards answer the usual tap at once. Search the complete library away from the main actor.
+            let cards = OnThisDayWidgetExporter.cards(of: model.content.stacks).map(\.uid)
+            let token = request.token
+            var uid = OnThisDayWidgetLink.photo(for: token, among: cards, keys: keys)
+            if uid == nil { uid = await photo(for: token, in: photos, keys: keys) }
+            guard !Task.isCancelled else { return nil }
+            let resolved = finishLookup(of: uid, for: request, in: model)
+            if model.pendingLink() != request { return resolved }
+        } while ContinuousClock.now < deadline
+
+        _ = model.finishLink(request)
+        return nil
     }
 
     /// Recheck the live library after the asynchronous token lookup used its earlier snapshot.
-    static func acceptResolvedPhoto(_ uid: PhotoUID, in model: OnThisDayModel) -> PhotoUID? {
-        guard let current = model.linkablePhotos else { return nil }
-        guard current.contains(uid) else {
+    static func finishLookup(
+        of uid: PhotoUID?, for request: OnThisDayModel.LinkRequest, in model: OnThisDayModel
+    ) -> PhotoUID? {
+        guard let current = model.linkablePhotos, model.finishLink(request) else { return nil }
+        guard let uid, current.contains(uid) else {
             model.showTargetUnavailable()
             return nil
         }
         return uid
-    }
-
-    private static func resolve(
-        _ request: OnThisDayModel.LinkRequest, in model: OnThisDayModel,
-        folder: OnThisDayWidgetFolder, timeout: Duration
-    ) async -> Resolution {
-        guard let keys = await storedKeys(of: folder) else { return .unknown }
-        await model.waitForLink(request, timeout: timeout)
-        guard !Task.isCancelled, model.pendingLink() == request, let photos = model.linkablePhotos
-        else { return .unknown }
-        let token = request.token
-        // The shown day's cards answer a tap on today's widget at once; only a photo of another card or day needs the
-        // whole library, which takes about a microsecond per photo away from the main actor.
-        let cards = OnThisDayWidgetExporter.cards(of: model.content.stacks).map(\.uid)
-        if let uid = OnThisDayWidgetLink.photo(for: token, among: cards, keys: keys) { return .photo(uid) }
-        return await photo(for: token, in: photos, keys: keys).map(Resolution.photo) ?? .gone
     }
 
     /// The photo of `token` among `photos`, looked up away from the main actor.

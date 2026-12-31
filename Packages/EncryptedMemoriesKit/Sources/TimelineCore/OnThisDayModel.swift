@@ -629,6 +629,23 @@ public final class OnThisDayModel {
         return hidden.isEmpty ? items : items.filter { !hidden.contains($0.uid) }
     }
 
+    public enum ViewerPageChange {
+        case unchanged
+        case close
+        case replace(TimelineSnapshot, current: Int)
+    }
+
+    /// Keep the current memory if it is still visible. Otherwise use the page that takes its place, or close.
+    public func viewerPageChange(in items: [PhotoItem], current: Int) -> ViewerPageChange {
+        let visible = visibleViewerItems(in: items)
+        guard visible.count < items.count else { return .unchanged }
+        guard !visible.isEmpty else { return .close }
+        let pages = TimelineSnapshot(trustingOrderOf: visible)
+        let currentUID = items.indices.contains(current) ? items[current].uid : nil
+        let selected = currentUID.flatMap { pages.index(of: $0) } ?? min(max(0, current), visible.count - 1)
+        return .replace(pages, current: selected)
+    }
+
     // MARK: Hiding
 
     /// Hides the photo `uid` of the stack `stackID` from On This Day. The photo leaves its stack at once and the shown

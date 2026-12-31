@@ -1353,7 +1353,28 @@ import Testing
 
         otherWindow.model.hiddenMemories.hide(earlier)
 
-        #expect(viewer.model.visibleViewerItems(in: opened.items).map(\.uid) == [lastYear.uid])
+        guard case .replace(let remaining, let current) = viewer.model.viewerPageChange(in: opened.items, current: 1)
+        else {
+            Issue.record("the viewer should move off the hidden page")
+            return
+        }
+        #expect(remaining.items.map(\.uid) == [lastYear.uid])
+        #expect(current == 0)
+    }
+
+    @Test func hidingTheLastMemoryClosesWithoutReplacingThePages() throws {
+        let world = World()
+        let photo = world.item("last-memory", 2025)
+        world.model.update(library: world.library([photo], authority: .authoritative))
+        let stackID = try #require(world.model.content.stacks.first?.id)
+        let opened = try #require(world.model.viewerRequest(for: photo.uid, in: stackID))
+
+        world.model.hiddenMemories.hide(photo)
+
+        guard case .close = world.model.viewerPageChange(in: opened.items, current: 0) else {
+            Issue.record("the viewer should close when no page remains")
+            return
+        }
     }
 
     @Test func memoriesCountAsSeenOnlyWhileAHostShowsTheArea() {
