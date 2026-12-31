@@ -23,9 +23,9 @@ import Testing
             model: model, feed: feed,
             allowsSelectionUpdates: { route.hasTimeline },
             onSelectionChange: { selected = $0 },
-            onPersonProjection: { selected = TimelineSnapshot.retainedSelection(selected, in: $0) })
+            onProjection: { selected = TimelineSnapshot.retainedSelection(selected, in: $0) })
 
-        view.onPersonProjection(TimelineSnapshot())
+        view.onProjection(TimelineSnapshot())
         #expect(selected == [mapPhoto])
         view.onSelectionChange([libraryPhoto])
         #expect(selected == [mapPhoto])
@@ -33,7 +33,7 @@ import Testing
         route = .all
         view.onSelectionChange([libraryPhoto])
         #expect(selected == [libraryPhoto])
-        view.onPersonProjection(TimelineSnapshot())
+        view.onProjection(TimelineSnapshot())
         #expect(selected.isEmpty)
     }
 
@@ -123,8 +123,12 @@ import Testing
                     proxy.showsDeletionTargets && proxy.containsItem?(uid) == true
                 }
                 let collection = ShownSmartCollection(id: .pets, content: .photos([target], isComplete: true))
-                root.rootView = TimelineView(model: model, feed: feed, proxy: proxy, collection: collection)
+                var selected: Set = [target, excluded]
+                root.rootView = TimelineView(
+                    model: model, feed: feed, proxy: proxy, collection: collection,
+                    onProjection: { selected = TimelineSnapshot.retainedSelection(selected, in: $0) })
                 try await waitUntil { isShown(target) && !isShown(excluded) }
+                #expect(selected == [target])
                 #expect(PhotoDeletionPolicy.allows([target], shown: isShown))
                 #expect(!PhotoDeletionPolicy.allows([target, excluded], shown: isShown))
 

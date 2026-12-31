@@ -48,7 +48,8 @@ final class MobileDuplicateCachedThumbnailTests: XCTestCase {
         fixture.show(
             MobilePhotoViewer(
                 items: opened.items, startIndex: opened.index, context: .library,
-                libraryModel: fixture.library, viewerRouter: MobileViewerRouter(), duplicateGroup: opened.group))
+                libraryModel: fixture.library, viewerRouter: MobileViewerRouter(), duplicateGroup: opened.group,
+                openPerson: { _ in XCTFail("Unexpected person navigation") }))
         // The backend has no thumbnail or preview bytes, so a red image can only come from the encrypted cache.
         XCTAssertTrue(fixture.backend.thumbnails.isEmpty)
         try await waitUntil { viewerHasRedImage(fixture.root.view) }
@@ -73,7 +74,8 @@ final class MobileDuplicateCachedThumbnailTests: XCTestCase {
         fixture.show(
             MobilePhotoViewer(
                 items: opened.items, startIndex: opened.index, context: .library,
-                libraryModel: fixture.library, viewerRouter: MobileViewerRouter(), duplicateGroup: opened.group))
+                libraryModel: fixture.library, viewerRouter: MobileViewerRouter(), duplicateGroup: opened.group,
+                openPerson: { _ in XCTFail("Unexpected person navigation") }))
         try await waitUntil { openAccesses() == [uid, uid] }
         XCTAssertEqual(openAccesses(), [uid, uid], "the viewer and its filmstrip cell read the shown copy")
 

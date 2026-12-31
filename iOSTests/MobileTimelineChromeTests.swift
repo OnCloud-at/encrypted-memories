@@ -314,6 +314,24 @@ final class MobileTimelineChromeTests: XCTestCase {
         attachment.name = searching ? "search-state-resize" : "library-state-resize"
         attachment.lifetime = .keepAlways
         add(attachment)
+
+        if searching {
+            let first = selectedItems[0]
+            let second = selectedItems[1]
+            let favorites: Set = [first.uid, second.uid]
+            let added = await model.toggleFavorite(favorites)
+            XCTAssertTrue(added)
+            search.query = "favorites"
+            try await waitUntil("Favorites shows the two marked photos") { Set(grid.itemUIDs) == favorites }
+            XCTAssertEqual(grid.selectedUIDs, favorites)
+            toggle(second)
+            let removed = await model.toggleFavorite(first.uid)
+            XCTAssertTrue(removed)
+            try await waitUntil("The removed favorite leaves the result") { grid.itemUIDs == [second.uid] }
+            toggle(second)
+            try await waitUntil("The remaining photo is selected") { grid.selectedUIDs.contains(second.uid) }
+            XCTAssertEqual(grid.selectedUIDs, [second.uid])
+        }
     }
 
     @MainActor func testSelectionModeSwapsTheTrailingMenuWithoutMovingTheTitle() async throws {
@@ -606,7 +624,8 @@ final class MobileTimelineChromeTests: XCTestCase {
             presentation in
             MobilePhotoViewer(
                 items: presentation.items, startIndex: presentation.index, context: presentation.context,
-                libraryModel: model, viewerRouter: router, showsInfoInitially: presentation.showsInfoInitially)
+                libraryModel: model, viewerRouter: router, showsInfoInitially: presentation.showsInfoInitially,
+                openPerson: { _ in XCTFail("Unexpected person navigation") })
         }
     }
 }

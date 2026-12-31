@@ -898,7 +898,7 @@ struct MobileTimelineScreen: View {
         else { return }
         withAnimation(.easeInOut(duration: 0.18)) {
             searchProjection = projection
-            if key.personID != nil {
+            if !model.isProvisionalPresentation {
                 selection.selected = TimelineSnapshot.retainedSelection(selection.selected, in: projection.snapshot)
             }
             contentTransitionSignal &+= 1

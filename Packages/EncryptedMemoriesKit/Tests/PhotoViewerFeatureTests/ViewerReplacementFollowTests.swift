@@ -24,10 +24,19 @@ final class ViewerReplacementFollowTests: XCTestCase {
         XCTAssertEqual(followed.pages.items.map(\.uid.nodeID), ["a", "u1", "b"])
     }
 
-    func testDeletedPhotoWithoutReplacementStays() {
+    func testMissingPhotoStaysUntilRemovalIsConfirmed() throws {
         let items = [item("a"), item("u0"), item("b")]
 
         XCTAssertNil(follow(items, current: 1, replacements: ["x": "t"], timeline: ["a", "t", "b"]))
+
+        let pages = TimelineSnapshot(trustingOrderOf: items)
+        let earlier = try XCTUnwrap(ViewerReplacementFollow.removing(uid("a"), from: pages, current: 1))
+        XCTAssertEqual(earlier.pages.items[earlier.current].uid, uid("u0"))
+        let last = try XCTUnwrap(ViewerReplacementFollow.removing(uid("b"), from: earlier.pages, current: 1))
+        XCTAssertEqual(last.pages.items[last.current].uid, uid("u0"))
+        let current = try XCTUnwrap(ViewerReplacementFollow.removing(uid("u0"), from: earlier.pages, current: 0))
+        XCTAssertEqual(current.pages.items[current.current].uid, uid("b"))
+        XCTAssertNil(ViewerReplacementFollow.removing(uid("b"), from: current.pages, current: 0))
     }
 
     func testPhotoThatStillShowsIsNotSwapped() {

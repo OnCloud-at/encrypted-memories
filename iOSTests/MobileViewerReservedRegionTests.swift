@@ -202,7 +202,8 @@ private struct ClearancePresentation: View {
             presentation in
             MobilePhotoViewer(
                 items: presentation.items, startIndex: presentation.index, context: presentation.context,
-                libraryModel: model, viewerRouter: router, showsInfoInitially: presentation.showsInfoInitially)
+                libraryModel: model, viewerRouter: router, showsInfoInitially: presentation.showsInfoInitially,
+                openPerson: { _ in XCTFail("Unexpected person navigation") })
         }
     }
 }

@@ -36,7 +36,7 @@ public struct TimelineSnapshot: Sendable {
         self.init(items: result.items, indexByUID: result.indexByUID)
     }
 
-    /// Build directly from items expected to be in `TimelineOrder` (used by `removingItems` and tests).
+    /// Build directly from items expected to be in `TimelineOrder`.
     /// Duplicate uids are still removed with the same first-occurrence rule as `init(sections:)`; an accidental
     /// inversion is normalized defensively so every initializer preserves the public snapshot invariant.
     public init(orderedItems: [PhotoItem]) {
@@ -139,7 +139,7 @@ public struct TimelineSnapshot: Sendable {
     /// unchanged when nothing is removed.
     public func removingItems(withUIDs uids: Set<PhotoUID>) -> TimelineSnapshot {
         guard !uids.isEmpty else { return self }
-        return TimelineSnapshot(orderedItems: items.filter { !uids.contains($0.uid) })
+        return TimelineSnapshot(trustingOrderOf: items.filter { !uids.contains($0.uid) })
     }
 }
 

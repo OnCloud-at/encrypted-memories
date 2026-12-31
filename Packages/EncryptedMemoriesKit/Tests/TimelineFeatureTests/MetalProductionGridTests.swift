@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import GridCore
+import Metal
 import PhotosCore
 import Testing
 import TimelineCore
@@ -46,13 +47,23 @@ private func uids(_ n: Int) -> [PhotoUID] { (0..<n).map { PhotoUID(volumeID: "v"
         #expect(c.selected.isEmpty)
     }
 
-    @Test func onChangeFires() {
-        let u = uids(4)
-        let c = MetalGridSelectionController()
-        var last: Set<PhotoUID> = []
-        c.onChange = { last = $0 }
-        c.click(flatIndex: 2, uid: u[2], orderedUIDs: u, modifiers: [], selectionMode: false)
-        #expect(last == [u[2]])
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func aFilteredOutSelectionDoesNotReturnOnCommandClick() throws {
+        let fixture = try MetalGridScrollDateLabelTests.Fixture(count: 3)
+        let coordinator = fixture.productionCoordinator(listID: "favorites")
+        let all = fixture.items.map(\.uid)
+        let visible = Array(all.prefix(2))
+        let selection = MetalGridSelectionController()
+        coordinator.selection = selection
+        var selected: Set<PhotoUID> = []
+        selection.onChange = { selected = $0 }
+        selection.click(flatIndex: 2, uid: all[2], orderedUIDs: all, modifiers: [], selectionMode: false)
+        #expect(selected == [all[2]])
+        coordinator.receiveContent(
+            items: Array(fixture.items.prefix(2)), revision: 2, routeGeneration: 0, listID: "favorites",
+            initialViewport: .preserve, markers: [], makeSource: { StubMetalGridDataSource(uids: visible) })
+        selection.click(flatIndex: 0, uid: visible[0], orderedUIDs: visible, modifiers: .command, selectionMode: false)
+        #expect(selected == [visible[0]])
     }
 }
 

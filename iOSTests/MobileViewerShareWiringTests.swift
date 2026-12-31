@@ -700,7 +700,8 @@ private struct ViewerSharePresentationHost: View {
                     startIndex: presentation.index,
                     context: presentation.context,
                     libraryModel: libraryModel,
-                    viewerRouter: router
+                    viewerRouter: router,
+                    openPerson: { _ in XCTFail("Unexpected person navigation") }
                 )
             }
     }

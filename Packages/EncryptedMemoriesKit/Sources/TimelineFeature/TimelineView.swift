@@ -35,7 +35,7 @@ public struct TimelineView: View {
     private let onClearRefinement: (() -> Void)?
     private let selectionMode: Bool
     let onSelectionChange: (Set<PhotoUID>) -> Void
-    let onPersonProjection: (TimelineSnapshot) -> Void
+    let onProjection: (TimelineSnapshot) -> Void
     private let media: FullMediaProvider?
     private let metadataProvider: PhotoMetadataProvider?
     private let favoriteUIDs: Set<PhotoUID>
@@ -86,7 +86,7 @@ public struct TimelineView: View {
         emptyLibraryBackupAction: LibraryEmptyBackupAction? = nil,
         allowsSelectionUpdates: @escaping () -> Bool = { true },
         onSelectionChange: @escaping (Set<PhotoUID>) -> Void = { _ in },
-        onPersonProjection: @escaping (TimelineSnapshot) -> Void = { _ in },
+        onProjection: @escaping (TimelineSnapshot) -> Void = { _ in },
         contextMenuForPhotos: ((Set<PhotoUID>) -> NSMenu?)? = nil,
         onOpen: @escaping (PhotoItem, [PhotoItem]) -> Void = { _, _ in }
     ) {
@@ -121,8 +121,8 @@ public struct TimelineView: View {
         self.onSelectionChange = { selected in
             if allowsSelectionUpdates() { onSelectionChange(selected) }
         }
-        self.onPersonProjection = { snapshot in
-            if allowsSelectionUpdates() { onPersonProjection(snapshot) }
+        self.onProjection = { snapshot in
+            if allowsSelectionUpdates() { onProjection(snapshot) }
         }
         self.emptyLibraryBackupAction = emptyLibraryBackupAction
         self.onOpen = onOpen
@@ -185,6 +185,7 @@ public struct TimelineView: View {
                             contextMenuForPhotos: contextMenuForPhotos,
                             personResultID: searchKey.personID,
                             selectionMode: selectionMode,
+                            selectionResultReady: selectionResultReady,
                             allowsPhotoActions: !model.isProvisionalPresentation,
                             isProvisionalPresentation: model.isProvisionalPresentation,
                             allowsPlaceholderContentReady: model.initialLibraryLoadState.allowsPlaceholderContentReady,
@@ -205,7 +206,7 @@ public struct TimelineView: View {
                         )
                         // The grid lies under a sidebar that floats over the library and reads its edge itself.
                         .ignoresSafeArea(edges: [.leading, .bottom])
-                        .onChange(of: !model.isProvisionalPresentation && !isSearchResultPending, initial: true) {
+                        .onChange(of: selectionResultReady, initial: true) {
                             _, shown in proxy?.showsDeletionTargets = shown
                         }
                         .onDisappear { proxy?.showsDeletionTargets = false }
@@ -352,6 +353,8 @@ public struct TimelineView: View {
         hasSearchQuery && collection?.content != .failed && (isSearchPending || usableProjection == nil)
     }
 
+    private var selectionResultReady: Bool { !model.isProvisionalPresentation && !isSearchResultPending }
+
     private var isEmptySearchResult: Bool {
         hasSearchQuery && !isSearchResultPending && usableProjection?.snapshot.isEmpty == true
     }
@@ -391,7 +394,7 @@ public struct TimelineView: View {
         withAnimation(.easeInOut(duration: 0.18)) {
             searchProjection = projection
             projectedListID = listID
-            if key.personID != nil { onPersonProjection(projection.snapshot) }
+            if !model.isProvisionalPresentation { onProjection(projection.snapshot) }
         }
     }
 

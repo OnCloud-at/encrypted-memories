@@ -76,6 +76,7 @@ struct MetalProductionGridView: NSViewRepresentable {
     var contextMenuForPhotos: ((Set<PhotoUID>) -> NSMenu?)?
     var personResultID: Int64? = nil
     var selectionMode: Bool = false
+    var selectionResultReady: Bool = true
     var allowsPhotoActions: Bool = true
     var isProvisionalPresentation: Bool = false
     var allowsPlaceholderContentReady: Bool = false
@@ -234,6 +235,7 @@ struct MetalProductionGridView: NSViewRepresentable {
         coord.onSelectionChange = allowsPhotoActions ? onSelectionChange : nil
         coord.onDragOutFailed = onDragOutFailed
         coord.interaction?.selectionMode = selectionMode
+        coord.selectionResultReady = selectionResultReady
         configurePhotoActions(host: host, coordinator: coord)
         coord.a11y?.selected = host.coordinator.selectedUIDs
 
@@ -366,6 +368,7 @@ struct MetalProductionGridView: NSViewRepresentable {
         var a11y: MetalGridAccessibilityProvider?
         var allItems: [PhotoItem] = []
         var previousPersonResultID: Int64?
+        var selectionResultReady = true
         var onOpen: ((PhotoItem, [PhotoItem]) -> Void)?
         var onSelectionChange: ((Set<PhotoUID>) -> Void)?
         var onDragOutFailed: ((DragOutFailureKind) -> Void)?
@@ -473,7 +476,7 @@ struct MetalProductionGridView: NSViewRepresentable {
             host?.setDataSource(update.makeSource(), initialViewport: viewport, preservingColumnPhase: preservesPhase)
             if previousPersonResultID != update.personResultID {
                 selection?.clear()
-            } else if update.personResultID != nil, let coordinator = host?.coordinator {
+            } else if selectionResultReady, let coordinator = host?.coordinator {
                 selection?.retain(anchor: anchor) { coordinator.flatIndex(forUID: $0) }
             }
             previousPersonResultID = update.personResultID

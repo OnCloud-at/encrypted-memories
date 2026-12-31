@@ -755,7 +755,7 @@ struct MainView: View {
                 onDragOutFailed: { dragOutFailureMessage = $0.localizedMessage },
                 allowsSelectionUpdates: { showsMapClusterGrid },
                 onSelectionChange: { selectedUIDs = $0 },
-                onPersonProjection: retainPersonSelection
+                onProjection: retainVisibleSelection
             ) { item, items in
                 openPhoto(item, items, proxy: mapClusterGridProxy)
             }
@@ -856,7 +856,7 @@ struct MainView: View {
                         selection == route && route.hasTimeline && !showsTemporalBrowser
                     },
                     onSelectionChange: { selectedUIDs = $0 },
-                    onPersonProjection: retainPersonSelection,
+                    onProjection: retainVisibleSelection,
                     contextMenuForPhotos: selection.personID == nil ? nil : peopleContextMenu,
                     onOpen: { item, items in
                         openPhoto(item, items, proxy: nil, followsReplacements: showsUnfilteredLibrary)
@@ -2187,7 +2187,7 @@ struct MainView: View {
         }
     }
 
-    private func retainPersonSelection(in snapshot: TimelineSnapshot) {
+    private func retainVisibleSelection(in snapshot: TimelineSnapshot) {
         selectedUIDs = TimelineSnapshot.retainedSelection(selectedUIDs, in: snapshot)
     }
 
