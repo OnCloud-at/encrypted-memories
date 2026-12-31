@@ -2574,14 +2574,16 @@ public struct ExactDuplicateFinder: Sendable {
             guard sent.count == batch.count else { break }
         }
         if moved.isEmpty && reasons.isEmpty { return .held }
+        var keeper = whole.kept
         do {
-            // Another device can restore a copy or remove the kept photo while a later request runs.
-            let visible = try await readAfterTrash(
-                [whole.kept.nodeID] + moved.map(\.nodeID), validatingRoles: false)
-            guard visible[whole.kept.nodeID]?.isActive == true else {
-                results[index].result = .success(.skipped(.keptLeftLibraryDuringMerge))
-                return .finished
+            // Another device can restore a copy or remove the kept photo in the meantime. The moved copies are
+            // reported either way, with a copy that is still in the library as the kept photo.
+            let members = [whole.kept] + whole.trashable
+            let visible = try await readAfterTrash(members.map(\.nodeID), validatingRoles: false)
+            guard visible[whole.kept.nodeID]?.rootCopyAnswer != .notFinal else {
+                throw UploadError.internalFailure(.linkVisibilityIncomplete)
             }
+            keeper = members.first { visible[$0.nodeID]?.rootCopyAnswer == .activeMain } ?? keeper
             moved.removeAll { visible[$0.nodeID]?.rootCopyAnswer != .trashed }
         } catch let error where remaining.isEmpty {
             results[index].result = .failure(error)
@@ -2593,7 +2595,8 @@ public struct ExactDuplicateFinder: Sendable {
         for member in whole.trashable where !left.contains(member) && reasons[member] == nil {
             reasons[member] = .keptWithItsGroup
         }
-        results[index].result = .success(.merged(kept: whole.kept, trashed: moved, keptDuplicates: reasons))
+        reasons[keeper] = nil
+        results[index].result = .success(.merged(kept: keeper, trashed: moved, keptDuplicates: reasons))
         return .finished
     }
 

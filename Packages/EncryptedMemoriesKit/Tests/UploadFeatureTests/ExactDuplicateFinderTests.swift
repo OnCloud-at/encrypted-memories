@@ -4553,7 +4553,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             XCTFail("The merge moved one copy")
         }
         XCTAssertEqual(state(of: restored), .active)
-        for event in ["restored", "failed", "unanswered", "kept left"] {
+        for event in ["restored", "failed", "unanswered", "unproven", "kept left", "kept left last"] {
             let library = EditScenarioServer()
             server = library
             library.seedLinks(digests: Array(repeating: digest("a"), count: 52))
@@ -4575,33 +4575,30 @@ final class ExactDuplicateFinderTests: XCTestCase {
             let answers = CopyBoundaryChecker(
                 base: library,
                 visibilityRead: { links in
-                    if event == "unanswered", links.contains(others[0].nodeID), finished() {
-                        library.failNextVisibilityReads(1)
-                    }
+                    guard links.contains(others[0].nodeID), finished() else { return }
+                    if event == "unanswered" { library.failNextVisibilityReads(1) }
+                    if event == "kept left last" { library.personTrash(winner) }
+                },
+                visibilityRewrite: { links, answer in
+                    guard event == "unproven", links.contains(others[0].nodeID), finished() else { return answer }
+                    return answer.merging([winner.nodeID: .init(isActive: true, mainPhotoLinkID: nil)]) { $1 }
                 })
             var merging = finder(remote: between, checker: answers)
             merging.keptReadRetryDelay = .zero
             let result = await merging.merge(requests)
-            if event == "unanswered" {
-                XCTAssertNil(try? result.first?.get(), "A copy without an answer is not reported as moved")
+            if event.hasPrefix("un") {
+                XCTAssertNil(try? result.first?.get(), "Only a stated answer confirms the merge")
                 continue
             }
-            if event == "kept left" {
-                guard case .success(.skipped(.keptLeftLibraryDuringMerge)) = result.first else {
-                    XCTFail("A photo that left the library is not reported as kept")
-                    continue
-                }
-                XCTAssertEqual(state(of: last), .active)
-                continue
-            }
-            guard case .success(.merged(_, let moved, let stayed)) = result.first else {
+            guard case .success(.merged(let keeper, let moved, let stayed)) = result.first else {
                 XCTFail("Report the confirmed part of the merge")
                 continue
             }
-            let active = event == "failed" ? last : others[0]
-            XCTAssertEqual(state(of: active), .active)
-            XCTAssertEqual(moved, others.filter { $0 != active })
-            XCTAssertEqual(Set(stayed.keys), [active])
+            let active = others.filter { state(of: $0) == .active }
+            XCTAssertEqual(active, ["restored": [others[0]], "failed": [last], "kept left": [last]][event] ?? [])
+            XCTAssertEqual(moved, others.filter { !active.contains($0) }, event)
+            XCTAssertEqual(keeper, event == "kept left" ? last : winner)
+            XCTAssertEqual(Set(stayed.keys), Set(active).subtracting([keeper]), event)
         }
     }
 
