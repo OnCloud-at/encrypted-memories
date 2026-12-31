@@ -83,6 +83,24 @@ extension DriveSessionStubSuite {
             #expect(try condition())
         }
 
+        @Test(arguments: [false, true])
+        func emptyingRequiresAReadableJournalWithoutFrameDuties(unreadable: Bool) async throws {
+            let directory = try TrashedSeriesRestoreJournalTests.Directory()
+            defer { directory.remove() }
+            if unreadable {
+                try FileManager.default.createDirectory(at: directory.database, withIntermediateDirectories: false)
+            } else {
+                _ = try seeded(directory.url)
+            }
+            let fixture = try await RestoreWithoutTrashListingTests.Fixture(
+                frameTrashTime: 1001, ownedDirectory: directory.url)
+            let before = StubURLProtocol.requests().count
+            await #expect(throws: TrashedSeriesRestoreJournal.unavailable) { try await fixture.bridge.emptyTrash() }
+            #expect(StubURLProtocol.requests().count == before)
+            await fixture.bridge.shutdown()
+            if !unreadable { #expect(try records(directory.url).count == 1) }
+        }
+
         @Test func aFailedFrameRestoreSurvivesRealAccountCloseAndReconstruction() async throws {
             let directory = try TrashedSeriesRestoreJournalTests.Directory()
             defer { directory.remove() }
@@ -184,7 +202,7 @@ extension DriveSessionStubSuite {
             #expect(try Data(contentsOf: directory.database) == before)
         }
 
-        @Test(arguments: ["network", "undecodable", "incomplete", "implicit", "stillTrashed"])
+        @Test(arguments: ["network", "undecodable", "incomplete", "failed", "implicit", "stillTrashed"])
         func unknownOrStillTrashedMainRetainsTheDuty(kind: String) async throws {
             let directory = try TrashedSeriesRestoreJournalTests.Directory()
             defer { directory.remove() }
@@ -194,7 +212,13 @@ extension DriveSessionStubSuite {
             switch kind {
             case "network": StubURLProtocol.fail(Self.metadataRoute, code: NSURLErrorNetworkConnectionLost)
             case "undecodable": StubURLProtocol.route(Self.metadataRoute, json: "invalid")
-            case "incomplete": StubURLProtocol.route(Self.metadataRoute, json: #"{"Code":1000,"Links":[],"More":true}"#)
+            case "incomplete", "failed":
+                let status = kind == "incomplete" ? #""Code":1000,"More":true"# : #""Code":1001"#
+                StubURLProtocol.route(
+                    Self.metadataRoute,
+                    json:
+                        #"{\#(status),"Links":[{"LinkID":"main","State":2,"Trashed":1000,"FileProperties":{"ActiveRevision":{"Photo":{}}}}]}"#
+                )
             case "implicit":
                 StubURLProtocol.route(
                     Self.metadataRoute,
@@ -210,8 +234,8 @@ extension DriveSessionStubSuite {
             #expect(try records(directory.url).first?.frames == original.frames)
         }
 
-        @Test(arguments: [false, true])
-        func definiteGoneSettlesTheMatchingDuty(mainGone: Bool) async throws {
+        @Test(arguments: [nil, 1, 2] as [Int?])
+        func definiteGoneSettlesTheMatchingDuty(mainState: Int?) async throws {
             let directory = try TrashedSeriesRestoreJournalTests.Directory()
             defer { directory.remove() }
             _ = try seeded(directory.url)
@@ -219,8 +243,8 @@ extension DriveSessionStubSuite {
                 frameTrashTime: 1001, ownedDirectory: directory.url)
             StubURLProtocol.route(
                 Self.metadataRoute,
-                json: mainGone
-                    ? #"{"Code":1000,"Links":[]}"# : metadata(frames: []).replacingOccurrences(of: ",]", with: "]"))
+                json: mainState.map { metadata(mainState: $0, frames: []).replacingOccurrences(of: ",]", with: "]") }
+                    ?? #"{"Code":1000,"Links":[]}"#)
             await fixture.bridge.startTrashedSeriesRestoreReplay()
             try await waitUntil { try records(directory.url).isEmpty }
             await fixture.bridge.shutdown()
@@ -345,19 +369,61 @@ extension DriveSessionStubSuite {
             #expect(try fixture.restoredLinkIDs() == [["main"], ["frame"], ["frame"]])
         }
 
-        @Test func aLocalRepeatTrashEndsTheOldGenerationEvenWithinTheSameTimestampSecond() async throws {
+        @Test func aFailedSeriesWriteKeepsTheConfirmedAndUnansweredTrashResults() async throws {
             let directory = try TrashedSeriesRestoreJournalTests.Directory()
             defer { directory.remove() }
             _ = try seeded(directory.url)
             let fixture = try await RestoreWithoutTrashListingTests.Fixture(
                 frameTrashTime: 1001, ownedDirectory: directory.url)
+            var db: OpaquePointer?
+            #expect(sqlite3_open(directory.database.path, &db) == SQLITE_OK)
+            defer { sqlite3_close(db) }
+            let fail = "CREATE TRIGGER blocked BEFORE DELETE ON restore_duties BEGIN SELECT RAISE(ABORT,'busy'); END"
+            try #require(sqlite3_exec(db, fail, nil, nil, nil) == SQLITE_OK)
+            let route = "POST /drive/v2/volumes/own-volume/trash_multiple"
+            let refused = PhotoUID(volumeID: main.volumeID, nodeID: "refused")
+            let missing = PhotoUID(volumeID: main.volumeID, nodeID: "missing")
             StubURLProtocol.route(
-                "POST /drive/v2/volumes/own-volume/trash_multiple",
-                json: #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":1000}}]}"#)
+                route, json: #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":1000}}]}"#)
+            await #expect(throws: TrashedSeriesRestoreJournal.unavailable) { try await fixture.bridge.trash([main]) }
+            #expect(await fixture.effects.trash([main]) == .done)
+            StubURLProtocol.route(
+                route,
+                json:
+                    #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":1000}},{"LinkID":"refused","Response":{"Code":2001}}]}"#
+            )
+            #expect(await fixture.effects.trash([main, refused, missing]) == .retrying([missing]))
+            #expect(StubURLProtocol.requests().filter { $0.path.contains("trash_multiple") }.count == 3)
+            try #require(sqlite3_exec(db, "DROP TRIGGER blocked", nil, nil, nil) == SQLITE_OK)
+            #expect(try records(directory.url).count == 1)
+            await fixture.bridge.shutdown()
+        }
+
+        @Test func aLocalRepeatTrashEndsTheOldGenerationEvenWithinTheSameTimestampSecond() async throws {
+            let directory = try TrashedSeriesRestoreJournalTests.Directory()
+            defer { directory.remove() }
+            _ = try seeded(directory.url, frames: ["frame", "other"])
+            let fixture = try await RestoreWithoutTrashListingTests.Fixture(
+                frameTrashTime: 1001, ownedDirectory: directory.url)
+            await #expect(throws: TrashedSeriesRestoreJournal.unavailable) {
+                try await fixture.bridge.trashSeries([main]) { Issue.record("The frame still needs its restore") }
+            }
+            #expect(try records(directory.url).count == 1)
             let foreign = PhotoUID(volumeID: "other", nodeID: main.nodeID)
             await #expect(throws: DriveBridgeError.self) { try await fixture.bridge.trash([main, foreign]) }
             #expect(try records(directory.url).count == 1)
             #expect(StubURLProtocol.requests().allSatisfy { !$0.path.contains("trash_multiple") })
+            let frame = PhotoUID(volumeID: main.volumeID, nodeID: "frame")
+            let route = "POST /drive/v2/volumes/own-volume/trash_multiple"
+            StubURLProtocol.route(
+                route,
+                json:
+                    #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":2001}},{"LinkID":"frame","Response":{"Code":1000}}]}"#
+            )
+            await #expect(throws: DriveBatchActionError.self) { try await fixture.bridge.trash([main, frame]) }
+            #expect(try records(directory.url).first?.frames.map(\.uid.nodeID) == ["other"])
+            StubURLProtocol.route(
+                route, json: #"{"Code":1000,"Responses":[{"LinkID":"main","Response":{"Code":1000}}]}"#)
             try await fixture.bridge.trash([main])
             #expect(try records(directory.url).isEmpty)
             await fixture.bridge.startTrashedSeriesRestoreReplay()

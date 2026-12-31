@@ -53,10 +53,19 @@ actor TrashedSeriesRestoreReplay {
         journal?.close()
     }
 
-    /// Ends old authority before a deliberate trash, including a repeat within the same server timestamp second.
-    func forget(_ uids: Set<PhotoUID>) throws {
+    /// Automatic moves cannot interrupt the restore. A deliberate deletion settles only its confirmed IDs.
+    func prepareTrash(_ uids: Set<PhotoUID>, byPerson: Bool) throws -> [TrashedSeriesRestoreRecord] {
         guard let journal else { throw TrashedSeriesRestoreJournal.unavailable }
-        for var record in try journal.records() {
+        let pending = try journal.records().filter {
+            uids.contains($0.main) || $0.frames.contains(where: { uids.contains($0.uid) })
+        }
+        guard byPerson || pending.isEmpty else { throw TrashedSeriesRestoreJournal.unavailable }
+        return pending
+    }
+
+    func confirmTrash(_ uids: Set<PhotoUID>, pending: [TrashedSeriesRestoreRecord]) throws {
+        guard let journal else { throw TrashedSeriesRestoreJournal.unavailable }
+        for var record in pending {
             record.frames = uids.contains(record.main) ? [] : record.frames.filter { !uids.contains($0.uid) }
             try journal.update(record)
         }
@@ -146,11 +155,10 @@ actor TrashedSeriesRestoreReplay {
             record.frames = []
             return []
         }
-        guard main.isActive else { return [] }
         var eligible: [TrashedSeriesRestoreRecord.Frame] = []
         record.frames.removeAll { frame in
             guard let state = snapshot[frame.uid] else { return true }
-            guard state.hasExplicitPhotoState else { return false }
+            guard main.isActive, state.hasExplicitPhotoState else { return false }
             if state.isActive { return true }
             guard let trash = state.trashTime else { return false }
             guard state.mainPhotoLinkID == frame.mainPhotoLinkID, trash == frame.trashTime else { return true }

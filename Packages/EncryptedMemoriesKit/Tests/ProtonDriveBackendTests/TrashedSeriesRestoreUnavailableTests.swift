@@ -17,7 +17,7 @@ import UploadCore
         #expect(replay.journal == nil)
 
         do {
-            try await replay.forget([PhotoUID(volumeID: "volume", nodeID: "node")])
+            _ = try await replay.prepareTrash([PhotoUID(volumeID: "volume", nodeID: "node")], byPerson: true)
             Issue.record("a replay without a journal must refuse the trash")
         } catch {
             #expect((error as? UploadCore.UploadError) == .internalFailure(.localStateUnavailable))

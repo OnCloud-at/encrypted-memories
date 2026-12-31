@@ -706,7 +706,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
             // check of a live photo also ends every earlier choice, so a question could never be answered.
             let asksAboutMark = unlinkedMark && markHandling == .asksPerson && !provesLive
             let asksAboutDeletion = asksAboutMark || (!replacement.isEmpty && !provesLive)
-            if decision.uploadsBytes, knownDeletion || asksAboutDeletion || missingBoundLink != nil {
+            if decision.uploadsBytes {
                 let source = descriptor.source
                 let consentSource = UploadSourceIdentity(kind: source.kind, identifier: source.identifier)
                 let entry =
@@ -740,9 +740,9 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                     } else {
                         decision = .skip(.inconsistentRemoteState, remoteLinkID: nil)
                     }
-                } else if let entry, entry.keptDeleted == true {
+                } else if !provesLive, entry?.keptDeleted == true {
                     decision = .skip(.deletedRemotely, remoteLinkID: replacement.current)
-                } else if let entry, entry.backUpAgainRevision != revision {
+                } else if asksAboutDeletion, let entry, entry.backUpAgainRevision != revision {
                     decision = .awaitDeletionCheck
                 }
             }

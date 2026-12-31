@@ -433,6 +433,9 @@ public actor SeriesDissolutionOrchestrator {
             let batch = Array(remaining.prefix(ExactDuplicateFinder.maximumTrashRequestSize))
             try await move(batch, journal: &journal)
             remaining = remaining.dropFirst(batch.count)
+            let confirm = remaining.isEmpty ? plan.toTrash + plan.alreadyTrashed : batch
+            let active = try await remote.activeUIDs(among: confirm)
+            guard active.isEmpty else { throw SeriesDissolutionError.trashNotConfirmed }
         }
         try journalStore.remove(forSeries: mainUID)
         await duplicateChecker.invalidateCachedRemoteState()
@@ -471,27 +474,28 @@ public actor SeriesDissolutionOrchestrator {
             }
             throw cause
         }
-        guard try await remote.activeUIDs(among: batch).isEmpty else {
-            throw SeriesDissolutionError.trashNotConfirmed
-        }
     }
 
     /// Related files follow their main photo. Only a confirmed active member without a role gets the
     /// notice that it stays. An uncertain state leaves this series pending.
     private func photosToTrash(
         _ journal: SeriesDissolutionJournal
-    ) async throws -> (toTrash: [PhotoUID], staying: [PhotoUID]) {
+    ) async throws -> (toTrash: [PhotoUID], staying: [PhotoUID], alreadyTrashed: [PhotoUID]) {
         let main = journal.seriesMainUID
         let copies = Set(journal.favorites.compactMap(\.copyUID))
         guard !copies.contains(main), !journal.favorites.isEmpty else { throw SeriesDissolutionError.invalidSelection }
         let members = Self.union([main], journal.seriesUIDs).filter { !copies.contains($0) }
         let roles = try await remote.memberRoles(of: members)
         var trashed: [PhotoUID] = []
+        var alreadyTrashed: [PhotoUID] = []
         var staying: [PhotoUID] = []
         for member in members {
             guard let link = roles[member] else { continue }
             guard link.hasExplicitState, !link.isExplicitDraft else { throw SeriesDissolutionError.trashNotConfirmed }
-            guard link.isActive else { continue }
+            guard link.isActive else {
+                if link.mainPhotoLinkID == nil { alreadyTrashed.append(member) }
+                continue
+            }
             if link.rootCopyAnswer == .activeMain {
                 trashed.append(member)
             } else if member == main {
@@ -500,7 +504,7 @@ public actor SeriesDissolutionOrchestrator {
                 staying.append(member)
             }
         }
-        return (trashed, staying)
+        return (trashed, staying, alreadyTrashed)
     }
 
     /// A retry may carry another selection while no series photo is trashed yet. Confirmed copies of favorites

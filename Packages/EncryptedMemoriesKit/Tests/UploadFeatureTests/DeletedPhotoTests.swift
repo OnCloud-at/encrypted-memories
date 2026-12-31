@@ -103,6 +103,12 @@ final class DeletedPhotoTests: XCTestCase {
         XCTAssertEqual(result.decision, .skip(.activeDuplicate, remoteLinkID: "live"))
     }
 
+    func testKeepDeletedSurvivesLossOfTheRemoteHistory() async throws {
+        try journal.recordKeptDeletionForFixture(for: source)
+        let result = try await pipeline().resolve(descriptor(revision: .init(rawValue: 7)))
+        XCTAssertEqual(result.decision, .skip(.deletedRemotely, remoteLinkID: nil))
+    }
+
     func testNeverBackedUpAndWatchedFolderStillUpload() async throws {
         let fresh = try await pipeline().resolve(descriptor())
         XCTAssertEqual(fresh.decision, .upload)

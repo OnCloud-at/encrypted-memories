@@ -3298,6 +3298,79 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(state(of: kept), .active)
     }
 
+    func testOldMergeWithoutAKeeperNeedsTwoFullReadsOfEveryOriginal() async throws {
+        enum Change: CaseIterable {
+            case none, interrupted, reduced, waiver, keeperProof, child, oldChild, unreadable, lateTrash, keeperReturns
+            case firstEpoch, finalEpoch, firstDetails, lastDetails, noMove, unknownRole, unrelatedProof, secondKeeper
+        }
+        for change in Change.allCases {
+            let base = EditScenarioServer()
+            server = base
+            let kept = base.seedLink(digest: digest("still"))
+            let source = base.seedLink(digest: digest("still"))
+            let owner = row("local", names: kept.nodeID, contentHash: hash("still"))
+            var intent = plainRecoveryIntent(kept: kept, source: source)
+            base.personTrash(kept)
+            base.personEmptyTrash()
+            intent.recoveryRequirements = [:]
+            switch change {
+            case .interrupted: intent.recoveryReadPending = true
+            case .reduced: intent.recoveryRequiresOriginals = true
+            case .waiver: intent.waivedDetails = [Data([1])]
+            case .keeperProof: intent.recoveryRequirements?[kept.nodeID] = .init()
+            case .unrelatedProof: intent.recoveryRequirements?["different"] = .init()
+            case .noMove:
+                intent = ExactDuplicateMergeIntent(
+                    volumeID: kept.volumeID, kept: kept.nodeID, contentHash: hash("still"), hashKeyEpoch: epoch,
+                    members: [.init(link: source.nodeID, moves: [])], trashedAt: nil)
+            case .child: _ = base.seedLink(digest: digest("child"), main: source)
+            case .oldChild: intent.recoveryRequirements?[source.nodeID] = .init(relatedDetails: ["child": []])
+            default: intent.recoveryRequirements = nil
+            }
+            XCTAssertTrue(mergeJournal.record([intent]))
+            let epochs = VisibilityReadLog()
+            let visibility = VisibilityReadLog()
+            let checker = CopyBoundaryChecker(
+                base: base,
+                epoch: { [epoch] in
+                    epochs.record([])
+                    let index = epochs.calls.count
+                    return change == .firstEpoch && index == 1 || change == .finalEpoch && index == 3 ? "new" : epoch
+                },
+                visibilityRead: { ids in
+                    visibility.record(ids)
+                    if change == .lateTrash && visibility.calls.count == 3 { base.personTrash(source) }
+                    if change == .firstDetails || change == .lastDetails {
+                        let fails = visibility.calls.count == (change == .firstDetails ? 1 : 2)
+                        base.setFingerprint(
+                            .init(captureTime: fails ? Date(timeIntervalSince1970: 1) : nil), of: source)
+                    }
+                },
+                visibilityRewrite: { _, answer in
+                    var answer = answer
+                    if change == .unknownRole {
+                        answer[source.nodeID] = .init(isActive: true, mainPhotoLinkID: nil)
+                    }
+                    if change == .keeperReturns && visibility.calls.count == 3
+                        || change == .secondKeeper && visibility.calls.count == 2
+                    {
+                        answer[kept.nodeID] = .init(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
+                    }
+                    return answer
+                }, answersIncompletely: change == .unreadable)
+            var recovery = finder(checker: checker)
+            recovery.keptReadRetryDelay = .zero
+            let clear = await recovery.confirmNoPendingMerges()
+            let safe = change == .none || change == .interrupted
+            XCTAssertEqual(clear, safe, "\(change)")
+            XCTAssertEqual(store.record(for: owner)?.remoteLinkID, safe ? source.nodeID : kept.nodeID, "\(change)")
+            let pending = try XCTUnwrap(mergeJournal.pendingMerges())
+            XCTAssertEqual(pending.count, safe ? 0 : 1, "\(change)")
+            XCTAssertTrue(mergeJournal.clear(pending))
+            XCTAssertTrue(trashCalls.isEmpty)
+        }
+    }
+
     func testEveryAttachmentPageIncludesItsKeeper() async throws {
         let limit = UploadDedupePipeline.protonDuplicateBatchSize
         for (count, change) in [(limit - 1, false), (limit, false), (limit, true)] {
@@ -4659,6 +4732,34 @@ final class ExactDuplicateFinderTests: XCTestCase {
             XCTAssertEqual(mergeJournal.pendingMerges(), [], "the check ends")
             XCTAssertEqual(violations, [])
         }
+    }
+
+    func testAnEditMustNotHideTheLossOfAnActiveBackupAtTheFinalRead() async throws {
+        let (kept, source, edit, _) = try await pendingMergeReplacedByEdit(editFiles: ["a"])
+        server.personRestore(source)
+        server.setFavorite(true, of: kept)
+        server.setFavorite(true, of: edit)
+        server.refusedRestores = [kept.nodeID]
+        row("asset", names: source.nodeID, contentHash: hash("a"))
+        let limit = UploadDedupePipeline.protonDuplicateBatchSize
+        for (extra, hide) in [(0, true), (limit, true), (0, false)] {
+            for index in 0..<extra { _ = server.seedLink(digest: digest("extra-\(index)"), main: edit) }
+            let files = Set(server.links.filter { $0.mainLinkID == edit.nodeID }.map(\.linkID))
+            let checker = CopyBoundaryChecker(
+                base: server,
+                visibilityRewrite: { links, answer in
+                    var result = answer
+                    result[edit.nodeID]?.relatedPhotoLinkIDs = files
+                    result[source.nodeID]?.relatedPhotoLinkIDs = []
+                    if hide, links.contains(kept.nodeID), !files.isDisjoint(with: links) { result[source.nodeID] = nil }
+                    return result
+                })
+            var checking = finder(checker: checker)
+            checking.keptReadRetryDelay = .zero
+            let clear = await checking.confirmNoPendingMerges()
+            XCTAssertEqual(clear, !hide, "extra files: \(extra)")
+        }
+        XCTAssertEqual(state(of: kept), .trashed)
     }
 
     func testAnEditWithoutExplicitPhotoStateCannotStandForTheKeeperDuringRecovery() async throws {

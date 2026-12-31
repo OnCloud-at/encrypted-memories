@@ -66,6 +66,43 @@ import Testing
         }
     }
 
+    @Test func localChoicesAndSeriesRestoresSurviveScopeRecovery() throws {
+        let world = try World()
+        defer { world.cleanUp() }
+        let directory = LibraryDatabaseLocation.prepareAccountDirectory(
+            uid: world.uid, in: world.policy.libraryDatabaseBaseDirectory)
+        let url = directory.appendingPathComponent(TrashedSeriesRestoreJournal.fileName)
+        let staging = try TrashedSeriesRestoreJournalTests.Directory()
+        defer { staging.remove() }
+        let journal = try #require(TrashedSeriesRestoreJournal(url: staging.database))
+        let duty = TrashedSeriesRestoreJournalTests.duty()
+        try journal.record([duty])
+        // A crash leaves the database and its live transaction files together.
+        let files = try FileManager.default.contentsOfDirectory(at: staging.url, includingPropertiesForKeys: nil)
+        for file in files {
+            try FileManager.default.copyItem(at: file, to: directory.appendingPathComponent(file.lastPathComponent))
+        }
+        journal.close()
+        let source = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "local")
+        let log = try #require(EditReplacementJournalFileStore(accountDataDirectory: directory))
+        try log.recordUpload(edited: true, for: source)
+        let decision = try log.recordDeletionDecision(.keptDeleted, revisions: [.init(rawValue: 1)], for: source)
+        try log.settleDeletionDecision(id: decision.id, for: source)
+        log.close()
+
+        #expect(DriveSDKBridge.purgeMetadataForScopeRecovery(uid: world.uid, policy: world.policy))
+
+        for file in files {
+            #expect(
+                FileManager.default.fileExists(atPath: directory.appendingPathComponent(file.lastPathComponent).path))
+        }
+        let reopened = try #require(TrashedSeriesRestoreJournal(url: url))
+        defer { reopened.close() }
+        #expect(try reopened.records() == [duty])
+        let recovered = try #require(EditReplacementJournalFileStore(accountDataDirectory: directory))
+        #expect(recovered.entry(for: source) == EditReplacementJournalEntry(keptDeleted: true))
+    }
+
     @Test func aPendingDuplicateMergeSurvivesOnlyItsOwnScopeRecovery() async throws {
         struct Trash: TrashProvider {
             func trash(_ uids: [PhotoUID]) async throws {}
@@ -83,7 +120,16 @@ import Testing
         let journal = ExactDuplicateMergeJournalFileStore(accountDataDirectory: directory)
         #expect(journal.record([intent]))
         try Data([1]).write(to: world.databaseURL)
-        #expect(DriveSDKBridge.purgeMetadataForScopeRecovery(uid: world.uid, policy: world.policy))
+        let log = directory.appendingPathComponent(EditReplacementJournalFileStore.logFileName)
+        try FileManager.default.createDirectory(at: log, withIntermediateDirectories: false)
+        world.startRecovery()
+        #expect(!DriveSDKBridge.purgeMetadataForScopeRecovery(uid: world.uid, policy: world.policy))
+        try FileManager.default.removeItem(at: log)
+        try Data("not json\n".utf8).write(to: log)
+        try ProtonDriveBackendFactory.retryPendingScopeRecoveryPurge(
+            uid: world.uid, policy: world.policy, defaults: world.defaults)
+        #expect(!ScopeRecoveryPurgeMarker.isPending(uid: world.uid, defaults: world.defaults))
+        #expect(EditReplacementJournalFileStore.shared(accountDataDirectory: directory) != nil)
         let reopened = ExactDuplicateMergeJournalFileStore(accountDataDirectory: directory)
         #expect(reopened.pendingMerges() == [intent])
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 2)

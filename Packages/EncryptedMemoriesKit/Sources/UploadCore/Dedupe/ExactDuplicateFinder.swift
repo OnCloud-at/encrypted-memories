@@ -3044,6 +3044,26 @@ public struct ExactDuplicateFinder: Sendable {
         throw UploadError.internalFailure(.mergedDuplicateLibraryCopyMissing)
     }
 
+    /// Early journals have no keeper proof. They can abandon a move only on the original main files.
+    /// No replacement, waiver, partial read or attachment can stand in for one of them.
+    private static func plainOriginals(
+        _ intent: ExactDuplicateMergeIntent, copies: [String: RecoveryCopy], named: [String: Set<String>]
+    ) -> Bool {
+        let sources = Set(intent.members.map(\.link))
+        guard !sources.isEmpty, intent.recoveryRequiresOriginals != true, intent.waivedDetails == nil,
+            intent.recoveryRequirements?.keys.allSatisfy(sources.contains) == true
+        else { return false }
+        return intent.members.allSatisfy { member in
+            let link = member.link
+            guard let copy = copies[link], copy.hasCompleteDetails, named[link]?.isEmpty == true,
+                copy.compound.allRelatedLinkIDs.isEmpty, copy.compound.main.contentHash == intent.contentHash,
+                let saved = intent.recoveryRequirements?[link], saved.relatedDetails.isEmpty,
+                saved.namedRelatedLinks.isEmpty, saved.files == [.init(link: link, hash: intent.contentHash)]
+            else { return false }
+            return member.moves == [.init(from: link, to: intent.kept, contentHash: intent.contentHash)]
+        }
+    }
+
     private func checkRecovery(
         _ intent: inout ExactDuplicateMergeIntent, mains: [String: RemoteLinkVisibility],
         visibility: [String: RemoteLinkVisibility], interruptedRead: Bool, alternatives: inout Set<String>,
@@ -3068,6 +3088,7 @@ public struct ExactDuplicateFinder: Sendable {
         let legacyKeeperGone =
             visibility[intent.kept] == nil && keeper?.singleValues.isEmpty == true
             && keeper?.files.contains(.init(link: intent.kept, hash: intent.contentHash)) == true
+        let unrecordedKeeperGone = visibility[intent.kept] == nil && keeper == nil
         var refreshedCheckpoint = interruptedRead
         if interruptedRead {
             // Corroborate the complete compound. A restored main can omit a child that is still in the trash.
@@ -3075,7 +3096,8 @@ public struct ExactDuplicateFinder: Sendable {
                 guard let copy = copies[link] else {
                     if visibility[link] == nil, intent.recoveryRequiresOriginals != true,
                         firstEpoch == intent.hashKeyEpoch,
-                        (link == intent.kept && legacyKeeperGone) || completeOriginal(link, in: intent)
+                        (link == intent.kept && (legacyKeeperGone || unrecordedKeeperGone))
+                            || completeOriginal(link, in: intent)
                     {
                         continue
                     }
@@ -3097,10 +3119,13 @@ public struct ExactDuplicateFinder: Sendable {
         try Task.checkCancellation()
         guard !interruptedRead || refreshedCheckpoint else { return nil }
         guard visibility[intent.kept] == nil || mains[intent.kept] != nil else { return nil }
+        if unrecordedKeeperGone {
+            guard sameEpoch, Self.plainOriginals(intent, copies: copies, named: named) else { return nil }
+        }
         let sourcesComplete = intent.members.allSatisfy { completeOriginal($0.link, in: intent) }
         // Unreadable details cannot strand a deliberate deletion. Only the original sources can settle it.
         let originalsOnly =
-            legacyKeeperGone
+            legacyKeeperGone || unrecordedKeeperGone
             || (restoredAfterDeletion && intent.members.allSatisfy { mains[$0.link]?.isActiveMain == true }
                 && copies[intent.kept]?.fileCountMatches == true
                 && copies[intent.kept]?.compound.main.contentHash == intent.contentHash)
@@ -3364,6 +3389,9 @@ public struct ExactDuplicateFinder: Sendable {
                 try await readAfterTrash(links) == mains
             else { return nil }
             return .laterDeletion
+        }
+        if mains[keeper] == nil && intent.recoveryRequirements?[keeper] == nil {
+            guard finalEpochMatches, Self.plainOriginals(intent, copies: current, named: named) else { return nil }
         }
         // A missing file read must not shrink the set that the final visibility answer has to prove.
         var compounds: [UploadRemoteCompound] = []
