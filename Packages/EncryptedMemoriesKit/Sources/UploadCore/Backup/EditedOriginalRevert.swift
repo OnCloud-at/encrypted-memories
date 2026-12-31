@@ -193,13 +193,7 @@ public actor EditedOriginalRevert {
         // The journal exists before the first remote write, so every later state is recoverable.
         try journalStore.save(journal)
 
-        // Before waiting for a missing copy, release an obsolete choice on a still-active edit.
-        if journal.phase != .repointingDevice, try await copyIsInactive(journal) {
-            if journal.copyUID != nil, journal.phase == .trashingEdit,
-                try await remote.activeUIDs(among: [mainUID]).contains(mainUID)
-            {
-                try await checkOriginal(journal)
-            }
+        if journal.phase != .repointingDevice, try await needsNewCopy(journal, onTap: allowsNewCopy) {
             guard allowsNewCopy else { throw ResumeNeedsPerson() }
             journal.phase = .copying
             journal.copyUID = nil
@@ -226,17 +220,15 @@ public actor EditedOriginalRevert {
 
         if journal.phase == .trashingEdit {
             try await trashEditedMain(&journal, prepared: prepared, allowsUpload: allowsNewCopy)
-        }
-        if let hash = journal.rawContentHash {
-            let copy = try copyUID(of: journal)
-            guard let kept = try await relations.compound(ofMainLink: copy.nodeID),
-                kept.related.contains(where: { $0.contentHash == hash }),
-                try await relations.linkVisibility(
-                    batching: [copy.nodeID] + kept.related.map(\.linkID), requiresCompleteResponse: true
-                ).confirmsBackup(kept)
-            else { throw RevertError.copyNotConfirmed }
-        }
-        if journal.phase == .trashingEdit {
+            if let hash = journal.rawContentHash {
+                let copy = try copyUID(of: journal)
+                let read = try await relations.editCompounds(earlier: nil, replacement: copy.nodeID, own: false)
+                guard let kept = read[copy.nodeID], kept.related.contains(where: { $0.contentHash == hash }),
+                    try await relations.linkVisibility(
+                        batching: [copy.nodeID] + kept.related.map(\.linkID), requiresCompleteResponse: true
+                    ).confirmsBackup(kept)
+                else { throw RevertError.copyNotConfirmed }
+            }
             // The device-side step gets its own saved phase before it runs, so a crash during it keeps the
             // journal and the resume finishes that step instead of losing it.
             journal.phase = .repointingDevice
@@ -275,17 +267,8 @@ public actor EditedOriginalRevert {
                 extraMetadata: lineageMetadata.map { [$0] } ?? [],
                 sourceLinkID: journal.originalLinkID,
                 compoundLinkIDs: selection.related.union([main.nodeID]),
-                canAdopt: { [remote, relations] copy in
-                    guard let raw = selection.raw else { return true }
-                    guard let facts = try await remote.nodeFacts(of: [copy])[copy] else {
-                        throw RevertError.copyNotConfirmed
-                    }
-                    if facts.takesFiles(ownVolumeID: main.volumeID) { return true }
-                    guard let edit = try await relations.compound(ofMainLink: main.nodeID),
-                        let file = edit.related.first(where: { $0.linkID == raw }),
-                        let kept = try await relations.compound(ofMainLink: copy.nodeID)
-                    else { throw RevertError.copyNotConfirmed }
-                    return kept.related.contains { $0.contentHash == file.contentHash }
+                canAdopt: { [journal] copy in
+                    try await self.canAdopt(copy, for: selection, journal: journal)
                 },
                 onProgress: onProgress
             )
@@ -371,38 +354,60 @@ public actor EditedOriginalRevert {
         return selection
     }
 
+    /// Reconsider a recorded choice only on a tap and while the source still exists.
+    private func needsNewCopy(_ journal: EditedOriginalRevertJournal, onTap: Bool) async throws -> Bool {
+        let inactive = try await copyIsInactive(journal)
+        guard let copy = journal.copyUID, inactive ? journal.phase == .trashingEdit : onTap,
+            try await remote.activeUIDs(among: [journal.editedMainUID]).contains(journal.editedMainUID)
+        else { return inactive }
+        let selection = try await checkOriginal(journal)
+        if inactive { return true }
+        return try await !canAdopt(copy, for: selection, journal: journal)
+    }
+
+    private func canAdopt(
+        _ copy: PhotoUID, for selection: EditedPhotoRevertSelection, journal: EditedOriginalRevertJournal
+    ) async throws -> Bool {
+        guard selection.raw != nil else { return true }
+        return try await rawProof(selection, journal: journal, copy: copy) != nil
+    }
+
+    /// Nil means this JPEG lacks the RAW and cannot receive it. Unknown evidence stops the operation.
+    private func rawProof(
+        _ selection: EditedPhotoRevertSelection, journal: EditedOriginalRevertJournal, copy: PhotoUID
+    ) async throws -> (file: UploadRemoteCompound.File, needsUpload: Bool)? {
+        let source = journal.editedMainUID
+        let pair = try await relations.editCompounds(earlier: source.nodeID, replacement: copy.nodeID, own: false)
+        guard let edit = pair[source.nodeID], let kept = pair[copy.nodeID],
+            edit.allRelatedLinkIDs == selection.related,
+            let original = edit.related.first(where: { $0.linkID == journal.originalLinkID }),
+            let file = edit.related.first(where: { $0.linkID == selection.raw }),
+            journal.rawContentHash.map({ $0 == file.contentHash }) ?? true,
+            kept.main.contentHash == original.contentHash,
+            edit.allRelatedLinkIDs.isDisjoint(with: kept.allRelatedLinkIDs)
+        else { throw RevertError.copyNotConfirmed }
+        let ids = [source.nodeID, copy.nodeID] + edit.related.map(\.linkID) + kept.related.map(\.linkID)
+        let links = try await relations.linkVisibility(batching: ids, requiresCompleteResponse: true)
+        guard links.confirmsBackup(edit), links.confirmsBackup(kept) else { throw RevertError.copyNotConfirmed }
+        if kept.related.contains(where: { $0.contentHash == file.contentHash }) { return (file, false) }
+        guard let facts = try await remote.nodeFacts(of: [copy])[copy] else { throw RevertError.copyNotConfirmed }
+        return facts.takesFiles(ownVolumeID: source.volumeID) ? (file, true) : nil
+    }
+
     private func preserveRAW(
         _ selection: EditedPhotoRevertSelection, journal: EditedOriginalRevertJournal, allowsUpload: Bool
     ) async throws -> String? {
-        guard let raw = selection.raw else {
+        guard selection.raw != nil else {
             guard journal.rawContentHash == nil else { throw RevertError.copyNotConfirmed }
             return nil
         }
-        let source = journal.editedMainUID
         let copy = try copyUID(of: journal)
         @Sendable func proof() async throws -> (file: UploadRemoteCompound.File, needsUpload: Bool) {
-            guard let edit = try await relations.compound(ofMainLink: source.nodeID),
-                edit.allRelatedLinkIDs == selection.related,
-                let original = edit.related.first(where: { $0.linkID == journal.originalLinkID }),
-                let file = edit.related.first(where: { $0.linkID == raw }),
-                journal.rawContentHash.map({ $0 == file.contentHash }) ?? true,
-                let kept = try await relations.compound(ofMainLink: copy.nodeID),
-                kept.main.contentHash == original.contentHash,
-                edit.allRelatedLinkIDs.isDisjoint(with: kept.allRelatedLinkIDs)
+            guard let result = try await self.rawProof(selection, journal: journal, copy: copy),
+                allowsUpload || !result.needsUpload
             else { throw RevertError.copyNotConfirmed }
-            let ids = [source.nodeID, copy.nodeID] + edit.related.map(\.linkID) + kept.related.map(\.linkID)
-            let links = try await relations.linkVisibility(batching: ids, requiresCompleteResponse: true)
-            guard links.confirmsBackup(edit), links.confirmsBackup(kept) else { throw RevertError.copyNotConfirmed }
-            var used = Set<String>()
-            if UploadRemoteReplacementSafety.contentTwin(of: file, among: kept.related, used: &used) != nil {
-                return (file, false)
-            }
-            guard allowsUpload,
-                try await remote.nodeFacts(of: [copy])[copy]?.takesFiles(ownVolumeID: source.volumeID) == true
-            else { throw RevertError.copyNotConfirmed }
-            return (file, true)
+            return result
         }
-
         let (file, needsUpload) = try await proof()
         guard needsUpload else { return file.contentHash }
         guard let tags = file.copyTags else {
