@@ -3028,25 +3028,35 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertTrue(mergeJournal.record([intent]))
         let interrupted = await finder.confirmNoPendingMerges()
         XCTAssertTrue(interrupted)
-        intent.recoveryReadPending = nil
-        intent.recoveryRequirements?[kept.nodeID]?.singleValues = [Data(repeating: 1, count: 32)]
-        intent.recoveryRequirements?[kept.nodeID]?.albums = [.init(volumeID: kept.volumeID, albumID: "only-here")]
-        XCTAssertTrue(mergeJournal.record([intent]))
-        let originals = await finder.confirmNoPendingMerges()
-        XCTAssertTrue(originals, "the permanently deleted keeper alone held those details")
-        guard originals else { return }
         intent.recoveryRequirements?[kept.nodeID]?.namedRelatedLinks = ["missing"]
         XCTAssertTrue(mergeJournal.record([intent]))
         let missingChild = await finder.confirmNoPendingMerges()
         XCTAssertFalse(missingChild)
 
+        intent = try XCTUnwrap(mergeJournal.pendingMerges()?.first)
+        XCTAssertTrue(mergeJournal.clear([intent]))
+        intent.recoveryReadPending = nil
+        intent.recoveryRequirements?[kept.nodeID]?.namedRelatedLinks = []
+        intent.recoveryRequirements?[kept.nodeID]?.singleValues = [Data(repeating: 1, count: 32)]
+        intent.recoveryRequirements?[kept.nodeID]?.albums = [.init(volumeID: kept.volumeID, albumID: "only-here")]
+        XCTAssertTrue(mergeJournal.record([intent]))
+        let originals = await finder.confirmNoPendingMerges()
+        XCTAssertTrue(originals, "the permanently deleted keeper alone held those details")
+
+        intent.recoveryRequirements?[kept.nodeID]?.files.insert(.init(link: "video", hash: hash("video")))
+        intent.recoveryRequirements?[kept.nodeID]?.namedRelatedLinks = ["video"]
+        intent.recoveryRequirements?[kept.nodeID]?.relatedDetails = ["video": [Data(repeating: 2, count: 32)]]
+        XCTAssertTrue(mergeJournal.record([intent]))
+        let missing = await finder.confirmNoPendingMerges()
+        XCTAssertFalse(missing)
+        _ = server.seedLink(digest: digest("video"), main: source)
+        let twin = await finder.confirmNoPendingMerges()
+        XCTAssertTrue(twin, "only the permanently deleted video had those details")
+
         // The last original still carries the other source, but never had the keeper's album.
-        var saved = try XCTUnwrap(mergeJournal.pendingMerges()?.first)
-        XCTAssertTrue(mergeJournal.clear([saved]))
-        saved.recoveryRequirements?[kept.nodeID]?.namedRelatedLinks = []
         server.personTrash(other)
         server.personEmptyTrash()
-        XCTAssertTrue(mergeJournal.record([saved]))
+        XCTAssertTrue(mergeJournal.record([intent]))
         let holder = await finder.confirmNoPendingMerges()
         XCTAssertTrue(holder)
     }
