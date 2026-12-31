@@ -871,6 +871,7 @@ struct MainView: View {
                 .transition(.opacity)
             }
         }
+        .endSelectionOnBrowserChange(showsTemporalBrowser, perform: endSelection)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: temporalMode)
         .ignoresSafeArea(.container, edges: .top)
         .overlay {
@@ -1650,11 +1651,9 @@ struct MainView: View {
     }
 
     private var showsTemporalBrowser: Bool {
-        selection == .all
-            && searchPerson == nil
-            && committedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !activeRefinement.isActive
-            && temporalMode != .allPhotos
+        temporalMode.showsBrowser(
+            for: selection, searchText: committedSearchText, hasPerson: searchPerson != nil,
+            refinement: activeRefinement)
     }
 
     /// A filter shows single photos, so it switches Years and Months to All Photos; choosing Years or Months again
@@ -1706,7 +1705,11 @@ struct MainView: View {
             temporalMode
         } set: { mode in
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-                temporalMode.select(mode, focusedYear: &focusedTemporalYear, endSelection: endSelection) {
+                temporalMode = mode
+                if mode != .months {
+                    focusedTemporalYear = nil
+                }
+                if mode != .allPhotos {
                     applyRefinement(.all)
                 }
             }

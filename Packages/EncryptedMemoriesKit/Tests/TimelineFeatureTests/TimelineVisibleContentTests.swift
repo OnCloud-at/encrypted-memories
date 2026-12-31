@@ -62,11 +62,13 @@ import Testing
                 window.contentView = nil
             }
             func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
-            func host() -> MetalGridScrollHost? { descendants(root).compactMap { $0 as? MetalGridScrollHost }.first }
+            func host() -> MetalGridScrollHost? {
+                descendants(window.contentView ?? root).compactMap { $0 as? MetalGridScrollHost }.first
+            }
             func waitUntil(_ condition: () -> Bool) async throws {
                 let deadline = ContinuousClock.now + .seconds(10)
                 while ContinuousClock.now < deadline {
-                    root.layoutSubtreeIfNeeded()
+                    window.contentView?.layoutSubtreeIfNeeded()
                     if condition() { return }
                     try await Task.sleep(for: .milliseconds(10))
                 }
@@ -128,6 +130,7 @@ import Testing
                 try await waitUntil { host()?.coordinator.selectionMode == true }
                 let grid = try #require(host())
                 func click(_ uid: PhotoUID, modifiers: GridClickModifiers = []) throws {
+                    let grid = try #require(host())
                     let rect = try #require(grid.coordinator.cellContentRect(forUID: uid))
                     grid.onCellClick?(CGPoint(x: rect.midX, y: rect.midY), 1, modifiers)
                 }
@@ -159,21 +162,52 @@ import Testing
                 #expect(PhotoDeletionPolicy.allows([target], shown: isShown))
                 #expect(!PhotoDeletionPolicy.allows([target, excluded], shown: isShown))
 
-                // Returning from Years or Months mounts an unmarked grid. Delete must have no target.
-                root.rootView = TimelineView(
-                    model: model, feed: feed, proxy: proxy, onSelectionChange: { toolbar = $0 })
-                try await waitUntil { isShown(target) && isShown(excluded) }
+                try click(target)
+                try #require(toolbar == [target])
+                proxy.clearSelection?()
+                #expect(grid.coordinator.selectedUIDs.isEmpty)
+                #expect(toolbar.isEmpty)
+
+                // The picker can already show Years while a search still shows individual photos.
                 var mode = TimelineTemporalMode.allPhotos
-                var year: Int?
-                func endSelection() { proxy.clearSelection?() }
+                func endSelection() {
+                    proxy.clearSelection?()
+                    toolbar.removeAll()
+                }
+                func surface(_ query: String) -> some View {
+                    let browsing = mode.showsBrowser(for: .all, searchText: query, hasPerson: false, refinement: .all)
+                    return Group {
+                        if browsing {
+                            Color.clear
+                        } else {
+                            TimelineView(
+                                model: model, feed: feed, proxy: proxy, searchText: query,
+                                semanticMatches: query.isEmpty ? nil : PhotoSearchMatches(rankedUIDs: [target]),
+                                onSelectionChange: { toolbar = $0 })
+                        }
+                    }
+                    .endSelectionOnBrowserChange(browsing, perform: endSelection)
+                }
+                let detail = NSHostingView(rootView: surface("beach"))
+                window.contentView = detail
+                try await waitUntil { isShown(target) && !isShown(excluded) && host() != nil }
                 for destination in [TimelineTemporalMode.years, .months] {
+                    if destination == .years {
+                        mode = destination
+                        detail.rootView = surface("beach")
+                    }
                     try click(target)
                     try #require(toolbar == [target])
-                    mode.select(destination, focusedYear: &year, endSelection: endSelection) {}
-                    #expect(grid.coordinator.selectedUIDs.isEmpty)
-                    mode.select(.allPhotos, focusedYear: &year, endSelection: endSelection) {}
+                    mode = destination
+                    detail.rootView = surface("")
+                    try await waitUntil { host() == nil }
                     #expect(toolbar.isEmpty)
+                    mode = .allPhotos
+                    detail.rootView = surface("")
+                    try await waitUntil { host() != nil && isShown(target) && isShown(excluded) }
+                    #expect(toolbar.isEmpty, "Returning to the grid must not arm Delete for an unmarked photo")
                 }
+                window.contentView = root
 
                 let names = AsyncStream<PhotoNameIndex>.makeStream()
                 defer { names.continuation.finish() }

@@ -5,6 +5,15 @@ import PhotosCore
 import SwiftUI
 import TimelineCore
 
+public extension View {
+    /// Search can keep the grid visible even when the picker already shows Years or Months.
+    func endSelectionOnBrowserChange(
+        _ showsTemporalBrowser: Bool, perform endSelection: @escaping () -> Void
+    ) -> some View {
+        onChange(of: showsTemporalBrowser) { endSelection() }
+    }
+}
+
 /// Native macOS presentation for the shared Core year and month projections.
 /// The existing Metal grid remains the only All Photos surface.
 public struct TimelineTemporalBrowser: View {
