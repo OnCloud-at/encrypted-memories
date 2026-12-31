@@ -186,7 +186,7 @@ public final class BackgroundWorkScheduler {
     private let waitForReadinessDeadline: @Sendable (Duration) async -> Void
     private let accountReference = WeakAsyncReference<Account>()
     private var account: Account?
-    private var windows: [UUID: Task<Void, Never>] = [:]
+    private var windows: [UUID: (work: Task<Void, Never>, needsBackupEnd: Bool)] = [:]
     private var rounds: [Bool: Round] = [:]
     private var isStopped = false
 
@@ -233,7 +233,8 @@ public final class BackgroundWorkScheduler {
         isStopped = true
         account = nil
         accountReference.value = nil
-        for window in windows.values { window.cancel() }
+        for window in windows.values { window.work.cancel() }
+        windows.removeAll()
         // The next account never joins the work of this one.
         for round in rounds.values {
             round.rank = nil
@@ -287,7 +288,8 @@ public final class BackgroundWorkScheduler {
         let completion = BackgroundWindowCompletion(kind: kind, ledger: ledger, complete: complete)
         let id = UUID()
         let work = Task {
-            let outcome = await run(kind, didExpire: { completion.didExpire })
+            let outcome = await run(kind, id: id, endsAfterBackup: false, didExpire: { completion.didExpire })
+            if outcome != .noAccount { await endBackupIfNeeded(id, outcome: outcome) }
             windows[id] = nil
             if outcome == .noAccount, account == nil { requestWindows() }
             await completion.finish(after: { [weak self] in await self?.requester?.submissionsEnded(outcome: outcome) })
@@ -295,7 +297,7 @@ public final class BackgroundWorkScheduler {
                 (completion.didExpire ? .expired : outcome, nil)
             }
         }
-        windows[id] = work
+        windows[id] = (work, kind == .photoBackup)
         return { [log, expiryDeadline] in
             log.expirationReceived(kind)
             completion.markExpired()
@@ -310,11 +312,25 @@ public final class BackgroundWorkScheduler {
         }
     }
 
+    /// Each delivery consumes one processing request. Signal its end after backup or, if backup could
+    /// not run, when the window closes. Claim it before awaiting the host so expiry cannot repeat it.
+    private func endBackupIfNeeded(_ id: UUID, outcome: BackgroundWindowOutcome) async {
+        guard windows[id]?.needsBackupEnd == true else { return }
+        windows[id]?.needsBackupEnd = false
+        await requester?.backupEnded(.photoBackup, outcome: outcome)
+    }
+
     /// Waits for the account and offers the window's time to each unit by rank, until no unit can run or the window is
     /// cancelled. A recurring Mac backup wake joins until backup settles, so a long index cannot hold the next wake.
     @discardableResult
     public func run(
         _ kind: BackgroundWindowKind, endsAfterBackup: Bool = false, didExpire: @Sendable () -> Bool = { false }
+    ) async -> BackgroundWindowOutcome {
+        await run(kind, id: UUID(), endsAfterBackup: endsAfterBackup, didExpire: didExpire)
+    }
+
+    private func run(
+        _ kind: BackgroundWindowKind, id: UUID, endsAfterBackup: Bool, didExpire: @Sendable () -> Bool
     ) async -> BackgroundWindowOutcome {
         // The short window does nothing in Low Power Mode, so it does not start the account either.
         if kind == .libraryRefresh, runtimeState.snapshot().isLowPowerMode { return .deferred }
@@ -338,7 +354,6 @@ public final class BackgroundWorkScheduler {
         // A retiring round still owns its work boundary. A new window does not queue another driver behind it.
         if rounds[isShort]?.work?.isCancelled == true { return .deferred }
         let round = round(for: account, isShort: isShort, readinessDeadline: waitStart + readinessBudget)
-        let id = UUID()
         let (outcomes, end) = AsyncStream<BackgroundWindowOutcome>.makeStream()
         round.windows[id] = Round.Window(kind: kind, endsAfterBackup: endsAfterBackup, end: end)
         if endsAfterBackup, round.rank != .backup { round.refreshesBackup = true }
@@ -353,6 +368,8 @@ public final class BackgroundWorkScheduler {
             round.rank = nil
             publishTurns()
             round.work?.cancel()
+            // The work can outlive the expiry deadline.
+            await endBackupIfNeeded(id, outcome: didExpire() ? .expired : .deferred)
             await round.work?.value
         } else {
             round.reconsider?()
@@ -437,7 +454,11 @@ public final class BackgroundWorkScheduler {
             }
             let end = await unit.run(kind)
             if unit.rank == .backup, account === round.account {
-                await requester?.backupEnded(kind, outcome: end.outcome)
+                if kind == .libraryRefresh {
+                    await requester?.backupEnded(kind, outcome: end.outcome)
+                } else {
+                    for id in round.windows.keys { await endBackupIfNeeded(id, outcome: end.outcome) }
+                }
             }
             return Task.isCancelled ? nil : end
         }

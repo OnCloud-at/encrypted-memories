@@ -307,17 +307,33 @@ struct BackgroundWorkSchedulerTests {
         #expect(system.pending[.smartSearch] == later, "unreadable demand keeps the existing opportunity")
         #expect(system.pending[.libraryRefresh] == nil, "confirmed off cancels the request")
 
-        system.pending[.photoBackup] = nil
-        system.rejectNext = .photoBackup
-        #expect(await open(.photoBackup, of: scheduler).end() == true)
-        #expect(system.pending[.photoBackup] == later, "a rejected replacement is restored after processing")
+        for state in [BackgroundWorkUnit.State.ready, .blocked] {
+            backup.state = state
+            let runs = backup.runs
+            let attempts = system.submissions.count
+            system.pending[.photoBackup] = nil
+            system.rejectNext = .photoBackup
+            #expect(await open(.photoBackup, of: scheduler).end() == true)
+            #expect(backup.runs == runs + (state == .ready ? 1 : 0))
+            #expect(system.pending[.photoBackup] == later, "a rejected replacement is restored even if blocked")
+            #expect(system.submissions.dropFirst(attempts).filter { $0 == .photoBackup }.count == 2)
+        }
+        backup.state = .ready
 
         backup.end = .interrupted
+        system.pending[.photoBackup] = nil
         let expired = open(.photoBackup, of: scheduler)
         #expect(system.pending[.photoBackup] == later, "pre-submitting the next window respects the delayed retry")
         expired.expire()
         #expect(await expired.end() == false)
         #expect(system.pending[.photoBackup] == later, "expiry does not advance a delayed retry")
+
+        system.pending[.photoBackup] = nil
+        system.rejectNext = .photoBackup
+        let refused = open(.photoBackup, of: scheduler)
+        refused.expire()
+        #expect(await refused.end() == false)
+        #expect(system.pending[.photoBackup] == later, "immediate expiry also restores a rejected request")
 
         system.backup = nil
         system.cancel(.photoBackup)
