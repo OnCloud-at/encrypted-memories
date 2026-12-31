@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 /// Finds the unedited original among the hidden related files of an edited photo or video from the photo library
 /// backup. The backup uploads the rendered edit as the photo and every other resource, the original too, as a related
@@ -42,18 +43,42 @@ public enum EditedPhotoOriginal {
         let media = names.filter { SupportedMedia.kind(for: URL(fileURLWithPath: $0.name)) == kind }
 
         let roleMarker = "\(base)-\(isVideo ? "originalVideo" : "originalPhoto")-".lowercased()
-        let marked = media.filter { file in
-            let candidate = baseName(file.name).lowercased()
-            guard candidate.hasPrefix(roleMarker) else { return false }
-            let suffix = candidate.dropFirst(roleMarker.count)
-            return !suffix.isEmpty && suffix.allSatisfy(\.isASCIIDigit)
-        }
+        let marked = media.filter { Self.marked(baseName($0.name).lowercased(), prefix: roleMarker) }
         if !marked.isEmpty { return marked.count == 1 ? marked[0].linkID : nil }
 
         let sameBase = media.filter { file in
             baseName(file.name).lowercased() == base && fileExtension(file.name) != "dng"
         }
         return sameBase.count == 1 ? sameBase[0].linkID : nil
+    }
+
+    /// Reverting keeps a RAW companion under the restored photo. An unrecognized file is not an edit recipe.
+    package static func rawCompanion(
+        mainName: String, original: String, related: [RelatedFile]
+    ) throws -> String? {
+        var raw: String?
+        for file in related where file.linkID != original {
+            guard let name = file.name else { throw EditedOriginalRevert.RevertError.copyNotConfirmed }
+            let ext = fileExtension(name)
+            if adjustmentExtensions.contains(ext) { continue }
+            if ext == "dng" || UTType(filenameExtension: ext)?.conforms(to: .rawImage) == true {
+                guard raw == nil else { throw EditedOriginalRevert.RevertError.copyNotConfirmed }
+                raw = file.linkID
+                continue
+            }
+            let stem = baseName(name).lowercased()
+            let base = baseName(mainName).lowercased()
+            guard let kind = SupportedMedia.kind(for: URL(fileURLWithPath: name)),
+                stem == "penultimatefullsizerender"
+                    || marked(stem, prefix: base + (kind == .image ? "-adjustmentbasephoto-" : "-adjustmentbasevideo-"))
+            else { throw EditedOriginalRevert.RevertError.copyNotConfirmed }
+        }
+        return raw
+    }
+
+    private static func marked(_ name: String, prefix: String) -> Bool {
+        let suffix = name.dropFirst(prefix.count)
+        return name.hasPrefix(prefix) && !suffix.isEmpty && suffix.allSatisfy(\.isASCIIDigit)
     }
 
     static let adjustmentExtensions: Set<String> = ["plist", "aae"]

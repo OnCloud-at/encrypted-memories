@@ -506,6 +506,9 @@ final class BackupLocalDataPurgeTests: XCTestCase {
     func testSignOutRemovesTheRelatedFileStagingFolder() throws {
         let roots = BackupLocalDataPurge.localDataRoots(widgetFolder: nil)
         XCTAssertTrue(roots.contains(BackupLocalDataPurge.relatedFileStagingDirectory()))
+        XCTAssertTrue(roots.contains(BackupLocalDataPurge.revertStagingDirectory))
+        XCTAssertNotEqual(
+            BackupLocalDataPurge.revertStagingDirectory, BackupLocalDataPurge.relatedFileStagingDirectory())
         let parent = FileManager.default.temporaryDirectory
             .appendingPathComponent("related-staging-purge-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: parent) }

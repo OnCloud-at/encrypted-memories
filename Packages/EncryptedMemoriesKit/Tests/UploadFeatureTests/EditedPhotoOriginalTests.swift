@@ -77,6 +77,12 @@ final class EditedPhotoOriginalTests: XCTestCase {
         XCTAssertEqual(
             EditedPhotoOriginal.linkID(mainName: "IMG_1.heic", isVideo: false, related: related),
             "IMG_1-originalPhoto-1.heic")
+        for extras in [["IMG_1.JPG"], ["another.PNG"], ["IMG_1.DNG", "other.dng"]] {
+            XCTAssertThrowsError(
+                try EditedPhotoOriginal.rawCompanion(
+                    mainName: "IMG_1.heic", original: "IMG_1-originalPhoto-1.heic",
+                    related: files(["IMG_1-originalPhoto-1.heic", "Adjustments.plist"] + extras)))
+        }
     }
 
     func testWithoutAdjustmentDataNoFileIsTheOriginal() {
@@ -129,8 +135,13 @@ final class EditedPhotoOriginalTests: XCTestCase {
         let related = plan.secondaries.map {
             EditedPhotoOriginal.RelatedFile(linkID: "\($0.role.rawValue)#\($0.ordinal)", name: $0.uploadFilename)
         }
-        return EditedPhotoOriginal.linkID(
-            mainName: plan.primary.uploadFilename, isVideo: info.isVideo, related: related)
+        let main = plan.primary.uploadFilename
+        let original = EditedPhotoOriginal.linkID(mainName: main, isVideo: info.isVideo, related: related)
+        if let original {
+            let raw = try EditedPhotoOriginal.rawCompanion(mainName: main, original: original, related: related)
+            XCTAssertEqual(raw, related.first { $0.linkID.hasPrefix("alternatePhoto#") }?.linkID)
+        }
+        return original
     }
 
     private func assertFindsOriginal(

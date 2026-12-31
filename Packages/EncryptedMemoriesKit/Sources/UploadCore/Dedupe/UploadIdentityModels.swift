@@ -989,6 +989,12 @@ public protocol UploadDuplicateChecking: Sendable {
 }
 
 extension Dictionary where Key == String, Value == RemoteLinkVisibility {
+    func confirmsBackup(_ photo: UploadRemoteCompound) -> Bool {
+        let main = photo.main.linkID
+        return confirmsBackup(main: main, related: photo.related.map(\.linkID))
+            && (self[main]?.relatedPhotoLinkIDs.map { $0 == photo.allRelatedLinkIDs } ?? true)
+    }
+
     package func confirmsBackup(
         main: String, related: some Sequence<String>, rejectDraftMain: Bool = true
     ) -> Bool {

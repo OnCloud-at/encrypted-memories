@@ -1,12 +1,14 @@
 import Foundation
 import PhotosCore
 
+public typealias EditedPhotoRevertSelection = (names: EditedPhotoRevertNames, related: Set<String>, raw: String?)
+
 /// Remote reads and writes of the revert to original. The backend implements it; tests use a fake.
-public protocol EditedOriginalRevertRemote: EditReplacementRemote, OriginalFileProvider {
+public protocol EditedOriginalRevertRemote: EditReplacementRemote, OriginalFileProvider, RelatedFileTransferring {
     /// Metadata of the hidden original that the restored copy keeps: filename, type, capture time and encrypted
     /// sections. The hidden original is read like a series member.
     func originalSource(for uid: PhotoUID) async throws -> SeriesMemberSource
-    func editedRevertNames(main: PhotoUID, original: PhotoUID) async throws -> EditedPhotoRevertNames?
+    func editedRevertNames(main: PhotoUID, original: PhotoUID) async throws -> EditedPhotoRevertSelection?
 }
 
 /// The outcome of a resume attempt that finished in the trash step. The host reports the restored copy or the
@@ -208,9 +210,14 @@ public actor EditedOriginalRevert {
             try journalStore.save(journal)
         }
 
+        var prepared: EditedPhotoRevertSelection?
         if journal.phase == .copying {
             try await ensureCopy(&journal, onProgress: onProgress)
             guard try await !copyIsInactive(journal) else { throw RevertError.copyNotConfirmed }
+            // Proton will not attach a file after the photo joins an album.
+            let selection = try await checkOriginal(journal)
+            try await preserveRAW(selection, journal: journal, allowsUpload: true)
+            prepared = selection
             try await carryOverFavoriteAndAlbums(&journal)
             try Task.checkCancellation()
             journal.phase = .trashingEdit
@@ -218,7 +225,7 @@ public actor EditedOriginalRevert {
         }
 
         if journal.phase == .trashingEdit {
-            try await trashEditedMain(journal)
+            try await trashEditedMain(journal, prepared: prepared, allowsUpload: allowsNewCopy)
             // The device-side step gets its own saved phase before it runs, so a crash during it keeps the
             // journal and the resume finishes that step instead of losing it.
             journal.phase = .repointingDevice
@@ -296,16 +303,24 @@ public actor EditedOriginalRevert {
         }
     }
 
-    private func trashEditedMain(_ journal: EditedOriginalRevertJournal) async throws {
+    private func trashEditedMain(
+        _ journal: EditedOriginalRevertJournal, prepared: EditedPhotoRevertSelection?, allowsUpload: Bool
+    ) async throws {
         let editedMain = journal.editedMainUID
         // A related file can be active and still go to trash with the edit. Prove the copy is standalone last.
         let copy = try copyUID(of: journal)
         let active = try await remote.activeUIDs(among: [copy, editedMain])
-        if active.contains(editedMain) { try await checkOriginal(journal) }
-        guard active.contains(copy), try await relations.isStandaloneMain(copy.nodeID) else {
+        let current = active.contains(editedMain) ? try await checkOriginal(journal) : nil
+        guard active.contains(copy) else { throw RevertError.copyNotConfirmed }
+        if let prepared, let current, prepared.related != current.related || prepared.raw != current.raw {
             throw RevertError.copyNotConfirmed
         }
-        guard active.contains(editedMain) else { return }
+        if let current, current.raw != nil {
+            try await preserveRAW(current, journal: journal, allowsUpload: prepared == nil && allowsUpload)
+        } else if try await !relations.isStandaloneMain(copy.nodeID) {
+            throw RevertError.copyNotConfirmed
+        }
+        guard current != nil else { return }
         try Task.checkCancellation()
         try await remote.trashReplaced([editedMain])
         // Confirm by the main's state alone: the main must no longer be active. Otherwise the journal stays for
@@ -315,15 +330,59 @@ public actor EditedOriginalRevert {
         }
     }
 
-    private func checkOriginal(_ journal: EditedOriginalRevertJournal) async throws {
+    @discardableResult
+    private func checkOriginal(_ journal: EditedOriginalRevertJournal) async throws -> EditedPhotoRevertSelection {
         let editedMain = journal.editedMainUID
         let original = PhotoUID(volumeID: editedMain.volumeID, nodeID: journal.originalLinkID)
-        if try await remote.editedRevertNames(main: editedMain, original: original) == nil {
+        guard let selection = try await remote.editedRevertNames(main: editedMain, original: original) else {
             // The chosen original changed. Keep the saved copy, but require a new choice.
             try Task.checkCancellation()
             try journalStore.remove(forEditedMain: editedMain)
             throw RevertError.originalMismatch
         }
+        return selection
+    }
+
+    private func preserveRAW(
+        _ selection: EditedPhotoRevertSelection, journal: EditedOriginalRevertJournal, allowsUpload: Bool
+    ) async throws {
+        guard let raw = selection.raw else { return }
+        let source = journal.editedMainUID
+        let copy = try copyUID(of: journal)
+        @Sendable func missing() async throws -> UploadRemoteCompound.File? {
+            guard let edit = try await relations.compound(ofMainLink: source.nodeID),
+                edit.allRelatedLinkIDs == selection.related,
+                let original = edit.related.first(where: { $0.linkID == journal.originalLinkID }),
+                let file = edit.related.first(where: { $0.linkID == raw }),
+                let kept = try await relations.compound(ofMainLink: copy.nodeID),
+                kept.main.contentHash == original.contentHash,
+                edit.allRelatedLinkIDs.isDisjoint(with: kept.allRelatedLinkIDs)
+            else { throw RevertError.copyNotConfirmed }
+            let ids = [source.nodeID, copy.nodeID] + edit.related.map(\.linkID) + kept.related.map(\.linkID)
+            let links = try await relations.linkVisibility(batching: ids, requiresCompleteResponse: true)
+            guard links.confirmsBackup(edit), links.confirmsBackup(kept) else { throw RevertError.copyNotConfirmed }
+            var used = Set<String>()
+            if UploadRemoteReplacementSafety.contentTwin(of: file, among: kept.related, used: &used) != nil {
+                return nil
+            }
+            guard allowsUpload,
+                try await remote.nodeFacts(of: [copy])[copy]?.takesFiles(ownVolumeID: source.volumeID) == true
+            else { throw RevertError.copyNotConfirmed }
+            return file
+        }
+
+        guard let file = try await missing() else { return }
+        guard let tags = file.copyTags else {
+            throw RevertError.copyNotConfirmed
+        }
+        try await remote.copyRelatedFile(
+            file, tags: tags, to: copy, checker: relations, folder: BackupLocalDataPurge.revertStagingDirectory
+        ) {
+            guard let fresh = try await missing() else { return false }
+            guard fresh.contentHash == file.contentHash else { throw RevertError.copyNotConfirmed }
+            return true
+        }
+        guard try await missing() == nil else { throw RevertError.copyNotConfirmed }
     }
 
     /// True when the journal's confirmed copy is not an active standalone photo on the server. A related file
