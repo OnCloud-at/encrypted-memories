@@ -183,7 +183,7 @@ public struct TimelineView: View {
                             onOpen: onOpen,
                             proxy: proxy,
                             contextMenuForPhotos: contextMenuForPhotos,
-                            personResultID: searchKey.personID,
+                            selectionRoute: pickedPerson.map(PhotoFilter.person) ?? collection?.route ?? model.filter,
                             selectionMode: selectionMode,
                             selectionResultReady: selectionResultReady,
                             allowsPhotoActions: !model.isProvisionalPresentation,

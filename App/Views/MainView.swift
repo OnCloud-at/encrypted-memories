@@ -370,8 +370,7 @@ struct MainView: View {
             .onChange(of: selection) { oldValue, newValue in
                 emptyPrompt = nil
                 revealMediaTypes(for: newValue)
-                selectionMode = false
-                selectedUIDs.removeAll()
+                endSelection()
                 if newValue != .all {
                     temporalMode = .allPhotos
                     focusedTemporalYear = nil
@@ -966,8 +965,11 @@ struct MainView: View {
                 !AlbumPhotoPickerModel.isOffered(for: selection, coordinator: albumActions) || albumActions.isWorking
                     || isDeletingAlbum)
             Button(selectionMode ? L10n.string("action.done") : L10n.string("action.select")) {
-                selectionMode.toggle()
-                if !selectionMode { selectedUIDs.removeAll() }
+                if selectionMode {
+                    endSelection()
+                } else {
+                    selectionMode = true
+                }
             }
             Divider()
             Button(L10n.string("albums.delete_action"), role: .destructive) {
@@ -1004,7 +1006,7 @@ struct MainView: View {
         }
     }
 
-    /// The grid's feedback after the selection joined an album: the selection ends.
+    /// End pointer and checkmark selections together, including when leaving a page.
     private func endSelection() {
         activeGridProxy.clearSelection?()
         selectionMode = false
@@ -1186,8 +1188,7 @@ struct MainView: View {
         let orderedUIDs = timelineModel.allLibraryUIDs(matching: Set(uids))
         let pager = PhotoLocationClusterPager(uids: Array(orderedUIDs.reversed()))
         guard let firstPage = pager.page(at: 0), !firstPage.uids.isEmpty else { return }
-        selectionMode = false
-        selectedUIDs = []
+        endSelection()
         viewerModel = nil
         zoom = nil
         mapClusterPresentation = MapClusterPresentation(
@@ -1205,8 +1206,7 @@ struct MainView: View {
             let page = presentation.pager.page(at: index)
         else { return }
         let items = timelineModel.allLibraryItems(matching: Set(page.uids))
-        selectionMode = false
-        selectedUIDs = []
+        endSelection()
         mapClusterPageIndex = index
         mapClusterRouteGeneration += 1
         let sectionID = "map-cluster-\(mapClusterRouteGeneration)"
@@ -1216,8 +1216,7 @@ struct MainView: View {
     }
 
     private func closeMapCluster() {
-        selectionMode = false
-        selectedUIDs = []
+        endSelection()
         mapClusterPresentation = nil
     }
 
@@ -1941,8 +1940,7 @@ struct MainView: View {
             do {
                 try await facade.albums.deleteAlbum(albumID: albumID)
                 albumActions.ownedAlbumsDidChange()
-                selectionMode = false
-                selectedUIDs.removeAll()
+                endSelection()
                 selection = .all
                 await loadAlbums()
             } catch {
@@ -1973,8 +1971,7 @@ struct MainView: View {
                 albumActions.ownedAlbumsDidChange()
                 await timelineModel.select(selection)
                 await loadAlbums()
-                selectionMode = false
-                selectedUIDs.removeAll()
+                endSelection()
             } catch {
                 albumMembershipFailureMessage = L10n.string("albums.remove_photos_failed_message")
             }
@@ -2078,8 +2075,7 @@ struct MainView: View {
                     return
                 }
                 if uids.isEmpty {
-                    selectionMode = false
-                    selectedUIDs = []
+                    endSelection()
                     if closeViewer { closePhoto() }
                     return
                 }
@@ -2103,8 +2099,7 @@ struct MainView: View {
                 guard facadeIsCurrent() else { return }
                 await reloadFavorites(trashed: Set(uids), isCurrent: { model.facade === facade })
                 guard facadeIsCurrent() else { return }
-                selectionMode = false
-                selectedUIDs = []
+                endSelection()
                 if closeViewer { closePhoto() }
             } catch {
                 DebugLog.log("trash: FAILED n=\(uids.count) - \(error)")
@@ -2131,8 +2126,7 @@ struct MainView: View {
                     return
                 }
                 if uids.isEmpty {
-                    selectionMode = false
-                    selectedUIDs = []
+                    endSelection()
                     if closeViewer { closePhoto() }
                     return
                 }
@@ -2151,8 +2145,7 @@ struct MainView: View {
                 if pendingRestore?.isReadable == false {
                     trashActionFailureMessage = String(localized: "alert.restore_failed_message")
                 }
-                selectionMode = false
-                selectedUIDs = []
+                endSelection()
                 if closeViewer { closePhoto() }
             } catch {
                 DebugLog.log("restore: FAILED n=\(uids.count) - \(error)")
@@ -2180,8 +2173,7 @@ struct MainView: View {
                         DebugLog.log("empty-trash: FAILED n=\(uids.count) - \(error)")
                         await timelineModel.retry()
                     })
-                selectedUIDs = []
-                selectionMode = false
+                endSelection()
             } catch {
                 emptyPrompt = .failure(error)
             }

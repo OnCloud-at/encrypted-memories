@@ -202,13 +202,13 @@ public actor TimelineSearchProjectionCoordinator {
 
     public func load(forQuery query: String, from backend: Any?) async {
         let provider = backend as? any PhotoNameSearchProvider
-        let names: PhotoNameIndex?
         if TimelineSearchQuery(query).isEmpty {
+            index = nil
+            resolvedQuery = query
             await provider?.endPhotoNameSearch()
-            names = nil
-        } else {
-            names = await provider?.photoNameIndex()
+            return
         }
+        let names = await provider?.photoNameIndex()
         guard !Task.isCancelled else { return }
         index = names
         resolvedQuery = query

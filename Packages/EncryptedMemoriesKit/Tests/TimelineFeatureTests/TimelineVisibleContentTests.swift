@@ -127,9 +127,9 @@ import Testing
                     model: model, feed: feed, proxy: proxy, selectionMode: true, onSelectionChange: { toolbar = $0 })
                 try await waitUntil { host()?.coordinator.selectionMode == true }
                 let grid = try #require(host())
-                func click(_ uid: PhotoUID) throws {
+                func click(_ uid: PhotoUID, modifiers: GridClickModifiers = []) throws {
                     let rect = try #require(grid.coordinator.cellContentRect(forUID: uid))
-                    grid.onCellClick?(CGPoint(x: rect.midX, y: rect.midY), 1, [])
+                    grid.onCellClick?(CGPoint(x: rect.midX, y: rect.midY), 1, modifiers)
                 }
                 try click(target)
                 try click(excluded)
@@ -141,13 +141,20 @@ import Testing
                 try await waitUntil { !grid.coordinator.selectionMode }
                 #expect(grid.coordinator.selectedUIDs.isEmpty)
 
+                // A page switch ends even a pointer selection that overlaps the new collection.
+                try click(target)
+                try click(excluded, modifiers: .command)
+                try #require(toolbar == [target, excluded])
+                toolbar.removeAll()
                 let collection = ShownSmartCollection(id: .pets, content: .photos([target], isComplete: true))
                 var selected: Set = [target, excluded]
                 root.rootView = TimelineView(
-                    model: model, feed: feed, proxy: proxy, collection: collection, onSelectionChange: { toolbar = $0 },
+                    model: model, feed: feed, proxy: proxy, routeScrollGeneration: 1, collection: collection,
+                    onSelectionChange: { toolbar = $0 },
                     onProjection: { selected = TimelineSnapshot.retainedSelection(selected, in: $0) })
                 try await waitUntil { isShown(target) && !isShown(excluded) }
-                #expect(toolbar.isEmpty)
+                #expect(grid.coordinator.selectedUIDs.isEmpty)
+                #expect(toolbar.isEmpty, "A new page must not arm Delete for a previous selection")
                 #expect(selected == [target])
                 #expect(PhotoDeletionPolicy.allows([target], shown: isShown))
                 #expect(!PhotoDeletionPolicy.allows([target, excluded], shown: isShown))
