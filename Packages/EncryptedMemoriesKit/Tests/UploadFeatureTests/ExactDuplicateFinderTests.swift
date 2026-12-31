@@ -4553,7 +4553,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             XCTFail("The merge moved one copy")
         }
         XCTAssertEqual(state(of: restored), .active)
-        for event in ["restored", "failed", "unanswered", "unproven", "kept left", "kept left last"] {
+        for event in ["restored", "failed", "unanswered", "unproven", "unlisted", "kept left", "kept left last"] {
             let library = EditScenarioServer()
             server = library
             library.seedLinks(digests: Array(repeating: digest("a"), count: 52))
@@ -4580,8 +4580,11 @@ final class ExactDuplicateFinderTests: XCTestCase {
                     if event == "kept left last" { library.personTrash(winner) }
                 },
                 visibilityRewrite: { links, answer in
-                    guard event == "unproven", links.contains(others[0].nodeID), finished() else { return answer }
-                    return answer.merging([winner.nodeID: .init(isActive: true, mainPhotoLinkID: nil)]) { $1 }
+                    guard links.contains(others[0].nodeID), finished() else { return answer }
+                    var answer = answer
+                    if event == "unproven" { answer[winner.nodeID] = .init(isActive: true, mainPhotoLinkID: nil) }
+                    if event == "unlisted" { answer[winner.nodeID] = nil }
+                    return answer
                 })
             var merging = finder(remote: between, checker: answers)
             merging.keptReadRetryDelay = .zero

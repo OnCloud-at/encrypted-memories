@@ -2580,7 +2580,7 @@ public struct ExactDuplicateFinder: Sendable {
             // reported either way, with a copy that is still in the library as the kept photo.
             let members = [whole.kept] + whole.trashable
             let visible = try await readAfterTrash(members.map(\.nodeID), validatingRoles: false)
-            guard visible[whole.kept.nodeID]?.rootCopyAnswer != .notFinal else {
+            guard [.activeMain, .trashed].contains(visible[whole.kept.nodeID]?.rootCopyAnswer) else {
                 throw UploadError.internalFailure(.linkVisibilityIncomplete)
             }
             keeper = members.first { visible[$0.nodeID]?.rootCopyAnswer == .activeMain } ?? keeper
