@@ -45,6 +45,24 @@ final class MobileCollectionsUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Family 19"].waitForHostedExistence())
     }
 
+    func testAnEmptyMediaTypeShowsItsNameAndLeavesTheLibraryReachable() {
+        continueAfterFailure = false
+        let app = UITestApplication.launchEnglishFixture([])
+        defer { app.terminate() }
+        let collections = app.tab(titled: "Collections")
+        XCTAssertTrue(collections.waitForHostedExistence())
+        collections.tap()
+        app.openCollectionsRow(app.buttons["RAW"].firstMatch, in: "Collections")
+
+        let title = app.staticTexts["library.empty.title"]
+        XCTAssertTrue(title.waitForHostedExistence())
+        XCTAssertEqual(title.label, "RAW")
+        XCTAssertTrue(app.staticTexts["No matching photos yet."].exists)
+
+        app.tab(titled: "Library").tap()
+        XCTAssertTrue(app.firstPhoto.waitForHostedExistence())
+    }
+
     func testASmartCollectionShowsItsPhotosAndSaysWhenThereAreNone() {
         continueAfterFailure = false
         let app = UITestApplication.launchEnglishFixture(["-EncryptedMemoriesSmartCollectionsFixture"])

@@ -78,7 +78,7 @@ struct MobileSettingsScreen: View {
             }
             .signOutConfirmation(isPresented: $confirmSignOut) { sessionModel.signOut() }
             .alert(
-                String(localized: "settings.clear_cache_title"),
+                L10n.string("settings.clear_cache_title"),
                 isPresented: $confirmClearCache
             ) {
                 Button(String(localized: "settings.clear_cache"), role: .destructive) { clearCache() }
@@ -211,7 +211,7 @@ struct MobileSettingsScreen: View {
                 }
                 .accessibilityIdentifier("onThisDay.settings")
             }
-            LabeledContent(String(localized: "settings.cache_size")) {
+            LabeledContent(L10n.string("settings.offline_cache_label")) {
                 Text(L10n.fileSize(cacheSize))
                     .monospacedDigit()
                     .foregroundStyle(ProtonColor.textWeak)

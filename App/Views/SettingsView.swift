@@ -425,7 +425,7 @@ private struct LibrarySettingsTab: View {
         Section {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("settings.offline_cache_label").font(.subheadline.weight(.medium))
+                    Text(L10n.string("settings.offline_cache_label")).font(.subheadline.weight(.medium))
                     Text(L10n.fileSize(cacheSize))
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -441,7 +441,7 @@ private struct LibrarySettingsTab: View {
                     }
                 }
                 .disabled(deleting)
-                .alert("alert.delete_offline_cache_title", isPresented: $confirmDelete) {
+                .alert(L10n.string("settings.clear_cache_title"), isPresented: $confirmDelete) {
                     Button(L10n.string("action.cancel"), role: .cancel) {}
                     Button(L10n.string("action.delete"), role: .destructive) { delete() }
                 } message: {

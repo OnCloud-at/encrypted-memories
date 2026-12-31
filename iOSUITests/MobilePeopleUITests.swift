@@ -1,6 +1,26 @@
 import XCTest
 
 final class MobilePeopleUITests: XCTestCase {
+    func testAnUnnamedPersonsMenuOpensTheNameEditor() {
+        continueAfterFailure = false
+        let app = UITestApplication.launchEnglishFixture(["-EncryptedMemoriesPeopleFixture"])
+        defer { app.terminate() }
+        let collections = app.tab(titled: "Collections")
+        XCTAssertTrue(collections.waitForHostedExistence())
+        collections.tap()
+        app.openCollectionsRow(app.buttons["people.entry"], in: "Collections")
+        let person = app.buttons.matching(identifier: "people.person").firstMatch
+        XCTAssertTrue(person.waitForHostedExistence())
+
+        app.pressOnScreen(person, forDuration: 1)
+        let nameAction = app.buttons.matching(NSPredicate(format: "label IN %@", ["Add Name", "Rename"])).firstMatch
+        XCTAssertTrue(nameAction.waitForHostedExistence())
+        XCTAssertEqual(nameAction.label, "Add Name")
+        nameAction.tap()
+
+        XCTAssertTrue(app.textFields["people.name"].waitForHostedExistence())
+    }
+
     func testNamesAPersonAndUndoesRemovingAPhoto() throws {
         continueAfterFailure = false
         let app = UITestApplication.launchEnglishFixture(["-EncryptedMemoriesPeopleFixture"])

@@ -162,9 +162,9 @@ public extension PhotoFilter {
                 description: L10n.string("empty.no_photos_description"),
                 systemImage: systemImage
             )
-        case .tag(let tag):
+        case .tag(.favorites):
             PhotoFilterEmptyStateCopy(
-                title: L10n.string("empty.filter_title \(tag.title)"),
+                title: L10n.string("empty.filter_title \(title)"),
                 description: L10n.string("empty.filter_description"),
                 systemImage: systemImage
             )
@@ -174,7 +174,7 @@ public extension PhotoFilter {
                 description: L10n.string("empty.album_description"),
                 systemImage: systemImage
             )
-        case .smartCollection, .people, .person:
+        case .tag, .smartCollection, .people, .person:
             PhotoFilterEmptyStateCopy(
                 title: title,
                 description: L10n.string("smartcollections.empty_description"),

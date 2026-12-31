@@ -222,6 +222,7 @@ public struct PeopleScreen: View {
         .focusable()
         .accessibilityLabel(name)
         .accessibilityValue(L10n.string("albums.photo_count \(person.photoCount)"))
+        .accessibilityHint(person.isHidden ? L10n.string("people.unhide") : "")
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("people.person")
         .contextMenu { actions(person) }
@@ -271,7 +272,9 @@ public struct PeopleScreen: View {
 
     @ViewBuilder private func actions(_ person: FacePerson) -> some View {
         if !person.isHidden {
-            Button(L10n.string("people.rename"), systemImage: "pencil") { model.openEditor(person) }
+            Button(
+                L10n.string(person.details.name == nil ? "people.add_name" : "people.rename"), systemImage: "pencil"
+            ) { model.openEditor(person) }
             if model.canChooseMerge(for: person) {
                 Button(L10n.string("people.merge_with"), systemImage: "person.2") {
                     Task { await model.chooseMerge(for: person) }

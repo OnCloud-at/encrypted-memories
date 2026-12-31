@@ -134,7 +134,7 @@
       "comment": "Message of the question before a watched folder uses the connected drive, when the number of waiting photos is not known.",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Photos of this folder from the earlier drive that are not backed up yet and that the connected drive does not hold are removed from the backup. Nothing is deleted from your drives or from Proton Drive. Choose this only if the connected drive holds this folder’s photos, for example after a move to a new Mac, a restore or a copy to a new drive." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Fotos dieses Ordners vom früheren Laufwerk, die noch nicht gesichert sind und die das verbundene Laufwerk nicht enthält, werden aus der Sicherung entfernt. Auf deinen Laufwerken und in Proton Drive wird nichts gelöscht. Wähle dies nur, wenn das verbundene Laufwerk die Fotos dieses Ordners enthält, zum Beispiel nach dem Umzug auf einen neuen Mac, einer Wiederherstellung oder einer Kopie auf ein neues Laufwerk." } }
+        "de": { "stringUnit": { "state": "translated", "value": "Fotos dieses Ordners vom früheren Laufwerk, die noch nicht gesichert sind und die das verbundene Laufwerk nicht enthält, werden aus dem Backup entfernt. Auf deinen Laufwerken und in Proton Drive wird nichts gelöscht. Wähle dies nur, wenn das verbundene Laufwerk die Fotos dieses Ordners enthält, zum Beispiel nach dem Umzug auf einen neuen Mac, einer Wiederherstellung oder einer Kopie auf ein neues Laufwerk." } }
       }
     },
     "settings.backup_folder_use_drive_message_none": {
@@ -142,7 +142,7 @@
       "comment": "Message of the question before a watched folder uses the connected drive, when no photo of the folder waits for the backup.",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "No photo of this folder that the app found on the earlier drive waits for the backup. Nothing is deleted from your drives or from Proton Drive. Choose this only if the connected drive holds this folder’s photos, for example after a move to a new Mac, a restore or a copy to a new drive." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Kein Foto dieses Ordners, das die App auf dem früheren Laufwerk gefunden hat, wartet auf die Sicherung. Auf deinen Laufwerken und in Proton Drive wird nichts gelöscht. Wähle dies nur, wenn das verbundene Laufwerk die Fotos dieses Ordners enthält, zum Beispiel nach dem Umzug auf einen neuen Mac, einer Wiederherstellung oder einer Kopie auf ein neues Laufwerk." } }
+        "de": { "stringUnit": { "state": "translated", "value": "Kein Foto dieses Ordners, das die App auf dem früheren Laufwerk gefunden hat, wartet auf das Backup. Auf deinen Laufwerken und in Proton Drive wird nichts gelöscht. Wähle dies nur, wenn das verbundene Laufwerk die Fotos dieses Ordners enthält, zum Beispiel nach dem Umzug auf einen neuen Mac, einer Wiederherstellung oder einer Kopie auf ein neues Laufwerk." } }
       }
     },
     "settings.backup_folder_use_drive_message %lld": {
@@ -160,8 +160,8 @@
         "de": {
           "variations": {
             "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld Foto dieses Ordners vom früheren Laufwerk ist noch nicht gesichert. Enthält das verbundene Laufwerk es nicht, wird es aus der Sicherung entfernt. Auf deinen Laufwerken und in Proton Drive wird nichts gelöscht. Wähle dies nur, wenn das verbundene Laufwerk die Fotos dieses Ordners enthält, zum Beispiel nach dem Umzug auf einen neuen Mac, einer Wiederherstellung oder einer Kopie auf ein neues Laufwerk." } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld Fotos dieses Ordners vom früheren Laufwerk sind noch nicht gesichert. Die Fotos, die das verbundene Laufwerk nicht enthält, werden aus der Sicherung entfernt. Auf deinen Laufwerken und in Proton Drive wird nichts gelöscht. Wähle dies nur, wenn das verbundene Laufwerk die Fotos dieses Ordners enthält, zum Beispiel nach dem Umzug auf einen neuen Mac, einer Wiederherstellung oder einer Kopie auf ein neues Laufwerk." } }
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Foto dieses Ordners vom früheren Laufwerk ist noch nicht gesichert. Enthält das verbundene Laufwerk es nicht, wird es aus dem Backup entfernt. Auf deinen Laufwerken und in Proton Drive wird nichts gelöscht. Wähle dies nur, wenn das verbundene Laufwerk die Fotos dieses Ordners enthält, zum Beispiel nach dem Umzug auf einen neuen Mac, einer Wiederherstellung oder einer Kopie auf ein neues Laufwerk." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Fotos dieses Ordners vom früheren Laufwerk sind noch nicht gesichert. Die Fotos, die das verbundene Laufwerk nicht enthält, werden aus dem Backup entfernt. Auf deinen Laufwerken und in Proton Drive wird nichts gelöscht. Wähle dies nur, wenn das verbundene Laufwerk die Fotos dieses Ordners enthält, zum Beispiel nach dem Umzug auf einen neuen Mac, einer Wiederherstellung oder einer Kopie auf ein neues Laufwerk." } }
             }
           }
         }
@@ -989,13 +989,13 @@
               "one": {
                 "stringUnit": {
                   "state": "translated",
-                  "value": "%lld ausgewähltes Element aus „Zuletzt gelöscht“ wiederherstellen"
+                  "value": "%lld ausgewähltes Objekt aus „Zuletzt gelöscht“ wiederherstellen"
                 }
               },
               "other": {
                 "stringUnit": {
                   "state": "translated",
-                  "value": "%lld ausgewählte Elemente aus „Zuletzt gelöscht“ wiederherstellen"
+                  "value": "%lld ausgewählte Objekte aus „Zuletzt gelöscht“ wiederherstellen"
                 }
               }
             }
@@ -1057,13 +1057,6 @@
         }
       }
     },
-    "settings.offline_cache_label": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Offline Copies" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Offline-Kopien" } }
-      }
-    },
     "settings.delete_offline_cache_button": {
       "extractionState": "manual",
       "localizations": {
@@ -1090,24 +1083,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Signing out also removes this account’s local data." } },
         "de": { "stringUnit": { "state": "translated", "value": "Abmelden entfernt auch die lokalen Daten dieses Kontos." } }
-      }
-    },
-    "alert.delete_offline_cache_title": {
-      "extractionState": "manual",
-      "comment": "Confirmation dialog title.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delete Offline Cache?"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline-Cache löschen?"
-          }
-        }
       }
     },
     "settings.storage_section": {
@@ -1223,7 +1198,7 @@
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "%lld items will be downloaded as a single ZIP file." } },
-        "de": { "stringUnit": { "state": "translated", "value": "%lld Elemente werden als eine ZIP-Datei geladen." } }
+        "de": { "stringUnit": { "state": "translated", "value": "%lld Objekte werden als eine ZIP-Datei geladen." } }
       }
     },
     "export.series_zip_suffix": {

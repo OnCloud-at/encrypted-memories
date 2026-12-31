@@ -965,6 +965,8 @@ import os
         }
         func timeline(filter: PhotoFilter) async throws -> [TimelineSection] {
             switch filter {
+            case .tag(.raw):
+                return []
             case .trash where trashState.isEmptied:
                 return []
             case .album(let albumID, _):

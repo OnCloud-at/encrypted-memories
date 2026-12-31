@@ -94,7 +94,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Die Sicherung nutzt verfügbare Hintergrundzeit. iOS kann sie pausieren und später automatisch fortsetzen."
+            "value": "Das Backup nutzt verfügbare Hintergrundzeit. iOS kann es pausieren und später automatisch fortsetzen."
           }
         },
         "en": {
@@ -490,53 +490,19 @@
         }
       }
     },
-    "settings.cache_size": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline-Cache"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline Cache"
-          }
-        }
-      }
-    },
     "settings.clear_cache": {
       "extractionState": "manual",
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Offline-Cache löschen"
+            "value": "Offline-Kopien löschen"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Delete Offline Cache"
-          }
-        }
-      }
-    },
-    "settings.clear_cache_title": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline-Cache löschen?"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delete Offline Cache?"
+            "value": "Delete Offline Copies"
           }
         }
       }
