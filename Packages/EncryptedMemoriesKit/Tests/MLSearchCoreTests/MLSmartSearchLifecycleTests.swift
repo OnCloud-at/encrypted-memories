@@ -934,6 +934,7 @@ import Vision
                     box: try MLNormalizedRect(x: 0, y: 0, width: 0.5, height: 0.5), quality: 1, vector: [1, 0, 0, 0])
             ]
         }
+        func previewHasChanged(for uid: PhotoUID, since version: String) -> Bool { true }
         func releaseMemory() async {}
     }
 
@@ -1423,6 +1424,7 @@ import Vision
         resourceCoordinator: LibraryResourceCoordinator? = nil,
         featureAvailability: AppFeatureAvailability = .available,
         indexingCapacityProfile: MLIndexingCapacityProfile = .constrained,
+        nativeAnalysisQuantumAssets: Int = 32,
         catalogRefreshInterval: Duration = .seconds(15 * 60),
         suggestionCacheEnabled: Bool = false,
         freeSpace: FreeSpace? = nil,
@@ -1467,7 +1469,7 @@ import Vision
         }
         var configuration = MLSmartSearchLifecycle.Configuration(
             indexRetryDelay: retryDelay, closedGateRecheckDelay: closedGateRecheckDelay,
-            catalogRefreshInterval: catalogRefreshInterval)
+            nativeAnalysisQuantumAssets: nativeAnalysisQuantumAssets, catalogRefreshInterval: catalogRefreshInterval)
         if let retryNow { configuration.retryNow = retryNow }
         let lifecycle = MLSmartSearchLifecycle(
             dependencies: .init(
@@ -1629,6 +1631,120 @@ import Vision
         )
     }
 
+    @Test(arguments: [false, true])
+    func removingARestorablePhotoFromTheActiveInventoryKeepsItsManualPerson(separated: Bool) async throws {
+        let photo = uid("restored")
+        let other = uid("active")
+        let (entry, _) = faceEntry(payload: Data("model".utf8))
+        let version = FaceAnalysisVersion(detectorRevision: "r", model: entry.descriptor)
+        let analyzer = OneFaceAnalyzer(version: version)
+        let harness = try makeHarness(
+            catalog: .init(entries: [entry]), payloads: [:], assets: [photo, other],
+            makeFaceAnalyzer: { _ in analyzer })
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        let index = try #require(harness.faces)
+        await index.open()
+        let store = try #require(await index.store)
+        let detected = try #require(try await analyzer.faces(in: photo, check: {}))
+        let otherFaces =
+            separated
+            ? detected : detected.map { DetectedFace(box: $0.box, quality: $0.quality, vector: [0, 1, 0, 0]) }
+        let members: Set<PhotoUID> = [photo, other]
+        try store.replaceFaces(
+            [FaceAnalysis(uid: photo, faces: detected), FaceAnalysis(uid: other, faces: otherFaces)],
+            version: version)
+        if separated {
+            let group = try #require(try store.persons(minimumPhotos: 1).first)
+            try store.apply(.separate(group, [photo]), in: members)
+        }
+        let marked = try #require(try store.persons(minimumPhotos: 1).first { $0.visiblePhotoUIDs == [photo] })
+        try store.apply(.update(marked, [.name("Mila")]), in: members)
+
+        let absent = MLAssetInventorySnapshot.authoritative([other])
+        let beforeCleanup = try store.persons(minimumPhotos: 1, in: [other], matching: marked.id).first
+        #expect(beforeCleanup?.visiblePhotoUIDs.isEmpty == true && beforeCleanup?.cover == nil)
+        #expect(try store.analyzedPhotos(version: version) == members)
+        await index.removeMissingPhotos(from: absent, library: 1) { absent }
+        let inactive = try store.persons(minimumPhotos: 1, in: [other], matching: marked.id).first
+        #expect((inactive?.visiblePhotoUIDs ?? []).isEmpty)
+
+        let revision = MLNameRevision()
+        let cached = try store.directory(in: [other], revision: revision)
+        await index.removeMissingPhotos(from: absent, library: 2) { absent }
+        #expect(try store.directory(in: [other], revision: revision).id == cached.id)
+        let beforeAnalysis = try store.persons(minimumPhotos: 1, in: members, matching: marked.id).first
+        #expect(beforeAnalysis?.visiblePhotoUIDs.isEmpty == true && beforeAnalysis?.details.name == "Mila")
+        #expect(try store.analyzedPhotos(version: version) == [other])
+        try store.replaceFaces([FaceAnalysis(uid: photo, faces: detected)], version: version)
+        let restored = try store.persons(minimumPhotos: 1, in: members, matching: marked.id).first
+        #expect(restored?.details.name == "Mila")
+        #expect(restored?.visiblePhotoUIDs == [photo])
+
+        // Active inventory can lag a restore from another device. A superseded removal cannot clear the marker.
+        let active = MLAssetInventorySnapshot.authoritative([photo, other])
+        await index.removeMissingPhotos(from: absent, library: 3) { active }
+        #expect(try store.analyzedPhotos(version: version) == members)
+        await index.removeMissingPhotos(from: absent, library: 3) { absent }
+        #expect(try store.faces(in: photo).isEmpty)
+        #expect(try store.analyzedPhotos(version: version) == [other])
+        try store.replaceFaces([FaceAnalysis(uid: photo, faces: detected)], version: version)
+        #expect(
+            try store.persons(minimumPhotos: 1, in: members, matching: marked.id).first?.visiblePhotoUIDs == [photo])
+        let initial = MLSmartSearchLifecycle.Configuration().retryNow()
+        func refuseCleanup(after elapsed: Duration = .zero) async {
+            await TestDerivedCipher.$beforeOpen.withValue(
+                { throw FaceStoreError.unavailable },
+                operation: {
+                    await index.removeMissingPhotos(from: absent, library: 4, now: { initial + elapsed }) { absent }
+                })
+        }
+        func requestCleanup(after elapsed: Duration = .zero) async -> FaceIndex.Need {
+            await index.need(
+                model: nil, allowsInstallation: false, permitsWork: false, library: 4, inventory: absent,
+                now: initial + elapsed, installed: {})
+        }
+        await refuseCleanup()
+        if case .deferred(let delay, nil) = await requestCleanup() {
+            #expect(delay == .seconds(1))
+        } else {
+            Issue.record("Only a deferred cleanup retry should remain")
+        }
+        #expect(try store.faces(in: photo).first?.person == marked.id)
+        if case .removal = await requestCleanup(after: .seconds(1)) {
+            await refuseCleanup(after: .seconds(1))
+        } else {
+            Issue.record("The same inventory must still have pending cleanup")
+        }
+        if case .deferred(let delay, nil) = await requestCleanup(after: .seconds(1)) {
+            #expect(delay == .seconds(2))
+        } else {
+            Issue.record("A repeated refusal must remain deferred")
+        }
+        if case .removal = await requestCleanup(after: .seconds(3)) {
+            await index.removeMissingPhotos(from: absent, library: 4) { absent }
+        } else {
+            Issue.record("The same inventory must retry again after a second refusal")
+        }
+        #expect(try store.faces(in: photo).isEmpty)
+        #expect(try store.analyzedPhotos(version: version) == [other])
+        try store.replaceFaces([FaceAnalysis(uid: photo, faces: detected)], version: version)
+
+        let opens = Mutex(0)
+        await TestDerivedCipher.$beforeOpen.withValue(
+            {
+                if opens.withLock({ count in
+                    count += 1
+                    return count
+                }) == 1 {
+                    throw FaceStoreError.unavailable
+                }
+            },
+            operation: { await index.removeMissingPhotos(from: active, library: 5) { active } })
+        #expect(
+            try store.analyzedPhotos(version: version) == members, "an unverified read cannot remove a present photo")
+        await index.close()
+    }
+
     @Test func aPendingFaceDownloadKeepsCompletedNativeWorkBelowFullProgress() async throws {
         let runtime = LibraryRuntimeState()
         let attempts = CommitCounter()
@@ -1690,6 +1806,68 @@ import Vision
             return
         }
         await index.close()
+    }
+
+    @Test func anOpenPersonShowsPhotosAfterTheNextAnalysisStep() async throws {
+        let payload = Data("model".utf8)
+        let (face, url) = faceEntry(payload: payload)
+        let version = FaceAnalysisVersion(detectorRevision: "r", model: face.descriptor)
+        let second = ContinuationGate()
+        let third = ContinuationGate()
+        let attempts = CommitCounter()
+        // The progress checkpoint covers two photos at this inventory size. Start just before the first shared step.
+        let photos = (0..<200).map { uid("detail-\($0)") }
+        let harness = try makeHarness(
+            catalog: .init(entries: [face]), payloads: [url: payload], assets: photos,
+            nativeAnalysisQuantumAssets: 1,
+            makeFaceAnalyzer: { _ in
+                OneFaceAnalyzer(version: version) {
+                    attempts.increment()
+                    switch attempts.value {
+                    case 2: await second.wait()
+                    case 3: await third.wait()
+                    default: break
+                    }
+                }
+            })
+        defer {
+            harness.governor.set(false)
+            second.release()
+            third.release()
+            try? FileManager.default.removeItem(at: harness.layout.rootDirectory)
+        }
+        _ = try await MLModelInstaller(layout: harness.layout, transport: harness.transport).install(face) { _ in }
+        let faces = try #require(harness.faces)
+        await faces.open()
+        let store = try #require(await faces.store)
+        let first = photos[0]
+        let detected = try #require(try await OneFaceAnalyzer(version: version).faces(in: first, check: {}))
+        try store.replaceFaces([FaceAnalysis(uid: first, faces: detected)], version: version)
+        try store.replaceFaces(photos[1..<19].map { FaceAnalysis(uid: $0, faces: []) }, version: version)
+        let person = try #require(try store.faces(in: first).first?.person)
+
+        harness.governor.set(false)
+        try harness.stateStore.save(.init(isEnabled: true))
+        await harness.lifecycle.start()
+        harness.governor.set(true)
+        let catchUp = Task { await harness.lifecycle.performBackgroundCatchUp() }
+        defer { catchUp.cancel() }
+
+        await second.waitForEntry()
+        let visible = try await harness.lifecycle.personDetail(person)
+        #expect(visible.current?.photos == [first, photos[19]])
+        second.release()
+        await third.waitForEntry()
+
+        #expect(visible.current == nil, "the second analysis published a new face revision")
+        #expect(try store.current(photos[20...20], version: version) == [photos[20]])
+        let updated = try await harness.lifecycle.personDetail(person)
+        #expect(updated.current?.photos == [first, photos[19], photos[20]])
+        harness.governor.set(false)
+        third.release()
+        catchUp.cancel()
+        _ = await catchUp.value
+        await harness.lifecycle.shutdown()
     }
 
     @Test func smartSearchFindsPeopleByNameAndDeletesThemWhenItIsTurnedOff() async throws {
@@ -1765,6 +1943,10 @@ import Vision
         let visibleDetail = try await harness.lifecycle.personDetail(person.id)
         let visibleDirectory = try await harness.lifecycle.peopleDirectory()
         let visibleInfo = try await harness.lifecycle.photoPeople(uid("a"))
+        try await MutableAssets.$queryInventory.withValue(.authoritative([uid("b")])) { () async throws -> Void in
+            #expect(try await harness.lifecycle.photoPeople(uid("a")).current?.isEmpty == true)
+            #expect(try await harness.lifecycle.personDetail(person.id).current?.photos == [uid("b")])
+        }
         await harness.lifecycle.noteLibraryChanged()
         #expect(visibleDetail.current == nil)
         #expect(visibleDetail.presented?.photos == [uid("a"), uid("b")])
@@ -1797,6 +1979,8 @@ import Vision
         #expect(Set(try await harness.lifecycle.searchUIDs("anna", limit: 1)).isSuperset(of: [uid("a"), uid("b")]))
         let typed = try await harness.lifecycle.queryMatches("Anna", scope: .all, limit: 1)
         #expect(typed.person == nil, "Typing a name does not pick a person")
+        let noName = try await harness.lifecycle.queryMatches("Unmatched name", scope: .all, limit: 1)
+        #expect(noName.names == nil, "an ordinary query without a name hit does not observe face batches")
         let picked = await MLSmartSearchQueryCoordinator(
             lifecycle: harness.lifecycle, initialScope: .semantic, debounce: .zero)
         @MainActor func finishPick(words: String) async {
@@ -1838,9 +2022,10 @@ import Vision
             var database: OpaquePointer?
             try #require(sqlite3_open(harness.layout.faceDatabaseURL.path, &database) == SQLITE_OK)
             defer { sqlite3_close(database) }
+            let faceID = try #require(try await harness.lifecycle.people(in: uid("b")).first).face.id.rawValue
             let damage =
-                "CREATE TEMP TABLE saved_face AS SELECT payload FROM faces WHERE node_id='b';"
-                + "UPDATE faces SET payload=x'00' WHERE node_id='b';"
+                "CREATE TEMP TABLE saved_face AS SELECT payload FROM faces WHERE face_id=\(faceID);"
+                + "UPDATE faces SET payload=x'00' WHERE face_id=\(faceID);"
             try #require(sqlite3_exec(database, damage, nil, nil, nil) == SQLITE_OK)
             await #expect(throws: FaceStoreError.unavailable) {
                 try await harness.lifecycle.pickedPersonMatches(person.id, words: "", scope: .all, limit: 1)
@@ -1855,7 +2040,7 @@ import Vision
                     try await harness.lifecycle.pickedPersonMatches(person.id, words: "", scope: .all, limit: 1)
                 }
             }
-            let restore = "UPDATE faces SET payload=(SELECT payload FROM saved_face) WHERE node_id='b'"
+            let restore = "UPDATE faces SET payload=(SELECT payload FROM saved_face) WHERE face_id=\(faceID)"
             try #require(sqlite3_exec(database, restore, nil, nil, nil) == SQLITE_OK)
 
             await finishPick(words: "receipt")
@@ -1944,10 +2129,30 @@ import Vision
         await harness.lifecycle.noteLibraryChanged()
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
         #expect(try await faces.read { try $0.analyzedPhotos().count } == 2)
+        // A cleanup that storage refuses only waits for its retry, so suggestions stay available.
+        do {
+            var database: OpaquePointer?
+            try #require(sqlite3_open(harness.layout.faceDatabaseURL.path, &database) == SQLITE_OK)
+            defer { sqlite3_close(database) }
+            let damage =
+                "CREATE TEMP TABLE saved_faces AS SELECT face_id,payload FROM faces;UPDATE faces SET payload=x'00';"
+            try #require(sqlite3_exec(database, damage, nil, nil, nil) == SQLITE_OK)
+            harness.governor.set(true)
+            harness.assets.set([uid("a")])
+            await harness.lifecycle.noteLibraryChanged()
+            _ = await harness.lifecycle.performBackgroundCatchUp()
+            #expect(await harness.lifecycle.currentSnapshot().permitsAutomaticSuggestionGeneration)
+            #expect(try await faces.read { try $0.analyzedPhotos().count } == 2)
+            harness.governor.set(false)
+            let restore =
+                "UPDATE faces SET payload=(SELECT payload FROM saved_faces WHERE saved_faces.face_id=faces.face_id)"
+            try #require(sqlite3_exec(database, restore, nil, nil, nil) == SQLITE_OK)
+        }
         harness.assets.setSnapshot(.init(uids: [uid("a")], isAuthoritative: false, isAuthoritativeForFaces: true))
         await harness.lifecycle.noteLibraryChanged()
         #expect(await harness.lifecycle.performBackgroundCatchUp() == .deferred)
-        #expect(try await faces.read { try $0.analyzedPhotos() } == [uid("a")])
+        let faceVersion = FaceAnalysisVersion(detectorRevision: "r", model: face.descriptor)
+        #expect(try await faces.read { try $0.analyzedPhotos(version: faceVersion) } == [uid("a")])
 
         let query = await MLSmartSearchQueryCoordinator(lifecycle: harness.lifecycle, debounce: .zero)
         @MainActor func resolveName() async throws {
@@ -1974,6 +2179,13 @@ import Vision
         harness.assets.setSnapshot(.init(uids: [uid("a")], isAuthoritative: false, isAuthoritativeForFaces: true))
         await harness.lifecycle.noteLibraryChanged()
         try await resolveName()
+        await FixedTextEncoder.$unavailable.withValue(true) {
+            await #expect(throws: (any Error).self) {
+                try await MutableAssets.$queryInventory.withValue(.authoritative([])) {
+                    try await harness.lifecycle.queryMatches("anna", scope: .all, limit: 1)
+                }
+            }
+        }
         let ordinarySearch = try await harness.lifecycle.searchUIDs("anna", scope: .semantic)
         try #require(ordinarySearch == [uid("a")])
         let currentPerson = try #require(try await harness.lifecycle.person(person.id))
@@ -2224,7 +2436,7 @@ import Vision
         let more = MLAssetInventorySnapshot.authoritative(next.uids + [missing])
         await index.removeMissingPhotos(from: more, library: 0) { more }
         #expect(try await step(more).deferred == 1)
-        guard case .deferred(_, let idle) = await request(more, admitted: false) else {
+        guard case .deferred(_, let idle?) = await request(more, admitted: false) else {
             Issue.record("Only the known photo is outstanding")
             return
         }

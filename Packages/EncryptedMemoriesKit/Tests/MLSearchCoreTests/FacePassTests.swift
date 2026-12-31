@@ -9,6 +9,7 @@ import Testing
     private struct Analyzer: FaceAnalyzer {
         struct Failure: Error {}
         @TaskLocal static var duringAnalysis: (@Sendable () async throws -> Void)?
+        @TaskLocal static var previewIsDecodable = true
         let version = FaceAnalysisVersion(
             detectorRevision: "r", model: MLModelDescriptor(identifier: "faces", version: 1, embeddingDimension: 2))
 
@@ -17,6 +18,7 @@ import Testing
         func faces(in uid: PhotoUID, check: @Sendable () async throws -> Void) async throws -> [DetectedFace]? {
             try await Self.duringAnalysis?()
             switch uid.nodeID {
+            case "corrupt" where !Self.previewIsDecodable: throw FacePreviewFailure.undecodable(version: "broken")
             case "missing": return nil
             case "failing": throw Failure()
             default:
@@ -35,6 +37,10 @@ import Testing
                 ]
             }
         }
+
+        func previewHasChanged(for uid: PhotoUID, since version: String) -> Bool {
+            Self.previewIsDecodable
+        }
     }
 
     private func uid(_ node: String) -> PhotoUID { PhotoUID(volumeID: "volume", nodeID: node) }
@@ -48,6 +54,43 @@ import Testing
                 cipher: TestDerivedCipher(key: 0x5A)))
         defer { store.close() }
         try await body(FacePass(store: store, analyzer: Analyzer()), store)
+    }
+
+    @Test func aDormantPhotoSurvivesStorageRefusalAndCancellationUntilTheAnalysisCommits() async throws {
+        try await withPass { pass, store in
+            let photo = uid("restored")
+            try await pass.prepare(library: [photo])
+            #expect(try await !pass.runStep(maximumPhotos: 1) { true })
+            let person = try #require(try store.persons(minimumPhotos: 1).first)
+            try store.apply(.update(person, [.name("Anna")]), in: [photo])
+            try store.removePhotos([photo])
+            try await pass.prepare(library: [photo])
+
+            let stillDue = try await TestDerivedCipher.$beforeOpen.withValue({ throw FaceStoreError.unavailable }) {
+                try await Analyzer.$duringAnalysis.withValue({ throw Analyzer.Failure() }) {
+                    try await pass.runStep(maximumPhotos: 1) { true }
+                }
+            }
+            #expect(!stillDue)
+            #expect(await pass.deferredPhotos == 1)
+            #expect(try store.photos(ofPeopleNamed: "Anna").isEmpty)
+            await pass.retryDeferred()
+            let cancelled = Task {
+                try await TestDerivedCipher.$didSeal.withValue({ context in
+                    if context.artifactNamespace == "face-photo-identity" {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                    }
+                }) {
+                    try await pass.runStep(maximumPhotos: 1) { true }
+                }
+            }
+            await #expect(throws: CancellationError.self) { try await cancelled.value }
+            #expect(try store.analyzedPhotos().isEmpty)
+            #expect(try store.photos(ofPeopleNamed: "Anna").isEmpty)
+            #expect(try await !pass.runStep(maximumPhotos: 1) { true })
+            #expect(try store.faces(in: photo).first?.person == person.id)
+            #expect(try store.photos(ofPeopleNamed: "Anna") == [photo])
+        }
     }
 
     @Test func aMissingOrFailingPhotoIsTriedOncePerPrepareAndNeverBlocksTheOthers() async throws {
@@ -69,9 +112,80 @@ import Testing
             try await pass.prepare(library: library)
             await #expect(throws: Analyzer.Failure.self) { try await pass.runStep(maximumPhotos: 4) { true } }
         }
+        // Storage that fails before the analysis is not a failure of the photo, which stays due.
+        try await withPass { pass, store in
+            try await pass.prepare(library: ["a", "b"].map(uid))
+            #expect(try await pass.runStep(maximumPhotos: 1) { true })
+            store.close()
+            await #expect(throws: FaceStoreError.unavailable) { try await pass.runStep(maximumPhotos: 1) { true } }
+            #expect(await pass.deferredPhotos == 0)
+            #expect(await pass.remaining == 1)
+        }
+    }
+
+    @Test func anUndecodablePreviewWaitsForChangedPreviewData() async throws {
+        for pressure in [false, true] {
+            try await withPass { pass, _ in
+                let corrupt = uid("corrupt")
+                try await pass.prepare(library: [corrupt])
+                try await Analyzer.$previewIsDecodable.withValue(false) {
+                    #expect(try await !pass.runStep(maximumPhotos: 1) { true })
+                    if pressure {
+                        await pass.releaseMemory()
+                        await pass.retryDeferred()
+                    } else {
+                        try await pass.prepare(library: [uid("other")])
+                        try await pass.prepare(library: [corrupt])
+                    }
+                    await #expect(throws: Analyzer.Failure.self) {
+                        try await Analyzer.$duringAnalysis.withValue({ throw Analyzer.Failure() }) {
+                            try await pass.runStep(maximumPhotos: 1) { true }
+                        }
+                    }
+                }
+            }
+        }
+
+        try await withPass { pass, store in
+            let corrupt = uid("corrupt")
+            try await pass.prepare(library: [corrupt])
+            try await Analyzer.$previewIsDecodable.withValue(false) {
+                let more = try await pass.runStep(maximumPhotos: 1) { true }
+                #expect(!more)
+                await pass.retryDeferred()
+                let retried = try await Analyzer.$duringAnalysis.withValue({ throw Analyzer.Failure() }) {
+                    try await pass.runStep(maximumPhotos: 1) { true }
+                }
+                #expect(!retried)
+            }
+            #expect(try store.analyzedPhotos().isEmpty)
+            await pass.retryDeferred()
+            #expect(try await !pass.runStep(maximumPhotos: 1) { true })
+            #expect(try store.analyzedPhotos() == [corrupt])
+        }
     }
 
     @Test func aStoppedOrCancelledStepKeepsItsPhotos() async throws {
+        for warmSample in [false, true] {
+            try await withPass { pass, store in
+                let absent = uid("absent")
+                let present = uid("present")
+                try await pass.prepare(library: [absent, uid("unfinished")])
+                #expect(try await pass.runStep(maximumPhotos: 1) { true })
+                let old = try #require(try store.faces(in: absent).first?.person)
+                if !warmSample { store.releaseMemory() }
+                let removed = try TestDerivedCipher.$beforeOpen.withValue(
+                    { throw FaceStoreError.unavailable },
+                    operation: { try store.removePhotos([absent]) })
+                #expect(!removed.changed && removed.refused)
+                #expect(try store.analyzedPhotos() == [absent])
+
+                try await pass.prepare(library: [present])
+                #expect(try await !pass.runStep(maximumPhotos: 1) { true })
+                let current = try #require(try store.faces(in: present).first?.person)
+                #expect(current != old, "a refused absent photo cannot seed a comparison group")
+            }
+        }
         try await withPass { pass, store in
             let library = ["a", "b", "c"].map(uid)
             try await pass.prepare(library: library)

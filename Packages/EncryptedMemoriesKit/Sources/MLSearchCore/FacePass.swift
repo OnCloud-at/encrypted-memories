@@ -1,5 +1,9 @@
 import PhotosCore
 
+public enum FacePreviewFailure: Error {
+    case undecodable(version: String)
+}
+
 /// Finds the faces of one photo and turns each face into a vector.
 public protocol FaceAnalyzer: Sendable {
     var version: FaceAnalysisVersion { get }
@@ -7,6 +11,9 @@ public protocol FaceAnalyzer: Sendable {
     /// The faces of the photo, or nil without a readable image on this device: such a photo keeps the faces that it has.
     /// Check authorization after every suspension, before starting another operation.
     func faces(in uid: PhotoUID, check: @Sendable () async throws -> Void) async throws -> [DetectedFace]?
+
+    /// Checks the cached preview identity without decoding it.
+    func previewHasChanged(for uid: PhotoUID, since version: String) -> Bool
 
     /// Drops what the next call can load again.
     func releaseMemory() async
@@ -23,9 +30,11 @@ public actor FacePass {
     }
     private var revision: UInt64 = 0
     private var pending: ArraySlice<PhotoUID> = []
+    private var libraryUIDs: Set<PhotoUID> = []
     /// Photos of the library that wait for a step.
     var remaining: Int { due.count + pending.count }
     private var deferred: [PhotoUID] = []
+    private var rejectedPreviews: [PhotoUID: String] = [:]
     var deferredPhotos: Int { deferred.count }
     private(set) var interrupted: PhotoUID?
     private var batchLimit: Int?
@@ -39,6 +48,8 @@ public actor FacePass {
     public func prepare(library: [PhotoUID]) throws {
         try Task.checkCancellation()
         pending = library[...]
+        libraryUIDs = Set(library)
+        rejectedPreviews = rejectedPreviews.filter { libraryUIDs.contains($0.key) }
         due = []
         deferred = []
         batchLimit = nil
@@ -85,13 +96,25 @@ public actor FacePass {
                 guard queue == revision else { return remaining > 0 }
                 let uid = due[due.count - tried - 1]
                 tried += 1
+                guard try store.canAnalyze(uid) else {
+                    skipped.append(uid)
+                    continue
+                }
                 do {
+                    if let rejected = rejectedPreviews[uid], !analyzer.previewHasChanged(for: uid, since: rejected) {
+                        skipped.append(uid)
+                        continue
+                    }
+                    rejectedPreviews.removeValue(forKey: uid)
                     let found = try await analyzer.faces(in: uid, check: check)
                     if let found, found.allSatisfy({ $0.normalized(for: analyzer.version) != nil }) {
                         batch.append(FaceAnalysis(uid: uid, faces: found))
                     } else {
                         skipped.append(uid)
                     }
+                } catch FacePreviewFailure.undecodable(let version) {
+                    rejectedPreviews[uid] = version
+                    skipped.append(uid)
                 } catch let stop as Stopped {
                     throw stop
                 } catch is CancellationError {
@@ -109,7 +132,7 @@ public actor FacePass {
                 try await check()
                 guard queue == revision else { return remaining > 0 }
                 if batch.isEmpty { break }
-                if let damaged = try store.writeBatch(batch, version: analyzer.version) {
+                if let damaged = try store.writeBatch(batch, version: analyzer.version, in: libraryUIDs) {
                     skipped += damaged
                     break
                 }
@@ -123,7 +146,7 @@ public actor FacePass {
             }
             if count == 1, batchLimit == 1 {
                 deferred.append(due.removeLast())
-                if remaining == 0 { await releaseMemory() }
+                if remaining == 0 { await releaseAnalysisMemory() }
             } else {
                 batchLimit = max(1, count / 2)
             }
@@ -132,11 +155,16 @@ public actor FacePass {
         deferred += skipped
         due.removeLast(tried)
         if let failure { throw failure }
-        if remaining == 0 { await releaseMemory() }
+        if remaining == 0 { await releaseAnalysisMemory() }
         return remaining > 0
     }
 
     public func releaseMemory() async {
+        rejectedPreviews.removeAll()
+        await releaseAnalysisMemory()
+    }
+
+    private func releaseAnalysisMemory() async {
         store.releaseMemory()
         await analyzer.releaseMemory()
     }

@@ -17,7 +17,7 @@ public actor FaceIndex {
         /// Work waits until this time has passed.
         case rest(Duration)
         /// The sweep is complete except for these known inputs.
-        case deferred(Duration, Step)
+        case deferred(Duration, Step?)
         /// Call `removeMissingPhotos`. It needs no model and no indexing permission.
         case removal
         /// Call `runStep` for this library.
@@ -88,8 +88,16 @@ public actor FaceIndex {
     /// Thumbnail wakes share one deadline for the next sweep.
     private var stopped: Step?
     private(set) var retryAt: ContinuousClock.Instant?
-    private var removal:
-        (library: UInt64, inventory: MLAssetInventorySnapshot, libraryUIDs: Set<PhotoUID>, cursor: PhotoUID?)?
+    private struct Removal {
+        let library: UInt64
+        let inventory: MLAssetInventorySnapshot
+        let libraryUIDs: Set<PhotoUID>
+        var cursor: Data?
+        var refused = false
+        var retrying = false
+        var resumeAt: ContinuousClock.Instant?
+    }
+    private var removal: Removal?
     private let permitsDownload: @Sendable () -> Bool
     /// The library whose missing photos are gone from the store.
     private var cleanedLibrary: (generation: UInt64, inventory: MLAssetInventorySnapshot)?
@@ -200,21 +208,37 @@ public actor FaceIndex {
         retryAt = nil
         if store == nil { open(now: now) }
         guard store != nil else { return .rest(retry) }
+        var removalRest: Duration?
         if cleanedLibrary?.generation != library || cleanedLibrary?.inventory != inventory {
-            if removal == nil, now < nextSweep { return .rest(now.duration(to: nextSweep)) }
-            return .removal
+            if let removal, removal.library == library, removal.inventory == inventory,
+                let resumeAt = removal.resumeAt, now < resumeAt
+            {
+                removalRest = now.duration(to: resumeAt)
+            } else {
+                if removal == nil, now < nextSweep { return .rest(now.duration(to: nextSweep)) }
+                return .removal
+            }
         }
-        guard let entry, let plan = entry.downloadPlan else { return .nothing }
+        func waiting(_ duration: Duration? = nil, step: Step? = nil) -> Need {
+            if let removalRest {
+                let delay = min(duration ?? removalRest, removalRest)
+                return duration == nil || step != nil ? .deferred(delay, step) : .rest(delay)
+            }
+            guard let duration else { return .nothing }
+            if let step { return .deferred(duration, step) }
+            return .rest(duration)
+        }
+        guard let entry, let plan = entry.downloadPlan else { return waiting() }
         let idle = prepared == Work(model: entry, library: library, inventory: inventory) ? stopped : nil
         if let idle {
-            guard idle.deferred > 0 else { return .nothing }
-            if now < nextSweep { return .deferred(now.duration(to: nextSweep), idle) }
+            guard idle.deferred > 0 else { return waiting() }
+            if now < nextSweep { return waiting(now.duration(to: nextSweep), step: idle) }
         }
         guard permitsWork, admitted(), !Task.isCancelled else {
-            return idle.map { .deferred(retry, $0) } ?? .rest(retry)
+            return waiting(retry, step: idle)
         }
         if verified?.entry != entry {
-            if let nextInstallation, now < nextInstallation { return .rest(now.duration(to: nextInstallation)) }
+            if let nextInstallation, now < nextInstallation { return waiting(now.duration(to: nextInstallation)) }
             guard let record = installer.installedRecord(for: entry, revision: plan.revision) else {
                 active = nil
                 prepared = nil
@@ -224,7 +248,7 @@ public actor FaceIndex {
                 if allowsInstallation, permitsDownload() {
                     install(entry, revision: plan.revision, admitted: admitted, installed)
                 }
-                return .rest(retry)
+                return waiting(retry)
             }
             unavailableInstallation = nil
             verified = (entry, record)
@@ -235,32 +259,47 @@ public actor FaceIndex {
     /// Keep a failed batch pending. The next turn rechecks the library before taking another batch.
     func removeMissingPhotos(
         from inventory: MLAssetInventorySnapshot, library: UInt64,
+        now: @Sendable () -> ContinuousClock.Instant = { .now },
         current: @Sendable () async -> MLAssetInventorySnapshot
     ) async {
         guard let store, inventory.isAuthoritativeForFaces else { return }
         do {
             if removal?.library != library || removal?.inventory != inventory {
-                removal = (library, inventory, Set(inventory.uidsForFaces), nil)
+                removal = Removal(library: library, inventory: inventory, libraryUIDs: Set(inventory.uidsForFaces))
+            }
+            if removal?.resumeAt != nil {
+                removal?.resumeAt = nil
+                removal?.refused = false
+                removal?.retrying = true
             }
             guard let page = removal else { return }
             let batch = try store.photoPage(after: page.cursor)
-            guard await current() == inventory, !Task.isCancelled, self.store === store else {
+            let currentInventory = await current()
+            guard self.store === store, removal?.library == library, removal?.inventory == inventory,
+                removal?.cursor == page.cursor, removal?.resumeAt == nil
+            else { return }
+            guard currentInventory == inventory, !Task.isCancelled else {
                 removal = nil
                 return
             }
             let missing = batch.ids.subtracting(page.libraryUIDs)
-            if !missing.isEmpty {
-                try store.removePhotos(missing)
-                notifyObservers()
-            }
+            let result = try store.removePhotos(missing)
+            if result.changed { notifyObservers() }
             removal?.cursor = batch.next
+            let refused = page.refused || batch.refused || result.refused
+            removal?.refused = refused
             if batch.next == nil {
-                removal = nil
-                cleanedLibrary = (library, inventory)
-                nextSweep = .now + restBetweenSweeps
+                if refused {
+                    let delay = max(restBetweenSweeps, .seconds(1))
+                    removal?.resumeAt = now() + (page.retrying ? delay * 2 : delay)
+                } else {
+                    removal = nil
+                    cleanedLibrary = (library, inventory)
+                    nextSweep = now() + restBetweenSweeps
+                }
             }
         } catch {
-            retryAt = .now + max(retryDelay, .seconds(1))
+            retryAt = now() + max(retryDelay, .seconds(1))
             PhotoDiagnostics.shared.increment("ml.faces.removalFailed")
         }
     }

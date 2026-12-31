@@ -394,6 +394,21 @@ public actor ThumbnailCache {
         diskData(for: uid, authorizing: { [retentionAuthorization] in retentionAuthorization.isAllowed(uid) })
     }
 
+    /// Atomic thumbnail replacement changes the file identity. LRU touches do not change this version.
+    package nonisolated func diskPreviewVersion(for uid: PhotoUID) -> String? {
+        let generation = writerGeneration.capture()
+        guard retentionAuthorization.isAllowed(uid) else { return nil }
+        let (cipher, account) = crypto.snapshot()
+        guard cipher != nil else { return nil }
+        let url = directory.appendingPathComponent(filename(uid: uid, account: account))
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+            let fileNumber = attributes[.systemFileNumber] as? NSNumber,
+            let created = attributes[.creationDate] as? Date,
+            writerGeneration.isCurrent(generation), retentionAuthorization.isAllowed(uid)
+        else { return nil }
+        return "\(fileNumber.uint64Value):\(created.timeIntervalSinceReferenceDate.bitPattern)"
+    }
+
     /// A foreground surface owns this revocable, identity-specific read independently of the grid inventory.
     /// The session and writer fences still apply before plaintext can leave the cache.
     package nonisolated func diskData(

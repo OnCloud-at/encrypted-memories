@@ -1447,15 +1447,14 @@ public actor MLSmartSearchLifecycle {
     }
 
     func nameMatches(for text: String, ordinary: PhotoSearchMatches) async throws -> MLQueryMatches {
+        let names = try await readNames(for: text)
+        return MLQueryMatches(matches: ordinary.including(people: names.photos), names: names.revision)
+    }
+
+    private func readNames(for text: String) async throws -> (photos: [PhotoUID], revision: MLNameRevision) {
         try await readPeople { store, inventory, _, _, revision in
-            let people: [PhotoUID]
-            if inventory.isAuthoritativeForFaces {
-                let found = try store.photos(ofPeopleNamed: text)
-                people = inventory.faceUIDs(matching: found)
-            } else {
-                people = []
-            }
-            return MLQueryMatches(matches: ordinary.including(people: people), names: revision)
+            let people = inventory.isAuthoritativeForFaces ? try store.photos(ofPeopleNamed: text) : []
+            return (inventory.faceUIDs(matching: people), revision)
         }
     }
 
@@ -1466,7 +1465,6 @@ public actor MLSmartSearchLifecycle {
             throw MLSmartSearchQueryError.unavailable
         }
         let generation = sessionGeneration
-        let revision = readablePeopleRevision()
         let initialInventory = await deps.assetsProvider()
         guard generation == sessionGeneration, !isShutDown else {
             throw MLSmartSearchQueryError.staleEpoch
@@ -1504,21 +1502,20 @@ public actor MLSmartSearchLifecycle {
                 nativeUIDs = await nativeSearch.search(text, scope: scope, limit: limit)
             }
         }
-        var peopleUIDs: Set<PhotoUID> = []
-        if includeNames, scope == .all, allowsPeople, initialInventory.isAuthoritativeForFaces,
-            let found = try? await deps.faces?.read({ try $0.photos(ofPeopleNamed: text) })
-        {
-            peopleUIDs = found
-        }
+        let names = includeNames && scope == .all ? try? await readNames(for: text) : nil
         let currentInventory = await deps.assetsProvider()
         guard generation == sessionGeneration, allowsPeople,
             currentInventory.sourceEpoch == initialInventory.sourceEpoch
         else { throw MLSmartSearchQueryError.staleEpoch }
         try Task.checkCancellation()
-        if revision !== peopleRevision || !revision.valid { peopleUIDs.removeAll() }
-        if let semanticFailure, peopleUIDs.isEmpty && nativeUIDs.isEmpty { throw semanticFailure }
+        // A name finds every active photo of its person in library order, beyond the ranked candidate limit.
+        let people =
+            names.flatMap {
+                $0.revision.valid ? currentInventory.faceUIDs(matching: Set($0.photos)) : nil
+            } ?? []
+        if let semanticFailure, people.isEmpty && nativeUIDs.isEmpty { throw semanticFailure }
         // A picked person can still be searched by filename when no ranking model is configured.
-        guard hasBackend || !peopleUIDs.isEmpty || (!includeNames && scope == .all && persistent.selectedModelID == nil)
+        guard hasBackend || !people.isEmpty || (!includeNames && scope == .all && persistent.selectedModelID == nil)
         else {
             throw MLSmartSearchQueryError.unavailable
         }
@@ -1526,11 +1523,10 @@ public actor MLSmartSearchLifecycle {
             scope == .all
             ? MLSearchRankFusion.interleaved([semanticUIDs, nativeUIDs], limit: limit)
             : Array((semanticRequested ? semanticUIDs : nativeUIDs).prefix(limit))
-        // A name finds every photo of its person, in library order and beyond the limit of the ranked candidates.
-        let people = currentInventory.faceUIDs(matching: peopleUIDs)
         let missing = currentInventory.missingUIDs(in: ranked)
         let ordinary = PhotoSearchMatches(rankedUIDs: ranked.filter { !missing.contains($0) })
-        return MLQueryMatches(matches: ordinary.including(people: people), names: people.isEmpty ? nil : revision)
+        return MLQueryMatches(
+            matches: ordinary.including(people: people), names: people.isEmpty ? nil : names?.revision)
     }
 
     func pickedPersonMatches(
@@ -2127,7 +2123,7 @@ public actor MLSmartSearchLifecycle {
             case .rest(let rest): faceRest = rest
             case .deferred(let rest, let step):
                 faceRest = rest
-                lastFaceStep = step
+                if let step { lastFaceStep = step }
                 faceWorkPending = false
             case .removal:
                 await deps.faces?.removeMissingPhotos(
