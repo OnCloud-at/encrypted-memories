@@ -3043,6 +3043,9 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let originals = await finder.confirmNoPendingMerges()
         XCTAssertTrue(originals, "the permanently deleted keeper alone held those details")
 
+        // Neither original alone holds the video and the tag.
+        server.setTags([9999], of: other)
+        intent.recoveryRequirements?[other.nodeID]?.tags = [9999]
         intent.recoveryRequirements?[kept.nodeID]?.files.insert(.init(link: "video", hash: hash("video")))
         intent.recoveryRequirements?[kept.nodeID]?.namedRelatedLinks = ["video"]
         intent.recoveryRequirements?[kept.nodeID]?.relatedDetails = ["video": [Data(repeating: 2, count: 32)]]
@@ -3054,6 +3057,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertTrue(twin, "only the permanently deleted video had those details")
 
         // The last original still carries the other source, but never had the keeper's album.
+        server.setTags([9999], of: source)
         server.personTrash(other)
         server.personEmptyTrash()
         XCTAssertTrue(mergeJournal.record([intent]))
@@ -3199,7 +3203,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
             XCTAssertFalse(allowed)
             XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
             let saved = try XCTUnwrap(mergeJournal.pendingMerges()?.first)
-            base.personRestore(kept)
+            await finder.resolvePendingMerges()
+            XCTAssertEqual(state(of: kept), .active, "a trashed keeper still has its own camera details")
             let afterRestore = await finder.confirmNoPendingMerges()
             XCTAssertTrue(afterRestore)
 
