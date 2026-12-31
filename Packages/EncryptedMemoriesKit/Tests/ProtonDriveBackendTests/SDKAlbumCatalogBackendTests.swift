@@ -1196,17 +1196,10 @@ struct SDKNodeBatchReadTests {
         await client.duringNextEnumeration {
             try await backend.leaveSharedAlbum(AlbumNodeIdentifier(volumeID: "volume", nodeID: "another"))
         }
-        let items = uids(originals).map { PhotoItem(uid: $0, captureTime: .distantPast, mediaType: "image/jpeg") }
-        let archive = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".zip")
-        defer { try? FileManager.default.removeItem(at: archive) }
         let previous = await client.getNodeCalls
-        try await OriginalExportWriter.writeArchive(items: items, to: archive, provider: client) { _ in }
+        try await checkArchiveNames(originals, client: client)
         #expect(await client.leftSharedNodeIdentifiers.count == 2)
-        #expect(await client.getNodeCalls == previous + items.count)
-        let bytes = try Data(contentsOf: archive)
-        for item in items {
-            #expect(bytes.range(of: Data((item.uid.nodeID + ".jpg").utf8)) != nil)
-        }
+        #expect(await client.getNodeCalls == previous + originals.count)
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -1444,12 +1437,18 @@ struct SDKNodeBatchReadTests {
         await configured(originals, client: client)
         await client.failNode(
             originals[2].uid.sdkCompatibleIdentifier, with: ProtonFailureTestFixture.api(httpCode: 503, wrapped: true))
+        try await checkArchiveNames(originals, client: client, excluding: 2)
+    }
+
+    private func checkArchiveNames(
+        _ originals: [PhotoNode], client: FakeSDKPhotoCatalogClient, excluding failedIndex: Int? = nil
+    ) async throws {
         let items = uids(originals).map { PhotoItem(uid: $0, captureTime: .distantPast, mediaType: "image/jpeg") }
         let archive = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".zip")
         defer { try? FileManager.default.removeItem(at: archive) }
         try await OriginalExportWriter.writeArchive(items: items, to: archive, provider: client) { _ in }
         let bytes = try Data(contentsOf: archive)
-        for index in [0, 1, 3] {
+        for index in items.indices where index != failedIndex {
             #expect(bytes.range(of: Data((items[index].uid.nodeID + ".jpg").utf8)) != nil)
         }
     }
