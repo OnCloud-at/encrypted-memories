@@ -11,10 +11,6 @@ public struct TimelineView: View {
     /// The AppKit thumbnail feed that wraps `model.feed`; the Metal grid draws its images.
     private let feed: ThumbnailFeed
     @Binding private var level: Int
-    /// Leading overlap of the floating sidebar (0 when collapsed). The grid lays its tiles out past this inset
-    /// itself, but the SwiftUI placeholder/empty/error states are plain centered views - without this they'd
-    /// center over the full detail width (which runs under the sidebar) and read as shifted too far left.
-    @Environment(\.gridLeadingEventInset) private var leadingInset: CGFloat
     private let emptyLibraryBackupAction: LibraryEmptyBackupAction?
     private let onOpen: (PhotoItem, [PhotoItem]) -> Void
     private let proxy: GridProxy<PhotoUID>?
@@ -42,7 +38,6 @@ public struct TimelineView: View {
     private let dragOutProvider: (any OriginalFileProvider)?
     private let onDragOutFailed: ((DragOutFailureKind) -> Void)?
     private let gridProfile: GridLevelProfile
-    private let gridProfileResolver: TimelineGridProfileResolver?
     private let gridFillOrder: GridFillOrder
     private let initialViewportPlacement: TimelineInitialViewportPlacement
     @State private var searchProjection: TimelineSearchProjection?
@@ -90,8 +85,6 @@ public struct TimelineView: View {
         self.gridProfile = gridProfile
         self.gridFillOrder = gridFillOrder
         self.initialViewportPlacement = initialViewportPlacement
-        let productionConfig = TimelineGridProfileConfiguration.production
-        self.gridProfileResolver = gridProfile == productionConfig.defaultProfile ? productionConfig.resolver : nil
         self.proxy = proxy
         self.routeScrollGeneration = routeScrollGeneration
         self.routeInitialScrollAnchor = routeInitialScrollAnchor
@@ -122,29 +115,22 @@ public struct TimelineView: View {
             switch model.gridState {
             case .loading:
                 // Route switches (RAW / album / trash …) show the same animated Proton mark as the app's launch
-                // veil - never a black surface, never a stale grid. The leading inset keeps the 64pt mark
-                // centered in the visible area when the floating sidebar is open.
+                // veil - never a black surface, never a stale grid.
                 if isOffline {
                     OfflineContentUnavailableView()
-                        .padding(.leading, leadingInset)
                 } else {
                     GridLoadingMark()
-                        .padding(.leading, leadingInset)
                 }
             case .empty where collection?.content == .failed, .loaded where collection?.content == .failed:
                 LibraryLoadErrorView(retryCollection: onRetryCollection)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.leading, leadingInset)
             case .empty:
                 LibraryEmptyView(filter: model.filter, backupAction: emptyLibraryBackupAction)
-                    .padding(.leading, leadingInset)
             case .failed(let message, let retryable):
                 if isOffline {
                     OfflineContentUnavailableView()
-                        .padding(.leading, leadingInset)
                 } else {
                     errorState(message, retryable: retryable)
-                        .padding(.leading, leadingInset)
                 }
             case .loaded:
                 let showsMonthLabels = gridProfile.showsMonthLabels(level: level)
@@ -153,7 +139,6 @@ public struct TimelineView: View {
                 ZStack(alignment: .trailing) {
                     if isEmptySearchResult {
                         searchEmptyState
-                            .padding(.leading, leadingInset)
                     } else if !displayedItems.isEmpty {
                         MetalProductionGridView(
                             sections: displayedSections,
@@ -165,7 +150,6 @@ public struct TimelineView: View {
                             routeScrollGeneration: routeScrollGeneration,
                             routeInitialScrollAnchor: routeInitialScrollAnchor,
                             gridProfile: gridProfile,
-                            gridProfileResolver: gridProfileResolver,
                             gridFillOrder: gridFillOrder,
                             initialViewportPlacement: initialViewportPlacement,
                             onOpen: onOpen,
@@ -189,7 +173,8 @@ public struct TimelineView: View {
                             scrollDateLabelTrailingInset: showsScrubber ? scrubberTrailingReservation : 0,
                             scrollDateLabelListID: scrollDateLabelListID
                         )
-                        .ignoresSafeArea(edges: .bottom)
+                        // The grid lies under a sidebar that floats over the library and reads its edge itself.
+                        .ignoresSafeArea(edges: [.leading, .bottom])
 
                         if showsScrubber {
                             TimelineDateScrubber(
@@ -203,7 +188,6 @@ public struct TimelineView: View {
 
                     if isSearchResultPending {
                         GridLoadingMark()
-                            .padding(.leading, leadingInset)
                             .librarySurfaceBackground()
                             .transition(.opacity)
                     }

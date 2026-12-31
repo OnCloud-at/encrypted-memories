@@ -6,151 +6,179 @@ import Testing
 
 @testable import TimelineFeature
 
-/// The real grid host beside a real split view (#183). A test process has no running application, so AppKit does
-/// not animate the sidebar here. The test moves the divider through edge sequences recorded from AppKit's own sidebar
-/// animation instead, and steps the host with a clock it controls. After each step the grid edge must stay with the
-/// sidebar edge. Nothing waits, and the window is never shown. AppKit keeps a sidebar item at least 10 pt wide, so
-/// the fixture shifts every recorded edge by 10 pt; the sidebar then travels between 10 and 230 pt.
+/// The grid host beside a sidebar that lies over it. The system reports such a sidebar as the leading safe area and
+/// lays the host out for each of its frames. The fixture gives the host's container that safe area and steps it
+/// through edges recorded from a real sidebar; a display tick is one `step()`. Nothing waits, and the window is
+/// never shown.
 @MainActor
 @Suite(.serialized, .enabled(if: MTLCreateSystemDefaultDevice() != nil))
 struct MetalGridSidebarFollowHostTests {
-    private static let closedEdge: CGFloat = 10
-    private static let openEdge: CGFloat = 230
-    private static let tolerance: CGFloat = 2
+    private static let open: CGFloat = 220
+    /// The sidebar's edge on every display frame while it opens (220 pt wide).
+    private static let openingEdges: [CGFloat] = [
+        0, 0, 0, 1, 3, 5, 7, 10, 14, 18, 23, 28, 34, 40, 47, 55, 62, 79, 88, 97, 106, 116, 125, 134, 142, 151, 159,
+        167, 174, 181, 187, 193, 198, 203, 207, 211, 216, 218, 219, 220,
+    ]
+    /// The same sidebar while it closes, every fourth display frame.
+    private static let closingEdges: [CGFloat] = [220, 215, 201, 178, 148, 112, 76, 44, 21, 6, 0]
 
-    @Test func theHostKeepsTheGridEdgeWithTheSidebarEdgeThroughRecordedAnimations() throws {
-        let fixture = try SplitHostFixture(sidebarWidth: Self.openEdge)
+    @Test func theGridStaysOnTheSidebarEdgeAndSettlesOnTheFrameItShowed() throws {
+        let fixture = try SafeAreaHostFixture(sidebar: Self.open)
         let host = fixture.host
         let coordinator = host.coordinator
-        var now: CFTimeInterval = 0
-        host.sidebarClock = { now }
-        host.eventLeadingInset = Self.openEdge  // the first inset only arms the grid; no transition yet
-        fixture.layout()
-        #expect(coordinator.contentSize().height > 0)
+        #expect(coordinator.sidebarObstructionInset == Self.open, "the first layout takes the edge at once")
+        #expect(!host.followsSidebar)
 
-        for opening in [false, true, false] {
-            let edges =
-                opening
-                ? GridResizePresentationTests.recordedOpeningEdges
-                : GridResizePresentationTests.recordedClosingEdges
-            let from = opening ? Self.closedEdge : Self.openEdge
-            let to = opening ? Self.openEdge : Self.closedEdge
-            fixture.setSidebarEdge(from)
-            host.eventLeadingInset = to  // the library detail passes the new inset when the toggle starts
-            #expect(coordinator.isSidebarResizing, "a sidebar toggle starts a transition")
-
-            let size = host.bounds.size
-            let sources = coordinator.sidebarPresentationSlots(viewportSize: size, fraction: 0)
-            let targets = coordinator.sidebarPresentationSlots(viewportSize: size, fraction: 1)
-            let leading = try #require(sources.first { $0.column == 0 })
-            let leadingTarget = try #require(targets.first { $0.index == leading.index })
-            let travelX = leadingTarget.rect.minX - leading.rect.minX
-            #expect(abs(travelX) > 100)
-
-            var worstLead: CGFloat = 0
-            var followed = 0
-            for recorded in edges {
-                let edge = recorded + Self.closedEdge
-                fixture.setSidebarEdge(edge)
-                now += 0.004
-                host.step()
-                if edge == to {
-                    #expect(!coordinator.isSidebarResizing, "the transition ends with the sidebar")
-                    break
-                }
-                #expect(coordinator.isSidebarResizing, "the transition follows the sidebar at edge \(edge)")
-                let slots = coordinator.sidebarPresentationSlots(
-                    viewportSize: size, fraction: coordinator.presentationSidebarFraction)
-                guard let slot = slots.first(where: { $0.index == leading.index }) else { continue }
-                let gridEdge = from + (slot.rect.minX - leading.rect.minX) / travelX * (to - from)
-                let lead = (gridEdge - fixture.sidebarEdge) * (to > from ? 1 : -1)
-                if abs(lead) > abs(worstLead) { worstLead = lead }
-                followed += 1
+        for edges in [Self.closingEdges, Self.openingEdges, Self.closingEdges] {
+            var presented: [GridRenderSlot] = []
+            for edge in edges.dropFirst() {
+                fixture.setSidebar(edge)
+                guard host.followsSidebar else { continue }  // the recorded opening rests for two frames first
+                presented = coordinator.resizePresentationSlots(viewportSize: host.bounds.size)
+                let leading = try #require(presented.first { $0.column == 0 })
+                // Beside the sidebar: its edge, the gap that grows with its first 16 points, and the 12 pt margin.
+                #expect(abs(leading.rect.minX - (edge + min(16, edge) + 12)) < 0.001, "edge \(edge)")
+                host.step()  // a busy Mac moves the sidebar only on every second display tick
+                #expect(host.followsSidebar, "one tick without a move does not end the presentation")
             }
-            #expect(followed >= edges.count - 3, "the grid followed \(followed) of \(edges.count) frames")
-            #expect(abs(worstLead) <= Self.tolerance, "the grid edge was \(worstLead) pt from the sidebar edge")
-            #expect(!coordinator.isSidebarResizing)
-            #expect(coordinator.sidebarObstructionInset == to)
+            let last = try #require(edges.last)
+            for _ in 0..<MetalGridScrollHost.quietTicksBeforeSidebarSettle { host.step() }
+            #expect(!host.followsSidebar, "the presentation ends when the sidebar rests")
+            #expect(coordinator.sidebarObstructionInset == last)
+            let end = coordinator.contentSize().height - host.bounds.height
+            #expect(abs(coordinator.scrollOriginY - end) < 1, "a grid at the newest photos stays at the content's end")
+            #expect(
+                MetalGridCoordinator.maxIndexedRectDelta(source: presented, target: fixture.settledSlots()) < 0.001,
+                "the settled grid is the last frame the presentation showed")
         }
     }
 
-    @Test func aHostOutsideASplitViewFollowsTheClockAndEndsAfterTwoHundredTwentyMilliseconds() throws {
-        let fixture = try SplitHostFixture(sidebarWidth: Self.openEdge, hostedInSplitView: false)
+    /// A second toggle during the first: the system puts the sidebar back at once. The grid must show the photos it
+    /// showed before the first toggle.
+    @Test func aSidebarThatTurnsBackLeavesThePhotosInPlace() throws {
+        let fixture = try SafeAreaHostFixture(sidebar: Self.open)
         let host = fixture.host
         let coordinator = host.coordinator
-        var now: CFTimeInterval = 0
-        host.sidebarClock = { now }
-        host.eventLeadingInset = Self.openEdge
-        fixture.layout()
+        fixture.move(through: Self.closingEdges)
+        fixture.move(through: Self.openingEdges)  // a first full pair ends the launch pin to the newest photos
+        let middle = (max(0, coordinator.contentSize().height - host.bounds.height) / 2).rounded()
+        coordinator.clipView?.scroll(to: CGPoint(x: 0, y: middle))
+        let before = fixture.settledSlots()
 
-        host.eventLeadingInset = 0
-        #expect(coordinator.isSidebarResizing)
-        now += 0.2
+        for edge in Self.closingEdges.prefix(4) { fixture.setSidebar(edge) }
+        #expect(host.followsSidebar)
+        fixture.setSidebar(Self.open)
+        for _ in 0..<MetalGridScrollHost.quietTicksBeforeSidebarSettle { host.step() }
+
+        #expect(!host.followsSidebar)
+        #expect(coordinator.scrollOriginY == middle)
+        #expect(MetalGridCoordinator.maxIndexedRectDelta(source: before, target: fixture.settledSlots()) < 0.001)
+    }
+
+    @Test func aSidebarThatMovesDuringAZoomWaitsForItsEnd() throws {
+        let fixture = try SafeAreaHostFixture(sidebar: Self.open)
+        let host = fixture.host
+        let coordinator = host.coordinator
+        fixture.beginZoom()
+        try #require(coordinator.isZoomingLive)
+
+        fixture.setSidebar(0)
+        #expect(!host.followsSidebar)
+        #expect(coordinator.sidebarObstructionInset == Self.open, "the zoom keeps the width it began with")
+
+        coordinator.commitPinchChain(toLevel: coordinator.level, viewportSize: host.bounds.size)
         host.step()
-        #expect(coordinator.isSidebarResizing, "the clock has not run out at 200 ms")
-        now += 0.02
-        host.step()
-        #expect(!coordinator.isSidebarResizing, "the clock ends the transition at 220 ms")
+        fixture.layout()
+        #expect(host.followsSidebar, "the grid takes the edge when the zoom has ended")
+    }
+
+    /// A window resize that begins during a zoom shows no presentation. A sidebar that moves meanwhile must not be lost.
+    @Test func aSidebarThatMovesDuringAWindowResizeWithoutAPresentationIsTakenAtItsEnd() throws {
+        let fixture = try SafeAreaHostFixture(sidebar: Self.open)
+        let host = fixture.host
+        let coordinator = host.coordinator
+        fixture.beginZoom()
+        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: fixture.window)
+        coordinator.commitPinchChain(toLevel: coordinator.level, viewportSize: host.bounds.size)
+        fixture.setSidebar(0)
+        #expect(coordinator.sidebarObstructionInset == Self.open, "the window's resize keeps the grid from following")
+
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: fixture.window)
+        fixture.layout()
+        for _ in 0..<MetalGridScrollHost.quietTicksBeforeSidebarSettle { host.step() }
         #expect(coordinator.sidebarObstructionInset == 0)
+    }
+
+    @Test func aWindowResizeTakesOverFromAMovingSidebar() throws {
+        let fixture = try SafeAreaHostFixture(sidebar: Self.open)
+        let host = fixture.host
+        fixture.setSidebar(148)
+        #expect(host.followsSidebar)
+
+        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: fixture.window)
+        #expect(!host.followsSidebar)
+        #expect(host.coordinator.sidebarObstructionInset == 148)
+        fixture.setSidebar(180)  // the sidebar is still on its way
+        #expect(!host.followsSidebar)
+        #expect(host.coordinator.presentationSidebarInset == 180)
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: fixture.window)
+        #expect(host.coordinator.sidebarObstructionInset == 180)
     }
 }
 
-/// A split view controller with a sidebar item and a detail item that holds the grid host at a fixed, full width,
-/// like the floating sidebar of the library window.
+/// A grid host that fills a container whose leading safe area is the sidebar.
 @MainActor
-private final class SplitHostFixture {
+private final class SafeAreaHostFixture {
     let window: UnseenWindow
-    let split = NSSplitViewController()
-    let sidebarItem: NSSplitViewItem
     let host: MetalGridScrollHost
+    private let container = NSView()
 
-    init(sidebarWidth: CGFloat, hostedInSplitView: Bool = true) throws {
+    init(sidebar: CGFloat) throws {
         _ = NSApplication.shared
         let device = try #require(MTLCreateSystemDefaultDevice())
         host = try #require(
             MetalGridScrollHost(
-                device: device, dataSource: StubMetalGridDataSource(count: 600), gridProfile: .testRegularTimeline))
-        let sidebar = NSViewController()
-        sidebar.view = NSView()
-        let detail = NSViewController()
-        detail.view = NSView()
-        sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
-        sidebarItem.canCollapse = false
-        sidebarItem.minimumThickness = 0
-        sidebarItem.maximumThickness = sidebarWidth
-        split.addSplitViewItem(sidebarItem)
-        split.addSplitViewItem(NSSplitViewItem(viewController: detail))
-        host.frame = NSRect(x: 0, y: 0, width: 1_080, height: 720)
-        host.autoresizingMask = []
-        if hostedInSplitView {
-            window = UnseenWindow(contentViewController: split)
-            window.setContentSize(NSSize(width: 1_080, height: 720))
-            detail.view.addSubview(host)
-        } else {
-            // The controller's view would still lead to the split view controller through the responder chain.
-            window = UnseenWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 1_080, height: 720), styleMask: [.titled], backing: .buffered,
-                defer: true)
-            window.contentView?.addSubview(host)
-        }
+                device: device, dataSource: StubMetalGridDataSource(count: 20_000), gridProfile: .testRegularTimeline))
+        let frame = NSRect(x: 0, y: 0, width: 1_080, height: 720)
+        window = UnseenWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
+        container.frame = frame
+        host.frame = frame
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+        window.contentView?.addSubview(container)
+        setSidebar(sidebar)
+    }
+
+    func setSidebar(_ edge: CGFloat) {
+        container.additionalSafeAreaInsets = NSEdgeInsets(top: 0, left: edge, bottom: 0, right: 0)
         layout()
-        setSidebarEdge(sidebarWidth)
     }
 
-    func layout() {
-        split.view.layoutSubtreeIfNeeded()
-        host.layoutSubtreeIfNeeded()
+    func layout() { container.layoutSubtreeIfNeeded() }
+
+    func beginZoom() {
+        let centre = CGPoint(x: host.bounds.midX, y: host.bounds.midY)
+        let content = CGPoint(x: centre.x, y: host.coordinator.scrollOriginY + centre.y)
+        host.coordinator.beginLiveZoom(cursorContentPoint: content, viewportPoint: centre)
     }
 
-    func setSidebarEdge(_ edge: CGFloat) {
-        split.splitView.setPosition(edge, ofDividerAt: 0)
-        split.view.layoutSubtreeIfNeeded()
+    /// Moves the sidebar through `edges` and lets it rest until the grid has settled.
+    func move(through edges: [CGFloat]) {
+        for edge in edges { setSidebar(edge) }
+        for _ in 0..<MetalGridScrollHost.quietTicksBeforeSidebarSettle { host.step() }
     }
 
-    /// The right edge of the sidebar in window coordinates.
-    var sidebarEdge: CGFloat {
-        let view = sidebarItem.viewController.view
-        return view.convert(view.bounds, to: nil).maxX
+    /// The slots of the settled grid in the host's coordinates.
+    func settledSlots() -> [GridRenderSlot] {
+        let coordinator = host.coordinator
+        let plan = coordinator.engine.framePlan(
+            level: coordinator.level, viewportSize: coordinator.layoutViewportSize,
+            scrollOffset: CGPoint(x: 0, y: coordinator.scrollOriginY), overscan: 0)
+        return plan.visibleSlots.map {
+            GridRenderSlot(
+                index: $0.index, column: $0.column, row: $0.row,
+                rect: $0.viewportRect.offsetBy(dx: coordinator.leadingObstructionInset, dy: 0))
+        }
     }
 }
 

@@ -32,6 +32,19 @@ final class AppSettingsDefaultTests: XCTestCase {
             expected: true, read: MapAndPlacesPolicy.isEnabled)
     }
 
+    func testTheSidebarKeepsADraggedWidthAndIgnoresAWidthOutsideItsLimits() throws {
+        let suite = "AppSettingsDefaultTests.sidebar.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(SidebarPersistence.resolvedWidth(defaults: defaults), SidebarMetrics.defaultWidth)
+
+        SidebarPersistence.saveWidth(300, defaults: defaults)
+        XCTAssertEqual(SidebarPersistence.resolvedWidth(defaults: defaults), 300)
+        SidebarPersistence.saveWidth(0, defaults: defaults)  // a hidden sidebar reports no width
+        SidebarPersistence.saveWidth(SidebarMetrics.maxWidth + 1, defaults: defaults)
+        XCTAssertEqual(SidebarPersistence.resolvedWidth(defaults: defaults), 300)
+    }
+
     func testUnsetWidgetsStayOffAndPreserveSavedValues() throws {
         try assertPreference(
             key: AppSettingsKey.widgetsEnabled,

@@ -61,7 +61,6 @@ struct MainView: View {
 
     /// Suspends the title-bar frost while the Metal surface is being scaled during resize.
     @State private var gridLiveResizeActive = false
-    @State private var sidebarOpen: Bool
     @State private var sidebarWidth: CGFloat
     @State private var columnVisibility: NavigationSplitViewVisibility  // native sidebar show/hide
     @State private var restoredInitialSidebarVisibility = false
@@ -131,12 +130,6 @@ struct MainView: View {
     // below this, so the open/close zoom must fly the photo into the SAME region to avoid a shrink/jump.
     @State private var topBarInset: CGFloat = 0
     @State private var networkMonitor = NetworkMonitor.shared
-    // The floating sidebar width is the grid's leading obstruction. Keep it stable during resize so geometry
-    // is not recomputed per frame.
-    private var leadingObstructionInset: CGFloat { columnVisibility == .detailOnly ? 0 : sidebarWidth }
-    /// The sidebar's show and hide timing. Every surface that follows the sidebar uses it, like the grid's
-    /// `MetalGridScrollHost`: two different curves lay the window out for the longer one and let the viewer trail.
-    private static let sidebarAnimation = Animation.easeInOut(duration: 0.22)
     // Selection + export.
     @State private var selectionMode = false
     @State private var selectedUIDs: Set<PhotoUID> = []
@@ -228,7 +221,6 @@ struct MainView: View {
         // leaves AppKit's navigation toolbar item at x=22, underneath the traffic lights, until the first real
         // sidebar toggle. Restore the persisted visibility after the first rendered revision, while the launch
         // cover is still up, so AppKit establishes the native sidebar/titlebar geometry first.
-        _sidebarOpen = State(initialValue: true)
         _sidebarWidth = State(initialValue: width)
         _columnVisibility = State(initialValue: .all)
     }
@@ -284,9 +276,8 @@ struct MainView: View {
     var body: some View {
         ZStack {
             // NATIVE shell: NavigationSplitView gives the macOS-26 floating Liquid-Glass sidebar (native title,
-            // toggle, glass to the top corner) for free. The detail's Metal grid extends UNDER the floating
-            // sidebar via `.ignoresSafeArea(.container, edges: [.top, .leading])`, while its content is laid out
-            // only in the unobscured area (the leading-obstruction inset = the detail's leading safe-area inset).
+            // toggle, glass to the top corner) for free. The sidebar floats over the detail column and is its
+            // leading safe area. The grid extends under it; everything else is laid out beside it.
             synchronizedToolbar {
                 NavigationSplitView(columnVisibility: $columnVisibility) {
                     SidebarView(
@@ -311,11 +302,22 @@ struct MainView: View {
                             Task { await addDroppedPhotos(uids, to: album) }
                         }
                     )
-                    // Fixed width. (The OS still draws a resize cursor on the divider even though the column is not
-                    // user-resizable - an AppKit quirk we accept; min==ideal==max did not change it.)
-                    .navigationSplitViewColumnWidth(sidebarWidth)
+                    // A person can drag the sidebar's edge within the limits. The system clamps the drag; the app
+                    // remembers the width. The width modifier must stay outermost, or the limits do not apply.
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.width
+                    } action: {
+                        SidebarPersistence.saveWidth($0)
+                    }
+                    .navigationSplitViewColumnWidth(
+                        min: SidebarMetrics.minWidth, ideal: sidebarWidth, max: SidebarMetrics.maxWidth)
                 } detail: {
-                    libraryDetail
+                    // The split view lays the detail column out beside the sidebar on every frame. Everything that
+                    // covers the library sits in this column, so nothing follows the sidebar on its own.
+                    ZStack {
+                        libraryDetail
+                        libraryCovers
+                    }
                 }
             }
             .task(id: model.albumCatalogRevision) { await loadAlbums() }
@@ -405,12 +407,8 @@ struct MainView: View {
             }
             .onDisappear(perform: handleDisappear)
             .onChange(of: columnVisibility) { _, newValue in
-                // The NATIVE split-view toggle drives columnVisibility - mirror it back into our open-state +
-                // persistence (the ⌥⌘S path goes through toggleSidebar() which sets both).
-                let visible = newValue != .detailOnly
-                guard visible != sidebarOpen else { return }
-                sidebarOpen = visible
-                SidebarPersistence.saveVisible(visible)
+                // The sidebar button, the shortcut and the system all end here.
+                SidebarPersistence.saveVisible(newValue != .detailOnly)
             }
             .onReceive(NotificationCenter.default.publisher(for: .encryptedMemoriesToggleSidebar)) { _ in
                 guard MacAppProtection.shared.gate.admits(.app) else { return }
@@ -465,109 +463,6 @@ struct MainView: View {
             .sheet(isPresented: $uploadCoordinator.isDestinationSheetPresented) {
                 UploadDestinationSheet(coordinator: uploadCoordinator)
             }
-
-            // Library Map route. Match the other library routes with a plain unavailable surface until the
-            // location index contains a place; rendering an empty world map only adds visual noise.
-            if selection == .map && mapAndPlacesEnabled {
-                let locationIndex = OfflineLibraryManager.shared.locationIndex
-                Group {
-                    if locationIndex.coordinates.isEmpty {
-                        mapEmptyState
-                    } else {
-                        LibraryMapScreen(
-                            LibraryMapView(
-                                index: locationIndex,
-                                openingViewResetSignal: mapResetSignal,
-                                thumbnail: { feed.memoryImage(for: $0) },
-                                loadThumbnail: { await feed.cachedImage(for: $0) },
-                                onSelectPhoto: { openPhotoByUID($0) },
-                                onSelectCluster: { uids, coordinate in
-                                    showMapCluster(uids: uids, coordinate: coordinate)
-                                }))
-                    }
-                }
-                .padding(.leading, leadingObstructionInset)
-                .animation(Self.sidebarAnimation, value: leadingObstructionInset)
-                .ignoresSafeArea()
-            }
-
-            if selection == .duplicates, let duplicates {
-                MacDuplicatesView(
-                    model: duplicates,
-                    thumbnailFeed: feed,
-                    topInset: topBarInset,
-                    route: $duplicatesRoute,
-                    confirmsMergeAll: $confirmsDuplicateMergeAll,
-                    item: { timelineModel.allLibraryItem(matching: $0) },
-                    libraryRevision: timelineModel.wholeLibraryContentRevision,
-                    onOpen: { openDuplicate($0, inGroup: $1, of: $2) }
-                )
-                .padding(.leading, leadingObstructionInset)
-                .animation(Self.sidebarAnimation, value: leadingObstructionInset)
-                .ignoresSafeArea()
-            }
-
-            if selection == .map, mapClusterPresentation != nil {
-                TimelineView(
-                    model: mapClusterModel,
-                    feed: feed,
-                    level: $level,
-                    gridFillOrder: .topLeading,
-                    initialViewportPlacement: .oldest,
-                    proxy: mapClusterGridProxy,
-                    routeScrollGeneration: mapClusterRouteGeneration,
-                    routeInitialScrollAnchor: nil,
-                    searchText: committedSearchText,
-                    isSearchPending: isCommittedSemanticSearchPending,
-                    semanticMatches: committedSemanticMatches,
-                    requiredUIDs: committedSuggestionMatches,
-                    selectionMode: selectionMode,
-                    media: backend,
-                    metadataProvider: backend,
-                    favoriteUIDs: favorites,
-                    isOffline: !networkMonitor.isOnline,
-                    dragOutProvider: backend,
-                    onDragOutFailed: { dragOutFailureMessage = $0.localizedMessage },
-                    onSelectionChange: { selectedUIDs = $0 }
-                ) { item, items in
-                    openPhoto(item, items, proxy: mapClusterGridProxy)
-                }
-                // This root-ZStack sibling sits above the NavigationSplitView, unlike its detail-hosted primary
-                // grid. Move the whole surface beside the floating sidebar and keep the Metal host's local
-                // obstruction at zero so the sidebar is neither covered nor applied twice.
-                .padding(.leading, leadingObstructionInset)
-                .animation(Self.sidebarAnimation, value: leadingObstructionInset)
-                .ignoresSafeArea(.container, edges: [.top, .bottom])
-                .environment(\.gridTopBarInset, topBarInset)
-                .transition(.opacity)
-            }
-
-            // Keep the viewer mounted during interactive dismissal so its pinch gesture remains active.
-            if let viewerModel, zoom == nil || zoom?.interactive == true {
-                PhotoViewerView(
-                    model: viewerModel,
-                    onClose: { closePhoto() },
-                    onPinchDismissBegan: beginInteractiveDismiss,
-                    onPinchDismissChanged: updateInteractiveDismiss,
-                    onPinchDismissEnded: { endInteractiveDismiss(shouldClose: $0) },
-                    isDismissing: zoom?.interactive == true,
-                    // A group of duplicates shows its photos in the filmstrip of the viewer.
-                    itemFilmstripLabel: viewerGroup(of: viewerModel)?.filmstripLabel
-                )
-                // Keep the viewer beside the floating sidebar. The inset matches the zoom overlay's content rect.
-                .padding(.leading, leadingObstructionInset)
-                .animation(Self.sidebarAnimation, value: leadingObstructionInset)  // slide with the sidebar toggle
-                // Do not hide the view with opacity while dismissing. Keep it hit-testable so the gesture cannot
-                // reach the grid behind it.
-            }
-
-            // Shared-element zoom overlay: a single image morphing between the cell and fullscreen.
-            if let zoom { zoomOverlay(zoom) }
-
-            uploadRefreshBanner
-
-            UndoNoticeOverlay(
-                notice: $undoNotice, bottomPadding: 64, leadingObstructionInset: leadingObstructionInset)
         }
         .background(
             // Reads the real top safe-area inset (= native toolbar height) so the zoom transition and the
@@ -595,7 +490,6 @@ struct MainView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { onThisDay.model?.sceneDidBecomeActive() }
         }
-        .animation(Self.sidebarAnimation, value: sidebarOpen)
         .sheet(isPresented: $showCreateAlbum) {
             AlbumCreationSheet(
                 coordinator: albumActions,
@@ -773,6 +667,100 @@ struct MainView: View {
         Task { await changeMonitor.stop() }
     }
 
+    /// What covers the library inside the detail column: the map, Duplicates, the photos of a place, the open photo
+    /// and the notices.
+    @ViewBuilder private var libraryCovers: some View {
+        // Library Map route. Match the other library routes with a plain unavailable surface until the
+        // location index contains a place; rendering an empty world map only adds visual noise.
+        if selection == .map && mapAndPlacesEnabled {
+            let locationIndex = OfflineLibraryManager.shared.locationIndex
+            Group {
+                if locationIndex.coordinates.isEmpty {
+                    mapEmptyState
+                } else {
+                    LibraryMapScreen(
+                        LibraryMapView(
+                            index: locationIndex,
+                            openingViewResetSignal: mapResetSignal,
+                            thumbnail: { feed.memoryImage(for: $0) },
+                            loadThumbnail: { await feed.cachedImage(for: $0) },
+                            onSelectPhoto: { openPhotoByUID($0) },
+                            onSelectCluster: { uids, coordinate in
+                                showMapCluster(uids: uids, coordinate: coordinate)
+                            }))
+                }
+            }
+            .ignoresSafeArea(.container, edges: .vertical)
+        }
+
+        if selection == .duplicates, let duplicates {
+            MacDuplicatesView(
+                model: duplicates,
+                thumbnailFeed: feed,
+                topInset: topBarInset,
+                route: $duplicatesRoute,
+                confirmsMergeAll: $confirmsDuplicateMergeAll,
+                item: { timelineModel.allLibraryItem(matching: $0) },
+                libraryRevision: timelineModel.wholeLibraryContentRevision,
+                onOpen: { openDuplicate($0, inGroup: $1, of: $2) }
+            )
+            .ignoresSafeArea(.container, edges: .vertical)
+        }
+
+        if selection == .map, mapClusterPresentation != nil {
+            TimelineView(
+                model: mapClusterModel,
+                feed: feed,
+                level: $level,
+                gridFillOrder: .topLeading,
+                initialViewportPlacement: .oldest,
+                proxy: mapClusterGridProxy,
+                routeScrollGeneration: mapClusterRouteGeneration,
+                routeInitialScrollAnchor: nil,
+                searchText: committedSearchText,
+                isSearchPending: isCommittedSemanticSearchPending,
+                semanticMatches: committedSemanticMatches,
+                requiredUIDs: committedSuggestionMatches,
+                selectionMode: selectionMode,
+                media: backend,
+                metadataProvider: backend,
+                favoriteUIDs: favorites,
+                isOffline: !networkMonitor.isOnline,
+                dragOutProvider: backend,
+                onDragOutFailed: { dragOutFailureMessage = $0.localizedMessage },
+                onSelectionChange: { selectedUIDs = $0 }
+            ) { item, items in
+                openPhoto(item, items, proxy: mapClusterGridProxy)
+            }
+            .ignoresSafeArea(.container, edges: .vertical)
+            .environment(\.gridTopBarInset, topBarInset)
+            .transition(.opacity)
+        }
+
+        // Keep the viewer mounted during interactive dismissal so its pinch gesture remains active.
+        if let viewerModel, zoom == nil || zoom?.interactive == true {
+            PhotoViewerView(
+                model: viewerModel,
+                onClose: { closePhoto() },
+                onPinchDismissBegan: beginInteractiveDismiss,
+                onPinchDismissChanged: updateInteractiveDismiss,
+                onPinchDismissEnded: { endInteractiveDismiss(shouldClose: $0) },
+                isDismissing: zoom?.interactive == true,
+                // A group of duplicates shows its photos in the filmstrip of the viewer.
+                itemFilmstripLabel: viewerGroup(of: viewerModel)?.filmstripLabel
+            )
+            // Do not hide the view with opacity while dismissing. Keep it hit-testable so the gesture cannot
+            // reach the grid behind it.
+        }
+
+        // Shared-element zoom overlay: a single image morphing between the cell and fullscreen.
+        if let zoom { zoomOverlay(zoom) }
+
+        uploadRefreshBanner
+
+        UndoNoticeOverlay(notice: $undoNotice, bottomPadding: 64)
+    }
+
     private var libraryDetail: some View {
         Group {
             if showsTemporalBrowser {
@@ -784,11 +772,6 @@ struct MainView: View {
                     onSelectYear: selectTemporalYear,
                     onOpenPhotos: { item, items in openPhoto(item, items, proxy: nil) }
                 )
-                // The temporal browser is a SwiftUI surface rather than the Metal grid, so it must consume the
-                // floating sidebar obstruction explicitly. Keep its visible content and hit targets beside the
-                // sidebar while the shared root still extends beneath the native title bar.
-                .padding(.leading, leadingObstructionInset)
-                .animation(reduceMotion ? nil : Self.sidebarAnimation, value: leadingObstructionInset)
                 .transition(.opacity)
             } else {
                 TimelineView(
@@ -834,7 +817,7 @@ struct MainView: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: temporalMode)
-        .ignoresSafeArea(.container, edges: [.top, .leading])
+        .ignoresSafeArea(.container, edges: .top)
         .overlay {
             OnThisDayRevealHighlightView(highlight: onThisDayPlacement.highlight)
         }
@@ -872,7 +855,6 @@ struct MainView: View {
             recommitSuggestionTitle()
         }
         // Keep the native Liquid Glass toolbar. The real insets keep grid and viewer geometry aligned.
-        .environment(\.gridLeadingEventInset, leadingObstructionInset)
         .environment(\.gridTopBarInset, topBarInset)
         .onChange(of: searchText) { _, value in
             if searchDebounce.shouldCommitFieldEdit(
@@ -1069,8 +1051,7 @@ struct MainView: View {
                 hasThumbnailWork: backgroundLibraryActivityActive,
                 showsLibrary: viewerModel == nil && selection.hasTimeline),
             message: message,
-            state: visualState,
-            leadingObstructionInset: leadingObstructionInset
+            state: visualState
         )
     }
 
@@ -1091,29 +1072,31 @@ struct MainView: View {
     }
 
     @ViewBuilder private func zoomOverlay(_ z: ZoomTransition) -> some View {
-        GeometryReader { geo in
-            // This layer uses window coordinates to match the cell frames.
-            // The content rectangle excludes the top bar and floating sidebar.
-            let contentRect = CGRect(
-                x: leadingObstructionInset, y: topBarInset,
-                width: max(0, geo.size.width - leadingObstructionInset),
-                height: max(0, geo.size.height - topBarInset))
-            let full = ViewerZoomGeometry.aspectFitRect(mediaSize: z.image.size, in: contentRect)
-            let p = max(0, min(1, z.progress))
-            let frame = Self.lerpRect(z.cellFrame, full, p)
-            let imageSize = ViewerZoomGeometry.aspectFillSize(mediaSize: z.image.size, viewportSize: frame.size)
-            ZStack {
-                ProtonColor.libraryViewerSurface.opacity(p)  // Reveals the grid as the photo shrinks.
-                    .padding(.leading, leadingObstructionInset)  // Covers only the detail area.
-                Image(nsImage: z.image)
-                    .resizable()
-                    .frame(width: imageSize.width, height: imageSize.height)
-                    .frame(width: frame.width, height: frame.height)
-                    .clipped()
-                    .position(x: frame.midX, y: frame.midY)
+        // The outer reader is the detail beside the sidebar and below the top bar. The inner layer covers the window
+        // and uses its coordinates, to match the cell frames.
+        GeometryReader { detail in
+            let detailFrame = detail.frame(in: .global)
+            GeometryReader { window in
+                let origin = window.frame(in: .global).origin
+                let contentRect = detailFrame.offsetBy(dx: -origin.x, dy: -origin.y)
+                let full = ViewerZoomGeometry.aspectFitRect(mediaSize: z.image.size, in: contentRect)
+                let p = max(0, min(1, z.progress))
+                let frame = Self.lerpRect(z.cellFrame, full, p)
+                let imageSize = ViewerZoomGeometry.aspectFillSize(
+                    mediaSize: z.image.size, viewportSize: frame.size)
+                ZStack {
+                    ProtonColor.libraryViewerSurface.opacity(p)  // Reveals the grid as the photo shrinks.
+                        .padding(.leading, contentRect.minX)  // Covers only the detail area.
+                    Image(nsImage: z.image)
+                        .resizable()
+                        .frame(width: imageSize.width, height: imageSize.height)
+                        .frame(width: frame.width, height: frame.height)
+                        .clipped()
+                        .position(x: frame.midX, y: frame.midY)
+                }
             }
+            .ignoresSafeArea()
         }
-        .ignoresSafeArea()
         .allowsHitTesting(false)
     }
 
@@ -2965,11 +2948,8 @@ struct MainView: View {
     // MARK: - Sidebar
 
     private func toggleSidebar() {
-        withAnimation(Self.sidebarAnimation) {
-            sidebarOpen.toggle()
-            columnVisibility = sidebarOpen ? .all : .detailOnly  // drive the native split view
-        }
-        SidebarPersistence.saveVisible(sidebarOpen)
+        // The system moves the sidebar with its own timing; the animation only asks it to move and not to jump.
+        withAnimation { columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
     }
 
     private func restoreInitialSidebarVisibilityIfNeeded() {
@@ -2980,10 +2960,7 @@ struct MainView: View {
         // This is called only after the first content frame or a settled empty/error state. By then AppKit has
         // committed the `.all` mount. Drive the same native transition as a real sidebar toggle so AppKit also
         // establishes its titlebar navigation region; the launch cover and its 250 ms settle barrier hide it.
-        withAnimation(Self.sidebarAnimation) {
-            sidebarOpen = false
-            columnVisibility = .detailOnly
-        }
+        withAnimation { columnVisibility = .detailOnly }
     }
 
     // MARK: - Download / export

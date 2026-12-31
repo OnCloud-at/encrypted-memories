@@ -53,7 +53,6 @@ public struct GridLevelMetrics: Equatable, Sendable {
     public let interSectionSpacing: CGFloat
     public let monthLabels: Bool
     public let supportedContentModes: Set<TileContentDisplayMode>
-    public let defaultContentMode: TileContentDisplayMode
     public let transitionKindToNext: GridTransitionKind?
 
     public var semanticRole: GridLevelSemanticRole {
@@ -63,7 +62,6 @@ public struct GridLevelMetrics: Equatable, Sendable {
     public init(
         levelID: Int, nominalColumns: Int, gap: CGFloat, monthLabels: Bool,
         supportedContentModes: Set<TileContentDisplayMode> = [.squareFillCrop],
-        defaultContentMode: TileContentDisplayMode = .squareFillCrop,
         transitionKindToNext: GridTransitionKind? = nil,
         headerHeight: CGFloat = 0, interSectionSpacing: CGFloat = 0
     ) {
@@ -72,7 +70,6 @@ public struct GridLevelMetrics: Equatable, Sendable {
         self.gap = gap
         self.monthLabels = monthLabels
         self.supportedContentModes = supportedContentModes
-        self.defaultContentMode = defaultContentMode
         self.transitionKindToNext = transitionKindToNext
         self.headerHeight = headerHeight
         self.interSectionSpacing = interSectionSpacing

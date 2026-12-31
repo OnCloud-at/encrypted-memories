@@ -24,9 +24,7 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     private var memoryPressureRegistration: MemoryPressureRegistration?
     private var dataSource: MetalGridDataSource
     private let budget: MetalGridBudget
-    private(set) var gridProfile: GridLevelProfile
-    /// The level each grid profile last showed, so window resizes across a profile width keep the density.
-    private var profileLevelMemory = GridProfileLevelMemory()
+    let gridProfile: GridLevelProfile
     private var fillOrder: GridFillOrder = .newestBottomTrailing
 
     /// Fired once for each installed data source when a frame draws its first resident visible thumbnail.
@@ -332,49 +330,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
 
     func setUserInteractionActive(_ active: Bool, owner: ThumbnailInteractionOwner) {
         dataSource.setUserInteractionActive(active, owner: owner)
-    }
-
-    @discardableResult
-    func applyGridProfile(
-        _ newProfile: GridLevelProfile,
-        oldFrame: CGRect,
-        newFrame: CGRect,
-        oldScrollY: CGFloat,
-        wasBottomPinned: Bool,
-        targetCommittedPhase: Int? = nil,
-        levelMapping: GridProfileRebaseLevelMapping = .closestVisualMatch
-    ) -> GridProfileRebaseResult? {
-        guard newProfile.id != gridProfile.id else { return nil }
-        // The size match picks the level only when the memory has none; another mapping is the caller's decision.
-        let remembered =
-            levelMapping == .closestVisualMatch
-            ? profileLevelMemory.remembered(leaving: gridProfile.id, at: level, entering: newProfile.id) : nil
-        let mapping = remembered.map { GridProfileRebaseLevelMapping.explicit($0) } ?? levelMapping
-        var targetEngine = SquareTileGridEngine(
-            sectionCounts: dataSource.sectionCounts, profile: newProfile,
-            fillOrder: fillOrder)
-        targetEngine.topInset = topBarInset
-        let result = engine.rebasedScrollOffsetForProfileChange(
-            GridProfileRebaseInput(
-                targetEngine: targetEngine,
-                oldViewportFrame: oldFrame,
-                newViewportFrame: newFrame,
-                oldScrollY: oldScrollY,
-                sourceLevel: level,
-                sourceCommittedPhase: currentPhase(),
-                targetCommittedPhase: targetCommittedPhase,
-                wasBottomPinned: wasBottomPinned,
-                levelMapping: mapping
-            ))
-        if levelMapping == .closestVisualMatch { profileLevelMemory.arrived(in: newProfile.id, at: result.targetLevel) }
-
-        gridProfile = newProfile
-        engine = targetEngine
-        committedPhase = result.targetCommittedPhase
-        level = result.targetLevel
-        onContentSizeChange?(contentSize())
-        requestRedraw()
-        return result
     }
 
     // MARK: - Production decorations and selection state
@@ -847,8 +802,13 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     }
     /// Effective leading inset for a level, including the sidebar obstruction and normal-level margins.
     func effectiveLeadingInset(forLevel lvl: Int) -> CGFloat {
-        let gap = (sidebarObstructionInset > 0 && !engine.metrics(level: lvl).monthLabels) ? normalLevelLeadingGap : 0
-        return sidebarObstructionInset + gap + gridHorizontalMargin(forLevel: lvl)
+        leadingInset(forLevel: lvl, sidebar: sidebarObstructionInset)
+    }
+    /// The leading inset of a level beside a sidebar that covers `sidebar` points. The gap grows with the first points
+    /// of the sidebar, so the inset has no step while the sidebar moves in or out.
+    private func leadingInset(forLevel lvl: Int, sidebar: CGFloat) -> CGFloat {
+        let gap = engine.metrics(level: lvl).monthLabels ? 0 : min(normalLevelLeadingGap, sidebar)
+        return sidebar + gap + gridHorizontalMargin(forLevel: lvl)
     }
     /// Standard outer margin for normal levels. It stays constant across those levels so a transition does not
     /// change layout width while computing its anchor.
@@ -920,37 +880,33 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
         return CGSize(width: fullViewportWidth, height: height)
     }
 
-    // MARK: - Live resize / sidebar presentation
+    // MARK: - Resize presentation (window edge and sidebar)
     //
-    // Window-width changes retain the current level's fixed columns and phase. Resolve only visible rows with
+    // Width changes retain the current level's fixed columns and phase, whether a window edge or a sidebar moves. Resolve only visible rows with
     // canonical gaps and the release camera, including rows exposed beyond the initial snapshot. Height-only
     // changes slide that snapshot. Thumbnail streaming remains live throughout either presentation.
 
     private(set) var presentationResizeActive = false
-    /// Leading obstruction inset (sidebar overlap) + layout width captured at gesture start: the scale anchors the
-    /// content's left edge at `inset` and scales by `currentLayoutWidth / startLayoutWidth`.
-    private var presentationStartInset: CGFloat = 0
+    /// The sidebar width that the presentation draws beside. A window resize leaves it as the gesture found it; a
+    /// moving sidebar changes it frame by frame. Both then show the settled layout of the current width.
+    var presentationSidebarInset: CGFloat = 0
     private var presentationStartLayoutWidth: CGFloat = 1
-    /// Settled slots captured at gesture start for height-only and sidebar presentation.
+    /// Settled slots captured at gesture start for the height-only presentation.
     private var presentationSnapshotSlots: [GridRenderSlot] = []
     private var presentationSnapshotDisplayMode: TileContentDisplayMode = .initial
-    /// Item pinned to the viewport bottom during a sidebar transition, or -1 when no item was captured.
-    private var presentationBottomAnchorIndex = -1
-    private var presentationBottomAnchorFracY: CGFloat = 1
     /// Item under the viewport center at resize start, or -1 when no item was captured.
     private var presentationCenterAnchorIndex = -1
     private var presentationCenterAnchorFracY: CGFloat = 0.5
-    /// Whether the resize began at the newest end and should keep the last row bottom-pinned.
+    /// Whether the resize began at the newest end and should stay there.
     private var presentationResizeBottomPinned = false
     /// The clip scroll captured at gesture start, which the vertical settle counter-scrolls from.
     private(set) var presentationStartScrollY: CGFloat = 0
     /// Vertical presentation offset applied by the host during a height resize. Zero for horizontal-only changes.
     var presentationVerticalShift: CGFloat = 0
 
-    /// True only when the presentation can run (no zoom / transition / dissolve / commit / sidebar-anim in flight).
+    /// True only when the presentation can run (no zoom / transition / dissolve / commit in flight).
     var canPresentResize: Bool {
         zoomTransaction == nil && !gridTransition.isActive && overviewDissolve == nil && !isCommitBridging
-            && !presentationSidebarActive
     }
 
     /// Captures the settled grid geometry used during live resize.
@@ -971,7 +927,7 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
             })
         presentationSnapshotDisplayMode = effectiveDisplayMode
         presentationStartLayoutWidth = w
-        presentationStartInset = leadingObstructionInset
+        presentationSidebarInset = sidebarObstructionInset
         presentationStartScrollY = scrollY
     }
 
@@ -979,7 +935,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     /// viewport bottom so it stays pinned there through the scale. Idempotent within a gesture.
     func beginPresentationResize() {
         guard !presentationResizeActive, let clip = clipView, let view = metalView else { return }
-        if presentationSidebarActive { cancelSidebarResize() }  // a window resize supersedes a sidebar scale
         guard canPresentResize else { return }
         let viewportSize = view.bounds.size
         guard viewportSize.width > 1, viewportSize.height > 1 else { return }
@@ -988,30 +943,10 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
             scrollY: clip.bounds.origin.y,
             contentHeight: contentSize().height,
             viewportHeight: viewportSize.height)
-        captureBottomAnchor()
         captureCenterAnchor()
         captureSnapshot()
         presentationVerticalShift = 0
         presentationResizeActive = true
-    }
-
-    /// Captures the bottom item and its local position for bottom-pinned resizing.
-    private func captureBottomAnchor() {
-        guard let clip = clipView, let view = metalView else {
-            presentationBottomAnchorIndex = -1
-            return
-        }
-        let w = layoutWidth
-        let scrollY = clip.bounds.origin.y
-        if let a = engine.anchorItem(
-            nearContentPoint: CGPoint(x: w / 2, y: scrollY + view.bounds.height - 1),
-            level: level, width: w, columnPhase: currentPhase())
-        {
-            presentationBottomAnchorIndex = a.flatIndex
-            presentationBottomAnchorFracY = a.localFraction.y
-        } else {
-            presentationBottomAnchorIndex = -1
-        }
     }
 
     /// Capture the item under the viewport centre (+ its in-cell Y fraction) so a window resize keeps it pinned at
@@ -1035,21 +970,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
         }
     }
 
-    /// The bottom-anchored scroll for the captured anchor at the current layout width (clamped). Falls back to the
-    /// gesture-start scroll when no anchor. Used by the sidebar settle so a toggle while scrolled to the newest end
-    /// keeps the bottom row pinned (no jump) instead of reusing the frozen start scroll.
-    private func bottomAnchoredScroll(width: CGFloat? = nil) -> CGFloat {
-        guard presentationBottomAnchorIndex >= 0, let view = metalView else { return presentationStartScrollY }
-        let viewportHeight = view.bounds.height
-        let resolvedWidth = width ?? layoutWidth
-        let y = engine.anchoredScrollOffsetY(
-            flatIndex: presentationBottomAnchorIndex, relInCellY: presentationBottomAnchorFracY,
-            contentFractionY: 1, viewportPointY: viewportHeight, level: level, width: resolvedWidth,
-            columnPhase: currentPhase())
-        return engine.clampScrollOffsetY(
-            y, level: level, width: resolvedWidth, viewportHeight: viewportHeight, columnPhase: currentPhase())
-    }
-
     /// Settled scroll that re-centers the captured center anchor at the current layout width.
     func centerAnchoredScroll(width: CGFloat? = nil) -> CGFloat {
         guard presentationCenterAnchorIndex >= 0, let view = metalView else { return presentationStartScrollY }
@@ -1063,10 +983,13 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
             y, level: level, width: resolvedWidth, viewportHeight: viewportHeight, columnPhase: currentPhase())
     }
 
-    /// Release scroll for a width or corner resize. Bottom-pinned resizes keep the last row at the bottom;
-    /// other resizes re-center the captured item.
-    func windowResizeReleaseScrollY() -> CGFloat {
-        presentationResizeBottomPinned ? bottomAnchoredScroll() : centerAnchoredScroll()
+    /// Scroll of a width or corner resize at `width`. A resize that began at the newest end stays at the end of the
+    /// content; any other keeps the captured item in the center.
+    func windowResizeReleaseScrollY(width: CGFloat? = nil) -> CGFloat {
+        guard presentationResizeBottomPinned, let view = metalView else { return centerAnchoredScroll(width: width) }
+        return engine.clampScrollOffsetY(
+            .greatestFiniteMagnitude, level: level, width: width ?? layoutWidth, viewportHeight: view.bounds.height,
+            columnPhase: currentPhase())
     }
 
     /// End the presentation; the host syncs the clip to `centerAnchoredScroll()` and redraws the settled grid.
@@ -1074,228 +997,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
         presentationResizeActive = false
         presentationSnapshotSlots = []
         presentationVerticalShift = 0
-    }
-
-    // MARK: - Sidebar resize (full-surface presentation, canonical inset-driven destination)
-    //
-    // The floating sidebar is fixed-width, so open/close changes the grid's leading inset by a known amount. Resolve
-    // the destination once, then interpolate each captured slot to that canonical rect while the sidebar slides.
-    // This retains the zoom-like resize behind the translucent sidebar without scaling the fixed inter-cell gaps;
-    // q=1 is therefore exactly the first settled frame and never needs a second "set" after the slide.
-    private(set) var presentationSidebarActive = false
-    var isSidebarResizing: Bool { presentationSidebarActive }
-    /// from/to are layout insets (sidebar width + the normal-level gap) - what the scale fills to; `toEventInset`
-    /// is the raw sidebar width committed to `sidebarObstructionInset` (the gap is re-added by the engine).
-    private var presentationSidebarFromInset: CGFloat = 0
-    private var presentationSidebarToInset: CGFloat = 0
-    private var presentationSidebarToEventInset: CGFloat = 0
-    private var presentationSidebarViewportWidth: CGFloat = 1
-    private var presentationSidebarBottomPinned = false
-    /// The canonical settled geometry at the destination inset, resolved once when the sidebar transition begins.
-    /// Interpolating the captured source slots to these rects keeps the production fixed gaps intact and makes the
-    /// final presentation frame byte-for-byte geometrically identical to the first settled frame.
-    private(set) var presentationSidebarTargetSlots: [GridRenderSlot] = []
-    private var presentationSidebarSlotPairs: [(source: GridRenderSlot, target: GridRenderSlot)] = []
-    private var presentationSidebarTargetScroll: CGFloat = 0
-    /// The raw sidebar width the transition starts from (`toEventInset` is its end).
-    private var presentationSidebarFromEventInset: CGFloat = 0
-    /// Shaped fraction (0...1) between the captured source and the canonical target that the presentation draws.
-    /// With a measured sidebar edge it is the real fraction of the sidebar's travel, so the grid never leads or
-    /// trails the sidebar; without one it follows the clock with `easeInOutCubic`. It never decreases.
-    private(set) var presentationSidebarFraction: CGFloat = 0
-
-    /// Duration of the clock-driven transition, used while no sidebar edge is measured.
-    nonisolated static let sidebarClockDuration: CFTimeInterval = 0.22
-    /// A transition that follows a measured edge ends at the latest after this time, even if the edge never arrives.
-    nonisolated static let sidebarFollowDeadline: CFTimeInterval = 0.6
-    /// The measured edge counts as arrived within this distance of the destination width (points).
-    nonisolated static let sidebarArrivalTolerance: CGFloat = 0.5
-
-    /// The layout inset (points) for a given sidebar obstruction width = the width plus, for a normal level with a
-    /// sidebar, the breathing gap, plus the standard outer left margin - so the scale fills to exactly where the
-    /// engine will lay the grid out (mirrors `effectiveLeadingInset`). Omitting the margin here left a margin-sized
-    /// re-alignment at the end of the slide.
-    private func sidebarLayoutInset(forWidth sidebarInset: CGFloat) -> CGFloat {
-        let gap = (sidebarInset > 0 && !engine.metrics(level: level).monthLabels) ? normalLevelLeadingGap : 0
-        return sidebarInset + gap + gridHorizontalMargin(forLevel: level)
-    }
-
-    /// Arm the sidebar transition: snapshot at the old inset (the engine inset must still be `fromInset` here),
-    /// resolve the destination once, then pair source and target slots by identity. `fromInset`/`toInset` are the
-    /// host's sidebar widths.
-    /// Returns false when the caller must settle immediately.
-    @discardableResult
-    func beginSidebarResize(fromInset: CGFloat, toInset: CGFloat) -> Bool {
-        if presentationSidebarActive { cancelSidebarResize() }  // a new toggle SUPERSEDES the in-flight scale
-        guard canPresentResize, !presentationResizeActive, let view = metalView, let clip = clipView else {
-            return false
-        }
-        let viewportSize = view.bounds.size
-        guard viewportSize.width > 1, viewportSize.height > 1 else { return false }
-        presentationSidebarBottomPinned = Self.resizeIsBottomPinned(
-            scrollY: clip.bounds.origin.y,
-            contentHeight: contentSize().height,
-            viewportHeight: viewportSize.height
-        )
-        captureBottomAnchor()
-        captureCenterAnchor()
-        captureSnapshot()
-        presentationSidebarFromInset = sidebarLayoutInset(forWidth: fromInset)
-        presentationSidebarToInset = sidebarLayoutInset(forWidth: toInset)
-        presentationSidebarToEventInset = toInset
-        // The right-anchor is the content's right edge = full width − the right margin (not the window edge), so the
-        // scaled frame's right edge lands exactly where the settled grid's does (no end-of-slide re-alignment).
-        presentationSidebarViewportWidth = viewportSize.width - gridHorizontalMargin(forLevel: level)
-        let toLayoutW = max(1, presentationSidebarViewportWidth - presentationSidebarToInset)
-        presentationSidebarTargetScroll =
-            presentationSidebarBottomPinned
-            ? bottomAnchoredScroll(width: toLayoutW)
-            : centerAnchoredScroll(width: toLayoutW)
-        let phase = currentPhase()
-        let overscan = max(budget.overscanFraction, 1.5) * viewportSize.height
-        let targetPlan = engine.framePlan(
-            level: level,
-            viewportSize: CGSize(width: toLayoutW, height: viewportSize.height),
-            scrollOffset: CGPoint(x: 0, y: presentationSidebarTargetScroll),
-            overscan: overscan,
-            columnPhase: phase
-        )
-        presentationSidebarTargetSlots = targetPlan.visibleSlots.map {
-            GridRenderSlot(
-                index: $0.index, column: $0.column, row: $0.row,
-                rect: $0.viewportRect.offsetBy(dx: presentationSidebarToInset, dy: 0))
-        }
-        let targetByIndex = Dictionary(
-            uniqueKeysWithValues: presentationSidebarTargetSlots.map { ($0.index, $0) }
-        )
-        let sourceByIndex = Dictionary(uniqueKeysWithValues: presentationSnapshotSlots.map { ($0.index, $0) })
-        let startLayoutW = max(1, presentationSidebarViewportWidth - presentationSidebarFromInset)
-        let endScale = toLayoutW / startLayoutW
-        let anchorY = presentationSidebarBottomPinned ? viewportSize.height : viewportSize.height / 2
-        presentationSidebarSlotPairs = presentationSnapshotSlots.map { source in
-            let target =
-                targetByIndex[source.index]
-                ?? GridRenderSlot(
-                    index: source.index,
-                    column: source.column,
-                    row: source.row,
-                    rect: Self.presentationScaledRectRightAnchored(
-                        source.rect, scale: endScale,
-                        rightX: presentationSidebarViewportWidth,
-                        anchorY: anchorY
-                    )
-                )
-            return (source, target)
-        }
-        presentationSidebarSlotPairs.append(
-            contentsOf: presentationSidebarTargetSlots.compactMap { target in
-                guard sourceByIndex[target.index] == nil else { return nil }
-                let source = GridRenderSlot(
-                    index: target.index,
-                    column: target.column,
-                    row: target.row,
-                    rect: Self.presentationScaledRectRightAnchored(
-                        target.rect, scale: 1 / max(endScale, 0.0001),
-                        rightX: presentationSidebarViewportWidth,
-                        anchorY: anchorY
-                    )
-                )
-                return (source, target)
-            })
-        presentationSidebarFromEventInset = fromInset
-        presentationSidebarFraction = 0
-        presentationSidebarActive = true
-        return true
-    }
-
-    /// Advances the sidebar transition by one display frame and returns true once it has arrived.
-    ///
-    /// `measuredEdge` is the real right edge of the sidebar in the same width terms as `fromInset`/`toInset` of
-    /// `beginSidebarResize`, or nil when the host cannot read it. A measured edge sets the fraction directly, so the
-    /// grid follows the sidebar's own curve and duration. Without one, the clock runs `sidebarClockDuration` with
-    /// `easeInOutCubic`. `elapsed` is the time since the transition began.
-    @discardableResult
-    func advanceSidebarResize(elapsed: CFTimeInterval, measuredEdge: CGFloat?) -> Bool {
-        let clock = CGFloat(min(1, max(0, elapsed / Self.sidebarClockDuration)))
-        let travel = presentationSidebarToEventInset - presentationSidebarFromEventInset
-        var fraction = Self.easeInOutCubic(clock)
-        var arrived = clock >= 1
-        if let edge = measuredEdge, abs(travel) > Self.sidebarArrivalTolerance {
-            fraction = min(1, max(0, (edge - presentationSidebarFromEventInset) / travel))
-            arrived = abs(edge - presentationSidebarToEventInset) <= Self.sidebarArrivalTolerance
-        }
-        if elapsed >= Self.sidebarFollowDeadline { arrived = true }
-        presentationSidebarFraction = arrived ? 1 : max(presentationSidebarFraction, fraction)
-        return arrived
-    }
-
-    /// Commit the sidebar transition at `toInset` and return the bottom-anchored scroll. The last presented frame
-    /// already equals the settled target, so committing the inset cannot cause a second resize or vertical settle.
-    func endSidebarResize() -> CGFloat {
-        presentationSidebarActive = false
-        sidebarObstructionInset = presentationSidebarToEventInset  // commit the WIDTH (engine re-adds the gap)
-        let scroll = presentationSidebarTargetScroll
-        presentationSnapshotSlots = []
-        presentationSidebarTargetSlots = []
-        presentationSidebarSlotPairs = []
-        return scroll
-    }
-
-    /// Finalize an in-flight sidebar scale immediately - commit its target inset (engine re-adds the gap), drop the
-    /// snapshot, and commit the inset. Used when a new toggle or a window resize supersedes it, so the engine inset
-    /// can never end out of sync with the sidebar's actual state.
-    func cancelSidebarResize() {
-        guard presentationSidebarActive else { return }
-        presentationSidebarActive = false
-        sidebarObstructionInset = presentationSidebarToEventInset
-        presentationSnapshotSlots = []
-        presentationSidebarTargetSlots = []
-        presentationSidebarSlotPairs = []
-        presentationSidebarBottomPinned = false
-    }
-
-    /// Presents the sidebar resize snapshot at the current source-to-target interpolation.
-    private func drawSidebarResize(to target: MetalGridDrawableTarget, viewportSize: CGSize, now: CFTimeInterval) {
-        // Fixed gaps cannot be represented by one uniformly scaled quad, so keep this on bounded per-cell groups.
-        let scaled = sidebarPresentationSlots(viewportSize: viewportSize, fraction: presentationSidebarFraction)
-        let flatUIDs = dataSource.flatUIDs
-        let (sourceVisible, sourceOverscan) = MetalGridFrameComposer.classifyVisibility(
-            slots: scaled,
-            flatUIDs: flatUIDs,
-            viewportSize: viewportSize
-        )
-        let (targetVisible, targetOverscan) = MetalGridFrameComposer.classifyVisibility(
-            slots: presentationSidebarTargetSlots,
-            flatUIDs: flatUIDs,
-            viewportSize: viewportSize
-        )
-        let admission = GridTextureStreamingPolicy.transitionWindow(
-            sourceVisibleIDs: sourceVisible,
-            targetVisibleIDs: targetVisible,
-            overscanIDs: sourceOverscan + targetOverscan
-        )
-        let pendingVisibleQualityUpgrade = streamTextures(
-            visibleUIDs: admission.visible,
-            overscanUIDs: admission.overscan,
-            allowUpgrade: true,
-            now: now
-        )
-        updatePlaceholderPulse(visibleUIDs: sourceVisible, now: now)
-        let (groups, _) = buildRealGroups(
-            slots: scaled,
-            flatUIDs: flatUIDs,
-            viewportSize: viewportSize,
-            displayMode: presentationSnapshotDisplayMode
-        )
-        if renderer.render(to: target, viewportSize: viewportSize, groups: groups) {
-            didRenderVisible(sourceVisible)
-        } else {
-            frameEncodingFailed = true
-        }
-        let activeReveal = hasActiveAnimation(in: admission.visible, now: now)
-        hasPendingVisibleThumbnails =
-            activeReveal
-            || (!cache.residencySaturatedThisFrame && pendingVisibleQualityUpgrade)
     }
 
     /// Presents the window-resize snapshot geometry while keeping thumbnail streaming live.
@@ -1340,13 +1041,13 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     /// Height-only dragging retains its existing counter-scroll presentation.
     func resizePresentationSlots(viewportSize: CGSize) -> [GridRenderSlot] {
         let viewportHeight = viewportSize.height
-        let inset = presentationStartInset
+        let inset = leadingInset(forLevel: level, sidebar: presentationSidebarInset)
         // Subtract the right gutter too (the left gutter is already folded into `inset`): otherwise the snapshot
         // scales to fill width−inset and the standard outer margin vanishes during the drag (photos stick to the
         // right edge), then snaps back when the settled grid (which has the margin) renders on release.
         let curLayoutW = max(1, viewportSize.width - inset - gridHorizontalMargin(forLevel: level))
         if abs(curLayoutW - presentationStartLayoutWidth) > 0.5 {
-            let scrollY = windowResizeReleaseScrollY()
+            let scrollY = windowResizeReleaseScrollY(width: curLayoutW)
             // A fixed-column plan preserves placement and covers rows newly exposed by a large shrink.
             // Query only the viewport plus bounded overscan; never resolve each captured item separately.
             let plan = engine.framePlan(
@@ -1371,28 +1072,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
         return scaled
     }
 
-    /// Returns sidebar presentation geometry at normalized clock progress, shaped with `easeInOutCubic`.
-    func sidebarPresentationSlots(viewportSize: CGSize, progress: CGFloat) -> [GridRenderSlot] {
-        sidebarPresentationSlots(
-            viewportSize: viewportSize, fraction: Self.easeInOutCubic(min(1, max(0, progress))))
-    }
-
-    /// Returns sidebar presentation geometry at a shaped fraction (0 = captured source, 1 = canonical target).
-    func sidebarPresentationSlots(viewportSize _: CGSize, fraction: CGFloat) -> [GridRenderSlot] {
-        let q = min(1, max(0, fraction))
-        return presentationSidebarSlotPairs.map { pair in
-            let s = pair.source.rect
-            let t = pair.target.rect
-            let r = CGRect(
-                x: s.minX + (t.minX - s.minX) * q,
-                y: s.minY + (t.minY - s.minY) * q,
-                width: s.width + (t.width - s.width) * q,
-                height: s.height + (t.height - s.height) * q
-            )
-            return GridRenderSlot(index: pair.target.index, column: pair.target.column, row: pair.target.row, rect: r)
-        }
-    }
-
     /// Scales a viewport rectangle about its left inset and horizontal anchor.
     ///
     /// The anchored content stays fixed and cells remain square. A scale of `1` is the identity.
@@ -1401,19 +1080,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     ) -> CGRect {
         CGRect(
             x: insetX + (r.minX - insetX) * k,
-            y: anchorY + (r.minY - anchorY) * k,
-            width: r.width * k,
-            height: r.height * k)
-    }
-
-    /// Scales a viewport rectangle about its right edge and horizontal anchor.
-    ///
-    /// Sidebar resizing keeps the right edge fixed while the left edge moves to the new inset.
-    nonisolated static func presentationScaledRectRightAnchored(
-        _ r: CGRect, scale k: CGFloat, rightX rightEdgeX: CGFloat, anchorY: CGFloat
-    ) -> CGRect {
-        CGRect(
-            x: rightEdgeX - (rightEdgeX - r.minX) * k,
             y: anchorY + (r.minY - anchorY) * k,
             width: r.width * k,
             height: r.height * k)
@@ -1433,13 +1099,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     ) -> Bool {
         let maxScroll = max(0, contentHeight - viewportHeight)
         return scrollY >= maxScroll - 2
-    }
-
-    /// easeInOutCubic - slow ends, fast middle: matches a sidebar slide's acceleration.
-    nonisolated static func easeInOutCubic(_ q: CGFloat) -> CGFloat {
-        if q < 0.5 { return 4 * q * q * q }
-        let u = -2 * q + 2
-        return 1 - u * u * u / 2
     }
 
     // MARK: - MTKViewDelegate
@@ -1472,12 +1131,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
         // During a live resize, present the gesture-start snapshot without re-resolving its grid.
         if presentationResizeActive {
             drawPresentationResize(to: target, viewportSize: viewportSize, now: now)
-            return
-        }
-        // Sidebar open/close: interpolate captured slots to the once-resolved destination while leaving the full
-        // Metal surface behind the glass. Separate from live window resize; driven by the host's timed tick.
-        if presentationSidebarActive {
-            drawSidebarResize(to: target, viewportSize: viewportSize, now: now)
             return
         }
         // Overview boundaries use an offscreen two-layer dissolve.

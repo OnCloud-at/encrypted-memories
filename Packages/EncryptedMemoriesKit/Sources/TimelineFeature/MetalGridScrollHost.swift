@@ -59,18 +59,8 @@ final class MetalGridScrollHost: NSView {
     /// `reconcileLevelBinding`.
     /// See `LevelBindingReconciler`.
     private var pendingLevelEcho: Int?
-    private var gridProfileResolver: TimelineGridProfileResolver?
-    private var pendingResolvedGridProfile: GridLevelProfile?
-    /// The first profile of this grid shows its stored level; later changes follow the resize.
-    private var hasResolvedGridProfile = false
     var levelDefaults = UserDefaults.standard
     private var fillOrder: GridFillOrder
-
-    /// Leading obstruction inset for the floating sidebar. It is shared by hit testing, input conversion, and
-    /// settled layout. The Metal surface remains full width while the settled grid uses the inset width.
-    var eventLeadingInset: CGFloat = 0 {
-        didSet { applyLeadingInsetChange(from: oldValue) }
-    }
 
     /// The window's translucent toolbar height, plumbed from `MainView`. Mirrored to the coordinator/engine so the
     /// first row rests below the toolbar (the engine's `contentHeight` grows by it). Re-lays content unless a
@@ -81,7 +71,7 @@ final class MetalGridScrollHost: NSView {
             guard abs(topBarInset - oldValue) > 0.5 else { return }
             coordinator.topBarInset = topBarInset + topAccessoryClearance
             scrollDateLabel?.setTopInset(topBarInset)
-            guard !coordinator.presentationResizeActive, !coordinator.isSidebarResizing,
+            guard !coordinator.presentationResizeActive,
                 !coordinator.isZoomingLive, !coordinator.isCommitBridging
             else { return }
             applyContentSize(coordinator.contentSize())
@@ -161,13 +151,18 @@ final class MetalGridScrollHost: NSView {
     /// The viewport screen frame captured at the start of the current live window resize. Used for the single
     /// settle rebase on `didEndLiveResize`. `.zero` outside a live resize.
     private var liveResizeStartFrame: NSRect = .zero
-    /// Sidebar open/close clock: the full Metal surface interpolates to the canonical obstructed layout.
-    private var sidebarResizeStart: CFTimeInterval = 0
-    /// Clock of the sidebar transition. Tests replace it to step a transition without waiting.
-    var sidebarClock: () -> CFTimeInterval = CACurrentMediaTime
-    /// The enclosing split view's sidebar edge, read per frame while a sidebar toggle runs. Nil otherwise, and
-    /// when the grid is not hosted in a split view (the coordinator then runs its own clock).
-    private var sidebarEdgeSource: SplitViewSidebarEdgeSource?
+    /// A child pinned to the safe area. The system then lays the host out for every frame in which a sidebar moves
+    /// over the grid; a change of the safe area alone reaches no layout pass.
+    private let safeAreaMarker = NSView()
+    /// True while a sidebar that moves over the grid drives the resize presentation through `layout()`.
+    private(set) var followsSidebar = false
+    /// Display ticks since the last layout pass in which the sidebar moved.
+    private var ticksSinceSidebarMoved = 0
+    /// A sidebar that moved during a zoom; the grid takes its edge when the zoom has ended.
+    private var sidebarMoveWaits = false
+    /// The presentation settles after this many display ticks without a move. A busy Mac moves the sidebar only on
+    /// every second tick, and a stalled main thread holds back layout and ticks alike, so no deadline is needed.
+    nonisolated static let quietTicksBeforeSidebarSettle = 4
 
     // Live focus-row pinch gesture state (engine-owned GridZoomTransaction).
     private var pinchActive = false
@@ -221,8 +216,7 @@ final class MetalGridScrollHost: NSView {
     init?(
         device: MTLDevice, dataSource: MetalGridDataSource, budget: MetalGridBudget = .default,
         gridProfile: GridLevelProfile,
-        fillOrder: GridFillOrder = .newestBottomTrailing,
-        gridProfileResolver: TimelineGridProfileResolver? = nil
+        fillOrder: GridFillOrder = .newestBottomTrailing
     ) {
         guard
             let coordinator = MetalGridCoordinator(
@@ -232,7 +226,6 @@ final class MetalGridScrollHost: NSView {
         else { return nil }
         self.coordinator = coordinator
         self.metalView = MetalGridView(frame: .zero, device: device)
-        self.gridProfileResolver = gridProfileResolver
         self.fillOrder = fillOrder
         super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         wantsLayer = true
@@ -252,7 +245,7 @@ final class MetalGridScrollHost: NSView {
         let local = convert(point, from: superview)
         if Self.declinesEvent(
             atX: point.x, distanceFromTop: isFlipped ? local.y : bounds.height - local.y,
-            leadingInset: eventLeadingInset, topInset: topBarInset)
+            leadingInset: coordinator.sidebarObstructionInset, topInset: topBarInset)
         {
             return nil
         }
@@ -277,6 +270,14 @@ final class MetalGridScrollHost: NSView {
         metalView.enableSetNeedsDisplay = false
         metalView.delegate = coordinator
         addSubview(metalView)
+        safeAreaMarker.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(safeAreaMarker)
+        NSLayoutConstraint.activate([
+            safeAreaMarker.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+            safeAreaMarker.topAnchor.constraint(equalTo: topAnchor),
+            safeAreaMarker.widthAnchor.constraint(equalToConstant: 0),
+            safeAreaMarker.heightAnchor.constraint(equalToConstant: 0),
+        ])
 
         // Scroll view (front): fully transparent so the Metal view shows through.
         scrollView.frame = bounds
@@ -305,10 +306,8 @@ final class MetalGridScrollHost: NSView {
         coordinator.onRequestRedraw = { [weak self] in self?.requestFrame() }
         coordinator.normalLevelLeadingGap = Self.normalLevelLeadingGap
         coordinator.onContentSizeChange = { [weak self] size in
-            // Freeze content size during width and sidebar scaling.
-            guard let self, !self.coordinator.presentationResizeActive, !self.coordinator.isSidebarResizing else {
-                return
-            }
+            // Freeze content size while a window edge or a sidebar changes the width.
+            guard let self, !self.coordinator.presentationResizeActive else { return }
             self.applyContentSize(size)
         }
 
@@ -355,7 +354,7 @@ final class MetalGridScrollHost: NSView {
         let block: (NSEvent) -> Bool = { [weak self] event in
             guard let self else { return false }
             if pinchActive || pinchSettling || coordinator.isZoomingLive || coordinator.isCommitBridging
-                || coordinator.isSidebarResizing
+                || followsSidebar
             {
                 return true
             }
@@ -418,6 +417,7 @@ final class MetalGridScrollHost: NSView {
     /// A user-initiated live resize detaches the bottom pin so viewport anchoring can rebase the camera.
     /// Initial layout keeps the one-shot newest policy. The observer is wired in `viewDidMoveToWindow`.
     @objc private func windowWillLiveResize() {
+        settleSidebarPresentation()
         stickToBottom = false
         scrollDateLabel?.updateHost(scrollDateLabelHostState(liveResizing: true))
         liveResizeStartFrame = viewportScreenFrame()
@@ -434,13 +434,17 @@ final class MetalGridScrollHost: NSView {
     /// Ends a live resize by resolving the final layout and rebasing the scroll once. A resize that did not start
     /// a presentation only clears the synchronized-present flag.
     @objc private func windowDidEndLiveResize() {
-        defer { updateScrollDateLabelGate() }
+        defer {
+            updateScrollDateLabelGate()
+            needsLayout = true  // takes a sidebar edge that a resize without a presentation left behind
+        }
         metalView.presentsWithTransaction = false  // back to the cheaper async present once settled
         coordinator.liveResizeChanged?(false)
         guard coordinator.presentationResizeActive else {
-            applyResolvedGridProfileAfterLiveResizeFallback()
+            liveResizeStartFrame = .zero
             return
         }
+        coordinator.sidebarObstructionInset = coordinator.presentationSidebarInset
         // Width and corner changes scale the fixed-column grid and settle at the resize anchor. A pure vertical
         // change keeps the live counter-scrolled position and settles without animation.
         let widthChanged = abs(viewportScreenFrame().width - liveResizeStartFrame.width) > 0.5
@@ -448,24 +452,19 @@ final class MetalGridScrollHost: NSView {
             widthChanged
             ? coordinator.windowResizeReleaseScrollY()
             : coordinator.presentationStartScrollY - coordinator.presentationVerticalShift
+        settlePresentation(atScrollY: finalScrollY)
+        lastViewportScreenFrame = viewportScreenFrame()
+        liveResizeStartFrame = .zero
+        requestFrame()
+    }
+
+    /// Ends the resize presentation on the settled layout of the current width, with the anchored photo in place.
+    private func settlePresentation(atScrollY finalScrollY: CGFloat) {
         stickToBottom = false
         applyContentSize(coordinator.contentSize())
         let settledY = clampedScrollY(finalScrollY)
         coordinator.endPresentationResize()
         if abs(settledY - scrollView.contentView.bounds.origin.y) > 0.5 { scrollClip(toY: settledY) }
-        let finalFrame = viewportScreenFrame()
-        let profileOldFrame = liveResizeStartFrame == .zero ? lastViewportScreenFrame : liveResizeStartFrame
-        lastViewportScreenFrame = finalFrame
-        liveResizeStartFrame = .zero
-        _ = applyResolvedGridProfileIfNeeded(oldFrame: profileOldFrame, newFrame: finalFrame)
-        requestFrame()
-    }
-
-    private func applyResolvedGridProfileAfterLiveResizeFallback() {
-        let oldFrame = liveResizeStartFrame == .zero ? lastViewportScreenFrame : liveResizeStartFrame
-        let newFrame = viewportScreenFrame()
-        liveResizeStartFrame = .zero
-        _ = applyResolvedGridProfileIfNeeded(oldFrame: oldFrame, newFrame: newFrame)
     }
 
     // MARK: - Live focus-row pinch zoom (engine-owned GridZoomTransaction)
@@ -694,12 +693,8 @@ final class MetalGridScrollHost: NSView {
     /// A new pinch must capture cursor/anchor/layout from one committed geometry state. Sidebar and bridge
     /// presentations are visual-only in-flight states; finish them before the next `GridZoomTransaction` begins.
     private func finishInFlightGridPresentationForGestureStart() {
-        var didFinishPresentation = false
-        if coordinator.isSidebarResizing {
-            let settleScroll = coordinator.endSidebarResize()
-            applySidebarSettleScroll(settleScroll)
-            didFinishPresentation = true
-        }
+        var didFinishPresentation = followsSidebar
+        settleSidebarPresentation()
         if coordinator.isCommitBridging {
             coordinator.endCommitBridge()
             didFinishPresentation = true
@@ -874,13 +869,10 @@ final class MetalGridScrollHost: NSView {
     /// propagated pre-commit binding value cannot re-issue a viewport-centre zoom. The guard is armed only when
     /// the commit actually changed the level - a no-op commit can produce no echo, and arming it would wrongly
     /// swallow the next genuine external change. Call at every host-led commit, in place of `onZoomCommit`.
-    private func commitLevelToBinding(previousLevel: Int, isZoom: Bool = true) {
+    private func commitLevelToBinding(previousLevel: Int) {
         if coordinator.level != previousLevel {
             pendingLevelEcho = previousLevel
-            if isZoom {
-                TimelineGridLevelPreference.save(
-                    coordinator.level, profileID: coordinator.gridProfileID, in: levelDefaults)
-            }
+            TimelineGridLevelPreference.save(coordinator.level, profileID: coordinator.gridProfileID, in: levelDefaults)
         }
         onZoomCommit?(coordinator.level)
     }
@@ -897,14 +889,6 @@ final class MetalGridScrollHost: NSView {
         defer { programmaticScrollDepth -= 1 }
         scrollView.contentView.scroll(to: CGPoint(x: 0, y: y))
         scrollView.reflectScrolledClipView(scrollView.contentView)
-    }
-
-    /// Ends bottom-pinning and moves the clip to the scroll that a finished sidebar transition settled on.
-    private func applySidebarSettleScroll(_ settleScroll: CGFloat) {
-        stickToBottom = false
-        applyContentSize(coordinator.contentSize())
-        let settledY = clampedScrollY(settleScroll)
-        if abs(settledY - scrollView.contentView.bounds.origin.y) > 0.5 { scrollClip(toY: settledY) }
     }
 
     /// Applies the anchored scroll of a committed pinch or overview dissolve: the clamped scroll becomes the
@@ -937,7 +921,7 @@ final class MetalGridScrollHost: NSView {
     /// grace after the magnify.
     private func isScrollBlocking() -> Bool {
         pinchActive || pinchSettling || coordinator.isZoomingLive || coordinator.isCommitBridging
-            || coordinator.isScrollRebasing || coordinator.isSidebarResizing
+            || coordinator.isScrollRebasing || followsSidebar
             || CACurrentMediaTime() - lastMagnifyEventTime < 0.6
     }
 
@@ -999,12 +983,12 @@ final class MetalGridScrollHost: NSView {
         framePump.shouldTick
             || topAccessory.isMoving
             || coordinator.isCommitBridging
-            || coordinator.isSidebarResizing
+            || followsSidebar
+            || sidebarMoveWaits
             || coordinator.isScrollRebasing
             || coordinator.gridTransition.activeKind == .click
             || coordinator.isOverviewClickDissolving
             || coordinator.hasPendingVisibleThumbnails
-            || pendingResolvedGridProfile != nil
             || (pinchMode == .lattice && pinchDriver.isSelfAdvancing)
             || (pinchMode == .overviewDissolve && pinchSettling)
             || (pinchMode == .reflow && pinchSettling)
@@ -1014,95 +998,12 @@ final class MetalGridScrollHost: NSView {
         streamingTick?.isPaused = !framePump.isActive || !displayLinkHasActiveWork()
     }
 
-    func updateGridProfileResolver(_ resolver: TimelineGridProfileResolver?) {
-        gridProfileResolver = resolver
-        if resolver == nil { pendingResolvedGridProfile = nil }
-        _ = applyResolvedGridProfileIfNeeded(oldFrame: lastViewportScreenFrame, newFrame: viewportScreenFrame())
-    }
-
     func updateFillOrder(_ newFillOrder: GridFillOrder) {
         guard fillOrder != newFillOrder else { return }
         fillOrder = newFillOrder
         coordinator.setFillOrder(newFillOrder)
         applyContentSize(coordinator.contentSize())
         requestFrame()
-    }
-
-    private var canApplyResolvedGridProfile: Bool {
-        window != nil
-            && !inLiveResize
-            && !pinchActive
-            && !pinchSettling
-            && !coordinator.presentationResizeActive
-            && !coordinator.isSidebarResizing
-            && !coordinator.isZoomingLive
-            && !coordinator.isCommitBridging
-            && !coordinator.isScrollRebasing
-            && !coordinator.gridTransition.isActive
-            && coordinator.overviewDissolve == nil
-    }
-
-    @discardableResult
-    private func applyResolvedGridProfileIfNeeded(oldFrame: NSRect, newFrame: NSRect) -> Bool {
-        guard let resolver = gridProfileResolver else {
-            pendingResolvedGridProfile = nil
-            return false
-        }
-        let frame = newFrame.width > 1 ? newFrame : viewportScreenFrame()
-        guard frame.width > 1 else { return false }
-
-        let layoutWidth = coordinator.layoutWidth > 1 ? coordinator.layoutWidth : frame.width
-        let viewport = TimelineGridViewport(layoutWidth: layoutWidth, layoutHeight: frame.height)
-        let resolved = resolver.profile(for: viewport)
-        guard resolved.id != coordinator.gridProfileID else {
-            pendingResolvedGridProfile = nil
-            if window != nil { hasResolvedGridProfile = true }
-            return false
-        }
-
-        guard canApplyResolvedGridProfile else {
-            pendingResolvedGridProfile = resolved
-            wakeDisplayLink()
-            return false
-        }
-
-        let previousLevel = coordinator.level
-        let oldScrollY = scrollView.contentView.bounds.origin.y
-        let oldMaxScroll = max(0, spacer.frame.height - scrollView.contentView.bounds.height)
-        let atOrBelowBottom = stickToBottom || oldScrollY >= oldMaxScroll - 2
-        let sourceFrame = oldFrame == .zero ? frame : oldFrame
-        let storedLevel =
-            hasResolvedGridProfile
-            ? nil : TimelineGridLevelPreference.storedLevel(for: resolved, in: levelDefaults)
-        hasResolvedGridProfile = true
-        guard
-            let result = coordinator.applyGridProfile(
-                resolved,
-                oldFrame: sourceFrame,
-                newFrame: frame,
-                oldScrollY: oldScrollY,
-                wasBottomPinned: atOrBelowBottom,
-                levelMapping: storedLevel.map { .explicit($0) } ?? .closestVisualMatch
-            )
-        else {
-            pendingResolvedGridProfile = nil
-            return false
-        }
-
-        pendingResolvedGridProfile = nil
-        applyContentSize(coordinator.contentSize())
-        if !stickToBottom {
-            let maxY = max(0, spacer.frame.height - scrollView.contentView.bounds.height)
-            let y = min(max(0, result.newScrollY), maxY)
-            scrollLockOrigin = nil
-            if abs(y - oldScrollY) > 0.5 {
-                scrollClip(toY: y)
-            }
-        }
-        commitLevelToBinding(previousLevel: previousLevel, isZoom: false)
-        requestFrame()
-        onViewportChanged?()
-        return true
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -1147,7 +1048,6 @@ final class MetalGridScrollHost: NSView {
         if window != nil {
             ensureDisplayLink()
             requestFrame()
-            _ = applyResolvedGridProfileIfNeeded(oldFrame: lastViewportScreenFrame, newFrame: viewportScreenFrame())
         } else {
             coordinator.presentationSuspended()
             liveScrollInputActive = false
@@ -1177,15 +1077,11 @@ final class MetalGridScrollHost: NSView {
             updateDisplayLinkIdleState()
             return
         }
-        // A zoom, pinch or sidebar transition can start without a clip change; a visible label leaves at once.
+        // A zoom, a pinch or a moving sidebar can start without a clip change; a visible label leaves at once.
         if scrollDateLabel?.isShown == true { updateScrollDateLabelGate() }
         if coordinator.isCommitBridging { advanceCommitBridge() }
         if topAccessory.isMoving { applyTopAccessoryClearance(topAccessory.advance(to: CACurrentMediaTime())) }
-        if coordinator.isSidebarResizing {
-            advanceSidebarResize()
-        } else {
-            sidebarEdgeSource = nil  // a superseded or finished transition leaves no edge source behind
-        }
+        advanceSidebarPresentation()
         if coordinator.gridTransition.activeKind == .click { requestFrame() }
         if coordinator.isOverviewClickDissolving { requestFrame() }
         // Live-pinch post-release settle. Gated on lattice mode so the driver never drives the reflow fallback;
@@ -1195,7 +1091,6 @@ final class MetalGridScrollHost: NSView {
         if pinchMode == .reflow, pinchSettling { advanceReflowOverZoomSettle() }  // over-zoom spring-back
         if coordinator.isScrollRebasing { requestFrame() }  // edge/corner rebase slide
         if coordinator.hasPendingVisibleThumbnails { requestFrame() }
-        _ = applyResolvedGridProfileIfNeeded(oldFrame: lastViewportScreenFrame, newFrame: viewportScreenFrame())
         if framePump.beginTick() {
             metalView.draw()
             framePump.completeTick(coordinator.lastRenderOutcome)
@@ -1214,21 +1109,62 @@ final class MetalGridScrollHost: NSView {
         }
     }
 
-    /// Advance the sidebar open/close transition. Its last frame is the canonical target geometry, so committing
-    /// the engine inset cannot produce a second resize.
-    private func advanceSidebarResize() {
-        let arrived = coordinator.advanceSidebarResize(
-            elapsed: sidebarClock() - sidebarResizeStart, measuredEdge: sidebarEdgeSource?.edge())
-        requestFrame()
-        guard arrived else { return }
-        sidebarEdgeSource = nil
-        let settleScroll = coordinator.endSidebarResize()  // commits the inset + bottom-anchored scroll
-        coordinator.liveResizeChanged?(false)
-        applySidebarSettleScroll(settleScroll)
-        let oldFrame = lastViewportScreenFrame
-        let newFrame = viewportScreenFrame()
-        lastViewportScreenFrame = newFrame
-        _ = applyResolvedGridProfileIfNeeded(oldFrame: oldFrame, newFrame: newFrame)
+    /// Counts the display ticks in which the sidebar rests and settles the presentation after
+    /// `quietTicksBeforeSidebarSettle` of them. A sidebar that moved during a zoom gets its layout pass now.
+    private func advanceSidebarPresentation() {
+        if sidebarMoveWaits, coordinator.canPresentResize {
+            sidebarMoveWaits = false
+            needsLayout = true
+        }
+        guard followsSidebar else { return }
+        ticksSinceSidebarMoved += 1
+        if ticksSinceSidebarMoved >= Self.quietTicksBeforeSidebarSettle { settleSidebarPresentation() }
+    }
+
+    /// Shows a sidebar that moves over the grid, frame by frame, and returns true when it drew this layout pass.
+    ///
+    /// The system reports the sidebar as the leading safe area and lays the host out for each of its frames. The grid
+    /// shows the settled layout of each width through the resize presentation, as for a moving window edge. Read the
+    /// safe area only here: between layout passes the property can run ahead of what is laid out.
+    private func followSidebarEdge() -> Bool {
+        // A drag of the sidebar's edge counts as a live resize of this view too, so only the window's own counts here.
+        guard liveResizeStartFrame == .zero else { return false }
+        let sidebar = safeAreaInsets.left
+        if !followsSidebar {
+            guard abs(sidebar - coordinator.sidebarObstructionInset) > 0.5 else { return false }
+            guard coordinator.canPresentResize else {
+                sidebarMoveWaits = true
+                wakeDisplayLink()
+                return false
+            }
+            if window != nil, lastViewportScreenFrame != .zero { coordinator.beginPresentationResize() }
+            guard coordinator.presentationResizeActive else {
+                // No settled frame to start from (first layout, no window): take the edge at once.
+                coordinator.sidebarObstructionInset = sidebar
+                return false
+            }
+            followsSidebar = true
+            // Present inside the layout transaction, so the grid and the sidebar reach the screen together.
+            metalView.presentsWithTransaction = true
+            wakeDisplayLink()
+        }
+        if abs(sidebar - coordinator.presentationSidebarInset) > 0.01 { ticksSinceSidebarMoved = 0 }
+        coordinator.presentationSidebarInset = sidebar
+        metalView.draw()
+        return true
+    }
+
+    /// Ends a sidebar presentation on the settled layout beside the sidebar's edge. The last presented frame already
+    /// shows that layout, and the anchored photo keeps its place.
+    func settleSidebarPresentation() {
+        guard followsSidebar else { return }
+        followsSidebar = false
+        ticksSinceSidebarMoved = 0
+        metalView.presentsWithTransaction = false
+        coordinator.sidebarObstructionInset = coordinator.presentationSidebarInset
+        settlePresentation(atScrollY: coordinator.windowResizeReleaseScrollY())
+        lastViewportScreenFrame = viewportScreenFrame()
+        updateScrollDateLabelGate()
         requestFrame()
     }
 
@@ -1240,11 +1176,13 @@ final class MetalGridScrollHost: NSView {
             scrollDateLabel?.scrollersReflected()
         }
         metalView.frame = bounds
+        if followSidebarEdge() { return }
         let newFrame = viewportScreenFrame()
         let old = lastViewportScreenFrame
         // Live resize presentation scales and slides captured slot geometry about the stationary edge.
         // Skip engine resolution and content-size rebasing until `didEndLiveResize`.
-        if inLiveResize, coordinator.presentationResizeActive, liveResizeStartFrame != .zero {
+        if coordinator.presentationResizeActive, liveResizeStartFrame != .zero {
+            coordinator.presentationSidebarInset = safeAreaInsets.left  // a sidebar can still be on its way
             // The presentation scales horizontally and slides vertically. Present synchronously during live
             // resize so the frame follows the window border. The vertical counter-scroll applies only to a height-only drag, where the tiles
             // keep their size. A corner drag also changes width, so the tiles scale and the resize anchor (centre /
@@ -1257,12 +1195,8 @@ final class MetalGridScrollHost: NSView {
             lastViewportScreenFrame = newFrame
             return
         }
-        if applyResolvedGridProfileIfNeeded(oldFrame: old, newFrame: newFrame) {
-            lastViewportScreenFrame = newFrame
-            return
-        }
         if old != .zero, viewportGeometryChanged(old, newFrame) {
-            rebaseForResize(oldFrame: old, newFrame: newFrame)  // window resize / sidebar toggle - NOT zoom
+            rebaseForResize(oldFrame: old, newFrame: newFrame)  // a window or sidebar change outside a presentation
         } else {
             applyContentSize(coordinator.contentSize())  // first layout / move-only (no size change)
         }
@@ -1308,37 +1242,6 @@ final class MetalGridScrollHost: NSView {
 
     private func viewportGeometryChanged(_ old: NSRect, _ new: NSRect) -> Bool {
         abs(old.width - new.width) > 0.5 || abs(old.height - new.height) > 0.5
-    }
-
-    /// SwiftUI safe-area changes from the floating sidebar do not always arrive as an AppKit `layout()` pass.
-    /// Treat the inset change itself as a layout-width resize so the scroll camera rebases during the sidebar
-    /// animation instead of letting content-size changes accumulate and snap on the next scroll/resize tick.
-    private func applyLeadingInsetChange(from oldValue: CGFloat) {
-        guard abs(eventLeadingInset - oldValue) > 0.5 else { return }
-        let oldFrame = lastViewportScreenFrame
-        // Sidebar open and close are left-edge resizes. Snapshot at the old inset, resolve the canonical target,
-        // and interpolate between the two states.
-        // over the slide duration. Instant fallback when the presentation can't run
-        // (mid window live-resize, no window, zoom in flight, first layout).
-        if window != nil, !inLiveResize, oldFrame != .zero,
-            coordinator.beginSidebarResize(fromInset: oldValue, toInset: eventLeadingInset)
-        {
-            sidebarResizeStart = sidebarClock()
-            sidebarEdgeSource = SplitViewSidebarEdgeSource(hostedIn: self)
-            coordinator.liveResizeChanged?(true)
-            requestFrame()
-            return
-        }
-        coordinator.sidebarObstructionInset = eventLeadingInset
-        guard oldFrame != .zero else { return }
-        let newFrame = viewportScreenFrame()
-        if viewportGeometryChanged(oldFrame, newFrame) {
-            rebaseForResize(oldFrame: oldFrame, newFrame: newFrame)
-        } else {
-            applyContentSize(coordinator.contentSize())
-        }
-        lastViewportScreenFrame = newFrame
-        _ = applyResolvedGridProfileIfNeeded(oldFrame: oldFrame, newFrame: newFrame)
     }
 
     /// Recompute content size after a window or sidebar resize and rebase the scroll through the engine.

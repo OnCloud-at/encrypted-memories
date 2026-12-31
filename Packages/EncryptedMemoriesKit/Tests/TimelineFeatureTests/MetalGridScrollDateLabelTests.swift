@@ -200,21 +200,16 @@ struct MetalGridScrollDateLabelTests {
 
     @Test func aZoomHidesTheLabelAtOnce() async throws {
         let fixture = try Fixture()
-        // The grid size: a new grid shows the stored size of its layout, and a zoom replaces it.
+        // The grid size: a zoom stores it for the grid's ladder.
         let suite = "MetalGridScrollDateLabelTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let compact = GridLevelProfile.testCompactTimeline
-        TimelineGridLevelPreference.save(1, profileID: compact.id, in: defaults)
         fixture.host.levelDefaults = defaults
-        fixture.host.updateGridProfileResolver(
-            TimelineGridProfileResolver(defaultProfileID: compact.id, profiles: [compact], rules: []))
-        #expect(fixture.host.coordinator.level == 1)
         let label = try await fixture.enabledLabel()
         try await fixture.flick()
         #expect(label.controller.presentation.isVisible, "SETUP: the label shows")
         fixture.host.performDiscreteZoom(to: 2)
-        #expect(TimelineGridLevelPreference.storedLevel(for: compact, in: defaults) == 2)
+        #expect(TimelineGridLevelPreference.storedLevel(for: .testRegularTimeline, in: defaults) == 2)
         #expect(!label.controller.presentation.isVisible)
         #expect(label.view.isHidden, "no fade during a zoom")
         #expect(fixture.host.scrollDateLabelHostState().isTransforming)

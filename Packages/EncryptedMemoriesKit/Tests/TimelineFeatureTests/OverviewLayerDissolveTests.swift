@@ -104,8 +104,8 @@ import Testing
     // settled source frame and q=1 matches the settled target frame even when normal levels have side gutters and
     // overview levels are edge-to-edge. This is profile/semantic coverage, not an L3/L4 special case.
     @Test func overviewBoundaryEndpointsUsePerLevelRenderBoundsForEveryProfile() {
-        let profiles: [GridLevelProfile] = [.testRegularTimeline, .testCompactTimeline]
-        let fullWidths: [String: CGFloat] = ["regularTimeline": 1000, "compactTimeline": 420]
+        let profiles: [GridLevelProfile] = [.testRegularTimeline]
+        let fullWidths: [String: CGFloat] = ["regularTimeline": 1000]
         let sidebarInsets: [CGFloat] = [0, 84]
         let height: CGFloat = 760
         let overscan: CGFloat = 220

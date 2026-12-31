@@ -138,7 +138,6 @@ public struct LibraryActivityBannerOverlay: View {
     private let message: String
     private let state: LibraryActivityBannerState
     private let bottomPadding: CGFloat
-    private let leadingObstructionInset: CGFloat
     private let isActiveSurface: Bool
 
     public init(
@@ -146,14 +145,12 @@ public struct LibraryActivityBannerOverlay: View {
         message: String,
         state: LibraryActivityBannerState = .working,
         bottomPadding: CGFloat = 20,
-        leadingObstructionInset: CGFloat = 0,
         isActiveSurface: Bool = true
     ) {
         self.isPresented = isPresented
         self.message = message
         self.state = state
         self.bottomPadding = bottomPadding
-        self.leadingObstructionInset = max(0, leadingObstructionInset)
         self.isActiveSurface = isActiveSurface
     }
 
@@ -168,7 +165,6 @@ public struct LibraryActivityBannerOverlay: View {
                     .opacity(isPresented && !loadingCoverPresented ? 1 : 0)
                     .accessibilityHidden(!isPresented || loadingCoverPresented)
             }
-            .padding(.leading, leadingObstructionInset)
             .animation(
                 reduceMotion ? .easeInOut(duration: 0.12) : .easeInOut(duration: 0.22),
                 value: isPresented
