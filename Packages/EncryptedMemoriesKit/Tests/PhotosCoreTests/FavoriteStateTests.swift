@@ -136,14 +136,36 @@ final class FavoriteStateTests: XCTestCase {
 
     func testARemoteChangeInBothDirectionsFollowsTheReadForTheNewToken() {
         var state = loaded([a, b])
-        state.observeLibraryToken("t1")
+        state.observeLibraryToken("a#media=opaque#media=1#order=1", proven: true)
         serverRead(&state, [a, b])
+        state.observeLibraryToken("a#media=opaque#media=2#order=1", proven: true)
+        XCTAssertFalse(state.needsRead)
+        XCTAssertEqual(state.favorites, [a, b])
+        state.observeLibraryToken("a#media=opaque#media=2#order=2", proven: true)
+        XCTAssertFalse(state.needsRead)
 
-        state.observeLibraryToken("t2")
+        state.observeLibraryToken("b#media=opaque#media=2#order=2", proven: true)
+        XCTAssertTrue(state.needsRead)
         serverRead(&state, [b, c])
 
         XCTAssertEqual(state.favorites, [b, c], "a was unfavorited and c was favorited elsewhere")
         XCTAssertFalse(state.needsRead)
+        serverRead(&state, nil)
+        state.observeLibraryToken("b#media=opaque#media=2#order=3", proven: true)
+        XCTAssertTrue(state.needsRead, "a failed read leaves no proof for skipping")
+        serverRead(&state, [b, c])
+        let write = state.beginWrite(selection: [a], target: true)
+        state.observeLibraryToken("b#media=opaque#media=2#order=4", proven: true)
+        XCTAssertTrue(state.needsRead)
+        if let write { state.finishWrite(write, failed: [a]) }
+        state.observeLibraryToken("b#media=opaque#media=2#order=5")
+        serverRead(&state, [b, c])
+        state.observeLibraryToken("b#media=opaque#media=2#order=6", proven: true)
+        XCTAssertTrue(state.needsRead, "a read for a filtered route is no proof for the whole library")
+        let early = state.beginLoad()
+        state.observeLibraryToken("b#media=opaque#media=2#order=7", proven: true)
+        state.finishLoad([a], for: early)
+        XCTAssertTrue(state.needsRead)
     }
 
     func testAReadThatStartedBeforeTheNewestTokenLeavesTheFavoritesOutdated() {

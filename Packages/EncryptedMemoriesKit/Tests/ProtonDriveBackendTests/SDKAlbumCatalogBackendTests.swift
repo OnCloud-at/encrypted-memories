@@ -1,4 +1,5 @@
 import AlbumCore
+import CoreImage
 import Foundation
 import MediaLocationCore
 import PhotosCore
@@ -173,7 +174,7 @@ struct SDKAlbumCatalogBackendTests {
                 uids: candidates, captureDates: [:],
                 location: { uid in
                     if uid == unavailable { return .failed(category: "http-503") }
-                    return await probe(uid)
+                    return await probe.single(uid)
                 }, index: index, store: store)
             for await phase in Observations({ index.scanProgress.phase }) where phase == .completed || phase == .failed
             {
@@ -868,9 +869,33 @@ struct SDKPresentationNodeReadTests {
         return waiting == callers || started == callers
     }
 
+    @Test func aSelectionNeedsOneCompletePageAndAWritingCallerReadsAgain() async throws {
+        let client = FakeSDKPhotoCatalogClient()
+        let photos = (0..<20).map { photoNode(id: "p\($0)", albumIDs: $0.isMultiple(of: 2) ? [Self.album] : []) }
+        let uids = photos.map(Self.uid)
+        let nodes = photos.map { DriveNode(photoNode: $0) }
+        await client.configureNodes(Dictionary(uniqueKeysWithValues: nodes.map { (Self.identifier($0), $0) }))
+        await client.deliverEnumerationReversed()
+        let backend = SDKAlbumCatalogBackend(client: client, presentationNodeReads: SDKPresentationNodeReads())
+        let displayed = try await backend.albumMemberships(for: uids)
+        for (index, uid) in uids.enumerated() {
+            #expect(displayed[uid]?.count == (index.isMultiple(of: 2) ? 1 : 0))
+        }
+        #expect(await client.enumerateNodesCalls == 1)
+        #expect(await client.getNodeCalls == 0)
+
+        let changed = DriveNode(photoNode: photoNode(id: "p0", albumIDs: []))
+        await client.configureNodes([Self.identifier(changed): changed, Self.identifier(nodes[1]): nodes[1]])
+        let pair = Array(uids.prefix(2))
+        #expect(try await backend.currentAlbumMemberships(for: pair)[uids[0]]?.isEmpty == true)
+        await client.omitAnswer(for: photos[1].uid)
+        await #expect(throws: SDKAlbumCatalogError.self) { try await backend.albumMemberships(for: pair) }
+    }
+
     @Test func aViewerReadAndAMembershipReadOfOnePhotoShareOneNodeRead() async throws {
         let photo = photoNode(id: "photo", albumIDs: [Self.album])
-        let client = await Self.heldClient([DriveNode(photoNode: photo)])
+        let others = [photoNode(id: "b", albumIDs: []), photoNode(id: "c", albumIDs: [])]
+        let client = await Self.heldClient(([photo] + others).map { .photo($0) })
         let reads = SDKPresentationNodeReads()
         let backend = SDKAlbumCatalogBackend(client: client, presentationNodeReads: reads)
         let uid = Self.uid(photo)
@@ -878,13 +903,47 @@ struct SDKPresentationNodeReadTests {
         let metadata = Task { try await SDKPhotoMetadataReader.read(for: uid, client: client, sharing: reads) }
         let memberships = Task { try await backend.albumMemberships(for: [uid]) }
         try await Self.waitUntil { await Self.joinedOrStarted(reads, client, 2) }
+        let selection = Task { try await backend.albumMemberships(for: [uid] + others.map(Self.uid)) }
+        try await Self.waitUntil { await Self.joinedOrStarted(reads, client, 3) }
         await client.releaseHeldGetNodes()
 
+        #expect(try await Self.bounded(selection)[uid]?.count == 1)
+        #expect(await client.enumerateNodesCalls == 1)
         #expect(try await Self.bounded(metadata).metadata.filename == "photo.jpg")
         #expect(
             try await Self.bounded(memberships)[uid] == [AlbumNodeIdentifier(volumeID: "volume", nodeID: "album")])
         #expect(await client.getNodeCalls == 1)
     }
+
+    #if DEBUG
+        @Test(.timeLimit(.minutes(1)))
+        @MainActor func aRunningLocationReadSurvivesTheNextPageFailure() async throws {
+            let photos = [
+                locatedPhoto("one"), photoNode(id: "two", albumIDs: []), photoNode(id: "three", albumIDs: []),
+            ]
+            let client = await Self.heldClient(photos.map { .photo($0) })
+            let reads = client.reads
+            let backend = SDKAlbumCatalogBackend(client: client, presentationNodeReads: reads)
+            for photo in photos.dropFirst() {
+                await client.failNode(
+                    photo.uid.sdkCompatibleIdentifier, with: ProtonFailureTestFixture.api(httpCode: 503, wrapped: true))
+            }
+            let first = Self.uid(photos[0])
+            let album = Task { try await backend.albumMemberships(for: [first]) }
+            await reads.waitUntilCallersWait(1)
+            let scan = Task { await scanLocations(photos, client: client) }
+            await reads.waitUntilCallersWait(2)
+            await client.releaseHeldGetNodes()
+            _ = try await album.value
+            let index = await scan.value
+            #expect(index.indexedUIDs() == [first])
+            #expect(index.scanProgress.scanned == 3)
+            #expect(index.scanProgress.failed == 2)
+            #expect(index.scanProgress.phase == .completed)
+            #expect(await client.getNodeCalls == 3)
+            #expect(await client.enumeratedBatches == [photos.dropFirst().map { $0.uid.sdkCompatibleIdentifier }])
+        }
+    #endif
 
     @Test func eachCallerKeepsItsOwnMappingOfASharedFileOrMissingNode() async throws {
         let file = fileNode(id: "file")
@@ -1101,6 +1160,98 @@ struct SDKNodeBatchReadTests {
         photos.map { PhotoUID(volumeID: $0.uid.volumeID, nodeID: $0.uid.nodeID) }
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor func anOutageStopsPagesUntilASingleReadSucceeds() async {
+        let client = FakeSDKPhotoCatalogClient()
+        let all = photos(36)
+        await configured(all, client: client)
+        let outage = ProtonFailureTestFixture.api(httpCode: 503, wrapped: true)
+        for photo in all.prefix(25) { await client.failNode(photo.uid.sdkCompatibleIdentifier, with: outage) }
+        let index = await scanLocations(all, client: client)
+        let ids = all.map { $0.uid.sdkCompatibleIdentifier }
+        #expect(await client.enumeratedBatches == [Array(ids.prefix(10)), Array(ids.suffix(10))])
+        #expect(await client.getNodeCalls == 26)
+        #expect(index.scanProgress.failed == 25)
+        #expect(index.indexedUIDs() == Set(uids(all).dropFirst(25)))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor func leavingASharedAlbumDiscardsBufferedLocations() async throws {
+        let client = FakeSDKPhotoCatalogClient()
+        let all = [locatedPhoto("first"), locatedPhoto("pin"), photoNode(id: "absent", albumIDs: [])]
+        await configured(all, client: client)
+        let backend = SDKAlbumCatalogBackend(client: client, presentationNodeReads: client.reads)
+        let index = await scanLocations(all, client: client) { _ in
+            guard await client.leftSharedNodeIdentifiers.isEmpty else { return }
+            try await backend.leaveSharedAlbum(AlbumNodeIdentifier(volumeID: "volume", nodeID: "shared"))
+            await client.configureNodes([:])
+        }
+        #expect(await client.enumerateNodesCalls == 1)
+        #expect(index.indexedUIDs() == [uids(all)[0]])
+        #expect(index.scanProgress.failed == 2)
+
+        // While a ZIP page is in flight, leave an unrelated album. The originals are still accessible.
+        let originals = ["original-first", "original-second", "original-third"].map { photoNode(id: $0, albumIDs: []) }
+        await configured(originals, client: client)
+        await client.duringNextEnumeration {
+            try await backend.leaveSharedAlbum(AlbumNodeIdentifier(volumeID: "volume", nodeID: "another"))
+        }
+        let previous = await client.getNodeCalls
+        try await checkArchiveNames(originals, client: client)
+        #expect(await client.leftSharedNodeIdentifiers.count == 2)
+        #expect(await client.getNodeCalls == previous + originals.count)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor func aLaterPageOutageKeepsPinsAndProbesTheRest() async {
+        let client = FakeSDKPhotoCatalogClient()
+        var all = photos(13)
+        all[0] = locatedPhoto("first")
+        all[12] = locatedPhoto("last")
+        await configured(all, client: client)
+        await client.failNode(
+            all[10].uid.sdkCompatibleIdentifier, with: ProtonFailureTestFixture.api(httpCode: 503, wrapped: true))
+        let index = await scanLocations(all, client: client)
+        #expect(index.scanProgress.phase == .completed)
+        #expect(index.scanProgress.scanned == 13)
+        #expect(index.scanProgress.failed == 1)
+        #expect(index.indexedUIDs() == Set(uids(all)).subtracting([uids(all)[10]]))
+        #expect(Set(index.coordinates.map(\.uid)) == [uids(all)[0], uids(all)[12]])
+        #expect(await client.enumeratedBatches.map(\.count) == [10, 3])
+        #expect(await client.getNodeCalls == 3)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor func aMissingPhotoDoesNotHideTheOtherNine() async {
+        let client = FakeSDKPhotoCatalogClient()
+        let all = photos(10)
+        await configured(Array(all.dropLast()), client: client)
+        let index = await scanLocations(all, client: client)
+        #expect(index.scanProgress.phase == .completed)
+        #expect(index.scanProgress.noLocation == 9)
+        #expect(index.scanProgress.failed == 1)
+        #expect(index.indexedUIDs() == Set(uids(all).dropLast()))
+        #expect(await client.enumerateNodesCalls == 1)
+        #expect(await client.getNodeCalls == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor func anUncertainPageLeavesAbsenceToSingleReads() async {
+        let client = FakeSDKPhotoCatalogClient()
+        var all = photos(5)
+        all[0] = locatedPhoto("pin")
+        all[1] = photoNode(id: "broken", albumIDs: [], errors: [ProtonDriveSDKDriveError(message: "unreadable")])
+        await configured(all, client: client)
+        await client.deliverEnumerationReversed()
+        await client.omitAnswer(for: all[2].uid)
+        await client.addEnumerationAnswer(for: all[3].uid)
+        let index = await scanLocations(all, client: client)
+        #expect(index.indexedUIDs() == Set(uids(all)).subtracting([uids(all)[1]]))
+        #expect(index.scanProgress.noLocation == 3)
+        #expect(index.scanProgress.failed == 1)
+        #expect(await client.getNodeCalls == 4)
+    }
+
     @Test func manyNodesAreReadWithOneCallForEveryBatch() async throws {
         let client = FakeSDKPhotoCatalogClient()
         let all = photos(120)
@@ -1279,16 +1430,27 @@ struct SDKNodeBatchReadTests {
         await #expect(throws: ProtonDriveSDKError.self) { try await backend.rankingFacts(of: uids(all)) }
     }
 
-    @Test func viewerReadsThatShareARunningReadStayOnGetNode() async throws {
+    @Test func oneUnavailablePhotoDoesNotRenameOtherOriginalsInTheArchive() async throws {
         let client = FakeSDKPhotoCatalogClient()
-        let all = photos(8)
-        await configured(all, client: client)
+        // A fallback uses the first eight characters of the node ID, so every full name must be longer.
+        let originals = (0..<4).map { photoNode(id: "original-item-\($0)", albumIDs: []) }
+        await configured(originals, client: client)
+        await client.failNode(
+            originals[2].uid.sdkCompatibleIdentifier, with: ProtonFailureTestFixture.api(httpCode: 503, wrapped: true))
+        try await checkArchiveNames(originals, client: client, excluding: 2)
+    }
 
-        _ = try await SDKAlbumCatalogBackend(client: client, presentationNodeReads: SDKPresentationNodeReads())
-            .albumMemberships(for: uids(all))
-
-        #expect(await client.enumerateNodesCalls == 0)
-        #expect(await client.getNodeCalls == 8)
+    private func checkArchiveNames(
+        _ originals: [PhotoNode], client: FakeSDKPhotoCatalogClient, excluding failedIndex: Int? = nil
+    ) async throws {
+        let items = uids(originals).map { PhotoItem(uid: $0, captureTime: .distantPast, mediaType: "image/jpeg") }
+        let archive = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".zip")
+        defer { try? FileManager.default.removeItem(at: archive) }
+        try await OriginalExportWriter.writeArchive(items: items, to: archive, provider: client) { _ in }
+        let bytes = try Data(contentsOf: archive)
+        for index in items.indices where index != failedIndex {
+            #expect(bytes.range(of: Data((items[index].uid.nodeID + ".jpg").utf8)) != nil)
+        }
     }
 
     @Test func readsForAWriteAndTheAlbumListUseBatches() async throws {
@@ -1303,9 +1465,60 @@ struct SDKNodeBatchReadTests {
     }
 }
 
-private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient, PhotoMetadataProvider {
+private func locatedPhoto(_ id: String) -> PhotoNode {
+    let gps = AdditionalMetadata(name: "Location", utf8JsonValue: Data(#"{"Latitude":48,"Longitude":16}"#.utf8))
+    return photoNode(id: id, albumIDs: [], additionalMetadata: [gps])
+}
+
+@MainActor
+private func scanLocations(
+    _ photos: [PhotoNode], client: FakeSDKPhotoCatalogClient,
+    sleep: @escaping @Sendable (Duration) async throws -> Void = { _ in }
+) async -> PhotoLocationIndex {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = PhotoLocationStore(directory: directory)
+    store.configure(accountUID: "account", key: .init(size: .bits256))
+    let session = LocationCrawlSession(
+        platform: .init(headStart: .zero, requiresStoreSession: false), store: store,
+        crawl: LocationCrawl(mergeEvery: 1, sleep: sleep), isEnabled: { true }, runtimeState: LibraryRuntimeState())
+    let items = photos.reversed().map {
+        PhotoItem(
+            uid: PhotoUID(volumeID: $0.uid.volumeID, nodeID: $0.uid.nodeID), captureTime: .distantPast,
+            mediaType: "image/jpeg")
+    }
+    session.start(
+        items: items,
+        .init(
+            accountUID: "account", location: LocationCrawl.metadataProbe(client), visibleDemand: { false },
+            isCurrent: { true }))
+    for await phase in Observations({ session.index.scanProgress.phase }) where phase == .completed || phase == .failed
+    {
+        break
+    }
+    #expect(store.loadSnapshot().noLocationUIDs == session.index.snapshot().noLocationUIDs)
+    return session.index
+}
+
+private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient, PhotoMetadataPageProvider, OriginalFileProvider {
+    func writeOriginal(
+        for uid: PhotoUID, to destination: URL, onProgress: @escaping @Sendable (Double) -> Void
+    ) throws {
+        let image = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 4, height: 4))
+        try CIContext().writeJPEGRepresentation(of: image, to: destination, colorSpace: CGColorSpaceCreateDeviceRGB())
+    }
+
+    let reads = SDKPresentationNodeReads()
+    func metadataPage(for uids: [PhotoUID]) async throws -> PhotoMetadataPage {
+        let (results, isCurrent) = try await SDKPhotoMetadataReader.readPage(for: uids, client: self, sharing: reads)
+        let values = try SDKPhotoMetadataReader.pageValues(
+            for: uids, reads: results, current: await isCurrent(), sessionClosed: false
+        ) { read, _ in read.metadata }
+        return (values, isCurrent)
+    }
+
     func metadata(for uid: PhotoUID) async throws -> PhotoMetadata {
-        try await SDKPhotoMetadataReader.metadata(for: uid, client: self)
+        try await SDKPhotoMetadataReader.read(for: uid, client: self, sharing: reads).metadata
     }
 
     private var ownedUIDs: [SDKNodeUid] = []
@@ -1450,11 +1663,17 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient, PhotoMetadataPro
             if cancelledGetNodeTokens.contains(cancellationToken) { throw CancellationError() }
             try await withCheckedThrowingContinuation { heldGetNodes[cancellationToken] = $0 }
         }
+        if let failure = nodeFailures[nodeUid.sdkCompatibleIdentifier] { throw failure }
         return nodes[nodeUid.sdkCompatibleIdentifier]
     }
 
+    private var duringEnumeration: (@Sendable () async throws -> Void)?
+    func duringNextEnumeration(_ action: @escaping @Sendable () async throws -> Void) { duringEnumeration = action }
+
     func failEnumeration(with error: any Error) { enumerationFailure = error }
     func failNode(_ uid: String, with error: ProtonDriveSDKError) { nodeFailures[uid] = error }
+    private var omittedAnswer: String?
+    func omitAnswer(for uid: SDKNodeUid) { omittedAnswer = uid.sdkCompatibleIdentifier }
     func deliverEnumerationReversed() { enumerationDeliversReversed = true }
     func addEnumerationAnswer(for uid: SDKNodeUid) { extraEnumerationAnswers.append(uid) }
 
@@ -1471,10 +1690,13 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient, PhotoMetadataPro
             if cancelledEnumerateTokens.contains(cancellationToken) { throw CancellationError() }
             try await withCheckedThrowingContinuation { heldEnumerations[cancellationToken] = $0 }
         }
+        let action = duringEnumeration
+        duringEnumeration = nil
+        try await action?()
         if let enumerationFailure { throw enumerationFailure }
         // The SDK answers every UID once: with its node, its error, or as a missing node.
         let requested = enumerationDeliversReversed ? Array(nodeUids.reversed()) : nodeUids
-        for uid in requested + extraEnumerationAnswers {
+        for uid in requested + extraEnumerationAnswers where uid.sdkCompatibleIdentifier != omittedAnswer {
             let id = uid.sdkCompatibleIdentifier
             if let error = nodeFailures[id] {
                 onNodeEnumerated(.success(.failure(uid: uid, error: error)))

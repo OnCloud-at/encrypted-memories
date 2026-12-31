@@ -1498,7 +1498,7 @@ import Testing
         let probeGate = probeGate
         return .init(
             accountUID: accountUID,
-            location: { uid in
+            location: .init { uid in
                 probes.record(uid)
                 events.send(.probe)
                 if let probeGate {

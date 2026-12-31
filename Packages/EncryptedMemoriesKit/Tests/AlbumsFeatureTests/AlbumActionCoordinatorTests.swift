@@ -39,6 +39,32 @@ final class AlbumActionCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.actionFailure)
         XCTAssertFalse(coordinator.isWorking)
 
+        let before = backend.listAlbumRequests
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "a#media=1#order=1")
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "a#media=2#order=1")
+        XCTAssertEqual(backend.listAlbumRequests, before + 1)
+        let saved = backend.albums
+        backend.albums = []
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "a#media=3#order=1", appearing: true)
+        XCTAssertTrue(coordinator.albums.isEmpty, "a deletion while Collections was closed must be visible on return")
+        backend.albums = saved
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "b#media=2#order=1")
+        XCTAssertEqual(backend.listAlbumRequests, before + 3)
+        coordinator.ownedAlbumsDidChange()
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "b#media=2#order=2")
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "b#media=2#order=3#pending")
+        XCTAssertEqual(backend.listAlbumRequests, before + 5)
+        backend.listError = URLError(.notConnectedToInternet)
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "c#media=1#order=1")
+        XCTAssertNotNil(coordinator.loadFailure)
+        backend.listError = nil
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "c#media=2#order=1")
+        XCTAssertNil(coordinator.loadFailure)
+        XCTAssertEqual(backend.listAlbumRequests, before + 7)
+        await coordinator.refresh()
+        _ = await coordinator.refreshCatalog(shared: false, afterChange: "c#media=3#order=1")
+        XCTAssertEqual(backend.listAlbumRequests, before + 9, "a manual refresh has no monitor proof")
+
         let (old, release) = await heldAlbumRead(backend, coordinator)
         defer { release.finish() }
         try await catalog.deleteAlbum(albumID: "album-0")
@@ -96,8 +122,13 @@ final class AlbumActionCoordinatorTests: XCTestCase {
         backend.sharedAlbums = [sharedAlbum("one"), sharedAlbum("two")]
         let coordinator = AlbumActionCoordinator(repository: repository(backend))
 
-        await coordinator.refreshSharedAlbums()
+        _ = await coordinator.refreshCatalog(shared: true, afterChange: "a#media=1#order=1")
         XCTAssertEqual(coordinator.sharedAlbums.map(\.node.nodeID), ["one", "two"])
+        backend.sharedAlbums = [sharedAlbum("one")]
+        _ = await coordinator.refreshCatalog(shared: true, afterChange: "a#media=1#order=2")
+        XCTAssertEqual(coordinator.sharedAlbums.map(\.node.nodeID), ["one"], "revocation must still be visible")
+        backend.sharedAlbums = [sharedAlbum("one"), sharedAlbum("two")]
+        await coordinator.refreshSharedAlbums()
 
         let left = await coordinator.leaveSharedAlbum(coordinator.sharedAlbums[0])
 
@@ -122,16 +153,37 @@ final class AlbumActionCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.membershipState(for: albumID), .some)
         XCTAssertEqual(coordinator.membershipState(for: "another-album"), AlbumMembershipState.none)
 
-        let added = await coordinator.add([first, second], to: albumID)
-
-        XCTAssertTrue(added)
+        backend.albums = [AlbumSummary(id: albumID, title: "Updated", photoCount: 2, coverPhotoID: nil)]
+        let added = await coordinator.addWithCatalog([first, second], to: albumID)
+        XCTAssertNotNil(added)
+        backend.listError = URLError(.notConnectedToInternet)
+        let fresh = await coordinator.refreshCatalog(shared: false, afterAdding: added)
+        XCTAssertTrue(fresh)
+        XCTAssertEqual(backend.listAlbumRequests, 1)
+        XCTAssertEqual(coordinator.albums.first?.photoCount, 2)
+        XCTAssertEqual(coordinator.albums.first?.title, "Updated")
+        XCTAssertTrue(coordinator.hasCompletedInitialAlbumLoad)
         XCTAssertEqual(backend.added.count, 1)
         XCTAssertEqual(Set(backend.added[0].uids), Set([second]))
         XCTAssertEqual(coordinator.membershipState(for: albumID), .all)
 
-        let redundantAdd = await coordinator.add([first, second], to: albumID)
-        XCTAssertTrue(redundantAdd)
+        coordinator.ownedAlbumsDidChange()
+        let outdated = await coordinator.refreshCatalog(shared: false, afterAdding: added)
+        XCTAssertFalse(outdated)
+        let redundantAdd = await coordinator.addWithCatalog([first, second], to: albumID)
+        XCTAssertNotNil(redundantAdd)
         XCTAssertEqual(backend.added.count, 1)
+        _ = await coordinator.refreshCatalog(shared: false, afterAdding: redundantAdd)
+        XCTAssertEqual(backend.listAlbumRequests, 3)
+
+        let interrupted = await coordinator.addWithCatalog([coordinatorUID("third")], to: albumID)
+        XCTAssertNotNil(interrupted)
+        XCTAssertNotNil(coordinator.loadFailure)
+        backend.listError = nil
+        let recovered = await coordinator.refreshCatalog(shared: false, afterAdding: interrupted)
+        XCTAssertTrue(recovered)
+        XCTAssertNil(coordinator.loadFailure)
+        XCTAssertEqual(backend.listAlbumRequests, 5)
     }
 
     @MainActor

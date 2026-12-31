@@ -57,6 +57,8 @@ public actor LocationCrawl {
     private let mergeEvery: Int
     private let saveEvery: Int
     private let logEvery: Int
+    /// Limit the work that can be ahead of a visible thumbnail or a pause.
+    private static let pageSize = 10
     private static let unreadableCategory = "unreadable"
     /// The pause between two photos is this many times longer while the device is at serious heat.
     static let heatThrottleFactor = 5
@@ -81,7 +83,7 @@ public actor LocationCrawl {
     ///
     /// `inventory` is sampled at startup and at save checkpoints. A UID is queued once per run, so a transient
     /// probe failure remains visible in progress and is retried by a later crawl rather than busy-looped.
-    public func start(
+    package func start(
         uids: [PhotoUID],
         captureDates: [PhotoUID: Date],
         accountUID: String = "",
@@ -94,7 +96,9 @@ public actor LocationCrawl {
         stateCanEndTheWait: @escaping @Sendable () async -> Bool = { false },
         waitWhileYielding: (@Sendable (Duration) async throws -> Void)? = nil,
         log: @escaping @Sendable (String) -> Void = { _ in },
-        inventory: (@Sendable () async -> LocationCrawlInventory)? = nil
+        inventory: (@Sendable () async -> LocationCrawlInventory)? = nil,
+        page: (@Sendable ([PhotoUID]) async throws -> PhotoMetadataPage)? = nil,
+        runtimeState: LibraryRuntimeState = .shared
     ) async {
         lifecycleGeneration &+= 1
         let requestGeneration = lifecycleGeneration
@@ -207,6 +211,8 @@ public actor LocationCrawl {
             var sinceLog = 0
             var failureCategories: [String: Int] = [:]
             var nextIndex = 0
+            var buffered: PhotoMetadataPage?
+            var allowPages = true
 
             func mergeNow() async -> Bool {
                 guard await current() else { return false }
@@ -259,9 +265,28 @@ public actor LocationCrawl {
                     }
                     guard await waitUntilReady(scanned: progress.scanned, total: progress.total) else { return }
                     let uid = pending[nextIndex]
+                    if allowPages, buffered == nil, let page, Self.canPage(runtimeState.snapshot()) {
+                        let count = min(Self.pageSize, saveEvery - sinceSave)
+                        let ids = pending[nextIndex...].prefix(count).prefix { $0.volumeID == uid.volumeID }
+                        if ids.count > 1 {
+                            // A failed page supplies no evidence. Resume with the ordinary single probe.
+                            buffered = try? await page(Array(ids))
+                            guard await waitUntilReady(scanned: progress.scanned, total: progress.total) else { return }
+                        }
+                    }
                     nextIndex += 1
                     guard await current() else { return }
-                    let result = await location(uid)
+                    let result: LocationProbeResult
+                    if let slot = buffered?.values.popFirst(), let metadata = slot,
+                        let proven = Self.location(in: metadata), await buffered?.isCurrent() == true
+                    {
+                        result = proven
+                    } else {
+                        result = await location(uid)
+                        // A buffered pin cannot show that the service is reachable again.
+                        if case .failed = result { allowPages = false } else { allowPages = true }
+                    }
+                    if buffered?.values.isEmpty == true { buffered = nil }
                     guard await current() else { return }
                     switch result {
                     case .found(let latitude, let longitude):
@@ -365,21 +390,37 @@ public actor LocationCrawl {
 }
 
 public extension LocationCrawl {
-    /// The canonical GPS probe over a `PhotoMetadataProvider` backend.
-    static func metadataProbe(
-        _ metadata: any PhotoMetadataProvider
-    ) -> @Sendable (PhotoUID) async -> LocationProbeResult {
-        { uid in
+    struct Probe: Sendable {
+        package let single: @Sendable (PhotoUID) async -> LocationProbeResult
+        var page: (@Sendable ([PhotoUID]) async throws -> PhotoMetadataPage)?
+
+        public init(single: @escaping @Sendable (PhotoUID) async -> LocationProbeResult) {
+            self.single = single
+        }
+    }
+
+    private static func canPage(_ snapshot: LibraryRuntimeSnapshot) -> Bool {
+        snapshot.executionOpportunity == .foregroundActive && snapshot.thermalLevel < .serious
+            && snapshot.memoryPressure == .normal && snapshot.memoryHeadroom < .constrained
+    }
+
+    private static func location(in m: PhotoMetadata) -> LocationProbeResult? {
+        if let latitude = m.latitude, let longitude = m.longitude {
+            return .found(latitude: latitude, longitude: longitude)
+        }
+        return m.hasUnreadableLocation ? nil : .noLocation
+    }
+
+    /// The canonical GPS probe over a metadata provider. Single reads keep sharing with the viewer.
+    static func metadataProbe(_ metadata: any PhotoMetadataProvider) -> Probe {
+        var probe = Probe { uid in
             do {
                 let m = try await LibraryBackgroundWindowPermit.step(
                     .places, LibraryBackgroundWorkTuning.metadataRequest
                 ) {
                     try await metadata.metadata(for: uid)
                 }
-                if m.hasLocation, let latitude = m.latitude, let longitude = m.longitude {
-                    return .found(latitude: latitude, longitude: longitude)
-                }
-                return m.hasUnreadableLocation ? .failed(category: Self.unreadableCategory) : .noLocation
+                return location(in: m) ?? .failed(category: Self.unreadableCategory)
             } catch is CancellationError {
                 return .failed(category: "cancelled")
             } catch {
@@ -387,6 +428,10 @@ public extension LocationCrawl {
                 return .failed(category: "\(ns.domain)#\(ns.code)")
             }
         }
+        if let provider = metadata as? any PhotoMetadataPageProvider {
+            probe.page = { try await provider.metadataPage(for: $0) }
+        }
+        return probe
     }
 }
 

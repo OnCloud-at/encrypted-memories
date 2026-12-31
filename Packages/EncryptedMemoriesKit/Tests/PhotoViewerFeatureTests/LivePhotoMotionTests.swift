@@ -161,6 +161,7 @@ final class LivePhotoMotionTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("motion-preload-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let streamer = MotionPrefetchProbe()
+        let media = PhotoViewerSessionLeaseTests.CountingMedia()
         let pause = MotionPause(holds: true)
         let navigation = AsyncStream<Void>.makeStream()
         defer { navigation.continuation.finish() }
@@ -174,9 +175,9 @@ final class LivePhotoMotionTests: XCTestCase {
             items: items, index: 0,
             feed: ThumbnailFeed(
                 cache: ThumbnailCache(namespace: "motion-preload", rootDirectory: root),
-                loader: MotionPreviewProvider()
+                loader: MetadataEmptyThumbnailLoader()
             ),
-            media: MotionPreviewProvider(), streamer: streamer,
+            media: media, streamer: streamer,
             navigationPause: { delay in
                 navigation.continuation.yield()
                 await pause.wait(delay)
@@ -192,6 +193,17 @@ final class LivePhotoMotionTests: XCTestCase {
         await pause.release()
         for await finished in Observations({ model.finishedLoadCount }) where finished == 1 { break }
         XCTAssertEqual(model.motion.loadState, .loading)
+        XCTAssertFalse(model.motion.isPlayRequested)
+
+        for await done in Observations({ model.isSharp || model.originalLoadFailed }) where done { break }
+        XCTAssertTrue(model.isSharp)
+        model.next()
+        model.previous()
+        XCTAssertTrue(model.isSharp, "the original appears immediately on returning")
+        XCTAssertEqual(model.motion.loadState, .idle, "the cached still does not start the clip early")
+        for await done in Observations({ model.finishedLoadCount == model.startedLoadCount }) where done { break }
+        XCTAssertEqual(model.motion.loadState, .loading)
+        XCTAssertEqual(media.originalReads, 1, "motion must not reload the cached still")
         XCTAssertFalse(model.motion.isPlayRequested)
 
         model.next()
@@ -695,16 +707,6 @@ private final class MotionLifetimeProbe: VideoStreamLifetime, @unchecked Sendabl
     private var closed = 0
     var closeCount: Int { lock.withLock { closed } }
     func close() { lock.withLock { closed += 1 } }
-}
-
-private struct MotionPreviewProvider: FullMediaProvider, ThumbnailBatchLoader {
-    func preview(for uid: PhotoUID) async throws -> Data { throw VideoStreamError.notAVideo }
-    func originalData(for uid: PhotoUID, onProgress: @escaping @Sendable (Double) -> Void) async throws -> Data {
-        throw VideoStreamError.notAVideo
-    }
-    func loadThumbnails(
-        for uids: [PhotoUID], onLoaded: @Sendable @escaping (PhotoUID, Data) -> Void
-    ) async -> ThumbnailBatchLoadResult { .delivered }
 }
 
 private struct SuspendedVideoStreamProvider: VideoStreamProvider {

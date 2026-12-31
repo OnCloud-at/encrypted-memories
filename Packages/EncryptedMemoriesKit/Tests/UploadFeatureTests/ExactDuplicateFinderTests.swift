@@ -3737,6 +3737,13 @@ final class ExactDuplicateFinderTests: XCTestCase {
                 if index == richerVideo { base.setStoredDetails([place], of: video) }
             }
             indexServer()
+            let joined = EditScenarioDeviceIndex(server: base, requiredMains: Set(copies.map(\.nodeID)))
+            let first = try await finder.duplicateGroups().groups.first
+            let group = try XCTUnwrap(first)
+            let ranked = await finder(checker: joined).rankedMembers(of: [group])
+            let original = await finder.rankedMembers(of: [group])
+            XCTAssertEqual(ranked[group.id], original[group.id], name)
+            XCTAssertEqual(ranked[group.id]?.count, copies.count, name)
             let model = ExactDuplicatesModel(finder: finder)
             await model.load(checkAllGroups: true)
             if equalPhotos {

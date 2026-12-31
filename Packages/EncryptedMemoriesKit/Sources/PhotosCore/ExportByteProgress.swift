@@ -106,10 +106,15 @@ actor ExportMetadataPrefetch {
                         next += 1
                     }
                 }
-                while next < items.count, next < taken + Self.readAhead {
+                let end = min(items.count, taken + Self.readAhead)
+                // Never delay the first filename or extend the lookahead to fill a page.
+                let start = min(end, max(1, next))
+                let window = PhotoMetadataWindow(items[start..<end].map(\.uid), from: provider)
+                while next < end {
                     let index = next
                     let uid = items[index].uid
                     group.addTask {
+                        if index >= start, let window { return (index, try? await window.metadata(for: uid)) }
                         if Task.isCancelled { return (index, nil) }
                         return (index, try? await provider.metadata(for: uid))
                     }

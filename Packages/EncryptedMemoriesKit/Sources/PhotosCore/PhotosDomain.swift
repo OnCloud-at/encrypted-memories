@@ -144,6 +144,12 @@ public struct CachedTimelineSnapshot: Sendable {
     public let sections: [TimelineSection]
     public let validationToken: String?
 
+    /// Launch validation probes the volume of the first saved item.
+    package var probeVolumeID: String? { sections.lazy.flatMap(\.items).first?.uid.volumeID }
+
+    /// Called only on the second read, once its validated whole library has been accepted.
+    package var didAccept: (@Sendable (_ probedVolumeID: String, _ monitorToken: String) async -> Void)?
+
     public init(sections: [TimelineSection], validationToken: String?) {
         self.sections = sections
         self.validationToken = validationToken

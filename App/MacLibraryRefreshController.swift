@@ -16,7 +16,7 @@ final class MacLibraryRefreshController {
     struct Host {
         let timelineModel: TimelineViewModel
         let model: AppModel
-        let loadAlbums: @MainActor () async -> Void
+        let loadAlbums: @MainActor (String?) async -> Void
         let scrollToItem: @MainActor (PhotoUID) -> Void
     }
 
@@ -80,7 +80,7 @@ final class MacLibraryRefreshController {
             banner.finishRemoteRefresh(succeeded: false)
             return result.monitorOutcome
         }
-        await host.loadAlbums()
+        await host.loadAlbums(result.provenLibraryToken)
         host.model.refreshLibrarySources()
         banner.finishRemoteRefresh(succeeded: result.errorMessage == nil)
         return result.monitorOutcome
@@ -133,7 +133,7 @@ final class MacLibraryRefreshController {
             if await recoverBackendAfterScopeAccessLoss(ifNeeded: result, host: host) { return }
             reconcileNewAssetThumbnails(result.addedUIDs, host: host)
             if event.destination.usesAlbum {
-                await host.loadAlbums()
+                await host.loadAlbums(nil)
             }
             logUploadRefresh(uploadedNode: event.uploadedUID.nodeID, attempt: attempt, result: result)
             if let found = result.foundItem {
@@ -149,7 +149,7 @@ final class MacLibraryRefreshController {
         guard banner.beginManualRefresh() else { return }
         let result = await host.timelineModel.refreshLibrary()
         if await recoverBackendAfterScopeAccessLoss(ifNeeded: result, host: host) { return }
-        await host.loadAlbums()
+        await host.loadAlbums(nil)
         reconcileNewAssetThumbnails(result.addedUIDs, host: host)
         logUploadRefresh(uploadedNode: "-", attempt: 0, result: result)
         scheduleDismissal(banner.finishManualRefresh(failureReason: result.failureReason))

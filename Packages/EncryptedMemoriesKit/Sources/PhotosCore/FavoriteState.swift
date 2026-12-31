@@ -32,6 +32,8 @@ public struct FavoriteState: Sendable, Equatable {
     /// The observed token at the start of each open read, and at the start of the newest applied read.
     private var readTokens: [Int: String] = [:]
     private var appliedToken: String?
+    /// The one read begun for a proven whole-library refresh. A later write, failure or retry invalidates it.
+    private var reusableRead: Int?
 
     private var tracksNewerWrites: Bool { !openReads.isEmpty || availability != .available }
 
@@ -45,8 +47,20 @@ public struct FavoriteState: Sendable, Equatable {
     public init() {}
 
     /// Records the token that a successful library refresh returned. A nil token carries no information.
-    public mutating func observeLibraryToken(_ token: String?) {
+    /// Returns true only when the most recent read still covers this local change.
+    @discardableResult
+    public mutating func observeLibraryToken(_ token: String?, proven: Bool = false) -> Bool {
+        let canProve = proven && token != nil && inFlight.isEmpty && openReads.isEmpty
+        if canProve, reusableRead == appliedRead, !needsRead,
+            LibraryChangeMonitorSeedPolicy.onlyLocalChange(from: appliedToken, to: token)
+        {
+            observedToken = token
+            appliedToken = token
+            return true
+        }
         if let token { observedToken = token }
+        reusableRead = canProve ? nextRead : nil
+        return false
     }
 
     /// Forgets the writes in flight and the read state, for a new session or a retry. The shown favorites stay
@@ -62,6 +76,7 @@ public struct FavoriteState: Sendable, Equatable {
 
     /// Starts a server read. The writes in flight win over its result. Known favorites stay available meanwhile.
     public mutating func beginLoad() -> Read {
+        if reusableRead != nextRead || !inFlight.isEmpty { reusableRead = nil }
         for uid in inFlight { newerTargets[uid] = favorites.contains(uid) }
         let read = Read(id: nextRead)
         nextRead += 1
@@ -81,6 +96,7 @@ public struct FavoriteState: Sendable, Equatable {
                 favorites = FavoriteMutationPolicy.reconciling(authoritative: loaded, newerTargets: newerTargets)
                 appliedRead = read.id
                 appliedToken = token
+                if !newerTargets.isEmpty || !inFlight.isEmpty { reusableRead = nil }
             }
             availability = .available
         } else if availability != .available {
@@ -98,6 +114,7 @@ public struct FavoriteState: Sendable, Equatable {
 
     /// Removes photos that moved to the trash, for when the server read after the trash fails.
     public mutating func removeTrashed(_ uids: Set<PhotoUID>) {
+        if !uids.isEmpty { reusableRead = nil }
         favorites.subtract(uids)
     }
 
@@ -116,6 +133,7 @@ public struct FavoriteState: Sendable, Equatable {
         if tracksNewerWrites {
             for uid in request.requested { newerTargets[uid] = request.target }
         }
+        reusableRead = nil
         inFlight.formUnion(request.requested)
         favorites = request.optimisticState
         return request

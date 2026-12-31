@@ -384,8 +384,10 @@ import UploadCore
                             revisions = (store.mediaTypeEvidenceRevision(), order.revision)
                             let started = AsyncTestSignal()
                             await bridge.afterSDKEventEnumeration {
-                                await bridge.photoDetailsResolved(
-                                    for: crawled, order: .init(), mimeType: started.hasFired ? mimeType : first)
+                                let metadata = PhotoMetadata(
+                                    mimeType: started.hasFired ? mimeType : first, durationSeconds: 17)
+                                _ = await bridge.recordMetadata(
+                                    .init(metadata: metadata, timelineOrder: .init()), for: crawled)
                                 started.fire()
                             }
                         }
@@ -396,6 +398,7 @@ import UploadCore
                         #expect(store.mediaTypeEvidenceRevision() == revisions.types + 1)
                         #expect(order.revision == revisions.order + 1)
                         #expect(store.items(for: [crawled]).first?.mediaType == "video/x-saved")
+                        #expect(try store.load().first { $0.uid == crawled }?.durationSeconds == 17)
 
                         await crawl(first: "video/x-failed", then: "video/x-failed")
                         StubbedLibrary.routeEvents(from: 2)

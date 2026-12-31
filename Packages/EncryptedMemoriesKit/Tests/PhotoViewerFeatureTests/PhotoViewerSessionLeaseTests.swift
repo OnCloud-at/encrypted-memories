@@ -17,7 +17,7 @@ final class PhotoViewerSessionLeaseTests: XCTestCase {
         base64Encoded:
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==")!
 
-    private final class CountingMedia: FullMediaProvider, @unchecked Sendable {
+    final class CountingMedia: FullMediaProvider, @unchecked Sendable {
         private let lock = NSLock()
         private var reads = 0
         var originalReads: Int { lock.withLock { reads } }

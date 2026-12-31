@@ -96,8 +96,11 @@ public final class ViewerTitleMetadataCoordinator {
         }
         states = states.filter { retained.contains($0.key) }
         silentlyRereadForInfo.formIntersection(retained)
-        for item in items[lower...upper] {
-            beginResolutionIfNeeded(for: item)
+        beginResolutionIfNeeded(for: items[boundedIndex])
+        let neighbors = items[lower...upper].filter { states[$0.uid] == nil }
+        let window = PhotoMetadataWindow(neighbors.map(\.uid), from: metadataProvider)
+        for item in neighbors {
+            beginResolutionIfNeeded(for: item, window: window)
         }
     }
 
@@ -165,10 +168,10 @@ public final class ViewerTitleMetadataCoordinator {
         states[uid] = nil
     }
 
-    private func beginResolutionIfNeeded(for item: PhotoItem) {
+    private func beginResolutionIfNeeded(for item: PhotoItem, window: PhotoMetadataWindow? = nil) {
         guard states[item.uid] == nil else { return }
         states[item.uid] = .resolving
-        guard let metadataProvider else {
+        guard let metadataProvider: any PhotoMetadataProvider = window ?? metadataProvider else {
             states[item.uid] = .resolved(.init(metadata: nil, placeName: nil))
             return
         }

@@ -1084,22 +1084,36 @@ public struct ExactDuplicateFinder: Sendable {
     }
 
     /// The ranking and the merge read the attached files with this function, so both mark the same copy. Only when more
-    /// than one copy has files, it needs `compound` of these copies and a node read of their files. The ranking goes on
-    /// after a failed node read with `readsAlone`. The merge ends, because a passing error must not choose the copy.
+    /// than one copy has files do we need their compounds and a node read of the files. A failed display read can
+    /// leave a group unranked. During merge, a failed read must stop selection.
     private func fileLosses(
-        of members: [PhotoUID], facts: GroupFacts, volumeID: String, readsAlone: Bool,
-        compound: (PhotoUID) async throws -> UploadRemoteCompound?
+        of members: [PhotoUID], facts: GroupFacts, volumeID: String,
+        mergeReads: [String: UploadCompoundSnapshot]? = nil
     ) async throws -> FileLosses {
         let files = members.reduce(into: [PhotoUID: Int]()) { files, member in
             if let count = facts[member]?.relatedFileCount, count > 0 { files[member] = count }
         }
         guard files.count > 1 else { return FileLosses(files: files) }
+        let attached = members.filter { files[$0] != nil }
+        // Display reads just these mains together. A merge already read its own fresh snapshots at this stage.
+        let reads: [String: UploadCompoundSnapshot]
+        if let mergeReads {
+            reads = mergeReads
+        } else {
+            reads = try await checker.compounds(of: attached.map(\.nodeID), trashed: [], strict: false)
+        }
         var compounds: [(member: PhotoUID, compound: UploadRemoteCompound)] = []
-        for member in members where files[member] != nil {
-            if let read = try await compound(member) { compounds.append((member, read)) }
+        for member in attached {
+            let read = reads[member.nodeID]?.compound
+            if mergeReads == nil,
+                read?.main.linkID != member.nodeID || read?.related.count != files[member]
+            {
+                throw UploadError.internalFailure(.linkVisibilityIncomplete)
+            }
+            if let read { compounds.append((member, read)) }
         }
         let details = try await attachedFileDetails(
-            of: compounds.map(\.compound), volumeID: volumeID, readsAlone: readsAlone)
+            of: compounds.map(\.compound), volumeID: volumeID, readsAlone: mergeReads == nil)
         return try Self.fileLosses(files: files, compounds: compounds, details: details)
     }
 
@@ -1123,17 +1137,11 @@ public struct ExactDuplicateFinder: Sendable {
     private func attachedFileLosses(
         of groups: [ExactDuplicateGroup], facts: [String: GroupFacts], volumeID: String
     ) async throws -> [String: FileLosses] {
-        let checker = checker
         let losses = try await BoundedConcurrency.throwingMap(groups, limit: Self.rankingConcurrency) {
             group -> FileLosses? in
             guard let facts = facts[group.id] else { return nil }
             return try await isolatingNodes {
-                try await fileLosses(of: group.members, facts: facts, volumeID: volumeID, readsAlone: true) { member in
-                    guard let read = try await checker.compound(ofMainLink: member.nodeID),
-                        read.main.linkID == member.nodeID, read.related.count == facts[member]?.relatedFileCount
-                    else { throw UploadError.internalFailure(.linkVisibilityIncomplete) }
-                    return read
-                }
+                try await fileLosses(of: group.members, facts: facts, volumeID: volumeID)
             }
         }
         return Dictionary(
@@ -1800,9 +1808,8 @@ public struct ExactDuplicateFinder: Sendable {
                     guard let compound = compounds[member.nodeID]?.compound else { return listed.contains(member) }
                     return compound.isFavorite
                 })
-            let files = try await fileLosses(of: active, facts: facts, volumeID: volumeID, readsAlone: false) {
-                compounds[$0.nodeID]?.compound
-            }
+            let files = try await fileLosses(
+                of: active, facts: facts, volumeID: volumeID, mergeReads: compounds)
             let ranking = Self.keepRanking(active, facts: facts, volumeID: volumeID, favorites: favorites, files: files)
             let isMarked: Bool
             if details == .equal || hasEqualDetails {

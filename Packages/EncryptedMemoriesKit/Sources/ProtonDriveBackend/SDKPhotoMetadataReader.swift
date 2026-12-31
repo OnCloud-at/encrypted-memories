@@ -27,26 +27,77 @@ enum SDKPhotoMetadataReader {
                 SDKNodeUid(volumeID: uid.volumeID, nodeID: uid.nodeID), client: client, sharing: sharing,
                 measurement: measurement)
             try Task.checkCancellation()
-            let result: ReadResult
-            switch node {
-            case .photo(let photo):
-                result = read(
-                    name: photo.name, mimeType: photo.mediaType, revision: photo.activeRevision, errors: photo.errors)
-            case .file(let file):
-                result = read(
-                    name: file.name, mimeType: file.mediaType, revision: file.activeRevision, errors: file.errors)
-            default:
-                throw CocoaError(.fileReadUnknown)
-            }
+            guard let result = read(node) else { throw CocoaError(.fileReadUnknown) }
             measurement?.record(.factsCreated)
             return result
         }
     }
 
+    /// One slot per requested photo in order. A running single read ends this prefix so it can be joined next.
+    static func readPage(
+        for uids: [PhotoUID], client: any SDKPhotoCatalogClient, sharing: SDKPresentationNodeReads,
+        workMeasurements: SupportWorkMeasurements? = nil
+    ) async throws -> (reads: [ReadResult?], isCurrent: @Sendable () async -> Bool) {
+        let ids = uids.map { SDKNodeUid(volumeID: $0.volumeID, nodeID: $0.nodeID) }
+        let (running, generation) = await sharing.runningIndices(in: ids.map { .init($0, client: client) })
+        let count = running.first ?? ids.count
+        let isCurrent: @Sendable () async -> Bool = { await sharing.generation == generation }
+        guard count > 1 else { return ([], isCurrent) }
+        return try await WorkMeasurementOperation.run(.viewerRead, collector: workMeasurements) { measurement in
+            measurement?.record(.nodesRequested, count: count)
+            measurement?.record(.nodesUnique, count: count)
+            let page = try await SDKNodeRead.read(
+                Array(ids.prefix(count)), client: client, limit: 1, measurement: measurement)
+            try Task.checkCancellation()
+            var results: [PhotoUID: ReadResult] = [:]
+            for (id, node) in page.nodes {
+                let uid = PhotoUID(volumeID: id.volumeID, nodeID: id.nodeID)
+                results[uid] = read(node, for: uid)
+            }
+            // A partial page can prove a coordinate, never the absence of one.
+            // An explicit not-found reply fills its slot but cannot supply metadata for that photo.
+            let complete = page.failure == nil && page.nodes.count == count
+            let accepted = uids.prefix(count).map { uid -> ReadResult? in
+                guard let read = results[uid],
+                    read.metadata.hasLocation || (complete && !read.metadata.hasUnreadableLocation)
+                else { return nil }
+                return read
+            }
+            measurement?.record(.factsCreated, count: accepted.compactMap { $0 }.count)
+            return (accepted, isCurrent)
+        }
+    }
+
+    static func pageValues(
+        for uids: [PhotoUID], reads: [ReadResult?], current: Bool, sessionClosed: Bool,
+        record: (ReadResult, PhotoUID) -> PhotoMetadata
+    ) throws -> ArraySlice<PhotoMetadata?> {
+        try Task.checkCancellation()
+        guard !sessionClosed else { throw CancellationError() }
+        // Leaving any shared album invalidates the page. Recheck access per photo before recording anything.
+        guard current else { return [] }
+        return ArraySlice(zip(uids, reads).map { uid, read in read.map { record($0, uid) } })
+    }
+
+    private static func read(_ node: DriveNode?, for uid: PhotoUID? = nil) -> ReadResult? {
+        switch node {
+        case .photo(let photo):
+            return read(
+                name: photo.name, mimeType: photo.mediaType, revision: photo.activeRevision, errors: photo.errors,
+                for: uid)
+        case .file(let file):
+            return read(
+                name: file.name, mimeType: file.mediaType, revision: file.activeRevision, errors: file.errors, for: uid)
+        default:
+            return nil
+        }
+    }
+
     private static func read(
         name: Result<String, ProtonDriveSDKDriveError>, mimeType: String, revision: FileRevision,
-        errors: [ProtonDriveSDKDriveError]
-    ) -> ReadResult {
+        errors: [ProtonDriveSDKDriveError], for uid: PhotoUID?
+    ) -> ReadResult? {
+        if let uid, revision.uid.volumeID != uid.volumeID || revision.uid.nodeID != uid.nodeID { return nil }
         let order = revision.claimedAdditionalMetadata.map { additional in
             TimelineOrderMetadataDecoder().decode(
                 camera: additional.first { $0.name == "Camera" }?.utf8JsonValue,

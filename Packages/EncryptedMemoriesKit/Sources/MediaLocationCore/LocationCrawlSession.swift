@@ -24,7 +24,7 @@ public final class LocationCrawlSession {
     /// What one start needs from the host.
     public struct Start {
         public var accountUID: String
-        public var location: @Sendable (PhotoUID) async -> LocationProbeResult
+        public var location: LocationCrawl.Probe
         /// Whether the grid shows thumbnails that it still waits for.
         public var visibleDemand: @Sendable () async -> Bool
         /// Pauses the crawl regardless of visible demand, for example while the app is inactive.
@@ -40,7 +40,7 @@ public final class LocationCrawlSession {
 
         public init(
             accountUID: String,
-            location: @escaping @Sendable (PhotoUID) async -> LocationProbeResult,
+            location: LocationCrawl.Probe,
             visibleDemand: @escaping @Sendable () async -> Bool,
             yieldsAlways: @escaping @Sendable () async -> Bool = { false },
             log: @escaping @Sendable (String) -> Void = { _ in },
@@ -435,7 +435,7 @@ public final class LocationCrawlSession {
                 uids: inventory.uids,
                 captureDates: inventory.captureDates,
                 accountUID: start.accountUID,
-                location: start.location,
+                location: start.location.single,
                 index: index,
                 store: store,
                 shouldYield: { await yieldPolicy.yields() },
@@ -446,7 +446,8 @@ public final class LocationCrawlSession {
                 log: start.log,
                 inventory: { @MainActor [weak self] in
                     await self?.readLatestInventory(log: start.log)?.inventory ?? LocationCrawlInventory()
-                }
+                },
+                page: start.location.page, runtimeState: self.runtimeState
             )
             guard !Task.isCancelled, crawlGeneration == self.generation, start.isCurrent() else {
                 await crawl.cancel()
