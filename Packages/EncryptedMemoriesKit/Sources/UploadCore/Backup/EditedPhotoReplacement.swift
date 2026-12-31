@@ -222,7 +222,9 @@ public struct EditedPhotoReplacement: Sendable {
                 if let files = entry.retireIntent?[id] {
                     // After an interrupted trash the earlier main can no longer prove the original.
                     if keeper == nil {
-                        guard let photo = try await relations.compound(ofMainLink: replacement.nodeID),
+                        let read = try await relations.editCompounds(
+                            earlier: nil, replacement: replacement.nodeID, own: false)
+                        guard let photo = read[replacement.nodeID],
                             let owners = identities.sources(
                                 withRemoteLinkIDs: Set(photo.related.map(\.linkID)), in: volumeID),
                             originalHashes(photo, owners: owners) != nil

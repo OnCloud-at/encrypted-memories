@@ -216,7 +216,7 @@ public actor EditedOriginalRevert {
             guard try await !copyIsInactive(journal) else { throw RevertError.copyNotConfirmed }
             // Proton will not attach a file after the photo joins an album.
             let selection = try await checkOriginal(journal)
-            try await preserveRAW(selection, journal: journal, allowsUpload: true)
+            journal.rawContentHash = try await preserveRAW(selection, journal: journal, allowsUpload: true)
             prepared = selection
             try await carryOverFavoriteAndAlbums(&journal)
             try Task.checkCancellation()
@@ -225,7 +225,18 @@ public actor EditedOriginalRevert {
         }
 
         if journal.phase == .trashingEdit {
-            try await trashEditedMain(journal, prepared: prepared, allowsUpload: allowsNewCopy)
+            try await trashEditedMain(&journal, prepared: prepared, allowsUpload: allowsNewCopy)
+        }
+        if let hash = journal.rawContentHash {
+            let copy = try copyUID(of: journal)
+            guard let kept = try await relations.compound(ofMainLink: copy.nodeID),
+                kept.related.contains(where: { $0.contentHash == hash }),
+                try await relations.linkVisibility(
+                    batching: [copy.nodeID] + kept.related.map(\.linkID), requiresCompleteResponse: true
+                ).confirmsBackup(kept)
+            else { throw RevertError.copyNotConfirmed }
+        }
+        if journal.phase == .trashingEdit {
             // The device-side step gets its own saved phase before it runs, so a crash during it keeps the
             // journal and the resume finishes that step instead of losing it.
             journal.phase = .repointingDevice
@@ -253,8 +264,8 @@ public actor EditedOriginalRevert {
         let originalUID = PhotoUID(volumeID: journal.editedMainUID.volumeID, nodeID: journal.originalLinkID)
         let originalSource = try await remote.originalSource(for: originalUID)
         do {
-            let relatedIDs = try await relations.relatedPhotoLinkIDs(ofMainLinkID: journal.editedMainUID.nodeID)
-            let compoundLinkIDs = Set([journal.editedMainUID.nodeID] + relatedIDs)
+            let selection = try await checkOriginal(journal)
+            let main = journal.editedMainUID
             let lineageMetadata = UploadLineageMarker(reason: .undo, replaces: [journal.editedMainUID.nodeID])?
                 .additionalMetadata
             let copyUID = try await copier.makeStandaloneCopy(
@@ -263,7 +274,19 @@ public actor EditedOriginalRevert {
                 uploadName: uploadName,
                 extraMetadata: lineageMetadata.map { [$0] } ?? [],
                 sourceLinkID: journal.originalLinkID,
-                compoundLinkIDs: compoundLinkIDs,
+                compoundLinkIDs: selection.related.union([main.nodeID]),
+                canAdopt: { [remote, relations] copy in
+                    guard let raw = selection.raw else { return true }
+                    guard let facts = try await remote.nodeFacts(of: [copy])[copy] else {
+                        throw RevertError.copyNotConfirmed
+                    }
+                    if facts.takesFiles(ownVolumeID: main.volumeID) { return true }
+                    guard let edit = try await relations.compound(ofMainLink: main.nodeID),
+                        let file = edit.related.first(where: { $0.linkID == raw }),
+                        let kept = try await relations.compound(ofMainLink: copy.nodeID)
+                    else { throw RevertError.copyNotConfirmed }
+                    return kept.related.contains { $0.contentHash == file.contentHash }
+                },
                 onProgress: onProgress
             )
             journal.copyUID = copyUID
@@ -304,7 +327,7 @@ public actor EditedOriginalRevert {
     }
 
     private func trashEditedMain(
-        _ journal: EditedOriginalRevertJournal, prepared: EditedPhotoRevertSelection?, allowsUpload: Bool
+        _ journal: inout EditedOriginalRevertJournal, prepared: EditedPhotoRevertSelection?, allowsUpload: Bool
     ) async throws {
         let editedMain = journal.editedMainUID
         // A related file can be active and still go to trash with the edit. Prove the copy is standalone last.
@@ -315,8 +338,13 @@ public actor EditedOriginalRevert {
         if let prepared, let current, prepared.related != current.related || prepared.raw != current.raw {
             throw RevertError.copyNotConfirmed
         }
-        if let current, current.raw != nil {
-            try await preserveRAW(current, journal: journal, allowsUpload: prepared == nil && allowsUpload)
+        if let current,
+            let hash = try await preserveRAW(current, journal: journal, allowsUpload: prepared == nil && allowsUpload)
+        {
+            if journal.rawContentHash == nil {
+                journal.rawContentHash = hash
+                try journalStore.save(journal)
+            }
         } else if try await !relations.isStandaloneMain(copy.nodeID) {
             throw RevertError.copyNotConfirmed
         }
@@ -345,15 +373,19 @@ public actor EditedOriginalRevert {
 
     private func preserveRAW(
         _ selection: EditedPhotoRevertSelection, journal: EditedOriginalRevertJournal, allowsUpload: Bool
-    ) async throws {
-        guard let raw = selection.raw else { return }
+    ) async throws -> String? {
+        guard let raw = selection.raw else {
+            guard journal.rawContentHash == nil else { throw RevertError.copyNotConfirmed }
+            return nil
+        }
         let source = journal.editedMainUID
         let copy = try copyUID(of: journal)
-        @Sendable func missing() async throws -> UploadRemoteCompound.File? {
+        @Sendable func proof() async throws -> (file: UploadRemoteCompound.File, needsUpload: Bool) {
             guard let edit = try await relations.compound(ofMainLink: source.nodeID),
                 edit.allRelatedLinkIDs == selection.related,
                 let original = edit.related.first(where: { $0.linkID == journal.originalLinkID }),
                 let file = edit.related.first(where: { $0.linkID == raw }),
+                journal.rawContentHash.map({ $0 == file.contentHash }) ?? true,
                 let kept = try await relations.compound(ofMainLink: copy.nodeID),
                 kept.main.contentHash == original.contentHash,
                 edit.allRelatedLinkIDs.isDisjoint(with: kept.allRelatedLinkIDs)
@@ -363,26 +395,31 @@ public actor EditedOriginalRevert {
             guard links.confirmsBackup(edit), links.confirmsBackup(kept) else { throw RevertError.copyNotConfirmed }
             var used = Set<String>()
             if UploadRemoteReplacementSafety.contentTwin(of: file, among: kept.related, used: &used) != nil {
-                return nil
+                return (file, false)
             }
             guard allowsUpload,
                 try await remote.nodeFacts(of: [copy])[copy]?.takesFiles(ownVolumeID: source.volumeID) == true
             else { throw RevertError.copyNotConfirmed }
-            return file
+            return (file, true)
         }
 
-        guard let file = try await missing() else { return }
+        let (file, needsUpload) = try await proof()
+        guard needsUpload else { return file.contentHash }
         guard let tags = file.copyTags else {
             throw RevertError.copyNotConfirmed
         }
         try await remote.copyRelatedFile(
             file, tags: tags, to: copy, checker: relations, folder: BackupLocalDataPurge.revertStagingDirectory
         ) {
-            guard let fresh = try await missing() else { return false }
+            let (fresh, missing) = try await proof()
             guard fresh.contentHash == file.contentHash else { throw RevertError.copyNotConfirmed }
-            return true
+            return missing
         }
-        guard try await missing() == nil else { throw RevertError.copyNotConfirmed }
+        let verified = try await proof()
+        guard !verified.needsUpload, verified.file.contentHash == file.contentHash else {
+            throw RevertError.copyNotConfirmed
+        }
+        return file.contentHash
     }
 
     /// True when the journal's confirmed copy is not an active standalone photo on the server. A related file

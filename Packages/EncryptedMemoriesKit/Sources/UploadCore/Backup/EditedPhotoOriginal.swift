@@ -68,7 +68,7 @@ public enum EditedPhotoOriginal {
             let stem = baseName(name).lowercased()
             let base = baseName(mainName).lowercased()
             guard let kind = SupportedMedia.kind(for: URL(fileURLWithPath: name)),
-                stem == "penultimatefullsizerender"
+                stem == "penultimatefullsizerender" || stem == "adjustmentbase"
                     || marked(stem, prefix: base + (kind == .image ? "-adjustmentbasephoto-" : "-adjustmentbasevideo-"))
             else { throw EditedOriginalRevert.RevertError.copyNotConfirmed }
         }

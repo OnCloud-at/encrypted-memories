@@ -1834,6 +1834,9 @@ final class EditReplacementTests: XCTestCase {
     func testARetryAfterAFailedManifestWriteStillForgetsTheTrashedPhotos() async throws {
         let adjustments = row(.photoKit(role: "adjustmentData", ordinal: 0), at: "old-adjustments")
         let (old, remote) = supersede("old", related: ["old-adjustments"])
+        checker.compoundsByMainLinkID["new"] = nil
+        checker.partlyTrashedCompounds["new"] = compound(
+            "new", related: ["new-original": "old", "new-adjustments": "old-adjustments"], deleted: ["gone"])
         store.rejectNextForget()
 
         do {

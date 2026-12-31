@@ -115,6 +115,7 @@ final class EditedOriginalRevertTests: XCTestCase {
 
     func testRevertKeepsTheRAWUnderTheRestoredJPEGAcrossInterruptions() async throws {
         server.addRAW()
+        server.seedStandaloneCopy(nodeID: "album-copy", contentHash: "ch-computed")
         for failure in FakeRevertRemote.Interruption.allCases {
             server.interruption = failure
             if failure == .beforeTrash { server.failTrashOnce() }
@@ -716,6 +717,7 @@ final class EditedOriginalRevertTests: XCTestCase {
     /// already-trashed photo a second time; the guard that reads the main's state before the call is what
     /// stops the repeat.
     func testATrashThatCommitsBeforeAFailingCallResumesWithoutRetrashing() async throws {
+        server.addRAW()
         server.failAfterTrashCommitOnce()
 
         do {
@@ -726,9 +728,22 @@ final class EditedOriginalRevertTests: XCTestCase {
         let journal = try XCTUnwrap(try journalStore.journal(forEditedMain: editedMain))
         XCTAssertEqual(journal.phase, .trashingEdit)
 
+        XCTAssertEqual(server.rawUploads.count, 1)
+        server.setMainPhoto(ofLinkID: "raw-copy", toMainID: "elsewhere")
+        let missing = try await makeOrchestrator().resumePending()
+        XCTAssertThrowsError(try XCTUnwrap(missing.first).result.get())
+        XCTAssertEqual(try journalStore.journal(forEditedMain: editedMain), journal)
+        server.setMainPhoto(ofLinkID: "raw-copy", toMainID: "copy-0")
+        var differentRAW = journal
+        differentRAW.rawContentHash = "different"
+        try journalStore.save(differentRAW)
+        let changed = try await makeOrchestrator().resumePending()
+        XCTAssertThrowsError(try XCTUnwrap(changed.first).result.get())
+        XCTAssertEqual(try journalStore.journal(forEditedMain: editedMain), differentRAW)
+        try journalStore.save(journal)
         let outcomes = try await makeOrchestrator().resumePending()
         XCTAssertEqual(outcomes.count, 1)
-        XCTAssertNoThrow(try outcomes.first!.result.get())
+        XCTAssertNoThrow(try XCTUnwrap(outcomes.first).result.get())
 
         XCTAssertEqual(server.trashCalls().count, 1, "an already-trashed main is never trashed again")
         XCTAssertNil(try journalStore.journal(forEditedMain: editedMain))
@@ -1372,7 +1387,12 @@ private final class FakeRevertRemote: EditedOriginalRevertRemote, SeriesAlbumCar
     }
 
     func nodeFacts(of uids: [PhotoUID]) async throws -> [PhotoUID: ExactDuplicateNodeFacts] {
-        Dictionary(uniqueKeysWithValues: uids.map { ($0, .init(isShared: interruption == .shared, byteSize: 1)) })
+        let album = SeriesAlbumReference(volumeID: ownVolumeID, albumID: "album")
+        return Dictionary(
+            uniqueKeysWithValues: uids.map {
+                let albums = $0.nodeID == "album-copy" ? [album] : []
+                return ($0, .init(isShared: interruption == .shared, byteSize: 1, albums: albums))
+            })
     }
 
     func editedRevertNames(main: PhotoUID, original: PhotoUID) async throws -> EditedPhotoRevertSelection? {

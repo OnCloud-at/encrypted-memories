@@ -58,6 +58,7 @@ public struct RelatedPhotoCopier: Sendable {
         extraMetadata: [PhotoUploadAdditionalMetadata],
         sourceLinkID: String,
         compoundLinkIDs: Set<String>,
+        canAdopt: @Sendable (PhotoUID) async throws -> Bool = { _ in true },
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> PhotoUID {
         let workDirectory = tempDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -71,24 +72,26 @@ public struct RelatedPhotoCopier: Sendable {
         let nameHash = try await duplicateChecker.nameHash(forCorrectedName: uploadName)
         let contentHash = try await duplicateChecker.contentHash(
             forSHA1Hex: UploadContentSHA1.hexString(digest: sha1Digest))
-        let decision = RelatedPhotoCopyPolicy.decide(
-            nameHash: nameHash,
-            contentHash: contentHash,
-            remoteItems: try await duplicateChecker.findDuplicates(nameHashes: [nameHash]),
-            sourceLinkID: sourceLinkID,
-            compoundLinkIDs: compoundLinkIDs,
-            currentClientUID: currentClientUID
-        )
-
-        switch decision {
-        case .adopt(let remoteLinkID):
-            guard try await duplicateChecker.isStandaloneMain(remoteLinkID) else {
+        let items = try await duplicateChecker.findDuplicates(nameHashes: [nameHash])
+        var excluded = compoundLinkIDs
+        func decide() -> RelatedPhotoCopyPolicy.Decision {
+            RelatedPhotoCopyPolicy.decide(
+                nameHash: nameHash, contentHash: contentHash, remoteItems: items, sourceLinkID: sourceLinkID,
+                compoundLinkIDs: excluded, currentClientUID: currentClientUID)
+        }
+        var decision = decide()
+        while case .adopt(let link) = decision {
+            guard try await duplicateChecker.isStandaloneMain(link) else {
                 throw UploadError.internalFailure(.copyRoleUnavailable)
             }
+            if try await canAdopt(PhotoUID(volumeID: sourceUID.volumeID, nodeID: link)) { break }
+            excluded.insert(link)
+            decision = decide()
+        }
+        switch decision {
+        case .adopt(let remoteLinkID):
             return PhotoUID(volumeID: sourceUID.volumeID, nodeID: remoteLinkID)
         case .blockedByForeignDraft:
-            // The blocked name is the upload name that the foreign draft occupies; the source's filename rides
-            // along for callers whose message names the person's file.
             throw RelatedPhotoCopyError.blockedByForeignDraft(
                 occupiedName: uploadName, sourceFilename: source.filename)
         case .upload(let replacingDraft):

@@ -118,7 +118,7 @@ final class EditedPhotoOriginalTests: XCTestCase {
     /// The adjustment base image under the name Photos is assumed to use, and under the names of the original and of
     /// the uploaded photo. The backup renames a clash, so none of them may hide the original.
     private func adjustmentBaseNames(original: String, render: String, ext: String) -> [Resource] {
-        ["penultimateFullSizeRender.\(ext)", original, render].map {
+        ["penultimateFullSizeRender.\(ext)", "AdjustmentBase.\(ext)", original, render].map {
             Resource(role: .adjustmentBasePhoto, originalFilename: $0)
         }
     }
