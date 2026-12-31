@@ -88,6 +88,7 @@ struct MainView: View {
     @State private var routeWindow = UUID()
     /// On This Day of the signed-in account in this window.
     @State private var onThisDay = OnThisDayAccountBinding()
+    @State private var memoryShare = MacMemorySharePresenter()
     @Environment(\.appearsActive) private var windowAppearsActive
     /// The window shows an alert, a dialog or a sheet over the library.
     @State private var windowShowsSheet = false
@@ -495,7 +496,9 @@ struct MainView: View {
         )
         .coordinateSpace(name: "root")
         .background(
-            WindowSheetReader(onChange: { windowShowsSheet = $0 }, onMenuChange: { windowShowsMenu = $0 })
+            WindowSheetReader(
+                onChange: { windowShowsSheet = $0 }, onMenuChange: { windowShowsMenu = $0 },
+                onPopoverOpen: { memoryShare.competingPopoverDidOpen() })
         )
         .modifier(
             ReleaseIntroductionSheet(
@@ -507,11 +510,18 @@ struct MainView: View {
         // Settings shows the thumbnails of hidden memories from the feed of the library window that appeared last.
         .onAppear { model.libraryWindowThumbnails = feed.feedCore }
         .task(id: OnThisDayAccountBinding.inputID(timeline: timelineModel, account: onThisDayAccount)) {
+            memoryShare.cancel()
             onThisDay.follow(timeline: timelineModel, account: onThisDayAccount)
             model.showWidgetLibrary(timelineModel, ofAccount: onThisDayAccount?.id)
         }
         .onChange(of: onThisDayHostState.allowsArea) { _, allowsArea in
-            if !allowsArea { onThisDay.model?.close() }
+            if !allowsArea { closeOnThisDay() }
+        }
+        .onChange(of: viewerModel != nil || duplicateViewerGroup != nil) { _, opened in
+            if opened { memoryShare.cancel() }
+        }
+        .onChange(of: windowShowsSheet) { _, covered in
+            if covered { memoryShare.cancelIfUnavailable() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { onThisDay.model?.sceneDidBecomeActive() }
@@ -672,6 +682,7 @@ struct MainView: View {
     }
 
     private func handleDisappear() {
+        memoryShare.cancel()
         searchDebounce.cancel()
         clearPendingSuggestionText()
         cancelVeilTasks()
@@ -1034,6 +1045,11 @@ struct MainView: View {
         if isExporting {
             exportProgressIndicator
             exportCancelButton
+        } else if memoryShare.isPreparing {
+            ProgressView()
+                .controlSize(.small)
+                .accessibilityLabel(PhotoContextMenuAction.share.title)
+            exportCancelButton(title: L10n.string("action.cancel"), action: memoryShare.cancel)
         } else if selection == .trash {
             Button {
                 restoreSelected()
@@ -1081,14 +1097,16 @@ struct MainView: View {
     }
 
     private var exportCancelButton: some View {
-        Button {
-            cancelExport()
-        } label: {
-            Label("export.cancel", systemImage: "xmark")
+        exportCancelButton(title: String(localized: "export.cancel"), action: cancelExport)
+    }
+
+    private func exportCancelButton(title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: "xmark")
                 .labelStyle(.iconOnly)
         }
-        .help("export.cancel")
-        .accessibilityLabel("export.cancel")
+        .help(title)
+        .accessibilityLabel(title)
     }
 
     private var uploadRefreshBanner: some View {
@@ -1608,9 +1626,35 @@ struct MainView: View {
                 streamer: backend,
                 placement: onThisDayPlacement,
                 gridProxy: gridProxy,
-                onOpen: { item, items in openPhoto(item, items, proxy: nil, zoomsFromGrid: false) },
+                onOpen: { item, items in
+                    openPhoto(item, items, proxy: nil, followsReplacements: true, zoomsFromGrid: false)
+                    viewerModel?.canShowReplacement = { candidate in
+                        !model.visibleViewerItems(in: [candidate]).isEmpty
+                    }
+                },
+                onShare: { share, anchor in
+                    guard let account = onThisDayAccount?.id, self.model.facade === facade else { return nil }
+                    let originTimeline = timelineModel
+                    return memoryShare.action(
+                        for: share, at: anchor, backend: media, gate: MacAppProtection.shared.gate,
+                        isCurrentWindow: { [weak originTimeline] in
+                            onThisDayAccount?.id == account && self.model.facade === facade
+                                && timelineModel === originTimeline && showsOnThisDayArea
+                                && viewerModel == nil && duplicateViewerGroup == nil && !isExporting
+                        },
+                        isMenuVisible: { windowShowsMenu })
+                },
                 onHidden: { undoNotice = $0 }
             )
+        }
+    }
+
+    private func removeHiddenViewerMemories() {
+        guard let source = onThisDay.model, let viewer = viewerModel, viewer.canShowReplacement != nil else { return }
+        switch source.viewerPageChange(in: viewer.items, current: viewer.index) {
+        case .unchanged: break
+        case .close: closePhoto()
+        case .replace(let pages, let current): viewer.replacePages(pages, current: current)
         }
     }
 
@@ -1638,6 +1682,7 @@ struct MainView: View {
     }
 
     private func closeOnThisDay() {
+        memoryShare.cancel()
         onThisDay.model?.close()
     }
 
@@ -1780,6 +1825,7 @@ struct MainView: View {
     }
 
     private func presentUploadPhotos() {
+        memoryShare.cancel()
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -1791,6 +1837,7 @@ struct MainView: View {
     }
 
     private func presentUploadFolder() {
+        memoryShare.cancel()
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -2472,6 +2519,8 @@ struct MainView: View {
             let presentation = timelineModel.pendingPresentation
             startViewer?.followReplacements(presentation.replacements, in: presentation.snapshot)
         }
+        .onChange(of: onThisDay.model?.hiddenMemories.hiddenUIDs) { _, _ in removeHiddenViewerMemories() }
+        .onChange(of: onThisDay.model?.hiddenMemories.isUnknown) { _, _ in removeHiddenViewerMemories() }
         // Every path that closes or replaces the viewer of a group ends its group.
         .onChange(of: viewerModel.map(ObjectIdentifier.init)) { _, _ in
             if let group = duplicateViewerGroup, group.viewer == nil || group.viewer !== viewerModel {
@@ -3292,6 +3341,7 @@ struct MainView: View {
     }
 
     private func chooseZipDestination(suggestedName: String? = nil) -> URL? {
+        memoryShare.cancel()
         let panel = NSSavePanel()
         panel.nameFieldStringValue = suggestedName ?? "Encrypted Memories Export.zip"
         panel.allowedContentTypes = [.zip]
@@ -3301,6 +3351,7 @@ struct MainView: View {
     }
 
     private func chooseSingleDestination(suggestedName: String) -> URL? {
+        memoryShare.cancel()
         let panel = NSSavePanel()
         panel.nameFieldStringValue = suggestedName
         panel.canCreateDirectories = true

@@ -14,22 +14,30 @@ import Testing
     private let day = writtenDay
     private let timeZone = TimeZone(identifier: "Europe/Vienna")!
 
-    private func photo(_ years: Int, bytes: Int = 2_000) -> OnThisDayWidgetStore.Photo {
+    private func photo(_ years: Int, bytes: Int = 2_000, photoCount: Int? = nil) -> OnThisDayWidgetStore.Photo {
         OnThisDayWidgetStore.Photo(
             yearsAgo: years, uid: PhotoUID(volumeID: "v", nodeID: "photo-\(years)"),
-            jpeg: Data(repeating: UInt8(years), count: bytes))
+            jpeg: Data(repeating: UInt8(years), count: bytes), photoCount: photoCount)
     }
 
     /// A written day reads as today only within the day and its time zone. Outside it the same photos read as the photos
     /// of an earlier day, with no day limit, until the app writes again.
     @Test func aWrittenDayReadsAsTodayOnlyWithinTheDayAndItsTimeZone() throws {
         let fixture = try Fixture()
-        #expect(fixture.write(day, photos: [photo(1), photo(3)]))
+        let photos = [photo(1, photoCount: 4), photo(3)]
+        #expect(fixture.write(day, photos: photos))
+
+        let inline = fixture.store.folder.read(now: day.start, timeZone: timeZone, includePhotos: false).content
+        #expect(
+            OnThisDayWidgetPresentation(content: inline, photoIndex: 0, surface: .lockScreen)
+                == .years(1, photoCount: 4))
+        // Legacy entries have no count field.
+        #expect(OnThisDayWidgetPresentation(content: inline, photoIndex: 1, surface: .lockScreen) == .years(3))
 
         let inside = fixture.store.folder.read(now: day.start.addingTimeInterval(3_600), timeZone: timeZone)
-        #expect(inside.content == fixture.expected([photo(1), photo(3)]))
+        #expect(inside.content == fixture.expected(photos))
         #expect(inside.validUntil == day.end)
-        let earlier = fixture.expected([photo(1), photo(3)], earlierDay: true)
+        let earlier = fixture.expected(photos, earlierDay: true)
         for later in [day.end, day.end.addingTimeInterval(3 * 86_400), day.end.addingTimeInterval(400 * 86_400)] {
             let read = fixture.store.folder.read(now: later, timeZone: timeZone)
             #expect(read.content == earlier)
@@ -387,7 +395,8 @@ import Testing
             let read = photos.map {
                 OnThisDayWidgetPhoto(
                     yearsAgo: $0.yearsAgo, jpeg: $0.jpeg, linkToken: OnThisDayWidgetLink.token(for: $0.uid, keys: keys),
-                    captureDay: captureDay(OnThisDayWidgetStoreTests.writtenDay, yearsAgo: $0.yearsAgo))
+                    captureDay: captureDay(OnThisDayWidgetStoreTests.writtenDay, yearsAgo: $0.yearsAgo),
+                    photoCount: $0.photoCount)
             }
             return earlierDay ? .otherDayPhotos(read) : .photos(read)
         }

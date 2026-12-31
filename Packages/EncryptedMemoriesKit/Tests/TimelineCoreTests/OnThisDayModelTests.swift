@@ -176,7 +176,7 @@ import Testing
 
     // MARK: Browsing
 
-    @Test func eachStackKeepsItsOwnCardAndTheCardFollowsItsIdentityThroughUpdates() {
+    @Test func eachStackKeepsItsOwnCardAndTheCardFollowsItsIdentityThroughUpdates() throws {
         let world = World()
         let y1 = (0..<4).map { world.item("y1-\($0)", 2025, hour: 8 + $0) }
         let y2 = (0..<2).map { world.item("y2-\($0)", 2024, hour: 8 + $0) }
@@ -189,18 +189,31 @@ import Testing
         world.model.showNext(in: first.id)
         #expect(world.model.position(in: first.id) == OnThisDayPosition(index: 2, count: 4))
         #expect(world.model.position(in: second.id) == OnThisDayPosition(index: 0, count: 2))
+        let share = try #require(world.model.beginCardShare(y1[2].uid, in: first.id))
+        #expect(share.isValid)
+        let revocations = ChangeCounter()
+        withObservationTracking {
+            _ = share.isValid
+        } onChange: {
+            revocations.count += 1
+        }
 
         // An earlier photo of the same day arrives while the stack is open; the shown card stays the same photo.
         let earlier = world.item("y1-early", 2025, hour: 6)
         world.model.update(library: world.library([earlier] + y1 + y2, authority: .authoritative))
         #expect(world.model.currentItem(in: first.id)?.uid == y1[2].uid)
         #expect(world.model.position(in: first.id) == OnThisDayPosition(index: 3, count: 5))
+        #expect(share.isValid, "The same card remains selected after a library refresh")
+        #expect(revocations.count == 0)
 
         world.model.showNext(in: first.id)
         world.model.showNext(in: first.id)
         #expect(world.model.position(in: first.id)?.index == 4)
         world.model.showPrevious(in: first.id)
         #expect(world.model.currentItem(in: first.id)?.uid == y1[2].uid)
+        #expect(!share.isValid, "Returning to the photo does not revive its old share")
+        #expect(revocations.count == 1, "A presentation can observe the original card's revocation")
+        #expect(world.model.beginCardShare(y1[2].uid, in: first.id)?.isValid == true)
     }
 
     @Test func deletingTheShownCardMovesToItsNeighbourAndAnEmptiedStackDisappears() {
@@ -211,9 +224,11 @@ import Testing
         world.model.openOnScreen()
         let stackID = world.model.content.stacks[0].id
         world.model.select(index: 2, in: stackID)
+        #expect(world.model.canShareShownItem(y1[2].uid, in: stackID))
 
         world.model.update(library: world.library([y1[0], y1[1]] + y2, authority: .authoritative))
         #expect(world.model.currentItem(in: stackID)?.uid == y1[1].uid)
+        #expect(!world.model.canShareShownItem(y1[2].uid, in: stackID))
 
         world.model.update(library: world.library([y1[0], y1[1]], authority: .authoritative))
         #expect(world.model.content.stacks.map(\.yearsAgo) == [1])
@@ -1095,6 +1110,13 @@ import Testing
             #expect(world.model.content == .ready(world.model.content.stacks))
             #expect(world.model.content.stacks.flatMap(\.items).map(\.uid) == [a.uid])
             #expect(world.model.hasUnseenMemories)
+            world.model.openOnScreen()
+            let stack = try #require(world.model.content.stacks.first)
+            #expect(world.model.canShareShownItem(a.uid, in: stack.id))
+
+            timeline.installIsolatedWholeLibraryForTesting([])
+            #expect(world.model.currentItem(in: stack.id)?.uid == a.uid, "The card still shows its earlier snapshot")
+            #expect(!world.model.canShareShownItem(a.uid, in: stack.id), "The current library no longer has the photo")
             await feed.stopPrefetch()
         }
 
@@ -1294,13 +1316,14 @@ import Testing
 
     // MARK: Viewer, presentation and notices
 
-    @Test func openingTheViewerStopsInlinePlaybackFirst() throws {
+    @Test func openingTheViewerStopsPlaybackAndContinuesToEarlierYears() throws {
         let world = World()
         let video = PhotoItem(
             uid: world.uid("video"), captureTime: world.date(2025, 11, 28, hour: 8), mediaType: "video/mp4",
             durationSeconds: 5)
         let photo = world.item("photo", 2025, hour: 9)
-        world.model.update(library: world.library([video, photo], authority: .authoritative))
+        let earlier = world.item("earlier", 2023)
+        world.model.update(library: world.library([video, photo, earlier], authority: .authoritative))
         world.model.openOnScreen()
         let stackID = world.model.content.stacks[0].id
         #expect(world.model.play(video.uid))
@@ -1309,9 +1332,49 @@ import Testing
 
         #expect(world.model.playingUID == nil)
         #expect(request.item.uid == video.uid)
-        #expect(request.items.map(\.uid) == [video.uid, photo.uid])
+        #expect(request.items.map(\.uid) == [video.uid, photo.uid, earlier.uid])
         #expect(world.model.isExpanded)
         #expect(world.model.viewerRequest(for: world.uid("unknown"), in: stackID) == nil)
+    }
+
+    @Test func aHideInAnotherWindowRemovesAnEarlierYearFromOpenViewerPages() throws {
+        let account = UUID().uuidString
+        let hiddenStore = InMemoryHiddenStore()
+        hiddenStore.postsNotice = true
+        let viewer = World(account: account, hiddenStore: hiddenStore)
+        let otherWindow = World(account: account, hiddenStore: hiddenStore)
+        let lastYear = viewer.item("last-year", 2025)
+        let earlier = viewer.item("earlier", 2023)
+        viewer.model.update(library: viewer.library([lastYear, earlier], authority: .authoritative))
+        viewer.model.openOnScreen()
+        let stackID = try #require(viewer.model.content.stacks.first?.id)
+        let opened = try #require(viewer.model.viewerRequest(for: lastYear.uid, in: stackID))
+        #expect(opened.items.map(\.uid) == [lastYear.uid, earlier.uid])
+
+        otherWindow.model.hiddenMemories.hide(earlier)
+
+        guard case .replace(let remaining, let current) = viewer.model.viewerPageChange(in: opened.items, current: 1)
+        else {
+            Issue.record("the viewer should move off the hidden page")
+            return
+        }
+        #expect(remaining.items.map(\.uid) == [lastYear.uid])
+        #expect(current == 0)
+    }
+
+    @Test func hidingTheLastMemoryClosesWithoutReplacingThePages() throws {
+        let world = World()
+        let photo = world.item("last-memory", 2025)
+        world.model.update(library: world.library([photo], authority: .authoritative))
+        let stackID = try #require(world.model.content.stacks.first?.id)
+        let opened = try #require(world.model.viewerRequest(for: photo.uid, in: stackID))
+
+        world.model.hiddenMemories.hide(photo)
+
+        guard case .close = world.model.viewerPageChange(in: opened.items, current: 0) else {
+            Issue.record("the viewer should close when no page remains")
+            return
+        }
     }
 
     @Test func memoriesCountAsSeenOnlyWhileAHostShowsTheArea() {

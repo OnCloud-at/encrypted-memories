@@ -211,11 +211,25 @@ struct MobileTimelineScreen: View {
                     if hidesArea, surface == .library { sceneContext.onThisDay.model?.close() }
                 }
                 .onChange(of: sceneContext.onThisDay.model?.isExpanded == true) { _, isExpanded in
-                    if isExpanded, surface == .library { endOnThisDayBlockers() }
+                    guard surface == .library else { return }
+                    if isExpanded { endOnThisDayBlockers() } else { selection.cancelGuardedShare() }
                 }
                 .task(id: sceneContext.onThisDay.model?.playingUID) { await followWindowPresentations() }
+                .onChange(of: model.timeline.map(ObjectIdentifier.init)) { _, _ in
+                    selection.cancelGuardedShare()
+                }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { sceneContext.onThisDay.model?.sceneDidBecomeActive() }
+                    if phase == .active {
+                        sceneContext.onThisDay.model?.sceneDidBecomeActive()
+                    } else if phase == .background {
+                        selection.cancelGuardedShare()
+                    }
+                }
+                .onChange(
+                    of: !isActive || viewerRouter.presentation != nil
+                        || !MobileAppProtection.gate.admits(.app)
+                ) { _, covered in
+                    if covered { selection.cancelGuardedShare() }
                 }
                 .onChange(of: activeSearchSuggestion) { _, suggestion in
                     // The search tab replaces the selected suggestion with its current version after a library
@@ -235,6 +249,7 @@ struct MobileTimelineScreen: View {
                 }
                 .onDisappear {
                     searchDebounce.cancel()
+                    selection.cancelGuardedShare()
                 }
                 .task(id: nameQuery) {
                     await photoNames.load(forQuery: nameQuery, from: model.backend)
@@ -343,6 +358,17 @@ struct MobileTimelineScreen: View {
             .sharedBackgroundVisibility(launchChromeVisible ? .automatic : .hidden)
             // Select/Done must stay in the bar on every bar axis: it is the only way to leave selection mode.
             .mobileVisibilityPriority(.highest)
+        }
+        if selection.isExporting, !selection.isSelecting {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(action: selection.cancelGuardedShare) {
+                    HStack {
+                        ProgressSpinner()
+                        Image(systemName: "xmark")
+                    }
+                }
+                .accessibilityLabel(L10n.string("action.cancel"))
+            }
         }
         // Keep all item identities mounted. The system can then morph the bar as one native transition.
         MobileSelectionToolbarItems(
@@ -696,9 +722,33 @@ struct MobileTimelineScreen: View {
                 placement: onThisDayPlacement,
                 gridProxy: gridProxy,
                 onOpen: { item, items in openOnThisDay(item, in: items) },
+                onShare: model.backend == nil ? nil : prepareMemoryShare,
                 onHaptic: { onThisDayHaptics.play($0) },
                 onHidden: { model.undoNotice = $0 }
             )
+        }
+    }
+
+    private func prepareMemoryShare(_ share: OnThisDayShareSelection) -> (@MainActor () -> Void)? {
+        guard isActive, scenePhase == .active, let account = model.onThisDayAccount?.id, let timeline = model.timeline,
+            let window = sceneContext.window, let stillAdmitted = MobileAppProtection.gate.continuedAdmission(of: .app)
+        else { return nil }
+        let canShare: @MainActor () -> Bool = {
+            [weak model, weak timeline, weak viewerRouter, weak sceneContext, weak window] in
+            guard let timeline, let viewerRouter, let sceneContext, let window,
+                let activation = window.windowScene?.activationState
+            else { return false }
+            return share.isCurrent && stillAdmitted() && model?.onThisDayAccount?.id == account
+                && model?.timeline === timeline && viewerRouter.presentation == nil
+                && !sceneContext.settingsPresented && sceneContext.window === window
+                && (activation == .foregroundActive || activation == .foregroundInactive)
+        }
+        guard canShare() else { return nil }
+        return { [weak model, weak selection] in
+            guard let model else { return }
+            selection?.startShare(
+                items: [share.item], backend: model.viewerMedia, canShare: canShare,
+                missingComponents: share.missingComponents)
         }
     }
 
@@ -716,11 +766,12 @@ struct MobileTimelineScreen: View {
         onThisDay.toggle()
     }
 
-    /// Opens the existing viewer on a memory; it pages through the photos of that year.
+    /// Opens the existing viewer on a memory, with all the years shown today.
     private func openOnThisDay(_ item: PhotoItem, in items: [PhotoItem]) {
         guard let index = items.firstIndex(where: { $0.uid == item.uid }) else { return }
         viewerRouter.presentation = MobileViewerPresentation(
-            index: index, items: items, context: ViewerCollectionContext(filter: .all))
+            index: index, items: items, context: ViewerCollectionContext(filter: .all),
+            followsLibraryReplacements: true, memorySource: sceneContext.onThisDay.model)
     }
 
     private var emptyLibraryBackupAction: LibraryEmptyBackupAction? {
@@ -1003,6 +1054,7 @@ struct MobileViewerPresentation: Identifiable {
     var showsInfoInitially = false
     /// The whole-library viewer follows photos that the backup replaced; other collections keep their photos.
     var followsLibraryReplacements = false
+    var memorySource: OnThisDayModel?
     var duplicateGroup: ExactDuplicatesModel.ViewerGroup?
 }
 

@@ -49,6 +49,10 @@ public enum L10n {
         }
     }
 
+    public static func photoCount(_ count: Int) -> String {
+        string("albums.photo_count \(count)")
+    }
+
     /// Shared file-size formatting for settings, viewers, and model-download presentation.
     public static func fileSize(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)

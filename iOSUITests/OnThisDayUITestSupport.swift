@@ -8,7 +8,9 @@ extension XCUIApplication {
     /// The shown card of a year: VoiceOver reads "1 year ago, <day>" and its position as the value.
     func onThisDayCard(yearsAgo: Int) -> XCUIElement {
         let prefix = yearsAgo == 1 ? "1 year ago, " : "\(yearsAgo) years ago, "
-        return descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+        let card = NSPredicate(
+            format: "identifier IN %@ AND label BEGINSWITH %@", ["onThisDay.card", "onThisDay.card.playing"], prefix)
+        return descendants(matching: .any).matching(card).firstMatch
     }
 }
 

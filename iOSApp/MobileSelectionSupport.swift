@@ -22,6 +22,7 @@ final class MobileGridSelectionController {
     var trashRequest: MobileLibraryModel.TrashRequest?
     var actionError: MobileSelectionError?
     private var exportTask: Task<Void, Never>?
+    private var guardedExport = false
 
     isolated deinit { exportTask?.cancel() }
 
@@ -77,10 +78,13 @@ final class MobileGridSelectionController {
     func startShare(
         items: [PhotoItem],
         backend: any OriginalFileProvider & PhotoMetadataProvider,
-        failureMessage: String = String(localized: "selection.share_failed")
+        failureMessage: String = L10n.string("selection.share_failed"),
+        canShare: (@MainActor () -> Bool)? = nil,
+        missingComponents: Int = 0
     ) {
-        guard !items.isEmpty, !isBusy else { return }
+        guard !items.isEmpty, !isBusy, canShare?() != false else { return }
         isExporting = true
+        guardedExport = canShare != nil
         exportTask = Task { [weak self] in
             // A Live Photo leaves as its still and its motion video.
             let files = OutboundMedia.files(for: items).map(\.item)
@@ -90,21 +94,29 @@ final class MobileGridSelectionController {
                 return
             }
             self.exportTask = nil
+            self.guardedExport = false
             self.isExporting = false
-            guard !Task.isCancelled else {
+            guard !Task.isCancelled, canShare?() != false else {
                 MobileMediaExporter.cleanup(result.urls)
                 return
             }
             if result.urls.isEmpty {
                 self.actionError = MobileSelectionError(
-                    message: result.ranOutOfSpace ? String(localized: "selection.share_failed_space") : failureMessage)
-            } else if result.failed > 0 {
+                    message: result.ranOutOfSpace ? L10n.string("selection.share_failed_space") : failureMessage)
+            } else if result.failed + missingComponents > 0 {
                 self.partialShare = MobilePartialShare(
-                    urls: result.urls, failed: result.failed, ranOutOfSpace: result.ranOutOfSpace)
+                    urls: result.urls, failed: result.failed + missingComponents, ranOutOfSpace: result.ranOutOfSpace,
+                    canShare: canShare)
             } else {
-                self.sharePayload = MobileSharePayload(urls: result.urls)
+                self.sharePayload = MobileSharePayload(urls: result.urls, canShare: canShare)
             }
         }
+    }
+
+    func cancelGuardedShare() {
+        if guardedExport { exportTask?.cancel() }
+        if partialShare?.canShare != nil { partialShare = nil }
+        if sharePayload?.canShare != nil { sharePayload = nil }
     }
 
     func requestTrash(in model: MobileLibraryModel, items: [PhotoItem]? = nil, burstMessage: String? = nil) {
@@ -158,11 +170,16 @@ struct MobileSharePayload: Identifiable {
     let urls: [URL]
     let completionURL: URL?
     let fileOwnership: MobileShareFileOwnership
+    let canShare: (@MainActor () -> Bool)?
 
-    init(urls: [URL], completionURL: URL? = nil, fileOwnership: MobileShareFileOwnership? = nil) {
+    init(
+        urls: [URL], completionURL: URL? = nil, fileOwnership: MobileShareFileOwnership? = nil,
+        canShare: (@MainActor () -> Bool)? = nil
+    ) {
         self.urls = urls
         self.completionURL = completionURL
         self.fileOwnership = fileOwnership ?? MobileShareFileOwnership(urls: urls)
+        self.canShare = canShare
     }
 }
 
@@ -188,11 +205,13 @@ struct MobilePartialShare: Identifiable {
     let failed: Int
     let ranOutOfSpace: Bool
     let fileOwnership: MobileShareFileOwnership
+    let canShare: (@MainActor () -> Bool)?
 
-    init(urls: [URL], failed: Int, ranOutOfSpace: Bool = false) {
+    init(urls: [URL], failed: Int, ranOutOfSpace: Bool = false, canShare: (@MainActor () -> Bool)? = nil) {
         self.urls = urls
         self.failed = failed
         self.ranOutOfSpace = ranOutOfSpace
+        self.canShare = canShare
         fileOwnership = MobileShareFileOwnership(urls: urls)
     }
 }
@@ -202,6 +221,7 @@ struct MobilePartialShare: Identifiable {
 /// decisions, so the system alert treatment is the consistent platform contract on both form factors.
 @MainActor
 private struct MobileSelectionAlertsModifier: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable var selection: MobileGridSelectionController
     let shown: () -> ((PhotoUID) -> Bool)?
     let onConfirmTrash: (MobileLibraryModel.TrashRequest) -> Void
@@ -209,15 +229,24 @@ private struct MobileSelectionAlertsModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .alert(
-                String(localized: "selection.share_partial_title"),
+                L10n.string("selection.share_partial_title"),
                 isPresented: Binding(
-                    get: { selection.partialShare != nil },
-                    set: { if !$0 { selection.partialShare = nil } }
+                    get: {
+                        guard let partial = selection.partialShare else { return false }
+                        return partial.canShare == nil || scenePhase == .active
+                    },
+                    set: { isPresented in
+                        if !isPresented, selection.partialShare?.canShare == nil || scenePhase == .active {
+                            selection.partialShare = nil
+                        }
+                    }
                 ),
                 presenting: selection.partialShare
             ) { info in
-                Button(String(localized: "selection.share_partial_proceed")) {
-                    selection.sharePayload = MobileSharePayload(urls: info.urls, fileOwnership: info.fileOwnership)
+                Button(L10n.string("selection.share_partial_proceed")) {
+                    guard info.canShare?() != false else { return }
+                    selection.sharePayload = MobileSharePayload(
+                        urls: info.urls, fileOwnership: info.fileOwnership, canShare: info.canShare)
                 }
                 Button(L10n.string("action.cancel"), role: .cancel) {
                     MobileMediaExporter.cleanup(info.urls)
@@ -225,8 +254,8 @@ private struct MobileSelectionAlertsModifier: ViewModifier {
             } message: { info in
                 Text(
                     info.ranOutOfSpace
-                        ? String(localized: "selection.share_partial_space \(info.failed)")
-                        : String(localized: "selection.share_partial_message \(info.failed)"))
+                        ? L10n.string("selection.share_partial_space \(info.failed)")
+                        : L10n.string("selection.share_partial_message \(info.failed)"))
             }
             .photoDeletionAlert(
                 $selection.trashRequest, shown: { _ in shown() },
@@ -338,6 +367,7 @@ enum MobileMediaExporter {
 /// traps when both transitions run together. This host stays in the SwiftUI hierarchy and lets
 /// UIKit own the activity controller's complete presentation lifecycle.
 struct MobileActivityPresenter: UIViewControllerRepresentable {
+    @Environment(\.scenePhase) private var scenePhase
     @Binding var payload: MobileSharePayload?
 
     @MainActor
@@ -443,15 +473,20 @@ struct MobileActivityPresenter: UIViewControllerRepresentable {
         }
 
         private func presentIfPossible(from presenter: HostController) {
-            guard activeController == nil,
-                presenter.viewIfLoaded?.window != nil,
-                presenter.presentedViewController == nil,
-                let pendingPayload,
-                let payloadBinding
+            guard activeController == nil, let pendingPayload, let payloadBinding,
+                let window = presenter.viewIfLoaded?.window,
+                pendingPayload.canShare == nil || window.windowScene?.activationState == .foregroundActive,
+                presenter.presentedViewController == nil
             else {
                 return
             }
             self.pendingPayload = nil
+            guard pendingPayload.canShare?() != false else {
+                Task { @MainActor in
+                    if payloadBinding.wrappedValue?.id == pendingPayload.id { payloadBinding.wrappedValue = nil }
+                }
+                return
+            }
             let controller = prepareController(
                 for: pendingPayload,
                 binding: payloadBinding,
@@ -490,7 +525,8 @@ struct MobileActivityPresenter: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ presenter: HostController, context: Context) {
-        context.coordinator.update(payload: payload, binding: $payload, presenter: presenter)
+        let canPresent = payload?.canShare == nil || scenePhase == .active
+        context.coordinator.update(payload: canPresent ? payload : nil, binding: $payload, presenter: presenter)
     }
 
     static func dismantleUIViewController(_ presenter: HostController, coordinator: Coordinator) {

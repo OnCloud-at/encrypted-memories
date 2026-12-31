@@ -52,6 +52,30 @@ struct MobileShareExportTests {
         }
     }
 
+    @Test func hidingTheOriginalMemoryDuringDownloadStopsTheShare() async throws {
+        try await SharingLocationPreferenceLease.with(storedValue: false) {
+            let memory = item("memory")
+            let exported = item("blocked")
+            let backend = ShareExportTestBackend()
+            let selection = MobileGridSelectionController()
+            var hidden: Set<PhotoUID> = []
+            selection.startShare(
+                items: [exported], backend: backend,
+                canShare: { !hidden.contains(memory.uid) })
+            await backend.waitUntilBlocked()
+            let directory = try #require(await backend.directory(for: exported.uid.nodeID))
+            defer {
+                selection.sharePayload = nil
+                try? FileManager.default.removeItem(at: directory)
+            }
+            hidden.insert(memory.uid)
+            await backend.release()
+            _ = try await pollUntil { !selection.isExporting }
+            #expect(selection.sharePayload == nil)
+            #expect(!FileManager.default.fileExists(atPath: directory.path))
+        }
+    }
+
     @Test func discardedPresentationOwnerDoesNotRetainExportOrLeavePlaintext() async throws {
         let backend = ShareExportTestBackend()
         var owner: MobileGridSelectionController? = MobileGridSelectionController()

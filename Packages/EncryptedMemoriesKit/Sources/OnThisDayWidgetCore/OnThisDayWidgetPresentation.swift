@@ -31,7 +31,8 @@ public enum OnThisDayWidgetPresentation: Equatable, Sendable {
     /// A Home Screen photo of a stored day that is not today, with its capture date, never with a number of years.
     case otherDayPhoto(OnThisDayWidgetPhoto, OnThisDayWidgetCaptureDay)
     /// The calendar symbol with the number of years of today's shown photo; Lock Screen only.
-    case years(Int)
+    /// The inline Lock Screen label can include the number of memories from the same year.
+    case years(Int, photoCount: Int? = nil)
     /// The calendar symbol with the capture date of the shown photo of a day that is not today; Lock Screen only.
     case captureDay(OnThisDayWidgetCaptureDay)
     /// The calendar symbol with the text of a state without a photo.
@@ -59,7 +60,7 @@ public enum OnThisDayWidgetPresentation: Equatable, Sendable {
         guard isEarlier else {
             switch surface {
             case .homeScreen: self = photo.jpeg == nil ? .message(.openApp) : .photo(photo)
-            case .lockScreen: self = .years(photo.yearsAgo)
+            case .lockScreen: self = .years(photo.yearsAgo, photoCount: photo.photoCount)
             }
             return
         }

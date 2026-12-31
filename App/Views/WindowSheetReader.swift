@@ -9,22 +9,26 @@ import SwiftUI
 struct WindowSheetReader: NSViewRepresentable {
     let onChange: (Bool) -> Void
     var onMenuChange: (Bool) -> Void = { _ in }
+    var onPopoverOpen: () -> Void = {}
 
     func makeNSView(context: Context) -> ReaderView {
         let view = ReaderView()
         view.onChange = onChange
         view.onMenuChange = onMenuChange
+        view.onPopoverOpen = onPopoverOpen
         return view
     }
 
     func updateNSView(_ view: ReaderView, context: Context) {
         view.onChange = onChange
         view.onMenuChange = onMenuChange
+        view.onPopoverOpen = onPopoverOpen
     }
 
     final class ReaderView: NSView {
         var onChange: ((Bool) -> Void)?
         var onMenuChange: ((Bool) -> Void)?
+        var onPopoverOpen: (() -> Void)?
         private var observers: [NSObjectProtocol] = []
         /// The menus and popovers that opened in this window and are open now; a submenu opens inside its menu. The end
         /// of a menu or popover that did not open here, for example in another window, changes nothing.
@@ -63,7 +67,11 @@ struct WindowSheetReader: NSViewRepresentable {
             let popoverShow = center.addObserver(forName: NSPopover.willShowNotification, object: nil, queue: .main) {
                 [weak self] note in
                 let popover = note.object.map { ObjectIdentifier($0 as AnyObject) }
-                MainActor.assumeIsolated { self?.coverBegan(popover) }
+                MainActor.assumeIsolated {
+                    guard let self, self.isKeyWindow(self.window) else { return }
+                    self.onPopoverOpen?()
+                    self.coverBegan(popover)
+                }
             }
             let popoverClose = center.addObserver(forName: NSPopover.didCloseNotification, object: nil, queue: .main) {
                 [weak self] note in

@@ -37,7 +37,8 @@ public enum ViewerReplacementFollow {
         _ pages: TimelineSnapshot,
         current: Int,
         replacements: [PhotoUID: PhotoUID],
-        timeline: TimelineSnapshot
+        timeline: TimelineSnapshot,
+        canShowReplacement: (PhotoItem) -> Bool = { _ in true }
     ) -> Followed? {
         let items = pages.items
         guard !replacements.isEmpty, items.indices.contains(current) else { return nil }
@@ -55,7 +56,8 @@ public enum ViewerReplacementFollow {
         var changed = false
         for position in positions {
             let earlier = items[position].uid
-            guard let replacing = newestReplacement(of: earlier, replacements: replacements, timeline: timeline)
+            guard let replacing = newestReplacement(of: earlier, replacements: replacements, timeline: timeline),
+                canShowReplacement(replacing)
             else { continue }
             if pages.index(of: replacing.uid) == nil, placed.insert(replacing.uid).inserted {
                 followed[position] = replacing

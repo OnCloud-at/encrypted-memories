@@ -77,6 +77,7 @@ import UniformTypeIdentifiers
 
         #expect(result.failed == 1)
         #expect(result.urls.map(\.lastPathComponent) == ["FullSizeRender.mov"])
+        #expect(result.files.map(\.uid) == [live("fail").relatedVideoUID])
     }
 
     @Test func duplicateNamesKeepEveryOriginal() async throws {

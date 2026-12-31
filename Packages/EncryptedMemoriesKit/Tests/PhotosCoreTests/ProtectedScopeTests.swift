@@ -444,10 +444,18 @@ final class ProtectedScopeTests: XCTestCase {
 
     // MARK: - 7 System lock
 
-    func testASystemLockRelocksAtOnce() async {
-        let gate = await unlockedAppGate()
+    func testASystemLockRelocksAtOnce() async throws {
+        defaults.set(true, forKey: AppSettingsKey.appLockEnabled)
+        let gate = makeGate(ScriptedAuthenticator(results: [.success, .success]))
+        _ = await gate.unlock(app, reason: "unlock")
+        let handoff = try XCTUnwrap(gate.continuedAdmission(of: app))
+        XCTAssertTrue(handoff())
         gate.systemDidLock()
         XCTAssertEqual(gate.state(of: app), .locked)
+        XCTAssertFalse(handoff())
+        _ = await gate.unlock(app, reason: "unlock again")
+        XCTAssertTrue(gate.admits(app))
+        XCTAssertFalse(handoff(), "Unlocking cannot revive a previous handoff")
     }
 
     // MARK: - 8 Several windows

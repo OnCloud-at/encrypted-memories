@@ -14,13 +14,13 @@ When the button shows a small dot, there are memories of this day that you have 
 
 ## The memories of one year
 
-Each earlier year with photos from this day has its own stack, the most recent year first. The title of a stack says how long ago it was, for example **1 year ago ›**. Swipe the row of stacks to see the other years.
+Each earlier year with photos from this day has its own stack, the most recent year first. The title of a stack says how long ago it was, for example **1 year ago ›**. Swipe the row of stacks to see the other years. The capture year appears below each photo, alongside its position in the stack when there is more than one.
 
 - **See the next photo:** Swipe left or right on the photo, or use the arrow buttons below it. On a Mac, the Up Arrow and Down Arrow keys change the photo of the year that you clicked.
-- **Open a photo:** Tap or click it. The viewer opens with the photos of that year.
+- **Open a photo:** Tap or click it. The viewer lets you browse the photos across all the years shown.
 - **Show the photo in the Library:** Select the title of the stack.
 - **Play a video:** Select **Play** on the video. Only one video plays at a time.
-- **More actions:** On iPhone and iPad, press and hold the photo. On a Mac, Control-click or right-click it. The menu has **Show in Library** and **Hide Memory**.
+- **More actions:** On iPhone and iPad, press and hold the photo. On a Mac, Control-click or right-click it. The menu has **Show in Library**, **Share** and **Hide Memory**. **Share** prepares the photo or video shown on the card.
 
 On February 28 of a year without February 29, the photos of February 29 from earlier leap years show too.
 

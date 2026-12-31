@@ -114,13 +114,15 @@ public struct OnThisDayWidgetFolder: Sendable {
             let captureDay = OnThisDayWidgetCaptureDay(
                 storedDay: manifest.validFrom, yearsAgo: entry.yearsAgo, calendar: dayCalendar)
             guard includePhotos else {
-                return OnThisDayWidgetPhoto(yearsAgo: entry.yearsAgo, jpeg: nil, captureDay: captureDay)
+                return OnThisDayWidgetPhoto(
+                    yearsAgo: entry.yearsAgo, jpeg: nil, captureDay: captureDay, photoCount: entry.photoCount)
             }
             guard let blob = try? readFile(url.appendingPathComponent(entry.fileName)),
                 let jpeg = Self.open(blob, name: entry.fileName, keys: keys)
             else { return nil }
             return OnThisDayWidgetPhoto(
-                yearsAgo: entry.yearsAgo, jpeg: jpeg, linkToken: entry.linkToken, captureDay: captureDay)
+                yearsAgo: entry.yearsAgo, jpeg: jpeg, linkToken: entry.linkToken, captureDay: captureDay,
+                photoCount: entry.photoCount)
         }
         if photos.isEmpty { return (.openApp, isToday ? manifest.validUntil : nil) }
         // The photos of another day stay, with their capture date, until the app writes the folder again.

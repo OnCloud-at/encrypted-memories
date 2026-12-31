@@ -60,14 +60,17 @@ struct OnThisDayWidgetScene {
         case card
         /// The circular Lock Screen family: the calendar symbol.
         case circular
-        /// The other Lock Screen families: the calendar symbol with a text.
+        /// The rectangular Lock Screen family: the calendar symbol beside text.
         case rectangular
+        /// The line above the clock on the Lock Screen.
+        case inline
 
         init(family: WidgetFamily) {
             switch family {
             #if os(iOS)
                 case .accessoryCircular: self = .circular
-                case .accessoryRectangular, .accessoryInline: self = .rectangular
+                case .accessoryRectangular: self = .rectangular
+                case .accessoryInline: self = .inline
             #endif
             default: self = .card
             }
@@ -115,8 +118,11 @@ struct OnThisDayWidgetScene {
                 ?? openApp
         case .otherDayPhoto(let photo, let captureDay):
             kind = (photo.decoded ?? photo.image).map { .photo($0, label: captureDay.label(locale: locale)) } ?? openApp
-        case .years(let years):
-            kind = .photoLabel(short: years.formatted(.number.locale(locale)), long: OnThisDayCopy.yearsAgo(years))
+        case .years(let years, let photos):
+            let age = OnThisDayCopy.yearsAgo(years)
+            let label =
+                if layout == .inline, let photos, photos > 0 { "\(age) · \(L10n.photoCount(photos))" } else { age }
+            kind = .photoLabel(short: years.formatted(.number.locale(locale)), long: label)
         case .captureDay(let captureDay):
             kind = .photoLabel(short: captureDay.yearLabel(locale: locale), long: captureDay.label(locale: locale))
         case .message(.locked), .message(.preparing):

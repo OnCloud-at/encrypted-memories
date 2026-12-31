@@ -49,7 +49,13 @@ public struct TemporaryOriginalExporter: Sendable {
     /// The result of an export run: successfully written URLs, the count of items left out, and whether
     /// the device ran short of space.
     public struct ExportResult: Sendable {
-        public let urls: [URL]
+        public struct File: Sendable {
+            public let uid: PhotoUID
+            public let url: URL
+        }
+
+        public let files: [File]
+        public var urls: [URL] { files.map(\.url) }
         public let failed: Int
         public var ranOutOfSpace = false
     }
@@ -61,8 +67,8 @@ public struct TemporaryOriginalExporter: Sendable {
         availableCapacity: (URL) -> Int64? = DeviceStorage.availableCapacity(at:),
         removeLocationWhenSharing: () -> Bool = { PrivacyExportPolicy.isEnabled() }
     ) async -> ExportResult {
-        guard !items.isEmpty else { return ExportResult(urls: [], failed: 0) }
-        guard !Task.isCancelled else { return ExportResult(urls: [], failed: items.count) }
+        guard !items.isEmpty else { return ExportResult(files: [], failed: 0) }
+        guard !Task.isCancelled else { return ExportResult(files: [], failed: items.count) }
         let activity = runtimeState.beginActivity(.userTransfer)
         defer { activity.end() }
         let directory = makeExportDirectory()
@@ -75,7 +81,7 @@ public struct TemporaryOriginalExporter: Sendable {
                 return false
             }
         }.value
-        guard directoryReady else { return ExportResult(urls: [], failed: items.count) }
+        guard directoryReady else { return ExportResult(files: [], failed: items.count) }
 
         // Two selected photos can share an original Proton name. Reserve a unique path before writing
         // so concurrent exports cannot overwrite each other.
@@ -86,7 +92,7 @@ public struct TemporaryOriginalExporter: Sendable {
         let stillNames = OutboundStillNames()
 
         let maxConcurrent = 2
-        var exported: [URL] = []
+        var exported: [ExportResult.File] = []
         var index = 0
         var ranOutOfSpace = false
         // Original sizes are unknown up front, so each next item needs the reserve free before it starts. The rest
@@ -95,7 +101,7 @@ public struct TemporaryOriginalExporter: Sendable {
             (availableCapacity(directory) ?? .max) >= Self.exportReserveBytes
         }
         // Bounded task group: at most `maxConcurrent` downloads in flight so a big video selection can't spike RAM.
-        await withTaskGroup(of: ItemExport.self) { group in
+        await withTaskGroup(of: (PhotoUID, ItemExport).self) { group in
             func addNext() {
                 guard index < items.count, !Task.isCancelled, !ranOutOfSpace else { return }
                 guard hasRoomForNextItem() else {
@@ -114,13 +120,13 @@ public struct TemporaryOriginalExporter: Sendable {
                     } else {
                         await stillNames.record(nil, for: item.uid)
                     }
-                    return outcome
+                    return (item.uid, outcome)
                 }
             }
             for _ in 0..<min(maxConcurrent, items.count) { addNext() }
-            for await outcome in group {
+            for await (uid, outcome) in group {
                 switch outcome {
-                case .exported(let url): exported.append(url)
+                case .exported(let url): exported.append(.init(uid: uid, url: url))
                 // A full device fails every later item too. Stop instead of retrying into the same wall.
                 case .outOfSpace: ranOutOfSpace = true
                 case .failed: break
@@ -129,12 +135,12 @@ public struct TemporaryOriginalExporter: Sendable {
             }
         }
         if Task.isCancelled {
-            cleanup(exported)
+            cleanup(exported.map(\.url))
             try? FileManager.default.removeItem(at: directory)
-            return ExportResult(urls: [], failed: items.count)
+            return ExportResult(files: [], failed: items.count)
         }
         if exported.isEmpty { try? FileManager.default.removeItem(at: directory) }
-        return ExportResult(urls: exported, failed: items.count - exported.count, ranOutOfSpace: ranOutOfSpace)
+        return ExportResult(files: exported, failed: items.count - exported.count, ranOutOfSpace: ranOutOfSpace)
     }
 
     /// Free space an export leaves untouched, matching the drag-out staging reserve.

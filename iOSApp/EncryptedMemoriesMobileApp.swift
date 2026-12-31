@@ -520,6 +520,7 @@ private struct MobileMainTabView: View {
                     viewerRouter: viewerRouter,
                     showsInfoInitially: presentation.showsInfoInitially,
                     followsLibraryReplacements: presentation.followsLibraryReplacements,
+                    memorySource: presentation.memorySource,
                     duplicateGroup: presentation.duplicateGroup,
                     openPerson: { person in
                         viewerRouter.presentation = nil

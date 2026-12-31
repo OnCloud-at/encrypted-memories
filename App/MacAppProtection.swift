@@ -7,6 +7,7 @@ import SwiftUI
 @MainActor
 final class MacAppProtection: NSObject {
     static let shared = MacAppProtection(gate: AppProtection.gate)
+    static let willSuspendWindow = Notification.Name("MacAppProtection.willSuspendWindow")
     let gate: AccessGate
     private let applicationIsActive: @MainActor () -> Bool
     private var roots: [WeakWindow] = []
@@ -103,6 +104,7 @@ final class MacAppProtection: NSObject {
 
     /// Draws the snapshot before AppKit orders out or captures a minimized window.
     func prepareToHide(window: NSWindow) {
+        NotificationCenter.default.post(name: Self.willSuspendWindow, object: window)
         roots.first(where: { $0.window === window })?.suspended = true
         refresh()
         window.contentView?.needsLayout = true

@@ -42,6 +42,7 @@ struct MobilePhotoViewer: View {
     let viewerRouter: MobileViewerRouter
     /// True for a library viewer: it follows a photo that the backup replaced, such as an edit in Apple Photos.
     let followsLibraryReplacements: Bool
+    let memorySource: OnThisDayModel?
     /// A group of duplicates: the bottom bar keeps a copy and merges the group instead of the library actions.
     let duplicateGroup: ExactDuplicatesModel.ViewerGroup?
     @State private var pages: TimelineSnapshot
@@ -115,6 +116,7 @@ struct MobilePhotoViewer: View {
         viewerRouter: MobileViewerRouter,
         showsInfoInitially: Bool = false,
         followsLibraryReplacements: Bool = false, source: SimilarPhotoSource? = nil,
+        memorySource: OnThisDayModel? = nil,
         duplicateGroup: ExactDuplicatesModel.ViewerGroup? = nil,
         openPerson: @escaping (FacePersonID) -> Void
     ) {
@@ -127,6 +129,7 @@ struct MobilePhotoViewer: View {
         self.libraryModel = libraryModel
         self.viewerRouter = viewerRouter
         self.followsLibraryReplacements = followsLibraryReplacements
+        self.memorySource = memorySource
         self.duplicateGroup = duplicateGroup
         self.openPerson = openPerson
         let pages = TimelineSnapshot(trustingOrderOf: items)
@@ -328,6 +331,8 @@ struct MobilePhotoViewer: View {
             titleMetadataCoordinator.cancelAll()
             metadataRequestGeneration &+= 1
         }
+        .onChange(of: memorySource?.hiddenMemories.hiddenUIDs, initial: true) { _, _ in removeHiddenMemories() }
+        .onChange(of: memorySource?.hiddenMemories.isUnknown) { _, _ in removeHiddenMemories() }
         // A native inspector: a trailing column beside the media in regular iPad windows, the familiar sheet in
         // compact widths. The immersive viewer, its pager and its gestures stay mounted in both cases.
         .inspector(isPresented: $showInfo) {
@@ -944,11 +949,11 @@ struct MobilePhotoViewer: View {
     private func shareCurrentItem() {
         guard libraryModel.backend != nil, let page = currentBaseItem, let result = shareDecision else { return }
         guard case .burstReadFailed = result else {
-            share(result)
+            share(result, for: page)
             return
         }
         rereadBurst(for: page) {
-            if let result = shareDecision { share(result) }
+            if let result = shareDecision { share(result, for: page) }
         }
     }
 
@@ -962,7 +967,7 @@ struct MobilePhotoViewer: View {
         }
     }
 
-    private func share(_ result: BurstExportExpansion.Result) {
+    private func share(_ result: BurstExportExpansion.Result, for page: PhotoItem) {
         switch result {
         case .success(let items, let expandedSingleSeries):
             let failureMessage = MobileViewerShareFailureText.message(
@@ -971,7 +976,12 @@ struct MobilePhotoViewer: View {
                 shareProbeForTesting?.record(
                     .shared(nodeIDs: items.map(\.uid.nodeID), failureMessage: failureMessage))
             #endif
-            selection.startShare(items: items, backend: libraryModel.viewerMedia, failureMessage: failureMessage)
+            let canShare: (@MainActor () -> Bool)? = memorySource.map { source in
+                { [weak source] in source?.visibleViewerItems(in: [page]).isEmpty == false }
+            }
+            selection.startShare(
+                items: items, backend: libraryModel.viewerMedia,
+                failureMessage: failureMessage, canShare: canShare)
         case .burstReadFailed:
             // Nothing leaves the app for a burst the viewer could not read completely.
             let message = String(localized: "viewer.share_burst_load_failed")
@@ -1178,12 +1188,25 @@ struct MobilePhotoViewer: View {
         // A returning UID, such as the tile of a second edit, must not show the image of its last showing.
         imageStore.forget(followed.arrived)
         apply(followed)
+        removeHiddenMemories()
     }
 
     private func apply(_ followed: ViewerReplacementFollow.Followed) {
         pages = followed.pages
         itemsRevision &+= 1
         index = followed.current
+    }
+
+    private func removeHiddenMemories() {
+        guard let memorySource else { return }
+        switch memorySource.viewerPageChange(in: items, current: index) {
+        case .unchanged: break
+        case .close: dismiss()
+        case .replace(let visible, let current):
+            pages = visible
+            itemsRevision &+= 1
+            index = current
+        }
     }
 
     /// Hardware-keyboard parity with the macOS viewer: arrow keys page, Escape closes. The buttons render

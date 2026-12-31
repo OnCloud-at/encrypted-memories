@@ -249,6 +249,10 @@ private final class TileFrame {
     /// texts wrap.
     @Test func aStackNeverGrowsWiderThanItsHalf() {
         #expect(OnThisDayRowLayout.stackWidth(side: 148, textWidth: 520, limit: 410) == 410)
+        #expect(OnThisDayRowLayout.cardSideLimit(in: 188) == 148)
+        #expect(OnThisDayMotion.cardSide(availableWidth: 1_000, displayScale: 2, thumbnailPixels: 288) == 210)
+        #expect(OnThisDayMotion.cardSide(availableWidth: 1_000, displayScale: 3, thumbnailPixels: 480) == 160)
+        #expect(OnThisDayMotion.cardSide(availableWidth: 1_000, displayScale: 3, thumbnailPixels: 288) == 148)
         // The card and the two cards behind it, 7 points apart.
         let cards: CGFloat = 148 + 2 * 7 * 2
         #expect(OnThisDayRowLayout.stackWidth(side: 148, textWidth: 120, limit: 410) == cards)

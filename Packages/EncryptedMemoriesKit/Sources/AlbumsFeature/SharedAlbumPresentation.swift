@@ -27,7 +27,7 @@ public struct SharedAlbumPresentation: Sendable, Equatable {
         if let owner = album.owner, !owner.isEmpty {
             parts.append(L10n.string("albums.shared_owner \(owner)"))
         }
-        parts.append(L10n.string("albums.photo_count \(album.photoCount)"))
+        parts.append(L10n.photoCount(album.photoCount))
         if album.isSharedByURL {
             parts.append(L10n.string("albums.shared_via_link"))
         }
