@@ -44,7 +44,7 @@ if [[ -n "${IOS_TEST_EXTRA_XCODEBUILD_ARGS:-}" && -n "${IOS_TEST_EXTRA_XCODEBUIL
 fi
 # Use one inventory for both OS and device selection. Explicit local destinations still take precedence.
 resolve_simulator_udid() {
-  xcrun simctl list devices available --json | python3 -I "$ROOT/.github/scripts/ios_simulator.py" "${1:-}" "${2:-latest}"
+  python3 -I "$ROOT/.github/scripts/ios_simulator.py" "${1:-}" "${2:-latest}"
 }
 
 if [[ -n "${IOS_TEST_DESTINATION:-}" ]]; then
