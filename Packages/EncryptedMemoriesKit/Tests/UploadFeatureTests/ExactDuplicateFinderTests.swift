@@ -913,6 +913,44 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let unstarted = await waiting.value
         XCTAssertTrue(unstarted.isEmpty)
         XCTAssertEqual(state(of: groups[8][1]), .active)
+
+        // Heat between the journal entry and the trash of a later request holds a large group. It continues once the
+        // library confirms that the held copies stayed.
+        device.update { $0.memoryPressure = .normal }
+        for confirms in [true, false] {
+            let library = EditScenarioServer()
+            server = library
+            library.seedLinks(digests: Array(repeating: digest("large"), count: 52))
+            indexServer()
+            let large = try await marked(try await onlyGroup())
+            let heated = CopyEvidenceSwitch()
+            let ended = CopyEvidenceSwitch()
+            var paced = finder(
+                mergeJournal: CopyStoppingJournal(
+                    base: mergeJournal,
+                    onRecord: {
+                        guard !heated.isSet, library.links.contains(where: { $0.state == .trashed }) else { return }
+                        heated.set()
+                        device.update { $0.thermalLevel = .serious }
+                        if !confirms { library.failNextVisibilityReads(20) }
+                    }))
+            paced.runtimeState = device
+            paced.keptReadRetryDelay = .zero
+            let steady = ExactDuplicateMergeRun(members: large[0].group.members)
+            let continued = Task { [paced] in
+                defer { ended.set() }
+                return await paced.merge(large, in: steady)
+            }
+            while !steady.waitingForDevice && !ended.isSet { await Task.yield() }
+            XCTAssertEqual(steady.waitingForDevice, confirms)
+            XCTAssertEqual(library.links.filter { $0.state == .trashed }.count, 50)
+            XCTAssertEqual(mergeJournal.pendingMerges()?.count, confirms ? 0 : 1)
+            device.update { $0.thermalLevel = .nominal }
+            let outcome = try await continued.value.first?.result.get()
+            guard case .merged(_, let moved, let stayed) = outcome else { return XCTFail("Report the moved copies") }
+            XCTAssertEqual(moved.count, confirms ? 51 : 50)
+            XCTAssertEqual(stayed.count, confirms ? 0 : 1)
+        }
     }
 
     @MainActor
@@ -3180,7 +3218,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(store.record(for: other)?.remoteLinkID, "unrelated")
         XCTAssertEqual(store.record(for: foreign), foreignRow)
 
-        // A copy with every recorded file and detail settles the job after an original is permanently gone.
+        // Each copy with every recorded file and detail can settle the job after an original is permanently gone.
+        _ = base.seedLink(digest: digest("video"), main: sources[3])
         for gone in [sources[2], kept] {
             XCTAssertTrue(mergeJournal.record([proved]))
             base.personTrash(gone)
@@ -4453,33 +4492,25 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(mergeJournal.pendingMerges(), [])
     }
 
-    func testAnOversizedGroupDoesNotUploadAMissingTwin() async throws {
-        let kept = server.seedLink(digest: digest("still"))
-        let copies = (0..<51).map { _ in server.seedLink(digest: digest("still")) }
-        let source = try XCTUnwrap(copies.first)
+    func testALargeGroupWithASharedPhotoKeepsACopyWhoseVideoItCannotTake() async throws {
+        let copies = server.seedLinks(digests: Array(repeating: digest("still"), count: 52))
+        let source = copies[1]
+        let shared = try XCTUnwrap(copies.last)
+        server.share(shared)
         let remote = CopyingDuplicateRemote(base: server)
         copyRemotes.append((remote, 0, 0))
         _ = try remote.seed(Data("video bytes".utf8), under: source, in: directory)
         indexServer()
 
-        _ = try? await finder(remote: remote).merge(try await onlyGroup(), keeping: kept)
+        let answers = await finder(remote: remote).merge(try await marked(try await onlyGroup()))
 
-        XCTAssertEqual(server.uploadRequestCount, 0)
-        XCTAssertTrue(trashCalls.isEmpty)
-    }
-
-    func testAnOversizedGroupWithASharedSourceCannotUploadAMissingTwin() async throws {
-        let kept = server.seedLink(digest: digest("still"))
-        let copies = (0..<51).map { _ in server.seedLink(digest: digest("still")) }
-        let source = try XCTUnwrap(copies.first)
-        server.share(try XCTUnwrap(copies.last))
-        let remote = CopyingDuplicateRemote(base: server)
-        copyRemotes.append((remote, 0, 0))
-        _ = try remote.seed(Data("video bytes".utf8), under: source, in: directory)
-        indexServer()
-
-        _ = try? await finder(remote: remote).merge(try await onlyGroup(), keeping: kept)
-
+        guard case .merged(let kept, let moved, let reasons) = try answers.first?.get() else {
+            return XCTFail("The group reports why its copies stay")
+        }
+        XCTAssertEqual(kept, shared)
+        XCTAssertEqual(moved, [])
+        XCTAssertEqual(reasons[source], .relatedFileWithoutTwin)
+        XCTAssertEqual(Set(copies.dropLast().filter { $0 != source }.map { reasons[$0] }), [.keptWithItsGroup])
         XCTAssertEqual(server.uploadRequestCount, 0)
         XCTAssertTrue(trashCalls.isEmpty)
     }
@@ -4522,7 +4553,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             XCTFail("The merge moved one copy")
         }
         XCTAssertEqual(state(of: restored), .active)
-        for (failLast, unanswered) in [(false, false), (true, false), (false, true)] {
+        for event in ["restored", "failed", "unanswered", "kept left"] {
             let library = EditScenarioServer()
             server = library
             library.seedLinks(digests: Array(repeating: digest("a"), count: 52))
@@ -4532,32 +4563,42 @@ final class ExactDuplicateFinderTests: XCTestCase {
             let winner = try XCTUnwrap(requests.first?.kept)
             let others = large.members.filter { $0 != winner }
             let last = try XCTUnwrap(others.last)
+            let finished: @Sendable () -> Bool = {
+                library.links.contains { $0.linkID == last.nodeID && $0.state == .trashed }
+            }
             let between = AfterTrashRemote(base: library) {
-                if failLast {
-                    library.failNextTrash()
-                } else if !unanswered,
-                    library.links.contains(where: { $0.linkID == last.nodeID && $0.state == .trashed })
-                {
-                    library.personRestore(others[0])
-                }
+                if event == "failed" { library.failNextTrash() }
+                guard finished() else { return }
+                if event == "restored" { library.personRestore(others[0]) }
+                if event == "kept left" { library.personTrash(winner) }
             }
             let answers = CopyBoundaryChecker(
                 base: library,
                 visibilityRead: { links in
-                    if unanswered && !links.contains(winner.nodeID) { library.failNextVisibilityReads(1) }
+                    if event == "unanswered", links.contains(others[0].nodeID), finished() {
+                        library.failNextVisibilityReads(1)
+                    }
                 })
             var merging = finder(remote: between, checker: answers)
             merging.keptReadRetryDelay = .zero
             let result = await merging.merge(requests)
-            if unanswered {
+            if event == "unanswered" {
                 XCTAssertNil(try? result.first?.get(), "A copy without an answer is not reported as moved")
+                continue
+            }
+            if event == "kept left" {
+                guard case .success(.skipped(.keptLeftLibraryDuringMerge)) = result.first else {
+                    XCTFail("A photo that left the library is not reported as kept")
+                    continue
+                }
+                XCTAssertEqual(state(of: last), .active)
                 continue
             }
             guard case .success(.merged(_, let moved, let stayed)) = result.first else {
                 XCTFail("Report the confirmed part of the merge")
                 continue
             }
-            let active = failLast ? last : others[0]
+            let active = event == "failed" ? last : others[0]
             XCTAssertEqual(state(of: active), .active)
             XCTAssertEqual(moved, others.filter { $0 != active })
             XCTAssertEqual(Set(stayed.keys), [active])
@@ -8543,8 +8584,9 @@ final class ExactDuplicateFinderTests: XCTestCase {
     /// orientation on another photo or on an attached file is a new loss, even with an identical twin.
     func testConfirmedOrientationDoesNotCoverLaterPhotoOrAttachmentDetails() async throws {
         let turned = StoredDetail(section: "Camera", field: "Orientation", value: Data("[1]".utf8))
-        for change in ["none", "photo", "attachment", "after trash"] {
-            let copies = (0..<3).map { _ in server.seedLink(digest: digest(change)) }
+        for change in ["none", "photo", "attachment", "after trash", "large"] {
+            let copies = server.seedLinks(
+                digests: Array(repeating: digest(change), count: change == "large" ? 52 : 3))
             for copy in copies { server.setFingerprint(described, of: copy) }
             server.setStoredDetails([turned], of: copies[0])
             server.setStoredDetails([orientation], of: copies[1])
@@ -8576,12 +8618,13 @@ final class ExactDuplicateFinderTests: XCTestCase {
                 XCTAssertEqual(state(of: copies[2]), .active)
                 continue
             }
+            if change == "large" {
+                let canRetry = await finder.canRetryKeepSuggestion(request)
+                XCTAssertFalse(canRetry, "One confirmation does not cover several trash requests")
+            }
             _ = try await finder.merge([request])[0].get()
 
-            XCTAssertEqual(
-                copies.map(state(of:)),
-                change == "none" ? [.active, .trashed, .trashed] : [.active, .active, .active],
-                change)
+            XCTAssertEqual(copies.filter { state(of: $0) == .active }, change == "none" ? [copies[0]] : copies, change)
             XCTAssertEqual(mergeJournal.pendingMerges(), [])
         }
         XCTAssertEqual(violations, [])

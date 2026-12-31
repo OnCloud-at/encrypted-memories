@@ -1133,16 +1133,12 @@ public struct ExactDuplicateFinder: Sendable {
         files: [PhotoUID: Int], compounds reads: [(member: PhotoUID, compound: UploadRemoteCompound)],
         details: [String: RelatedDetails]
     ) throws -> FileLosses {
-        struct File: Hashable {
-            let contentHash: String
-            let details: Set<Data>
-        }
         var losses = FileLosses(files: files)
-        var numbers: [[File]: Int] = [:]
+        var numbers: [[[String]]: Int] = [:]
         var sets: [[UploadRemoteCompound]] = []
         for (member, compound) in reads {
-            let key = compound.related.compactMap { file in
-                details[file.linkID].map { File(contentHash: file.contentHash, details: $0.signature) }
+            let key = Self.ordered(compound.related, by: details).compactMap { file in
+                details[file.linkID].map { [file.contentHash, $0.order] }
             }
             guard key.count == compound.related.count else { continue }
             let number = numbers[key] ?? sets.count
@@ -1367,11 +1363,7 @@ public struct ExactDuplicateFinder: Sendable {
                 var results: [ExactDuplicateMergeAnswer] = []
                 var windowEnd = 0
                 while results.count < requests.count {
-                    if !Self.permitsMerge(runtimeState.snapshot()) {
-                        await run.waitForDevice {
-                            await runtimeState.waitForDuplicateCheck(until: Self.permitsMerge)
-                        }
-                    }
+                    await waitForDevice(in: run)
                     guard !run.admissionClosed else { break }
                     if Task.isCancelled {
                         results += requests.dropFirst(results.count).map {
@@ -1413,6 +1405,11 @@ public struct ExactDuplicateFinder: Sendable {
             try Task.checkCancellation()
             try await body()
         }
+    }
+
+    private func waitForDevice(in run: ExactDuplicateMergeRun) async {
+        guard !Self.permitsMerge(runtimeState.snapshot()) else { return }
+        await run.waitForDevice { await runtimeState.waitForDuplicateCheck(until: Self.permitsMerge) }
     }
 
     private func admits(_ run: ExactDuplicateMergeRun) -> Bool {
@@ -2358,12 +2355,22 @@ public struct ExactDuplicateFinder: Sendable {
         return proof
     }
 
+    /// Link IDs differ between copies, so content and details decide the order of their files.
+    private static func ordered(
+        _ files: [UploadRemoteCompound.File], by details: [String: RelatedDetails]
+    ) -> [UploadRemoteCompound.File] {
+        func key(_ file: UploadRemoteCompound.File) -> (String, String, String) {
+            (file.contentHash, details[file.linkID]?.order ?? "", file.linkID)
+        }
+        return files.sorted { key($0) < key($1) }
+    }
+
     /// Gives each attached file its own twin with the same bytes under the kept photo. As many files as possible get one
     /// that carries every detail, preferably one with the same details; the others get any twin that is left.
     private static func twins(
         of source: UploadRemoteCompound, under kept: UploadRemoteCompound, details: [String: RelatedDetails]
     ) throws -> (moves: [UploadRemoteLinkMove], loss: ExactDuplicateFileLoss, givenUp: Set<Data>) {
-        let available = Dictionary(grouping: kept.related, by: \.contentHash)
+        let available = Dictionary(grouping: Self.ordered(kept.related, by: details), by: \.contentHash)
         var fileOfTwin: [String: UploadRemoteCompound.File] = [:]
         /// Takes a twin that carries `file`, and moves the file that has it to another one when that frees it.
         func place(_ file: UploadRemoteCompound.File, _ tried: inout Set<String>) -> Bool {
@@ -2380,7 +2387,7 @@ public struct ExactDuplicateFinder: Sendable {
             }
             return false
         }
-        let rest = source.related.filter { file in
+        let rest = Self.ordered(source.related, by: details).filter { file in
             var tried: Set<String> = []
             return !place(file, &tried)
         }
@@ -2532,7 +2539,9 @@ public struct ExactDuplicateFinder: Sendable {
         let copied = Dictionary(uniqueKeysWithValues: whole.relatedCopies.map { ($0.member, $0) })
         let albums = whole.expectedAlbums
         let tags = whole.keptTags.union(whole.missingTags)
-        while !remaining.isEmpty && admits(run) {
+        while !remaining.isEmpty {
+            await waitForDevice(in: run)
+            guard admits(run) else { break }
             let batch = Array(remaining.prefix(Self.maximumTrashRequestSize))
             var part = whole
             part.submitted = [whole.kept] + batch
@@ -2552,7 +2561,11 @@ public struct ExactDuplicateFinder: Sendable {
                 keeper == whole.kept
             else {
                 if moved.isEmpty { return status }
-                break
+                // A hot device can hold a request after its journal entry.
+                guard case .held = status else { break }
+                await resolvePendingMerges()
+                guard confirmsNoPendingMerges(overlapping: [whole.kept]) else { break }
+                continue
             }
             moved += sent
             reasons = kept
@@ -2562,8 +2575,13 @@ public struct ExactDuplicateFinder: Sendable {
         }
         if moved.isEmpty && reasons.isEmpty { return .held }
         do {
-            // Another device can restore a copy while a later request runs.
-            let visible = try await readAfterTrash(moved.map(\.nodeID), validatingRoles: false)
+            // Another device can restore a copy or remove the kept photo while a later request runs.
+            let visible = try await readAfterTrash(
+                [whole.kept.nodeID] + moved.map(\.nodeID), validatingRoles: false)
+            guard visible[whole.kept.nodeID]?.isActive == true else {
+                results[index].result = .success(.skipped(.keptLeftLibraryDuringMerge))
+                return .finished
+            }
             moved.removeAll { visible[$0.nodeID]?.rootCopyAnswer != .trashed }
         } catch let error where remaining.isEmpty {
             results[index].result = .failure(error)
@@ -3030,6 +3048,13 @@ public struct ExactDuplicateFinder: Sendable {
     private struct RelatedDetails {
         let fields: Set<RelatedDetail>
         let signature: Set<Data>
+        let order: String
+
+        init(fields: Set<RelatedDetail>, signature: Set<Data>) {
+            self.fields = fields
+            self.signature = signature
+            order = signature.map { $0.base64EncodedString() }.sorted().joined(separator: ",")
+        }
     }
 
     private static func relatedDetails(
@@ -3445,15 +3470,14 @@ public struct ExactDuplicateFinder: Sendable {
                 mains[source]?.isActive == true
                     && copies[source]?.provesOriginal(required, sameEpoch: sameEpoch) == true
             } && preservesKeeper(intent, in: copies.filter { active.contains($0.key) }, sameEpoch: sameEpoch)
-        let holders =
+        let holder =
             allowsHolder && !allRestored
-            ? active.filter { link in
+            ? active.first { link in
                 guard let copy = copies[link], copy.compound.main.contentHash == intent.contentHash else {
                     return false
                 }
                 return coversSources(copy, requirements: requirements, intent: intent)
-            } : []
-        let holder = holders.contains(intent.kept) ? intent.kept : (holders.count == 1 ? holders.first : nil)
+            } : nil
         var edit: RecoveryCopy?
         if allowsHolder, !allRestored, holder == nil, mains[intent.kept]?.isActive != true {
             let candidates = try await editSuccessors(of: intent)
@@ -3597,7 +3621,8 @@ public struct ExactDuplicateFinder: Sendable {
         return resolved(intent, visibility: mains, recoveredKeeper: recovered == intent.kept ? nil : recovered)
     }
 
-    /// The next backup check finds the copies again. A failed write or a newly bound row keeps the job.
+    /// A photo that still waits for backup looks for its copy again, and a settled photo stays settled.
+    /// A failed write or a newly bound row keeps the job.
     private func forgetBindings(of intent: ExactDuplicateMergeIntent) throws {
         let links = intent.links
         let failure = UploadError.internalFailure(.identityManifestNotUpdated)
