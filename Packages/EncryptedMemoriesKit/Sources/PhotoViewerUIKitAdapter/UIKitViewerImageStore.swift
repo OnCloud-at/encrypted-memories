@@ -87,12 +87,7 @@
             let clamped = min(1, max(0, scale))
             let scaledLimit = Int(Double(cache.nominalCostLimitBytes) * clamped)
             if purge {
-                let keptKey = currentPageUID.map(\.cacheKey)
-                let keptCost = keptKey.flatMap { cache.image(forKey: $0)?.cost } ?? 0
-                // Floor the shrunken limit at the kept page's cost so the on-screen entry survives its own
-                // re-insert even at scale 0 - "keep only what is currently essential", which this page IS.
-                cache.setCostLimit(max(scaledLimit, keptCost))
-                cache.purge(keeping: keptKey, keptCost: keptCost)  // drop all non-visible pages
+                keepCurrentImage(limit: scaledLimit)
             } else {
                 cache.setCostLimit(scaledLimit)
             }
@@ -102,6 +97,14 @@
                 purge=\(purge) keptCurrent=\(self.currentPageUID != nil) \
                 limitMB=\(self.cache.currentCostLimitBytes / 1_048_576)
                 """)
+        }
+
+        /// A covered viewer only needs its current page. Preserve the memory budget unless it just changed.
+        public func keepCurrentImage(limit: Int? = nil) {
+            let key = currentPageUID.map(\.cacheKey)
+            let cost = key.flatMap { cache.image(forKey: $0)?.cost } ?? 0
+            if let limit { cache.setCostLimit(max(limit, cost)) }
+            cache.purge(keeping: key, keptCost: cost)
         }
 
         /// Drops the kept images of photos whose content can differ from their last showing, such as the tile of

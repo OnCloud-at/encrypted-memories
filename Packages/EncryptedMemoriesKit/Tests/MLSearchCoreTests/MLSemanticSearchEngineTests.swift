@@ -1,5 +1,6 @@
 import Foundation
 import PhotosCore
+import SQLite3
 import Testing
 
 @testable import MLSearchCore
@@ -226,11 +227,15 @@ import Testing
                 descriptor: descriptor
             )
         }
+        func vector(for uid: PhotoUID, descriptor: MLModelDescriptor) -> ContiguousArray<Float32>? {
+            backing.vector(for: uid, descriptor: descriptor)
+        }
         func forEachVectorBlock(
             for descriptor: MLModelDescriptor,
-            maximumRows: Int,
+            maximumRows: Int, shouldContinue: () -> Bool,
             _ body: (MLVectorBlock) throws -> Void
         ) throws {
+            guard shouldContinue() else { throw CancellationError() }
             let shouldHeal = lock.withLock {
                 loads += 1
                 if didHeal { return false }
@@ -270,6 +275,64 @@ import Testing
         #expect(result.results.map(\.uid.nodeID) == ["tree", "water"])
         #expect(abs((result.results.first?.score ?? 0) - 1) < 0.0001)
         #expect(result.durationMs != nil)
+    }
+
+    /// The matches come from every block, best first. The open photo, a photo below the floor and a photo that the host
+    /// does not show never take a place.
+    @Test func similarPhotosRankTheShownPhotosAboveTheFloor() async throws {
+        let store = InMemoryMLIndexStore()
+        let floor = MLSemanticSearchEngine.similarPhotosFloor
+        let scores: [(String, Float32)] = [
+            ("a-floor", floor), ("b-hidden", 0.99), ("c-below", floor - 0.001), ("d-best", 0.98), ("e-good", 0.95),
+            ("open", 1),
+        ]
+        store.upsert(
+            scores.map {
+                MLEmbeddingRecord(uid: uid($0.0), descriptor: descriptor, vector: unitVector(withQueryScore: $0.1))
+            })
+        let engine = MLSemanticSearchEngine(
+            store: store, encoder: Encoder(vector: []), scorer: ReferenceDotProductScorer(), queryBlockRowLimit: 2)
+        let hidden = uid("b-hidden")
+
+        let best = try await engine.similarPhotoUIDs(
+            to: uid("open"), descriptor: descriptor, limit: 2, isEligible: { $0 != hidden })
+        #expect(best.map(\.nodeID) == ["d-best", "e-good"])
+        let all = try await engine.similarPhotoUIDs(
+            to: uid("open"), descriptor: descriptor, limit: 50, isEligible: { $0 != hidden })
+        #expect(all.map(\.nodeID) == ["d-best", "e-good", "a-floor"])
+        let none = try await engine.similarPhotoUIDs(
+            to: uid("open"), descriptor: descriptor, limit: -1, isEligible: { _ in true })
+        #expect(none.isEmpty)
+        let unindexed = try await engine.similarPhotoUIDs(
+            to: uid("new"), descriptor: descriptor, limit: 50, isEligible: { _ in true })
+        #expect(unindexed.isEmpty)
+        await #expect(throws: CancellationError.self, "a pause of the device ends the scan without a partial answer") {
+            try await engine.similarPhotoUIDs(
+                to: uid("open"), descriptor: descriptor, limit: 50, isEligible: { _ in true },
+                shouldContinue: { false })
+        }
+    }
+
+    @Test func aPausedScanLeavesTheNextCorruptPageUntouched() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = try #require(SQLiteMLIndexStore(url: url, cipher: TestMLVectorCipher()))
+        defer { store.close() }
+        store.upsert(["a", "b"].map { MLEmbeddingRecord(uid: uid($0), descriptor: descriptor, vector: [1, 0, 0]) })
+        var db: OpaquePointer?
+        try #require(sqlite3_open(url.path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let sql = "UPDATE ml_embeddings SET vector=X'00' WHERE node_id='b'"
+        try #require(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        let probe = PreemptionProbe()
+        let engine = MLSemanticSearchEngine(
+            store: store, encoder: Encoder(vector: []), scorer: probe, queryBlockRowLimit: 1)
+        await #expect(throws: CancellationError.self) {
+            try await engine.similarPhotoUIDs(
+                to: uid("a"), descriptor: descriptor, limit: 1, isEligible: { _ in true },
+                shouldContinue: { probe.scoredBlocks == 0 })
+        }
+        #expect(store.count(for: descriptor) == 2)
     }
 
     @Test func calibratedPolicyChoosesRelevantCountInsteadOfFillingCandidateLimit() async throws {

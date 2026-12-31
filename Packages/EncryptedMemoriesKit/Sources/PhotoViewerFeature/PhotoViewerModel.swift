@@ -18,7 +18,7 @@ import VisionKit
 @MainActor
 @Observable
 public final class PhotoViewerModel {
-    public private(set) var items: [PhotoItem]
+    public var items: [PhotoItem] { pages.items }
     public private(set) var index: Int
 
     /// Best image available so far for the current item.
@@ -84,7 +84,7 @@ public final class PhotoViewerModel {
     private let feed: ThumbnailFeed
     public let allowsVisibleDuplicateThumbnails: Bool
     private let visibleThumbnail: VisibleThumbnailSession?
-    private var pageIndex: ViewerPageIndex
+    private var pages: TimelineSnapshot
     private let media: FullMediaProvider
     private let originalByteStreamer: (any OriginalByteStreamProvider)?
     private let streamer: VideoStreamProvider?
@@ -115,6 +115,7 @@ public final class PhotoViewerModel {
     package private(set) var albumMembershipTask: Task<Void, Never>?
     private var placeTask: Task<Void, Never>?
     package private(set) var burstTask: Task<Void, Never>?
+    var pageDwell = Duration.milliseconds(160)
     private var loadedSharpPixelSize = 0
     private var requestedSharpPixelSize = 0
     private var originalLoadGeneration: UInt64 = 0
@@ -167,11 +168,12 @@ public final class PhotoViewerModel {
         self.silentRetryDelays = silentRetryDelays
         self.silentRetryWait = silentRetryWait
         self.navigationPause = navigationPause
-        self.items = items
-        self.index = index
-        self.pageIndex = ViewerPageIndex(orderedUIDs: items.map(\.uid))
+        let pages = TimelineSnapshot(trustingOrderOf: items)
+        let selectedIndex = items.indices.contains(index) ? pages.index(of: items[index].uid) ?? 0 : 0
+        self.pages = pages
+        self.index = selectedIndex
         self.burstSelection = BurstSelectionModel(
-            isLoading: items.indices.contains(index) && items[index].isBurstCandidate)
+            isLoading: pages.items.indices.contains(selectedIndex) && pages.items[selectedIndex].isBurstCandidate)
         self.feed = feed
         self.allowsVisibleDuplicateThumbnails = allowsVisibleDuplicateThumbnails
         self.visibleThumbnail = allowsVisibleDuplicateThumbnails ? VisibleThumbnailSession(feed: feed.feedCore) : nil
@@ -309,7 +311,7 @@ public final class PhotoViewerModel {
         ViewerMutationPolicy(
             page: baseCurrent, burst: burstSelection, selected: burstSelection.current(fallback: baseCurrent)
         ) {
-            pageIndex.index(of: $0) != nil || isLibraryPage($0)
+            pages.index(of: $0) != nil || isLibraryPage($0)
         }
     }
     public func requestTrashChange(_ send: ([PhotoItem], _ closeViewer: Bool) -> Void) {
@@ -391,12 +393,18 @@ public final class PhotoViewerModel {
     private func isDisplaying(_ item: PhotoItem) -> Bool { current.uid == item.uid }
     private func isBaseCurrent(_ item: PhotoItem) -> Bool { baseCurrent.uid == item.uid }
 
-    public func start() { loadCurrent() }
+    private var stoppedOn: PhotoUID?
+
+    public func start() {
+        loadCurrent(keepingSeries: stoppedOn == baseCurrent.uid)
+        stoppedOn = nil
+    }
 
     /// Called when the viewer closes: cancels any in-flight load and tears the player down so closing
     /// stops playback/audio immediately and cancels unnecessary streaming/download work.
     public func stop() {
         showInfo = false
+        stoppedOn = baseCurrent.uid
         visibleThumbnail?.end()
         originalLoadGeneration &+= 1
         cancelPageLoads()
@@ -442,7 +450,7 @@ public final class PhotoViewerModel {
     /// selection stable without duplicating route-order lookup or falling back to a raw array offset.
     @discardableResult
     public func selectPage(uid: PhotoUID) -> Bool {
-        guard let resolved = pageIndex.index(of: uid) else { return false }
+        guard let resolved = pages.index(of: uid) else { return false }
         guard resolved != index else { return true }
         index = resolved
         loadCurrent()
@@ -454,13 +462,32 @@ public final class PhotoViewerModel {
     public func followReplacements(_ replacements: [PhotoUID: PhotoUID], in timeline: TimelineSnapshot) {
         guard
             let followed = ViewerReplacementFollow.follow(
-                items, pages: pageIndex, current: index, replacements: replacements, timeline: timeline)
+                pages, current: index, replacements: replacements, timeline: timeline)
         else { return }
-        let replacesCurrent = items.indices.contains(index) && followed.items[followed.current].uid != items[index].uid
-        items = followed.items
-        pageIndex = followed.pages
+        let replacesCurrent = followed.pages.items[followed.current].uid != baseCurrent.uid
+        pages = followed.pages
         index = followed.current
-        if replacesCurrent { loadCurrent() }
+        guard replacesCurrent else { return }
+        if stoppedOn != nil {
+            burstSelection.reset()
+            image = nil
+        } else {
+            loadCurrent()
+        }
+    }
+
+    /// Only a confirmed series can make another frame an action target.
+    public var canActOnCurrent: Bool {
+        current.uid == baseCurrent.uid || (!isLoadingBurst && !burstSelection.loadFailed)
+    }
+
+    public func canOpenActionsMenu(for action: ViewerMutationAction) -> Bool {
+        action == .moveToTrash ? mutations.canRequestMoveToTrash : canActOnCurrent
+    }
+
+    /// The photo that a search for similar ones starts from: the shown frame when `library` holds it, or the page.
+    public func searchedPhoto(in library: TimelineSnapshot) -> PhotoUID {
+        return library.index(of: current.uid) == nil ? baseCurrent.uid : current.uid
     }
 
     /// Contextual keyboard/button navigation. A visible burst/series filmstrip is a nested selection, so
@@ -606,22 +633,21 @@ public final class PhotoViewerModel {
         if analysis == nil { liveTextHighlighted = false }
     }
 
-    private func loadCurrent() {
+    private func loadCurrent(keepingSeries: Bool = false) {
         burstTask?.cancel()
-        burstSelection.reset()
+        if !keepingSeries { burstSelection.reset() }
         let item = baseCurrent
         editedOriginal.pageChanged(to: item.uid)
         revert.pageChanged()
         editedOriginalLookup.settled(on: item, provider: editedOriginalProvider) { [weak self] base, original in
             self?.editedOriginal.record(original, of: base.uid)
         }
-        burstSelection.seedKnownGroup(
-            for: item,
-            knownItems: pageIndex.items(withUIDs: item.burstMemberUIDs, from: items)
-        )
-        // A reload of the same page keeps its original on screen.
-        loadDisplayedItem(editedOriginal.displayed(item))
-        loadBurstGroupIfNeeded(for: item)
+        if !keepingSeries {
+            burstSelection.seedKnownGroup(
+                for: item, knownItems: item.burstMemberUIDs.compactMap(pages.item(for:)))
+        }
+        loadDisplayedItem(current)
+        if !keepingSeries || isLoadingBurst { loadBurstGroupIfNeeded(for: item) }
     }
 
     private func loadDisplayedItem(_ item: PhotoItem) {
@@ -672,7 +698,7 @@ public final class PhotoViewerModel {
         startedLoadCount += 1
         loadTask = Task {
             defer { self.finishedLoadCount += 1 }
-            await self.navigationPause(.milliseconds(160))  // debounce: skip work for photos flicked past
+            if pageDwell > .zero { await self.navigationPause(pageDwell) }
             guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else { return }
 
             self.waitingMotionTask = nil
@@ -688,7 +714,8 @@ public final class PhotoViewerModel {
                 } else {
                     thumb = await self.feed.image(for: item.uid)
                 }
-                if let thumb, !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() { self.image = thumb }
+                guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else { return }
+                if let thumb { self.image = thumb }
             }
             // Larger preview for a crisper interim image (disk-cached for offline browsing).
             var hasDisplayPreview = cached != nil

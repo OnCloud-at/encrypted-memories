@@ -161,6 +161,25 @@ struct TestMLVectorCipher: MLVectorCipher {
         }
     }
 
+    /// The vector of one photo reads only from its own model epoch. A damaged row reads as no vector and stays, because
+    /// only the block scan removes rows.
+    @Test func oneVectorReadsFromItsEpochAndADamagedRowReadsAsNone() throws {
+        try withStore { store, url in
+            store.upsert([record("a0", descriptorV1, [1, 0, 0, 0]), record("a1", descriptorV1, [0, 1, 0, 0])])
+            var handle: OpaquePointer?
+            #expect(sqlite3_open(url.path, &handle) == SQLITE_OK)
+            defer { sqlite3_close(handle) }
+            let damage = "UPDATE ml_embeddings SET vector=x'0102' WHERE node_id='a0';"
+            #expect(sqlite3_exec(handle, damage, nil, nil, nil) == SQLITE_OK)
+
+            let intact = try store.vector(for: uid("a1"), descriptor: descriptorV1)
+            #expect(intact == [0, 1, 0, 0])
+            #expect(try store.vector(for: uid("a1"), descriptor: descriptorV2) == nil)
+            #expect(try store.vector(for: uid("a0"), descriptor: descriptorV1) == nil)
+            #expect(store.count(for: descriptorV1) == 2)
+        }
+    }
+
     @Test func batchUpsertStoresManyInOneTransaction() throws {
         try withStore { store, _ in
             let records = (0..<500).map { record("a\($0)", descriptorV1, [Float32($0), 0, 0, 0]) }
@@ -212,6 +231,14 @@ struct TestMLVectorCipher: MLVectorCipher {
             #expect(members.count == 450)
             #expect(!members.contains(uid("v2only")))
             #expect(!members.contains(uid("missing0")))
+            let otherShape = MLModelDescriptor(identifier: descriptorV1.identifier, version: 1, embeddingDimension: 2)
+            #expect(try store.indexedUIDs(for: otherShape, from: probes).isEmpty)
+            let failure = MLIndexFailureRecord(
+                uid: uid("missing449"), descriptor: descriptorV1, kind: .permanent, attempts: 2,
+                updatedAt: Date(timeIntervalSince1970: 42))
+            try #require(store.recordFailures([failure]))
+            #expect(try store.failureRecords(for: descriptorV1, from: probes) == [failure.uid: failure])
+            #expect(try store.failureRecords(for: descriptorV2, from: probes).isEmpty)
         }
     }
 
@@ -244,11 +271,26 @@ struct TestMLVectorCipher: MLVectorCipher {
 
         var handle: OpaquePointer?
         #expect(sqlite3_open(url.path, &handle) == SQLITE_OK)
-        #expect(sqlite3_exec(handle, "DROP TABLE ml_failures;", nil, nil, nil) == SQLITE_OK)
-        sqlite3_close(handle)
+        defer { sqlite3_close(handle) }
+        try #require(sqlite3_exec(handle, "DROP TABLE ml_failures;", nil, nil, nil) == SQLITE_OK)
 
         #expect(throws: MLIndexStoreReadError.storageUnavailable) {
             _ = try store.failureRecords(for: descriptorV1, from: [uid("a0"), uid("missing")])
+        }
+
+        // Only the second block reads the overflowing expression. A successful first block must not escape.
+        let view = """
+            CREATE VIEW ml_failures AS
+            SELECT 'vol1' AS volume_id, node_id, 'fixture-model' AS model_identifier, 1 AS model_version,
+                   'permanent' AS kind, NULL AS reason, 1 AS attempts,
+                   CASE WHEN node_id='fail' THEN abs(-9223372036854775808) ELSE 1 END AS updated_at
+            FROM (SELECT 'good' AS node_id UNION ALL SELECT 'fail');
+            """
+        try #require(sqlite3_exec(handle, view, nil, nil, nil) == SQLITE_OK)
+        let first = Array(repeating: uid("good"), count: 200)
+        #expect(try store.failureRecords(for: descriptorV1, from: first).count == 1)
+        #expect(throws: MLIndexStoreReadError.storageUnavailable) {
+            _ = try store.failureRecords(for: descriptorV1, from: first + [uid("fail")])
         }
     }
 

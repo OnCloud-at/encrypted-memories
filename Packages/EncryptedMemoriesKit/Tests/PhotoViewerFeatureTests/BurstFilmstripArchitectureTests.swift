@@ -160,6 +160,8 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
                 XCTAssertEqual(model.mutations.libraryItem, plainMember, "favorites and albums still follow the frame")
                 model.requestTrashChange { items, _ in requests.append(items) }
                 XCTAssertTrue(requests.isEmpty, "The series scope is still pending for this viewer")
+                XCTAssertFalse(model.canActOnCurrent, "Favorite and album actions still require a confirmed frame")
+                XCTAssertTrue(model.canOpenActionsMenu(for: .moveToTrash), "The menu must allow a new series read")
             }
 
             // Download stays available and hands the page's main photo, never the shown member
@@ -298,6 +300,8 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
             }
             XCTAssertFalse(model.isLoadingBurst, name)
             XCTAssertEqual(model.burstItems.count, 2, "the seed stays visible: \(name)")
+            model.selectBurstIndex(1)
+            XCTAssertFalse(model.canActOnCurrent, "an unconfirmed frame must not be a mutation target")
 
             // Download hands the page photo, never the two seeded photos, to the export route.
             XCTAssertTrue(model.canDownloadCurrentSelection, name)
@@ -356,10 +360,43 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
     }
 
     @MainActor
+    func testReturningToASelectedFrameKeepsTheSeriesAndItsConfirmation() async {
+        let b = makeItem("b", burstMembers: [])
+        for confirmed in [true, false] {
+            let a = makeItem("a", burstMembers: confirmed ? [] : ["a", "b", "c"])
+            let provider = StaticBurstProvider(items: [a, confirmed ? b : makeItem("c", burstMembers: [])])
+            let model = PhotoViewerModel(
+                items: [a, b], index: 0,
+                feed: ThumbnailFeed(
+                    cache: ThumbnailCache(namespace: UUID().uuidString, rootDirectory: Self.cacheRoot("return")),
+                    loader: MetadataEmptyThumbnailLoader()),
+                media: FailingMediaProvider(), burstProvider: provider)
+            defer { model.stop() }
+            model.start()
+            if !confirmed {
+                model.selectBurstIndex(1)
+                XCTAssertFalse(model.canActOnCurrent, "the selected frame has not been confirmed yet")
+            }
+            let read = model.burstTask
+            await read?.value
+            model.selectBurstIndex(1)
+            XCTAssertEqual(model.canActOnCurrent, confirmed)
+            model.stop()
+            model.start()
+            XCTAssertFalse(model.isLoadingBurst, "returning does not read a settled series again")
+            XCTAssertEqual(model.current, b)
+            XCTAssertEqual(model.canActOnCurrent, confirmed)
+            XCTAssertEqual(model.exportItemsForDownload, confirmed ? [a, b] : [a])
+            XCTAssertEqual(model.burstTask, read, "Back starts no new provider call")
+        }
+    }
+
+    @MainActor
     func testViewerDownloadWaitsWhileTheBurstReadIsInFlight() async {
         let members = ["a", "b", "c"]
         let pages = members.prefix(2).map { makeItem($0, burstMembers: members) }
-        let provider = SuspendedBurstProvider()
+        let complete = members.map { makeItem($0, burstMembers: members) }
+        let provider = StaticBurstProvider(items: complete)
         let model = PhotoViewerModel(
             items: pages,
             index: 0,
@@ -377,8 +414,19 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
 
         XCTAssertTrue(model.isLoadingBurst)
         XCTAssertEqual(model.burstItems.count, 2, "two of three members are seeded")
+        model.selectBurstIndex(1)
+        model.stop()
+        model.start()
+        XCTAssertTrue(model.isLoadingBurst, "an interrupted read resumes")
+        XCTAssertEqual(model.current, pages[1])
+        XCTAssertFalse(model.canActOnCurrent)
         XCTAssertFalse(model.canDownloadCurrentSelection, "a partial filmstrip must not download while it loads")
         XCTAssertEqual(model.exportItemsForDownload, [])
+        await model.burstTask?.value
+        XCTAssertFalse(model.isLoadingBurst)
+        XCTAssertEqual(model.current, pages[1])
+        XCTAssertTrue(model.canActOnCurrent)
+        XCTAssertEqual(model.exportItemsForDownload, complete)
     }
 
     private func makeItem(_ id: String, burstMembers: [String]) -> PhotoItem {
@@ -426,14 +474,6 @@ private actor BurstProviderAfterFailure: BurstGroupProvider {
         }
         try await beforeAnswer()
         return items
-    }
-}
-
-/// Never answers until its task is cancelled, so the viewer stays in the loading state.
-private struct SuspendedBurstProvider: BurstGroupProvider {
-    func burstGroup(containing uid: PhotoUID) async throws -> [PhotoItem] {
-        try await Task.sleep(for: .seconds(3600))
-        return []
     }
 }
 

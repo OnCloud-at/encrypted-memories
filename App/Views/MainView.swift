@@ -41,7 +41,15 @@ struct MainView: View {
 
     @State private var timelineModel: TimelineViewModel
     @State private var mapClusterModel: TimelineViewModel
-    @State private var viewerModel: PhotoViewerModel?
+    @State private var startViewer: PhotoViewerModel?
+    @State private var similarViewer: PhotoViewerModel?
+    private var viewerModel: PhotoViewerModel? {
+        get { similarViewer ?? startViewer }
+        nonmutating set {
+            similarViewer = nil
+            startViewer = newValue
+        }
+    }
     /// A revert to original failed after the viewer closed. This window shows the failure once.
     @State private var revertFailedAfterViewerClosed = false
     /// Set when the viewer opens: only a viewer of the whole library without search or filter follows replacements.
@@ -746,6 +754,9 @@ struct MainView: View {
 
         // Keep the viewer mounted during interactive dismissal so its pinch gesture remains active.
         if let viewerModel, zoom == nil || zoom?.interactive == true {
+            let isGroup = viewerGroup(of: viewerModel) != nil
+            let allowsSimilar = ViewerCollectionContext(filter: selection).allowsSimilarPhotos(
+                inGroup: isGroup, showingOriginal: viewerModel.isShowingOriginal)
             PhotoViewerView(
                 model: viewerModel,
                 onClose: { closePhoto() },
@@ -754,8 +765,13 @@ struct MainView: View {
                 onPinchDismissEnded: { endInteractiveDismiss(shouldClose: $0) },
                 isDismissing: zoom?.interactive == true,
                 // A group of duplicates shows its photos in the filmstrip of the viewer.
-                itemFilmstripLabel: viewerGroup(of: viewerModel)?.filmstripLabel
+                itemFilmstripLabel: viewerGroup(of: viewerModel)?.filmstripLabel,
+                similarPhotos: allowsSimilar
+                    ? model.smartSearch.map { search in
+                        (timelineModel.wholeLibraryGridTimeline, search, { similarViewer = makeViewer($0, $1) })
+                    } : nil
             )
+            .id(ObjectIdentifier(viewerModel))
             // Do not hide the view with opacity while dismissing. Keep it hit-testable so the gesture cannot
             // reach the grid behind it.
         }
@@ -1210,7 +1226,11 @@ struct MainView: View {
 
     /// Fingers up: commit the close (fly the rest of the way into the cell) or spring back to fullscreen.
     private func endInteractiveDismiss(shouldClose: Bool) {
-        guard zoom?.interactive == true else { return }
+        guard zoom?.interactive == true else {
+            // A photo without a visible cell has no zoom to finish.
+            if shouldClose, similarViewer != nil, zoom == nil { closePhoto() }
+            return
+        }
         zoom?.interactive = false  // Allows the viewer to hide after the gesture ends.
         DispatchQueue.main.async {
             withAnimation(.spring(response: zoomCloseSpring.response, dampingFraction: zoomCloseSpring.damping)) {
@@ -2352,7 +2372,7 @@ struct MainView: View {
         view.onChange(of: timelineModel.pendingPresentation.revision) { _, _ in
             guard viewerFollowsReplacements, selection == .all else { return }
             let presentation = timelineModel.pendingPresentation
-            viewerModel?.followReplacements(presentation.replacements, in: presentation.snapshot)
+            startViewer?.followReplacements(presentation.replacements, in: presentation.snapshot)
         }
         // Every path that closes or replaces the viewer of a group ends its group.
         .onChange(of: viewerModel.map(ObjectIdentifier.init)) { _, _ in
@@ -2569,15 +2589,19 @@ struct MainView: View {
 
         ToolbarItem(placement: .navigation) {
             Button {
-                if viewerModel != nil {
+                if similarViewer != nil {
+                    similarViewer = nil
+                } else if viewerModel != nil {
                     closePhoto()
                 } else {
                     closeMapCluster()
                 }
             } label: {
-                Label("toolbar.back", systemImage: "chevron.left")
+                Label(L10n.string("toolbar.back"), systemImage: "chevron.left")
             }
-            .help("toolbar.back_to_library")
+            .help(
+                similarViewer != nil
+                    ? L10n.string("toolbar.back") : String(localized: "toolbar.back_to_library"))
         }
         .hidden(viewerModel == nil && !(selection == .map && mapClusterPresentation != nil))
         .sharedBackgroundVisibility(.visible)
@@ -2632,7 +2656,7 @@ struct MainView: View {
                 }
 
                 if viewerMutationAction == .saveToLibrary {
-                    saveToLibraryButton(uids: [viewerModel.current.uid])
+                    saveToLibraryButton(uids: [viewerModel.current.uid]).disabled(!viewerModel.canActOnCurrent)
                 } else {
                     let uid = viewerModel.mutations.libraryItem.uid
                     let _ = model.pendingFavoriteRevision
@@ -2646,6 +2670,7 @@ struct MainView: View {
                     }
                     .help(title)
                     .accessibilityLabel(title)
+                    .disabled(!viewerModel.canActOnCurrent)
                 }
 
                 if viewerMutationAction == .moveToTrash {
@@ -2659,7 +2684,7 @@ struct MainView: View {
                     )
                     .labelStyle(.iconOnly)
                     // A photo that is moving to the Trash cannot join an album.
-                    .disabled(isTrashMutating)
+                    .disabled(isTrashMutating || !viewerModel.canActOnCurrent)
                 }
 
                 Menu {
@@ -2706,7 +2731,7 @@ struct MainView: View {
                 }
                 .help(L10n.string("albums.more_actions"))
                 .accessibilityLabel(L10n.string("albums.more_actions"))
-                .disabled(isTrashMutating)
+                .disabled(isTrashMutating || !viewerModel.canOpenActionsMenu(for: viewerMutationAction))
             }
         } else {
             // Click / ⌘-click / ⇧-click / drag-marquee select directly, while an album's native menu can

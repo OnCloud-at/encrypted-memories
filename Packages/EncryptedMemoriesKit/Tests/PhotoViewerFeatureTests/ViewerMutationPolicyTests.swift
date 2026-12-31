@@ -23,6 +23,9 @@ final class ViewerMutationPolicyTests: XCTestCase {
         XCTAssertEqual(ViewerCollectionContext(filter: .tag(.favorites)), .library)
         XCTAssertEqual(ViewerCollectionContext(filter: .album(id: "a", title: "Album")), .library)
         XCTAssertEqual(ViewerCollectionContext(filter: .map), .library)
+        XCTAssertFalse(ViewerCollectionContext.library.allowsSimilarPhotos(inGroup: true, showingOriginal: false))
+        XCTAssertFalse(ViewerCollectionContext.trash.allowsSimilarPhotos(inGroup: false, showingOriginal: false))
+        XCTAssertFalse(ViewerCollectionContext.sharedAlbum.allowsSimilarPhotos(inGroup: false, showingOriginal: false))
         XCTAssertEqual(ViewerCollectionContext(filter: .trash), .trash)
         XCTAssertEqual(
             ViewerCollectionContext(filter: .sharedAlbum(volumeID: "v", nodeID: "n", title: "Shared")), .sharedAlbum)

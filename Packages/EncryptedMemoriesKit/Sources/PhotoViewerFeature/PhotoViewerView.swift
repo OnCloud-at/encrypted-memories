@@ -191,6 +191,11 @@ public struct PhotoViewerView: View {
     /// The spoken name of a filmstrip of the photos of this viewer, for a small set of photos such as a group of
     /// duplicates. Nil shows no such filmstrip.
     private let itemFilmstripLabel: String?
+    public typealias SimilarPhotos = (
+        library: TimelineSnapshot, search: any SimilarPhotoSearching, open: (PhotoItem, [PhotoItem]) -> Void
+    )
+
+    private let similarPhotos: SimilarPhotos?
 
     private let mediaTransition = ViewerMediaTransitionStyle.standard
 
@@ -201,7 +206,8 @@ public struct PhotoViewerView: View {
         onPinchDismissChanged: @escaping (CGFloat) -> Void = { _ in },
         onPinchDismissEnded: @escaping (Bool) -> Void = { _ in },
         isDismissing: Bool = false,
-        itemFilmstripLabel: String? = nil
+        itemFilmstripLabel: String? = nil,
+        similarPhotos: SimilarPhotos? = nil
     ) {
         _model = State(initialValue: model)
         self.onClose = onClose
@@ -210,6 +216,7 @@ public struct PhotoViewerView: View {
         self.onPinchDismissEnded = onPinchDismissEnded
         self.isDismissing = isDismissing
         self.itemFilmstripLabel = itemFilmstripLabel
+        self.similarPhotos = similarPhotos
     }
 
     public var body: some View {
@@ -235,7 +242,13 @@ public struct PhotoViewerView: View {
                 isLoadingAlbumMemberships: model.isLoadingAlbumMemberships,
                 albumMembershipsLoadFailed: model.albumMembershipsLoadFailed,
                 onRetry: { model.retryMetadata() }
-            )
+            ) {
+                if model.showInfo, let similarPhotos {
+                    ViewerSimilarPhotosSection(
+                        uid: model.searchedPhoto(in: similarPhotos.library), feed: model.thumbnailFeed.feedCore,
+                        library: similarPhotos.library, search: similarPhotos.search, onOpen: similarPhotos.open)
+                }
+            }
             .inspectorColumnWidth(min: 300, ideal: 340, max: 480)
         }
         // Previous, Next and Close are native View menu commands with their key equivalents. While the

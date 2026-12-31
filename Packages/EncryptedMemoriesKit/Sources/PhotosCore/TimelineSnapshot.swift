@@ -52,12 +52,12 @@ public struct TimelineSnapshot: Sendable {
     /// position of its local tile after upload, which can differ from `TimelineOrder` within one second, so
     /// this initializer never re-sorts. Duplicate uids keep their first occurrence.
     public init(trustingOrderOf items: [PhotoItem]) {
-        var unique: [PhotoItem] = []
-        unique.reserveCapacity(items.count)
+        var unique = items
         var map = [PhotoUID: Int](minimumCapacity: items.count)
-        for item in items where map[item.uid] == nil {
-            map[item.uid] = unique.count
-            unique.append(item)
+        unique.removeAll { item in
+            if map[item.uid] != nil { return true }
+            map[item.uid] = map.count
+            return false
         }
         self.init(items: unique, indexByUID: map)
     }
@@ -149,4 +149,13 @@ extension TimelineSnapshot: Equatable {
     public static func == (lhs: TimelineSnapshot, rhs: TimelineSnapshot) -> Bool {
         lhs.items == rhs.items
     }
+}
+
+/// Finds the photos of a library that look like a photo.
+@MainActor
+public protocol SimilarPhotoSearching {
+    /// The session that answers now. Nil while none can; another number after a restart or a new model.
+    var visualSession: UInt64? { get }
+    var isVisualIndexComplete: Bool { get }
+    func similarPhotoUIDs(to uid: PhotoUID, in library: TimelineSnapshot) async -> [PhotoUID]
 }

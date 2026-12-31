@@ -103,6 +103,19 @@ final class ViewerFullImageDecoderTests: XCTestCase {
 
     func testStreamedDecodeCancellationUnblocksImageIOConsumer() async throws {
         let data = try pngData(width: 200, height: 100)
+        let unopened = StreamExitProbe()
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await ViewerFullImageDecoder.decodeStreamedCGImage(
+                from: DelayedOriginalProvider(data: data, exitProbe: unopened),
+                uid: PhotoUID(volumeID: "v", nodeID: "hidden"), onProgress: { _ in })
+        }
+        do {
+            _ = try await cancelled.value
+            XCTFail("a cancelled decode must throw")
+        } catch is CancellationError {}
+        XCTAssertFalse(unopened.didExit, "a hidden photo must not start a stream")
+
         for iteration in 0..<5 {
             let probe = StreamExitProbe()
             let decode = Task {

@@ -356,6 +356,53 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(firstPhoto.waitForHostedExistence(), "the library did not return")
     }
 
+    /// A similar photo from the Info opens among the similar photos, and Back returns to the photo that the person left.
+    func testASimilarPhotoOpensFromTheInfoAndBackReturns() throws {
+        launch("-EncryptedMemoriesSimilarPhotosFixture")
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        try app.visiblePhoto(beside: app.verticalTabColumn()).tap()
+        let close = app.buttons["Close"]
+        XCTAssertTrue(close.waitForHostedExistence(), "the viewer did not open")
+        func openPage(_ position: String) -> XCUIElement {
+            app.cells.matching(NSPredicate(format: "value == %@ AND selected == true", position)).firstMatch
+        }
+        let opened = app.cells.matching(NSPredicate(format: "selected == true")).firstMatch
+        XCTAssertTrue(opened.waitForHostedExistence(), "the filmstrip marks no photo")
+        let first = try XCTUnwrap(opened.value as? String)
+
+        func match(_ index: Int, of count: Int) -> XCUIElement {
+            app.buttons["Info"].firstMatch.tap()
+            let details = app.scrollViews["viewer.info"]
+            XCTAssertTrue(details.waitForHostedExistence())
+            details.swipeUp()
+            let photo = app.buttons.matching(identifier: "info.similarPhoto").element(boundBy: index)
+            XCTAssertTrue(photo.waitForHostedExistence(), "the Info shows no similar photos")
+            XCTAssertEqual(photo.value as? String, "\(index + 1) of \(count)")
+            return photo
+        }
+        let similar = match(1, of: 3)
+        attachScreen(named: "Similar Photos in Info")
+        similar.tap()
+
+        let back = app.buttons["Back"]
+        XCTAssertTrue(back.waitForHostedExistence(), "the similar photo offers no way back")
+        XCTAssertTrue(openPage("2 of 3").waitForHostedExistence(), "another photo than the chosen one opened")
+        app.swipeLeft()
+        XCTAssertTrue(openPage("3 of 3").waitForHostedExistence(), "swiping did not show the next similar photo")
+        // The zoom view in the pager contains the loaded still. The filmstrip has its own thumbnails.
+        let still = app.scrollViews.scrollViews.images.firstMatch
+        XCTAssertTrue(still.waitForHostedExistence(), "the next photo did not load")
+        XCTAssertTrue(still.frame.contains(CGPoint(x: app.frame.midX, y: app.frame.midY)))
+        attachScreen(named: "Next similar photo")
+
+        match(0, of: 2).tap()
+        XCTAssertTrue(openPage("1 of 2").waitForHostedExistence(), "a second match opens in the same viewer")
+        back.tap()
+        XCTAssertTrue(openPage(first).waitForHostedExistence(), "Back did not return to the photo \(first)")
+        close.tap()
+        XCTAssertTrue(firstPhoto.waitForHostedExistence(), "the library did not return")
+    }
+
     func testViewerKeepsTheVerticalBarBackgroundBlack() throws {
         launch()
         XCTAssertTrue(firstPhoto.waitForHostedExistence())

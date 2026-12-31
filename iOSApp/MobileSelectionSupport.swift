@@ -25,6 +25,11 @@ final class MobileGridSelectionController {
 
     var isBusy: Bool { isExporting || isFavoriting || isTrashing }
 
+    func similarPhotos(_ row: [PhotoItem], startingAt photo: PhotoItem) -> MobileViewerPresentation? {
+        guard !isBusy, let index = row.firstIndex(where: { $0.uid == photo.uid }) else { return nil }
+        return MobileViewerPresentation(index: index, items: row, context: .library)
+    }
+
     func toggleMode() {
         toggleMode(reduceMotion: UIAccessibility.isReduceMotionEnabled)
     }

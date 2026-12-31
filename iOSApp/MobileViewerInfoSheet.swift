@@ -9,7 +9,7 @@ import SwiftUI
 ///
 /// Metadata and album membership are supplied by the viewer so this view only owns presentation. The
 /// shared `PhotoMetadataLoadState` remains the single source of truth for the metadata request lifecycle.
-struct MobileViewerInfoSheet: View {
+struct MobileViewerInfoSheet<SimilarPhotos: View>: View {
     @AppStorage(AppSettingsKey.mapAndPlacesEnabled) private var mapAndPlacesEnabled =
         AppSettingsDefault.mapAndPlacesEnabled
     let item: PhotoItem
@@ -21,6 +21,7 @@ struct MobileViewerInfoSheet: View {
     let placeName: String?
     let onRetry: () -> Void
     let onClose: () -> Void
+    @ViewBuilder let similarPhotos: SimilarPhotos
 
     private var metadata: PhotoMetadata? {
         metadataLoadState.metadata
@@ -30,15 +31,17 @@ struct MobileViewerInfoSheet: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 24) {
-                    captureSection
+                    ViewerInfoCaptureSection(item, metadata: metadata)
                     fileSection
                     locationSection
                     albumsSection
+                    similarPhotos
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 24)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .accessibilityIdentifier("viewer.info")
             .mobileNavigationTitle(L10n.string("infopanel.info"))
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -51,25 +54,6 @@ struct MobileViewerInfoSheet: View {
             }
             .presentationDragIndicator(.visible)
         }
-    }
-
-    private var captureSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(item.captureTime, format: ViewerInfoCaptureFormat.date)
-                .font(.headline)
-            Text(item.captureTime, format: ViewerInfoCaptureFormat.time)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-
-            if let device = metadata.flatMap({ ViewerInfoFileFields(metadata: $0, fallbackDuration: nil).device }) {
-                Label(device, systemImage: "camera")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 4)
-                    .accessibilityLabel(device)
-            }
-        }
-        .accessibilityElement(children: .combine)
     }
 
     private var fileSection: some View {

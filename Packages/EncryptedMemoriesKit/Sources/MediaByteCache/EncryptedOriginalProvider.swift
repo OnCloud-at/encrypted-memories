@@ -91,6 +91,7 @@ public struct EncryptedOriginalProvider: Sendable {
     ) async throws -> (data: Data, decoded: Decoded?) {
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
         if let cache {
+            try Task.checkCancellation()
             let readGeneration = cache.captureWriterGeneration()
             // Encrypted read + AES-GCM decrypt off the caller's actor; bump LRU on a hit.
             let cached = await Task.detached(priority: .userInitiated) { () -> (Data, Decoded)? in
@@ -120,8 +121,10 @@ public struct EncryptedOriginalProvider: Sendable {
         }
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
 
+        try Task.checkCancellation()
         let data = try await load()
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
+        try Task.checkCancellation()
 
         if let cache, policy.storeOnMiss, let writerGeneration {
             // Seal + write + LRU-cap off the caller's actor.
@@ -135,6 +138,7 @@ public struct EncryptedOriginalProvider: Sendable {
                 throw EncryptedOriginalProviderError.sessionInvalidated
             }
         }
+        try Task.checkCancellation()
         let decoded = await Task.detached(priority: .userInitiated) { decode(data) }.value
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
         return (data, decoded)

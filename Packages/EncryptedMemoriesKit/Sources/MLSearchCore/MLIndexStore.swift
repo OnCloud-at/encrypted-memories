@@ -27,13 +27,16 @@ public protocol MLIndexStore: Sendable {
         descriptor: MLModelDescriptor
     ) -> Bool
 
+    /// The stored vector of one asset in one model epoch. Nil when the asset has none or its row is not readable.
+    func vector(for uid: PhotoUID, descriptor: MLModelDescriptor) throws -> ContiguousArray<Float32>?
+
     /// Visit deterministic, bounded query blocks for one model epoch.
     ///
     /// Stores must keep each block bounded independently of epoch size.
     /// A storage failure throws even if earlier blocks were delivered. Callers must discard partial results.
     func forEachVectorBlock(
         for descriptor: MLModelDescriptor,
-        maximumRows: Int,
+        maximumRows: Int, shouldContinue: () -> Bool,
         _ body: (MLVectorBlock) throws -> Void
     ) throws
 
@@ -61,6 +64,12 @@ public protocol MLIndexStore: Sendable {
 }
 
 extension MLIndexStore {
+    public func forEachVectorBlock(
+        for descriptor: MLModelDescriptor, maximumRows: Int, _ body: (MLVectorBlock) throws -> Void
+    ) throws {
+        try forEachVectorBlock(for: descriptor, maximumRows: maximumRows, shouldContinue: { true }, body)
+    }
+
     public func coverage(for descriptor: MLModelDescriptor, allAssets: [PhotoUID]) throws -> MLIndexCoverage {
         let uniqueAssets = Array(Set(allAssets))
         let indexed = try indexedUIDs(for: descriptor, from: uniqueAssets)

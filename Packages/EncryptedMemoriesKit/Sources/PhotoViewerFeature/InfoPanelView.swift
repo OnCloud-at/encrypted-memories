@@ -6,7 +6,7 @@ import SwiftUI
 
 /// Content of the viewer's native inspector: all available file metadata for the current photo or video plus a
 /// native map when GPS is present.
-struct InfoPanelView: View {
+struct InfoPanelView<SimilarPhotos: View>: View {
     @AppStorage(AppSettingsKey.mapAndPlacesEnabled) private var mapAndPlacesEnabled =
         AppSettingsDefault.mapAndPlacesEnabled
     let item: PhotoItem
@@ -17,18 +17,20 @@ struct InfoPanelView: View {
     let isLoadingAlbumMemberships: Bool
     let albumMembershipsLoadFailed: Bool
     let onRetry: () -> Void
+    @ViewBuilder let similarPhotos: SimilarPhotos
 
     private var metadata: PhotoMetadata? { metadataLoadState.metadata }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                captureSection
+                ViewerInfoCaptureSection(item, metadata: metadata)
                 locationSection
                 fileSection
                 if canLoadAlbumMemberships {
                     albumSection
                 }
+                similarPhotos
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -36,22 +38,6 @@ struct InfoPanelView: View {
     }
 
     // MARK: Sections
-
-    private var captureSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(item.captureTime, format: ViewerInfoCaptureFormat.date)
-                .font(.headline)
-            Text(item.captureTime, format: ViewerInfoCaptureFormat.time)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            if let device = metadata.flatMap({ ViewerInfoFileFields(metadata: $0, fallbackDuration: nil).device }) {
-                Label(device, systemImage: "camera")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 4)
-            }
-        }
-    }
 
     @ViewBuilder private var locationSection: some View {
         let location = ViewerInfoLocation(

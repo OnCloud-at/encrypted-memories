@@ -10,8 +10,6 @@ public struct ViewerInfoFileFields {
     public let dimensions: String?
     /// The size in bytes, when it is 0 or more.
     public let fileSize: Int64?
-    /// The capture device, when it is not empty.
-    public let device: String?
     /// "m:ss" from metadata, else the item; nil unless the value is positive, finite and below Int.max.
     public let duration: String?
 
@@ -24,7 +22,6 @@ public struct ViewerInfoFileFields {
             dimensions = nil
         }
         fileSize = metadata.fileSize.flatMap { $0 >= 0 ? Int64($0) : nil }
-        device = metadata.device.flatMap { $0.isEmpty ? nil : $0 }
         let total =
             PhotoDuration.roundedSeconds(metadata.durationSeconds) ?? PhotoDuration.roundedSeconds(fallbackDuration)
         if let total {
@@ -39,10 +36,4 @@ public struct ViewerInfoFileFields {
         if let mimeType, !mimeType.isEmpty { return mimeType }
         return fallback.flatMap { $0.isEmpty ? nil : $0 }
     }
-}
-
-/// The capture date and time formats of the viewer's Info on every platform.
-public enum ViewerInfoCaptureFormat {
-    public static let date = Date.FormatStyle.dateTime.weekday(.wide).day().month(.wide).year()
-    public static let time = Date.FormatStyle.dateTime.hour().minute()
 }

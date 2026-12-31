@@ -190,6 +190,8 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     public let isSearchAvailable: Bool
     /// One Core-owned status for all enabled indexing pipelines.
     public let indexingState: MLSmartSearchIndexingState
+    /// The session that answers visual queries now. Nil while none can; another number after a restart or a new model.
+    public let visualSession: UInt64?
 
     public init(
         isSupported: Bool = true,
@@ -209,7 +211,8 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         mlFeature: MLFeatureAvailability = .available,
         availableModels: [MLModelCatalogEntry],
         isSearchAvailable: Bool,
-        indexingState: MLSmartSearchIndexingState = .idle
+        indexingState: MLSmartSearchIndexingState = .idle,
+        visualSession: UInt64? = nil
     ) {
         self.isSupported = isSupported
         self.isEnabled = isEnabled
@@ -229,6 +232,7 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         self.availableModels = availableModels
         self.isSearchAvailable = isSearchAvailable
         self.indexingState = indexingState
+        self.visualSession = visualSession
     }
 
     public static let disabled = MLSmartSearchSnapshot(

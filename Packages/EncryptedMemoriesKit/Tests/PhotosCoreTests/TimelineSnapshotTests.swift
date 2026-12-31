@@ -60,6 +60,9 @@ final class TimelineSnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot.items.map(\.uid.nodeID), ["a", "duplicate", "c"])
         XCTAssertEqual(snapshot.item(for: first.uid), first)
         XCTAssertEqual(snapshot.count, 3)
+        let pages = TimelineSnapshot(trustingOrderOf: [snapshot.items[2], first, duplicate, snapshot.items[0]])
+        XCTAssertEqual(pages.items, Array(snapshot.items.reversed()))
+        XCTAssertEqual(pages.index(of: snapshot.items[0].uid), 2)
     }
 
     func testItemsWithUIDsReturnsTimelineOrderedSelection() {

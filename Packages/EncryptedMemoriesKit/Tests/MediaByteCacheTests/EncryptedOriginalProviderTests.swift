@@ -38,7 +38,9 @@ private actor BlockingOriginalProvider: FullMediaProvider {
 
     init(bytes: Data) { self.bytes = bytes }
 
-    func preview(for uid: PhotoUID) async throws -> Data { bytes }
+    func preview(for uid: PhotoUID) async throws -> Data {
+        try await originalData(for: uid, onProgress: { _ in })
+    }
 
     func originalData(
         for uid: PhotoUID,
@@ -85,6 +87,24 @@ private final class ProgressBox: @unchecked Sendable {
     }
 
     private func uid(_ id: String) -> PhotoUID { PhotoUID(volumeID: "vol-1", nodeID: id) }
+
+    @Test func aCancelledPreviewDoesNotDecodeOrWriteLateBytes() async {
+        let cache = makeCache()
+        let provider = BlockingOriginalProvider(bytes: Data([1]))
+        let source = EncryptedOriginalProvider(media: provider, cache: cache, policy: .persisting)
+        let photo = uid("late-preview")
+        let task = Task {
+            try await source.preview(for: photo) { _ in
+                Issue.record("a hidden preview started decoding")
+                return true
+            }
+        }
+        while !(await provider.hasEntered()) { await Task.yield() }
+        task.cancel()
+        await provider.release()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(cache.diskData(for: photo) == nil)
+    }
 
     /// Cache hits return cached bytes and do not call `FullMediaProvider.originalData`.
     @Test func cacheHitAvoidsOriginalData() async throws {

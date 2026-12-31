@@ -18,10 +18,10 @@ final class BurstSelectionModelTests: XCTestCase {
         ]
 
         let route = otherVolumeItems + activeVolumeItems
-        let pageIndex = ViewerPageIndex(orderedUIDs: route.map(\.uid))
+        let pageIndex = TimelineSnapshot(trustingOrderOf: route)
         selection.seedKnownGroup(
             for: activeVolumeItems[1],
-            knownItems: pageIndex.items(withUIDs: activeVolumeItems[1].burstMemberUIDs, from: route)
+            knownItems: activeVolumeItems[1].burstMemberUIDs.compactMap(pageIndex.item(for:))
         )
 
         XCTAssertEqual(selection.items.map(\.uid.volumeID), ["active", "active", "active"])
@@ -236,12 +236,35 @@ final class BurstSelectionModelTests: XCTestCase {
         var selection = BurstSelectionModel()
         selection.seedKnownGroup(for: page, knownItems: partialSeed)
         XCTAssertTrue(selection.beginLoadingIfCandidate(page))
+        XCTAssertEqual(selection.selectIndex(1), answer[1])
         selection.applyLoadedGroup(answer, containing: page)
 
+        XCTAssertEqual(selection.current(fallback: page), answer[1], "the answer keeps the frame that the person chose")
         // The group read is the source of truth: two photos from the provider are the whole series.
         XCTAssertEqual(
             selection.viewerExportDecision(current: page, page: page, belongsToPage: true),
             .success(items: answer, expandedSingleSeries: true))
+    }
+
+    /// The series lost the chosen frame while it loaded. Another frame never takes its place on its own.
+    func testAnAnswerWithoutTheChosenFrameKeepsItAndBlocksItsActions() {
+        let frames = ["a", "b", "c"].map { item($0, members: ["a", "b", "c"]) }
+        var selection = BurstSelectionModel()
+        selection.seedKnownGroup(for: frames[0], knownItems: [frames[0], frames[1]])
+        XCTAssertTrue(selection.beginLoadingIfCandidate(frames[0]))
+        XCTAssertEqual(selection.selectIndex(1), frames[1])
+
+        selection.applyLoadedGroup([frames[0], frames[2]], containing: frames[0])
+        XCTAssertEqual(selection.current(fallback: frames[0]), frames[1])
+        XCTAssertTrue(selection.loadFailed)
+
+        selection.applyLoadedGroup([], containing: frames[0])
+        XCTAssertTrue(selection.loadFailed)
+        XCTAssertEqual(selection.current(fallback: frames[0]), frames[1])
+
+        selection.applyLoadedGroup(frames, containing: frames[0])
+        XCTAssertEqual(selection.current(fallback: frames[0]), frames[1])
+        XCTAssertFalse(selection.loadFailed)
     }
 
     func testPartialSeedWithoutAGroupReadIsNeverAPartialExport() {
@@ -312,14 +335,16 @@ final class BurstSelectionModelTests: XCTestCase {
             captureTime: Date(timeIntervalSince1970: 0),
             mediaType: "image/jpeg",
             tags: [.bursts])
-        var selection = BurstSelectionModel()
-        XCTAssertTrue(selection.beginLoadingIfCandidate(tagged))
-        selection.applyLoadedGroup([tagged], containing: tagged)
+        for answer in [[], [tagged]] {
+            var selection = BurstSelectionModel()
+            XCTAssertTrue(selection.beginLoadingIfCandidate(tagged))
+            selection.applyLoadedGroup(answer, containing: tagged)
 
-        XCTAssertFalse(selection.loadFailed)
-        XCTAssertEqual(
-            selection.viewerExportDecision(current: tagged, page: tagged, belongsToPage: true),
-            .success(items: [tagged], expandedSingleSeries: false))
+            XCTAssertFalse(selection.loadFailed)
+            XCTAssertEqual(
+                selection.viewerExportDecision(current: tagged, page: tagged, belongsToPage: true),
+                .success(items: [tagged], expandedSingleSeries: false))
+        }
     }
 
     private func item(_ id: String, volume: String = "v", members: [String] = []) -> PhotoItem {
