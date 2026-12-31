@@ -85,7 +85,11 @@ final class AccountDataRefreshFixture: @unchecked Sendable {
     func requestCount(for path: String) -> Int { lock.withLock { requests.filter { $0.path == path }.count } }
 
     var driveWriteCount: Int {
-        lock.withLock { requests.filter { $0.path.hasPrefix("/drive/") && $0.method != "GET" }.count }
+        lock.withLock {
+            requests.count {
+                $0.path.hasPrefix("/drive/") && ["POST", "PUT", "PATCH", "DELETE"].contains($0.method ?? "")
+            }
+        }
     }
 
     func authorizations(for path: String) -> [String?] {
