@@ -783,10 +783,6 @@
             }
             let newUIDs = contentChanged ? items.map(\.uid) : itemUIDs
             let uidsChanged = contentChanged && itemUIDs != newUIDs
-            let keepsFittedStart =
-                placement == .fitted && fillOrder == .library && !feedChanged && !densityChanged
-                && !pendingScrollDateListReplacement && initialViewportPlacement == self.initialViewportPlacement
-                && GridPlacement.isTrailingAppend(from: itemUIDs, to: newUIDs)
             if contentChanged || !revisedContent.isEmpty { invalidateFirstContentForSource() }
             if contentChanged {
                 self.items = items
@@ -804,8 +800,7 @@
                 configuredContentRevision = nil
             }
             let shouldPlaceInitialViewport =
-                uidsChanged && !keepsFittedStart && !isOrderCorrection && !itemUIDs.isEmpty
-                && !userHasScrolledTimeline
+                uidsChanged && !isOrderCorrection && !itemUIDs.isEmpty && !userHasScrolledTimeline
             self.thumbnailFeed = thumbnailFeed
             self.metadataProvider = metadataProvider
             if requestedProfile != gridProfile {
@@ -855,7 +850,7 @@
                 // A range anchored in the previous item order cannot continue in the new one.
                 swipeSelection.cancel()
                 resizeAnchor = nil
-                placement.updateContent(preservingPhase: keepsFittedStart || isOrderCorrection)
+                if !isOrderCorrection { placement = .automatic }
                 endZoom()
                 itemIndexByUID = Dictionary(
                     itemUIDs.enumerated().map { ($0.element, $0.offset) },
@@ -875,7 +870,7 @@
                     userHasScrolledTimeline = false
                 }
             }
-            if fillOrder != .library || densityChanged || uidsChanged || needsInitialViewportPlacement {
+            if fillOrder != .library || densityChanged || contentChanged || needsInitialViewportPlacement {
                 refreshContentSize()
             }
             if let orderAnchor { restoreScrollAnchor(orderAnchor, marksTimelineAsScrolled: false) }

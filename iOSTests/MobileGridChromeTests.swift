@@ -172,12 +172,11 @@ final class MobileGridChromeTests: XCTestCase {
         grid.frame = CGRect(x: bounds.minX, y: bounds.maxY - 600, width: 896, height: 600)
         grid.setNeedsLayout()
         grid.layoutIfNeeded()
-        func loadRows(_ count: Int, startingAt start: Int = 0, selecting: Bool = false) {
+        func loadRows(_ count: Int, startingAt start: Int = 0, selecting: Bool = false, provisional: Bool = false) {
             grid.configure(
                 items: Array(items[start..<(start + count)]), contentRevision: UInt64(count), thumbnailFeed: feed,
                 level: 0, gridProfile: UIKitTimelineGridProfileAdapter().profile(forBounds: grid.bounds),
-                fillOrder: .library,
-                selectionMode: selecting)
+                fillOrder: .library, selectionMode: selecting, isProvisionalPresentation: provisional)
         }
         loadRows(8)
         let twoRows = try XCTUnwrap(grid.accessibilityFramePlan())
@@ -347,24 +346,12 @@ final class MobileGridChromeTests: XCTestCase {
 
         loadRows(0)
         resizeLibrary(to: 540)
-        loadRows(5)
-        let fittedSlots = try XCTUnwrap(grid.accessibilityFramePlan()).visibleSlots
-        XCTAssertEqual(fittedSlots.map(\.column), [0, 1, 2, 3, 0])
-        let fittedFrames = fittedSlots.map(\.viewportRect)
-        loadRows(9)
-        XCTAssertGreaterThan(grid.scrollView.verticalOffsetRange.upperBound, 0)
-        XCTAssertEqual(grid.accessibilityFramePlan()?.visibleSlots.prefix(5).map(\.viewportRect), fittedFrames)
-        loadRows(5)
-        let remainingRange = grid.scrollView.verticalOffsetRange
-        XCTAssertEqual(remainingRange.lowerBound, remainingRange.upperBound, accuracy: 1)
-        XCTAssertEqual(grid.accessibilityFramePlan()?.visibleSlots.map(\.viewportRect), fittedFrames)
-
-        loadRows(0)
-        loadRows(8, startingAt: 12)
+        loadRows(8, startingAt: 1, provisional: true)
         XCTAssertEqual(grid.accessibilityFramePlan()?.visibleSlots.count, 8)
-        loadRows(20)
+        loadRows(9, provisional: true)
         XCTAssertEqual(grid.scrollView.contentOffset.y, grid.scrollView.verticalOffsetRange.upperBound, accuracy: 1)
-        XCTAssertTrue(grid.accessibilityFramePlan()?.visibleSlots.contains { $0.index == 19 } == true)
+        let newestAfterPrepend = try XCTUnwrap(grid.accessibilityFramePlan()?.visibleSlots.first { $0.index == 8 })
+        XCTAssertLessThanOrEqual(newestAfterPrepend.viewportRect.maxY, grid.bounds.height + 1)
     }
 
     @MainActor func testSelectionChromePreservesGridAndFloatingNavigation() async throws {

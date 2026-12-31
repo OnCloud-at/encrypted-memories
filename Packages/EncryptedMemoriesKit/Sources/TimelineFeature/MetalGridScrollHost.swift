@@ -1097,11 +1097,8 @@ final class MetalGridScrollHost: NSView {
             }
         }
         coordinator.setUserInteractionActive(false, owner: interactionOwner)
-        let keepsFittedStart =
-            initialViewport == .preserve && coordinator.isFitted
-            && GridPlacement.isTrailingAppend(from: coordinator.orderedUIDs, to: source.flatUIDs)
-        if keepsFittedStart { detachBottomPin() }
-        coordinator.setDataSource(source, preservingColumnPhase: preservingColumnPhase || keepsFittedStart)
+        // Rebuild before the size callback.
+        coordinator.setDataSource(source, preservingColumnPhase: preservingColumnPhase)
         reportedFeedInteractionActive = false
         updateFeedInteractionState()
         applyContentSize(coordinator.contentSize())  // pins to bottom when sticky / consumes a pending policy

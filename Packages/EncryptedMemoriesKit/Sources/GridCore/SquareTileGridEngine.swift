@@ -120,18 +120,6 @@ package enum GridPlacement: Equatable, Sendable {
         }
     }
 
-    package static func isTrailingAppend<ID: Equatable>(from previous: [ID], to next: [ID]) -> Bool {
-        next.count > previous.count && next.starts(with: previous)
-    }
-
-    package mutating func updateContent(preservingPhase: Bool) {
-        if !preservingPhase {
-            self = .automatic
-        } else if self == .fitted {
-            self = .zoom(0)
-        }
-    }
-
     /// Resolve only when the viewport, level or content changes. The final gap alone never causes overflow.
     package mutating func height(
         in engine: SquareTileGridEngine, level: Int, width: CGFloat, viewport: CGFloat

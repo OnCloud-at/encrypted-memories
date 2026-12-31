@@ -125,7 +125,6 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
     }
 
     func currentPhase() -> Int? { placement.phase }
-    var isFitted: Bool { placement == .fitted }
 
     func resetForNavigation() {
         endZoom()
@@ -356,7 +355,7 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
             sectionCounts: dataSource.sectionCounts, profile: gridProfile, fillOrder: fillOrder)
         next.topInset = topBarInset
         engine = next
-        placement.updateContent(preservingPhase: preservingColumnPhase)
+        if !preservingColumnPhase { placement = .automatic }
     }
 
     func flatIndex(forUID uid: PhotoUID) -> Int? { indexByUID[uid] }
