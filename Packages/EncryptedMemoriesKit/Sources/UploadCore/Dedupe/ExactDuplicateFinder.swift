@@ -3276,9 +3276,9 @@ public struct ExactDuplicateFinder: Sendable {
             }
         }
         let keeper = intent.kept
-        func keeperRequirements(
-            _ snapshot: ExactDuplicateMergeIntent, protectingDetails: Bool
-        ) -> RecoveryRequirements {
+        // A permanently deleted keeper still needs its files, but no surviving copy needs its metadata.
+        let protectingDetails = protectKeeper && mains[keeper] != nil
+        func keeperRequirements(_ snapshot: ExactDuplicateMergeIntent) -> RecoveryRequirements {
             let known = snapshot.recoveryRequirements?[keeper] ?? RecoveryRequirements()
             if protectingDetails { return known }
             return RecoveryRequirements(
@@ -3287,9 +3287,7 @@ public struct ExactDuplicateFinder: Sendable {
         func preservesKeeper(
             _ snapshot: ExactDuplicateMergeIntent, in copies: [String: RecoveryCopy], sameEpoch: Bool
         ) -> Bool {
-            // With every original back, a permanently deleted keeper needs its files, not its own metadata.
-            let protectingDetails = protectKeeper && mains[keeper] != nil
-            let required = keeperRequirements(snapshot, protectingDetails: protectingDetails)
+            let required = keeperRequirements(snapshot)
             if !protectingDetails && required.namedRelatedLinks.isEmpty
                 && required.files.allSatisfy({ $0.link == keeper })
             {
@@ -3307,7 +3305,7 @@ public struct ExactDuplicateFinder: Sendable {
             let waived =
                 copy.compound.main.linkID == keeper && mains[keeper]?.isActive == true
                 ? snapshot.waivedDetails ?? [] : []
-            var planned = keeperRequirements(snapshot, protectingDetails: protectKeeper)
+            var planned = keeperRequirements(snapshot)
             planned.files.insert(.init(link: keeper, hash: snapshot.contentHash))
             for member in snapshot.members {
                 let required = snapshot.recoveryRequirements?[member.link]?.waiving(waived, on: member.link)

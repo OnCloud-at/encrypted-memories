@@ -3007,7 +3007,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         }
     }
 
-    func testLegacyKeeperGoneNeedsEveryOriginal() async {
+    func testLegacyKeeperGoneNeedsEveryOriginal() async throws {
         let kept = server.seedLink(digest: digest("a"))
         let source = server.seedLink(digest: digest("a"))
         let other = server.seedLink(digest: digest("a"))
@@ -3039,6 +3039,16 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertTrue(mergeJournal.record([intent]))
         let missingChild = await finder.confirmNoPendingMerges()
         XCTAssertFalse(missingChild)
+
+        // The last original still carries the other source, but never had the keeper's album.
+        var saved = try XCTUnwrap(mergeJournal.pendingMerges()?.first)
+        XCTAssertTrue(mergeJournal.clear([saved]))
+        saved.recoveryRequirements?[kept.nodeID]?.namedRelatedLinks = []
+        server.personTrash(other)
+        server.personEmptyTrash()
+        XCTAssertTrue(mergeJournal.record([saved]))
+        let holder = await finder.confirmNoPendingMerges()
+        XCTAssertTrue(holder)
     }
 
     func testConcurrentSourceRestoreCannotUndoALaterKeeperDeletion() async {
