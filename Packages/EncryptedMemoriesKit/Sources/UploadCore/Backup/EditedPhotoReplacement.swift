@@ -175,7 +175,7 @@ public struct EditedPhotoReplacement: Sendable {
             let safe =
                 own || fromIndex
                 ? UploadRemoteReplacementSafety.preserves(
-                    earlier, with: newer, originalHashes: hashes, owners: owners, owns: owns, undo: !edited, own: own)
+                    earlier, with: newer, originalHashes: hashes, owners: owners, owns: owns, undo: !edited)
                 : UploadRemoteReplacementSafety.keepsEveryFile(of: earlier, under: newer)
             return safe ? .move(earlier, newer) : .keep
         }
@@ -365,7 +365,7 @@ enum UploadRemoteReplacementSafety {
 
     static func preserves(
         _ target: UploadRemoteCompound, with replacement: UploadRemoteCompound, originalHashes: Set<String>,
-        owners: [String: [UploadSourceIdentity]], owns: (UploadSourceIdentity) -> Bool, undo: Bool, own: Bool
+        owners: [String: [UploadSourceIdentity]], owns: (UploadSourceIdentity) -> Bool, undo: Bool
     ) -> Bool {
         guard hasAnchor(target, originalHashes: originalHashes) else { return false }
         let wasEdit = !originalHashes.contains(target.main.contentHash)
@@ -379,10 +379,11 @@ enum UploadRemoteReplacementSafety {
                 continue
             }
             guard wasEdit, !files.contains(where: { $0.contentHash == file.contentHash }) else { return false }
+            if owners[file.linkID]?.contains(where: { !isEditRole($0.resource) }) == true { return false }
             let derived = replacement.related.filter { candidate in
                 candidate.nameHash == file.nameHash && candidate.mimeType == file.mimeType
                     && owners[candidate.linkID]?.contains {
-                        owns($0) && (isEditRole($0.resource) || (own && $0.resource.hasPhotoKitRole(in: ["other"])))
+                        owns($0) && isEditRole($0.resource)
                     } == true
             }
             guard derived.count == 1, let match = derived.first, used.insert(match.linkID).inserted else {

@@ -20,9 +20,15 @@ final class EditedPhotoOriginalTests: XCTestCase {
         for base in adjustmentBaseNames(original: "IMG_0001.HEIC", render: "IMG_0001.heic", ext: "heic") {
             try assertFindsOriginal(photo([original, render, adjustments, base]))
         }
-        for mime in ["image/jpeg", nil] {
-            let base = Resource(role: .adjustmentBasePhoto, originalFilename: "", mimeType: mime)
-            try assertFindsOriginal(photo([original, render, adjustments, base]))
+        // An independent picture can have the same name as an unnamed adjustment base.
+        for extra in [
+            Resource(role: .adjustmentBasePhoto, originalFilename: "", mimeType: "image/jpeg"),
+            Resource(
+                role: .alternatePhoto, originalFilename: "IMG_0001.adjustmentBasePhoto.jpg", mimeType: "image/jpeg"),
+        ] {
+            XCTAssertThrowsError(try found(photo([original, render, adjustments, extra]))) {
+                XCTAssertEqual($0 as? EditedOriginalRevert.RevertError, .copyNotConfirmed)
+            }
         }
     }
 
@@ -45,7 +51,6 @@ final class EditedPhotoOriginalTests: XCTestCase {
         let render = Resource(
             role: .fullSizeVideo, originalFilename: "FullSizeRender.mov", mimeType: "video/quicktime")
         let bases = [
-            Resource(role: .adjustmentBaseVideo, originalFilename: "", mimeType: "video/quicktime"),
             Resource(role: .adjustmentBaseVideo, originalFilename: "penultimateFullSizeRender.mov"),
             Resource(role: .adjustmentBaseVideo, originalFilename: "IMG_0006.MOV"),
             Resource(role: .adjustmentBaseVideo, originalFilename: "IMG_0006.mov"),

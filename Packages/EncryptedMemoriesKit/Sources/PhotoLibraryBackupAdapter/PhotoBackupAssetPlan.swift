@@ -389,7 +389,7 @@ public enum PhotoBackupAssetPlanner {
         let base = deletingExtension(nonEmptyFilename(original.originalFilename, fallback: "Photo"))
         let ext =
             pathExtension(exported.originalFilename)
-            ?? PhotoBackupResourceName.preferredExtension(for: exported.mimeType)
+            ?? preferredExtension(for: exported.mimeType)
             ?? pathExtension(original.originalFilename)
             ?? "dat"
         return "\(base).\(ext)"
@@ -400,9 +400,8 @@ public enum PhotoBackupAssetPlanner {
         primaryOriginal: PhotoBackupAssetInfo.Resource
     ) -> String {
         let fallbackBase = deletingExtension(nonEmptyFilename(primaryOriginal.originalFilename, fallback: "Photo"))
-        let fallback = PhotoBackupResourceName.fallback(
-            base: fallbackBase, role: resource.role.rawValue, mimeType: resource.mimeType,
-            defaultExtension: roleExtension(resource.role))
+        let fallbackExt = preferredExtension(for: resource.mimeType) ?? roleExtension(resource.role)
+        let fallback = "\(fallbackBase).\(resource.role.rawValue).\(fallbackExt)"
         return nonEmptyFilename(resource.originalFilename, fallback: fallback)
     }
 
@@ -458,6 +457,22 @@ public enum PhotoBackupAssetPlanner {
     private static func pathExtension(_ filename: String) -> String? {
         let ext = (filename as NSString).pathExtension
         return ext.isEmpty ? nil : ext.lowercased()
+    }
+
+    private static func preferredExtension(for mimeType: String?) -> String? {
+        switch mimeType?.lowercased() {
+        case "image/jpeg", "image/jpg": return "jpg"
+        case "image/heic": return "heic"
+        case "image/heif": return "heif"
+        case "image/tiff": return "tif"
+        case "image/x-adobe-dng", "image/dng", "image/adobe-dng": return "dng"
+        case "video/quicktime": return "mov"
+        case "video/mp4": return "mp4"
+        case "audio/mpeg": return "mp3"
+        case "application/json": return "json"
+        case "application/xml", "text/xml": return "xml"
+        default: return nil
+        }
     }
 
     private static func roleExtension(_ role: PhotoBackupAssetInfo.Resource.Role) -> String {
