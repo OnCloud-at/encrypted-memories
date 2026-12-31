@@ -31,9 +31,11 @@ struct MobileBackupScreen: View {
         }
     }
 
-    static func photosBackupToggle(controller: PhotoLibraryBackupController) -> PhotoLibraryBackupToggle {
+    static func photosBackupToggle(
+        controller: PhotoLibraryBackupController, isAvailable: Bool
+    ) -> PhotoLibraryBackupToggle {
         PhotoLibraryBackupToggle(
-            controller, isAvailable: controller.isAvailable,
+            controller, isAvailable: isAvailable,
             enableBackup: controller.enableFromUserAction, disableBackup: controller.disableFromUserAction)
     }
 }
@@ -128,7 +130,7 @@ private struct MobilePhotoBackupSections: View {
     var body: some View {
         let isAvailable = controller.isAvailable
         Section {
-            MobileBackupScreen.photosBackupToggle(controller: controller)
+            MobileBackupScreen.photosBackupToggle(controller: controller, isAvailable: isAvailable)
             if !isAvailable {
                 Text(String(localized: "settings.photos_backup_unavailable"))
                     .font(.footnote)

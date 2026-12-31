@@ -73,8 +73,9 @@ import Testing
             try? FileManager.default.removeItem(at: directory)
         }
         coordinator.configure(controller: controller)
-        let toggle = MobileBackupScreen.photosBackupToggle(controller: controller)
-        #expect(controller.isAvailable)
+        let isAvailable = controller.isAvailable
+        #expect(isAvailable)
+        let toggle = MobileBackupScreen.photosBackupToggle(controller: controller, isAvailable: isAvailable)
         toggle.disableBackup()
         #expect(!controller.isEnabled)
         await toggle.enableBackup()
