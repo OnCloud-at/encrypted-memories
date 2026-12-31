@@ -6,11 +6,12 @@ import SwiftUI
 import TimelineCore
 
 public extension View {
-    /// Search can keep the grid visible even when the picker already shows Years or Months.
-    func endSelectionOnBrowserChange(
-        _ showsTemporalBrowser: Bool, perform endSelection: @escaping () -> Void
+    /// A person search or the visible Years or Months browser can replace the grid entirely.
+    func endSelectionOnPageChange(
+        browsing: Bool, person: Int64?, perform endSelection: @escaping () -> Void
     ) -> some View {
-        onChange(of: showsTemporalBrowser) { endSelection() }
+        onChange(of: browsing) { endSelection() }
+            .onChange(of: person) { endSelection() }
     }
 }
 

@@ -174,19 +174,23 @@ import Testing
                     proxy.clearSelection?()
                     toolbar.removeAll()
                 }
-                func surface(_ query: String) -> some View {
-                    let browsing = mode.showsBrowser(for: .all, searchText: query, hasPerson: false, refinement: .all)
+                func surface(_ query: String, person: Int64? = nil, pending: Bool = false) -> some View {
+                    let browsing = mode.showsBrowser(
+                        for: .all, searchText: query, hasPerson: person != nil, refinement: .all)
                     return Group {
                         if browsing {
                             Color.clear
                         } else {
                             TimelineView(
                                 model: model, feed: feed, proxy: proxy, searchText: query,
+                                isSearchPending: pending,
                                 semanticMatches: query.isEmpty ? nil : PhotoSearchMatches(rankedUIDs: [target]),
-                                onSelectionChange: { toolbar = $0 })
+                                requiredUIDs: person == nil ? nil : [target], pickedPerson: person,
+                                onSelectionChange: { toolbar = $0 },
+                                onProjection: { toolbar = TimelineSnapshot.retainedSelection(toolbar, in: $0) })
                         }
                     }
-                    .endSelectionOnBrowserChange(browsing, perform: endSelection)
+                    .endSelectionOnPageChange(browsing: browsing, person: person, perform: endSelection)
                 }
                 let detail = NSHostingView(rootView: surface("beach"))
                 window.contentView = detail
@@ -206,6 +210,17 @@ import Testing
                     detail.rootView = surface("")
                     try await waitUntil { host() != nil && isShown(target) && isShown(excluded) }
                     #expect(toolbar.isEmpty, "Returning to the grid must not arm Delete for an unmarked photo")
+                }
+                // Picking another person replaces the grid even if the same photo belongs to both results.
+                for person: Int64 in [1, 2] {
+                    try click(target)
+                    try #require(toolbar == [target])
+                    detail.rootView = surface("", person: person, pending: true)
+                    try await waitUntil { host() == nil }
+                    detail.rootView = surface("", person: person)
+                    try await waitUntil { host() != nil && isShown(target) && !isShown(excluded) }
+                    #expect(host()?.coordinator.selectedUIDs.isEmpty == true)
+                    #expect(toolbar.isEmpty, "A new person result must not arm Delete for an unmarked photo")
                 }
                 window.contentView = root
 

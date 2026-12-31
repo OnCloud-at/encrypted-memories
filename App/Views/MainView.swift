@@ -871,7 +871,7 @@ struct MainView: View {
                 .transition(.opacity)
             }
         }
-        .endSelectionOnBrowserChange(showsTemporalBrowser, perform: endSelection)
+        .endSelectionOnPageChange(browsing: showsTemporalBrowser, person: searchPerson?.rawValue, perform: endSelection)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: temporalMode)
         .ignoresSafeArea(.container, edges: .top)
         .overlay {
