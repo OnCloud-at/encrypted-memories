@@ -317,7 +317,7 @@ struct MobileTimelineScreen: View {
             ToolbarItem(placement: horizontalSizeClass == .compact ? .topBarLeading : .topBarTrailing) {
                 libraryOptionsMenu
                     .disabled(!canSelect || !launchChromeVisible)
-                    .mobileSelectionItemVisibility(launchChromeVisible)
+                    .mobileControlVisibility(launchChromeVisible)
             }
             .sharedBackgroundVisibility(launchChromeVisible ? .automatic : .hidden)
             .mobileVisibilityPriority(horizontalSizeClass == .compact ? .highest : .high)

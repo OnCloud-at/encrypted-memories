@@ -79,7 +79,7 @@ struct MobileSelectionToolbarItems<AlbumPicker: View>: ToolbarContent {
                 }
                 .disabled(actionsDisabled)
                 .accessibilityIdentifier("selection.favorite")
-                .mobileSelectionItemVisibility(isSelecting)
+                .mobileControlVisibility(isSelecting)
             }
             .sharedBackgroundVisibility(isSelecting ? .automatic : .hidden)
         }
