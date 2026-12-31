@@ -183,6 +183,7 @@ final class MobileGridChromeTests: XCTestCase {
         XCTAssertEqual(twoRows.columns, 4)
         XCTAssertGreaterThan(grid.scrollView.contentInset.bottom, 0)
         XCTAssertEqual(grid.scrollView.verticalOffsetRange, 0...0)
+        let fittedFrame = grid.frame
 
         grid.frame.origin.y += 250
         grid.frame.size.height = 350
@@ -191,6 +192,20 @@ final class MobileGridChromeTests: XCTestCase {
         XCTAssertGreaterThan(grid.scrollView.verticalOffsetRange.upperBound, 0)
         XCTAssertEqual(grid.scrollView.contentOffset.y, 0, accuracy: 1)
         XCTAssertEqual(grid.currentScrollAnchor()?.itemID, items[0].uid)
+
+        let shortenedFrame = grid.frame
+        grid.frame = fittedFrame
+        grid.setNeedsLayout()
+        grid.layoutIfNeeded()
+        XCTAssertEqual(grid.scrollView.verticalOffsetRange, 0...0)
+        grid.scrollToLatest()
+        grid.frame = shortenedFrame
+        grid.setNeedsLayout()
+        grid.layoutIfNeeded()
+        XCTAssertEqual(grid.scrollView.contentOffset.y, grid.scrollView.verticalOffsetRange.upperBound, accuracy: 1)
+        let newestAfterRetap = try XCTUnwrap(grid.accessibilityFramePlan()?.visibleSlots.first { $0.index == 7 })
+        XCTAssertLessThanOrEqual(
+            newestAfterRetap.viewportRect.maxY, grid.bounds.height - grid.scrollView.contentInset.bottom + 1)
 
         // Without a bottom bar the safe area still belongs to the previous photo-anchor calculation.
         bar.isHidden = true

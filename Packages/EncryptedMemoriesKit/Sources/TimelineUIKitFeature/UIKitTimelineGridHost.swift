@@ -1545,6 +1545,7 @@
         /// bottom never jitters.
         public func scrollToLatest(animated: Bool = true) {
             guard window != nil, bounds.height > 0, !itemUIDs.isEmpty else { return }
+            if placement == .fitted { resizeAnchor = .newest }
             let target = maxContentOffsetY
             guard abs(scrollView.contentOffset.y - target) > 0.5 else { return }
             placeholderScroll.began(visibleIDs: visiblePlaceholderUIDs())
