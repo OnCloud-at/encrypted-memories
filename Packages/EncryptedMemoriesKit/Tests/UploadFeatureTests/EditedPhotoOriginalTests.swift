@@ -20,6 +20,10 @@ final class EditedPhotoOriginalTests: XCTestCase {
         for base in adjustmentBaseNames(original: "IMG_0001.HEIC", render: "IMG_0001.heic", ext: "heic") {
             try assertFindsOriginal(photo([original, render, adjustments, base]))
         }
+        for mime in ["image/jpeg", nil] {
+            let base = Resource(role: .adjustmentBasePhoto, originalFilename: "", mimeType: mime)
+            try assertFindsOriginal(photo([original, render, adjustments, base]))
+        }
     }
 
     func testAnEditedRAWPlusJPEGPairFindsTheJPEGAndNeverTheRAWFile() throws {
@@ -41,6 +45,7 @@ final class EditedPhotoOriginalTests: XCTestCase {
         let render = Resource(
             role: .fullSizeVideo, originalFilename: "FullSizeRender.mov", mimeType: "video/quicktime")
         let bases = [
+            Resource(role: .adjustmentBaseVideo, originalFilename: "", mimeType: "video/quicktime"),
             Resource(role: .adjustmentBaseVideo, originalFilename: "penultimateFullSizeRender.mov"),
             Resource(role: .adjustmentBaseVideo, originalFilename: "IMG_0006.MOV"),
             Resource(role: .adjustmentBaseVideo, originalFilename: "IMG_0006.mov"),
@@ -82,7 +87,10 @@ final class EditedPhotoOriginalTests: XCTestCase {
         XCTAssertEqual(
             EditedPhotoOriginal.linkID(mainName: "IMG_1.heic", isVideo: false, related: related),
             "IMG_1-originalPhoto-1.heic")
-        for extras in [["IMG_1.JPG"], ["another.PNG"], ["IMG_1.DNG", "other.dng"]] {
+        for extras in [
+            ["IMG_1.JPG"], ["another.PNG"], ["IMG_1.DNG", "other.dng"],
+            ["another.adjustmentBasePhoto.jpg"], ["IMG_1.adjustmentBaseVideo.jpg"], ["IMG_1.adjustmentBasePhoto.png"],
+        ] {
             XCTAssertThrowsError(
                 try EditedPhotoOriginal.rawCompanion(
                     mainName: "IMG_1.heic", original: "IMG_1-originalPhoto-1.heic",

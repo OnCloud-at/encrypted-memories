@@ -67,9 +67,15 @@ public enum EditedPhotoOriginal {
             }
             let stem = baseName(name).lowercased()
             let base = baseName(mainName).lowercased()
-            guard let kind = SupportedMedia.kind(for: URL(fileURLWithPath: name)),
+            let media = SupportedMedia.table[ext]
+            let video = media?.kind == .video
+            let role = video ? "adjustmentBaseVideo" : "adjustmentBasePhoto"
+            let fallback = PhotoBackupResourceName.fallback(
+                base: base, role: role, mimeType: media?.mime, defaultExtension: video ? "mov" : "img")
+            if name.lowercased() == fallback.lowercased() { continue }
+            guard media != nil,
                 stem == "penultimatefullsizerender" || stem == "adjustmentbase"
-                    || marked(stem, prefix: base + (kind == .image ? "-adjustmentbasephoto-" : "-adjustmentbasevideo-"))
+                    || marked(stem, prefix: "\(base)-\(role.lowercased())-")
             else { throw EditedOriginalRevert.RevertError.copyNotConfirmed }
         }
         return raw
@@ -93,4 +99,28 @@ public enum EditedPhotoOriginal {
 
 extension Character {
     fileprivate var isASCIIDigit: Bool { isASCII && isNumber }
+}
+
+/// The export plan and the revert use the same name when Photos supplies none.
+package enum PhotoBackupResourceName {
+    package static func fallback(base: String, role: String, mimeType: String?, defaultExtension: String) -> String {
+        let ext = preferredExtension(for: mimeType) ?? defaultExtension
+        return "\(base).\(role).\(ext)"
+    }
+
+    package static func preferredExtension(for mimeType: String?) -> String? {
+        switch mimeType?.lowercased() {
+        case "image/jpeg", "image/jpg": return "jpg"
+        case "image/heic": return "heic"
+        case "image/heif": return "heif"
+        case "image/tiff": return "tif"
+        case "image/x-adobe-dng", "image/dng", "image/adobe-dng": return "dng"
+        case "video/quicktime": return "mov"
+        case "video/mp4": return "mp4"
+        case "audio/mpeg": return "mp3"
+        case "application/json": return "json"
+        case "application/xml", "text/xml": return "xml"
+        default: return nil
+        }
+    }
 }

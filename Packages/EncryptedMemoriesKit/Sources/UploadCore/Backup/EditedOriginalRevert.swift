@@ -341,7 +341,6 @@ public actor EditedOriginalRevert {
         }
     }
 
-    @discardableResult
     private func checkOriginal(_ journal: EditedOriginalRevertJournal) async throws -> EditedPhotoRevertSelection {
         let editedMain = journal.editedMainUID
         let original = PhotoUID(volumeID: editedMain.volumeID, nodeID: journal.originalLinkID)
