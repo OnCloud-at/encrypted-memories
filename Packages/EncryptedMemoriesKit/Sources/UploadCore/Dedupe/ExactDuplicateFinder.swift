@@ -185,7 +185,7 @@ public struct ExactDuplicateGroup: Sendable, Equatable, Identifiable {
     /// The metadata that every member has. Nil while the members' nodes were not read, as after a scan.
     public let fingerprint: ExactDuplicateFingerprint?
 
-    var spansTrashRequests: Bool { members.count - 1 > ExactDuplicateFinder.maximumTrashRequestSize }
+    var spansTrashRequests: Bool { ExactDuplicateFinder.spansTrashRequests(members.count) }
 
     public init(
         contentHash: String, hashKeyEpoch: String, members: [PhotoUID],
@@ -743,13 +743,14 @@ public struct ExactDuplicateFinder: Sendable {
                 fingerprints[group.id] = read.mapValues(\.fingerprint)
                 storedDetails[group.id] = read.filter { !$0.value.hasUnreadableDetails }.mapValues(\.storedDetails)
                 savedSizes[group.id] = read.mapValues(Self.savedSize)
+                let losses = files.losses(among: group.members)
+                let givenUp = Self.givenUp(nodes: read, files: files)
                 var memberFacts: [PhotoUID: ExactDuplicateKeepFacts] = [:]
                 for member in group.members {
                     memberFacts[member] = Self.keepFacts(
                         of: member, node: read[member], ownVolumeID: context.volumeID, favorites: context.favorites,
                         isNamedByManifest: !(owners?[member.nodeID] ?? []).isEmpty,
-                        fileLoss: files.loss(keeping: member, of: Set(group.members)),
-                        givenUp: Self.givenUp(keeping: member, nodes: read, files: files))
+                        fileLoss: losses[member], givenUp: givenUp[member] ?? [])
                 }
                 // Each part with equal details becomes a group of its own, so each one starts with its copy to keep.
                 let marked = Set(
@@ -1063,25 +1064,34 @@ public struct ExactDuplicateFinder: Sendable {
         typealias Loss = (count: ExactDuplicateFileLoss, givenUp: Set<Data>)
         /// The number of files of each copy that has some.
         let files: [PhotoUID: Int]
-        /// By kept copy and source, for copies that both have files. A copy whose files cannot be read has no entry.
-        var pairs: [PhotoUID: [PhotoUID: Loss]] = [:]
+        /// Copies whose files have the same bytes and details share a set. A copy whose files cannot be read has none.
+        var sets: [PhotoUID: Int] = [:]
+        /// By the set of the kept copy and another set: what each copy of that set loses, and the details that leave
+        /// with all of them.
+        var pairs: [Int: [Int: Loss]] = [:]
 
-        /// Nil when the files of `kept` or of a source cannot be read.
-        func loss(keeping kept: PhotoUID, of sources: Set<PhotoUID>) -> ExactDuplicateFileLoss? {
-            var missing = 0
-            var lesser = 0
-            var losesOrientation = false
-            for (source, count) in files where source != kept && sources.contains(source) {
-                guard files[kept] != nil else {
-                    missing += count
-                    continue
-                }
-                guard let pair = pairs[kept]?[source] else { return nil }
-                missing += pair.count.missing
-                lesser += pair.count.lesser
-                losesOrientation = losesOrientation || pair.count.losesOrientation
+        /// By kept copy. A copy is missing when its files or those of another one of `members` cannot be read.
+        func losses(among members: [PhotoUID]) -> [PhotoUID: ExactDuplicateFileLoss] {
+            let sources = members.filter { files[$0] != nil }
+            let all = sources.reduce(0) { $0 + (files[$1] ?? 0) }
+            let known = sources.compactMap { sets[$0] }
+            let counts = Dictionary(grouping: known) { $0 }.mapValues(\.count)
+            let bySet = counts.keys.reduce(into: [Int: ExactDuplicateFileLoss]()) { result, kept in
+                let lost = counts.compactMap { source, count in pairs[kept]?[source].map { ($0.count, count) } }
+                result[kept] = .init(
+                    missing: lost.reduce(0) { $0 + $1.0.missing * $1.1 },
+                    lesser: lost.reduce(0) { $0 + $1.0.lesser * $1.1 },
+                    losesOrientation: lost.contains { $0.0.losesOrientation })
             }
-            return .init(missing: missing, lesser: lesser, losesOrientation: losesOrientation)
+            return members.reduce(into: [:]) { result, kept in
+                if files[kept] == nil {
+                    result[kept] = .init(missing: all)
+                } else if sources.count == 1 {
+                    result[kept] = .init()
+                } else if known.count == sources.count {
+                    result[kept] = sets[kept].flatMap { bySet[$0] }
+                }
+            }
         }
     }
 
@@ -1123,13 +1133,38 @@ public struct ExactDuplicateFinder: Sendable {
         files: [PhotoUID: Int], compounds reads: [(member: PhotoUID, compound: UploadRemoteCompound)],
         details: [String: RelatedDetails]
     ) throws -> FileLosses {
+        struct File: Hashable {
+            let contentHash: String
+            let details: Set<Data>
+        }
         var losses = FileLosses(files: files)
-        var compounds = reads
-        compounds.removeAll { !$0.compound.related.allSatisfy { details[$0.linkID] != nil } }
-        for kept in compounds {
-            for source in compounds where source.member != kept.member {
-                let twins = try Self.twins(of: source.compound, under: kept.compound, details: details)
-                losses.pairs[kept.member, default: [:]][source.member] = (twins.loss, twins.givenUp)
+        var numbers: [[File]: Int] = [:]
+        var sets: [[UploadRemoteCompound]] = []
+        for (member, compound) in reads {
+            let key = compound.related.compactMap { file in
+                details[file.linkID].map { File(contentHash: file.contentHash, details: $0.signature) }
+            }
+            guard key.count == compound.related.count else { continue }
+            let number = numbers[key] ?? sets.count
+            if number == sets.count {
+                numbers[key] = number
+                sets.append([])
+            }
+            sets[number].append(compound)
+            losses.sets[member] = number
+        }
+        for (kept, keepers) in sets.enumerated() {
+            for (source, copies) in sets.enumerated() where source != kept {
+                var loss: FileLosses.Loss = (.init(), [])
+                for copy in copies {
+                    try Task.checkCancellation()
+                    let twins = try Self.twins(of: copy, under: keepers[0], details: details)
+                    loss.count = twins.loss
+                    // Only details that leave name the copy that they leave with.
+                    if twins.givenUp.isEmpty { break }
+                    loss.givenUp.formUnion(twins.givenUp)
+                }
+                losses.pairs[kept, default: [:]][source] = loss
             }
         }
         return losses
@@ -1151,27 +1186,34 @@ public struct ExactDuplicateFinder: Sendable {
     }
 
     /// See `ExactDuplicateKeepFacts.givenUp`. A field that cannot be encoded is left out, so no merge gives it up.
-    private static func givenUp(keeping kept: PhotoUID, nodes: GroupFacts, files: FileLosses) -> Set<Data> {
-        var givenUp = (files.pairs[kept] ?? [:]).values.reduce(into: Set<Data>()) { $0.formUnion($1.givenUp) }
-        let keptFields = nodes[kept]?.storedDetails ?? []
-        for (member, node) in nodes where member != kept {
-            givenUp.formUnion(
-                (try? Self.givenUp(node.storedDetails, of: member.nodeID, keeping: keptFields)) ?? [])
+    private static func givenUp(nodes: GroupFacts, files: FileLosses) -> [PhotoUID: Set<Data>] {
+        let alike = Dictionary(grouping: nodes) { $0.value.storedDetails }
+        let fields = alike.keys.reduce(into: [Set<StoredDetail>: Set<Data>]()) { result, kept in
+            for (source, copies) in alike where !source.isSubset(of: kept) && !Task.isCancelled {
+                for copy in copies {
+                    result[kept, default: []].formUnion(
+                        (try? Self.givenUp(source, of: copy.key.nodeID, keeping: kept)) ?? [])
+                }
+            }
         }
-        return givenUp
+        let attached = files.pairs.mapValues { $0.values.reduce(into: Set<Data>()) { $0.formUnion($1.givenUp) } }
+        return nodes.reduce(into: [:]) { result, node in
+            result[node.key] = (fields[node.value.storedDetails] ?? [])
+                .union(files.sets[node.key].flatMap { attached[$0] } ?? [])
+        }
     }
 
     private static func keepRanking(
         _ active: [PhotoUID], facts: GroupFacts, volumeID: String, favorites: Set<PhotoUID>, files: FileLosses
     ) -> [PhotoUID: ExactDuplicateKeepFacts] {
-        let sources = Set(active)
+        let losses = files.losses(among: active)
         return Dictionary(
             uniqueKeysWithValues: active.map {
                 (
                     $0,
                     Self.keepFacts(
                         of: $0, node: facts[$0], ownVolumeID: volumeID, favorites: favorites,
-                        fileLoss: files.loss(keeping: $0, of: sources))
+                        fileLoss: losses[$0])
                 )
             })
     }
@@ -1189,8 +1231,8 @@ public struct ExactDuplicateFinder: Sendable {
         let comparable = members.filter {
             nodes[$0]?.fingerprint == node.fingerprint && nodes[$0]?.isShared == false
         }
-        let sources = Set(comparable)
-        let covers = { files.loss(keeping: $0, of: sources) == .init() }
+        let losses = files.losses(among: comparable)
+        let covers = { losses[$0] == .init() }
         // The other copy never gives up a shared album of the first one: that copy would stay, and its group would stay
         // in the list. Without such a copy the first one stays and gets the missing files.
         let sharedAlbums = node.sharedAlbums(ownVolumeID: volumeID)
@@ -1199,11 +1241,8 @@ public struct ExactDuplicateFinder: Sendable {
             return sharedAlbums.isSubset(of: candidate.albums)
                 && node.storedDetails.isSubset(of: candidate.storedDetails)
         }
-        let detailed = able.filter { candidate in
-            comparable.allSatisfy {
-                nodes[$0]?.storedDetails.isSubset(of: nodes[candidate]?.storedDetails ?? []) == true
-            }
-        }
+        let stored = comparable.reduce(into: Set<StoredDetail>()) { $0.formUnion(nodes[$1]?.storedDetails ?? []) }
+        let detailed = able.filter { nodes[$0]?.storedDetails.isSuperset(of: stored) == true }
         let receiving = detailed.filter { nodes[$0]?.takesFiles(ownVolumeID: volumeID) == true }
         let choices =
             [detailed.filter(covers), receiving.contains(first) ? [first] : receiving, able.filter(covers)]
@@ -1275,6 +1314,8 @@ public struct ExactDuplicateFinder: Sendable {
     static let keptReadAttempts = 3
     /// Maximum source links in one Proton trash request.
     public static let maximumTrashRequestSize = 50
+    /// The copies of a group with this many members do not fit into one trash request.
+    static func spansTrashRequests(_ members: Int) -> Bool { members - 1 > maximumTrashRequestSize }
     /// One Stop can leave at most this many groups in the request already on its way.
     static let maximumGroupsPerTrash = 4
     /// The wait between two attempts of that read.
@@ -1653,7 +1694,9 @@ public struct ExactDuplicateFinder: Sendable {
         var dispatchRequirements: [String: RecoveryRequirements] = [:]
         var waivedDetails: Set<Data>?
         var nodeFacts: [PhotoUID: ExactDuplicateNodeFacts] = [:]
-        var mergesOnlyAsWhole: Bool { detailRule.mergesOnlyAsWhole }
+        /// The whole group chose the kept photo, so no request of a large group leaves a copy out.
+        var spansTrashRequests = false
+        var mergesOnlyAsWhole: Bool { spansTrashRequests || detailRule.mergesOnlyAsWhole }
         /// One submitted copy stays, so every one of them stays.
         var keepsWholeGroup: Bool { mergesOnlyAsWhole && submitted.contains { keptDuplicates[$0] != nil } }
 
@@ -1835,8 +1878,8 @@ public struct ExactDuplicateFinder: Sendable {
         if keptCompound.isFavorite { plan.taggedFavorites.append(kept) }
         plan.keptTags = keptCompound.tags
         plan.relatedAtPlanning[kept] = Set(keptCompound.related.map(\.linkID))
-        // The entire group chose the keeper above. No slice may waive a detail or choose another keeper.
-        plan.detailRule = group.spansTrashRequests ? .keptCarriesEvery : details
+        plan.detailRule = details
+        plan.spansTrashRequests = group.spansTrashRequests
         plan.nodeFacts = facts
         // The group's link states are read at the first unreadable member. A complete answer stands for the later
         // unreadable members; an answer that omits a member does not, so the next one reads again.
@@ -2509,18 +2552,27 @@ public struct ExactDuplicateFinder: Sendable {
                 keeper == whole.kept
             else {
                 if moved.isEmpty { return status }
-                if case .failure = results[index].result { return status }
                 break
             }
             moved += sent
             reasons = kept
-            // Each slice uses the all-or-nothing detail rule. The server may nevertheless
-            // accept only part of a request, so retain every individual answer.
+            // The server may accept only part of a request, so retain every individual answer.
             remaining = remaining.dropFirst(batch.count)
             guard sent.count == batch.count else { break }
         }
         if moved.isEmpty && reasons.isEmpty { return .held }
-        for member in remaining where reasons[member] == nil {
+        do {
+            // Another device can restore a copy while a later request runs.
+            let visible = try await readAfterTrash(moved.map(\.nodeID), validatingRoles: false)
+            moved.removeAll { visible[$0.nodeID]?.rootCopyAnswer != .trashed }
+        } catch let error where remaining.isEmpty {
+            results[index].result = .failure(error)
+            return .finished
+        } catch {
+            // The check of each request confirmed these copies before a later request failed.
+        }
+        let left = Set(moved)
+        for member in whole.trashable where !left.contains(member) && reasons[member] == nil {
             reasons[member] = .keptWithItsGroup
         }
         results[index].result = .success(.merged(kept: whole.kept, trashed: moved, keptDuplicates: reasons))
@@ -2912,10 +2964,6 @@ public struct ExactDuplicateFinder: Sendable {
                     [intent.kept] + intent.members.map(\.link), validatingRoles: false)
                 let resolution = try await resolve(
                     &current, visibility: visibility, interruptedRead: interruptedRead, restored: &restored)
-                if case .restored = resolution, intent.needsRestart {
-                    restored = true
-                    rankingContext.invalidate()
-                }
                 if mergeJournal.clear([current]) {
                     checks[intent.key] = .success(resolution)
                 } else {
@@ -3199,9 +3247,7 @@ public struct ExactDuplicateFinder: Sendable {
         let protectKeeper = !originalsOnly && mains[intent.kept]?.isActive != true
         guard !protectKeeper || completeOriginal(intent.kept, in: intent) else { return nil }
         let allowsHolder = !originalsOnly && sameEpoch && sourcesComplete && intent.recoveryRequiresOriginals != true
-        if !intent.needsRestart, allowsHolder, protectKeeper,
-            let required = intent.recoveryRequirements?[intent.kept]
-        {
+        if allowsHolder, protectKeeper, let required = intent.recoveryRequirements?[intent.kept] {
             alternatives = Set(
                 intent.members.map(\.link).filter { copies[$0]?.carries(required, from: intent.kept) == true })
         }
@@ -3399,16 +3445,6 @@ public struct ExactDuplicateFinder: Sendable {
                 mains[source]?.isActive == true
                     && copies[source]?.provesOriginal(required, sameEpoch: sameEpoch) == true
             } && preservesKeeper(intent, in: copies.filter { active.contains($0.key) }, sameEpoch: sameEpoch)
-        // An old job with too many mains for one proof must return its originals. It can
-        // never bind a local backup to a holder from a different visibility request.
-        let restart = intent.needsRestart
-        if restart && !active.isEmpty {
-            guard allRestored, readEpoch != nil, mains.count == intent.members.count + 1,
-                mains[keeper]?.isActive == true || !protectKeeper,
-                copies[keeper]?.hasCompleteDetails == true,
-                requirements.allSatisfy({ copies[$0.source]?.hasCompleteDetails == true })
-            else { return nil }
-        }
         let holders =
             allowsHolder && !allRestored
             ? active.filter { link in
@@ -3462,12 +3498,10 @@ public struct ExactDuplicateFinder: Sendable {
             if let successor, fresh[successor]?.isActiveMain != true { return nil }
             guard fresh.filter({ $0.key != successor }) == mains else { return nil }
             (current, named) = try await recoveryCopies(
-                of: checkDeletion || restart ? links : expected, visibility: fresh, volumeID: intent.volumeID)
-            let finalEpoch = try? await checker.hashKeyEpoch()
-            finalEpochMatches = finalEpoch == intent.hashKeyEpoch
+                of: checkDeletion ? links : expected, visibility: fresh, volumeID: intent.volumeID)
+            finalEpochMatches = (try? await checker.hashKeyEpoch()) == intent.hashKeyEpoch
             try recordRecoveryRequirements(
                 &intent, copies: finalEpochMatches && sameEpoch ? current : [:], named: named)
-            if restart && finalEpoch != readEpoch { return nil }
         }
         try Task.checkCancellation()
         if checkDeletion {
@@ -3489,15 +3523,15 @@ public struct ExactDuplicateFinder: Sendable {
             else { return nil }
             compounds.append(copy.compound)
         }
-        // A rebind requires every main on each page. A restart only forgets claims and
-        // checks all originals and their children through the existing batched visibility read.
+        // Each page proves its own children alongside every main. Never reuse a previous page's main.
         let proofLinks = mains[keeper]?.isActive == true ? expected : expected + [keeper]
         let capacity = UploadDedupePipeline.protonDuplicateBatchSize - proofLinks.count
         var children = compounds.flatMap { compound in
             compound.related.map { (link: $0.linkID, main: compound.main.linkID) }
         }[...]
-        let pageSize = restart ? children.count : capacity
-        guard restart || pageSize > 0 else { return nil }
+        // Too many mains for one answer: such a proof can release a local backup claim, but never move it.
+        let spansReads = capacity <= 0
+        let pageSize = spansReads ? children.count : capacity
         let paged = children.count > pageSize
         repeat {
             let page = children.prefix(pageSize)
@@ -3536,18 +3570,6 @@ public struct ExactDuplicateFinder: Sendable {
                 }), preservesKeeper(intent, in: current, sameEpoch: finalEpochMatches)
             else { return nil }
         }
-        if restart {
-            var required = keeperRequirements(intent)
-            required.files.insert(.init(link: keeper, hash: intent.contentHash))
-            for member in intent.members {
-                required.files.formUnion(member.moves.map { .init(link: $0.to, hash: $0.contentHash) })
-            }
-            guard allRestored, links.allSatisfy({ current[$0]?.hasCompleteDetails == true }),
-                current[keeper]?.provesOriginal(required, sameEpoch: sameEpoch) == true
-            else { return nil }
-            try forgetBindings(of: intent)
-            return .restored
-        }
         if successor != nil {
             // The edit can hold the old main as an attachment. It cannot inherit a local backup of that main.
             var leaving = Set(links.filter { mains[$0]?.isActive != true })
@@ -3559,15 +3581,23 @@ public struct ExactDuplicateFinder: Sendable {
             guard localKeepReason(links: leaving, hashes: [:], epoch: intent.hashKeyEpoch, owners: owners) == nil
             else { return nil }
         }
-        let bindings =
-            successor == nil ? recoveryBindings(for: intent, compounds: compounds, sameEpoch: finalEpochMatches) : []
-        guard let bindings else { return nil }
-        try rebindRecovery(bindings, for: intent)
+        if spansReads {
+            guard let readEpoch, (try? await checker.hashKeyEpoch()) == readEpoch else { return nil }
+            try forgetBindings(of: intent)
+            rankingContext.invalidate()
+            await resolver.remoteMainsChangedHere()
+        } else {
+            let bindings =
+                successor == nil
+                ? recoveryBindings(for: intent, compounds: compounds, sameEpoch: finalEpochMatches) : []
+            guard let bindings else { return nil }
+            try rebindRecovery(bindings, for: intent)
+        }
         if allRestored, mains[intent.kept]?.isActive != true { return .restored }
         return resolved(intent, visibility: mains, recoveredKeeper: recovered == intent.kept ? nil : recovered)
     }
 
-    /// Do not keep a backup claim across a restart. A failed write or a newly bound row keeps the job.
+    /// The next backup check finds the copies again. A failed write or a newly bound row keeps the job.
     private func forgetBindings(of intent: ExactDuplicateMergeIntent) throws {
         let links = intent.links
         let failure = UploadError.internalFailure(.identityManifestNotUpdated)
@@ -3639,8 +3669,7 @@ public struct ExactDuplicateFinder: Sendable {
                 return true
             }
             restored = restored || !recoverable.isEmpty
-            let batch = intent.needsRestart ? Array(recoverable.prefix(Self.maximumTrashRequestSize)) : recoverable
-            try await restore(batch, volumeID: intent.volumeID)
+            try await restore(recoverable, volumeID: intent.volumeID)
             children = children.dropFirst(page.count)
         }
         return later ? mains[intent.kept] : nil
@@ -3828,11 +3857,6 @@ public struct ExactDuplicateFinder: Sendable {
             }
         }
     }
-}
-
-private extension ExactDuplicateMergeIntent {
-    /// A legacy job without room to verify even one child alongside its mains.
-    var needsRestart: Bool { members.count + 1 >= UploadDedupePipeline.protonDuplicateBatchSize }
 }
 
 /// The keys of the merges between their record and the check of their kept photo. A check of the pending merges

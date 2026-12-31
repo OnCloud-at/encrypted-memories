@@ -957,7 +957,7 @@ public final class ExactDuplicatesModel {
                 return facts
             }, item: item)
         guard case .keep(let kept, let lossless) = decision else { return decision }
-        if !lossless && group.members.count > ExactDuplicateFinder.maximumTrashRequestSize + 1 {
+        if !lossless && ExactDuplicateFinder.spansTrashRequests(group.members.count) {
             return .noSuggestion(.refused(.differentDetails))
         }
         // The merge carries only a category that this app knows.
@@ -2619,7 +2619,8 @@ public final class ExactDuplicatesModel {
             moved: [PhotoUID], keptDuplicates: [PhotoUID: ExactDuplicateKeepReason], others: [PhotoUID] = []
         ) {
             self.moved += moved
-            if keptDuplicates.isEmpty && Set(moved) == Set(others) {
+            let left = Set(moved)
+            if keptDuplicates.isEmpty && left == Set(others) {
                 groups.merged += 1
             } else if keptDuplicates.values.contains(where: { $0.isUnfinishedCopy }) {
                 groups.waiting += 1
@@ -2628,7 +2629,7 @@ public final class ExactDuplicatesModel {
                 if moved.isEmpty && keptDuplicates.isEmpty { failed = true }
             }
             kept.merge(keptDuplicates) { first, _ in first }
-            stayed += others.filter { !moved.contains($0) }
+            stayed += others.filter { !left.contains($0) }
         }
 
         /// Counts a group skipped by the merge, or before it with a nil `reason`, whose `copies` all stayed.

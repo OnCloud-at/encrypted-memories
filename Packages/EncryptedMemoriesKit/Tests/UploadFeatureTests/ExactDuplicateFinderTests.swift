@@ -3115,7 +3115,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let base = try XCTUnwrap(server)
         let kept = base.seedLink(digest: digest("still"))
         let count = UploadDedupePipeline.protonDuplicateBatchSize
-        let sources = base.seedLinks(digests: Array(repeating: digest("still"), count: count - 1))
+        let sources = base.seedLinks(digests: Array(repeating: digest("still"), count: count + 1))
         let first = sources[0]
         let read = try await base.compound(ofMainLink: first.nodeID)
         let plain = try XCTUnwrap(read)
@@ -3141,7 +3141,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let hidden = CopyBoundaryChecker(
             base: base, compoundRewrite: { link, copy in link == first.nodeID ? plain : copy },
             trashedCompoundRewrite: { link, copy in link == first.nodeID ? plain : copy })
-        for _ in 0..<3 { await finder(checker: hidden).resolvePendingMerges() }
+        for _ in 0..<4 { await finder(checker: hidden).resolvePendingMerges() }
         XCTAssertTrue((sources + [kept]).allSatisfy { state(of: $0) == .active })
         XCTAssertEqual(
             mergeJournal.pendingMerges()?.first?.recoveryRequirements?[first.nodeID]?.namedRelatedLinks,
@@ -3180,7 +3180,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(store.record(for: other)?.remoteLinkID, "unrelated")
         XCTAssertEqual(store.record(for: foreign), foreignRow)
 
-        // A proven carrier can still settle the job if an original is permanently gone.
+        // A copy with every recorded file and detail settles the job after an original is permanently gone.
         for gone in [sources[2], kept] {
             XCTAssertTrue(mergeJournal.record([proved]))
             base.personTrash(gone)
@@ -4522,7 +4522,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             XCTFail("The merge moved one copy")
         }
         XCTAssertEqual(state(of: restored), .active)
-        for failLast in [false, true] {
+        for (failLast, unanswered) in [(false, false), (true, false), (false, true)] {
             let library = EditScenarioServer()
             server = library
             library.seedLinks(digests: Array(repeating: digest("a"), count: 52))
@@ -4535,11 +4535,24 @@ final class ExactDuplicateFinderTests: XCTestCase {
             let between = AfterTrashRemote(base: library) {
                 if failLast {
                     library.failNextTrash()
-                } else if library.links.contains(where: { $0.linkID == last.nodeID && $0.state == .trashed }) {
+                } else if !unanswered,
+                    library.links.contains(where: { $0.linkID == last.nodeID && $0.state == .trashed })
+                {
                     library.personRestore(others[0])
                 }
             }
-            let result = await finder(remote: between).merge(requests)
+            let answers = CopyBoundaryChecker(
+                base: library,
+                visibilityRead: { links in
+                    if unanswered && !links.contains(winner.nodeID) { library.failNextVisibilityReads(1) }
+                })
+            var merging = finder(remote: between, checker: answers)
+            merging.keptReadRetryDelay = .zero
+            let result = await merging.merge(requests)
+            if unanswered {
+                XCTAssertNil(try? result.first?.get(), "A copy without an answer is not reported as moved")
+                continue
+            }
             guard case .success(.merged(_, let moved, let stayed)) = result.first else {
                 XCTFail("Report the confirmed part of the merge")
                 continue
@@ -8538,6 +8551,12 @@ final class ExactDuplicateFinderTests: XCTestCase {
             let movie = digest("movie-\(change)")
             _ = server.seedLink(digest: movie, main: copies[0])
             let attachment = server.seedLink(digest: movie, main: copies[2])
+            if change == "none" {
+                // The confirmation names the lost detail of both files, although the files are alike.
+                for file in [attachment, server.seedLink(digest: movie, main: copies[1])] {
+                    server.setStoredDetails([orientation], of: file)
+                }
+            }
             indexServer()
             let groups = try await finder.duplicateGroups().groups
             let request = try await confirmedChoice(of: copies[0], in: groups)
