@@ -3325,6 +3325,9 @@ final class ExactDuplicateFinderTests: XCTestCase {
                     members: [.init(link: source.nodeID, moves: [])], trashedAt: nil)
             case .child: _ = base.seedLink(digest: digest("child"), main: source)
             case .oldChild: intent.recoveryRequirements?[source.nodeID] = .init(relatedDetails: ["child": []])
+            case .firstEpoch:
+                intent.recoveryRequirements?[source.nodeID] = .init(
+                    files: [.init(link: source.nodeID, hash: hash("still"))])
             default: intent.recoveryRequirements = nil
             }
             XCTAssertTrue(mergeJournal.record([intent]))
