@@ -84,8 +84,9 @@ public protocol BackgroundWindowRequesting: AnyObject, Sendable {
     /// Replaces the pending request of this kind.
     func submit(_ kind: BackgroundWindowKind, earliestBegin: Date?)
     func cancel(_ kind: BackgroundWindowKind)
-    /// The host finishes its requests before reporting completion to the OS.
-    func workEnded(_ kind: BackgroundWindowKind, outcome: BackgroundWindowOutcome) async
+    /// Secure the next upload before a lower priority task can use the rest of the window.
+    func backupEnded(_ kind: BackgroundWindowKind, outcome: BackgroundWindowOutcome) async
+    func submissionsEnded(outcome: BackgroundWindowOutcome) async
 }
 
 /// Gives the time of every background window to the work of the account, by rank. Work that cannot run now does not
@@ -289,7 +290,7 @@ public final class BackgroundWorkScheduler {
             let outcome = await run(kind, didExpire: { completion.didExpire })
             windows[id] = nil
             if outcome == .noAccount, account == nil { requestWindows() }
-            await completion.finish(after: { [weak self] in await self?.requester?.workEnded(kind, outcome: outcome) })
+            await completion.finish(after: { [weak self] in await self?.requester?.submissionsEnded(outcome: outcome) })
             {
                 (completion.didExpire ? .expired : outcome, nil)
             }
@@ -435,6 +436,9 @@ public final class BackgroundWorkScheduler {
                 return nil
             }
             let end = await unit.run(kind)
+            if unit.rank == .backup, account === round.account {
+                await requester?.backupEnded(kind, outcome: end.outcome)
+            }
             return Task.isCancelled ? nil : end
         }
         let reconsider = {

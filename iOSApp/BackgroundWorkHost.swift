@@ -69,8 +69,13 @@ final class BackgroundWorkHost: BackgroundWindowRequesting {
 
     func cancel(_ kind: BackgroundWindowKind) { submitters[kind]?.cancel() }
 
-    func workEnded(_ kind: BackgroundWindowKind, outcome: BackgroundWindowOutcome) async {
-        await PhotoBackupBackgroundCoordinator.shared.workEnded(kind, outcome: outcome)
+    func backupEnded(_ kind: BackgroundWindowKind, outcome: BackgroundWindowOutcome) async {
+        await PhotoBackupBackgroundCoordinator.shared.backupEnded(kind, outcome: outcome)
+        _ = await submitters[.photoBackup]?.pendingSubmissionsEnded()
+    }
+
+    func submissionsEnded(outcome: BackgroundWindowOutcome) async {
+        if outcome == .noAccount { PhotoBackupBackgroundCoordinator.shared.noAccount() }
         let all = Array(submitters.values)
         await all.first?.pendingSubmissionsEnded(also: Array(all.dropFirst()))
     }

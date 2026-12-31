@@ -24,7 +24,7 @@ final class PhotoBackupBackgroundCoordinator {
         identifier: Self.processingTaskIdentifier,
         pendingIdentifiers: { await BGTaskScheduler.shared.pendingTaskRequests().map(\.identifier) },
         submit: { [weak self] in
-            guard let self, let controller, controller.requestsBackgroundBackup else { return }
+            guard let self, let controller else { return }
             scheduleProcessingCatchUp(controller: controller)
         })
 
@@ -60,8 +60,11 @@ final class PhotoBackupBackgroundCoordinator {
         }
     }
 
-    func workEnded(_ kind: BackgroundWindowKind, outcome: BackgroundWindowOutcome) async {
-        if outcome == .noAccount, controller == nil { stopScheduling() }
+    func noAccount() {
+        if controller == nil { stopScheduling() }
+    }
+
+    func backupEnded(_ kind: BackgroundWindowKind, outcome: BackgroundWindowOutcome) async {
         guard controller?.requestsBackgroundBackup == true else { return }
         await processingRequestCheck.workEnded(kind, outcome: outcome)
     }

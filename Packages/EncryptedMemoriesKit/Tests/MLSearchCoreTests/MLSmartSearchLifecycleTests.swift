@@ -1287,7 +1287,8 @@ import Vision
             func cancel(_ kind: BackgroundWindowKind) {
                 if kind == .smartSearch { pending = false }
             }
-            func workEnded(_ kind: BackgroundWindowKind, outcome: BackgroundWindowOutcome) async {}
+            func submissionsEnded(outcome: BackgroundWindowOutcome) async {}
+            func backupEnded(_ kind: BackgroundWindowKind, outcome: BackgroundWindowOutcome) async {}
         }
         let scheduler = BackgroundWorkScheduler(runtimeState: LibraryRuntimeState())
         let requests = Requests()

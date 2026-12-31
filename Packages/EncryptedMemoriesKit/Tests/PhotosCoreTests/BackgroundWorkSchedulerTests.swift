@@ -87,7 +87,8 @@ struct BackgroundWorkSchedulerTests {
             pending[kind] = earliestBegin
         }
         func cancel(_ kind: BackgroundWindowKind) { pending[kind] = nil }
-        func workEnded(_ kind: BackgroundWindowKind, outcome: BackgroundWindowOutcome) async {
+        func submissionsEnded(outcome: BackgroundWindowOutcome) async {}
+        func backupEnded(_ kind: BackgroundWindowKind, outcome: BackgroundWindowOutcome) async {
             await backup?.workEnded(kind, outcome: outcome)
         }
     }
@@ -239,7 +240,7 @@ struct BackgroundWorkSchedulerTests {
 
     @Test func eachWindowReconcilesAllThreeRequestKinds() async {
         let now = Date(timeIntervalSinceReferenceDate: 1_000)
-        let scheduler = makeScheduler(now: { now })
+        let scheduler = makeScheduler(now: { now }, expiryDeadline: { await waitUntilCancelled() })
         let system = System()
         scheduler.requester = system
         var starts = 0
@@ -262,11 +263,18 @@ struct BackgroundWorkSchedulerTests {
         launch.install {}
         system.rejectNext = .photoBackup
         system.configureBackup(retry: later)
+        let widget = Work(.widget)
+        widget.holds = true
         scheduler.accountStarted([
-            backup.unit(requests: [.photoBackup: later, .smartSearch: later, .libraryRefresh: .distantPast])
+            backup.unit(requests: [.photoBackup: later, .smartSearch: later, .libraryRefresh: .distantPast]),
+            widget.unit(),
         ])
         #expect(system.pending[.photoBackup] == nil, "the OS refused the long request")
-        #expect(await cold.end() == true)
+        await widget.waitForRun()
+        #expect(system.pending[.photoBackup] == later, "the scan secures upload before export")
+        cold.expire()
+        #expect(await cold.end() == false)
+        #expect(widget.stops == 1)
         #expect(backup.runs == 1, "the short visit ran after account restoration")
 
         #expect(system.pending[.photoBackup] == later, "the short window restores the long opportunity")
