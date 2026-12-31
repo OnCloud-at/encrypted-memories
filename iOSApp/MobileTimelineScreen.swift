@@ -81,7 +81,7 @@ struct MobileTimelineScreen: View {
     /// Identity of the lifecycle the coordinator is bound to - a new session rebinds it.
     @State private var semanticQueryLifecycle: ObjectIdentifier?
     @State private var searchProjection: TimelineSearchProjection?
-    @State private var photoNames: PhotoNameIndex?
+    @State private var photoNames = TimelineFileNameSearchSource()
     @State private var searchCoordinator = TimelineSearchProjectionCoordinator()
     /// Apple-style stacked library refinements. Core evaluates these off-main with AND semantics across
     /// independent groups and OR semantics within the media-kind group.
@@ -237,7 +237,7 @@ struct MobileTimelineScreen: View {
                     searchDebounce.cancel()
                 }
                 .task(id: nameQuery) {
-                    photoNames = await TimelineFileNameSearchSource.names(forQuery: nameQuery, from: model.backend)
+                    await photoNames.load(forQuery: nameQuery, from: model.backend)
                 }
                 .task(id: searchProjectionRequest) { await resolveSearchProjection() }
                 .onChange(of: hasProjectionCriteria) { _, hasCriteria in
@@ -799,7 +799,7 @@ struct MobileTimelineScreen: View {
         return TimelineSearchProjectionKey(
             sourceRevision: model.timelineRevision,
             query: nameQuery,
-            context: TimelineSearchContext(favoriteUIDs: model.favoriteUIDs, photoNames: photoNames),
+            context: TimelineSearchContext(favoriteUIDs: model.favoriteUIDs, photoNames: photoNames.index),
             semanticMatches: semanticQuery?.matches(
                 forCommittedQuery: normalizedCommittedSearchText, person: searchPerson),
             refinement: refinement,
@@ -809,12 +809,13 @@ struct MobileTimelineScreen: View {
     }
 
     private var searchProjectionRequest: TimelineSearchProjectionKey? {
-        guard hasProjectionCriteria, !isCommittedSemanticSearchPending else { return nil }
+        guard hasProjectionCriteria, !isCommittedSemanticSearchPending, !photoNames.isPending(for: nameQuery)
+        else { return nil }
         return searchKey
     }
 
     private var resolvedSearchProjection: TimelineSearchProjection? {
-        guard hasProjectionCriteria, searchProjection?.key == searchKey else { return nil }
+        guard let request = searchProjectionRequest, searchProjection?.key == request else { return nil }
         return searchProjection
     }
 
@@ -846,7 +847,7 @@ struct MobileTimelineScreen: View {
         else { return }
         withAnimation(.easeInOut(duration: 0.18)) {
             searchProjection = projection
-            if key.personID != nil {
+            if !model.isProvisionalPresentation {
                 selection.selected = TimelineSnapshot.retainedSelection(selection.selected, in: projection.snapshot)
             }
             contentTransitionSignal &+= 1

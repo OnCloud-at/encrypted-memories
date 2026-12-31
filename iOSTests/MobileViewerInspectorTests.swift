@@ -622,7 +622,8 @@ private struct ViewerPresentationHost: View {
                     context: presentation.context,
                     libraryModel: libraryModel,
                     viewerRouter: router,
-                    showsInfoInitially: presentation.showsInfoInitially
+                    showsInfoInitially: presentation.showsInfoInitially,
+                    openPerson: { _ in XCTFail("Unexpected person navigation") }
                 )
             }
     }

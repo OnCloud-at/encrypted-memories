@@ -35,7 +35,7 @@ public struct TimelineView: View {
     private let onClearRefinement: (() -> Void)?
     private let selectionMode: Bool
     let onSelectionChange: (Set<PhotoUID>) -> Void
-    let onPersonProjection: (TimelineSnapshot) -> Void
+    let onProjection: (TimelineSnapshot) -> Void
     private let media: FullMediaProvider?
     private let metadataProvider: PhotoMetadataProvider?
     private let favoriteUIDs: Set<PhotoUID>
@@ -49,7 +49,7 @@ public struct TimelineView: View {
     /// The list that `searchProjection` belongs to.
     @State private var projectedListID: AnyHashable?
     @State private var searchCoordinator: TimelineSearchProjectionCoordinator
-    @State private var photoNames: PhotoNameIndex?
+    @State private var photoNames = TimelineFileNameSearchSource()
     @State private var monthMarkers: [TimelineDateMarker] = []
     @State private var monthMarkerRevision: Int?
     /// The trailing width the date scrubber covers right now; the scroll date label stays left of it.
@@ -86,7 +86,7 @@ public struct TimelineView: View {
         emptyLibraryBackupAction: LibraryEmptyBackupAction? = nil,
         allowsSelectionUpdates: @escaping () -> Bool = { true },
         onSelectionChange: @escaping (Set<PhotoUID>) -> Void = { _ in },
-        onPersonProjection: @escaping (TimelineSnapshot) -> Void = { _ in },
+        onProjection: @escaping (TimelineSnapshot) -> Void = { _ in },
         contextMenuForPhotos: ((Set<PhotoUID>) -> NSMenu?)? = nil,
         onOpen: @escaping (PhotoItem, [PhotoItem]) -> Void = { _, _ in }
     ) {
@@ -121,8 +121,8 @@ public struct TimelineView: View {
         self.onSelectionChange = { selected in
             if allowsSelectionUpdates() { onSelectionChange(selected) }
         }
-        self.onPersonProjection = { snapshot in
-            if allowsSelectionUpdates() { onPersonProjection(snapshot) }
+        self.onProjection = { snapshot in
+            if allowsSelectionUpdates() { onProjection(snapshot) }
         }
         self.emptyLibraryBackupAction = emptyLibraryBackupAction
         self.onOpen = onOpen
@@ -183,8 +183,9 @@ public struct TimelineView: View {
                             onOpen: onOpen,
                             proxy: proxy,
                             contextMenuForPhotos: contextMenuForPhotos,
-                            personResultID: searchKey.personID,
+                            selectionRoute: pickedPerson.map(PhotoFilter.person) ?? collection?.route ?? model.filter,
                             selectionMode: selectionMode,
+                            selectionResultReady: selectionResultReady,
                             allowsPhotoActions: !model.isProvisionalPresentation,
                             isProvisionalPresentation: model.isProvisionalPresentation,
                             allowsPlaceholderContentReady: model.initialLibraryLoadState.allowsPlaceholderContentReady,
@@ -205,7 +206,7 @@ public struct TimelineView: View {
                         )
                         // The grid lies under a sidebar that floats over the library and reads its edge itself.
                         .ignoresSafeArea(edges: [.leading, .bottom])
-                        .onChange(of: !model.isProvisionalPresentation && !isSearchResultPending, initial: true) {
+                        .onChange(of: selectionResultReady, initial: true) {
                             _, shown in proxy?.showsDeletionTargets = shown
                         }
                         .onDisappear { proxy?.showsDeletionTargets = false }
@@ -231,7 +232,7 @@ public struct TimelineView: View {
         .librarySurfaceBackground()
         .task { await model.load() }
         .task(id: projectionQuery) {
-            photoNames = await TimelineFileNameSearchSource.names(forQuery: projectionQuery, from: metadataProvider)
+            await photoNames.load(forQuery: projectionQuery, from: metadataProvider)
         }
         .task(id: searchProjectionRequest) { await resolveSearchProjection() }
         .task(id: markerRequest) { await resolveMonthMarkers(for: markerRequest) }
@@ -301,7 +302,7 @@ public struct TimelineView: View {
             sourceRevision: model.contentRevision,
             query: projectionQuery,
             context: TimelineSearchContext(
-                activeFilter: model.filter, favoriteUIDs: favoriteUIDs, photoNames: photoNames),
+                activeFilter: model.filter, favoriteUIDs: favoriteUIDs, photoNames: photoNames.index),
             semanticMatches: pickedPerson != nil || requiredUIDs == nil ? semanticMatches : nil,
             refinement: refinement,
             requiredUIDs: requiredUIDs,
@@ -313,12 +314,13 @@ public struct TimelineView: View {
     }
 
     private var searchProjectionRequest: TimelineSearchProjectionKey? {
-        guard hasSearchQuery, !isSearchPending, !awaitsCollection else { return nil }
+        guard hasSearchQuery, !isSearchPending, !awaitsCollection, !photoNames.isPending(for: projectionQuery)
+        else { return nil }
         return searchKey
     }
 
     private var resolvedSearchProjection: TimelineSearchProjection? {
-        guard hasSearchQuery, !awaitsCollection, searchProjection?.key == searchKey else { return nil }
+        guard let request = searchProjectionRequest, searchProjection?.key == request else { return nil }
         return searchProjection
     }
 
@@ -351,6 +353,8 @@ public struct TimelineView: View {
     private var isSearchResultPending: Bool {
         hasSearchQuery && collection?.content != .failed && (isSearchPending || usableProjection == nil)
     }
+
+    private var selectionResultReady: Bool { !model.isProvisionalPresentation && !isSearchResultPending }
 
     private var isEmptySearchResult: Bool {
         hasSearchQuery && !isSearchResultPending && usableProjection?.snapshot.isEmpty == true
@@ -391,7 +395,7 @@ public struct TimelineView: View {
         withAnimation(.easeInOut(duration: 0.18)) {
             searchProjection = projection
             projectedListID = listID
-            if key.personID != nil { onPersonProjection(projection.snapshot) }
+            if !model.isProvisionalPresentation { onProjection(projection.snapshot) }
         }
     }
 

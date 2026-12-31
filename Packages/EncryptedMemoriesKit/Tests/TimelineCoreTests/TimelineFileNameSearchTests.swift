@@ -51,9 +51,27 @@ import Testing
         #expect(uids("ÄRGER STRAND", names: names) == [renamed.uid])
     }
 
-    @Test func withoutNamesTheSameQueryFindsNothingByName() {
-        #expect(uids("3350", names: nil).isEmpty)
-        #expect(uids("arger", names: nil).isEmpty)
+    @MainActor @Test func withoutNamesTheSameQueryFindsNothingByName() async {
+        struct Backend: PhotoNameSearchProvider {
+            let names: PhotoNameIndex
+            func photoNameIndex() async -> PhotoNameIndex {
+                if names.isEmpty { withUnsafeCurrentTask { $0?.cancel() } }
+                return names
+            }
+            func endPhotoNameSearch() async { withUnsafeCurrentTask { $0?.cancel() } }
+        }
+        let source = TimelineFileNameSearchSource()
+        let backend = Backend(names: names)
+        await source.load(forQuery: "3350", from: backend)
+        #expect(uids("3350", names: source.index) == [named.uid])
+        await Task { await source.load(forQuery: "next", from: Backend(names: .empty)) }.value
+        #expect(source.isPending(for: "next"))
+        #expect(uids("3350", names: source.index) == [named.uid])
+        await Task { await source.load(forQuery: "", from: backend) }.value
+        #expect(source.index == nil)
+        #expect(!source.isPending(for: ""))
+        #expect(uids("3350", names: source.index).isEmpty)
+        #expect(uids("arger", names: source.index).isEmpty)
     }
 
     @Test func aRenamedPhotoIsFoundByItsNewNameOnly() {

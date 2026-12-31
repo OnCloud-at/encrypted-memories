@@ -107,5 +107,8 @@ final class TimelineSnapshotTests: XCTestCase {
         }
         // Removing nothing returns an equal snapshot.
         XCTAssertEqual(snapshot.removingItems(withUIDs: []), snapshot)
+        let newestFirst = TimelineSnapshot(trustingOrderOf: items.reversed())
+        let remaining = newestFirst.removingItems(withUIDs: [items[2].uid, items[7].uid])
+        XCTAssertEqual(remaining.items, Array(trimmed.items.reversed()))
     }
 }

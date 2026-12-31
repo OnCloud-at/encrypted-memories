@@ -5,6 +5,16 @@ import PhotosCore
 import SwiftUI
 import TimelineCore
 
+public extension View {
+    /// A person search or the visible Years or Months browser can replace the grid entirely.
+    func endSelectionOnPageChange(
+        browsing: Bool, person: Int64?, perform endSelection: @escaping () -> Void
+    ) -> some View {
+        onChange(of: browsing) { endSelection() }
+            .onChange(of: person) { endSelection() }
+    }
+}
+
 /// Native macOS presentation for the shared Core year and month projections.
 /// The existing Metal grid remains the only All Photos surface.
 public struct TimelineTemporalBrowser: View {

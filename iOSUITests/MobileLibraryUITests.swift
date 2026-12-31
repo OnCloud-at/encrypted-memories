@@ -443,6 +443,19 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(openPage("1 of 2").waitForHostedExistence(), "a second match opens in the same viewer")
         back.tap()
         XCTAssertTrue(openPage(first).waitForHostedExistence(), "Back did not return to the photo \(first)")
+
+        match(1, of: 3).tap()
+        XCTAssertTrue(openPage("2 of 3").waitForHostedExistence())
+        app.buttons["viewer.mutation"].firstMatch.tap()
+        let confirm = app.alerts.buttons["trash.confirmDelete"].firstMatch
+        XCTAssertTrue(confirm.waitForHostedExistence(timeout: XCUIApplication.dialogWaitTimeout))
+        confirm.tap()
+        XCTAssertTrue(back.waitForHostedDisappearance())
+        XCTAssertTrue(close.waitForHostedExistence())
+        // The three matches are the newest photos, after the starting photo in the library.
+        let position = first.components(separatedBy: " of ")
+        let total = try XCTUnwrap(position.last.flatMap(Int.init))
+        XCTAssertEqual(opened.value as? String, "\(position[0]) of \(total - 1)")
         close.tap()
         XCTAssertTrue(firstPhoto.waitForHostedExistence(), "the library did not return")
     }

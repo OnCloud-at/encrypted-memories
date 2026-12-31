@@ -23,9 +23,9 @@ import Testing
             model: model, feed: feed,
             allowsSelectionUpdates: { route.hasTimeline },
             onSelectionChange: { selected = $0 },
-            onPersonProjection: { selected = TimelineSnapshot.retainedSelection(selected, in: $0) })
+            onProjection: { selected = TimelineSnapshot.retainedSelection(selected, in: $0) })
 
-        view.onPersonProjection(TimelineSnapshot())
+        view.onProjection(TimelineSnapshot())
         #expect(selected == [mapPhoto])
         view.onSelectionChange([libraryPhoto])
         #expect(selected == [mapPhoto])
@@ -33,7 +33,7 @@ import Testing
         route = .all
         view.onSelectionChange([libraryPhoto])
         #expect(selected == [libraryPhoto])
-        view.onPersonProjection(TimelineSnapshot())
+        view.onProjection(TimelineSnapshot())
         #expect(selected.isEmpty)
     }
 
@@ -62,11 +62,13 @@ import Testing
                 window.contentView = nil
             }
             func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
-            func host() -> MetalGridScrollHost? { descendants(root).compactMap { $0 as? MetalGridScrollHost }.first }
+            func host() -> MetalGridScrollHost? {
+                descendants(window.contentView ?? root).compactMap { $0 as? MetalGridScrollHost }.first
+            }
             func waitUntil(_ condition: () -> Bool) async throws {
                 let deadline = ContinuousClock.now + .seconds(10)
                 while ContinuousClock.now < deadline {
-                    root.layoutSubtreeIfNeeded()
+                    window.contentView?.layoutSubtreeIfNeeded()
                     if condition() { return }
                     try await Task.sleep(for: .milliseconds(10))
                 }
@@ -122,11 +124,122 @@ import Testing
                 func isShown(_ uid: PhotoUID) -> Bool {
                     proxy.showsDeletionTargets && proxy.containsItem?(uid) == true
                 }
+                var toolbar = Set<PhotoUID>()
+                root.rootView = TimelineView(
+                    model: model, feed: feed, proxy: proxy, selectionMode: true, onSelectionChange: { toolbar = $0 })
+                try await waitUntil { host()?.coordinator.selectionMode == true }
+                let grid = try #require(host())
+                func click(_ uid: PhotoUID, modifiers: GridClickModifiers = []) throws {
+                    let grid = try #require(host())
+                    let rect = try #require(grid.coordinator.cellContentRect(forUID: uid))
+                    grid.onCellClick?(CGPoint(x: rect.midX, y: rect.midY), 1, modifiers)
+                }
+                try click(target)
+                try click(excluded)
+                try #require(toolbar == [target, excluded])
+                // Adding the selection to an album ends selection before the next filter is applied.
+                toolbar.removeAll()
+                root.rootView = TimelineView(
+                    model: model, feed: feed, proxy: proxy, onSelectionChange: { toolbar = $0 })
+                try await waitUntil { !grid.coordinator.selectionMode }
+                #expect(grid.coordinator.selectedUIDs.isEmpty)
+
+                // A page switch ends even a pointer selection that overlaps the new collection.
+                try click(target)
+                try click(excluded, modifiers: .command)
+                try #require(toolbar == [target, excluded])
+                toolbar.removeAll()
                 let collection = ShownSmartCollection(id: .pets, content: .photos([target], isComplete: true))
-                root.rootView = TimelineView(model: model, feed: feed, proxy: proxy, collection: collection)
+                var selected: Set = [target, excluded]
+                root.rootView = TimelineView(
+                    model: model, feed: feed, proxy: proxy, routeScrollGeneration: 1, collection: collection,
+                    onSelectionChange: { toolbar = $0 },
+                    onProjection: { selected = TimelineSnapshot.retainedSelection(selected, in: $0) })
                 try await waitUntil { isShown(target) && !isShown(excluded) }
+                #expect(grid.coordinator.selectedUIDs.isEmpty)
+                #expect(toolbar.isEmpty, "A new page must not arm Delete for a previous selection")
+                #expect(selected == [target])
                 #expect(PhotoDeletionPolicy.allows([target], shown: isShown))
                 #expect(!PhotoDeletionPolicy.allows([target, excluded], shown: isShown))
+
+                try click(target)
+                try #require(toolbar == [target])
+                proxy.clearSelection?()
+                #expect(grid.coordinator.selectedUIDs.isEmpty)
+                #expect(toolbar.isEmpty)
+
+                // The picker can already show Years while a search still shows individual photos.
+                var mode = TimelineTemporalMode.allPhotos
+                func endSelection() {
+                    proxy.clearSelection?()
+                    toolbar.removeAll()
+                }
+                func surface(_ query: String, person: Int64? = nil, pending: Bool = false) -> some View {
+                    let browsing = mode.showsBrowser(
+                        for: .all, searchText: query, hasPerson: person != nil, refinement: .all)
+                    return Group {
+                        if browsing {
+                            Color.clear
+                        } else {
+                            TimelineView(
+                                model: model, feed: feed, proxy: proxy, searchText: query,
+                                isSearchPending: pending,
+                                semanticMatches: query.isEmpty ? nil : PhotoSearchMatches(rankedUIDs: [target]),
+                                requiredUIDs: person == nil ? nil : [target], pickedPerson: person,
+                                onSelectionChange: { toolbar = $0 },
+                                onProjection: { toolbar = TimelineSnapshot.retainedSelection(toolbar, in: $0) })
+                        }
+                    }
+                    .endSelectionOnPageChange(browsing: browsing, person: person, perform: endSelection)
+                }
+                let detail = NSHostingView(rootView: surface("beach"))
+                window.contentView = detail
+                try await waitUntil { isShown(target) && !isShown(excluded) && host() != nil }
+                for destination in [TimelineTemporalMode.years, .months] {
+                    if destination == .years {
+                        mode = destination
+                        detail.rootView = surface("beach")
+                    }
+                    try click(target)
+                    try #require(toolbar == [target])
+                    mode = destination
+                    detail.rootView = surface("")
+                    try await waitUntil { host() == nil }
+                    #expect(toolbar.isEmpty)
+                    mode = .allPhotos
+                    detail.rootView = surface("")
+                    try await waitUntil { host() != nil && isShown(target) && isShown(excluded) }
+                    #expect(toolbar.isEmpty, "Returning to the grid must not arm Delete for an unmarked photo")
+                }
+                // Picking another person replaces the grid even if the same photo belongs to both results.
+                for person: Int64 in [1, 2] {
+                    try click(target)
+                    try #require(toolbar == [target])
+                    detail.rootView = surface("", person: person, pending: true)
+                    try await waitUntil { host() == nil }
+                    detail.rootView = surface("", person: person)
+                    try await waitUntil { host() != nil && isShown(target) && !isShown(excluded) }
+                    #expect(host()?.coordinator.selectedUIDs.isEmpty == true)
+                    #expect(toolbar.isEmpty, "A new person result must not arm Delete for an unmarked photo")
+                }
+                window.contentView = root
+
+                let names = AsyncStream<PhotoNameIndex>.makeStream()
+                defer { names.continuation.finish() }
+                func search(selecting: Bool) -> TimelineFeature.TimelineView {
+                    TimelineView(
+                        model: model, feed: feed, proxy: proxy, searchText: "Strand.jpg", selectionMode: selecting,
+                        metadataProvider: DelayedNames(index: names.stream),
+                        onProjection: { selected = TimelineSnapshot.retainedSelection(selected, in: $0) })
+                }
+                root.rootView = search(selecting: false)
+                try await waitUntil { !proxy.showsDeletionTargets }
+                root.rootView = search(selecting: true)
+                try await waitUntil { host() == nil || host()?.coordinator.selectionMode == true }
+                #expect(selected == [target])
+                names.continuation.yield(PhotoNameIndex(names: [target: "Strand.jpg"], revision: 1))
+                try await waitUntil { isShown(target) && !isShown(excluded) }
+                #expect(selected == [target], "A matching photo stays selected while its file name loads")
 
                 await model.select(album)
                 root.rootView = TimelineView(
@@ -389,6 +502,13 @@ import Testing
     let root = timelineFeatureTestCacheRoot("visible")
     return ThumbnailFeed(
         cache: ThumbnailCache(namespace: namespace, rootDirectory: root), loader: VisibleContentThumbnailLoader())
+}
+
+private struct DelayedNames: PhotoNameSearchProvider, PhotoMetadataProvider {
+    let index: AsyncStream<PhotoNameIndex>
+    func photoNameIndex() async -> PhotoNameIndex { await index.first { _ in true } ?? .empty }
+    func endPhotoNameSearch() async {}
+    func metadata(for uid: PhotoUID) async throws -> PhotoMetadata { throw CancellationError() }
 }
 
 private final class VisibleContentRepository: PhotosRepository, @unchecked Sendable {

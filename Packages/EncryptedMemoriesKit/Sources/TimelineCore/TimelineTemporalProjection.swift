@@ -6,6 +6,13 @@ public enum TimelineTemporalMode: String, CaseIterable, Codable, Sendable {
     case years
     case months
     case allPhotos
+
+    public func showsBrowser(
+        for route: PhotoFilter, searchText: String, hasPerson: Bool, refinement: TimelineRefinement
+    ) -> Bool {
+        self != .allPhotos && route == .all && !hasPerson && !refinement.isActive
+            && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 }
 
 /// The lifecycle state of a temporal projection snapshot.

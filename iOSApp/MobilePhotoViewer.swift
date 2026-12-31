@@ -24,12 +24,17 @@ import VisionKit
 /// titles, video-playback and pinch-to-close semantics come from shared `PhotoViewerCore` and the shared
 /// backend - no viewer business logic is reimplemented per platform.
 struct MobilePhotoViewer: View {
+    struct SimilarPhotoSource {
+        let replaceMatches: (MobileViewerPresentation) -> Void
+        let remove: (PhotoUID) -> Void
+    }
+
     @AppStorage(AppSettingsKey.mapAndPlacesEnabled) private var mapAndPlacesEnabled =
         AppSettingsDefault.mapAndPlacesEnabled
     private var items: [PhotoItem] { pages.items }
     /// Changes whenever `items` changes, so the pager compares one number instead of the whole collection.
     @State private var itemsRevision = 0
-    private let replaceMatches: ((MobileViewerPresentation) -> Void)?
+    private let source: SimilarPhotoSource?
     @State private var matches: MobileViewerPresentation?
     @State private var showsMatches = false
     let context: ViewerCollectionContext
@@ -109,15 +114,15 @@ struct MobilePhotoViewer: View {
         libraryModel: MobileLibraryModel,
         viewerRouter: MobileViewerRouter,
         showsInfoInitially: Bool = false,
-        followsLibraryReplacements: Bool = false, replaceMatches: ((MobileViewerPresentation) -> Void)? = nil,
+        followsLibraryReplacements: Bool = false, source: SimilarPhotoSource? = nil,
         duplicateGroup: ExactDuplicatesModel.ViewerGroup? = nil,
-        openPerson: @escaping (FacePersonID) -> Void = { _ in }
+        openPerson: @escaping (FacePersonID) -> Void
     ) {
         _showInfo = State(initialValue: showsInfoInitially)
         _infoReshow = State(
             initialValue: MobileViewerInfoReshow(
                 isPhone: UIDevice.current.userInterfaceIdiom == .phone, showInfo: showsInfoInitially))
-        self.replaceMatches = replaceMatches
+        self.source = source
         self.context = context
         self.libraryModel = libraryModel
         self.viewerRouter = viewerRouter
@@ -179,7 +184,8 @@ struct MobilePhotoViewer: View {
                     MobilePhotoViewer(
                         items: matches.items, startIndex: matches.index, context: matches.context,
                         libraryModel: libraryModel, viewerRouter: viewerRouter,
-                        replaceMatches: { self.matches = $0 }, openPerson: openPerson
+                        source: SimilarPhotoSource(replaceMatches: { self.matches = $0 }, remove: removeFromPages),
+                        openPerson: openPerson
                     )
                     .id(matches.id)
                 }
@@ -230,7 +236,7 @@ struct MobilePhotoViewer: View {
                             }
                         },
                         onCloseRequested: {
-                            if replaceMatches != nil { viewerRouter.presentation = nil } else { dismiss() }
+                            if source != nil { viewerRouter.presentation = nil } else { dismiss() }
                         }
                     )
                     .id(item.uid)
@@ -556,7 +562,7 @@ struct MobilePhotoViewer: View {
 
     /// Close is the primary navigation control: it stays at the top of a vertical bar and never overflows.
     private var viewerCloseItem: some ToolbarContent {
-        let title = replaceMatches != nil ? L10n.string("toolbar.back") : String(localized: "viewer.close_a11y")
+        let title = source != nil ? L10n.string("toolbar.back") : String(localized: "viewer.close_a11y")
         return ToolbarItem(placement: .cancellationAction) {
             Button {
                 dismiss()
@@ -1049,17 +1055,22 @@ struct MobilePhotoViewer: View {
                 try await libraryModel.revertEditedPhoto(main: base, original: original, using: reverter)
                 // The screen behind the viewer must hear of the revert although the viewer may be gone by then, so
                 // this belongs here and not in `onSuccess`, which only closes the viewer.
-                viewerRouter.noteCompletedMutation(uid: base.uid)
+                noteCompletedMutation(uid: base.uid)
             },
             onSuccess: { dismiss() },
             onFailureAfterClose: { [viewerRouter] in viewerRouter.noteRevertFailedAfterViewerClosed() })
+    }
+
+    private func noteCompletedMutation(uid: PhotoUID) {
+        viewerRouter.noteCompletedMutation(uid: uid)
+        source?.remove(uid)
     }
 
     private func confirmMoveToTrash(_ request: MobileLibraryModel.TrashRequest) {
         selection.performTrash(request, in: libraryModel) {
             uids in
             guard let uid = uids.first else { return }
-            viewerRouter.noteCompletedMutation(uid: uid)
+            noteCompletedMutation(uid: uid)
             dismiss()
         }
     }
@@ -1075,7 +1086,7 @@ struct MobilePhotoViewer: View {
                 try await libraryModel.restoreItems([item])
                 // The remote restore is authoritative even if the viewer paged or disappeared while waiting.
                 // Always reconcile the source route; the request generation gates presentation only.
-                viewerRouter.noteCompletedMutation(uid: uid)
+                noteCompletedMutation(uid: uid)
                 restoreTask = nil
                 isRestoring = false
                 guard requestGeneration == restoreRequestGeneration,
@@ -1141,9 +1152,18 @@ struct MobilePhotoViewer: View {
 
     private func presentMatches() {
         guard let matches else { return }
-        if let replaceMatches { return replaceMatches(matches) }
+        if let source { return source.replaceMatches(matches) }
         imageStore.keepCurrentImage()
         showsMatches = true
+    }
+
+    private func removeFromPages(_ uid: PhotoUID) {
+        guard pages.index(of: uid) != nil else { return }
+        guard let remaining = ViewerReplacementFollow.removing(uid, from: pages, current: index) else {
+            dismiss()
+            return
+        }
+        apply(remaining)
     }
 
     /// Swaps photos that the backup replaced for their replacement; see `ViewerReplacementFollow`.
@@ -1157,6 +1177,10 @@ struct MobilePhotoViewer: View {
         else { return }
         // A returning UID, such as the tile of a second edit, must not show the image of its last showing.
         imageStore.forget(followed.arrived)
+        apply(followed)
+    }
+
+    private func apply(_ followed: ViewerReplacementFollow.Followed) {
         pages = followed.pages
         itemsRevision &+= 1
         index = followed.current
@@ -1225,7 +1249,7 @@ struct MobilePhotoViewer: View {
                     seriesModel = nil
                     guard seriesDissolved else { return }
                     // The series left the library: the source route reconciles and the viewer closes.
-                    viewerRouter.noteCompletedMutation(uid: base.uid)
+                    noteCompletedMutation(uid: base.uid)
                     dismiss()
                 }
             )

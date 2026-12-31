@@ -21,6 +21,16 @@ public enum ViewerReplacementFollow {
         public let arrived: [PhotoUID]
     }
 
+    /// Only a confirmed removal may drop a page without a replacement. Keep the open photo if possible,
+    /// otherwise show its neighbour. No remaining page means the viewer closes.
+    public static func removing(_ uid: PhotoUID, from pages: TimelineSnapshot, current: Int) -> Followed? {
+        guard pages.items.indices.contains(current) else { return nil }
+        let remaining = pages.removingItems(withUIDs: [uid])
+        guard !remaining.isEmpty else { return nil }
+        let selected = remaining.index(of: pages.items[current].uid) ?? min(current, remaining.count - 1)
+        return Followed(pages: remaining, current: selected, arrived: [])
+    }
+
     /// The collection with each replaced photo swapped for its newest replacement in `timeline`, or nil when no
     /// photo changed. The open page `current` swaps first, so it wins when two photos share one replacement.
     public static func follow(
