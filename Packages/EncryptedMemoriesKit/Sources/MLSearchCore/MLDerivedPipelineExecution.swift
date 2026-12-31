@@ -84,9 +84,11 @@ public enum MLPipelineDeferralReason: String, Codable, Equatable, Hashable, Send
     case sourceNotResident
     /// Another stage of the same photo must settle first.
     case dependencyNotSettled
+    case requestCancelled
 }
 
 public enum MLPipelineSuspensionReason: String, Codable, Equatable, Hashable, Sendable {
+    case requestCancelled
     case resourcePolicy
     case thermal
     case lowPower
@@ -113,7 +115,7 @@ public enum MLPipelineStageOutcome: Equatable, Sendable {
     /// a skip or failure, and prevents the same empty request from being repeated forever.
     case completedEmpty
     case skipped(MLPipelineSkipReason)
-    /// The input is valid but not locally resident yet. Deferrals never consume the failure retry budget.
+    /// The input can be retried later without consuming the failure retry budget.
     case deferred(reason: MLPipelineDeferralReason, retryAfter: Date?)
     case retryableFailure(reason: MLPipelineFailureReason, retryAfter: Date?)
     case permanentInputFailure(reason: MLPipelineFailureReason)
@@ -286,6 +288,8 @@ public enum MLDerivedPipelineStopReason: Equatable, Sendable {
     case drained
     case workQuantumCompleted
     case retryPending
+    /// An image or its request was interrupted. Resume it when the next lease permits work.
+    case inputReleased
     case policySuspended
     case cancelled
     case storageFailure
@@ -294,10 +298,16 @@ public enum MLDerivedPipelineStopReason: Equatable, Sendable {
 public struct MLDerivedPipelinePassOutcome: Equatable, Sendable {
     public let reason: MLDerivedPipelineStopReason
     public let progress: MLDerivedPipelineProgress
+    /// Keep the interrupted photo separate from the stop reason, which is logged.
+    let interrupted: PhotoUID?
+    /// The exact request eligible for an immediate retry across resource leases.
+    var cancelledRequest: MLDerivedPipelineWorkItem?
 
-    public init(reason: MLDerivedPipelineStopReason, progress: MLDerivedPipelineProgress) {
+    public init(reason: MLDerivedPipelineStopReason, progress: MLDerivedPipelineProgress, interrupted: PhotoUID? = nil)
+    {
         self.reason = reason
         self.progress = progress
+        self.interrupted = interrupted
     }
 }
 

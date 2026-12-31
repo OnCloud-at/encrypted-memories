@@ -136,6 +136,8 @@ public struct TimelineSearchQuery: Equatable, Sendable {
     }
 
     private let terms: [Term]
+    /// Only free text can match the date of a photo or its section.
+    private let needsDateFields: Bool
     /// Every token as typed, smart tokens included; a file name match compares these with the name.
     private let tokens: [String]
 
@@ -148,6 +150,10 @@ public struct TimelineSearchQuery: Equatable, Sendable {
                 .text(token)
             }
         }
+        needsDateFields = terms.contains { term in
+            if case .text = term { return true }
+            return false
+        }
     }
 
     public var isEmpty: Bool { terms.isEmpty }
@@ -155,7 +161,7 @@ public struct TimelineSearchQuery: Equatable, Sendable {
     func matches(item: PhotoItem, in section: TimelineSection, context: TimelineSearchContext) -> Bool {
         let name = context.photoNames?.normalizedName(of: item.uid)
         lazy var haystack: String = {
-            var text = Self.searchText(for: item, in: section)
+            var text = Self.searchText(for: item, in: section, includeDates: needsDateFields)
             if let name { text += " " + name }
             return text
         }()
@@ -249,7 +255,7 @@ public struct TimelineSearchQuery: Equatable, Sendable {
         }
     }
 
-    private static func searchText(for item: PhotoItem, in section: TimelineSection) -> String {
+    private static func searchText(for item: PhotoItem, in section: TimelineSection, includeDates: Bool) -> String {
         var fields: [String] = [
             item.uid.nodeID,
             item.uid.volumeID,
@@ -260,9 +266,11 @@ public struct TimelineSearchQuery: Equatable, Sendable {
             section.title,
         ]
 
-        fields.append(contentsOf: dateFields(for: item.captureTime))
-        if gregorianUTC.isDate(item.captureTime, inSameDayAs: section.date) == false {
-            fields.append(contentsOf: dateFields(for: section.date))
+        if includeDates {
+            fields.append(contentsOf: dateFields(for: item.captureTime))
+            if gregorianUTC.isDate(item.captureTime, inSameDayAs: section.date) == false {
+                fields.append(contentsOf: dateFields(for: section.date))
+            }
         }
         fields.append(contentsOf: item.tags.map(\.title))
 

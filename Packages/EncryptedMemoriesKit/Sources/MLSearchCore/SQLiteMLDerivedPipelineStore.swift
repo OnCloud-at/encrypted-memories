@@ -752,6 +752,7 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
         guard !tokens.isEmpty, limit > 0 else { return [] }
         return lock.withLock {
             guard
+                let db,
                 let accountKey = accountKeyLocked(identifier: key.accountIdentifier, create: false),
                 let artifactIDs = artifactIDsLocked(for: key, create: false),
                 !artifactIDs.isEmpty
@@ -773,21 +774,33 @@ public final class SQLiteMLDerivedPipelineStore: MLDerivedPipelineStore, @unchec
                     }
                 }
             } catch { return [] }
-            guard digestGroups.allSatisfy({ !$0.isEmpty }) else { return [] }
+            guard let firstGroup = digestGroups.first, digestGroups.allSatisfy({ !$0.isEmpty }) else { return [] }
 
-            let conditions = digestGroups.map { group in
+            var source = "ml_derived_assets a"
+            var order = "a.asset_id"
+            var requiredGroups = digestGroups[...]
+            // Start with the token lookup index. UNION keeps asset IDs unique across artifacts.
+            if firstGroup.count <= sqlite3_limit(db, SQLITE_LIMIT_COMPOUND_SELECT, -1) {
+                let matches = firstGroup.indices.map { index in
+                    "SELECT asset_id FROM ml_derived_tokens WHERE artifact_id=?\(2 * index + 2) AND token_digest=?"
+                }.joined(separator: " UNION ")
+                source = "(\(matches)) m CROSS JOIN ml_derived_assets a ON a.asset_id=m.asset_id"
+                order = "m.asset_id"
+                requiredGroups = requiredGroups.dropFirst()
+            }
+            let conditions = requiredGroups.map { group in
                 let pairs = Array(repeating: "(t.artifact_id=? AND t.token_digest=?)", count: group.count)
                     .joined(separator: " OR ")
-                return "EXISTS(SELECT 1 FROM ml_derived_tokens t WHERE t.asset_id=a.asset_id AND (\(pairs)))"
-            }.joined(separator: " AND ")
+                return " AND EXISTS(SELECT 1 FROM ml_derived_tokens t WHERE t.asset_id=a.asset_id AND (\(pairs)))"
+            }.joined()
             var stmt: OpaquePointer?
             guard
                 prepare(
                     """
                     SELECT a.volume_id, a.node_id
-                    FROM ml_derived_assets a
-                    WHERE a.account_key=? AND \(conditions)
-                    ORDER BY a.asset_id
+                    FROM \(source)
+                    WHERE a.account_key=?1\(conditions)
+                    ORDER BY \(order)
                     LIMIT ?;
                     """,
                     &stmt

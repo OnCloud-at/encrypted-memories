@@ -131,6 +131,15 @@ import Testing
             }
             await #expect(throws: CancellationError.self) { try await cancelled.value }
             #expect(try store.analyzedPhotos().isEmpty)
+            // Releasing the model can cancel inference without cancelling the step.
+            let attempts = Atomic(0)
+            let pending = try await Analyzer.$duringAnalysis.withValue({
+                if attempts.wrappingAdd(1, ordering: .relaxed).oldValue == 1 { throw CancellationError() }
+            }) {
+                try await pass.runStep(maximumPhotos: 2) { true }
+            }
+            #expect(pending)
+            #expect(try store.analyzedPhotos() == [uid("a")])
             #expect(try await pass.runStep(maximumPhotos: 2) { true } == false)
             #expect(try store.analyzedPhotos().count == 2)
         }

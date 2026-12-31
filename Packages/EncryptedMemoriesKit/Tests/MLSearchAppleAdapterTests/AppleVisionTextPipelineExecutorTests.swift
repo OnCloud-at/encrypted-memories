@@ -4,6 +4,7 @@ import CoreText
 import Foundation
 import MLSearchCore
 import PhotosCore
+import Synchronization
 import Testing
 import Vision
 
@@ -25,32 +26,131 @@ import Vision
         #expect(try #require(unsupported.first).outcome == .skipped(.unsupportedCapability))
     }
 
-    @Test func failureMappingPreservesTextCancellation() {
+    @Test func backgroundUnavailableStagesStayPendingInsteadOfBecomingUnsupported() async throws {
         struct OtherError: Error {}
-        let cases: [(any Error, AppleVisionPipelineExecutor.ArtifactAnalysisResult)] = [
-            (CancellationError(), .retryableFailure(.analysisFailed)),
-            (AppleVisionComputePolicy.UnavailableInBackground(), .suspended),
-            (MLAnalysisContractError.nativeKindMismatch, .permanentFailure(.invalidArtifactContract)),
-            (OtherError(), .retryableFailure(.analysisFailed)),
-            (AppleVisionExecutorError.unsupportedRevision, .retryableFailure(.analysisFailed)),
+        let cases: [(any Error, MLPipelineStageOutcome)] = [
+            (AppleVisionComputePolicy.UnavailableInBackground(), .suspended(.resourcePolicy)),
+            (MLAnalysisContractError.nativeKindMismatch, .permanentInputFailure(reason: .invalidArtifactContract)),
+            (OtherError(), .retryableFailure(reason: .analysisFailed, retryAfter: nil)),
+            (AppleVisionExecutorError.unsupportedRevision, .retryableFailure(reason: .analysisFailed, retryAfter: nil)),
         ]
+        let source = CountingVisionImageSource(outcome: .image(try sourceImage()))
         for (error, expected) in cases {
-            #expect(AppleVisionPipelineExecutor.failureResult(for: error) == expected)
+            var kinds: [MLNativeAnalysisKind] = [.textRecognition, .documentRecognition, .barcodeDetection]
+            let checksDocumentPage = expected == .suspended(.resourcePolicy)
+            if checksDocumentPage { kinds.append(.imageClassification) }
+            let plan = try makePlan(kinds: kinds, documentPage: checksDocumentPage)
+            let executor = AppleVisionPipelineExecutor(imageSource: source, analyze: { _, _ in throw error })
+            let results = await executor.execute(plan)
+            #expect(results.count == plan.workItems.count)
+            for result in results { #expect(result.outcome == expected) }
         }
-        #expect(AppleVisionPipelineExecutor.textPathFailureResult(for: CancellationError()) == nil)
-        #expect(
-            AppleVisionPipelineExecutor.textPathFailureResult(for: AppleVisionExecutorError.unsupportedRevision)
-                == .retryableFailure(.analysisFailed))
+        try await checkInterruptedDocumentPage(allPages: false)
+        try await checkInterruptedDocumentPage(allPages: true)
     }
 
-    @Test func backgroundUnavailableStagesStayPendingInsteadOfBecomingUnsupported() async throws {
+    private func checkInterruptedDocumentPage(allPages: Bool) async throws {
+        let capabilities = MLNativeAnalysisCapabilitySnapshot(
+            providerIdentifier: "apple.vision", sdkIdentifier: "fixture",
+            capabilities: [MLNativeAnalysisKind.documentRecognition, .imageClassification].map {
+                .init(
+                    kind: $0, implementationIdentifier: $0.rawValue, availability: .available,
+                    selectedRevision: "revision1", supportedRevisions: ["revision1"])
+            })
+        let configuration = try MLNativeSearchConfiguration(
+            accountIdentifier: "fixture", capabilitySnapshot: capabilities)
+        let key = configuration.executionKey
+        let text = try #require(key.artifacts.first { configuration.backendsByArtifact[$0] == .documentText })
+        let documents = try #require(key.artifacts.first { $0.stageID == SmartCollectionID.documents.stageID })
+        let assets = try ["a", "b"].map {
+            try MLPipelineAssetRevision(uid: PhotoUID(volumeID: "volume", nodeID: $0), sourceRevision: "photo")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keys = MLSearchKeyDerivation.localDerivedDataKeys(accountUID: "fixture", keyPassword: "fixture")
+        let store = try #require(
+            SQLiteMLDerivedPipelineStore(
+                url: root.appendingPathComponent("derived.sqlite"), cipher: CryptoKitMLDerivedDataCipher(keys: keys)))
+        defer { store.close() }
+        try #require(store.enqueue(assets, for: key))
+        let words = (0..<8).map { "word\($0)" }
+        try #require(
+            store.commit(
+                assets.map {
+                    .init(
+                        workItem: .init(asset: $0, artifact: text),
+                        outcome: .completed(.init(payload: Data(), normalizedSearchTokens: words)))
+                }, for: key, now: .distantPast))
+
+        if !allPages {
+            try #require(
+                store.commit(
+                    [
+                        .init(
+                            workItem: .init(asset: assets[1], artifact: documents),
+                            outcome: .deferred(reason: .sourceNotResident, retryAfter: .distantPast))
+                    ],
+                    for: key, now: .distantPast))
+        }
+
+        let attempts = Mutex(0)
         let executor = AppleVisionPipelineExecutor(
             imageSource: CountingVisionImageSource(outcome: .image(try sourceImage())),
             resultAnalyzer: { _, contexts in
-                Dictionary(uniqueKeysWithValues: contexts.keys.map { ($0, .suspended) })
-            })
-        let results = await executor.execute(try makePlan(kinds: [.textRecognition, .barcodeDetection]))
-        #expect(results.allSatisfy { $0.outcome == .suspended(.resourcePolicy) })
+                guard let context = contexts[.imageClassification] else {
+                    Issue.record("The settled document text must not be reprocessed")
+                    return [:]
+                }
+                let attempt = attempts.withLock { count in
+                    count += 1
+                    return count
+                }
+                if attempt == 1 { return [.imageClassification: .suspended(.resourcePolicy)] }
+                if attempt <= (allPages ? 5 : 3) { return [.imageClassification: .suspended(.requestCancelled)] }
+                guard
+                    let artifact = try? MLNativeClassificationArtifact(
+                        context: context, classifications: [.init(identifier: "printed_page", confidence: 0.9)]),
+                    let payload = try? JSONEncoder().encode(artifact)
+                else {
+                    Issue.record("Could not encode the document classifier result")
+                    return [:]
+                }
+                return [.imageClassification: .completed(.init(payload: payload))]
+            },
+            storedWords: { try store.wordCount(for: $0, artifact: text, accountIdentifier: key.accountIdentifier) })
+        let runtime = MLNativeSearchRuntime(
+            configuration: configuration, store: store, executor: executor,
+            runnerConfiguration: .init(chunkSize: 2, retryDelay: 120, maximumConcurrentDerivedAssets: 1))
+        func quantum(maximumAssets: Int = 2) async -> MLDerivedPipelinePassOutcome {
+            await runtime.indexQuantum(
+                assets: assets, libraryGeneration: 1, allowsDestructiveReconciliation: true,
+                destructiveReconciliationIsAuthorized: { true }, maximumAssets: maximumAssets,
+                maximumConcurrentAssets: 1,
+                shouldContinue: { true }, observer: .init())
+        }
+        let policy = await quantum()
+        #expect(policy.reason == .policySuspended && policy.progress.retryPending == (allPages ? 0 : 1))
+        let first = await quantum()
+        #expect(first.reason == .inputReleased && first.progress.retryPending == (allPages ? 0 : 1))
+        let second = await quantum(maximumAssets: allPages ? 2 : 1)
+        if allPages { _ = await quantum() }
+        let waiting = await quantum()
+        #expect(waiting.reason == .retryPending && !waiting.progress.isComplete)
+        #expect(second.progress.retryPending == (allPages ? 1 : 2))
+        #expect(second.reason == (allPages ? .inputReleased : .workQuantumCompleted))
+        #expect(waiting.progress.retryPending == (allPages ? 2 : 1))
+        let hits = try store.stageResults(for: documents, accountIdentifier: key.accountIdentifier)
+        #expect(hits?.uids ?? [] == (allPages ? [] : [assets[1].uid]))
+        #expect(store.search(normalizedTokens: ["word0"], in: key, limit: 2).count == 2)
+
+        let eligible = try store.nextWorkBatch(for: key, limit: 2, now: .distantFuture)
+        #expect(eligible.map(\.attempts) == (allPages ? [0, 0] : [0]))
+        let completed = await MLIndexRunner.runDerivedPass(
+            key: key, store: store, executor: executor, now: { .distantFuture })
+        #expect(completed.reason == .drained && completed.progress.isComplete)
+        #expect(
+            try store.stageResults(for: documents, accountIdentifier: key.accountIdentifier)?.uids
+                == Set(assets.map(\.uid)))
     }
 
     @Test func missingOutputCompletesOnlyThatStageAsEmpty() async throws {
@@ -142,6 +242,33 @@ import Vision
             storedWords: { _ in storedWords })
         let kinds: [MLNativeAnalysisKind] = (text == nil ? [] : [.documentRecognition]) + [.imageClassification]
         return try #require(await executor.execute(try makePlan(kinds: kinds, documentPage: true)).last).outcome
+    }
+
+    @Test(arguments: [false, true])
+    func releasingMLImagesRejectsLateDecodeAndAllowsFreshRequests(cancel: Bool) async throws {
+        let image = try sourceImage()
+        let gate = ImageSourceDecodeGate()
+        let source = CachedThumbnailMLImageSource(resolve: { _ in
+            await gate.decode()
+            return .image(image)
+        })
+        let plan = try makePlan(kinds: [.textRecognition, .barcodeDetection])
+        let executor = AppleVisionPipelineExecutor(imageSource: source) { _, _ in
+            Issue.record("A decode from before memory release must be discarded")
+            return [:]
+        }
+        let first = Task { await executor.execute(plan) }
+        await gate.waitForStart()
+        if cancel { first.cancel() } else { await source.releaseMemory() }
+        await gate.release()
+        let expected: MLPipelineStageOutcome = cancel ? .cancelled : .suspended(.memoryPressure)
+        #expect(await first.value.map(\.outcome) == [expected, expected])
+        #expect(await gate.calls == 1)
+        guard case .image = await source.image(for: plan.asset.uid) else {
+            Issue.record("The next decode in the new epoch must work")
+            return
+        }
+        #expect(await gate.calls == 2)
     }
 
     @Test func unavailableCachedImageDefersAllStagesWithoutConsumingFailureBudget() async throws {
@@ -512,10 +639,12 @@ import Vision
                 space: CGColorSpaceCreateDeviceRGB(),
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ))
+        let page = CGRect(x: 0, y: 0, width: width, height: height)
         context.setFillColor(CGColor(gray: 1, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.fill(page)
         context.setStrokeColor(CGColor(gray: 0.1, alpha: 1))
         context.setLineWidth(4)
+        context.stroke(page.insetBy(dx: 50, dy: 50))
         for x in [100, 600, 1_100] {
             context.move(to: CGPoint(x: x, y: 600))
             context.addLine(to: CGPoint(x: x, y: 1_050))
@@ -585,5 +714,31 @@ private actor CountingVisionImageSource: CoreMLImageSource {
     func image(for uid: PhotoUID) async -> CoreMLImageSourceOutcome {
         calls += 1
         return outcome
+    }
+}
+
+private actor ImageSourceDecodeGate {
+    private(set) var calls = 0
+    private var started: CheckedContinuation<Void, Never>?
+    private var blocked: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    func decode() async {
+        calls += 1
+        started?.resume()
+        started = nil
+        guard !released else { return }
+        await withCheckedContinuation { blocked = $0 }
+    }
+
+    func waitForStart() async {
+        guard calls == 0 else { return }
+        await withCheckedContinuation { started = $0 }
+    }
+
+    func release() {
+        released = true
+        blocked?.resume()
+        blocked = nil
     }
 }

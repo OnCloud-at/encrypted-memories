@@ -327,6 +327,8 @@ extension SQLiteFaceStore {
             try name("Other", small.id, in: store)
             let before = try store.persons(minimumPhotos: 1)
             try #require(before.map(\.photoCount) == [501, 2])
+            #expect(before[0].visiblePhotoUIDs == Set(inputs.prefix(501).map(\.uid)))
+            #expect(before[1].visiblePhotoUIDs == Set(inputs.suffix(2).map(\.uid)))
             let winner = before[0].id
             // Fail while saving the final details, after the membership pages were written.
             try execute(
@@ -924,6 +926,20 @@ extension SQLiteFaceStore {
         #expect(groups.bestMatch(for: anna, excluding: []) == first)
         #expect(groups.bestMatch(for: ben, excluding: []) == nil)
         #expect(groups.bestMatch(for: [0, 0, 1, 0], excluding: []) == third)
+
+        let fourth = FacePersonID.new()
+        let newVector: ContiguousArray<Float32> = [0, 0, 0, 1]
+        groups.add([0, 0, 1, 0], to: third)
+        groups.add(newVector, to: fourth)
+        groups.add(newVector, to: fourth)
+        #expect(groups.bestMatch(for: newVector, excluding: []) == nil)
+        for _ in 0..<3 { groups.add(newVector, to: third) }
+        #expect(groups.bestMatch(for: newVector, excluding: []) == third)
+
+        groups = FaceGroups(dimension: 4, maximumGroups: 1)
+        groups.add(ben, to: second)
+        groups.add(newVector, to: fourth)
+        #expect(groups.bestMatch(for: newVector, excluding: []) == fourth)
     }
 
     @Test func aRemovedPhotoLeavesNoTraceInTheMainFile() throws {

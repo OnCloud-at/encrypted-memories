@@ -8,6 +8,8 @@ public enum MLEmbeddingOutcome: Sendable {
     case embedded(ContiguousArray<Float32>)
     case permanentFailure(reason: String)
     case transientFailure
+    /// Resume this asset when policy permits work again, without waiting for a missing input.
+    case suspended
 }
 
 /// Produces an embedding for one asset. Implementations run off-main and own their pixel
@@ -28,6 +30,8 @@ public struct MLIndexPassOutcome: Sendable {
     public let newPermanentFailures: Set<PhotoUID>
     /// Progress snapshot at the end of the pass.
     public let progress: MLIndexProgress
+    /// Releasing the model or image can interrupt even the first asset in a quantum.
+    var interrupted: PhotoUID?
 
     /// Coverage derived from the pass partition. This avoids a second full membership query
     /// after the planner already classified every asset.
@@ -231,7 +235,8 @@ public actor MLIndexRunner {
             pendingCount,
             maximumAssets.map { max(1, $0) } ?? pendingCount
         )
-        var completed = passLimit == pendingCount
+        var stopAfterCommit = false
+        var interrupted: PhotoUID?
         var chunkStart = 0
         var processedFromPlan = 0
         var retryUIDs: [PhotoUID] = []
@@ -247,20 +252,14 @@ public actor MLIndexRunner {
             var failureRecords: [MLIndexFailureRecord] = []
             records.reserveCapacity(chunk.count)
             failureRecords.reserveCapacity(chunk.count)
-            var chunkTransient = 0
             var chunkTransientUIDs: [PhotoUID] = []
-            var processedCount = 0
-            var stopAfterCommit = false
-
             for uid in chunk {
                 guard shouldContinue(), passShouldContinue(), !Task.isCancelled else {
-                    completed = false
                     stopAfterCommit = true
                     break
                 }
 
                 let outcome = await embedder.embed(uid: uid, descriptor: descriptor)
-                processedCount += 1
                 switch outcome {
                 case .embedded(let vector):
                     guard vector.count == descriptor.embeddingDimension,
@@ -293,21 +292,20 @@ public actor MLIndexRunner {
                             updatedAt: now()
                         ))
                 case .transientFailure:
-                    chunkTransient += 1
-                    chunkTransientUIDs.append(uid)
-                // Cache misses and temporary resource pressure are expected during the
-                // initial crawl. They stay pending in the pass result; persisting them
-                // would turn every retry into a large write-only SQLite workload.
+                    // Cancellation interrupts inference. Resume here instead of deferring this photo as missing.
+                    if !Task.isCancelled { chunkTransientUIDs.append(uid) }
+                case .suspended:
+                    interrupted = uid
                 }
                 // Cancellation may arrive while CoreML is executing. Persist this completed
                 // asset, then return without starting another inference.
-                if Task.isCancelled {
-                    completed = false
+                if interrupted != nil || Task.isCancelled {
                     stopAfterCommit = true
                     break
                 }
             }
 
+            let processedCount = records.count + failureRecords.count + chunkTransientUIDs.count
             guard processedCount > 0 else { break }
             processedFromPlan += processedCount
 
@@ -326,7 +324,7 @@ public actor MLIndexRunner {
                 indexed: stored.indexed,
                 skippedAlreadyIndexed: stored.skippedAlreadyIndexed,
                 permanentFailure: (failuresPersisted ? failureRecords.count : 0) + stored.permanentFailure,
-                transientFailure: chunkTransient
+                transientFailure: chunkTransientUIDs.count
                     + (failuresPersisted ? 0 : failureRecords.count)
                     + stored.transientFailure
             )
@@ -338,7 +336,6 @@ public actor MLIndexRunner {
             // distinct from an embedder transient miss, which remains eligible for ordinary
             // retry scheduling below.
             guard stored.transientFailure == 0, failuresPersisted else {
-                completed = false
                 semanticQuantumPlan = nil
                 progress.phase = .failed(message: "storage unavailable")
                 observer.reportProgressUpdated(progress)
@@ -356,6 +353,9 @@ public actor MLIndexRunner {
         }
 
         if usesQuantumPlan {
+            // The cached plan and this one share the retry buffer. Drop the cache only after
+            // the last suspension, so appending can reuse the buffer without copying the prefix.
+            semanticQuantumPlan = nil
             quantumPlan.nextOffset += processedFromPlan
             quantumPlan.deferred.append(contentsOf: retryUIDs)
             quantumPlan.indexed += aggregate.indexed + aggregate.skippedAlreadyIndexed
@@ -375,9 +375,10 @@ public actor MLIndexRunner {
 
         return MLIndexPassOutcome(
             report: aggregate,
-            ranToCompletion: completed,
+            ranToCompletion: !stopAfterCommit && passLimit == pendingCount,
             newPermanentFailures: newPermanent,
-            progress: progress
+            progress: progress,
+            interrupted: interrupted
         )
     }
 
@@ -389,6 +390,7 @@ public actor MLIndexRunner {
         executor: any MLDerivedPipelineExecutor,
         configuration: Configuration = Configuration(),
         maximumAnalysisPlans: Int? = nil,
+        previouslyCancelled: MLDerivedPipelineWorkItem? = nil,
         shouldContinue: @escaping @Sendable () -> Bool = { true },
         now: @escaping @Sendable () -> Date = { Date() },
         observer: MLDerivedPipelineObserver = MLDerivedPipelineObserver()
@@ -439,7 +441,10 @@ public actor MLIndexRunner {
             var committedResults: [MLPipelineStageResult] = []
             committedResults.reserveCapacity(work.count)
             var stopReason: MLDerivedPipelineStopReason?
+            var interrupted: PhotoUID?
+            var cancelledRequest: MLDerivedPipelineWorkItem?
             var deferredWorkSeen = false
+            var deferredRequestSeen = false
 
             var planOffset = 0
             while planOffset < plans.count {
@@ -486,6 +491,28 @@ public actor MLIndexRunner {
                         switch result.outcome {
                         case .cancelled:
                             stopReason = .cancelled
+                        case .suspended(.requestCancelled) where shouldContinue() && !Task.isCancelled:
+                            if let previouslyCancelled, previouslyCancelled.asset == item.asset,
+                                previouslyCancelled.artifact == item.artifact
+                            {
+                                deferredWorkSeen = true
+                                deferredRequestSeen = true
+                                committedResults.append(
+                                    .init(
+                                        workItem: item,
+                                        outcome: .deferred(
+                                            reason: .requestCancelled,
+                                            retryAfter: currentTime.addingTimeInterval(configuration.retryDelay))))
+                            } else if stopReason == nil {
+                                cancelledRequest = item
+                                stopReason = .inputReleased
+                                interrupted = item.asset.uid
+                            }
+                        case .suspended(.memoryPressure):
+                            if stopReason == nil {
+                                stopReason = .inputReleased
+                                interrupted = item.asset.uid
+                            }
                         case .suspended:
                             stopReason = .policySuspended
                         case .deferred:
@@ -512,13 +539,24 @@ public actor MLIndexRunner {
                 observer.report(progress)
             }
             if let stopReason {
-                return MLDerivedPipelinePassOutcome(reason: stopReason, progress: progress)
+                var outcome = MLDerivedPipelinePassOutcome(
+                    reason: stopReason, progress: progress,
+                    interrupted: stopReason == .inputReleased ? interrupted : nil)
+                if stopReason == .inputReleased { outcome.cancelledRequest = cancelledRequest }
+                return outcome
             }
             if deferredWorkSeen {
-                // Nonresident sources must not stall older queued assets behind their retry slot.
-                let hasUntouchedWork = progress.pending > progress.retryPending
+                var hasReadyWork = progress.pending > progress.retryPending
+                // Previously deferred work may already be due even when every pending row is on retry.
+                if !hasReadyWork, deferredRequestSeen, configuration.retryDelay > 0 {
+                    do {
+                        hasReadyWork = try !store.nextWorkBatch(for: key, limit: 1, now: currentTime).isEmpty
+                    } catch {
+                        return MLDerivedPipelinePassOutcome(reason: .storageFailure, progress: progress)
+                    }
+                }
                 return MLDerivedPipelinePassOutcome(
-                    reason: hasUntouchedWork ? .workQuantumCompleted : .retryPending,
+                    reason: hasReadyWork ? .workQuantumCompleted : .retryPending,
                     progress: progress
                 )
             }

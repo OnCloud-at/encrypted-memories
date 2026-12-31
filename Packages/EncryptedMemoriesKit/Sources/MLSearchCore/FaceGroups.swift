@@ -28,6 +28,8 @@ struct FaceGroups {
     private var sums: [Float32] = []
     /// The next place to look for a group with one face. It moves from the last row to the first and starts again.
     private var candidate = 0
+    /// Once every full row has multiple faces, additions cannot create another single-face row.
+    private var replacementExhausted = false
 
     init(dimension: Int, maximumGroups: Int = Self.maximumGroups) {
         self.dimension = dimension
@@ -59,6 +61,7 @@ struct FaceGroups {
 
     /// Empties the next row that holds a single face. Nil when every group has more.
     private mutating func freeRow() -> Int? {
+        guard !replacementExhausted else { return nil }
         for _ in persons.indices {
             candidate = candidate == 0 ? persons.count - 1 : candidate - 1
             guard counts[candidate] == 1 else { continue }
@@ -67,6 +70,7 @@ struct FaceGroups {
             for component in 0..<dimension { sums[candidate * dimension + component] = 0 }
             return candidate
         }
+        replacementExhausted = true
         return nil
     }
 

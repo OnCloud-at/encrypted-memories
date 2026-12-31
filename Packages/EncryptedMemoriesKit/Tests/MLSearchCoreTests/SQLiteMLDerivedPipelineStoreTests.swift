@@ -349,7 +349,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: root) }
         let store = try openStore(
             url: root.appendingPathComponent(SQLiteMLDerivedPipelineStore.databaseFileName),
-            cipher: TestDerivedCipher(key: 0x45)
+            cipher: TestDerivedCipher(key: 0x45, scopeTokenDigests: false)
         )
         let ocr = try makeArtifact(stage: "ocr", revision: "revision3")
         let document = try makeArtifact(stage: "document", revision: "revision1")
@@ -357,15 +357,29 @@ import Testing
         let key = try makeKey(account: "account", artifacts: [ocr, document, barcode])
         #expect(key.artifacts.count == 3)
         let asset = try MLPipelineAssetRevision(
-            uid: PhotoUID(volumeID: "volume", nodeID: "1"),
+            uid: PhotoUID(volumeID: "volume", nodeID: "z"),
             sourceRevision: "source-v1"
         )
+        let next = try MLPipelineAssetRevision(
+            uid: PhotoUID(volumeID: "volume", nodeID: "a"),
+            sourceRevision: "source-v1"
+        )
+        let otherAccount = try makeKey(account: "other", artifacts: [ocr, document, barcode])
+        let foreign = try MLPipelineAssetRevision(
+            uid: PhotoUID(volumeID: "volume", nodeID: "foreign"), sourceRevision: "source-v1")
+        let otherArtifact = try makeArtifact(stage: "unrequested-text", revision: "revision1")
+        let otherScope = try makeKey(account: "account", artifacts: [otherArtifact])
+        let unrequested = try MLPipelineAssetRevision(
+            uid: PhotoUID(volumeID: "volume", nodeID: "unrequested"), sourceRevision: "source-v1")
         #expect(store.enqueue([asset], for: key))
+        #expect(store.enqueue([foreign], for: otherAccount))
+        #expect(store.enqueue([next], for: key))
+        #expect(store.enqueue([unrequested], for: otherScope))
         let executor = SQLiteRecordingExecutor { plan in
             plan.workItems.map { item in
                 let tokens =
                     item.artifact == ocr
-                    ? ["shared", "invoice"]
+                    ? (item.asset.uid == asset.uid ? ["shared", "invoice", "voucher"] : ["shared"])
                     : ["shared", "qr42"]
                 return .init(
                     workItem: item,
@@ -374,9 +388,20 @@ import Testing
             }
         }
         _ = await MLIndexRunner.runDerivedPass(key: key, store: store, executor: executor)
+        _ = await MLIndexRunner.runDerivedPass(key: otherAccount, store: store, executor: executor)
+        _ = await MLIndexRunner.runDerivedPass(key: otherScope, store: store, executor: executor)
 
+        // The fixture uses identical digests so both SQL scope restrictions are exercised independently.
+        #expect(store.search(normalizedTokens: ["shared"], in: otherAccount, limit: 10).map(\.uid) == [foreign.uid])
+        #expect(store.search(normalizedTokens: ["shared"], in: otherScope, limit: 10).map(\.uid) == [unrequested.uid])
         #expect(store.search(normalizedTokens: ["invoice", "qr42"], in: key, limit: 10).map(\.uid) == [asset.uid])
-        #expect(store.search(normalizedTokens: ["shared", "missing"], in: key, limit: 10).isEmpty)
+        #expect(store.search(normalizedTokens: ["shared", "voucher"], in: key, limit: 10).map(\.uid) == [asset.uid])
+        #expect(store.search(normalizedTokens: ["shared", "unknown"], in: key, limit: 10).isEmpty)
+        #expect(
+            store.search(normalizedTokens: ["shared", "", "shared"], in: key, limit: 10).map(\.uid) == [
+                asset.uid, next.uid,
+            ])
+        #expect(store.search(normalizedTokens: ["shared"], in: key, limit: 1).map(\.uid) == [asset.uid])
     }
 
     @Test func normalizedSchemaKeepsLargePendingQueueBounded() throws {
@@ -993,6 +1018,12 @@ private actor SQLiteRecordingExecutor: MLDerivedPipelineExecutor {
 struct TestDerivedCipher: MLDerivedDataCipher {
     @TaskLocal static var didSeal: (@Sendable (MLDerivedDataCipherContext) -> Void)?
     let key: UInt8
+    private let scopeTokenDigests: Bool
+
+    init(key: UInt8, scopeTokenDigests: Bool = true) {
+        self.key = key
+        self.scopeTokenDigests = scopeTokenDigests
+    }
 
     func seal(_ plaintext: Data, context: MLDerivedDataCipherContext) throws -> Data {
         Self.didSeal?(context)
@@ -1010,7 +1041,8 @@ struct TestDerivedCipher: MLDerivedDataCipher {
         accountIdentifier: String,
         artifactNamespace: String
     ) throws -> Data {
-        digest(Data("\(accountIdentifier)|\(artifactNamespace)|\(normalizedToken)".utf8))
+        let token = scopeTokenDigests ? "\(accountIdentifier)|\(artifactNamespace)|\(normalizedToken)" : normalizedToken
+        return digest(Data(token.utf8))
     }
 
     private func contextTag(_ context: MLDerivedDataCipherContext) -> Data {

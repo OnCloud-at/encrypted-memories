@@ -46,25 +46,39 @@ import Testing
                 }
             }
         }
+        // St. John's went back to October 31 one minute into November 1. Only the middle photos are in October.
+        let midnight = date(2009, 11, 1, hour: 2).addingTimeInterval(30 * 60)
+        for offset in [0, 30, 60, 90, 3600, 3630] {
+            let captured = midnight.addingTimeInterval(TimeInterval(offset))
+            let id = "visit-\(offset)"
+            items.append(item(id, captured))
+            coordinates.append(coordinate(id, 47.56, -52.71, captured))
+        }
         // A dense trip, and the same days one and three years before `now`.
         items += (0..<60).map { item("trip-\($0)", date(2023, 8, 3 + $0 / 20, hour: $0 % 20)) }
         items += (0..<5).map { item("y1-\($0)", date(2025, 9, 20, hour: 8 + $0)) }
         items += (0..<4).map { item("y3-\($0)", date(2023, 9, 22, hour: 8 + $0)) }
         let favorites = Set(items.filter { $0.uid.nodeID.hasSuffix("-7") }.map(\.uid))
         let sections = [TimelineSection(id: "all", date: now, title: "", items: items)]
-        let context = TimelineSearchDiscoveryContext(
+        var context = TimelineSearchDiscoveryContext(
             now: now, calendar: timelineTestUTCCalendar, locale: Locale(identifier: "de_AT"), favoriteUIDs: favorites)
 
         let metadata = TimelineSearchDiscovery.librarySuggestions(sections: sections, context: context)
+        // A saved coordinate outside the current sections must never add a result or a preview.
+        coordinates.append(coordinate("outside", 48.2082, 16.3738, now))
         let candidates = TimelineSearchDiscovery.placeCandidates(coordinates: coordinates)
         let names = Dictionary(
-            uniqueKeysWithValues: candidates.map { ($0.id, $0.isHome ? "Wien" : "Klosterneuburg") })
+            uniqueKeysWithValues: candidates.map {
+                ($0.id, $0.longitude < 0 ? "St. John's" : $0.isHome ? "Wien" : "Klosterneuburg")
+            })
+        context.calendar.timeZone = TimeZone(identifier: "America/St_Johns")!
         let places = TimelineSearchDiscovery.placeSuggestions(
             candidates: candidates,
             names: names,
-            itemsByUID: Dictionary(uniqueKeysWithValues: items.map { ($0.uid, $0) }),
+            sections: sections,
             context: context
         )
+        #expect(places.contains { $0.kind == .placeSeason && $0.matchingUIDs?.contains(uid("visit-90")) == true })
         let offered = metadata.forYou + metadata.chips + places
 
         let kinds = Set(offered.map(\.kind))

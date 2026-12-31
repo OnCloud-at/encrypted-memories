@@ -818,15 +818,6 @@ public final class SmartSearchDiscoveryModel {
             return
         }
 
-        // Prepare the local lookup once for concepts and places.
-        let itemsByUID: [PhotoUID: PhotoItem] = await Self.background {
-            var index: [PhotoUID: PhotoItem] = [:]
-            for section in sections {
-                guard !Task.isCancelled else { return [:] }
-                for item in section.items { index[item.uid] = item }
-            }
-            return index
-        }
         guard !Task.isCancelled, generation == refreshGeneration else { return }
         // Stage 3: publish checked visual concepts before any network-backed place names.
         var visualStagesComplete = gatePassed
@@ -847,8 +838,9 @@ public final class SmartSearchDiscoveryModel {
                 }
                 let evidence = conceptEvidence
                 let newConcepts = await Self.background {
-                    evidence.map { entry in
-                        let matches = entry.rankedUIDs.compactMap { itemsByUID[$0] }
+                    let items = TimelineSearchDiscovery.MatchingItems(evidence.lazy.flatMap(\.rankedUIDs), in: sections)
+                    return evidence.map { entry in
+                        let matches = entry.rankedUIDs.compactMap(items.item(for:))
                         // The best-ranked matches make the most convincing previews.
                         let previews = TimelineSearchDiscovery.representatives(
                             for: Array(matches.prefix(12)),
@@ -915,7 +907,7 @@ public final class SmartSearchDiscoveryModel {
             TimelineSearchDiscovery.placeSuggestions(
                 candidates: candidates,
                 names: names,
-                itemsByUID: itemsByUID,
+                sections: sections,
                 context: context
             )
         }

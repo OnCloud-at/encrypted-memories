@@ -16,7 +16,7 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         case completed(MLDerivedPipelineOutput)
         case completedEmpty
         case unsupported
-        case suspended
+        case suspended(MLPipelineSuspensionReason)
         /// Another stage of the photo is still open.
         case waiting
         /// The photo has no picture to read, or not anymore.
@@ -54,13 +54,8 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         self.init(imageSource: imageSource) { source, contexts in
             do {
                 return try await analyze(source, contexts).mapValues(ArtifactAnalysisResult.completed)
-            } catch is CancellationError {
-                return [:]
             } catch {
-                return Dictionary(
-                    uniqueKeysWithValues: contexts.keys.map {
-                        ($0, .retryableFailure(.analysisFailed))
-                    })
+                return contexts.mapValues { _ in Self.failureResult(for: error) }
             }
         }
     }
@@ -107,7 +102,11 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
             }
         }
 
-        switch await imageSource.image(for: plan.asset.uid) {
+        let input = await imageSource.image(for: plan.asset.uid)
+        guard !Task.isCancelled else {
+            return plan.workItems.map { .init(workItem: $0, outcome: .cancelled) }
+        }
+        switch input {
         case .permanentFailure(let reason):
             let outcome = Self.outcome(Self.sourceFailure(reason))
             return plan.workItems.map { .init(workItem: $0, outcome: outcome) }
@@ -115,10 +114,9 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
             return plan.workItems.map {
                 .init(workItem: $0, outcome: .deferred(reason: .sourceNotResident, retryAfter: nil))
             }
+        case .suspended:
+            return plan.workItems.map { .init(workItem: $0, outcome: .suspended(.memoryPressure)) }
         case .image(let source):
-            guard !Task.isCancelled else {
-                return plan.workItems.map { .init(workItem: $0, outcome: .cancelled) }
-            }
             var others = contexts
             let hasDocumentPage = plan.workItems.contains { $0.artifact.stageID == SmartCollectionID.documents.stageID }
             let pageContext = hasDocumentPage ? others.removeValue(forKey: .imageClassification) : nil
@@ -146,7 +144,7 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         case .completed(let output): .completed(output)
         case .completedEmpty: .completedEmpty
         case .unsupported: .skipped(.unsupportedCapability)
-        case .suspended: .suspended(.resourcePolicy)
+        case .suspended(let reason): .suspended(reason)
         case .waiting: .deferred(reason: .dependencyNotSettled, retryAfter: nil)
         case .sourceUnavailable: .skipped(.sourceUnavailable)
         case .retryableFailure(let reason): .retryableFailure(reason: reason, retryAfter: nil)
@@ -219,8 +217,7 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
                     results[.documentRecognition] = .completedEmpty
                 }
             } catch {
-                guard let failure = textPathFailureResult(for: error) else { return [:] }
-                results[.documentRecognition] = failure
+                results[.documentRecognition] = failureResult(for: error)
             }
         }
 
@@ -236,8 +233,7 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
                     outputs[.barcodeDetection]
                     .map(ArtifactAnalysisResult.completed) ?? .completedEmpty
             } catch {
-                guard let failure = textPathFailureResult(for: error) else { return [:] }
-                results[.barcodeDetection] = failure
+                results[.barcodeDetection] = failureResult(for: error)
             }
         }
 
@@ -253,8 +249,7 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
                     outputs[.textRecognition]
                     .map(ArtifactAnalysisResult.completed) ?? .completedEmpty
             } catch {
-                guard let failure = textPathFailureResult(for: error) else { return [:] }
-                results[.textRecognition] = failure
+                results[.textRecognition] = failureResult(for: error)
             }
         }
         return results
@@ -573,20 +568,14 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
             normalizedSearchTokens: MLTextIndexNormalizer.tokens(in: searchableText)
         )
     }
-}
 
-extension AppleVisionPipelineExecutor {
-    static func failureResult(for error: any Error) -> ArtifactAnalysisResult {
+    private static func failureResult(for error: any Error) -> ArtifactAnalysisResult {
         switch error {
-        case is AppleVisionComputePolicy.UnavailableInBackground: .suspended
+        case is CancellationError, VisionError.requestCancelled: .suspended(.requestCancelled)
+        case is AppleVisionComputePolicy.UnavailableInBackground: .suspended(.resourcePolicy)
         case is MLAnalysisContractError: .permanentFailure(.invalidArtifactContract)
         default: .retryableFailure(.analysisFailed)
         }
-    }
-
-    static func textPathFailureResult(for error: any Error) -> ArtifactAnalysisResult? {
-        guard !(error is CancellationError) else { return nil }
-        return failureResult(for: error)
     }
 }
 
@@ -1510,7 +1499,7 @@ extension AppleVisionPipelineExecutor {
             switch text {
             case .completed(let output): words = output.normalizedSearchTokens.count
             case .completedEmpty, .unsupported, .sourceUnavailable, .permanentFailure: words = 0
-            case .suspended: return .suspended
+            case .suspended(let reason): return .suspended(reason)
             case .waiting, .retryableFailure: return .waiting
             case nil:
                 guard let stored = try storedWords(uid) else { return .waiting }

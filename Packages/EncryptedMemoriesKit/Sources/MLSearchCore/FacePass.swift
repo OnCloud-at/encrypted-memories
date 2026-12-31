@@ -27,6 +27,7 @@ public actor FacePass {
     var remaining: Int { due.count + pending.count }
     private var deferred: [PhotoUID] = []
     var deferredPhotos: Int { deferred.count }
+    private(set) var interrupted: PhotoUID?
     private var batchLimit: Int?
 
     package init(store: SQLiteFaceStore, analyzer: any FaceAnalyzer) {
@@ -56,6 +57,7 @@ public actor FacePass {
     public func runStep(
         maximumPhotos: Int, isCurrent: @Sendable () async -> Bool = { true }, shouldContinue: @Sendable () -> Bool
     ) async throws -> Bool {
+        interrupted = nil
         @Sendable func check() async throws {
             try Task.checkCancellation()
             guard await isCurrent(), shouldContinue() else { throw Stopped() }
@@ -92,6 +94,11 @@ public actor FacePass {
                     }
                 } catch let stop as Stopped {
                     throw stop
+                } catch is CancellationError {
+                    // A purge can interrupt the model load. Leave this photo due and recheck the step before writing.
+                    interrupted = uid
+                    tried -= 1
+                    break
                 } catch {
                     skipped.append(uid)
                     failure = error

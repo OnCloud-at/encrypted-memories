@@ -485,13 +485,41 @@ extension TimelineSearchDiscovery {
             .map { $0 }
     }
 
+    /// Positions of requested photos in the supplied sections. A suggestion can cover only part of the library.
+    package struct MatchingItems: Sendable {
+        private let sections: [TimelineSection]
+        private var positions: [PhotoUID: (section: Int, item: Int)] = [:]
+
+        package init(_ requested: some Sequence<PhotoUID>, in sections: [TimelineSection]) {
+            self.sections = sections
+            var remaining = Set(requested)
+            guard !remaining.isEmpty else { return }
+            positions.reserveCapacity(remaining.count)
+            // The last occurrence wins, even when a photo appears in more than one section.
+            for section in sections.indices.reversed() {
+                let items = sections[section].items
+                for index in items.indices.reversed() {
+                    if index.isMultiple(of: 256), Task.isCancelled { return }
+                    if let uid = remaining.remove(items[index].uid) {
+                        positions[uid] = (section, index)
+                        if remaining.isEmpty { return }
+                    }
+                }
+            }
+        }
+
+        package func item(for uid: PhotoUID) -> PhotoItem? {
+            positions[uid].map { sections[$0.section].items[$0.item] }
+        }
+    }
+
     /// Turns named place candidates into suggestions. Cells that resolve to the same name are merged, so a city
     /// spread over several cells becomes one row. A place with a dominant season also gets
     /// "Klosterneuburg in spring".
     public static func placeSuggestions(
         candidates: [TimelineSearchPlaceCandidate],
         names: [String: String],
-        itemsByUID: [PhotoUID: PhotoItem],
+        sections: [TimelineSection],
         context: TimelineSearchDiscoveryContext,
         limit: Int = 3
     ) -> [TimelineSearchSuggestion] {
@@ -508,34 +536,44 @@ extension TimelineSearchDiscovery {
             merged[rawName] = entry
         }
 
+        // A clock change can put the middle of a visit on another local day. Check each distinct timestamp.
+        func spansMultipleDays(_ sorted: [PhotoItem]) -> Bool {
+            guard var previous = sorted.first?.captureTime else { return false }
+            let day = context.calendar.startOfDay(for: previous)
+            for item in sorted.dropFirst() where item.captureTime != previous {
+                previous = item.captureTime
+                if context.calendar.startOfDay(for: previous) != day { return true }
+            }
+            return false
+        }
+
+        let items = MatchingItems(merged.values.lazy.flatMap(\.uids), in: sections)
         var result: [TimelineSearchSuggestion] = []
         for name in order {
             guard let entry = merged[name] else { continue }
-            let matches = entry.uids.compactMap { itemsByUID[$0] }.sorted { $0.captureTime < $1.captureTime }
+            var matches = entry.uids.compactMap(items.item(for:))
             guard matches.count >= minimumRowMatches else { continue }
-            let distinctDays = Set(matches.map { context.calendar.startOfDay(for: $0.captureTime) }).count
-            let southern = entry.latitude < 0
-            var bySeason: [TimelineSearchSeason: [PhotoItem]] = [:]
-            for item in matches {
-                let month = context.calendar.component(.month, from: item.captureTime)
-                bySeason[.season(month: month, southernHemisphere: southern), default: []].append(item)
-            }
-            if !entry.isHome,
-                let dominant = bySeason.max(by: { $0.value.count < $1.value.count }),
-                dominant.value.count >= minimumRowMatches,
-                Double(dominant.value.count) >= Double(matches.count) * 0.4,
-                bySeason.count > 1 || distinctDays > 1
-            {
-                result.append(
-                    suggestion(
-                        id: "place-season:\(name):\(dominant.key.rawValue)",
-                        title: dominant.key.placeTitle(name),
-                        subtitle: countText(dominant.value.count),
-                        systemImage: seasonSymbol(dominant.key),
-                        kind: .placeSeason,
-                        matches: dominant.value,
-                        context: context
-                    ))
+            matches.sort { $0.captureTime < $1.captureTime }
+            if !entry.isHome, spansMultipleDays(matches) {
+                let bySeason = Dictionary(grouping: matches) { item in
+                    let month = context.calendar.component(.month, from: item.captureTime)
+                    return TimelineSearchSeason.season(month: month, southernHemisphere: entry.latitude < 0)
+                }
+                if let dominant = bySeason.max(by: { $0.value.count < $1.value.count }),
+                    dominant.value.count >= minimumRowMatches,
+                    Double(dominant.value.count) >= Double(matches.count) * 0.4
+                {
+                    result.append(
+                        suggestion(
+                            id: "place-season:\(name):\(dominant.key.rawValue)",
+                            title: dominant.key.placeTitle(name),
+                            subtitle: countText(dominant.value.count),
+                            systemImage: seasonSymbol(dominant.key),
+                            kind: .placeSeason,
+                            matches: dominant.value,
+                            context: context
+                        ))
+                }
             }
             result.append(
                 suggestion(

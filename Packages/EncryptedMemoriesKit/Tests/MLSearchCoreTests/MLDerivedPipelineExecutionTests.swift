@@ -43,7 +43,8 @@ import Testing
         #expect(try store.progress(for: peopleKey).total == 2)
     }
 
-    @Test func suspensionBeforeCommitLeavesWorkPending() async throws {
+    @Test(arguments: [MLPipelineSuspensionReason.userVisibleWork, .memoryPressure])
+    func suspensionBeforeCommitLeavesWorkPending(reason: MLPipelineSuspensionReason) async throws {
         #expect(!MLPipelineStageOutcome.suspended(.resourcePolicy).consumesAttempt)
         #expect(!MLPipelineStageOutcome.cancelled.consumesAttempt)
         let store = InMemoryMLDerivedPipelineStore()
@@ -53,10 +54,10 @@ import Testing
         #expect(store.enqueue([queuedAsset], for: key))
 
         let suspended = RecordingExecutor { plan in
-            plan.workItems.map { .init(workItem: $0, outcome: .suspended(.userVisibleWork)) }
+            plan.workItems.map { .init(workItem: $0, outcome: .suspended(reason)) }
         }
         let first = await MLIndexRunner.runDerivedPass(key: key, store: store, executor: suspended)
-        #expect(first.reason == .policySuspended)
+        #expect(first.reason == (reason == .memoryPressure ? .inputReleased : .policySuspended))
         #expect(first.progress.completed == 0)
         #expect(first.progress.pending == 1)
 
