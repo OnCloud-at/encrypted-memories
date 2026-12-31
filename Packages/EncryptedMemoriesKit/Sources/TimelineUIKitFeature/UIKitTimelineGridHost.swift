@@ -470,8 +470,6 @@
         /// visible photo can be captured against the layout that actually produced that offset, then re-resolved at
         /// the new width. A raw offset is not layout-invariant when rotation changes the column count.
         private var lastLaidOutViewportSize: CGSize = .zero
-        /// The photo or newest edge held during a resize. A fitting grid shares both edges, so retain which one
-        /// was held before it fitted. An explicit placement, a user scroll or new items release the anchor.
         private var resizeAnchor: ViewportResizePosition?
         private var lastLaidOutSafeAreaInsets: UIEdgeInsets = .zero
         /// Done can be delivered before the bottom bar actually changes.
@@ -785,11 +783,10 @@
             }
             let newUIDs = contentChanged ? items.map(\.uid) : itemUIDs
             let uidsChanged = contentChanged && itemUIDs != newUIDs
-            let keepsLibraryPlacement =
-                fillOrder == .library && self.fillOrder == .library && !feedChanged
-                && !pendingScrollDateListReplacement && !densityChanged
-                && initialViewportPlacement == self.initialViewportPlacement
-                && !self.items.isEmpty && !items.isEmpty
+            let keepsFittedStart =
+                placement == .fitted && fillOrder == .library && !feedChanged && !densityChanged
+                && !pendingScrollDateListReplacement && initialViewportPlacement == self.initialViewportPlacement
+                && GridPlacement.isTrailingAppend(from: itemUIDs, to: newUIDs)
             if contentChanged || !revisedContent.isEmpty { invalidateFirstContentForSource() }
             if contentChanged {
                 self.items = items
@@ -807,7 +804,7 @@
                 configuredContentRevision = nil
             }
             let shouldPlaceInitialViewport =
-                uidsChanged && !keepsLibraryPlacement && !isOrderCorrection && !itemUIDs.isEmpty
+                uidsChanged && !keepsFittedStart && !isOrderCorrection && !itemUIDs.isEmpty
                 && !userHasScrolledTimeline
             self.thumbnailFeed = thumbnailFeed
             self.metadataProvider = metadataProvider
@@ -858,7 +855,7 @@
                 // A range anchored in the previous item order cannot continue in the new one.
                 swipeSelection.cancel()
                 resizeAnchor = nil
-                placement.updateContent(preservingPhase: keepsLibraryPlacement || isOrderCorrection)
+                placement.updateContent(preservingPhase: keepsFittedStart || isOrderCorrection)
                 endZoom()
                 itemIndexByUID = Dictionary(
                     itemUIDs.enumerated().map { ($0.element, $0.offset) },

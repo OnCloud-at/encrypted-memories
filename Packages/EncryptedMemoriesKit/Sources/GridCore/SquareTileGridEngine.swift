@@ -120,6 +120,10 @@ package enum GridPlacement: Equatable, Sendable {
         }
     }
 
+    package static func isTrailingAppend<ID: Equatable>(from previous: [ID], to next: [ID]) -> Bool {
+        next.count > previous.count && next.starts(with: previous)
+    }
+
     package mutating func updateContent(preservingPhase: Bool) {
         if !preservingPhase {
             self = .automatic
