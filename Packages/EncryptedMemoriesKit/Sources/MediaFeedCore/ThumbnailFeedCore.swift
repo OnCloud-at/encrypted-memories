@@ -571,6 +571,7 @@ public actor ThumbnailFeedCore {
         private var visibleDecodeDidReadForTesting: (@Sendable () async -> Void)?
         private var readScopeDidChangeForTesting: (@Sendable () -> Void)?
         private var downloadSlotWaitHookForTesting: (@Sendable () -> Void)?
+        private var coverageWaitHookForTesting: (@Sendable () -> Void)?
         private var windowPermitReturnHookForTesting: (@Sendable () async -> Void)?
         /// How often a worker found every crawl lane in use. A worker that sleeps for a lane counts once per wake.
         private var crawlLaneRefusalsForTesting = 0
@@ -2343,6 +2344,7 @@ public actor ThumbnailFeedCore {
                 if reason == .lane { watchCrawlLaneBudget() }
                 #if DEBUG
                     if reason == .slot { downloadSlotWaitHookForTesting?() }
+                    if reason == .coverage { coverageWaitHookForTesting?() }
                 #endif
             }
         } onCancel: {
@@ -4052,6 +4054,10 @@ public actor ThumbnailFeedCore {
 
         func setDownloadSlotWaitHookForTesting(_ hook: (@Sendable () -> Void)?) {
             downloadSlotWaitHookForTesting = hook
+        }
+
+        func setCoverageWaitHookForTesting(_ hook: (@Sendable () -> Void)?) {
+            coverageWaitHookForTesting = hook
         }
 
         /// Debug-only seam that runs when the crawl's wait for the permit returns, before the checks after it.

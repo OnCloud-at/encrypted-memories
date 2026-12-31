@@ -622,6 +622,8 @@ private actor PartialLateLoader: ThumbnailBatchLoader {
     private var continuation: CheckedContinuation<Void, Never>?
     private var released = false
     private(set) var requests: [[PhotoUID]] = []
+    /// One element for each request.
+    nonisolated let requested = AsyncStream<Void>.makeStream()
 
     init(payload: Data) { self.payload = payload }
 
@@ -630,6 +632,7 @@ private actor PartialLateLoader: ThumbnailBatchLoader {
     ) async -> ThumbnailBatchLoadResult {
         let first = requests.isEmpty
         requests.append(uids)
+        requested.continuation.yield()
         guard first else {
             for uid in uids { onLoaded(uid, payload) }
             return .delivered
@@ -1732,7 +1735,8 @@ struct ThumbnailFeedCoreTests {
             await setup.feed.stopPrefetchAndWait()
         }
 
-        @Test func aLateDownloadWithoutPressureLeavesTheWorkersTheirDiskWork() async {
+        @Test(.timeLimit(.minutes(1)))
+        func aLateDownloadWithoutPressureLeavesTheWorkersTheirDiskWork() async {
             let late = Self.uid("late-nominal-late")
             let onDisk = (0..<3).map { Self.uid("late-nominal-disk-\($0)") }
             let cache = Self.cache("late-nominal", runtimeState: LibraryRuntimeState())
@@ -1753,11 +1757,16 @@ struct ThumbnailFeedCoreTests {
                     retention: scope.thumbnailRetentionScope)
             }
 
+            let coverageWaits = AsyncStream<Void>.makeStream()
+            await feed.setCoverageWaitHookForTesting { coverageWaits.continuation.yield() }
+
             let deadline = await Self.controlBatchDeadline(for: feed)
             await reconcile([late] + onDisk)
-            #expect(await Self.waitForTurns { await loader.requests == [[late]] })
+            await Self.wait(on: loader.requested.stream) { await loader.requests == [[late]] }
+            #expect(await loader.requests == [[late]])
             deadline.finish()
-            #expect(await Self.waitForTurns { await feed.coverageWaiterCountForTesting() == 2 })
+            await Self.wait(on: coverageWaits.stream) { await feed.coverageWaiterCountForTesting() == 2 }
+            #expect(await feed.coverageWaiterCountForTesting() == 2)
             #expect(await feed.crawlLaneWaiterCountForTesting() == 0, "no worker sleeps for a lane without pressure")
             #expect(await feed.crawlLaneRefusalCountForTesting() == 0, "no lane is refused without pressure")
 
@@ -1765,8 +1774,10 @@ struct ThumbnailFeedCoreTests {
             await Self.holdBatchDeadline(for: feed)
             let grown = Self.uid("late-nominal-grown")
             await reconcile([late] + onDisk + [grown])
-            #expect(await Self.waitForTurns { await loader.requests == [[late], [grown]] })
-            #expect(await Self.waitForTurns { await feed.coverageWaiterCountForTesting() == 2 })
+            await Self.wait(on: loader.requested.stream) { await loader.requests == [[late], [grown]] }
+            #expect(await loader.requests == [[late], [grown]])
+            await Self.wait(on: coverageWaits.stream) { await feed.coverageWaiterCountForTesting() == 2 }
+            #expect(await feed.coverageWaiterCountForTesting() == 2)
             #expect(cache.hasUsableDiskData(grown))
             #expect(await feed.timedOutLoaderCountForTesting() == 1)
             #expect(await feed.coverageRefreshStartCountForTesting() == 0)
@@ -5818,6 +5829,13 @@ struct ThumbnailFeedCoreTests {
                 await Task.yield()
             }
             return false
+        }
+
+        /// Waits until `condition` holds and checks it again after each signal. No turn or time budget, so a slow disk
+        /// probe cannot fail the test; the time limit of the test ends a wait whose condition never holds.
+        private static func wait(on signals: AsyncStream<Void>, until condition: () async -> Bool) async {
+            var signals = signals.makeAsyncIterator()
+            while !(await condition()), await signals.next() != nil {}
         }
 
         private static func controlBatchDeadline(for feed: ThumbnailFeedCore) async -> AsyncStream<Void>.Continuation {

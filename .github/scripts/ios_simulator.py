@@ -3,9 +3,14 @@
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
+import time
 
 IOS_RUNTIME_PREFIX = "com.apple.CoreSimulator.SimRuntime.iOS-"
+# A hosted runner can remount a simulator runtime during a job. simctl offers none of its devices for that time.
+REMOUNT_ATTEMPTS = 12
+REMOUNT_WAIT_SECONDS = 10
 
 
 def version_key(version):
@@ -27,15 +32,24 @@ def iphone_rank(name):
             int(model.group()) if model else 0, "Pro" in name, "Max" in name, name)
 
 
+def supported_floors():
+    """The oldest iOS version of each major release that the automatic selection accepts."""
+    config = json.loads(Path(__file__).with_name("release_upgrade_config.json").read_text())
+    return {int(row["os"]): version_key(row["runtime_version"]) for row in config["configurations"]
+            if row["platform"] == "iOS" and row["device"] == "iPhone"}
+
+
+def is_supported(version, floors):
+    return bool(version) and version[0] in floors and version >= floors[version[0]]
+
+
 def select_device(devices, name, requested_os):
     """Return the chosen version and UDID, or None if no device matches."""
     if name:
         # Diagnostics can request a version outside the automatic selection.
         requested = () if requested_os == "latest" else tuple(map(int, requested_os.split(".")))
     else:
-        config = json.loads(Path(__file__).with_name("release_upgrade_config.json").read_text())
-        floors = {int(row["os"]): version_key(row["runtime_version"]) for row in config["configurations"]
-                  if row["platform"] == "iOS" and row["device"] == "iPhone"}
+        floors = supported_floors()
 
     best = None
     for runtime, rows in devices.items():
@@ -48,7 +62,7 @@ def select_device(devices, name, requested_os):
         if name:
             if version[:len(requested)] != requested:
                 continue
-        elif version[0] not in floors or version < floors[version[0]]:
+        elif not is_supported(version, floors):
             continue
 
         for device in rows:
@@ -71,8 +85,30 @@ def select_device(devices, name, requested_os):
     return best[1:] if best else None
 
 
+def simctl(*arguments):
+    return json.loads(subprocess.run(["xcrun", "simctl", *arguments], check=True, stdout=subprocess.PIPE).stdout)
+
+
+def find_device(name, requested_os, query=simctl, wait=time.sleep):
+    """select_device on the live inventory. The automatic selection asks again only while CoreSimulator stores a
+    supported runtime, so a missing runtime fails at once."""
+    for attempt in range(1, REMOUNT_ATTEMPTS + 1):
+        choice = select_device(query("list", "devices", "available", "--json")["devices"], name, requested_os)
+        if choice or name:
+            return choice
+        stored = [image for image in query("runtime", "list", "-j").values()
+                  if image.get("platformIdentifier") == "com.apple.platform.iphonesimulator"]
+        states = ", ".join(sorted(f"{image.get('version')} {image.get('state')}" for image in stored)) or "none"
+        print(f"[ios-tests] simctl offers no supported iPhone; stored iOS runtimes: {states}", file=sys.stderr)
+        floors = supported_floors()
+        if attempt == REMOUNT_ATTEMPTS or not any(
+                is_supported(version_key(image.get("version")), floors) for image in stored):
+            return None
+        wait(REMOUNT_WAIT_SECONDS)
+
+
 if __name__ == "__main__":
-    choice = select_device(json.load(sys.stdin)["devices"], *sys.argv[1:])
+    choice = find_device(*sys.argv[1:])
     if choice:
         release, udid = choice
         print(f"[ios-tests] selected iOS {release}", file=sys.stderr)

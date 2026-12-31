@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from ios_simulator import select_device
+from ios_simulator import find_device, select_device
 
 
 class IOSTestCommands(unittest.TestCase):
@@ -53,6 +53,8 @@ if sys.argv[1:4] == ['simctl', 'list', 'devices']:
         devices['devices']['com.apple.CoreSimulator.SimRuntime.iOS-27-1-1'] = [
             {'name': 'iPhone Duo', 'udid': 'patched-duo-test', 'isAvailable': True}]
     print(os.environ.get('TEST_DEVICES_JSON') or json.dumps(devices))
+if sys.argv[1:3] == ['simctl', 'runtime']:
+    print('{}')
 if sys.argv[1:3] == ['simctl', 'bootstatus']:
     raise SystemExit(int(os.environ.get('TEST_BOOT_EXIT', '0')))
 if sys.argv[1:2] == ['simctl'] and sys.argv[2:3] == ['boot']:
@@ -154,6 +156,25 @@ if sys.argv[1:2] == ['xcodebuild']:
         result = self.run_script(IOS_TEST_ACTION='boot-simulator', TEST_DEVICES_JSON=json.dumps({'devices': unusable}))
         self.assertEqual(result.returncode, 69, result.stderr)
         self.assertFalse(any(cmd[:2] == ['simctl', 'boot'] for cmd in self.commands))
+
+    def test_default_waits_only_while_a_supported_runtime_is_stored(self):
+        phone = {'name': 'iPhone 17', 'udid': 'remounted', 'isAvailable': True}
+        offered = {'com.apple.CoreSimulator.SimRuntime.iOS-27-2': [phone]}
+        cases = [('27.2', 1, ('27.2', 'remounted'), 1), ('27.2', 99, None, 11), ('27.0', 1, None, 0)]
+        for stored, empty_answers, expected, waits in cases:
+            with self.subTest(stored=stored, empty_answers=empty_answers):
+                answers = []
+
+                def query(*arguments):
+                    if arguments[0] == 'runtime':
+                        return {'image': {'platformIdentifier': 'com.apple.platform.iphonesimulator',
+                                          'version': stored, 'state': 'Ready'}}
+                    answers.append(arguments)
+                    return {'devices': offered if len(answers) > empty_answers else {}}
+
+                slept = []
+                self.assertEqual(find_device('', 'latest', query, slept.append), expected)
+                self.assertEqual(len(slept), waits)
 
     def test_explicit_simulator_id_boots_before_both_test_modes(self):
         for mode in ['hosted', 'ui']:

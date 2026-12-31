@@ -601,6 +601,8 @@ before they rank the models. Within a version they prefer the iPhone 17 Pro, the
 iPhone 17 (`.github/scripts/ios_simulator.py`). They prefer iOS 27 (minimum 27.2) and fall back to iOS 26 (minimum 26.5).
 The minimum versions come from `.github/scripts/release_upgrade_config.json`. The scripts report the selected version.
 The default command fails if no supported standard iPhone is available.
+A hosted runner can remount a runtime during a job. While CoreSimulator stores a supported runtime but offers no
+iPhone on it, the command asks again for about two minutes. Without a stored supported runtime it fails at once.
 Use an explicit destination to diagnose another version or device.
 A named override selects the newest matching runtime. `OS=27` matches 27.x; `OS=27.1` matches
 27.1 and 27.1.x. A three-component value such as `OS=27.1.0` matches exactly, with missing runtime

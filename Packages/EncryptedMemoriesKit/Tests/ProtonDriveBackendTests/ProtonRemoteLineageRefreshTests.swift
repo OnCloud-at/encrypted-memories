@@ -2141,8 +2141,7 @@ extension DriveSessionStubSuite {
             let startLimit = StartLimitHold(then: Self.neverFires)
             let gate = TimelineMetadataStartGate(startLimit: .seconds(1), limit: .seconds(60), sleep: startLimit.sleep)
             let service = makeService(content: content, lineage: lineage, firstBuildGate: gate)
-            let reconciliation = TimelineMetadataReconciliation(
-                startGate: gate, runtimeState: LibraryRuntimeState(), taskPriority: .userInitiated)
+            let reconciliation = isolatedReconciliation(gate)
             let events = BuildOrderLog()
             reconciliation.schedule(timelineInventory) { _ in await events.append("metadata pass") }
 
@@ -2210,7 +2209,7 @@ extension DriveSessionStubSuite {
             let gate = TimelineMetadataStartGate(
                 startLimit: .seconds(20), limit: .seconds(20), sleep: Self.neverFires)
             let service = makeService(content: content, lineage: lineage, firstBuildGate: gate)
-            let reconciliation = TimelineMetadataReconciliation(startGate: gate)
+            let reconciliation = isolatedReconciliation(gate)
             let events = BuildOrderLog()
             reconciliation.schedule(timelineInventory) { _ in await events.append("metadata pass") }
 
@@ -2264,13 +2263,20 @@ extension DriveSessionStubSuite {
                         try await Self.neverFires(duration)
                     })
                 _ = makeService(content: content, lineage: lineage, firstBuildGate: gate)
-                let reconciliation = TimelineMetadataReconciliation(startGate: gate)
+                let reconciliation = isolatedReconciliation(gate)
 
                 reconciliation.schedule(timelineInventory) { _ in await events.append("metadata pass") }
 
                 #expect(await passStart(events, reconciliation), "\(mode): a later launch must not hold the pass")
                 gate.open()
             }
+        }
+
+        /// The pass of production runs at background priority and reads the process state. Under load a background task can
+        /// get no turn within the safety net, so the tests give the scheduler its own state and a higher priority.
+        private func isolatedReconciliation(_ gate: TimelineMetadataStartGate) -> TimelineMetadataReconciliation {
+            TimelineMetadataReconciliation(
+                startGate: gate, runtimeState: LibraryRuntimeState(), taskPriority: .userInitiated)
         }
 
         /// Waits until the pass logs its start, then retires the scheduler so a held pass cannot outlive the test.
